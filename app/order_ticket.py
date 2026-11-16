@@ -22,6 +22,7 @@ FONTS = {
     "georgia": ("Georgia", "Georgia, serif"),
     "verdana": ("Verdana", "Verdana, sans-serif"),
 }
+MESSAGE_WEIGHTS = {"normal": "Regular", "bold": "Bold"}
 SETTINGS = {
     "ticket_offset_x_mm": ("0", "Horizontal shift (mm)", "int"),
     "ticket_offset_y_mm": ("0", "Vertical shift (mm)", "int"),
@@ -30,8 +31,9 @@ SETTINGS = {
     "ticket_shop_size": ("12", "Shop copy, address and driver slip size (pt)", "int"),
     "ticket_ack_font": ("times", "Sympathy acknowledgment font", "text"),
     "ticket_ack_size": ("14", "Sympathy acknowledgment size (pt)", "int"),
-    "ticket_message_font": ("times", "Customer message font", "text"),
-    "ticket_message_size": ("20", "Maximum customer message size (pt)", "int"),
+    "ticket_message_font": ("times", "Font", "text"),
+    "ticket_message_size": ("20", "Maximum size (pt)", "int"),
+    "ticket_message_weight": ("normal", "Weight", "text"),
 }
 RANGES = {"ticket_offset_x_mm": (-6, 6), "ticket_offset_y_mm": (-6, 6), "ticket_logo_height_mm": (6, 24),
           "ticket_shop_size": (8, 18), "ticket_ack_size": (8, 20), "ticket_message_size": (8, 24)}
@@ -47,6 +49,8 @@ def setting_controls(key):
     if key in RANGES:
         low, high = RANGES[key]
         return {"min": low, "max": high}
+    if key == "ticket_message_weight":
+        return {"options": list(MESSAGE_WEIGHTS.items())}
     return {"options": [(value, label) for value, (label, _) in FONTS.items()]}
 
 
@@ -62,11 +66,13 @@ def validate_settings(settings):
                     raise ValueError
             except ValueError:
                 raise ValueError(f"{label} must be a whole number between {low} and {high}.") from None
-            values[key] = str(number)
-        else:
-            if value not in FONTS:
-                raise ValueError(f"Choose an available font for {label.lower()}.")
-            values[key] = value
+            value = str(number)
+        elif key == "ticket_message_weight":
+            if value not in MESSAGE_WEIGHTS:
+                raise ValueError("Choose Regular or Bold for the customer card message.")
+        elif value not in FONTS:
+            raise ValueError(f"Choose an available font for {label.lower()}.")
+        values[key] = value
     return values
 
 
@@ -165,7 +171,7 @@ def automatic_acknowledgment(order, sender, buyer_phone=None):
 def render(order, settings, *, calibration=False):
     prefs = validate_settings(settings)
     style = [f"left:{prefs['ticket_offset_x_mm']}mm", f"top:{prefs['ticket_offset_y_mm']}mm",
-             f"--logo-height:{prefs['ticket_logo_height_mm']}mm"]
+             f"--logo-height:{prefs['ticket_logo_height_mm']}mm", f"--message-weight:{prefs['ticket_message_weight']}"]
     for panel in ("shop", "ack", "message"):
         style += [f"--{panel}-font:{FONTS[prefs[f'ticket_{panel}_font']][1]}",
                   f"--{panel}-size:{prefs[f'ticket_{panel}_size']}pt"]
@@ -190,7 +196,6 @@ def render(order, settings, *, calibration=False):
     instructions = field(order.get("delivery_instructions"))
     message = field(order.get("card_message"))
     ack = field(acknowledgment_lines(order.get(ACK_FIELD)))
-    imprint = shop_branding.imprint({**settings, "shop_phone": acknowledgment_lines(settings.get("shop_phone"))})
     return_address = shop_branding.imprint({key: value for key, value in settings.items()
                                             if key not in {"shop_phone", "shop_email", "shop_website"}})
     rows = "".join(item_row(item) for item in order["items"] if not item.get("voided"))
@@ -234,9 +239,9 @@ def render(order, settings, *, calibration=False):
       <div class="card-content"><div class="return-address">{return_address}</div>{destination}</div>
     </section>
     <section class="panel acknowledgment" aria-label="Sympathy acknowledgment card" data-fit="sympathy acknowledgment" data-min-size="10">
-      {f'<div class="card-content"><div class="ack-imprint">{imprint}</div><div class="lines">{ack}</div></div>' if ack else ''}
+      {f'<div class="card-content lines">{ack}</div>' if ack else ''}
     </section>
-    <section class="panel enclosure" aria-label="Enclosure card" data-fit="customer message" data-min-size="8"><div class="card-content lines">{message}</div></section>
+    <section class="panel enclosure" aria-label="Enclosure card" data-fit="customer message" data-min-size="8"><div class="card-content lines">{message.strip()}</div></section>
     <section class="panel store" data-fit="shop copy" data-min-size="10">
       <h2>Shop copy · {reference} · {shop_branding.shop_name(settings)}</h2><p>{order_details}</p>
       {f'<p>{staff}</p>' if staff else ''}
