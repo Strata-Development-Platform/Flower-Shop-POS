@@ -843,6 +843,8 @@ class LocationTest(unittest.TestCase):
                 self.assertEqual(response.text.count('<footer class="site-credits"'), 1)
                 self.assertIn("Strata Development Platform", response.text)
                 self.assertIn('href="https://www.stratadevplatform.com"', response.text)
+                self.assertIn('in conjunction with <strong>The Garden Gate Florist</strong>', response.text)
+                self.assertIn('href="https://www.thegardengateflowershop.com"', response.text)
                 self.assertIn('href="/static/credits-footer.css"', response.text)
                 self.assertNotIn("<!-- site-credits -->", response.text)
         stylesheet = anonymous.get("/static/credits-footer.css")
