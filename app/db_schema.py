@@ -71,11 +71,21 @@ def ensure_proposal_items(cur):
         cur.execute("ALTER TABLE proposal_items ADD COLUMN description TEXT")
 
 
+def ensure_gallery_images(con):
+    con.execute("""CREATE TABLE IF NOT EXISTS gallery_images (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        gallery_id INTEGER, name TEXT, path TEXT,
+        sort INTEGER DEFAULT 0, source TEXT DEFAULT 'clone', created_at TEXT, backup_data BLOB)""")
+    if "backup_data" not in {row[1] for row in con.execute("PRAGMA table_info(gallery_images)")}:
+        con.execute("ALTER TABLE gallery_images ADD COLUMN backup_data BLOB")
+
+
 def initialize(con):
     con.execute(proposal_contracts.SCHEMA.read_text())
     con.execute(address_shortcuts.SCHEMA)
     proposal_images.migrate(con)
     proposal_payments_table(con)
+    ensure_proposal_items(con)
     ensure_standing_orders(con)
     columns = {row[1] for row in con.execute("PRAGMA table_info(orders)")}
     for column, definition in {
@@ -95,3 +105,4 @@ def initialize(con):
     statement_email.migrate(con)
     customer_email.remove_placeholders(con)
     delivery_log.migrate(con)
+    ensure_gallery_images(con)

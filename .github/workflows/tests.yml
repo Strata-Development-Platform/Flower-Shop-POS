@@ -15,6 +15,7 @@ jobs:
       - run: python -m unittest discover -s tests
       - run: |
           node --check app/static/app.js
+          node --check app/static/backup.js
           node --check app/static/terminal-print.js
       - name: Build clean distribution
         run: |

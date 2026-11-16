@@ -12,6 +12,7 @@ import gzip
 import hashlib
 import hmac
 import html as _html
+import io
 import json
 import os
 import re
@@ -39,8 +40,11 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import json_object
+    from . import backup_api, backup_restore
 else:
     import auth_throttle
+    import backup_api
+    import backup_restore
     import db_schema
     import demo
     import order_refunds
@@ -1209,12 +1213,26 @@ def read_settings(con, *, branding=False, location=None, register=None):
     return settings
 
 
-def print_css() -> str:
+def print_css(con) -> str:
+    restored = backup_restore.stored_print_file(con, "css", "layout")
+    if restored is not None:
+        return restored.decode("utf-8")
     global _CSS_INLINE
     if _CSS_INLINE is None:
         cssp = Path(os.environ.get("POS_PRINT_CSS", str(PRINTS / "archived-print.css")))
         _CSS_INLINE = cssp.read_text() if cssp.exists() else ""
     return _CSS_INLINE
+
+
+def original_print(con, print_id, view, *, exists=False):
+    if print_id is None:
+        return None
+    name = f"{print_id}-{view}.html.gz"
+    if backup_restore.managed_originals(con):
+        data = backup_restore.stored_print_file(con, "original", name, exists=exists)
+        return data if exists or data is None else io.BytesIO(data)
+    path = PRINTS / name
+    return path if path.is_file() else None
 
 
 _REMOTE_CSS = re.compile(r"<link[^>]*print\.css[\"'][^>]*>", re.I)
@@ -1281,13 +1299,13 @@ async def print_view(eid: int, view: str, request: Request):
         with closing(get_db()) as con:
             order = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
             print_id = order_numbers.archived_print_id(con, eid)
-            path = PRINTS / f"{print_id}-{view}.html.gz" if print_id is not None else None
+            path = original_print(con, print_id, view)
             if view == "ticket" and order is not None and not order_intake.is_pickup(dict(order)):
                 archived_directions = order_ticket.directions_control({
                     "directions_origin": directions_origin(con, order["fulfillment_location_id"] or 1),
                     "directions_destination": order["shipping_addr_raw"],
                 })
-    if (path is not None and path.exists()
+    if (path is not None
             and (view == "invoice" or order["fulfillment_location_id"] in (None, 1))
             and (view == "invoice" or staff.CURRENT.get().allows("orders", order["fulfillment_location_id"] or 1))):
         with gzip.open(path, "rt", encoding="utf-8", errors="replace") as stream:
@@ -1308,7 +1326,10 @@ async def print_view(eid: int, view: str, request: Request):
             body_tag = re.search(r"<body\b[^>]*>", html, re.IGNORECASE)
             offset = body_tag.end() if body_tag else 0
             html = html[:offset] + toolbar + html[offset:]
-        html = _REMOTE_CSS.sub(lambda _: f"<style>{print_css()}</style>", html, count=1)
+        if _REMOTE_CSS.search(html):
+            with closing(get_db()) as con:
+                css = print_css(con)
+            html = _REMOTE_CSS.sub(lambda _: f"<style>{css}</style>", html, count=1)
         return HTMLResponse(html, headers={"Cache-Control": "private, no-store",
             "Content-Security-Policy": "sandbox allow-modals; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
             "X-Content-Type-Options": "nosniff"})
@@ -1345,7 +1366,7 @@ async def print_index(eid: int, request: Request):
         return redir
     with closing(get_db()) as con:
         print_id = order_numbers.archived_print_id(con, eid)
-        return {**{v: print_id is not None and (PRINTS / f"{print_id}-{v}.html.gz").exists() for v in _PRINT_VIEWS},
+        return {**{v: original_print(con, print_id, v, exists=True) is not None for v in _PRINT_VIEWS},
                 "receipt_enabled": receipt_printing.enabled(read_settings(con, location=branch_id(), register=staff.CURRENT.get().register)),
                 "receipt_status": receipt_printing.status(con, eid)}
 
@@ -3787,13 +3808,6 @@ def _gallery_slug(name):
     return re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
 
 
-def _ensure_gallery_images(con):
-    con.execute("""CREATE TABLE IF NOT EXISTS gallery_images (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        gallery_id INTEGER, name TEXT, path TEXT,
-        sort INTEGER DEFAULT 0, source TEXT DEFAULT 'clone', created_at TEXT)""")
-
-
 @app.get("/api/galleries/{gid}/images")
 async def gallery_images_list(gid: int, request: Request):
     redir = await guard(request)
@@ -3801,10 +3815,6 @@ async def gallery_images_list(gid: int, request: Request):
         return redir
     con = get_rw()
     try:
-        con.execute("""CREATE TABLE IF NOT EXISTS gallery_images (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            gallery_id INTEGER, name TEXT, path TEXT,
-            sort INTEGER DEFAULT 0, source TEXT DEFAULT 'clone', created_at TEXT)""")
         rows = [dict(r) for r in con.execute(
             "SELECT id, gallery_id, name, path, sort FROM gallery_images "
             "WHERE gallery_id = ? ORDER BY sort, id", (gid,))]
@@ -3834,10 +3844,6 @@ async def gallery_images_upload(gid: int, request: Request):
             cleaned.append((up.filename or "image", mime, image))
     con = get_rw()
     try:
-        con.execute("""CREATE TABLE IF NOT EXISTS gallery_images (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            gallery_id INTEGER, name TEXT, path TEXT,
-            sort INTEGER DEFAULT 0, source TEXT DEFAULT 'clone', created_at TEXT)""")
         g = con.execute("SELECT name FROM galleries WHERE id = ?", (gid,)).fetchone()
         if g is None:
             return JSONResponse({"error": "gallery not found"}, 404)
@@ -3868,14 +3874,16 @@ async def gallery_image_file(iid: int, request: Request):
         return redir
     con = get_rw()
     try:
-        r = con.execute("SELECT path FROM gallery_images WHERE id = ?", (iid,)).fetchone()
+        r = con.execute("SELECT path, backup_data FROM gallery_images WHERE id = ?", (iid,)).fetchone()
     finally:
         con.close()
-    if r is None or not os.path.exists(r["path"]):
+    if r is None:
         return JSONResponse({"error": "not found"}, 404)
     try:
-        with open(r["path"], "rb") as source:
-            data = source.read(proposal_images.MAX_IMAGE_BYTES + 1)
+        data = r["backup_data"]
+        if data is None:
+            with open(r["path"], "rb") as source:
+                data = source.read(proposal_images.MAX_IMAGE_BYTES + 1)
         mime, image = await run_in_threadpool(proposal_images.clean_image, base64.b64encode(data).decode("ascii"))
     except (OSError, ValueError):
         return JSONResponse({"error": "Invalid gallery image."}, 404)
@@ -4091,7 +4099,7 @@ async def gallery_images_sort(gid: int, request: Request):
         return JSONResponse({"error": "order (array of image ids) required"}, 400)
     con = get_rw()
     try:
-        _ensure_gallery_images(con)
+        db_schema.ensure_gallery_images(con)
         n = 0
         for sort, iid in enumerate(order):
             iid = int(iid)
@@ -4319,3 +4327,5 @@ statement_email.install(sys.modules[__name__])
 reconciliation.install(sys.modules[__name__])
 
 terminal_print_api.install(sys.modules[__name__])
+
+backup_api.install(sys.modules[__name__])

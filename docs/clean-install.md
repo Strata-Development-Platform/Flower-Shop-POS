@@ -35,6 +35,12 @@ For the public demo, use its own hostname, service account, database and volume.
 
 ## Existing installations and recovery
 
+Owners and administrators can use **Settings → Backup & restore** to download a ZIP of selected POS data and customizations. Select the categories you want, then click **Download backup ZIP**. Store ZIPs in a protected location because they may contain customer, payment, and staff records.
+
+To restore, sign into the receiving installation as an administrator, choose the ZIP, and click **Preview backup**. Select the categories to replace and confirm the replacement. Each selected category is replaced as a unit, and a failed restore rolls back. Download the current categories before replacing them. For a move to a new server, use the same POS version on both servers and finish the new server's initial setup before importing.
+
+Restoring business records signs staff out and preserves sign-in credentials and company roles already on the receiving POS. Staff from another installation are matched by username or added as inactive accounts that an administrator can set up. Restoring shop settings copies printer profiles. Pair printers again on each Windows terminal. Network access mode, staff password hashes, sessions, SMTP passwords, API keys, and the Windows installer ZIP are managed separately. Use a single POS worker during a restore and ensure the reverse proxy allows the ZIP size you intend to upload, up to 1 GiB.
+
 Use SQLite's online backup operation, which includes committed WAL changes. For example, save a backup at a new private path by opening `data/pos.sqlite` with SQLite and running `.backup '/private/backups/pos-YYYY-MM-DD.sqlite'`. Store a separate protected backup of the session key, credential files, configuration and uploaded assets. Check that `PRAGMA integrity_check;` returns `ok` on the backup.
 
 To upgrade, rehearse the new code against a disposable backup first. Verify staff sign-in, order entry, payments, closeout, and printing. Pause live writers, take a fresh backup, and point the tested release at the persistent data. The application applies additive schema updates on first use. For recovery, rehearse the previous release against the pre-upgrade copy. Reconcile any payments or orders recorded since the backup before switching live traffic.

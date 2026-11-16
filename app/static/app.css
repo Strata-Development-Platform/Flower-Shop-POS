@@ -337,3 +337,5 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 #time-dashboard-content { display: grid; gap: .85rem; }
 #timeclock-dialog { width: min(30rem, calc(100% - 2rem)); max-height: calc(100% - 2rem); }
 #timeclock-dialog::backdrop { background: rgba(17, 31, 24, .45); }
+.backup-choice { display:flex; gap:.65rem; align-items:baseline; padding:.35rem 0; }
+.backup-choice small { display:block; color:var(--dim); }

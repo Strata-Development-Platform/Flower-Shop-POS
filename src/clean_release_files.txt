@@ -2,6 +2,9 @@ README.md
 app/address_shortcuts.py
 app/address_suggestions.py
 app/auth_throttle.py
+app/backup_api.py
+app/backup_restore.py
+app/backup_schema.py
 app/customer_accounts.py
 app/customer_email.py
 app/db_schema.py
@@ -39,6 +42,7 @@ app/stage_print_connector.py
 app/statement_email.py
 app/static/app.css
 app/static/app.js
+app/static/backup.js
 app/static/credits-footer.css
 app/static/delivery-log/delivery.css
 app/static/delivery-log/delivery.js

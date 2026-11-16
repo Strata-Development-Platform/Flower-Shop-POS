@@ -1,0 +1,62 @@
+"""Trusted definitions for optional tables restored before first use."""
+
+OPTIONAL = {
+    "customer_account_links": """CREATE TABLE IF NOT EXISTS customer_account_links (
+        customer_id INTEGER PRIMARY KEY REFERENCES customers(customer_id),
+        primary_customer_id INTEGER NOT NULL REFERENCES customers(customer_id),
+        CHECK (customer_id != primary_customer_id)
+    )""",
+    "customer_order_links": """CREATE TABLE IF NOT EXISTS customer_order_links (
+        entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id),
+        customer_id INTEGER NOT NULL REFERENCES customers(customer_id)
+    )""",
+    "deleted_imported_orders": """CREATE TABLE IF NOT EXISTS deleted_imported_orders (source_id INTEGER PRIMARY KEY)""",
+    "imported_late_fee_snapshot": """CREATE TABLE IF NOT EXISTS imported_late_fee_snapshot (
+        id INTEGER PRIMARY KEY CHECK (id=1), as_of TEXT NOT NULL
+    )""",
+    "imported_late_fees": """CREATE TABLE IF NOT EXISTS imported_late_fees (
+        customer_id INTEGER NOT NULL REFERENCES customers(customer_id), charge_date TEXT NOT NULL,
+        remaining_cents INTEGER NOT NULL CHECK(remaining_cents>0), PRIMARY KEY(customer_id,charge_date)
+    )""",
+    "imported_order_ids": """CREATE TABLE IF NOT EXISTS imported_order_ids (entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id), source_id INTEGER NOT NULL)""",
+    "imported_payment_activity": """CREATE TABLE IF NOT EXISTS imported_payment_activity (
+        id INTEGER PRIMARY KEY, source_key TEXT NOT NULL, payment_date TEXT NOT NULL, kind TEXT NOT NULL,
+        amount_cents INTEGER NOT NULL, order_reference TEXT NOT NULL, entity_id INTEGER REFERENCES orders(entity_id),
+        method TEXT NOT NULL, raw TEXT NOT NULL, requires_review INTEGER NOT NULL
+    )""",
+    "imported_payment_snapshot": """CREATE TABLE IF NOT EXISTS imported_payment_snapshot (
+        id INTEGER PRIMARY KEY CHECK (id=1), from_day TEXT NOT NULL, through_day TEXT NOT NULL,
+        source_sha256 TEXT NOT NULL
+    )""",
+    "invoice_tax_reviews": """CREATE TABLE IF NOT EXISTS invoice_tax_reviews (
+        entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id),
+        order_reference TEXT NOT NULL,
+        business_date TEXT NOT NULL,
+        invoice_total_cents INTEGER NOT NULL CHECK (invoice_total_cents >= 0),
+        tax_cents INTEGER NOT NULL CHECK (tax_cents BETWEEN 0 AND invoice_total_cents),
+        source_sha256 TEXT NOT NULL,
+        verified_at TEXT NOT NULL
+    )""",
+    "order_acknowledgments": """CREATE TABLE IF NOT EXISTS order_acknowledgments (
+        entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id), text TEXT NOT NULL
+    )""",
+    "proposal_contracts": """CREATE TABLE IF NOT EXISTS proposal_contracts (
+        proposal_id INTEGER PRIMARY KEY REFERENCES proposals(entity_id), snapshot TEXT NOT NULL
+    )""",
+    "proposal_templates": """CREATE TABLE IF NOT EXISTS proposal_templates (type TEXT PRIMARY KEY, config TEXT NOT NULL)""",
+    "receipt_dispatches": """CREATE TABLE IF NOT EXISTS receipt_dispatches (
+        entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id),
+        status TEXT NOT NULL CHECK (status IN ('pending','sending','sent','uncertain'))
+    )""",
+    "receivable_reviews": """CREATE TABLE IF NOT EXISTS receivable_reviews (
+        entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id),
+        balance_cents INTEGER NOT NULL CHECK (balance_cents >= 0),
+        evidence TEXT NOT NULL,
+        note TEXT NOT NULL,
+        verified_at TEXT NOT NULL,
+        revision INTEGER NOT NULL
+    )""",
+    "shop_print_logo": """CREATE TABLE IF NOT EXISTS shop_print_logo (
+        id INTEGER PRIMARY KEY CHECK (id=1), mime TEXT NOT NULL, data BLOB NOT NULL
+    )""",
+}
