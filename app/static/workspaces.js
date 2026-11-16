@@ -101,7 +101,6 @@ const displayDates = {
   short: new Intl.DateTimeFormat("en-US", {dateStyle: "medium", timeZone: "UTC"}),
   full: new Intl.DateTimeFormat("en-US", {dateStyle: "full", timeZone: "UTC"}),
   localTime: new Intl.DateTimeFormat("en-US", {dateStyle: "medium", timeStyle: "short", timeZone: "UTC"}),
-  shopTime: new Intl.DateTimeFormat("en-US", {dateStyle: "medium", timeStyle: "short", timeZone: "America/New_York"}),
 };
 function dateLabel(value, style = "full", fallback = "—") {
   const raw = String(value ?? "").trim();
@@ -112,12 +111,29 @@ function dateLabel(value, style = "full", fallback = "—") {
   return displayDates[style].format(date);
 }
 
-function dateTimeLabel(value, utc = false) {
+function appTimeZone(location) {
+  const session = typeof activeStaff === "undefined" ? null : activeStaff;
+  return session?.locations?.find(row => row.id === location)?.time_zone || session?.time_zone || "America/New_York";
+}
+
+const timestampFormats = new Map();
+function localTimestamp(instant, zone = appTimeZone(), locale = "en-US") {
+  const key = JSON.stringify([locale, zone]);
+  if (!timestampFormats.has(key)) {
+    const options = {year:"numeric",month:"short",day:"numeric",hour:"numeric",minute:"2-digit",timeZoneName:"short",timeZone:zone};
+    try { timestampFormats.set(key, new Intl.DateTimeFormat(locale, options)); }
+    catch { timestampFormats.set(key, new Intl.DateTimeFormat("en-US", {...options,timeZone:appTimeZone()})); }
+  }
+  return timestampFormats.get(key).format(instant);
+}
+
+function dateTimeLabel(value, utc = false, location) {
   const raw = String(value ?? "").trim();
   if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(raw)) return dateLabel(raw, "short");
   const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
   const stamp = new Date(raw.replace(" ", "T") + (hasZone ? "" : "Z"));
-  return Number.isFinite(stamp.getTime()) ? displayDates[hasZone || utc ? "shopTime" : "localTime"].format(stamp) : raw;
+  if (!Number.isFinite(stamp.getTime())) return raw;
+  return hasZone || utc ? localTimestamp(stamp, appTimeZone(location)) : displayDates.localTime.format(stamp);
 }
 
 function fulfillmentMode(order) {

@@ -801,7 +801,7 @@ async function loadOrders() {
     const prints = ["invoice", "workorder", "ticket"].filter(v => row["has_" + v]);
     html += `<tr data-eid="${row.entity_id}">
       <td><button type="button" class="text-button">${esc(row.increment_id)}</button></td>
-      <td>${esc(dateTimeLabel(row.created_at, row.source === "clone"))}</td>
+      <td>${esc(dateTimeLabel(row.created_at, row.source === "clone", row.selling_location_id ?? 1))}</td>
       <td>${esc(dateLabel(row.delivery_date, "short"))}</td>
       <td>${esc(row.customer_name)}${row.customer_email ? `<div class="sub">${esc(row.customer_email)}</div>` : ""}</td>
       <td>${statusBadge(row.detail_status)}</td>
@@ -976,7 +976,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     ["POS Discount", o.pos_discount], ["Grand Total", bestGrand(o)]]
     .filter(([, v]) => o.financial?.kind !== "Cancelled" && moneyAmount(v) !== null).map(([k, v]) =>
       `<tr class="${k === "Grand Total" ? "grand" : ""}"><td>${k}</td><td class="num">${money(v)}</td></tr>`).join("");
-  const notes = (o.notes || []).map(n => `<div class="note"><span class="who">${esc(n.kind)} · ${esc(dateTimeLabel(n.ts, (n.source ?? o.source) === "clone"))}${n.actor && n.actor !== "archive" ? ` · ${esc(n.actor)}` : ""}</span> ${esc(n.text)}</div>`).join("");
+  const notes = (o.notes || []).map(n => `<div class="note"><span class="who">${esc(n.kind)} · ${esc(dateTimeLabel(n.ts, (n.source ?? o.source) === "clone", o.selling_location_id ?? 1))}${n.actor && n.actor !== "archive" ? ` · ${esc(n.actor)}` : ""}</span> ${esc(n.text)}</div>`).join("");
   const pays = (o.payments || []).map(p => `<div class="note contact-lines">${esc(p.raw || p.method_label || p.method || "Method unavailable")}${moneyAmount(p.amount) !== null ? ` · <b>${money(p.amount)}</b>` : ""}</div>`).join("");
   const financial = o.financial;
   const cancelled = financial?.kind === "Cancelled";
@@ -1083,7 +1083,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
         ${accountingReview ? '<button type="button" class="text-button" data-reconciliation>Open reconciliation in Accounting</button>' : ""}
       </details>
       <div id="audit" class="sub">Loading audit history…</div></section>
-    <section class="sub">Created ${esc(dateTimeLabel(o.created_at, o.source === "clone"))}</section>`;
+    <section class="sub">Created ${esc(dateTimeLabel(o.created_at, o.source === "clone", o.selling_location_id ?? 1))}</section>`;
   $("#back").onclick = goBack;
   if (o.removed) {
     for (const control of $("#view").querySelectorAll("button:not(#back), input, select, textarea")) {
@@ -1234,7 +1234,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   jget(`/api/order/${eid}/audit`).then(d => {
     if (!auditPanel.isConnected) return;
     auditPanel.innerHTML = (d.audit || []).map(a =>
-      `<div class="note"><span class="who">${esc(dateTimeLabel(a.at, true))} · ${esc(a.actor)} · ${esc(a.tbl)}</span>` +
+      `<div class="note"><span class="who">${esc(dateTimeLabel(a.at, true, o.selling_location_id ?? 1))} · ${esc(a.actor)} · ${esc(a.tbl)}</span>` +
       `${esc(a.field)}: ${esc((a.old ?? "—").toString().slice(0, 40))} → ${esc((a.new ?? "").toString().slice(0, 60))}</div>`).join("")
       || "No changes recorded.";
   }).catch(() => {
@@ -2356,7 +2356,7 @@ function financeTable(rows, columns) {
     if (kind === "num" && typeof value === "number") content = esc(formatCount(value));
     if (kind === "miles" && typeof value === "number") content = esc(mileageFormat.format(value));
     if (kind === "date" || kind === "invoice-date") content = esc(dateLabel(value, "short"));
-    if (kind === "timestamp") content = esc(dateTimeLabel(value, true));
+    if (kind === "timestamp") content = esc(dateTimeLabel(value, true, row.location_id ?? row.selling_location_id));
     if (kind === "money") content = esc(financeMoney(value, row.currency || "USD"));
     if (kind === "house-due") content = value === null ? "Unknown" : esc(financeMoney(value));
     if (kind === "order" && row.entity_id != null) {
@@ -3975,7 +3975,7 @@ async function renderGlobalSearch(q) {
   if (!target.isConnected) return;
   const orderRows = d.orders.map(o => `<tr data-eid="${o.entity_id}">
       <td class="num">${esc(o.increment_id)}</td><td>${esc(o.detail_status)}</td>
-      <td>${esc(dateTimeLabel(o.created_at, o.source === "clone"))}</td><td class="num">${financeMoney(o.grand_total)}</td>
+      <td>${esc(dateTimeLabel(o.created_at, o.source === "clone", o.selling_location_id ?? 1))}</td><td class="num">${financeMoney(o.grand_total)}</td>
       <td class="sub">${esc(o.snippet || "")}</td></tr>`).join("");
   const custRows = d.customers.map(c => `<tr data-cid="${c.customer_id}">
       <td>${esc(c.name)}</td><td>${esc(c.email || "")}</td><td>${esc(c.phone || "")}</td></tr>`).join("");

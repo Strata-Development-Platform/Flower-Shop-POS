@@ -99,7 +99,7 @@ def print_sheet(data, period_cards=None):
                   else (weekly["start_day"], weekly["end_day"]))
     cards = data["cards"] if period_cards is None else period_cards
     rows = "".join("<tr>" + "".join(f"<td>{escape(str(value))}</td>" for value in (
-        card["location_name"], fmt(card["visible_start"], card["zone"]), fmt(card["visible_end"], card["zone"]),
+        card["location_name"], fmt(card["visible_start"], card["display_zone"]), fmt(card["visible_end"], card["display_zone"]),
         hours(card["worked"]), hours(card["paid_break"]), hours(card["unpaid_break"]), hours(card["paid"]),
     )) + "</tr>" for card in cards) or '<tr><td colspan="7">No shifts recorded for this range.</td></tr>'
     rates = ", ".join(f'{rate["currency"]} {rate["amount"]} {RATE_LABELS[rate["unit"]]}'

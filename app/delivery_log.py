@@ -235,7 +235,7 @@ def admin_summary(pos):
             WHERE {ACTIVE_DRIVER} ORDER BY a.name COLLATE NOCASE,a.id""")]
         deliveries = [dict(row) for row in con.execute("""SELECT p.entity_id,p.delivered_at,p.recipient,
             p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature,a.name AS driver,
-            o.increment_id,p.note
+            o.increment_id,p.note,coalesce(o.fulfillment_location_id,1) AS location_id
             FROM delivery_log_proof p JOIN orders o USING(entity_id) JOIN staff_accounts a ON a.id=p.driver_id
             ORDER BY p.delivered_at DESC,p.entity_id DESC LIMIT 50""")]
     now = datetime.now(timezone.utc)

@@ -246,6 +246,7 @@ async function renderBranchSettings() {
     try {
       const values = Object.fromEntries(new FormData(event.currentTarget));
       await jpost("/api/location/settings", Object.fromEntries(Object.entries(values).filter(([key,value]) => value !== settings[key].value)));
+      if (values.display_time_zone !== settings.display_time_zone.value) activeStaff = await jget("/api/staff/session");
       toast("Location settings saved");
       await renderBranchSettings();
     } catch (error) { toast(error.message, false); }
@@ -614,7 +615,7 @@ async function bindAccountAdjustment(panel, invoice, refreshAccount) {
   const form = document.createElement("form");
   form.className = "panel";
   form.innerHTML = `<h3>Record an adjustment</h3><label>Type <select name="adjustment" required>
-    ${choices.refundable.map(row => `<option value="${row.id}">Refund ${esc(row.method_label || row.method)} payment · ${money(row.remaining_cents/100)} available · ${esc(dateTimeLabel(row.collected_at, true))}</option>`).join("")}
+    ${choices.refundable.map(row => `<option value="${row.id}">Refund ${esc(row.method_label || row.method)} payment · ${money(row.remaining_cents/100)} available · ${esc(dateTimeLabel(row.collected_at, true, row.location_id))}</option>`).join("")}
     ${choices.can_write_off && invoice.open_balance > 0 ? '<option value="write_off">Write off invoice balance</option>' : ""}</select></label>
     <label>Amount <input name="amount" type="number" min=".01" step=".01" required></label>
     <label>Reason <input name="reason" maxlength="500" required></label><button>Record adjustment</button>`;
@@ -669,10 +670,6 @@ async function renderBranchCloseout() {
   await load();
 }
 
-const deliveryLogTimestamp = new Intl.DateTimeFormat("en-US", {
-  dateStyle: "medium", timeStyle: "short", timeZone: "America/New_York"
-});
-
 async function renderDeliveryLogAdmin() {
   $("#view").innerHTML = `
     ${pageHeading("Delivery Log", "", '<a class="btn secondary" href="/delivery-log" target="_blank" rel="noopener">Open driver screen</a>')}
@@ -710,23 +707,23 @@ async function renderDeliveryLogAdmin() {
       picker.value = drivers.some(driver => String(driver.id) === chosen) ? chosen : "";
       updateRevoke();
       locations.innerHTML = drivers.length ? `<div class="table-scroll"><table class="grid">
-        <thead><tr><th>Driver</th><th>Location status</th><th>Last update (Eastern)</th><th>Map</th></tr></thead>
+        <thead><tr><th>Driver</th><th>Location status</th><th>Last update</th><th>Map</th></tr></thead>
         <tbody>${drivers.map(driver => {
           const map = driver.latitude == null ? "" : "https://www.google.com/maps/search/?api=1&query=" +
             encodeURIComponent(driver.latitude + "," + driver.longitude);
           return `<tr><td>${esc(driver.name)}</td><td>${driver.sharing ? "Sharing now" : map ? "Last known location" : "No location shared"}</td>
-            <td>${driver.recorded_at ? esc(deliveryLogTimestamp.format(new Date(driver.recorded_at))) : "—"}
+            <td>${driver.recorded_at ? esc(dateTimeLabel(driver.recorded_at, true)) : "—"}
               ${driver.accuracy != null ? `<div class="sub">Accuracy ±${Math.round(driver.accuracy)} m</div>` : ""}</td>
             <td>${map ? `<a href="${esc(map)}" target="_blank" rel="noopener noreferrer">Open in Google Maps</a>` : "—"}</td></tr>`;
         }).join("")}</tbody></table></div>` : '<p class="empty-state">Give a staff member the Delivery driver role to get started.</p>';
       proofs.innerHTML = data.deliveries.length ? `<div class="table-scroll"><table class="grid">
-        <thead><tr><th>Order</th><th>Driver</th><th>Delivered (Eastern)</th><th>Received by</th><th>Proof</th><th>Note</th></tr></thead>
+        <thead><tr><th>Order</th><th>Driver</th><th>Delivered</th><th>Received by</th><th>Proof</th><th>Note</th></tr></thead>
         <tbody>${data.deliveries.map(row => {
           const base = "/api/admin/delivery-log/proof/" + row.entity_id;
           const links = [["photo", row.has_photo], ["signature", row.has_signature]].filter(([, exists]) => exists)
             .map(([kind]) => `<a href="${base}/${kind}" target="_blank" rel="noopener">${kind === "photo" ? "Photo" : "Signature"}</a>`);
           return `<tr><td>${esc(row.increment_id)}</td><td>${esc(row.driver)}</td>
-            <td>${esc(deliveryLogTimestamp.format(new Date(row.delivered_at)))}</td>
+            <td>${esc(dateTimeLabel(row.delivered_at, true, row.location_id))}</td>
             <td>${esc(row.recipient || row.shipping_name || "—")}</td><td>${links.join(" · ") || "—"}</td>
             <td>${esc(row.note || "—")}</td></tr>`;
         }).join("")}</tbody></table></div>` : '<p class="empty-state">No deliveries recorded through the Delivery Log yet.</p>';

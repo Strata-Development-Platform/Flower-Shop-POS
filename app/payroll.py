@@ -693,6 +693,7 @@ def overview(db, user, query, now):
     can_manage = {grant: full and location is None and allowed(user, branches, grant) for grant in set(ACTIONS.values()) | {"payroll_export"}}
     result = {"schedules": visible, "schedule": schedule, "period": period, "now": now, "previous": previous,
               "next": following, "locations": scoped, "location": location, "full": full,
+              "display_zone": staff.location_time_zone(db, location if location is not None else user.location),
               "can": can_manage, "admin": user.admin, "policy": setting(db, schedule)}
     if user.admin:
         result["workers"] = tc.rows(db, """SELECT p.worker,a.name,w.external_id,w.overtime_eligible
@@ -709,7 +710,7 @@ def overview(db, user, query, now):
     legacy = tc.rows(db, "SELECT id,kind,generated FROM time_exports WHERE period=? ORDER BY id DESC",
                      (period["id"],)) if full and location is None else []
     start, end = tc.period_times(period, schedule)
-    discrepancies = tc.rows(db, """SELECT c.id,c.worker,c.card,c.started,c.ended,c.reason,a.name
+    discrepancies = tc.rows(db, """SELECT c.id,c.worker,c.card,c.location,c.started,c.ended,c.reason,a.name
         FROM time_corrections c JOIN staff_accounts a ON a.id=c.worker
         WHERE c.schedule=? AND c.status='payroll_review' AND c.started<? AND c.ended>?
           AND (? IS NULL OR c.location=?) ORDER BY c.id""", (schedule["id"], end, start, location, location))
@@ -727,6 +728,14 @@ def overview(db, user, query, now):
     dates = tc.rows(db, """SELECT start_day,end_day,pay_day,closed FROM time_periods
                            WHERE schedule=? AND start_day<=? ORDER BY start_day DESC LIMIT 120""",
                     (schedule["id"], today.isoformat())) if full else []
+    display_zones = {loc["id"]: staff.location_time_zone(db, loc["id"]) for loc in scoped}
+    for item in discrepancies:
+        item["display_zone"] = display_zones.get(item.pop("location"), result["display_zone"])
+    card_locations = dict(db.execute("SELECT id,location FROM time_cards WHERE schedule=? AND started<? AND coalesce(ended,?)>?",
+                                     (schedule["id"], end, now, start)))
+    for worker in captured["workers"]:
+        for card in worker["cards"]:
+            card["display_zone"] = display_zones.get(card_locations.get(card["id"]), result["display_zone"])
     has_exports = bool(run and db.execute("SELECT 1 FROM payroll_exports WHERE run=?", (run["id"],)).fetchone())
     return {**result, "captured": captured, "run": {k: v for k, v in run.items() if k != "snapshot"} if run else None,
             "has_exports": has_exports,

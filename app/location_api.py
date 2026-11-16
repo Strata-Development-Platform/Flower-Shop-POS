@@ -11,9 +11,10 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import order_refunds
+    from . import local_time, order_refunds
     from . import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
 else:
+    import local_time
     import order_refunds
     import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
 
@@ -46,7 +47,9 @@ def install(pos):
             return denied
         u = user()
         with closing(pos.get_db()) as con:
-            locations = staff.available_locations(con, u.id, u.company_role)
+            locations = [{**loc, "time_zone": staff.location_time_zone(con, loc["id"])}
+                         for loc in staff.available_locations(con, u.id, u.company_role)]
+            time_zone = staff.location_time_zone(con, u.location)
             display = staff.display_preferences(con, u.id)
             registers = [dict(row) for row in con.execute("SELECT id,name FROM registers WHERE location_id=? AND active=1 ORDER BY id", (u.location,))]
         permissions = sorted(permission for permission in set().union(*staff.ROLE_PERMISSIONS.values(), staff.EXTRA_PERMISSIONS)
@@ -54,7 +57,7 @@ def install(pos):
                              and any(permission in grants for grants in u.grants.values()))
         return {"name": u.name, "admin": u.admin, "owner": u.company_role == "owner", "location": u.location,
                 "locations": locations, "register": u.register, "registers": registers, "permissions": permissions, "company_reports": u.admin or u.company_role == "bookkeeper",
-                "display": display}
+                "display": display, "time_zone": time_zone}
 
     @app.post("/api/staff/display")
     async def save_display_preferences(request: Request):
@@ -273,7 +276,7 @@ def install(pos):
             return error(str(exc))
         return {"ok": True, "id": target}
 
-    manager_keys = {"shop_addr1", "shop_addr2", "shop_phone", "hours"} | delivery_routing.SETTINGS.keys()
+    manager_keys = {"shop_addr1", "shop_addr2", "shop_phone", "hours", "display_time_zone"} | delivery_routing.SETTINGS.keys()
     admin_keys = manager_keys | pos.CHECKOUT_SETTINGS.keys() | receipt_printing.SETTINGS.keys() | {"manager_discount_limit", "manager_refund_limit"}
 
     @app.api_route("/api/location/settings", methods=["GET", "POST"])
@@ -287,7 +290,8 @@ def install(pos):
         if request.method == "GET":
             with closing(pos.get_db()) as con:
                 values = pos.read_settings(con, location=location)
-            defaults = {**pos.SETTING_DEFAULTS, "hours": ("", "Business hours", "text"),
+                values["display_time_zone"] = values["time_zone"]
+            defaults = {**pos.SETTING_DEFAULTS, "display_time_zone": ("", "Local time zone (IANA)", "text"), "hours": ("", "Business hours", "text"),
                         "manager_discount_limit": ("", "Manager discount limit per order ($)", "money"),
                         "manager_refund_limit": ("", "Manager refund limit per collection ($)", "money")}
             return {key: {"value": values.get(key, defaults.get(key, ("",))[0]),
@@ -303,6 +307,8 @@ def install(pos):
                 values[key] = value.strip()
             for key in values.keys() & {"tax_delivery", "credit_card_fee_enabled", "delivery_distance_enabled", "receipt_cut"}:
                 values[key] = order_pricing.checkbox(values[key])
+            if "display_time_zone" in values:
+                values["display_time_zone"] = local_time.zone_name(values["display_time_zone"])
             if "tax_rate" in values:
                 values["tax_rate"] = str(order_pricing.rate(values["tax_rate"], "Sales tax rate"))
             for key in ("manager_discount_limit", "manager_refund_limit"):

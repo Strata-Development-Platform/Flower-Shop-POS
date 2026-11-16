@@ -1222,6 +1222,7 @@ def read_settings(con, *, branding=False, location=None, register=None):
             settings["shop_name"] = row["name"]
     if register is not None:
         settings.update(staff.register_settings(con, register, location))
+    settings["time_zone"] = staff.location_time_zone(con, location)
     if branding:
         settings["has_shop_logo"] = shop_branding.logo_exists(con)
     return settings
@@ -2500,7 +2501,7 @@ async def global_search(request: Request):
     con = get_db()
     try:
         orders = [dict(r) for r in con.execute(
-            """SELECT entity_id, increment_id, detail_status, created_at, source, grand_total,
+            """SELECT entity_id, increment_id, detail_status, created_at, source, grand_total, selling_location_id,
                       substr(card_message,1,80) AS snippet
                FROM orders WHERE (increment_id LIKE ? OR customer_name LIKE ? OR card_message LIKE ?)
                  AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)

@@ -87,7 +87,7 @@ async function bindBackupSettings(panel) {
     try {
       const result = await upload("/preview");
       digest = result.digest;
-      const created = new Date(result.created_at).toLocaleString();
+      const created = dateTimeLabel(result.created_at, true);
       form.querySelector("[data-created]").textContent = `Backup created ${created}.`;
       form.querySelector("[data-categories]").innerHTML = categoryFields(result.categories, false);
       preview.hidden = false;

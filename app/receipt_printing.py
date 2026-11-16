@@ -13,9 +13,10 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 if __package__:
     from .financials import cents
-    from . import order_intake, print_contacts, shop_branding
+    from . import local_time, order_intake, print_contacts, shop_branding
 else:
     from financials import cents
+    import local_time
     import print_contacts
     import order_intake
     import shop_branding
@@ -114,6 +115,7 @@ def browser_receipt(settings, *, order=None, activity=None):
                                     order.get("payment_method_print") or order.get("payment_method"))
         items = ""
         if finance["kind"] == "Account payment":
+            day = local_time.timestamp_label(order.get("created_at"), settings.get("time_zone", local_time.DEFAULT_ZONE)) or day
             amounts = [("Total payment", finance["paid"])]
         else:
             rows = []
@@ -215,7 +217,7 @@ def format_receipt(printer, settings, order=None, *, copy=False, cash_drawer=Fal
         payment = order["account_payment"]
         add("HOUSE-ACCOUNT PAYMENT", center=True)
         add(f"Payment #{order['collection_id']}")
-        add(order.get("created_at"))
+        add(local_time.timestamp_label(order.get("created_at"), settings.get("time_zone", local_time.DEFAULT_ZONE)))
         add(payment["name"])
         for row in payment["allocations"]:
             amount_line(f"Invoice {row['increment_id']}", row["cents"] / 100)
