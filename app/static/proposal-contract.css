@@ -1,0 +1,90 @@
+@page { size: letter; margin: .55in; }
+* { box-sizing: border-box; }
+body { margin: 0; color: #1c2721; background: #edf2ef; font: 11pt/1.45 Arial, sans-serif; }
+.print-bar { padding: 12px; text-align: center; }
+.print-bar button { background: #28664f; color: white; border: 0; border-radius: 6px; padding: 9px 16px; cursor: pointer; font: inherit; }
+.contract { --accent: #30614e; max-width: 8.5in; margin: 0 auto 24px; padding: .45in; background: white; overflow-wrap: anywhere; }
+.contract header { border-bottom: 2px solid var(--accent); padding-bottom: .14in; }
+.contract h1, .contract h2, .contract h3 { line-height: 1.2; }
+.contract h1 { color: var(--accent); margin: 0; font-size: 25pt; }
+.contract h2 { margin: 5px 0; font-size: 16pt; }
+.contract h3 { color: var(--accent); margin: .14in 0 .06in; break-after: avoid; }
+.contract .shop-logo { max-width: 1.45in; max-height: .6in; object-fit: contain; }
+.contract .shop-name { font-weight: bold; }
+.contract.wedding { --accent: #754a58; }
+.wedding header { text-align: center; border-bottom-style: double; border-bottom-width: 4px; }
+.wedding h1, .wedding h2 { font-family: Georgia, serif; }
+.contract.corporate { --accent: #244d69; }
+.corporate header { padding: .08in .18in; border-left: 5px solid var(--accent); }
+.lines { white-space: pre-wrap; }
+.event-info, .signatures { display: flex; gap: .2in; }
+.event-info > section, .signatures > div { flex: 1; }
+.event-info, .amounts, .signatures, tr { break-inside: avoid; }
+table { width: 100%; border-collapse: collapse; margin-bottom: .1in; }
+th, td { border-bottom: 1px solid #bac7be; padding: 3px 6px; text-align: right; }
+th:first-child, td:first-child { text-align: left; }
+.amounts { margin-left: auto; max-width: 3.25in; }
+.amounts > div { display: flex; justify-content: space-between; padding: 2px 6px; }
+.amounts > div:last-child { border-top: 1px solid var(--accent); font-weight: bold; }
+.signatures { margin-top: .5in; }
+.signatures > div { border-top: 1px solid #34463b; padding-top: 4px; }
+.proposal-cover { border: 1px solid currentColor; min-height: 8in; margin-bottom: .4in; padding: .45in;
+  display: grid; grid-template-rows: 1fr auto; align-items: center; text-align: center; }
+.proposal-cover p:first-child { text-transform: uppercase; letter-spacing: .08em; }
+.proposal-cover footer { font-size: 9pt; }
+.item-description { color: #49574f; font-size: 9pt; margin-top: 2px; }
+.worksheet td:last-child, .worksheet th:last-child { text-align: left; width: 46%; white-space: pre-wrap; }
+.shopping-list ul { padding-inline-start: .2in; }
+.client-copy { --tint: #eef4ed; --ink: #203a2b; }
+.client-copy header { display: grid; grid-template-columns: 1fr minmax(0, 1.65fr); gap: .24in;
+  align-items: end; padding: .25in; border: 0; border-top: 5px solid var(--accent); background: var(--tint); }
+.client-copy .imprint { font-size: 9pt; }
+.client-copy .proposal-reference { margin: 0 0 .09in; color: var(--ink); font-size: 8pt;
+  font-weight: bold; letter-spacing: .085em; text-transform: uppercase; }
+.client-copy .proposal-title h2 { color: var(--ink); font-weight: normal; }
+.client-copy .event-info { margin: .16in 0 .24in; padding: .02in .15in .13in; border-bottom: 1px solid var(--accent); }
+.client-copy .event-info h3 { font-size: 9pt; letter-spacing: .045em; text-transform: uppercase; }
+.client-copy thead, .client-copy .amounts { background: var(--tint); }
+.proposal-deposit { border-left: 2px solid var(--accent); margin: .18in 0; padding: .04in .15in; }
+.proposal-deposit dl { margin: .06in 0; break-inside: avoid; }
+.proposal-deposit dl > div { display: flex; gap: .12in; }
+.proposal-deposit dd { margin: 0; font-weight: bold; }
+.proposal-deposit p { margin: .08in 0; }
+.proposal-reference-images { margin-top: .28in; }
+.proposal-reference-images figure { margin: 0 0 .22in; break-inside: avoid; }
+.proposal-reference-images img { display: block; max-width: 100%; max-height: 7.2in; width: auto; height: auto; object-fit: contain; }
+.proposal-reference-images figcaption { margin-top: .06in; }
+.client-copy .amounts { padding: .06in .09in; border-bottom: 2px solid var(--accent); }
+.client-copy.wedding { --accent: #78485a; --tint: #f8f0f3; --ink: #573144; }
+.client-copy.wedding header { display: block; text-align: center; border: double var(--accent); border-width: 4px 0; }
+.wedding .proposal-title { margin-top: .15in; }
+.wedding .proposal-cover { background: #fcf7f8; border: 6px double var(--accent); color: var(--ink); }
+.wedding .proposal-cover h1 { font-size: 38pt; }
+.wedding .proposal-cover h2 { font-size: 21pt; font-weight: normal; }
+.wedding .proposal-cover footer { border-top: 1px solid var(--accent); padding-top: .18in; }
+.client-copy.dinner { --accent: #845227; --tint: #fbf0e2; --ink: #593818; }
+.client-copy.dinner header { grid-template-columns: minmax(0, 1.7fr) 1fr; border: 2px solid var(--accent); border-left-width: 8px; }
+.dinner .proposal-title { grid-column: 1; grid-row: 1; }
+.dinner .imprint { grid-column: 2; grid-row: 1; text-align: right; }
+.dinner .proposal-title h1 { font: bold 28pt/1.1 Georgia, serif; }
+.dinner .event-info { background: var(--tint); border-bottom: 0; }
+.client-copy.corporate { --tint: #ebf2f7; --ink: #203e55; }
+@media screen and (max-width: 540px) {
+  .client-copy header, .client-copy.dinner header { display: block; padding: .18in; }
+  .dinner .imprint { text-align: left; }
+  .client-copy .proposal-title { margin-top: .12in; }
+  .contract { padding: .2in; }
+  .wedding .proposal-cover { min-height: 60vh; }
+  .client-copy .event-info { flex-wrap: wrap; }
+}
+@media print {
+  body { background: white; }
+  .print-bar { display: none; }
+  .contract { padding: 0; margin: 0; }
+  .proposal-cover { min-height: 9.6in; margin: 0; break-after: page; }
+  .client-copy { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  .client-copy header { break-inside: avoid; }
+  .proposal-reference-images { break-before: page; margin-top: 0; }
+}
+
+.contact-address { font-style: normal; overflow-wrap: anywhere; }

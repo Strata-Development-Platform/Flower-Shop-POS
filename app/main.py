@@ -1,0 +1,4321 @@
+#!/usr/bin/env python3
+"""Flower Shop POS — point of sale and operations for flower shops.
+
+Phase 2: read serving (orders grid, order detail, prints, reports, customers,
+billing, catalog). Phase 3: write model — new order entry, status workflow,
+notes, corrections, voided lines (struck through, never deleted), all
+audit-logged with version snapshots; archived values never destroyed.
+"""
+import asyncio
+import base64
+import gzip
+import hashlib
+import hmac
+import html as _html
+import json
+import os
+import re
+import secrets
+import sqlite3
+import time
+from collections import Counter
+from contextlib import asynccontextmanager, closing, suppress
+from datetime import datetime, timezone
+from decimal import DecimalException
+from pathlib import Path
+from functools import lru_cache
+from logging import getLogger
+from threading import Lock
+import sys
+from urllib.parse import quote
+from uuid import uuid4
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
+
+if __package__:
+    from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
+                   receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
+    from .request_payloads import json_object
+else:
+    import auth_throttle
+    import db_schema
+    import demo
+    import order_refunds
+    import address_shortcuts
+    import address_suggestions
+    import customer_accounts
+    import customer_email
+    import delivery_log
+    import delivery_routing
+    import financials
+    import imported_payments
+    import fsn
+    import google_keys
+    import network_access
+    import order_designers
+    import order_intake
+    import order_numbers
+    import order_pricing
+    import order_prints
+    import order_ticket
+    import payment_type_report
+    import payment_types
+    import print_contacts
+    import proposal_contracts
+    import proposal_images
+    import reconciliation
+    import receipt_printing
+    import receivables
+    import shop_branding
+    import smtp_relay
+    import staff
+    import statement_email
+    import terminal_print_api
+    import terminal_print_profiles
+    import terminal_print_queue
+    import location_api
+    import timeclock
+    import timeclock_api
+    from request_payloads import json_object
+
+APP = Path(__file__).resolve().parent
+CREDITS_FOOTER = (APP / "templates" / "credits-footer.html").read_text(encoding="utf-8")
+DB = os.environ.get("POS_DB", str(APP.parent / "pos.sqlite"))
+DEMO_MODE = os.environ.get("POS_DEMO") == "1"
+PRINTS = Path(os.environ.get("POS_PRINTS", str(Path(DB).resolve().parent / "print-archive")))
+HASH_FILE = Path(os.environ.get("POS_HASH", str(APP / "auth.key")))
+SECRET_FILE = Path(os.environ.get("POS_SECRET", str(APP / "secret.key")))
+INITIAL_PASSWORD_FILE = Path(os.environ.get("POS_INITIAL_PASSWORD_FILE", str(SECRET_FILE.with_name("initial-admin-password"))))
+SMTP_PASSWORD_FILE = Path(os.environ.get("POS_SMTP_PASSWORD_FILE", str(SECRET_FILE.with_name("smtp-password"))))
+GOOGLE_KEYS_DIR = Path(os.environ.get("POS_GOOGLE_KEYS_DIR", str(SECRET_FILE.with_name("google-keys"))))
+COOKIE = "pos_session"
+LOGGER = getLogger(__name__)
+SESSION_TTL = 7 * 24 * 3600
+
+ARGON_HASH = HASH_FILE.read_text().strip() if HASH_FILE.exists() else None
+if not SECRET_FILE.exists():
+    SECRET_FILE.write_bytes(secrets.token_hex(32).encode())
+    os.chmod(SECRET_FILE, 0o600)
+SECRET = SECRET_FILE.read_bytes()
+
+MONEY_RE = re.compile(r"-?[\d,]+\.?\d*")
+
+ORDER_COLS = [
+    "entity_id", "increment_id", "channel_suffix", "status", "detail_status",
+    "created_at", "updated_at", "order_date_disp", "delivery_date", "delivery_date_disp",
+    "delivery_status", "delivery_type", "order_type_code", "order_type",
+    "customer_id", "customer_group", "customer_name", "customer_email", "guest_email_key",
+    "billing_name", "shipping_name", "billing_addr_raw", "shipping_addr_raw",
+    "shipping_information", "store_name", "currency", "payment_method", "payment_method_print",
+    "print_status", "fsn_type", "fsn_id", "fsn_number", "fsn_status",
+    "event", "event_reminder_status", "event_reminder_email_sent",
+    "event_reminder_sms_status", "event_reminder_sms_send_date",
+    "employee", "designer", "occasion", "ticket_printed", "printed_on",
+    "has_ticket", "has_invoice", "has_workorder", "delivery_instructions", "card_message",
+    "sender_lines", "sender_email", "sender_text", "recipient_lines", "recipient_email",
+    "recipient_text", "cash_amount", "subtotal", "delivery_charge", "cc_fee", "tax",
+    "wire_out_fee", "pos_discount", "grand_total", "base_grand_total", "total_paid",
+    "total_refunded", "actions_view_href",
+    "report_tax_rate", "tax_reported", "tips", "gift_card", "product_markup",
+    "nontaxable_delivery", "product_total_reported", "grand_total_reported",
+    "source", "selling_location_id", "fulfillment_location_id", "register_id", "house_account_due_date",
+    "estimated_round_trip_miles", "pickup_time",
+]
+INSERT_ORDER_SQL = (
+    "INSERT INTO orders (%s) VALUES (%s)"
+    % (", ".join(ORDER_COLS), ", ".join("?" for _ in ORDER_COLS))
+)
+
+CORRECTABLE = {"delivery_instructions", "card_message", "delivery_date", "pickup_time", "pickup_schedule",
+               "billing_addr_raw", "shipping_addr_raw", "sender_text", "recipient_text",
+               "sender_email", "recipient_email", "occasion", "sender_lines", "recipient_lines"}
+
+STATUSES_DEFAULT = "Order Received|In Progress|Ready for Delivery|Out for Delivery|Taken/Delivered|Cancelled"
+
+CHECKOUT_SETTINGS = {
+    "tax_rate": ("7.00", "Shop sales tax rate (%)", "percent"),
+    "tax_delivery": ("0", "Apply shop sales tax to delivery charges", "bool"),
+    "credit_card_fee_enabled": ("0", "Charge a credit-card fee", "bool"),
+    "credit_card_fee_rate": ("0.00", "Credit-card fee (%)", "percent"),
+}
+SETTING_DEFAULTS = {**CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ticket.SETTINGS,
+                    **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS,
+                    network_access.KEY: (network_access.default_mode(), "Network access", "text"),
+                    fsn.SETTING: ("0", "Enable Flower Shop Network", "bool")}
+
+_PRINT_VIEWS = ("invoice", "workorder", "ticket")
+_CSS_INLINE = None
+
+
+def get_db():
+    con = sqlite3.connect(f"file:{DB}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def get_rw():
+    con = sqlite3.connect(DB)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA foreign_keys=ON")
+    return con
+
+
+def now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def money(v):
+    if v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return round(float(v), 2)
+    s = str(v).strip()
+    if not s:
+        return None
+    m = MONEY_RE.search(s.replace("%", ""))
+    if not m:
+        return None
+    try:
+        return round(float(m.group(0).replace(",", "")), 2)
+    except ValueError:
+        return None
+
+
+def money2(v) -> float:
+    if v is None:
+        return 0.0
+    if isinstance(v, (int, float)):
+        return round(float(v), 2)
+    m = MONEY_RE.search(str(v))
+    if not m:
+        return 0.0
+    return round(float(m.group(0).replace(",", "")), 2)
+
+
+def norm_email(e):
+    e = (customer_email.without_placeholder(e) or "").strip().lower()
+    return e or None
+
+
+def jdump(o):
+    return json.dumps(o, ensure_ascii=False) if o is not None else None
+
+
+def esc(s):
+    return _html.escape(str(s or ""))
+
+
+def audit(con, tbl, row_id, field, old, new, actor=None, at=None):
+    con.execute(
+        "INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+        (at or now_iso(), actor or staff.actor(), tbl, str(row_id), field,
+         None if old is None else str(old), None if new is None else str(new)))
+
+
+def customer_address(profile):
+    city_state = ", ".join(str(profile[key]).strip() for key in ("city", "state") if profile.get(key))
+    locality = " ".join(str(value).strip() for value in (city_state, profile.get("zip")) if value)
+    address = "\n".join(str(value).strip() for value in (profile.get("street"), locality) if value)
+    return address or profile.get("billing_raw")
+
+
+def directions_origin(con, location=None):
+    settings = read_settings(con, location=location)
+    try:
+        return delivery_routing.shop_address(settings)
+    except ValueError:
+        return None
+
+
+def create_customer_record(con, profile):
+    cid = int(con.execute("SELECT COALESCE(MAX(customer_id),0) FROM customers").fetchone()[0]) + 1
+    con.execute("INSERT INTO customers(customer_id,name,email,phone,street,city,state,zip,company,country,source) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,'clone')",
+                (cid, profile.get("name"), norm_email(profile.get("email")), profile.get("phone"),
+                 profile.get("street"), profile.get("city"), profile.get("state"), profile.get("zip"),
+                 profile.get("company"), profile.get("country")))
+    if profile.get("street"):
+        con.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw,street,city,state,zip) "
+                    "VALUES ('customer',?,'billing',?,?,?,?,?)",
+                    (str(cid), customer_address(profile), profile.get("street"), profile.get("city"),
+                     profile.get("state"), profile.get("zip")))
+    audit(con, "customers", cid, "customer", None, profile.get("name"))
+    return cid
+
+
+def snapshot_order(con, eid):
+    o = dict(con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone())
+    o[order_ticket.ACK_FIELD] = order_ticket.saved_acknowledgment(con, eid)
+    o["items"] = [dict(r) for r in con.execute(
+        "SELECT * FROM order_items WHERE entity_id=? ORDER BY line_no", (eid,))]
+    return o
+
+
+def save_version(con, eid, actor, kind):
+    con.execute(
+        "INSERT INTO order_versions(entity_id,at,actor,kind,snapshot) VALUES (?,?,?,?,?)",
+        (eid, now_iso(), actor, kind, jdump(snapshot_order(con, eid))))
+
+
+def branch_id():
+    user = staff.CURRENT.get()
+    return user.location if user else 1
+
+
+def record_location(con, table, field, pk, value):
+    row = con.execute(f"SELECT coalesce({field},1) FROM {table} WHERE {pk}=?", (value,)).fetchone()
+    return row[0] if row else None
+
+
+def authorize_request(request, user):
+    action = request.scope["endpoint"].__name__
+    permission = staff.ROUTES.get(action, "admin")
+    values = request.path_params
+    with closing(get_db()) as con:
+        if action == "deliveries_day" and request.query_params.get("all") == "1" and user.allows("orders"):
+            return True
+        if "eid" in values:
+            eid = values["eid"]
+            field = "selling_location_id"
+            if permission == "production" or action in {"assign_delivery", "update_stop_instructions", "preview_transfer", "transfer_fulfillment"}:
+                field = "fulfillment_location_id"
+            if action == "print_view" and values.get("view") in {"workorder", "ticket"}:
+                field = "fulfillment_location_id"
+            if action == "driver_outcome":
+                return staff.authorized(user, permission)
+            if action in {"collect_invoice", "invoice_for_collection"}:
+                return user.location is not None and (user.allows("collect") or
+                    action == "invoice_for_collection" and staff.authorized(user, "invoice_adjustment"))
+            if action == "record_checkout_refund":
+                permission = "refund_collection"
+            if action in {"collection_adjustments", "adjust_invoice"}:
+                return staff.authorized(user, permission)
+            location = record_location(con, "orders", field, "entity_id", eid)
+            if location is None:
+                return user.admin
+            if permission == "reconcile":
+                return user.location in (None, location) and staff.authorized(user, permission)
+            if action == "print_view" and field == "fulfillment_location_id":
+                return (user.allows("production", location) or user.allows("orders", location)) and (
+                    user.location == location or user.admin and user.location is None)
+            if action == "print_view":
+                permission = "orders"
+        elif "pid" in values:
+            location = record_location(con, "proposals", "location_id", "entity_id", values["pid"])
+            if location is None:
+                return user.admin
+        elif "sid" in values:
+            location = record_location(con, "standing_orders", "location_id", "id", values["sid"])
+            if location is None:
+                return user.admin
+        else:
+            if action == "api_financial_report" and request.path_params.get("name") in {
+                "flagged-for-review", "imported-payments", "accounts-receivable"
+            }:
+                return user.admin or user.company_role == "bookkeeper"
+            return staff.authorized(user, permission)
+    if user.location is not None and location != user.location:
+        return False
+    if user.location is None and not user.admin and permission not in {"reports", "account_history"}:
+        return False
+    if permission == "event_payments":
+        return user.allows("events", location) and user.allows("sell", location)
+    return user.allows(permission, location)
+
+
+async def guard(request):
+    user = staff.CURRENT.get()
+    if user:
+        expected = request.headers.get("x-pos-location")
+        if expected is not None and expected != (str(user.location) if user.location is not None else "all"):
+            return JSONResponse({"error": "The active location changed. Reload the POS."}, 409)
+        expected_register = request.headers.get("x-pos-register")
+        if expected_register is not None and expected_register != (str(user.register) if user.register is not None else "none"):
+            return JSONResponse({"error": "The active register changed. Reload the POS."}, 409)
+        if await run_in_threadpool(authorize_request, request, user):
+            return None
+        return JSONResponse({"error": "Access denied for this role or location."}, 403)
+    url = quote(str(request.url.path), safe="/")
+    return RedirectResponse(f"/login?next={url}" if url != "/" else "/login", 303)
+
+
+def with_credits(page):
+    return page.replace("<!-- site-credits -->", CREDITS_FOOTER)
+
+
+LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Flower Shop POS</title>
+<link rel="stylesheet" href="/static/credits-footer.css">
+<style>
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;background:#15171c;color:#dde0e6;display:flex;
+flex-direction:column;min-height:100vh;margin:0;--credits-background:#15171c;--credits-border:#3a3f4b;
+--credits-text:#b6bdc7;--credits-name:#eef0f4;--credits-link:#9bd8ba}
+.auth-main{flex:1;display:grid;place-items:center;padding:1rem}
+form{background:#1e2128;padding:clamp(1rem,5vw,2.5rem);border-radius:12px;
+box-shadow:0 8px 30px #0008;display:grid;gap:1rem;width:min(100%,26rem);min-width:0}
+h1{font-size:1.1rem;margin:0}label{display:grid;gap:.3rem;min-width:0}
+input{width:100%;min-width:0;background:#15171c;color:inherit;border:1px solid #3a3f4b;border-radius:8px;padding:.6rem;font-size:1rem}
+button{background:#3d7a5f;color:#fff;border:0;border-radius:8px;padding:.6rem;font-size:1rem;cursor:pointer}
+.err{color:#ff8080;font-size:.85rem;min-height:1em}</style></head><body><main class="auth-main">
+<form method="post" action="/login"><h1>Flower Shop POS</h1>
+<label>Username <input name="username" autocomplete="username" autofocus required></label>
+<label>Password <input type="password" name="password" autocomplete="current-password" required></label><div class="err">%%ERR%%</div>
+<button>Sign in</button></form></main><!-- site-credits --></body></html>"""
+
+def sweep_terminal_print_jobs():
+    try:
+        with closing(get_rw()) as con, con:
+            if con.execute("SELECT 1 FROM sqlite_master WHERE name='terminal_print_jobs'").fetchone() is None:
+                return
+            con.execute("BEGIN IMMEDIATE")
+            terminal_print_queue.sweep(con)
+    except sqlite3.Error:
+        LOGGER.warning("Could not clear expired terminal print jobs.")
+
+
+@asynccontextmanager
+async def app_lifespan(_app):
+    async def printer_cleanup():
+        while True:
+            await run_in_threadpool(sweep_terminal_print_jobs)
+            await asyncio.sleep(30)
+
+    cleanup = asyncio.create_task(printer_cleanup())
+    try:
+        yield
+    finally:
+        cleanup.cancel()
+        with suppress(asyncio.CancelledError):
+            await cleanup
+
+
+app = FastAPI(title="Flower Shop POS", docs_url=None, redoc_url=None, openapi_url=None, lifespan=app_lifespan)
+
+NETWORK_SETUP_PATH = "/setup/network"
+PASSWORD_CHANGE_PATH = "/password/change"
+NETWORK_SETUP_PAGE = APP / "templates" / "network-setup.html"
+
+
+def saved_access_mode():
+    with closing(get_db()) as con:
+        row = con.execute("SELECT value FROM settings WHERE key=?", (network_access.KEY,)).fetchone()
+    return row["value"] if row else None
+
+
+def request_on_lan(request):
+    return bool(request.client and network_access.is_local(request.client.host))
+
+
+def access_mode_error(request, mode):
+    if mode not in (network_access.HTTPS, network_access.LAN_HTTP):
+        return "Choose a supported network access mode.", 400
+    if mode == network_access.LAN_HTTP and not request_on_lan(request):
+        return "Choose local network mode from the shop’s network.", 403
+    if mode == network_access.HTTPS and request.url.scheme != "https":
+        return "Open the POS over HTTPS before requiring it.", 400
+    return None
+
+
+_migration_lock = Lock()
+
+
+@lru_cache(maxsize=4)
+def initialize_locations(path):
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        db_schema.initialize(con)
+        if DEMO_MODE:
+            demo.prepare(con)
+            return
+        owner_id = staff.seed_owner(con, INITIAL_PASSWORD_FILE, ARGON_HASH)
+        if owner_id is not None:
+            audit(con, "staff_accounts", owner_id, "created", None, "initial owner")
+            if not ARGON_HASH:
+                LOGGER.info("Initial POS administrator password is in %s", INITIAL_PASSWORD_FILE)
+
+
+def current_staff(token):
+    with closing(get_db()) as con:
+        return staff.session(con, token)
+
+
+@app.middleware("http")
+async def staff_context(request: Request, call_next):
+    if request.url.path.startswith("/static/"):
+        return await call_next(request)
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        origin = request.headers.get("origin")
+        if request.headers.get("sec-fetch-site") == "cross-site" or (origin and origin != str(request.base_url).rstrip("/")):
+            return JSONResponse({"error": "Submit this request from the POS."}, 403)
+    def prepare():
+        with _migration_lock:
+            initialize_locations(DB)
+        return current_staff(request.cookies.get(COOKIE))
+    user = await run_in_threadpool(prepare)
+    if request.url.path == delivery_log.ROOT or request.url.path.startswith(delivery_log.ROOT + "/"):
+        user = None
+    token = staff.CURRENT.set(user)
+    try:
+        if user and user.must_change_password and request.url.path not in {PASSWORD_CHANGE_PATH, "/login", "/logout"}:
+            if request.url.path.startswith("/api/"):
+                response = JSONResponse({"error": "Change your temporary password before using the POS.",
+                                         "password_change_url": PASSWORD_CHANGE_PATH}, 403)
+            else:
+                response = RedirectResponse(PASSWORD_CHANGE_PATH, 303)
+        else:
+            response = await call_next(request)
+        response.headers.setdefault("Cache-Control", "private, no-store")
+        return response
+    finally:
+        staff.CURRENT.reset(token)
+
+
+@app.middleware("http")
+async def enforce_access_mode(request: Request, call_next):
+    saved = await run_in_threadpool(saved_access_mode)
+    mode = network_access.default_mode() if saved is None else network_access.mode({network_access.KEY: saved})
+    request.state.access_mode = mode
+    request.state.network_setup_pending = saved is None
+    on_lan = request_on_lan(request)
+    over_https = request.url.scheme == "https"
+    access_allowed = on_lan if mode == network_access.LAN_HTTP else over_https
+    if (request.url.path == delivery_log.ROOT or request.url.path.startswith(delivery_log.ROOT + "/")) and not over_https:
+        return PlainTextResponse("Open the Delivery Log using its HTTPS address.", 403)
+    # Before a mode is saved, only the setup page can cross the default policy.
+    setup_route = request.url.path == NETWORK_SETUP_PATH
+    landing_page = request.method == "GET" and request.url.path in ("/", "/login")
+    if saved is None and (setup_route or landing_page):
+        if not (over_https or on_lan):
+            return PlainTextResponse("Open the POS using its HTTPS address.", 403)
+        if setup_route:
+            return await call_next(request)
+        return RedirectResponse(NETWORK_SETUP_PATH, 303, headers={"Cache-Control": "no-store"})
+    if not access_allowed:
+        message = ("The POS is available on the shop's local network." if mode == network_access.LAN_HTTP
+                   else "Open the POS using its HTTPS address.")
+        return PlainTextResponse(message, 403)
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def enforce_demo_mode(request: Request, call_next):
+    if request.url.path.startswith("/static/") and not DEMO_MODE:
+        return await call_next(request)
+    def database_is_demo():
+        with closing(get_db()) as con:
+            return demo.marked(con)
+    try:
+        marked = await run_in_threadpool(database_is_demo)
+    except sqlite3.Error:
+        return PlainTextResponse("Initialize the POS database before starting the service.", 503)
+    if marked != DEMO_MODE:
+        return PlainTextResponse("This database does not match the configured POS mode.", 503)
+    if DEMO_MODE:
+        if not demo.allowed(request.method, request.url.path):
+            return JSONResponse({"error": "This public demo allows viewing sample records only."}, 403)
+        if request.url.path.startswith("/print/") and request.query_params.get("format") == "original":
+            return JSONResponse({"error": "Archived documents are unavailable in the demo."}, 403)
+    return await call_next(request)
+
+
+def network_setup_page(request, error="", status=200):
+    content = NETWORK_SETUP_PAGE.read_text(encoding="utf-8")
+    content = content.replace("%%HTTPS_DISABLED%%", "disabled" if request.url.scheme != "https" else "")
+    content = content.replace("%%LAN_DISABLED%%", "disabled" if not request_on_lan(request) else "")
+    content = content.replace("%%ERROR%%", f'<p class="error" role="alert">{esc(error)}</p>' if error else "")
+    return HTMLResponse(with_credits(content), status_code=status, headers={
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "frame-ancestors 'none'; form-action 'self'",
+    })
+
+
+def save_initial_network_mode(mode):
+    with closing(get_rw()) as con, con:
+        _, label, kind = SETTING_DEFAULTS[network_access.KEY]
+        result = con.execute(
+            "INSERT INTO settings(key,value,label,kind) VALUES (?,?,?,?) ON CONFLICT(key) DO NOTHING",
+            (network_access.KEY, mode, label, kind))
+        if not result.rowcount:
+            return False
+        audit(con, "settings", network_access.KEY, network_access.KEY, None, mode)
+        return True
+
+
+def set_session_cookie(response, request, token, ttl=SESSION_TTL):
+    response.set_cookie(COOKIE, token, max_age=ttl, httponly=True,
+                        secure=request.url.scheme == "https", samesite="lax")
+    return response
+
+
+@app.get(NETWORK_SETUP_PATH)
+async def network_setup_form(request: Request):
+    if not request.state.network_setup_pending:
+        return RedirectResponse("/login", 303)
+    return network_setup_page(request)
+
+
+@app.post(NETWORK_SETUP_PATH)
+async def network_setup_save(request: Request):
+    if not request.state.network_setup_pending:
+        return RedirectResponse("/login", 303)
+    if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
+        return network_setup_page(request, "Too many attempts. Try again later.", 429)
+    form = await request.form()
+    mode = form.get("access_mode")
+    if error := access_mode_error(request, mode):
+        return network_setup_page(request, *error)
+    account = await run_in_threadpool(verify_staff_credentials, form.get("username"), form.get("password"))
+    if not account or account["company_role"] not in {"owner", "admin"}:
+        await asyncio.sleep(1.5)
+        return network_setup_page(request, "Enter the owner or administrator credentials.", 401)
+    await run_in_threadpool(save_initial_network_mode, mode)
+    return RedirectResponse("/login", 303)
+
+
+def account_page(page, error="", status=200):
+    return HTMLResponse(with_credits(page.replace("%%ERR%%", esc(error))), status,
+                        headers={"Content-Security-Policy": "frame-ancestors 'none'; form-action 'self'"})
+
+
+@app.get("/login")
+async def login_form(request: Request):
+    user = staff.CURRENT.get()
+    if user:
+        return RedirectResponse(PASSWORD_CHANGE_PATH if user.must_change_password else "/", 303)
+    if DEMO_MODE:
+        return account_page(LOGIN_PAGE[:LOGIN_PAGE.index('<form method="post"')] +
+                            '<form method="post" action="/demo/start"><h1>Flower Shop POS Demo</h1>'
+                            '<p>Explore fictional orders, customers, and reports in this read-only demo.</p>'
+                            '<button>Open demo</button></form></main></body></html>')
+    return account_page(LOGIN_PAGE)
+
+
+def verify_staff_credentials(username, password):
+    with closing(get_db()) as con:
+        return staff.authenticate(con, username, password)
+
+
+def reserve_auth_attempt(client):
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        return auth_throttle.reserve(con, client)
+
+
+def login_staff(form):
+    account = verify_staff_credentials(form.get("username"), form.get("password"))
+    if not account:
+        return None
+    ttl = staff.TEMPORARY_SESSION_TTL if account["must_change_password"] else SESSION_TTL
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        current = con.execute("SELECT password_hash FROM staff_accounts WHERE id=? AND active=1",
+                              (account["id"],)).fetchone()
+        if not current or current["password_hash"] != account["password_hash"]:
+            return None
+        return staff.new_session(con, account["id"], ttl), ttl
+
+
+@app.post("/demo/start")
+async def start_demo(request: Request):
+    if not DEMO_MODE:
+        return Response(status_code=404)
+    if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
+        return PlainTextResponse("Too many attempts. Try again later.", 429)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        token = staff.new_session(con, demo.visitor_id(con), demo.SESSION_TTL)
+    return set_session_cookie(RedirectResponse("/", 303), request, token, demo.SESSION_TTL)
+
+
+@app.post("/login")
+async def login(request: Request):
+    if request.state.network_setup_pending:
+        return RedirectResponse(NETWORK_SETUP_PATH, 303)
+    if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
+        return account_page(LOGIN_PAGE, "Too many attempts. Try again later.", 429)
+    session = await run_in_threadpool(login_staff, await request.form())
+    if not session:
+        await asyncio.sleep(1.5)
+        return account_page(LOGIN_PAGE, "Sign-in details were incorrect.", 401)
+    token, ttl = session
+    destination = PASSWORD_CHANGE_PATH if ttl == staff.TEMPORARY_SESSION_TTL else "/"
+    return set_session_cookie(RedirectResponse(destination, 303), request, token, ttl)
+
+
+PASSWORD_CHANGE_PAGE = LOGIN_PAGE[:LOGIN_PAGE.index('<form method="post"')] + """
+<form method="post" action="/password/change">
+  <h1>Change your temporary password</h1>
+  <p>Choose a new password before opening the POS.</p>
+  <label>Temporary password <input name="current_password" type="password" autocomplete="current-password" required></label>
+  <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+  <label>Confirm new password <input name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+  <div class="err" role="alert">%%ERR%%</div>
+  <button>Change password and continue</button>
+  <button type="submit" formaction="/logout" formnovalidate>Sign out</button>
+</form></main><!-- site-credits --></body></html>"""
+
+
+def update_staff_password(user, current_password, password, *, temporary_only=False):
+    staff.validate_identity(user.username, user.name, password)
+    account = verify_staff_credentials(user.username, current_password)
+    if not account or account["id"] != user.id:
+        raise ValueError("Current password is incorrect.")
+    if password == current_password:
+        raise ValueError("Choose a password different from your current password.")
+    if temporary_only and not account["must_change_password"]:
+        raise ValueError("The temporary password has already been changed. Sign in again.")
+    password_hash = staff.PASSWORDS.hash(password)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        updated = con.execute("""UPDATE staff_accounts SET password_hash=?,must_change_password=0
+                                 WHERE id=? AND active=1 AND password_hash=?""",
+                              (password_hash, user.id, account["password_hash"]))
+        if not updated.rowcount:
+            raise ValueError("The account changed. Sign in again.")
+        con.execute("DELETE FROM staff_sessions WHERE staff_id=?", (user.id,))
+        audit(con, "staff_accounts", user.id, "password_changed", None, True)
+        return staff.new_session(con, user.id, SESSION_TTL, location=user.location, register=user.register)
+
+
+@app.get(PASSWORD_CHANGE_PATH)
+async def password_change_form(request: Request):
+    user = staff.CURRENT.get()
+    if not user or not user.must_change_password:
+        return RedirectResponse("/" if user else "/login", 303)
+    return account_page(PASSWORD_CHANGE_PAGE)
+
+
+@app.post(PASSWORD_CHANGE_PATH)
+async def password_change(request: Request):
+    user = staff.CURRENT.get()
+    if not user or not user.must_change_password:
+        return RedirectResponse("/" if user else "/login", 303)
+    form = await request.form()
+    password = form.get("password") or ""
+    if password != form.get("confirmation"):
+        return account_page(PASSWORD_CHANGE_PAGE, "The new passwords do not match.", 400)
+    try:
+        token = await run_in_threadpool(update_staff_password, user, form.get("current_password"), password, temporary_only=True)
+    except ValueError as exc:
+        return account_page(PASSWORD_CHANGE_PAGE, str(exc), 400)
+    if user.company_role == "owner" and user.username == staff.BOOTSTRAP_USERNAME and not ARGON_HASH:
+        try:
+            INITIAL_PASSWORD_FILE.unlink(missing_ok=True)
+        except OSError:
+            LOGGER.warning("Could not remove the expired POS initial password file.")
+    return set_session_cookie(RedirectResponse("/", 303), request, token)
+
+
+@app.post("/logout")
+async def logout(request: Request):
+    if staff.CURRENT.get():
+        with closing(get_rw()) as con, con:
+            con.execute("DELETE FROM staff_sessions WHERE digest=?", (staff.digest(request.cookies[COOKIE]),))
+    resp = RedirectResponse("/login", 303)
+    resp.delete_cookie(COOKIE)
+    return resp
+
+
+# ------------------------------------------------------------- read APIs ----
+@app.get("/api/orders")
+async def api_orders(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    p = request.query_params
+    sql = ("SELECT entity_id, increment_id, channel_suffix, detail_status, created_at, "
+           "delivery_date, customer_name, customer_email, order_type, employee, designer, "
+           "CASE WHEN source = 'clone' THEN COALESCE(pos_cents(grand_total),pos_cents(base_grand_total)) "
+           "ELSE COALESCE(pos_cents(base_grand_total),pos_cents(grand_total)) END / 100.0 AS grand_total, "
+           "selling_location_id, fulfillment_location_id, payment_method_print, has_invoice, has_ticket, has_workorder, source "
+           "FROM orders WHERE 1=1")
+    args = []
+    if branch_id() is not None:
+        sql += " AND coalesce(selling_location_id,1)=?"
+        args.append(branch_id())
+    if p.get("status"):
+        sql += " AND detail_status = ?"
+        args.append(p["status"])
+    if p.get("type"):
+        sql += " AND order_type = ?"
+        args.append(p["type"])
+    if p.get("channel"):
+        sql += " AND channel_suffix = ?"
+        args.append(p["channel"])
+    if p.get("employee"):
+        sql += " AND employee = ?"
+        args.append(p["employee"])
+    if p.get("designer"):
+        sql += " AND designer = ?"
+        args.append(p["designer"])
+    if p.get("date_from"):
+        sql += " AND created_at >= ?"
+        args.append(p["date_from"])
+    if p.get("date_to"):
+        sql += " AND created_at < date(?, '+1 day')"
+        args.append(p["date_to"])
+    if p.get("q"):
+        like = f"%{p['q']}%"
+        sql += " AND (increment_id LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR card_message LIKE ?)"
+        args += [like, like, like, like]
+    sort_map = {"order": "CAST(substr(increment_id,1,11) AS INTEGER)", "created": "created_at",
+                "delivery": "delivery_date", "customer": "customer_name COLLATE NOCASE",
+                "status": "detail_status", "type": "order_type", "total": "grand_total",
+                "employee": "employee COLLATE NOCASE", "designer": "designer COLLATE NOCASE"}
+    sort = sort_map.get(p.get("sort", "order"), sort_map["order"])
+    direction = "ASC" if (p.get("dir") or "").upper() == "ASC" else "DESC"
+    try:
+        page = max(1, int(p.get("page", 1)))
+        size = min(250, max(5, int(p.get("pageSize", 50))))
+    except ValueError:
+        page, size = 1, 50
+    con = get_db()
+    try:
+        con.create_function("pos_cents", 1, financials.cents, deterministic=True)
+        total = con.execute("SELECT COUNT(*) FROM orders WHERE 1=1" + sql[sql.index("WHERE 1=1") + len("WHERE 1=1"):], args).fetchone()[0]
+        rows = [dict(r) for r in con.execute(
+            sql + f" ORDER BY {sort} {direction} NULLS LAST LIMIT {size} OFFSET {(page-1)*size}", args)]
+    finally:
+        con.close()
+    return {"total": total, "page": page, "pageSize": size, "rows": rows}
+
+
+@app.get("/api/filters")
+async def api_filters(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        one = lambda sql: [r[0] for r in con.execute(sql) if r[0] is not None]
+        return {"statuses": one("SELECT DISTINCT detail_status FROM orders ORDER BY 1"),
+                "types": one("SELECT DISTINCT order_type FROM orders ORDER BY 1"),
+                "employees": one("SELECT DISTINCT employee FROM orders WHERE employee IS NOT NULL ORDER BY 1"),
+                "designers": one("SELECT DISTINCT designer FROM orders WHERE designer IS NOT NULL ORDER BY 1"),
+                "channels": one("SELECT DISTINCT channel_suffix FROM orders ORDER BY 1")}
+    finally:
+        con.close()
+
+
+@app.get("/api/order/{eid}")
+async def api_order(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    return await run_in_threadpool(order_detail, eid)
+
+
+def order_detail(eid):
+    con = get_db()
+    try:
+        con.execute("BEGIN")
+        o = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
+        if o is None:
+            return JSONResponse({"error": "not found"}, 404)
+        out = dict(o)
+        out[order_ticket.ACK_FIELD] = order_ticket.saved_acknowledgment(con, eid)
+        ledger = financials.OrderLedger(con, entity_id=eid)
+        entry = ledger.entries[eid]
+        out["financial"] = financials.public_money(financials.ledger_record(entry))
+        if entry["source"] != "clone" and entry["flags"]:
+            issues = reconciliation.Issues(con, ledger, entity_id=eid).for_order(entry)
+            out["financial"]["resolved_flags"] = [issue["flag"] for issue in issues if issue["outcome"] == "resolved"]
+        if entry["house"] and entry["included"] and entry["kind"] == "Invoice" and entry["invoice_total"] > 0:
+            invoice = receivables.Receivables(con, financials.OrderLedger(con)).invoice(eid)
+            if invoice:
+                amounts = {"due": invoice["open_balance"], "collections": invoice["collected"],
+                           "written_off": invoice["written_off"]}
+                out["financial"].update({key: value / 100 if value is not None else None for key, value in amounts.items()})
+                out["financial"]["balance_verified"] = invoice["verified_at"] is not None
+        out["can_link_customer"] = not con.execute(
+            "SELECT 1 FROM customers WHERE customer_id=?", (o["customer_id"],)).fetchone()
+        assigned_id = customer_accounts.order_links(con).get(eid)
+        if assigned_id is not None:
+            primary_id = customer_accounts.links(con).get(assigned_id, assigned_id)
+            buyer = con.execute("SELECT customer_id,name FROM customers WHERE customer_id=?", (primary_id,)).fetchone()
+            out["linked_customer"] = dict(buyer) if buyer else None
+        billing_customer_id = (out.get("linked_customer") or {}).get("customer_id", o["customer_id"])
+        buyer = con.execute("SELECT company,phone FROM customers WHERE customer_id=?", (billing_customer_id,)).fetchone()
+        out["billing_company"] = buyer["company"] if buyer else None
+        out["contact_display"] = {}
+        pickup = order_intake.is_pickup(out)
+        out["pickup_schedule"] = order_intake.pickup_schedule(out) if pickup else None
+        for role in (("sender",) if pickup else ("sender", "recipient")):
+            contact = print_contacts.order_contact(out, role)
+            out["contact_display"][role] = "\n".join(contact.postal + contact.channels)
+            if role == "sender" and not out[order_ticket.ACK_FIELD]:
+                acknowledgment = order_ticket.automatic_acknowledgment(out, contact, buyer["phone"] if buyer else None)
+                if acknowledgment:
+                    out[order_ticket.ACK_FIELD] = acknowledgment
+                    out["sympathy_acknowledgment_automatic"] = True
+        out["items"] = [dict(r) for r in con.execute(
+            "SELECT line_no,name,variant,category,sku,product_id,qty,price,subtotal,tax,"
+            "discount,row_total,catalog_price,voided FROM order_items WHERE entity_id=? ORDER BY line_no", (eid,))]
+        out["notes"] = [dict(r) for r in con.execute(
+            "SELECT ts,kind,text,actor,source FROM notes WHERE entity_id=? ORDER BY source<>'archive',id", (eid,))]
+        out["payments"] = [{**row, "method_label": payment_types.label(con, row["method"])} for row in con.execute(
+            "SELECT method,amount,raw,note FROM payments WHERE entity_id=? ORDER BY id", (eid,))]
+        user = staff.CURRENT.get()
+        out["checkout_refundable"] = []
+        if user and user.location and user.register and user.allows("refund_collection") and not financials.is_cancelled(o["status"], o["detail_status"]):
+            out["checkout_refundable"] = [
+                {**row, "label": payment_types.label(con, row["method"])}
+                for row in order_refunds.refundable(con, eid, user.location)
+            ]
+        out["addresses"] = [dict(r) for r in con.execute(
+            "SELECT kind,raw,street,city,state,zip FROM addresses WHERE owner_kind='order' AND owner_id=?",
+            (str(eid),))]
+        out["directions_origin"] = directions_origin(con, out["fulfillment_location_id"] or 1)
+        out["directions_destination"] = None if pickup else (out["shipping_addr_raw"] or "").strip() or None
+        out["audit"] = [dict(r) for r in con.execute(
+            "SELECT at,actor,tbl,row_id,field,old,new FROM audit_log WHERE tbl='orders' AND row_id=? ORDER BY id DESC",
+            (str(eid),))]
+        out["versions"] = [dict(r) for r in con.execute(
+            "SELECT at,actor,kind FROM order_versions WHERE entity_id=? ORDER BY id DESC", (eid,))]
+        return out
+    finally:
+        con.close()
+
+
+@app.get("/api/order/{eid}/audit")
+async def order_audit(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        a = [dict(r) for r in con.execute(
+            "SELECT at,actor,tbl,row_id,field,old,new FROM audit_log WHERE tbl='orders' AND row_id=? ORDER BY id DESC",
+            (str(eid),))]
+        v = [dict(r) for r in con.execute(
+            "SELECT at,actor,kind FROM order_versions WHERE entity_id=? ORDER BY id DESC", (eid,))]
+    finally:
+        con.close()
+    return {"audit": a, "versions": v}
+
+
+@app.get("/api/billing")
+async def api_billing(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        return financials.vendor_history(con)
+    finally:
+        con.close()
+
+
+CATALOG_FIELDS = "fn_id,sku,name,price,cost,category"
+
+
+@app.get("/api/catalog")
+async def api_catalog(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    params = request.query_params
+    query = (params.get("q") or "").strip()
+    category = (params.get("category") or "").strip()
+    clauses, args = [], []
+    if category:
+        clauses.append("COALESCE(NULLIF(category,''),'(none)') = ?")
+        args.append(category)
+    if query:
+        clauses.append("(name LIKE ? OR sku LIKE ? OR category LIKE ?)")
+        args.extend([f"%{query}%"] * 3)
+    where = " WHERE " + " AND ".join(clauses) if clauses else ""
+    sort = " ORDER BY name COLLATE NOCASE, sku, rowid"
+    with closing(get_db()) as con:
+        if "page" not in params:
+            return [dict(r) for r in con.execute(f"SELECT {CATALOG_FIELDS} FROM catalog{where}{sort} LIMIT 100", args)]
+        try:
+            page = max(1, int(params["page"]))
+        except ValueError:
+            return JSONResponse({"error": "Choose a valid catalog page."}, 400)
+        con.execute("BEGIN")
+        total = con.execute(f"SELECT count(*) FROM catalog{where}", args).fetchone()[0]
+        size = 50
+        page = min(page, max(1, (total + size - 1) // size))
+        rows = [dict(r) for r in con.execute(
+            f"SELECT rowid AS id,{CATALOG_FIELDS} FROM catalog{where}{sort} LIMIT ? OFFSET ?",
+            (*args, size, (page - 1) * size))]
+    return {"rows": rows, "total": total, "page": page, "pageSize": size}
+
+
+def catalog_fields(body):
+    if not isinstance(body, dict):
+        raise ValueError("Send the product details.")
+    read_text = proposal_contracts.text
+    if body.get("price") is None or not str(body["price"]).strip():
+        raise ValueError("Enter a product price.")
+    price = float(order_pricing.amount(body["price"], "Price"))
+    cost = body.get("cost")
+    return {"sku": read_text(body.get("sku"), "Product SKU", 120, required=True),
+            "name": read_text(body.get("name"), "Product name", 240, required=True),
+            "price": price,
+            "cost": float(order_pricing.amount(cost, "Cost")) if cost is not None and str(cost).strip() else None,
+            "category": read_text(body.get("category"), "Category", 120) or None}
+
+
+@app.post("/api/catalog")
+async def create_catalog_product(request: Request):
+    return await save_catalog_product(request)
+
+
+@app.put("/api/catalog/products/{product_row}")
+async def edit_catalog_product(product_row: int, request: Request):
+    return await save_catalog_product(request, product_row)
+
+
+async def save_catalog_product(request, product_row=None):
+    redir = await guard(request)
+    if redir:
+        return redir
+    try:
+        body = await request.json()
+        product = catalog_fields(body)
+        if product_row is not None and any(
+            field not in body or (body[field] is not None and not isinstance(body[field], str))
+            for field in ("original_sku", "original_fn_id")
+        ):
+            raise ValueError("Reload the catalog and choose a product to edit.")
+    except (ValueError, DecimalException) as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        old = None
+        if product_row is not None:
+            old = con.execute(f"SELECT {CATALOG_FIELDS} FROM catalog WHERE rowid=? AND sku IS ? AND fn_id IS ?",
+                              (product_row, body.get("original_sku"), body.get("original_fn_id"))).fetchone()
+            if old is None:
+                return JSONResponse({"error": "This product changed or was deleted. Reload the catalog and try again."}, 409)
+        if con.execute("SELECT 1 FROM catalog WHERE sku=? COLLATE NOCASE AND (? IS NULL OR rowid<>?)",
+                       (product["sku"], product_row, product_row)).fetchone():
+            return JSONResponse({"error": "A product with this SKU already exists."}, 409)
+        values = (product["sku"], product["name"], product["price"], product["cost"], product["category"])
+        if old is None:
+            product["fn_id"] = "pos-" + uuid4().hex
+            con.execute("INSERT INTO catalog(sku,name,price,cost,category,fn_id) VALUES (?,?,?,?,?,?)",
+                        (*values, product["fn_id"]))
+        else:
+            product["fn_id"] = old["fn_id"]
+            con.execute("UPDATE catalog SET sku=?,name=?,price=?,cost=?,category=? WHERE rowid=?",
+                        (*values, product_row))
+        audit(con, "catalog", product["sku"], "product", jdump(dict(old)) if old else None, jdump(product))
+    return {"ok": True, "product": product}
+
+
+@app.post("/api/catalog/delete")
+async def delete_catalog_products(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    try:
+        body = await request.json()
+    except ValueError:
+        return JSONResponse({"error": "Select products to delete."}, 400)
+    selected = body.get("products") if isinstance(body, dict) else None
+    if not isinstance(selected, list) or not selected:
+        return JSONResponse({"error": "Select products to delete."}, 400)
+    keys = {}
+    for entry in selected:
+        if (not isinstance(entry, dict) or type(entry.get("id")) is not int or
+                not -(2**63) <= entry["id"] < 2**63 or
+                any(field not in entry or (entry[field] is not None and not isinstance(entry[field], str))
+                    for field in ("sku", "fn_id"))):
+            return JSONResponse({"error": "Select valid products to delete."}, 400)
+        keys[entry["id"]] = (entry["sku"], entry["fn_id"])
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        products = []
+        for row_id, identity in keys.items():
+            row = con.execute(f"SELECT rowid AS id,{CATALOG_FIELDS} FROM catalog WHERE rowid=? AND sku IS ? AND fn_id IS ?",
+                              (row_id, *identity)).fetchone()
+            if row is None:
+                return JSONResponse({"error": "A selected product changed or was deleted. Reload the catalog and select again."}, 409)
+            products.append(dict(row))
+        con.executemany("DELETE FROM catalog WHERE rowid=?", ((product["id"],) for product in products))
+        for product in products:
+            audit(con, "catalog", product["sku"], "delete", jdump(product), None)
+    return {"ok": True, "deleted": len(products)}
+
+
+@app.get("/api/customers/search")
+async def customer_search(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    term = request.query_params.get("q") or ""
+    with closing(get_db()) as con:
+        accounts = customer_accounts.Accounts(con)
+        matches = []
+        for key, profile in accounts.search(term, registered_only=True)[:10]:
+            billing = customer_address(profile)
+            shipping = (profile.get("shipping_raw") or "").strip()
+            delivery = shipping or (billing if profile.get("street") else profile.get("billing_raw"))
+            matches.append({**{field: profile.get(field) for field in
+                               ("customer_id", "name", "email", "phone", "street", "city", "state", "zip", "country", "company")},
+                            "account_key": key, "billing_address": billing,
+                            "delivery_address": (delivery or "").strip() or None})
+        return matches
+
+
+def customer_history(params, *, key=None, cid=None):
+    with closing(get_db()) as con:
+        con.execute("BEGIN")
+        ledger = financials.OrderLedger(con)
+        report = receivables.Receivables(con, ledger)
+        accounts = report.accounts
+        for entries in accounts.orders.values():
+            for i, entry in enumerate(entries):
+                if entry["house_account_due_date"] and (invoice := report.invoice(entry["entity_id"])):
+                    entries[i] = {**entry, "due": invoice["open_balance"]}
+        if key and key.startswith("customer:") and key.removeprefix("customer:").isdecimal():
+            cid = int(key.removeprefix("customer:"))
+        if cid is not None:
+            key = customer_accounts.account_key(accounts.aliases.get(cid, cid))
+        if key is not None:
+            detail = accounts.detail(key, params)
+            if detail is None:
+                return JSONResponse({"error": "Customer account not found."}, 404)
+            summary, invoices = report.customer_summary(key)
+            detail["house_account"] = summary
+            for row in detail["history"]["rows"]:
+                invoice = invoices.get(row["entity_id"])
+                if invoice is not None:
+                    row["house_account_due"] = financials.public_money(invoice)["open_balance"]
+            return detail
+        rows = accounts.search(params.get("q") or "")
+        page = financials.page_rows([{"key": key, "profile": profile} for key, profile in rows], params)
+        page["rows"] = [accounts.list_row(row["key"], row["profile"]) for row in page["rows"]]
+        for row in page["rows"]:
+            account_key = row["account_key"]
+            totals = report.account_totals(account_key, report.open_invoices(account_key))
+            balance = financials.public_money(totals)["open_balance"]
+            row.update(known_due=balance, house_account_due=balance)
+        return page
+
+
+def commonly_ordered_items(cid):
+    with closing(get_db()) as con:
+        con.execute("BEGIN")
+        ledger = financials.OrderLedger(con)
+        accounts = customer_accounts.Accounts(con, ledger)
+        key = customer_accounts.account_key(accounts.aliases.get(cid, cid))
+        if key not in accounts.profiles:
+            return JSONResponse({"error": "Customer account not found."}, 404)
+        return {"rows": accounts.commonly_ordered(key, ledger)}
+
+
+@app.get("/api/customers/{cid}/commonly-ordered")
+async def api_commonly_ordered(cid: int, request: Request):
+    redir = await guard(request)
+    return redir or await run_in_threadpool(commonly_ordered_items, cid)
+
+
+@app.get("/api/customers")
+async def api_customers(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    return await run_in_threadpool(customer_history, request.query_params)
+
+
+@app.get("/api/customer-account")
+async def api_customer_account(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    return await run_in_threadpool(customer_history, request.query_params,
+                                   key=request.query_params.get("key") or "")
+
+
+@app.get("/api/customer/{cid}")
+async def api_customer(cid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    return await run_in_threadpool(customer_history, request.query_params, cid=cid)
+
+
+@app.post("/api/customer/{cid}/link-profile")
+async def link_customer_profile(cid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    try:
+        duplicate_id = int(body["customer_id"])
+    except (KeyError, TypeError, ValueError):
+        return JSONResponse({"error": "Choose the duplicate customer profile."}, 400)
+    with closing(get_rw()) as con:
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            primary, duplicate = customer_accounts.merge(con, cid, duplicate_id)
+        except LookupError as exc:
+            return JSONResponse({"error": str(exc)}, 404)
+        if duplicate is not None:
+            audit(con, "customer_account_links", duplicate, "primary_customer_id", None, primary)
+        con.commit()
+    return {"ok": True, "account_key": customer_accounts.account_key(primary)}
+
+
+@app.post("/api/order/{eid}/link-customer")
+async def link_order_customer(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    try:
+        customer_id = int(body["customer_id"])
+    except (KeyError, TypeError, ValueError):
+        return JSONResponse({"error": "Choose an existing customer."}, 400)
+    with closing(get_rw()) as con:
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            primary, previous = customer_accounts.link_order(con, eid, customer_id)
+        except LookupError as exc:
+            return JSONResponse({"error": str(exc)}, 404)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 409)
+        if primary != previous:
+            audit(con, "customer_order_links", eid, "customer_id", previous, primary)
+        con.commit()
+    return {"ok": True, "account_key": customer_accounts.account_key(primary)}
+
+
+# --------------------------------------------------------------- prints -----
+
+def read_settings(con, *, branding=False, location=None, register=None):
+    settings = dict(con.execute("SELECT key,value FROM settings"))
+    if location is not None:
+        if location != 1:
+            for key in ("shop_addr1", "shop_addr2", "shop_phone", "receipt_address", "receipt_queue"):
+                settings.pop(key, None)
+            settings["receipt_mode"] = "disabled"
+        settings.update(staff.location_settings(con, location))
+        row = con.execute("SELECT name FROM locations WHERE id=?", (location,)).fetchone()
+        if row and location != 1:
+            settings["shop_name"] = row["name"]
+    if register is not None:
+        settings.update(staff.register_settings(con, register, location))
+    if branding:
+        settings["has_shop_logo"] = shop_branding.logo_exists(con)
+    return settings
+
+
+def print_css() -> str:
+    global _CSS_INLINE
+    if _CSS_INLINE is None:
+        cssp = Path(os.environ.get("POS_PRINT_CSS", str(PRINTS / "archived-print.css")))
+        _CSS_INLINE = cssp.read_text() if cssp.exists() else ""
+    return _CSS_INLINE
+
+
+_REMOTE_CSS = re.compile(r"<link[^>]*print\.css[\"'][^>]*>", re.I)
+
+
+@app.get("/print/ticket-test")
+async def print_ticket_test(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_db()) as con:
+        return HTMLResponse(order_ticket.calibration_ticket(read_settings(con, branding=True)))
+
+
+@app.get("/print/imported-payments/{source_key}")
+async def print_imported_payment(source_key: str, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_db()) as con:
+        row = imported_payments.payment_record(con, source_key)
+        if row is None:
+            return JSONResponse({"error": "Verified invoice payment record not found."}, 404)
+        settings = read_settings(con, branding=True)
+    return HTMLResponse(receipt_printing.browser_receipt(settings, activity=dict(row)),
+                        headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/print/proposal-template/{layout}")
+async def preview_proposal_template(layout: str, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    if layout not in proposal_contracts.LAYOUTS:
+        return JSONResponse({"error": "Proposal layout not found."}, 404)
+    with closing(get_db()) as con:
+        return HTMLResponse(proposal_contracts.sample_contract(layout, read_settings(con, branding=True)),
+                            headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/print/{eid}/{view}")
+async def print_view(eid: int, view: str, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    if view == "receipt":
+        order = await run_in_threadpool(order_detail, eid)
+        if isinstance(order, Response):
+            return order
+        finance = order["financial"]
+        if not finance["included"] or finance["kind"] not in receipt_printing.POSTED_KINDS:
+            return JSONResponse({"error": "A receipt requires a posted order or account payment."}, 409)
+        with closing(get_db()) as con:
+            settings = read_settings(con, branding=True, location=order["selling_location_id"] or 1)
+        return HTMLResponse(receipt_printing.browser_receipt(settings, order=order),
+                            headers={"Cache-Control": "private, no-store"})
+    if view not in _PRINT_VIEWS:
+        return JSONResponse({"error": "view must be invoice|workorder|ticket"}, 400)
+    print_format = request.query_params.get("format")
+    archived = print_format != "current" if view == "ticket" else print_format == "original"
+    path = None
+    archived_directions = ""
+    if archived:
+        with closing(get_db()) as con:
+            order = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
+            print_id = order_numbers.archived_print_id(con, eid)
+            path = PRINTS / f"{print_id}-{view}.html.gz" if print_id is not None else None
+            if view == "ticket" and order is not None and not order_intake.is_pickup(dict(order)):
+                archived_directions = order_ticket.directions_control({
+                    "directions_origin": directions_origin(con, order["fulfillment_location_id"] or 1),
+                    "directions_destination": order["shipping_addr_raw"],
+                })
+    if (path is not None and path.exists()
+            and (view == "invoice" or order["fulfillment_location_id"] in (None, 1))
+            and (view == "invoice" or staff.CURRENT.get().allows("orders", order["fulfillment_location_id"] or 1))):
+        with gzip.open(path, "rt", encoding="utf-8", errors="replace") as stream:
+            html = stream.read(8 * 1024 * 1024 + 1)
+        if len(html) > 8 * 1024 * 1024:
+            return JSONResponse({"error": "Original print is too large to display."}, 413)
+        if html.lstrip().startswith("{"):
+            # 2026-11-06+ capture format: JSON envelope {print_content: b64, ...}
+            try:
+                env = json.loads(html)
+                html = base64.b64decode(env["print_content"]).decode("utf-8", "replace")
+            except (json.JSONDecodeError, KeyError, ValueError):
+                pass  # fall through and serve as-is
+        if archived_directions:
+            toolbar = ('<style>.pos-archive-directions{padding:.75rem 1rem}'
+                       '@media print{.pos-archive-directions{display:none!important}}</style>'
+                       f'<div class="pos-archive-directions">{archived_directions}</div>')
+            body_tag = re.search(r"<body\b[^>]*>", html, re.IGNORECASE)
+            offset = body_tag.end() if body_tag else 0
+            html = html[:offset] + toolbar + html[offset:]
+        html = _REMOTE_CSS.sub(lambda _: f"<style>{print_css()}</style>", html, count=1)
+        return HTMLResponse(html, headers={"Cache-Control": "private, no-store",
+            "Content-Security-Policy": "sandbox allow-modals; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'",
+            "X-Content-Type-Options": "nosniff"})
+    if view != "ticket" and archived:
+        return JSONResponse({"error": "Original print is unavailable."}, 404)
+
+    data = await run_in_threadpool(order_detail, eid)
+    if isinstance(data, Response):
+        return data
+    location_field = "selling_location_id" if view == "invoice" else "fulfillment_location_id"
+    with closing(get_db()) as con:
+        settings = read_settings(con, branding=True, location=data[location_field] or 1)
+    if view == "ticket":
+        if not staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1):
+            for key in ("subtotal", "tax", "grand_total", "delivery_charge", "total_paid", "pos_discount",
+                        "wire_out_fee", "cc_fee", "tips", "payment_method", "payment_method_print",
+                        "billing_addr_raw", "billing_name", "billing_company", "customer_name", "customer_email",
+                        "sender_lines", "sender_text", "sender_email"):
+                data.pop(key, None)
+            if data.get("sympathy_acknowledgment_automatic"):
+                data.pop(order_ticket.ACK_FIELD, None)
+            data["financial"] = {key: data["financial"][key] for key in ("business_date", "kind")}
+            data["items"] = [{key: item[key] for key in ("name", "variant", "qty", "voided")} for item in data["items"]]
+        return HTMLResponse(order_ticket.render(data, settings))
+    show_sender = view == "workorder" and staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1)
+    return HTMLResponse(order_prints.render(data, settings, view, show_sender=show_sender),
+                        headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/order/{eid}/prints")
+async def print_index(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_db()) as con:
+        print_id = order_numbers.archived_print_id(con, eid)
+        return {**{v: print_id is not None and (PRINTS / f"{print_id}-{v}.html.gz").exists() for v in _PRINT_VIEWS},
+                "receipt_enabled": receipt_printing.enabled(read_settings(con, location=branch_id(), register=staff.CURRENT.get().register)),
+                "receipt_status": receipt_printing.status(con, eid)}
+
+
+def dispatch_receipt(eid, kind):
+    checkout = kind == "checkout"
+    if eid is not None:
+        order = order_detail(eid)
+        if isinstance(order, Response):
+            return order
+        finance = order["financial"]
+        if not finance["included"] or finance["kind"] not in receipt_printing.POSTED_KINDS:
+            return JSONResponse({"error": "A receipt requires a posted order or account payment."}, 409)
+    else:
+        order = None
+
+    with closing(get_rw() if checkout else get_db()) as con:
+        if checkout:
+            con.execute("BEGIN IMMEDIATE")
+            state = receipt_printing.status(con, eid)
+            if state == "sent":
+                return {"ok": True, "already_sent": True}
+            if state != "pending":
+                message = ("Check the printer before requesting a copy. The initial receipt may have been sent."
+                           if state else "This order is available as a receipt copy.")
+                return JSONResponse({"error": message}, 409)
+        location = branch_id()
+        register = staff.CURRENT.get().register
+        if checkout:
+            original = con.execute(
+                "SELECT coalesce(collection_location_id,1), register_id FROM payments WHERE entity_id=? ORDER BY id LIMIT 1",
+                (eid,)).fetchone()
+            location = original[0] if original else order["selling_location_id"] or 1
+            original_register = original[1] if original else order["register_id"]
+            if branch_id() != location or original_register is not None and original_register != register:
+                return JSONResponse({"error": "Send the first receipt from the collecting register."}, 403)
+        if location is None or register is None:
+            return JSONResponse({"error": "Select a register before printing."}, 400)
+        settings = read_settings(con, location=location, register=register)
+        try:
+            printer = receipt_printing.configuration(settings)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 409)
+        if printer.mode == "disabled":
+            return JSONResponse({"error": "Enable a receipt printer in Settings."}, 409)
+
+        cash = checkout and con.execute(
+            "SELECT 1 FROM payments WHERE entity_id=? AND source='clone' AND method='cash' AND amount>0",
+            (eid,),
+        ).fetchone() is not None
+        logo = shop_branding.read_logo(con)
+        payload = receipt_printing.format_receipt(printer, settings, order, copy=kind == "copy", cash_drawer=cash,
+                                                 logo=logo["data"] if logo else None)
+        if checkout:
+            con.execute("UPDATE receipt_dispatches SET status='sending' WHERE entity_id=?", (eid,))
+            con.commit()
+
+    state = "sent"
+    result = {"ok": True}
+    try:
+        receipt_printing.send(printer, payload)
+    except receipt_printing.PrinterError as exc:
+        state = "uncertain" if exc.uncertain else "pending"
+        result = JSONResponse({"error": str(exc)}, 502)
+    if checkout:
+        # Reserve the original before I/O. A crash after sending leaves it reserved
+        # so a browser retry can never replay the cash drawer command.
+        with closing(get_rw()) as con:
+            con.execute("UPDATE receipt_dispatches SET status=? WHERE entity_id=?", (state, eid))
+            con.commit()
+    return result
+
+
+@app.post("/api/order/{eid}/receipt")
+async def print_receipt(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    kind = body.get("kind") if isinstance(body, dict) else None
+    if kind not in ("checkout", "copy"):
+        return JSONResponse({"error": "Choose the initial receipt or a receipt copy."}, 400)
+    return await run_in_threadpool(dispatch_receipt, eid, kind)
+
+
+@app.post("/api/receipt/test")
+async def print_test_receipt(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    return await run_in_threadpool(dispatch_receipt, None, "test")
+
+
+# --------------------------------------------------------------- static -----
+app.mount("/static", StaticFiles(directory=str(APP / "static"), html=True), name="static")
+
+
+@app.get("/", include_in_schema=False)
+async def index(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    page = with_credits((APP / "static" / "index.html").read_text(encoding="utf-8"))
+    if DEMO_MODE:
+        page = page.replace('data-page="today">', 'data-page="today"><p class="bar" role="status">Public demo · Fictional data · Read-only</p>', 1)
+    return HTMLResponse(page)
+
+
+# =====================================================================
+# Phase 3 — write model (audit-logged, additive; archived rows preserved)
+# =====================================================================
+def checkout_price(body, settings, con):
+    if not isinstance(body, dict) or not isinstance(body.get("items"), list):
+        raise ValueError("Order items must be a list.")
+    charge = body.get("charge_to_house_account", False)
+    if not isinstance(charge, bool):
+        raise ValueError("Choose whether to charge this order to a house account.")
+    payment = body.get("payment")
+    if charge and payment is not None:
+        raise ValueError("Remove the payment before charging this order to a house account.")
+    if isinstance(payment, dict):
+        method = payment_types.tender_code(payment.get("method") or body.get("payment_method"), default="recorded")
+        payment_types.validate_tender(con, method)
+        payment = {**payment, "method": method}
+    p = order_pricing
+    tax_rate = p.rate(settings.get("tax_rate", CHECKOUT_SETTINGS["tax_rate"][0]), "Shop sales tax rate")
+    fee_rate = p.configured_credit_fee_rate(settings)
+    wire_default = None
+    if "Wire Out" in str(body.get("channel_suffix") or ""):
+        wire_default = settings.get("live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount")
+    try:
+        priced = p.price_order(
+            body["items"], tax_rate=tax_rate,
+            tax_delivery=str(settings.get("tax_delivery", "0")).strip().lower() in p.TRUE_VALUES,
+            delivery=p.amount(body.get("delivery_charge", settings.get("delivery_default")), "Delivery charge"),
+            wire_fee=p.amount(body.get("wire_out_fee", wire_default), "Wire-out fee"),
+            tips=p.amount(body.get("tips"), "Tip"),
+            order_discount=p.amount(body.get("discount_total"), "Order discount"),
+            payment=payment, credit_fee_rate=fee_rate,
+        )
+        if charge and priced.total <= p.ZERO:
+            raise ValueError("A house-account charge requires a positive order total.")
+        return priced
+    except DecimalException:
+        raise ValueError("Order amounts exceed the supported precision.") from None
+
+
+@app.post("/api/orders/quote")
+async def quote_order(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        settings = read_settings(con, location=branch_id())
+        body = await request.json()
+        priced = checkout_price(body, settings, con)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    finally:
+        con.close()
+    return {
+        "subtotal": float(priced.subtotal),
+        "discount": float(priced.discount),
+        "delivery_tax": float(priced.delivery_tax),
+        "tax": float(priced.tax),
+        "tax_rate": float(priced.tax_rate),
+        "credit_card_fee": float(priced.credit_fee),
+        "credit_card_fee_rate": float(priced.credit_fee_rate),
+        "before_credit_fee": float(priced.before_credit_fee),
+        "grand_total": float(priced.total),
+        "payment_total": float(priced.payment_total) if priced.payment_total is not None else None,
+        "house_account_charge": float(priced.total) if body.get("charge_to_house_account") else None,
+        "line_totals": {line.line_no: float(line.net) for line in priced.lines},
+    }
+
+
+def google_api_key(service):
+    try:
+        return google_keys.read(GOOGLE_KEYS_DIR, service)
+    except (OSError, UnicodeError):
+        return None
+
+
+@app.post("/api/order-address/{operation}")
+async def order_address_lookup(operation: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    handler = {"suggest": address_suggestions.suggest, "resolve": address_suggestions.resolve}.get(operation)
+    if handler is None:
+        return JSONResponse({"error": "Address lookup unavailable."}, 404)
+    body = await json_object(request, 2048)
+    try:
+        return await run_in_threadpool(handler, body, google_api_key("places"))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    except address_suggestions.PlacesError as exc:
+        return JSONResponse({"error": str(exc)}, 503)
+
+
+@app.post("/api/delivery/quote")
+async def quote_delivery(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    with closing(get_db()) as con:
+        settings = read_settings(con, location=branch_id())
+    pricing_enabled = delivery_routing.enabled(settings)
+    api_key = google_api_key("routes")
+    if not pricing_enabled and not api_key:
+        return JSONResponse({"error": "Driving mileage needs a Google Routes API key on the POS host."}, 409)
+    try:
+        prices = delivery_routing.preferences(settings) if pricing_enabled else {}
+        origin = delivery_routing.shop_address(settings)
+        destination = delivery_routing.address(body.get("address") if isinstance(body, dict) else None)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    warning = None
+    try:
+        distances = await run_in_threadpool(delivery_routing.driving_distances, api_key, origin, destination)
+    except delivery_routing.RouteError as exc:
+        distances, warning = delivery_routing.NO_ROUTE, str(exc)
+    quote = (delivery_routing.estimate(prices, *distances) if pricing_enabled else
+             delivery_routing.mileage_estimate(*distances))
+    if quote["requires_override"] and not warning:
+        warning = f"This address is beyond the {quote['cutoff_miles']:g}-mile delivery cutoff."
+    token = None if not pricing_enabled and warning else delivery_routing.make_quote(
+        SECRET, prices, origin, destination, distances, location=branch_id())
+    return {**quote, "warning": warning, "token": token,
+            "directions_url": delivery_routing.directions_url(origin, destination)
+            if quote["round_trip_miles"] is not None else None}
+
+
+@app.post("/api/orders")
+async def create_order(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await json_object(request, 1024 * 1024)
+    if not isinstance(body, dict) or type(body.get("print_receipt", False)) is not bool:
+        return JSONResponse({"error": "Send a valid order with an on or off receipt option."}, 400)
+    if body.get("new_customer") is not None and not isinstance(body.get("new_customer"), dict):
+        return JSONResponse({"error": "New customer must be an object."}, 400)
+    if "amount_paid" in body and not isinstance(body.get("payment"), dict) and body["amount_paid"] not in (None, "", 0, "0", "0.00"):
+        return JSONResponse({"error": "Enter the amount using a payment method."}, 400)
+    if branch_id() is None:
+        return JSONResponse({"error": "Select a selling location."}, 400)
+    user = staff.CURRENT.get()
+    if "employee_id" in body and not user.admin:
+        return JSONResponse({"error": "Only administrators can assign another order taker."}, 403)
+    items = body.get("items")
+    if not isinstance(items, list):
+        return JSONResponse({"error": "Order items must be a list."}, 400)
+    try:
+        discounts = [order_pricing.amount(body.get("discount_total"), "Order discount")] + [
+            order_pricing.amount(item.get("discount"), "Item discount") for item in items if isinstance(item, dict)]
+    except (ValueError, DecimalException) as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    if any(discounts) and not user.allows("approvals"):
+        return JSONResponse({"error": "A manager must approve discounts."}, 403)
+    if body.get("delivery_route_override") and not user.allows("approvals"):
+        return JSONResponse({"error": "A manager must approve the delivery override."}, 403)
+    request_key = body.get("request_key")
+    if request_key is not None and (not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", request_key)):
+        return JSONResponse({"error": "Invalid checkout reference."}, 400)
+    payload_hash = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    with closing(get_rw()) as con:
+        con.execute("BEGIN IMMEDIATE")
+        if request_key:
+            saved = con.execute("SELECT * FROM checkout_requests WHERE request_key=?", (request_key,)).fetchone()
+            if saved:
+                if (saved["staff_id"], saved["location_id"], saved["register_id"], saved["payload_hash"]) != (
+                        user.id, branch_id(), user.register, payload_hash):
+                    return JSONResponse({"error": "This checkout reference is already in use."}, 409)
+                result = json.loads(saved["response"])
+                if not con.execute("SELECT 1 FROM orders WHERE entity_id=?", (result["entity_id"],)).fetchone():
+                    return JSONResponse({"error": "This checkout belongs to a deleted order. Start a new order."}, 409)
+                return result
+        try:
+            settings = read_settings(con, location=branch_id())
+            route = delivery_routing.checkout_quote(body, settings, SECRET, location=branch_id(), allow_estimate=True)
+            body["designer"] = order_designers.checkout_name(con, body)
+            employee = user.name
+            if "employee_id" in body:
+                employee = order_intake.selected_taker(order_intake.taker_choices(con, user), body["employee_id"])["name"]
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        if route and route["charge"] is not None:
+            body["delivery_charge"] = route["charge"]
+        elif route is None and delivery_routing.enabled(settings):
+            body.setdefault("delivery_charge", 0)
+        result = insert_order(con, body, employee=employee,
+                              estimated_round_trip_miles=route["round_trip_miles"] if route else None)
+        if not isinstance(result, Response):
+            if route and route["requires_override"]:
+                audit(con, "orders", result["entity_id"], "delivery_area_override", None, route["override_reason"])
+            if request_key:
+                con.execute("INSERT INTO checkout_requests VALUES(?,?,?,?,?,?)",
+                            (request_key,user.id,branch_id(),user.register,payload_hash,json.dumps(result)))
+            con.commit()
+        return result
+
+
+def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None):
+    st = read_settings(con, location=branch_id())
+    pickup = order_intake.is_pickup(body)
+    try:
+        priced = checkout_price(body, st, con)
+        user = staff.CURRENT.get()
+        if pickup:
+            order_intake.validate_pickup(body.get("delivery_date"), body.get("pickup_time"))
+        limit = st.get("manager_discount_limit")
+        if limit and not user.admin and priced.discount > order_pricing.amount(limit, "Manager discount limit"):
+            return JSONResponse({"error": "This discount exceeds the manager limit. Ask an administrator."}, 403)
+        acknowledgment = order_ticket.acknowledgment_text(body.get(order_ticket.ACK_FIELD))
+        if not priced.lines:
+            return JSONResponse({"error": "Add at least one item."}, 400)
+        expected = {"expected_total": priced.total,
+                    "expected_payment_total": priced.payment_total or order_pricing.ZERO}
+        for key, value in expected.items():
+            if key in body and order_pricing.amount(body[key], "Quoted total") != value:
+                return JSONResponse({"error": "Totals changed. Review the updated quote before saving."}, 409)
+    except (ValueError, DecimalException) as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    charge = body.get("charge_to_house_account", False)
+    payment = body.get("payment") or {}
+    payment_method = None
+    payment_label = None
+    if not charge:
+        payment_method = payment_types.tender_code(payment.get("method") or body.get("payment_method"), default="recorded")
+        payment_label = body.get("payment_method_print") or payment_types.label(con, payment_method)
+    recorded_payment = float(priced.payment_total) if priced.payment_total is not None else None
+    total_paid = recorded_payment
+    if recorded_payment and not staff.CURRENT.get().register:
+        return JSONResponse({"error": "Select a register before taking payment."}, 400)
+    if recorded_payment is not None and priced.payment_total > priced.total:
+        return JSONResponse({"error": "Payment exceeds the order total."}, 400)
+    cid = body.get("customer_id")
+    if cid:
+        try:
+            cid = int(cid)
+        except (TypeError, ValueError):
+            return JSONResponse({"error": "Choose an existing customer."}, 400)
+        if not con.execute("SELECT 1 FROM customers WHERE customer_id=?", (cid,)).fetchone():
+            return JSONResponse({"error": "Customer profile not found."}, 404)
+        cid = customer_accounts.links(con).get(cid, cid)
+    newc = body.get("new_customer") or {}
+    if charge and not cid:
+        name = newc.get("name") if isinstance(newc, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            return JSONResponse({"error": "Select a buyer or enter a new buyer’s name to charge a house account."}, 400)
+        newc = {**newc, "name": name.strip()}
+    if not cid and newc.get("name"):
+        cid = create_customer_record(con, newc)
+    buyer = dict(con.execute("SELECT * FROM customers WHERE customer_id=?", (cid,)).fetchone()) if cid else newc
+    email = customer_email.without_placeholder(body.get("customer_email")) or buyer.get("email")
+    email = (customer_email.without_placeholder(email) or "").strip() or None
+    guest_key = None if cid else norm_email(email)
+
+    seq = order_numbers.advance_sequences(con)
+    eid, num = seq["entity_id"], seq["increment_id"]
+    suffix = (body.get("channel_suffix") or "").strip() or None
+    inc = f"{num}" + (f"-{suffix}" if suffix else "")
+    now = now_iso()[:19].replace("T", " ")
+    business_date = financials.date_text(now, utc=True)
+    due_date = financials.net_30_due_date(business_date) if charge else None
+    order_type = body.get("order_type") or "Phone / Delivery"
+    cust_name = body.get("customer_name") or buyer.get("name")
+    billing_address = body.get("billing_address") or customer_address(buyer)
+    sender_text = body.get("sender_text")
+    sender_email = customer_email.without_placeholder(body.get("sender_email"))
+    if not sender_text and not body.get("sender_lines"):
+        sender_name = body.get("sender_name") or cust_name
+        same_buyer = not body.get("sender_name") or str(sender_name).strip().casefold() == str(cust_name).strip().casefold()
+        sender_address = body.get("sender_address") or (billing_address if same_buyer else None)
+        sender_phone = body.get("sender_phone") or (buyer.get("phone") if same_buyer else None)
+        sender_email = sender_email or (email if same_buyer else None)
+        sender_company = body.get("sender_company") or (buyer.get("company") if same_buyer else None)
+        sender_text = "\n".join(str(value).strip() for value in
+                                (sender_name, sender_company, sender_address, sender_phone) if value) or None
+
+    grand = float(priced.total)
+    status0 = (st.get("statuses") or STATUSES_DEFAULT).split("|")[0].strip()
+
+    data = {
+        "entity_id": eid, "increment_id": inc, "channel_suffix": suffix,
+        "status": "processing", "detail_status": status0,
+        "created_at": now, "updated_at": now,
+        "order_date_disp": business_date, "house_account_due_date": due_date,
+        "delivery_date": body.get("delivery_date"),
+        "delivery_date_disp": body.get("delivery_date"), "pickup_time": body.get("pickup_time") if pickup else None,
+        "estimated_round_trip_miles": estimated_round_trip_miles,
+        "order_type": order_type,
+        "customer_id": cid, "customer_name": cust_name, "customer_email": email,
+        "guest_email_key": guest_key,
+        "billing_name": cust_name, "shipping_name": None if pickup else body.get("recipient_name"),
+        "billing_addr_raw": billing_address,
+        "shipping_addr_raw": None if pickup else body.get("shipping_address"),
+        "shipping_information": None if pickup else body.get("shipping_information"),
+        "payment_method": payment_method,
+        "payment_method_print": payment_label,
+        "fsn_number": body.get("fsn_number"),
+        "employee": employee or user.name, "designer": body.get("designer"),
+        "occasion": body.get("occasion"),
+        "ticket_printed": "No", "printed_on": "No",
+        "has_ticket": 0, "has_invoice": 0, "has_workorder": 0,
+        "delivery_instructions": body.get("delivery_instructions"),
+        "card_message": body.get("card_message"),
+        "sender_lines": jdump(body.get("sender_lines")),
+        "sender_email": sender_email, "sender_text": sender_text,
+        "recipient_lines": None if pickup else jdump(body.get("recipient_lines")),
+        "recipient_email": None if pickup else customer_email.without_placeholder(body.get("recipient_email")),
+        "recipient_text": None if pickup else body.get("recipient_text"),
+        "wire_out_fee": float(priced.wire_fee) or None, "tips": float(priced.tips) or None,
+        "subtotal": float(priced.subtotal), "delivery_charge": float(priced.delivery),
+        "pos_discount": -float(priced.discount) if priced.discount else None,
+        "cc_fee": float(priced.credit_fee) or None, "tax": float(priced.tax), "report_tax_rate": str(priced.tax_rate),
+        "grand_total": grand, "base_grand_total": grand,
+        "total_paid": total_paid,
+        "source": "clone", "selling_location_id": branch_id(), "fulfillment_location_id": branch_id(),
+        "register_id": staff.CURRENT.get().register,
+    }
+    con.execute(INSERT_ORDER_SQL, [data.get(c) for c in ORDER_COLS])
+    for line in priced.lines:
+        item = body["items"][line.line_no - 1]
+        con.execute(
+            "INSERT INTO order_items(entity_id,line_no,name,variant,category,sku,product_id,"
+            "qty,price,subtotal,tax,discount,row_total,catalog_price,source)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (eid, line.line_no, item["name"], item.get("variant"), item.get("category"),
+             item.get("sku"), str(item["product_id"]) if item.get("product_id") else None,
+             float(line.quantity), float(line.price), float(line.subtotal), float(line.tax),
+             float(line.discount), float(line.total), money(item.get("catalog_price")), "clone"))
+    if recorded_payment is not None:
+        con.execute("INSERT INTO payments(entity_id,method,amount,raw,note,source,collection_location_id,register_id) VALUES (?,?,?,?,?,'clone',?,?)",
+                    (eid, payment_method, recorded_payment,
+                     payment.get("raw"), payment.get("note"), branch_id(), staff.CURRENT.get().register))
+    if body.get("print_receipt"):
+        receipt_printing.create_intent(con, eid)
+    if acknowledgment:
+        order_ticket.save_acknowledgment(con, eid, acknowledgment)
+        audit(con, "orders", eid, order_ticket.ACK_FIELD, None, acknowledgment)
+    con.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,?)",
+                (eid, now, "Note", f"Order created in clone by {staff.actor()}", staff.actor(), "clone"))
+    audit(con, "orders", eid, "increment_id", None, inc)
+    audit(con, "orders", eid, "detail_status", None, status0)
+    audit(con, "orders", eid, "grand_total", None, grand)
+    if employee and "employee_id" in body:
+        audit(con, "orders", eid, "employee", None, employee)
+    if due_date:
+        audit(con, "orders", eid, "house_account_due_date", None, due_date)
+    if cid:
+        audit(con, "customers", cid, "order", None, inc)
+    save_version(con, eid, staff.actor(), "create")
+    con.execute("UPDATE seq SET next=next+1 WHERE name='entity_id'")
+    con.execute("UPDATE seq SET next=next+1 WHERE name='increment_id'")
+    return {"ok": True, "entity_id": eid, "increment_id": inc, "grand_total": grand}
+
+
+@app.post("/api/order/{eid}/refund")
+async def record_checkout_refund(eid: int, request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request)
+    user = staff.CURRENT.get()
+    if user.location is None or user.register is None:
+        return JSONResponse({"error": "Select the collecting location and a register."}, 403)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        order = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
+        if order is None:
+            return JSONResponse({"error": "Order not found."}, 404)
+        key, amount = body.get("request_key"), body.get("cents")
+        retry = isinstance(key, str) and con.execute(
+            "SELECT 1 FROM checkout_refunds WHERE request_key=?", (key,)).fetchone()
+        if not retry and (order["is_draft"] or financials.is_cancelled(order["status"], order["detail_status"])):
+            return JSONResponse({"error": "Refunds require an active posted order."}, 409)
+        try:
+            limit = read_settings(con, location=user.location).get("manager_refund_limit")
+            cap = None if user.admin or not limit else financials.cents(order_pricing.amount(limit, "Manager refund limit"))
+            refund_id, replayed = order_refunds.record(
+                con, eid, user, key, body.get("payment_id"), amount, body.get("reason"), now_iso(), cap)
+        except PermissionError as exc:
+            return JSONResponse({"error": str(exc)}, 403)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 409)
+        if not replayed:
+            con.execute("UPDATE orders SET total_refunded=(coalesce(round(total_refunded*100),0)+?)/100.0 WHERE entity_id=?",
+                        (amount, eid))
+            audit(con, "orders", eid, "checkout_refund", None, json.dumps({"id": refund_id, "cents": amount,
+                  "reason": body["reason"].strip()}))
+            save_version(con, eid, staff.actor(), "checkout_refund")
+        return {"ok": True, "id": refund_id, "replayed": replayed}
+
+
+def has_recorded_financial_activity(con, eid):
+    """Block destructive order changes until posted activity can be reconciled."""
+    order = con.execute("SELECT total_paid,total_refunded FROM orders WHERE entity_id=?", (eid,)).fetchone()
+    if order and any(value not in (None, 0, "0", "0.00", "") for value in order):
+        return True
+    tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    for table in ("payments", "invoice_collections", "invoice_adjustments", "imported_payment_activity"):
+        if table in tables and con.execute(f"SELECT 1 FROM {table} WHERE entity_id=? LIMIT 1", (eid,)).fetchone():
+            return True
+    return False
+
+
+@app.delete("/api/order/{eid}")
+async def delete_order(eid: int, request: Request):
+    denied = await guard(request)
+    if denied:
+        return denied
+    if not staff.CURRENT.get().admin:
+        return JSONResponse({"error": "Only administrators can delete orders."}, 403)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        order = con.execute("SELECT increment_id,customer_id,selling_location_id FROM orders WHERE entity_id=?",
+                            (eid,)).fetchone()
+        if order is None:
+            return JSONResponse({"error": "Order not found."}, 404)
+        if branch_id() not in (None, order["selling_location_id"] or 1):
+            return JSONResponse({"error": "Switch to the order’s selling location."}, 403)
+        if not isinstance(body, dict) or body.get("confirmed") is not True:
+            return JSONResponse({"error": "Confirm permanent order deletion."}, 400)
+        if has_recorded_financial_activity(con, eid):
+            return JSONResponse({"error": "This order has recorded financial activity and cannot be deleted. Reconcile it through accounting."}, 409)
+
+        # Preserve allocated numbers and keep archive imports from restoring deleted orders.
+        order_numbers.advance_sequences(con)
+        archive_id = order_numbers.archived_print_id(con, eid)
+        if archive_id is not None:
+            order_numbers.record_archived_deletion(con, archive_id)
+        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for table in (
+            "order_items", "notes", "order_versions", "customer_order_links", "receivable_reviews",
+            "invoice_tax_reviews", "imported_order_ids", "delivery_log_proof", "delivery_assignments",
+            "order_acknowledgments", "receipt_dispatches",
+        ):
+            if table in tables:
+                con.execute(f"DELETE FROM {table} WHERE entity_id=?", (eid,))
+        con.execute("DELETE FROM addresses WHERE owner_kind='order' AND owner_id=?", (str(eid),))
+        con.execute("DELETE FROM search WHERE rowid=?", (eid,))
+        con.execute("""DELETE FROM audit_log WHERE
+            (row_id=? AND tbl IN ('orders','notes','customer_order_links','receivable_reviews',
+                                  'invoice_tax_reviews','delivery_assignments'))
+            OR (tbl='order_items' AND row_id GLOB ?)
+            OR (tbl='customers' AND row_id=? AND field='order' AND new=?)""",
+                    (str(eid), f"{eid}:*", str(order["customer_id"]), order["increment_id"]))
+        con.execute("DELETE FROM orders WHERE entity_id=?", (eid,))
+        audit(con, "orders", eid, "delete", order["increment_id"], None)
+    return {"ok": True}
+
+
+@app.post("/api/order/{eid}/status")
+async def set_status(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await json_object(request)
+    con = get_rw()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
+        if row is None:
+            return JSONResponse({"error": "not found"}, 404)
+        new = body.get("status")
+        if not isinstance(new, str) or not new.strip():
+            return JSONResponse({"error": "status required"}, 400)
+        new = new.strip()
+        if new.casefold() in financials.CANCELLED:
+            if not staff.CURRENT.get().allows("approvals"):
+                return JSONResponse({"error": "A manager must approve cancellation changes."}, 403)
+            if has_recorded_financial_activity(con, eid) and not order_refunds.can_cancel(con, row):
+                return JSONResponse({"error": "Record any outstanding refunds before canceling. Review imported payments in Accounting."}, 409)
+        if (row["detail_status"] or "").casefold() in financials.CANCELLED and not staff.CURRENT.get().allows("approvals"):
+            return JSONResponse({"error": "A manager must approve reopening the order."}, 403)
+        con.execute("UPDATE orders SET detail_status=? WHERE entity_id=?", (new, eid))
+        audit(con, "orders", eid, "detail_status", row["detail_status"], new)
+        save_version(con, eid, staff.actor(), "status")
+        con.commit()
+        return {"ok": True, "status": new}
+    finally:
+        con.close()
+
+
+@app.post("/api/order/{eid}/note")
+async def add_note(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    text = (body.get("text") or "").strip()
+    if not text:
+        return JSONResponse({"error": "text required"}, 400)
+    con = get_rw()
+    try:
+        con.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,?)",
+                    (eid, now_iso()[:19], body.get("kind") or "Note", text, staff.actor(), "clone"))
+        audit(con, "notes", eid, "note", None, text)
+        save_version(con, eid, staff.actor(), "note")
+        con.commit()
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.post("/api/order/{eid}/correct")
+async def correct_order(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await json_object(request, 16384)
+    field = body.get("field") if isinstance(body, dict) else None
+    if not isinstance(field, str) or (field not in CORRECTABLE and field != order_ticket.ACK_FIELD):
+        return JSONResponse({"error": f"field not correctable: {field}"}, 400)
+    value = body.get("value")
+    if field in {"sender_email", "recipient_email"}:
+        value = customer_email.without_placeholder(value)
+    if field == order_ticket.ACK_FIELD:
+        try:
+            value = order_ticket.acknowledgment_text(value)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+    con = get_rw()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
+        if row is None:
+            return JSONResponse({"error": "Order not found."}, 404)
+        pickup_edit = field in {"pickup_schedule", "pickup_time"} or (
+            field == "delivery_date" and order_intake.is_pickup(dict(row)))
+        if pickup_edit:
+            if not order_intake.is_pickup(dict(row)):
+                return JSONResponse({"error": "Pickup scheduling applies to pickup orders only."}, 400)
+            if field == "pickup_schedule":
+                if not isinstance(value, dict):
+                    return JSONResponse({"error": "Enter a pickup date and time."}, 400)
+                day, clock = value.get("date"), value.get("time")
+            else:
+                day = value if field == "delivery_date" else financials.date_text(row["delivery_date"])
+                clock = value if field == "pickup_time" else row["pickup_time"]
+            try:
+                order_intake.validate_pickup(day, clock)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 400)
+            old = json.dumps({"date": row["delivery_date"], "time": row["pickup_time"]})
+            value = json.dumps({"date": day, "time": clock})
+            con.execute("UPDATE orders SET delivery_date=?,delivery_date_disp=?,pickup_time=? WHERE entity_id=?",
+                        (day, day, clock, eid))
+        elif field == order_ticket.ACK_FIELD:
+            old = order_ticket.saved_acknowledgment(con, eid)
+            order_ticket.save_acknowledgment(con, eid, value)
+        else:
+            old = row[field]
+            con.execute(f"UPDATE orders SET {field}=? WHERE entity_id=?", (value, eid))
+            if old != value and field in {"shipping_addr_raw", "billing_addr_raw"}:
+                con.execute("UPDATE orders SET address_validated=0 WHERE entity_id=?", (eid,))
+                if field == "shipping_addr_raw":
+                    con.execute("UPDATE orders SET estimated_round_trip_miles=NULL WHERE entity_id=?", (eid,))
+        audit(con, "orders", eid, field, old, value)
+        save_version(con, eid, staff.actor(), "correct")
+        con.commit()
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.post("/api/order/{eid}/void_item")
+async def void_item(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    con = get_rw()
+    try:
+        line = body.get("line_no")
+        it = con.execute("SELECT id,name,voided FROM order_items WHERE entity_id=? AND line_no=?",
+                         (eid, line)).fetchone()
+        if it is None:
+            return JSONResponse({"error": "line not found"}, 404)
+        if it["voided"]:
+            return {"ok": True, "already": True}
+        con.execute("UPDATE order_items SET voided=1 WHERE id=?", (it["id"],))
+        audit(con, "order_items", f"{eid}:{line}", "voided", 0, 1)
+        save_version(con, eid, staff.actor(), "void_item")
+        con.commit()
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.get("/api/settings")
+async def api_settings_get(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        rows = {r["key"]: dict(r) for r in con.execute("SELECT key,value,label,kind FROM settings ORDER BY key")}
+        user = staff.CURRENT.get()
+        if user and (not user.admin or request.query_params.get("view") == "location"):
+            visible = {"shop_name", "shop_addr1", "shop_addr2", "delivery_default", "delivery_distance_enabled",
+                       "receipt_mode", "tax_rate", "tax_delivery",
+                       "live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount"}
+            effective = read_settings(con, location=branch_id(), register=user.register)
+            return [{"key": key, "value": effective.get(key, SETTING_DEFAULTS.get(key, ("",))[0])}
+                    for key in sorted(visible)] + [
+                        {"key": "delivery_routing_configured", "value": "1" if google_keys.source(GOOGLE_KEYS_DIR, "routes") != "missing" else "0"},
+                        {"key": "address_suggestions_configured", "value": "1" if google_keys.source(GOOGLE_KEYS_DIR, "places") != "missing" else "0"},
+                        {"key": "shop_logo_configured", "value": "1" if shop_branding.logo_exists(con) else "0"}]
+        has_logo = shop_branding.logo_exists(con)
+    finally:
+        con.close()
+    for key, (default, label, kind) in SETTING_DEFAULTS.items():
+        value = rows.get(key, {}).get("value", default)
+        rows[key] = {"key": key, "value": value, "label": label, "kind": kind}
+        if key in order_ticket.SETTINGS:
+            rows[key].update(order_ticket.setting_controls(key))
+    mode = request.state.access_mode
+    rows[network_access.KEY].update(value=mode, options=network_access.OPTIONS)
+    rows["smtp_security"].update(options=smtp_relay.SECURITY)
+    rows["smtp_port"].update(min=1, max=65535)
+    capabilities = {
+        "shop_logo_configured": has_logo,
+        "smtp_password_configured": SMTP_PASSWORD_FILE.is_file(),
+        "delivery_routing_configured": google_keys.source(GOOGLE_KEYS_DIR, "routes") != "missing",
+        "invoice_payment_links_allowed": network_access.invoice_payment_links_allowed(mode, request.url.scheme),
+    }
+    for key, enabled in capabilities.items():
+        rows[key] = {"key": key, "value": "1" if enabled else "0", "kind": "status"}
+    return list(rows.values())
+
+
+@app.post("/api/settings")
+async def api_settings_set(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Settings must be an object."}, 400)
+    try:
+        for key in ("tax_delivery", "credit_card_fee_enabled", "receipt_cut", "smtp_enabled", "delivery_distance_enabled", fsn.SETTING):
+            if key in body:
+                body[key] = order_pricing.checkbox(body[key])
+        if "tax_rate" in body:
+            body["tax_rate"] = format(order_pricing.rate(body["tax_rate"], "Shop sales tax rate"), "f")
+        if "credit_card_fee_rate" in body:
+            body["credit_card_fee_rate"] = format(order_pricing.rate(
+                body["credit_card_fee_rate"], "Credit-card fee",
+                order_pricing.MAX_CREDIT_FEE_RATE, order_pricing.CENT), "f")
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    if network_access.KEY in body and (error := access_mode_error(request, body[network_access.KEY])):
+        message, status = error
+        return JSONResponse({"error": message}, status)
+    con = get_rw()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        receipt_keys = receipt_printing.SETTINGS.keys() & body.keys()
+        for key in receipt_keys:
+            body[key] = str(body[key]).strip()
+        settings = {**read_settings(con), **body}
+        try:
+            if receipt_keys:
+                receipt_printing.configuration(settings)
+            for keys, validate in ((order_ticket.SETTINGS, order_ticket.validate_settings),
+                                   (smtp_relay.SETTINGS, smtp_relay.validated_settings),
+                                   (delivery_routing.SETTINGS, delivery_routing.preferences)):
+                if keys.keys() & body.keys():
+                    body.update({key: value for key, value in validate(settings).items() if key in body})
+            if delivery_routing.enabled(settings) and body.keys() & (delivery_routing.SETTINGS.keys() | {"shop_addr1", "shop_addr2"}):
+                delivery_routing.shop_address(settings)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        for k, v in body.items():
+            old = con.execute("SELECT value FROM settings WHERE key=?", (k,)).fetchone()
+            if old is not None and old["value"] != str(v):
+                con.execute("UPDATE settings SET value=? WHERE key=?", (str(v), k))
+                audit(con, "settings", k, k, old["value"], v)
+            elif old is None and k in SETTING_DEFAULTS:
+                _, label, kind = SETTING_DEFAULTS[k]
+                con.execute("INSERT INTO settings(key,value,label,kind) VALUES (?,?,?,?)", (k, str(v), label, kind))
+                audit(con, "settings", k, k, None, v)
+        con.commit()
+    finally:
+        con.close()
+    return {"ok": True}
+
+
+@app.get(shop_branding.LOGO_URL)
+async def get_shop_logo(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_db()) as con:
+        row = shop_branding.read_logo(con)
+        if row:
+            return Response(row["data"], media_type=row["mime"],
+                            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
+    return Response(status_code=404)
+
+
+@app.post(shop_branding.LOGO_URL)
+async def upload_shop_logo(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > shop_branding.LOGO_MAX_BYTES:
+            return JSONResponse({"error": "The shop logo must be 512 KB or smaller."}, 413)
+        data.extend(chunk)
+    data = bytes(data)
+    try:
+        mime = shop_branding.logo_type(data)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        old = "configured" if shop_branding.logo_exists(con) else None
+        shop_branding.save_logo(con, mime, data)
+        audit(con, "settings", "shop_logo", "logo", old, "uploaded")
+    return {"ok": True}
+
+
+@app.delete(shop_branding.LOGO_URL)
+async def remove_shop_logo(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        if shop_branding.logo_exists(con):
+            con.execute("DELETE FROM shop_print_logo WHERE id=1")
+            audit(con, "settings", "shop_logo", "logo", "configured", None)
+    return {"ok": True}
+
+
+@app.get("/api/settings/google-keys")
+async def google_key_status(request: Request):
+    if denied := await guard(request):
+        return denied
+    return {service: google_keys.source(GOOGLE_KEYS_DIR, service) for service in google_keys.SERVICES}
+
+
+@app.api_route("/api/settings/google-keys/{service}", methods=["PUT", "DELETE"])
+async def change_google_key(service: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    if service not in google_keys.SERVICES:
+        return JSONResponse({"error": "Choose Places or Routes."}, 404)
+    try:
+        if request.method == "PUT":
+            body = await json_object(request, 512)
+            google_keys.save(GOOGLE_KEYS_DIR, service, body.get("key"))
+        else:
+            google_keys.remove(GOOGLE_KEYS_DIR, service)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    except OSError:
+        return JSONResponse({"error": "The POS could not update its Google API key file."}, 500)
+    return {"source": google_keys.source(GOOGLE_KEYS_DIR, service)}
+
+
+@app.post("/api/settings/smtp-password")
+async def store_smtp_password(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    try:
+        smtp_relay.save_password(SMTP_PASSWORD_FILE, body.get("password") if isinstance(body, dict) else None)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    except OSError:
+        return JSONResponse({"error": "The POS could not save its SMTP password file."}, 500)
+    return {"ok": True}
+
+
+@app.delete("/api/settings/smtp-password")
+async def remove_smtp_password(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    try:
+        SMTP_PASSWORD_FILE.unlink(missing_ok=True)
+    except OSError:
+        return JSONResponse({"error": "The POS could not remove its SMTP password file."}, 500)
+    return {"ok": True}
+
+
+def check_smtp_relay():
+    try:
+        with closing(get_db()) as con:
+            settings = read_settings(con)
+        smtp_relay.test_connection(settings, smtp_relay.read_password(SMTP_PASSWORD_FILE))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    except smtp_relay.RelayError as exc:
+        return JSONResponse({"error": str(exc)}, 502)
+    except OSError:
+        return JSONResponse({"error": "The POS could not read its SMTP password file."}, 500)
+    return {"ok": True}
+
+
+@app.post("/api/settings/smtp-test")
+async def test_smtp_relay(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    return await run_in_threadpool(check_smtp_relay)
+
+
+# ===============================================
+# Phase 4 - order depth (email receipt, credit memo, designer notes/photos,
+# address validation, drafts) — clone-side records; live site untouched
+# ===============================================
+@app.post("/api/order/{eid}/email-receipt")
+async def queue_email_receipt(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    con = get_rw()
+    try:
+        if con.execute("SELECT 1 FROM orders WHERE entity_id=?", (eid,)).fetchone() is None:
+            return JSONResponse({"error": "not found"}, 404)
+        con.execute("UPDATE orders SET email_receipt_queued=1 WHERE entity_id=?", (eid,))
+        audit(con, "orders", eid, "email_receipt_queued", 0, 1)
+        if body.get("note"):
+            audit(con, "orders", eid, "email_receipt_note", None, body["note"])
+        save_version(con, eid, staff.actor(), "email_receipt")
+        con.commit()
+        return {"ok": True, "queued": True, "pending_send": True,
+                "note": "email receipt queued - follow up manually"}
+    finally:
+        con.close()
+
+
+@app.post("/api/order/{eid}/credit-memo")
+async def record_credit_memo(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    note = (body.get("note") or "").strip()
+    if not note:
+        return JSONResponse({"error": "note required"}, 400)
+    con = get_rw()
+    try:
+        if con.execute("SELECT 1 FROM orders WHERE entity_id=?", (eid,)).fetchone() is None:
+            return JSONResponse({"error": "not found"}, 404)
+        con.execute("UPDATE orders SET credit_memo_note=? WHERE entity_id=?", (note, eid))
+        audit(con, "orders", eid, "credit_memo_note", None, note)
+        save_version(con, eid, staff.actor(), "credit_memo")
+        con.commit()
+        return {"ok": True, "recorded": True,
+                "note": "credit memo recorded - follow up manually"}
+    finally:
+        con.close()
+
+
+@app.post("/api/order/{eid}/design-notes")
+async def set_design_notes(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    notes = (body.get("notes") or "").strip()
+    con = get_rw()
+    try:
+        if con.execute("SELECT 1 FROM orders WHERE entity_id=?", (eid,)).fetchone() is None:
+            return JSONResponse({"error": "not found"}, 404)
+        con.execute("UPDATE orders SET design_notes=? WHERE entity_id=?", (notes, eid))
+        audit(con, "orders", eid, "design_notes", None, notes)
+        save_version(con, eid, staff.actor(), "design_notes")
+        con.commit()
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.post("/api/order/{eid}/photo-refs")
+async def set_photo_refs(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    refs = body.get("refs") or []
+    con = get_rw()
+    try:
+        if con.execute("SELECT 1 FROM orders WHERE entity_id=?", (eid,)).fetchone() is None:
+            return JSONResponse({"error": "not found"}, 404)
+        con.execute("UPDATE orders SET photo_refs=? WHERE entity_id=?", (json.dumps(refs), eid))
+        audit(con, "orders", eid, "photo_refs", None, json.dumps(refs))
+        save_version(con, eid, staff.actor(), "photo_refs")
+        con.commit()
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.post("/api/order/{eid}/validate-address")
+async def validate_address(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        o = con.execute("""SELECT billing_addr_raw,shipping_addr_raw,order_type,channel_suffix,address_validated
+                           FROM orders WHERE entity_id=?""", (eid,)).fetchone()
+        if o is None:
+            return JSONResponse({"error": "Order not found."}, 404)
+        delivery = bool(o["shipping_addr_raw"] or delivery_routing.is_delivery(dict(o))
+                        or financials.is_wire_out(dict(o)))
+        party = "Delivery" if delivery else "Billing"
+        address = o["shipping_addr_raw"] if delivery else o["billing_addr_raw"]
+        valid = print_contacts.has_postal_address(address)
+        if valid != bool(o["address_validated"]):
+            con.execute("UPDATE orders SET address_validated=? WHERE entity_id=?", (int(valid), eid))
+            audit(con, "orders", eid, "address_validated", o["address_validated"], int(valid))
+            save_version(con, eid, staff.actor(), "validate_address")
+        message = (f"{party} address has a street and postal code." if valid else
+                   f"Check the street, city, state and ZIP or postal code in the {party.lower()} address.")
+        return {"ok": True, "validated": valid, "message": message}
+
+
+@app.post("/api/order/{eid}/draft")
+async def set_draft(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await json_object(request)
+    con = get_rw()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        if con.execute("SELECT 1 FROM orders WHERE entity_id=?", (eid,)).fetchone() is None:
+            return JSONResponse({"error": "not found"}, 404)
+        flag = 1 if body.get("is_draft") else 0
+        if flag and has_recorded_financial_activity(con, eid):
+            return JSONResponse({"error": "Orders with recorded financial activity cannot become drafts."}, 409)
+        cur = con.execute("SELECT is_draft FROM orders WHERE entity_id=?", (eid,)).fetchone()
+        old = cur["is_draft"] if cur else 0
+        con.execute("UPDATE orders SET is_draft=? WHERE entity_id=?", (flag, eid))
+        audit(con, "orders", eid, "is_draft", old, flag)
+        save_version(con, eid, staff.actor(), "draft")
+        con.commit()
+        return {"ok": True, "is_draft": flag}
+    finally:
+        con.close()
+
+
+@app.get("/api/search")
+async def global_search(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    q = (request.query_params.get("q") or "").strip()
+    like = f"%{q}%"
+    con = get_db()
+    try:
+        orders = [dict(r) for r in con.execute(
+            """SELECT entity_id, increment_id, detail_status, created_at, source, grand_total,
+                      substr(card_message,1,80) AS snippet
+               FROM orders WHERE (increment_id LIKE ? OR customer_name LIKE ? OR card_message LIKE ?)
+                 AND (? IS NULL OR coalesce(selling_location_id,1)=?)
+               ORDER BY created_at DESC LIMIT 20""", (like, like, like, branch_id(), branch_id()))]
+        customers = [dict(r) for r in con.execute(
+            """SELECT customer_id, name, email, phone FROM customers
+               WHERE name LIKE ? OR email LIKE ? OR phone LIKE ?
+               ORDER BY name LIMIT 20""", (like, like, like))]
+        products = [dict(r) for r in con.execute(
+            "SELECT sku, name, price, category FROM catalog WHERE name LIKE ? OR sku LIKE ? ORDER BY name LIMIT 20",
+            (like, like))]
+        pages = [] if not staff.CURRENT.get().admin else [dict(r) for r in con.execute(
+            "SELECT title, slug FROM cms_pages WHERE content LIKE ? OR title LIKE ? LIMIT 20", (like, like))]
+    finally:
+        con.close()
+    return {"orders": orders, "customers": customers, "products": products, "pages": pages}
+
+
+@app.get("/api/cms/pages")
+async def cms_list(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        return [dict(r) for r in con.execute("SELECT id,title,slug,updated_at,updated_by FROM cms_pages ORDER BY title")]
+    finally:
+        con.close()
+
+
+@app.post("/api/cms/pages")
+async def cms_create(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    title = (body.get("title") or "").strip()
+    slug = (body.get("slug") or "").strip().lower()
+    content = body.get("content") or ""
+    if not title or not slug or not re.match(r"^[a-z0-9-]+$", slug):
+        return JSONResponse({"error": "title and slug (lowercase alphanumeric/hyphen) required"}, 400)
+    con = get_rw()
+    try:
+        if con.execute("SELECT 1 FROM cms_pages WHERE slug=?", (slug,)).fetchone():
+            return JSONResponse({"error": f"slug exists: {slug}"}, 400)
+        con.execute("INSERT INTO cms_pages(title,slug,content,updated_at,updated_by) VALUES (?,?,?,?,?)",
+                    (title, slug, content, now_iso(), staff.actor()))
+        audit(con, "cms_pages", slug, "page", None, title)
+        con.commit()
+        return {"ok": True, "slug": slug}
+    finally:
+        con.close()
+
+
+@app.get("/api/cms/pages/{slug}")
+async def cms_get(slug: str, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        p = con.execute("SELECT id,title,slug,content,updated_at,updated_by FROM cms_pages WHERE slug=?", (slug,)).fetchone()
+        if p is None:
+            return JSONResponse({"error": "not found"}, 404)
+        return dict(p)
+    finally:
+        con.close()
+
+
+@app.post("/api/cms/pages/{slug}")
+async def cms_update(slug: str, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    con = get_rw()
+    try:
+        p = con.execute("SELECT id, content FROM cms_pages WHERE slug=?", (slug,)).fetchone()
+        if p is None:
+            return JSONResponse({"error": "not found"}, 404)
+        content = body.get("content")
+        if content is None:
+            return JSONResponse({"error": "content required"}, 400)
+        con.execute("UPDATE cms_pages SET content=?, updated_at=?, updated_by=? WHERE slug=?",
+                    (content, now_iso(), staff.actor(), slug))
+        audit(con, "cms_pages", slug, "content", p["content"], content)
+        con.commit()
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+# ===============================================
+# Deliveries — route-sheet view over orders (delivery_date keyed)
+# ===============================================
+DELIVERY_TYPES_SQL = (
+    "(order_type LIKE '%/ Delivery' OR order_type = 'Subscription / Standing Order') "
+    "AND lower(trim(coalesce(channel_suffix, ''))) NOT IN ('pu', 'pu-ha', 'wire out', 'wire out-ha')"
+)
+DELIVERY_DAY_SQL = "COALESCE(date(delivery_date), pos_date(delivery_date), pos_date(delivery_date_disp))"
+DELIVERY_TOTAL_SQL = "COALESCE(CASE WHEN source != 'clone' THEN pos_cents(base_grand_total) END, pos_cents(grand_total))"
+DELIVERY_STATUS_SQL = (
+    "CASE WHEN lower(trim(status)) IN ('canceled','cancelled','void','voided') THEN status "
+    "ELSE coalesce(nullif(detail_status, ''), status, '') END"
+)
+
+
+@app.get("/api/reports/mileage")
+async def report_mileage(request: Request):
+    if denied := await guard(request):
+        return denied
+    params = request.query_params
+    try:
+        start, end = financials.date_bounds(params)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    location = branch_id()
+    with closing(get_db()) as con:
+        con.create_function("pos_date", 1, financials.date_text, deterministic=True)
+        rows = [dict(row) for row in con.execute(f"""SELECT o.entity_id, o.increment_id,
+            {DELIVERY_DAY_SQL} AS delivery_date, o.estimated_round_trip_miles,
+            CASE WHEN d.outcome='delivered' THEN d.actual_miles END AS actual_miles,
+            CASE WHEN d.outcome='delivered' AND d.actual_miles IS NOT NULL THEN a.name END AS reported_by
+            FROM orders o LEFT JOIN delivery_assignments d USING (entity_id)
+            LEFT JOIN staff_accounts a ON a.id=d.driver_id
+            WHERE {DELIVERY_TYPES_SQL} AND NOT o.is_draft
+            AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN ('canceled','cancelled','void','voided')
+            AND (? IS NULL OR coalesce(o.fulfillment_location_id,1)=?)
+            AND (? IS NULL OR {DELIVERY_DAY_SQL}>=?) AND (? IS NULL OR {DELIVERY_DAY_SQL}<=?)
+            ORDER BY delivery_date DESC, o.entity_id DESC""", (location, location, start, start, end, end))]
+    return financials.page_rows(rows, params)
+
+
+def delivery_draft_column(con):
+    # Older deployed archives predate the draft flag. Their orders are published.
+    return "is_draft" if any(row["name"] == "is_draft" for row in con.execute("PRAGMA table_info(orders)")) else "0"
+
+
+@app.get("/api/deliveries")
+async def deliveries_day(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    p = request.query_params
+    date = (p.get("date") or "").strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
+        return JSONResponse({"error": "date=YYYY-MM-DD required"}, 400)
+    user = staff.CURRENT.get()
+    counter_view = p.get("all") == "1" and (p.get("scope") == "sales" or not user.allows("dispatch"))
+    fulfill = "" if p.get("all") == "1" else f" AND {DELIVERY_TYPES_SQL}"
+    location = branch_id()
+    field = "selling_location_id" if counter_view else "fulfillment_location_id"
+    scope = f" AND coalesce({field},1)=?" if location is not None else ""
+    con = get_db()
+    try:
+        con.create_function("pos_date", 1, financials.date_text, deterministic=True)
+        con.create_function("pos_cents", 1, financials.cents, deterministic=True)
+        rows = [dict(r) for r in con.execute(
+            f"""SELECT entity_id, increment_id, channel_suffix, {DELIVERY_DAY_SQL} AS delivery_date,
+                      customer_name, customer_email, shipping_name, recipient_text, recipient_lines, recipient_email,
+                      shipping_addr_raw, shipping_information, coalesce(fulfillment_location_id,1) AS fulfillment_location_id,
+                      coalesce(selling_location_id,1) AS selling_location_id, delivery_instructions,
+                      (SELECT driver_id FROM delivery_assignments d WHERE d.entity_id=orders.entity_id) AS driver_id,
+                      delivery_status, {DELIVERY_STATUS_SQL} AS detail_status, employee, designer,
+                      order_type, {DELIVERY_TOTAL_SQL} AS total_cents, payment_method_print, total_paid,
+                      card_message, source, {delivery_draft_column(con)} AS is_draft
+               FROM orders
+               WHERE {DELIVERY_DAY_SQL} = ?{fulfill}{scope}
+               ORDER BY entity_id""", (date, location) if scope else (date,))]
+        origins = {loc: directions_origin(con, loc) for loc in {row["fulfillment_location_id"] for row in rows}}
+        origin = directions_origin(con, location) if location else None
+    finally:
+        con.close()
+    out = []
+    total_cents = 0
+    for r in rows:
+        amount = r.pop("total_cents")
+        destination = (r["shipping_addr_raw"] or "").strip() or None
+        addr = {"street": destination} if destination else {}
+        identity = print_contacts.identity_lines(r, "recipient")
+        recipient_name = "\n".join(identity) or None
+        display_address = "\n".join(print_contacts.postal_lines(destination)) or None
+        phone = None
+        if r["recipient_text"]:
+            m = re.search(r"\(?(\d{3})\)?[-. ]?(\d{3})[-. ]?(\d{4})", r["recipient_text"])
+            if m:
+                phone = f"({m.group(1)}) {m.group(2)}-{m.group(3)}"
+        if not staff.CURRENT.get().allows("orders", r["selling_location_id"]):
+            for field in ("customer_email", "payment_method_print", "total_paid", "card_message"):
+                r.pop(field, None)
+            amount = None
+        total_cents += amount or 0
+        for field in ("recipient_lines", "recipient_email"):
+            r.pop(field, None)
+        out.append({**r, "grand_total": amount / 100 if amount is not None else None,
+                    "address": addr, "display_address": display_address, "recipient_name": recipient_name,
+                    "phone": phone, "directions_origin": origins[r["fulfillment_location_id"]], "directions_destination": destination})
+    return {"date": date, "count": len(out),
+            "total": total_cents / 100,
+            "rows": out, "directions_origin": origin}
+
+
+@app.get("/api/deliveries/summary")
+async def deliveries_month(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    p = request.query_params
+    year = (p.get("year") or "").strip()
+    month = (p.get("month") or "").strip()
+    if not re.match(r"^\d{4}$", year or "") or not re.match(r"^\d{1,2}$", month or ""):
+        return JSONResponse({"error": "year and month required"}, 400)
+    location = branch_id()
+    scope = " AND coalesce(fulfillment_location_id,1)=?" if location is not None else ""
+    period = f"{year}-{int(month):02d}"
+    show_amounts = staff.CURRENT.get().admin
+    con = get_db()
+    try:
+        con.create_function("pos_date", 1, financials.date_text, deterministic=True)
+        con.create_function("pos_cents", 1, financials.cents, deterministic=True)
+        days = [dict(r) for r in con.execute(
+            f"""SELECT {DELIVERY_DAY_SQL} d, COUNT(*) n, CASE WHEN ? THEN SUM({DELIVERY_TOTAL_SQL}) / 100.0 END total
+               FROM orders
+               WHERE {DELIVERY_TYPES_SQL}{scope}
+                 AND NOT {delivery_draft_column(con)}
+                 AND lower({DELIVERY_STATUS_SQL}) NOT LIKE '%cancel%'
+                 AND lower({DELIVERY_STATUS_SQL}) NOT LIKE '%void%'
+                 AND substr({DELIVERY_DAY_SQL}, 1, 7) = ?
+               GROUP BY 1 ORDER BY 1""", (show_amounts, location, period) if scope else (show_amounts, period))]
+    finally:
+        con.close()
+    return {"year": year, "month": int(month), "days": days}
+
+
+# --- occasion reminders (event ids mapped from the crawl correlation) ---
+EVENT_NAMES = {0: "Not chosen", 1: "Anniversary", 2: "Birthday", 3: "Congratulations",
+               4: "Get Well", 5: "I'm Sorry", 6: "Love and Romance", 7: "Sympathy and Funeral",
+               8: "Thank You", 9: "Graduation", 11: "Thinking Of You", 20: "Holiday", 21: "Other"}
+
+
+@app.get("/api/reports/occasion-reminders")
+async def report_occasion_reminders(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    p = request.query_params
+    days = 30
+    try:
+        days = min(365, max(1, int(p.get("days", 30))))
+    except ValueError:
+        pass
+    con = get_db()
+    try:
+        rows = [dict(r) for r in con.execute(
+            """SELECT entity_id, increment_id, customer_name, delivery_date,
+                      event, event_reminder_status, event_reminder_email_sent,
+                      event_reminder_sms_status, event_reminder_sms_send_date,
+                      detail_status, grand_total
+               FROM orders
+               WHERE event_reminder_status = 1
+                 AND delivery_date IS NOT NULL
+                 AND date(delivery_date) >= date('now', ?)
+                 AND date(delivery_date) <= date('now', ?)
+               ORDER BY date(delivery_date)""",
+            (f"-{days} days", f"+{days} days"))]
+    finally:
+        con.close()
+    for r in rows:
+        r["occasion_name"] = EVENT_NAMES.get(r["event"] if isinstance(r["event"], int) else
+                                             int(r["event"]) if str(r["event"]).isdigit() else None,
+                                             f"event {r['event']}")
+        r["delivery_date"] = (r["delivery_date"] or "")[:10]
+    return {"rows": rows, "days": days}
+
+
+# ===============================================
+# Proposals — live-capture pipeline (REST V1 mirror)
+# ===============================================
+PROPOSAL_STATUS_NAMES = {
+    0: "Draft", 1: "Send Estimate", 100: "Confirmed", 101: "Schedule Consultation",
+    102: "Proposal Sent", 110: "Completed", 200: "Cancelled",
+}  # mapping inferred from the SPA's active-pipeline filter order
+
+
+@app.get("/api/proposals")
+async def api_proposals(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    p = request.query_params
+    con = get_db()
+    try:
+        types = proposal_contracts.templates(con)
+        if not proposal_contracts.table_exists(con, "proposals"):
+            return {"total": 0, "rows": [], "status_names": PROPOSAL_STATUS_NAMES,
+                    "type_names": {key: template["name"] for key, template in types.items()}}
+        sql = ("SELECT entity_id, title, type, status, payment_status, location_name, "
+               "event_date, person_firstname, person_lastname, grand_total, total_paid_amount, "
+               "tax_percentage, tax_amount, subtotal, captured_at FROM proposals WHERE 1=1")
+        args = []
+        if branch_id() is not None:
+            sql += " AND coalesce(location_id,1)=?"
+            args.append(branch_id())
+        if p.get("status"):
+            try:
+                args.append(int(p["status"]))
+            except ValueError:
+                return JSONResponse({"error": "Choose a valid proposal status."}, 400)
+            sql += " AND status = ?"
+        if p.get("type"):
+            sql += " AND type = ?"
+            args.append(p["type"])
+        if p.get("q"):
+            like = f"%{p['q']}%"
+            sql += " AND (title LIKE ? OR person_firstname LIKE ? OR person_lastname LIKE ? OR location_name LIKE ?)"
+            args += [like, like, like, like]
+        sql += " ORDER BY CASE WHEN source='clone' THEN 0 ELSE 1 END, ABS(entity_id) DESC"
+        rows = [dict(r) for r in con.execute(sql, args)]
+    finally:
+        con.close()
+    for r in rows:
+        r["status_name"] = PROPOSAL_STATUS_NAMES.get(r["status"], f"status {r['status']}")
+    return {"total": len(rows), "rows": rows, "status_names": PROPOSAL_STATUS_NAMES,
+            "type_names": {key: template["name"] for key, template in types.items()}}
+
+
+def proposal_customer(profile, fallback_name=""):
+    return {"name": profile.get("name") or fallback_name, "company": profile.get("company"), "email": profile.get("email"),
+            "phone": profile.get("phone"), "address": customer_address(profile)}
+
+
+def proposal_contract(con, row):
+    snapshot = proposal_contracts.saved_contract(con, row["entity_id"])
+    if snapshot is not None and "company" in (snapshot.get("customer") or {}):
+        return snapshot
+    profile = con.execute("SELECT * FROM customers WHERE customer_id=?", (row["primary_customer_id"],)).fetchone()
+    if snapshot is not None:
+        customer = snapshot.get("customer") or {}
+        return {**snapshot, "customer": {**customer, "company": profile["company"] if profile else None}}
+    templates = proposal_contracts.templates(con)
+    template = templates.get(row["type"], templates["event"])
+    name = " ".join(part for part in (row["person_firstname"], row["person_lastname"]) if part)
+    return {**template, **proposal_contracts.contract_terms({}, {}),
+            "customer": proposal_customer(dict(profile) if profile else {}, name)}
+
+
+@app.get("/api/proposal-templates")
+async def api_proposal_templates(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_db()) as con:
+        return {"templates": proposal_contracts.templates(con), "layouts": proposal_contracts.LAYOUTS}
+
+
+@app.post("/api/proposal-templates")
+async def api_save_proposal_template(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Send the event template settings."}, 400)
+    try:
+        template = proposal_contracts.validate_template(body)
+        existing_key = body.get("type")
+        key = existing_key or proposal_contracts.template_key(template["name"])
+        if not isinstance(key, str):
+            raise ValueError("Choose an event type.")
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        old = proposal_contracts.templates(con).get(key)
+        if existing_key and old is None:
+            return JSONResponse({"error": "Event type not found."}, 404)
+        if not existing_key and old is not None:
+            return JSONResponse({"error": "An event type with that name already exists."}, 409)
+        proposal_contracts.save_template(con, key, template)
+        audit(con, "proposal_templates", key, "template", jdump(old), jdump(template))
+    return {"ok": True, "type": key}
+
+
+@app.post("/api/proposals")
+async def api_create_proposal(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Send the proposal details."}, 400)
+    if branch_id() is None:
+        return JSONResponse({"error": "Select a location."}, 400)
+    p = proposal_contracts
+    with closing(get_rw()) as con:
+        con.execute("BEGIN IMMEDIATE")
+        try:
+            event_type = body.get("type")
+            template = p.templates(con).get(event_type) if isinstance(event_type, str) else None
+            if template is None:
+                raise ValueError("Choose an event type.")
+            title = p.text(body.get("title"), "Proposal title", 160, required=True)
+            venue = p.text(body.get("location_name"), "Event venue", 240)
+            details = p.text(body.get("instructions"), "Event details", 4000)
+            date = p.date_value(body.get("event_date"))
+            terms = p.contract_terms(body, template)
+            if "deposit" in body:
+                terms["deposit"] = p.deposit_terms(body["deposit"])
+            settings = read_settings(con, location=branch_id())
+            rate = order_pricing.rate(settings.get("tax_rate", CHECKOUT_SETTINGS["tax_rate"][0]), "Proposal tax rate")
+            customer_id, new_customer = body.get("customer_id"), body.get("new_customer")
+            if bool(customer_id) == bool(new_customer):
+                raise ValueError("Select an existing customer or enter a new one.")
+            if customer_id:
+                try:
+                    cid = int(customer_id)
+                except (TypeError, ValueError):
+                    raise ValueError("Select an existing customer.") from None
+                cid = customer_accounts.links(con).get(cid, cid)
+                profile = con.execute("SELECT * FROM customers WHERE customer_id=?", (cid,)).fetchone()
+                if not profile:
+                    return JSONResponse({"error": "Customer profile not found."}, 404)
+                profile = dict(profile)
+            else:
+                if not isinstance(new_customer, dict):
+                    raise ValueError("Enter the new customer's contact details.")
+                profile = {key: p.text(new_customer.get(key), key.replace("_", " ").title(), 254, required=key == "name")
+                           for key in ("name", "email", "phone", "street", "city", "state", "zip")}
+                if profile["email"]:
+                    smtp_relay.validate_address(profile["email"], "Customer email address")
+                cid = create_customer_record(con, profile)
+            name = (profile.get("name") or "").split(maxsplit=1)
+        except (ValueError, DecimalException) as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        con.execute(p.SCHEMA.read_text())
+        pid = con.execute("SELECT MIN(0,COALESCE(MIN(entity_id),0))-1 FROM proposals").fetchone()[0]
+        con.execute("""INSERT INTO proposals (entity_id,type,status,payment_status,title,instructions,tax_percentage,
+                       labor,floral_markup,supply_markup,subtotal,tax_amount,grand_total,total_paid_amount,
+                       base_currency_code,primary_customer_id,location_name,event_date,person_firstname,person_lastname,
+                       source,captured_at,location_id) VALUES (?,?,0,0,?,?,?,0,1,1,0,0,0,0,'USD',?,?,?,?,?,'clone',?,?)""",
+                    (pid, event_type, title, details, float(rate), cid, venue, date, name[0] if name else "",
+                     name[1] if len(name) > 1 else "", now_iso(), branch_id()))
+        p.save_contract(con, pid, {**template, **terms, "customer": proposal_customer(profile)})
+        db_schema.ensure_proposal_items(con)
+        con.execute("INSERT INTO proposal_sections(proposal_id,name,sort,source,created_at) VALUES (?,?,1,'clone',?)",
+                    (pid, template["section"], now_iso()))
+        audit(con, "proposals", pid, "create", None, title)
+        audit(con, "customers", cid, "proposal", None, pid)
+        con.commit()
+    return {"ok": True, "entity_id": pid}
+
+
+@app.get("/api/proposal/{pid}")
+async def api_proposal_detail(pid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        if not proposal_contracts.table_exists(con, "proposals"):
+            return JSONResponse({"error": "Proposal not found."}, 404)
+        r = con.execute("SELECT * FROM proposals WHERE entity_id=?", (pid,)).fetchone()
+        if r is None:
+            return JSONResponse({"error": "not found"}, 404)
+        out = dict(r)
+        out["contract"] = proposal_contract(con, r)
+        out["images"] = proposal_images.list_images(con, pid)
+    finally:
+        con.close()
+    out["status_name"] = PROPOSAL_STATUS_NAMES.get(r["status"], f"status {r['status']}")
+    out["status_names"] = PROPOSAL_STATUS_NAMES
+    return out
+
+
+proposal_images.bind_routes(app, sys.modules[__name__])
+
+
+@app.get("/print/proposal/{pid}/{variant}")
+async def print_proposal_contract(pid: int, variant: str, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    if variant not in proposal_contracts.PRINT_FORMATS:
+        return JSONResponse({"error": "Proposal print format not found."}, 404)
+    with closing(get_db()) as con:
+        con.execute("BEGIN")
+        if not proposal_contracts.table_exists(con, "proposals"):
+            return JSONResponse({"error": "Proposal not found."}, 404)
+        row = con.execute("SELECT * FROM proposals WHERE entity_id=?", (pid,)).fetchone()
+        if row is None:
+            return JSONResponse({"error": "Proposal not found."}, 404)
+        sections, items = read_proposal_items(con, pid)
+        proposal = dict(row)
+        contract = proposal_contract(con, row)
+        settings = read_settings(con, branding=True, location=row["location_id"] or 1)
+        images = (proposal_images.list_images(con, pid, client=variant == "contract")
+                  if variant in {"contract", "worksheet"} else ())
+        html = (proposal_contracts.render(proposal, contract, sections, items, settings, images=images)
+                if variant == "contract" else
+                proposal_contracts.render_staff_copy(proposal, contract, sections, items, settings, variant, images=images))
+        return HTMLResponse(html, headers={"Cache-Control": "private, no-store"})
+
+
+# --- live-reference lookups (delivery charges, POS users, shortcuts, campaigns) ---
+@app.get("/api/delivery-charges/lookup")
+async def delivery_charge_lookup(request: Request, zip: str = ""):
+    redir = await guard(request)
+    if redir:
+        return redir
+    zc = (zip or "").strip()
+    if not re.match(r"^\d{5}$", zc):
+        return JSONResponse({"error": "zip=XXXXX required"}, 400)
+    con = get_db()
+    try:
+        r = con.execute("SELECT dest_zip, price, cost, tax_rate FROM delivery_charge_zip "
+                        "WHERE dest_zip = ? AND status = '1'", (zc,)).fetchone()
+    finally:
+        con.close()
+    if r is None:
+        return {"found": False, "zip": zc}
+    return {"found": True, "zip": r["dest_zip"], "price": money(r["price"]),
+            "cost": money(r["cost"]), "tax_rate": r["tax_rate"]}
+
+
+@app.get("/api/pos-users")
+async def pos_users_list(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        rows = [dict(r) for r in con.execute(
+            "SELECT entity_id, name, email, telephone, is_driver_only, status, source "
+            "FROM pos_users ORDER BY name COLLATE NOCASE")]
+    finally:
+        con.close()
+    return {"total": len(rows), "rows": rows}
+
+
+@app.get("/api/payment-types")
+async def payment_type_choices(request: Request):
+    if denied := await guard(request):
+        return denied
+    with closing(get_db()) as db:
+        return payment_types.choices(db)
+
+
+def admin_payment_types(db):
+    result = payment_types.choices(db, include_inactive=True)
+    existing = {row["code"] for row in result["rows"]}
+    historical, _ = payment_type_report.historical_types(db, None)
+    result["suggested"] = sorted({name for code, name in historical
+                                  if code.startswith("custom-") and code not in existing
+                                  and not payment_type_report.is_archived_adjustment(name)}, key=str.casefold)
+    return result
+
+
+@app.get("/api/settings/payment-types")
+async def list_payment_types(request: Request):
+    if denied := await guard(request):
+        return denied
+    with closing(get_db()) as db:
+        return admin_payment_types(db)
+
+
+@app.post("/api/settings/payment-types")
+async def add_payment_type(request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, 2048)
+    try:
+        with closing(get_rw()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            code, name = payment_types.add(db, body.get("name"))
+            audit(db, "payment_types", code, "name", None, name)
+            return admin_payment_types(db)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+
+
+@app.put("/api/settings/payment-types/{code}")
+async def update_payment_type(code: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, 2048)
+    try:
+        with closing(get_rw()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            active = body.get("active")
+            previous = payment_types.set_active(db, code, active)
+            if previous != active:
+                audit(db, "payment_types", code, "active", previous, active)
+            return admin_payment_types(db)
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)}, 404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+
+
+@app.get("/api/order-designers")
+async def order_designer_choices(request: Request):
+    if denied := await guard(request):
+        return denied
+    with closing(get_db()) as con:
+        return order_designers.list_choices(con)
+
+
+@app.api_route("/api/order-taker", methods=["GET", "PUT"])
+async def order_taker(request: Request):
+    if denied := await guard(request):
+        return denied
+    user = staff.CURRENT.get()
+    if user.location is None:
+        return JSONResponse({"error": "Select a selling location."}, 400)
+    if request.method == "GET":
+        with closing(get_db()) as con:
+            return order_intake.taker_choices(con, user)
+    body = await json_object(request, 2048)
+    employee_id = body.get("employee_id")
+    try:
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            previous = order_intake.save_taker(con, user, employee_id)
+            if previous != employee_id:
+                audit(con, "order_taker_preferences", f"{user.id}:{user.location}", "employee", previous, employee_id)
+            return {"selected_id": employee_id}
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+
+
+@app.get("/api/settings/terminal-printers")
+async def terminal_printer_list(request: Request):
+    if denied := await guard(request):
+        return denied
+    with closing(get_rw()) as con, con:
+        return terminal_print_profiles.list_profiles(con)
+
+
+@app.post("/api/settings/terminal-printers")
+async def terminal_printer_create(request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, 2048)
+    try:
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            profile = terminal_print_profiles.create(con, body.get("name"))
+            audit(con, "terminal_print_profiles", profile["terminal_id"], "create", None, profile["name"])
+            return profile
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+
+
+@app.put("/api/settings/terminal-printers/{terminal_id}")
+async def terminal_printer_update(terminal_id: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, 8192)
+    if set(body) - {"name", "mode", "printers"}:
+        return JSONResponse({"error": "Unsupported terminal setting."}, 400)
+    try:
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            previous = terminal_print_profiles.get(con, terminal_id)
+            if previous is None:
+                return JSONResponse({"error": "Terminal not found."}, 404)
+            if "name" in body:
+                terminal_print_profiles.rename(con, terminal_id, body["name"])
+            current = terminal_print_profiles.update(con, terminal_id,
+                mode=body.get("mode", previous["mode"]), printers=body.get("printers", previous["printers"]))
+            if current["mode"] == "standard":
+                terminal_print_queue.cancel(con, terminal_id)
+            for field in ("name", "mode", "printers"):
+                if current[field] != previous[field]:
+                    audit(con, "terminal_print_profiles", terminal_id, field,
+                          json.dumps(previous[field]), json.dumps(current[field]))
+            return current
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+
+
+@app.post("/api/settings/order-designers")
+async def add_order_designer(request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, 2048)
+    try:
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            designer_id, name = order_designers.save(con, body.get("name"))
+            audit(con, "order_designers", designer_id, "name", None, name)
+            return order_designers.list_choices(con)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+
+
+@app.put("/api/settings/order-designers/default")
+async def set_default_order_designer(request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, 2048)
+    if "designer_id" not in body:
+        return JSONResponse({"error": "Choose a designer or No default."}, 400)
+    designer_id = body["designer_id"]
+    try:
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            previous = order_designers.set_default(con, designer_id)
+            if previous != designer_id:
+                audit(con, "order_designers", "default", "designer_id", previous, designer_id)
+            return order_designers.list_choices(con)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+
+
+@app.put("/api/settings/order-designers/{designer_id}")
+async def rename_order_designer(designer_id: int, request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, 2048)
+    try:
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            existing = order_designers.get(con, designer_id)
+            if existing is None:
+                return JSONResponse({"error": "Designer not found."}, 404)
+            _, name = order_designers.save(con, body.get("name"), designer_id)
+            if existing["name"] != name:
+                audit(con, "order_designers", designer_id, "name", existing["name"], name)
+            return order_designers.list_choices(con)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+
+
+@app.delete("/api/settings/order-designers/{designer_id}")
+async def remove_order_designer(designer_id: int, request: Request):
+    if denied := await guard(request):
+        return denied
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        existing = order_designers.get(con, designer_id)
+        if existing is None:
+            return JSONResponse({"error": "Designer not found."}, 404)
+        con.execute("DELETE FROM order_designers WHERE id=?", (designer_id,))
+        audit(con, "order_designers", designer_id, "name", existing["name"], None)
+        if existing["is_default"]:
+            audit(con, "order_designers", "default", "designer_id", designer_id, None)
+        return order_designers.list_choices(con)
+
+
+@app.get("/api/shortcuts")
+async def shortcuts_all(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        messages = [dict(r) for r in con.execute(
+            "SELECT entity_id, message FROM shortcut_messages WHERE status = 1 ORDER BY message COLLATE NOCASE"
+        )] if "shortcut_messages" in tables else []
+        products = [dict(r) for r in con.execute(
+            "SELECT entity_id, description, product_category FROM shortcut_products WHERE status = 1 ORDER BY description COLLATE NOCASE"
+        )] if "shortcut_products" in tables else []
+        addresses = address_shortcuts.list_active(con)
+    finally:
+        con.close()
+    occasions = sorted((name for event_id, name in EVENT_NAMES.items() if event_id), key=str.casefold)
+    return {"messages": messages, "products": products, "addresses": addresses, "occasions": occasions}
+
+
+@app.post("/api/settings/address-shortcuts")
+async def create_address_shortcut(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    try:
+        body = await request.json()
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            shortcut = address_shortcuts.add(con, body)
+            audit(con, "shortcut_addresses", shortcut["entity_id"], "create", None, jdump(shortcut))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    return {"ok": True, "shortcut": shortcut}
+
+
+@app.put("/api/settings/address-shortcuts/{shortcut_id}")
+async def edit_address_shortcut(shortcut_id: int, request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, 4096)
+    try:
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            before = address_shortcuts.get(con, shortcut_id)
+            if before is None:
+                return JSONResponse({"error": "Address shortcut not found."}, 404)
+            after = address_shortcuts.update(con, shortcut_id, body)
+            audit(con, "shortcut_addresses", shortcut_id, "update", jdump(dict(before)), jdump(after))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    return {"ok": True, "shortcut": after}
+
+
+@app.delete("/api/settings/address-shortcuts/{shortcut_id}")
+async def remove_address_shortcut(shortcut_id: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        shortcut = address_shortcuts.remove(con, shortcut_id)
+        if shortcut is None:
+            return JSONResponse({"error": "Address shortcut not found."}, 404)
+        audit(con, "shortcut_addresses", shortcut_id, "remove", jdump(shortcut), None)
+    return {"ok": True}
+
+
+@app.get("/api/email-campaigns")
+async def email_campaigns_list(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        rows = [dict(r) for r in con.execute(
+            "SELECT entity_id, name, status, subject, emails_sent, captured_at "
+            "FROM email_campaigns ORDER BY entity_id")]
+    finally:
+        con.close()
+    return {"total": len(rows), "rows": rows}
+
+
+@app.get("/api/delivery-charges")
+async def delivery_charges_list(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        zc = [dict(r) for r in con.execute(
+            "SELECT dest_zip, price, cost, tax_rate, condition_name, condition_value, zone "
+            "FROM delivery_charge_zip WHERE status = '1' ORDER BY CAST(dest_zip AS INTEGER)")]
+        dist = [dict(r) for r in con.execute(
+            "SELECT dest_country_id, dest_region_id, charge_type FROM delivery_charge_distance")]
+    finally:
+        con.close()
+    return {"zip": zc, "distance": dist}
+
+
+# ===============================================
+# Standing Orders — recurring-order scheduler (clone-side)
+# ===============================================
+STANDING_FREQS = {"weekly": 7, "biweekly": 14, "monthly": 30, "quarterly": 91, "yearly": 365}
+
+
+def standing_orders_present(con):
+    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='standing_orders'").fetchone()
+
+
+@app.get("/api/standing-orders")
+async def standing_orders_list(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_db()) as con:
+        rows = []
+        if standing_orders_present(con):
+            rows = [dict(r) for r in con.execute(
+                "SELECT * FROM standing_orders WHERE status != 'deleted' AND (? IS NULL OR coalesce(location_id,1)=?) ORDER BY next_date", (branch_id(),branch_id()))]
+    return {"total": len(rows), "rows": rows}
+
+
+@app.post("/api/standing-orders")
+async def standing_orders_create(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    if branch_id() is None:
+        return JSONResponse({"error": "Select a location."}, 400)
+    body = await request.json()
+    name = (body.get("customer_name") or "").strip()
+    desc = (body.get("description") or "").strip()
+    freq = (body.get("frequency") or "monthly").strip().lower()
+    ndate = (body.get("next_date") or "").strip()[:10]
+    if not name or not desc or freq not in STANDING_FREQS or not re.match(r"^\d{4}-\d{2}-\d{2}$", ndate):
+        return JSONResponse({"error": "customer_name, description, frequency (weekly/biweekly/monthly/quarterly/yearly), next_date required"}, 400)
+    con = get_rw()
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS standing_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id INTEGER, customer_name TEXT, description TEXT,
+            frequency TEXT, next_date TEXT, price TEXT,
+            status TEXT DEFAULT 'active', notes TEXT,
+            source TEXT DEFAULT 'clone', created_at TEXT)""")
+        cur = con.execute(
+            "INSERT INTO standing_orders(customer_id, customer_name, description, frequency, "
+            "next_date, price, status, notes, source, created_at, location_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (body.get("customer_id"), name, desc, freq, ndate, money(body.get("price")),
+             "active", body.get("notes"), "clone", now_iso(), branch_id()))
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "standing_orders", str(cur.lastrowid), "schedule", None, f"{name} / {desc} / {freq}"))
+        con.commit()
+        return {"ok": True, "id": cur.lastrowid}
+    finally:
+        con.close()
+
+
+@app.post("/api/standing-orders/{sid}")
+async def standing_orders_update(sid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    con = get_rw()
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS standing_orders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_id INTEGER, customer_name TEXT, description TEXT,
+            frequency TEXT, next_date TEXT, price TEXT,
+            status TEXT DEFAULT 'active', notes TEXT,
+            source TEXT DEFAULT 'clone', created_at TEXT)""")
+        cur = con.execute("SELECT * FROM standing_orders WHERE id = ?", (sid,)).fetchone()
+        if cur is None:
+            return JSONResponse({"error": "not found"}, 404)
+        updates = {}
+        for f in ("customer_name", "description", "frequency", "next_date", "price", "status", "notes"):
+            if f in body:
+                updates[f] = body[f]
+        if not updates:
+            return {"ok": True, "noop": True}
+        sets = ", ".join(f"{f} = ?" for f in updates)
+        con.execute(f"UPDATE standing_orders SET {sets} WHERE id = ?", (*updates.values(), sid))
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "standing_orders", str(sid), "update", None, json.dumps(updates)))
+        con.commit()
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.post("/api/standing-orders/{sid}/delete")
+async def standing_orders_delete(sid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_rw()
+    try:
+        con.execute("UPDATE standing_orders SET status = 'deleted' WHERE id = ?", (sid,))
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "standing_orders", str(sid), "delete", None, "deleted"))
+        con.commit()
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.get("/api/standing-orders/due")
+async def standing_orders_due(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_db()) as con:
+        rows = []
+        if standing_orders_present(con):
+            rows = [dict(r) for r in con.execute(
+                "SELECT id,customer_id,customer_name,description,frequency,next_date,price,notes "
+                "FROM standing_orders WHERE status='active' AND (? IS NULL OR coalesce(location_id,1)=?) AND next_date <= date('now', '+1 day') "
+                "ORDER BY next_date", (branch_id(),branch_id()))]
+    return {"total": len(rows), "rows": rows}
+
+
+@app.post("/api/standing-orders/{sid}/generate")
+async def standing_orders_generate(sid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    if branch_id() is None:
+        return JSONResponse({"error": "Select a location."}, 400)
+    body = await request.json() if await request.body() else {}
+    expected_date = body.get("next_date")
+    with closing(get_rw()) as con:
+        con.execute("BEGIN IMMEDIATE")
+        db_schema.ensure_standing_orders(con)
+        schedule = con.execute("SELECT * FROM standing_orders WHERE id=? AND status='active'", (sid,)).fetchone()
+        if schedule is None:
+            return JSONResponse({"error": "Standing order not found."}, 404)
+        if expected_date is not None and expected_date != schedule["next_date"]:
+            return JSONResponse({"error": "This standing order already advanced. Refresh the schedule."}, 409)
+        order = insert_order(con, {
+            "customer_id": schedule["customer_id"], "customer_name": schedule["customer_name"],
+            "order_type": "Subscription / Standing Order", "delivery_date": schedule["next_date"][:10],
+            "items": [{"name": schedule["description"], "qty": 1, "price": schedule["price"]}],
+        })
+        if isinstance(order, Response):
+            return order
+        eid = order["entity_id"]
+        con.execute("UPDATE orders SET is_draft=1 WHERE entity_id=?", (eid,))
+        audit(con, "orders", eid, "is_draft", 0, 1)
+        save_version(con, eid, staff.actor(), "draft")
+        days = STANDING_FREQS.get(schedule["frequency"], 30)
+        con.execute("UPDATE standing_orders SET next_date=date(next_date, ?) WHERE id=?", (f"+{days} days", sid))
+        next_date = con.execute("SELECT next_date FROM standing_orders WHERE id=?", (sid,)).fetchone()[0]
+        audit(con, "standing_orders", sid, "next_date", schedule["next_date"], next_date)
+        con.commit()
+        return {"ok": True, "order": order, "next_date": next_date}
+
+
+# --- categories: distinct catalog categories with product counts ---
+@app.get("/api/categories")
+async def categories_list(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_db()
+    try:
+        rows = [dict(r) for r in con.execute(
+            """SELECT COALESCE(NULLIF(category, ''), '(none)') AS category, COUNT(*) AS products,
+                      ROUND(SUM(price), 2) AS catalog_value
+               FROM catalog GROUP BY 1 ORDER BY products DESC""")]
+    finally:
+        con.close()
+    return {"total": len(rows), "rows": rows}
+
+
+@app.get("/api/catalog/by-category")
+async def catalog_by_category(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    cat = (request.query_params.get("category") or "").strip()
+    if not cat:
+        return JSONResponse({"error": "category required"}, 400)
+    con = get_db()
+    try:
+        rows = [dict(r) for r in con.execute(
+            "SELECT fn_id, sku, name, price, category FROM catalog "
+            "WHERE COALESCE(NULLIF(category, ''), '(none)') = ? ORDER BY name LIMIT 250", (cat,))]
+    finally:
+        con.close()
+    return {"total": len(rows), "rows": rows}
+
+
+# --- gift cards (issue / redeem / list) ---
+@app.get("/api/gift-cards")
+async def gift_cards_list(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_rw()
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS gift_cards (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code TEXT UNIQUE, amount REAL, balance REAL,
+            recipient TEXT, purchaser TEXT, notes TEXT,
+            status TEXT DEFAULT 'active', source TEXT DEFAULT 'clone', created_at TEXT)""")
+        rows = [dict(r) for r in con.execute(
+            "SELECT * FROM gift_cards WHERE status != 'deleted' ORDER BY created_at DESC, id DESC")]
+    finally:
+        con.close()
+    return {"total": len(rows), "rows": rows}
+
+
+@app.post("/api/gift-cards")
+async def gift_cards_create(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    amount = money(body.get("amount"))
+    if not amount or amount <= 0:
+        return JSONResponse({"error": "amount required"}, 400)
+    code = (body.get("code") or "").strip() or ("GC-" + secrets.token_hex(4).upper())
+    con = get_rw()
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS gift_cards (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            code TEXT UNIQUE, amount REAL, balance REAL,
+            recipient TEXT, purchaser TEXT, notes TEXT,
+            status TEXT DEFAULT 'active', source TEXT DEFAULT 'clone', created_at TEXT)""")
+        cur = con.execute(
+            "INSERT INTO gift_cards(code, amount, balance, recipient, purchaser, notes, status, source, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (code, amount, amount, (body.get("recipient") or "").strip() or None,
+             (body.get("purchaser") or "").strip() or None, body.get("notes"),
+             "active", "clone", now_iso()))
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "gift_cards", str(cur.lastrowid), "issued",
+                     None, f"{code} / {amount}"))
+        con.commit()
+        return {"ok": True, "id": cur.lastrowid, "code": code, "amount": amount, "balance": amount}
+    finally:
+        con.close()
+
+
+@app.post("/api/gift-cards/{gid}/redeem")
+async def gift_cards_redeem(gid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    amount = money(body.get("amount"))
+    if not amount or amount <= 0:
+        return JSONResponse({"error": "amount required"}, 400)
+    con = get_rw()
+    try:
+        gc = con.execute("SELECT * FROM gift_cards WHERE id = ? AND status = 'active'", (gid,)).fetchone()
+        if gc is None:
+            return JSONResponse({"error": "not found"}, 404)
+        if amount > (gc["balance"] or 0):
+            return JSONResponse({"error": f"insufficient balance ({gc['balance']})"}, 400)
+        con.execute("UPDATE gift_cards SET balance = balance - ? WHERE id = ?", (amount, gid))
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "gift_cards", str(gid), "redeem",
+                     str(gc["balance"]), str(round((gc["balance"] or 0) - amount, 2))))
+        con.commit()
+        nb = con.execute("SELECT balance FROM gift_cards WHERE id = ?", (gid,)).fetchone()[0]
+        return {"ok": True, "balance": nb}
+    finally:
+        con.close()
+
+
+# --- customer feedback / reviews ---
+@app.get("/api/feedback")
+async def feedback_list(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_rw()
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS feedback_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_name TEXT, customer_email TEXT, message TEXT,
+            status TEXT DEFAULT 'new', source TEXT DEFAULT 'clone', created_at TEXT)""")
+        rows = [dict(r) for r in con.execute(
+            "SELECT * FROM feedback_messages ORDER BY created_at DESC, id DESC")]
+    finally:
+        con.close()
+    return {"total": len(rows), "rows": rows}
+
+
+@app.post("/api/feedback")
+async def feedback_create(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    msg = (body.get("message") or "").strip()
+    if not msg:
+        return JSONResponse({"error": "message required"}, 400)
+    con = get_rw()
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS feedback_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer_name TEXT, customer_email TEXT, message TEXT,
+            status TEXT DEFAULT 'new', source TEXT DEFAULT 'clone', created_at TEXT)""")
+        cur = con.execute(
+            "INSERT INTO feedback_messages(customer_name, customer_email, message, status, source, created_at) "
+            "VALUES (?,?,?,?,?,?)",
+            ((body.get("customer_name") or "").strip() or None, (body.get("customer_email") or "").strip() or None,
+             msg, body.get("status") or "new", "clone", now_iso()))
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "feedback_messages", str(cur.lastrowid), "message",
+                     None, msg[:120]))
+        con.commit()
+        return {"ok": True, "id": cur.lastrowid}
+    finally:
+        con.close()
+
+
+# --- galleries ---
+@app.get("/api/galleries")
+async def galleries_list(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_rw()
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS galleries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE, description TEXT,
+            status TEXT DEFAULT 'active', source TEXT DEFAULT 'clone', created_at TEXT)""")
+        rows = [dict(r) for r in con.execute("SELECT * FROM galleries WHERE status != 'deleted' ORDER BY name")]
+    finally:
+        con.close()
+    return {"total": len(rows), "rows": rows}
+
+
+@app.post("/api/galleries")
+async def galleries_create(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    name = (body.get("name") or "").strip()
+    if not name:
+        return JSONResponse({"error": "name required"}, 400)
+    con = get_rw()
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS galleries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT UNIQUE, description TEXT,
+            status TEXT DEFAULT 'active', source TEXT DEFAULT 'clone', created_at TEXT)""")
+        cur = con.execute("INSERT INTO galleries(name, description, status, source, created_at) VALUES (?,?,?,?,?)",
+                          (name, body.get("description"), "active", "clone", now_iso()))
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "galleries", str(cur.lastrowid), "name", None, name))
+        con.commit()
+        return {"ok": True, "id": cur.lastrowid}
+    finally:
+        con.close()
+
+
+# --- proposals editor (write-flow, audit-logged) ---
+PROPOSAL_EDITABLE = {"title", "notes", "instructions", "status", "payment_status",
+                     "event_date", "location_name", "person_firstname", "person_lastname",
+                     "tax_percentage", "labor", "floral_markup", "supply_markup",
+                     "subtotal", "tax_amount", "grand_total", "total_paid_amount"}
+
+
+@app.get("/api/proposal/{pid}/payments")
+async def proposal_payments_list(pid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_db()) as con:
+        rows = [{**row, "method_label": payment_types.label(con, row["method"])} for row in con.execute(
+            "SELECT id, amount, method, paid_on, notes, kind, applied_to_total FROM proposal_payments "
+            "WHERE proposal_id = ? ORDER BY id", (pid,))]
+    return {"total": len(rows), "rows": rows}
+
+
+@app.post("/api/proposal/{pid}/payments")
+async def proposal_payments_add(pid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise ValueError("Send the payment details.")
+        amount = float(order_pricing.amount(body.get("amount"), "Payment amount"))
+        if amount <= 0:
+            raise ValueError("Enter a positive payment amount.")
+        kind = body.get("kind", "payment")
+        if kind not in ("payment", *proposal_contracts.DEPOSIT_LABELS):
+            raise ValueError("Choose a valid payment type.")
+        expected_credit = body.get("expected_credit")
+        if expected_credit is not None and type(expected_credit) is not bool:
+            raise ValueError("Choose whether to apply the payment toward the proposal total.")
+        method = payment_types.tender_code(body.get("method"), default="recorded")
+        notes = proposal_contracts.text(body.get("notes"), "Payment notes", 4000) or None
+        paid_on = proposal_contracts.text(body.get("paid_on"), "Payment date", 40)
+        request_id = proposal_contracts.text(body.get("request_id"), "Payment request reference", 80) or None
+    except (ValueError, DecimalException) as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT * FROM proposals WHERE entity_id = ?", (pid,)).fetchone()
+        if row is None:
+            return JSONResponse({"error": "Proposal not found."}, 404)
+        existing = con.execute(
+            "SELECT id, amount, method, paid_on, notes, kind FROM proposal_payments WHERE proposal_id=? AND request_id=?",
+            (pid, request_id)).fetchone() if request_id else None
+        if existing:
+            if tuple(existing)[1:] != (amount, method, paid_on or existing["paid_on"], notes, kind):
+                return JSONResponse({"error": "This payment reference has already been used."}, 409)
+            return {"ok": True, "id": existing["id"], "total_paid_amount": row["total_paid_amount"]}
+        try:
+            payment_types.validate_tender(con, method)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        applies = True
+        if kind != "payment":
+            deposit = proposal_contract(con, row).get("deposit")
+            if not deposit or deposit["kind"] != kind:
+                return JSONResponse({"error": "Save this retainer or deposit on the proposal before recording it."}, 409)
+            applies = bool(deposit.get("apply_to_total"))
+            if expected_credit is not None and expected_credit != applies:
+                return JSONResponse({"error": "The retainer or deposit terms changed. Reopen the proposal and review them."}, 409)
+        posted_at = now_iso()
+        cur = con.execute(
+            """INSERT INTO proposal_payments(proposal_id,amount,method,paid_on,notes,source,created_at,kind,
+                                             applied_to_total,request_id)
+               VALUES (?,?,?,?,?,'clone',?,?,?,?)""",
+            (pid, amount, method, paid_on or financials.date_text(posted_at, utc=True), notes,
+             posted_at, kind, applies, request_id))
+        audit(con, "proposal_payments", cur.lastrowid, "payment", None,
+              jdump({"amount": amount, "method": method, "kind": kind, "applied_to_total": applies}))
+        total_paid = row["total_paid_amount"]
+        if applies:
+            total_paid = ((financials.cents(total_paid) or 0) + financials.cents(amount)) / 100
+            con.execute("UPDATE proposals SET total_paid_amount = ? WHERE entity_id = ?", (total_paid, pid))
+    return {"ok": True, "id": cur.lastrowid, "total_paid_amount": total_paid}
+
+
+@app.put("/api/proposal/{pid}")
+async def proposal_update(pid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Send the proposal changes."}, 400)
+    con = get_rw()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        if not proposal_contracts.table_exists(con, "proposals"):
+            return JSONResponse({"error": "Proposal not found."}, 404)
+        row = con.execute("SELECT * FROM proposals WHERE entity_id = ?", (pid,)).fetchone()
+        if row is None:
+            return JSONResponse({"error": "not found"}, 404)
+        clone = row["source"] == "clone"
+        updates, audit_rows = {}, []
+        try:
+            for f in PROPOSAL_EDITABLE & body.keys():
+                v = body[f]
+                if clone and f in {"subtotal", "tax_amount", "grand_total", "total_paid_amount", "floral_markup", "supply_markup"}:
+                    continue
+                if clone and f == "tax_percentage":
+                    v = float(order_pricing.rate(v, "Proposal tax rate"))
+                elif clone and f == "labor":
+                    v = float(order_pricing.amount(v, "Labor"))
+                elif f in ("tax_percentage", "labor", "floral_markup", "supply_markup",
+                           "subtotal", "tax_amount", "grand_total", "total_paid_amount"):
+                    v = money(v)
+                elif f == "event_date":
+                    v = proposal_contracts.date_value(v)
+                elif f == "title":
+                    v = proposal_contracts.text(v, "Proposal title", 160, required=True)
+                elif f in {"notes", "instructions"}:
+                    v = proposal_contracts.text(v, "Event details" if f == "instructions" else "Notes", 4000)
+                old = row[f]
+                if str(old) != str(v):
+                    updates[f] = v
+                    audit_rows.append((f, old, v))
+            if proposal_contracts.CONTRACT_FIELDS & body.keys():
+                contract = proposal_contract(con, row)
+                terms = proposal_contracts.contract_terms(body, contract)
+                if "deposit" in body:
+                    terms["deposit"] = proposal_contracts.deposit_terms(body["deposit"])
+                if "shopping_list" in body:
+                    terms["shopping_list"] = proposal_contracts.text(body["shopping_list"], "Shopping list", 8000)
+                changed = {key: value for key, value in terms.items() if value != contract.get(key)}
+                if changed:
+                    proposal_contracts.save_contract(con, pid, {**contract, **changed})
+                    audit_rows.extend((key, contract.get(key), value) for key, value in changed.items())
+            if updates:
+                sets = ", ".join(f"{f} = ?" for f in updates)
+                con.execute(f"UPDATE proposals SET {sets} WHERE entity_id = ?", (*updates.values(), pid))
+                if clone and updates.keys() & {"tax_percentage", "labor"}:
+                    db_schema.ensure_proposal_items(con)
+                    proposal_contracts.recalculate(con, pid)
+        except (ValueError, DecimalException) as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        for f, old, new in audit_rows:
+            audit(con, "proposals", pid, f, old, new)
+        con.commit()
+        return {"ok": True, "updated": [field for field, _, _ in audit_rows]}
+    finally:
+        con.close()
+
+
+# --- gallery images (upload to the gallery media directory) ---
+GALLERY_FILES = os.environ.get("POS_GALLERIES", str(Path(DB).resolve().parent / "galleries"))
+
+
+def _gallery_slug(name):
+    return re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
+
+
+def _ensure_gallery_images(con):
+    con.execute("""CREATE TABLE IF NOT EXISTS gallery_images (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        gallery_id INTEGER, name TEXT, path TEXT,
+        sort INTEGER DEFAULT 0, source TEXT DEFAULT 'clone', created_at TEXT)""")
+
+
+@app.get("/api/galleries/{gid}/images")
+async def gallery_images_list(gid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_rw()
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS gallery_images (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            gallery_id INTEGER, name TEXT, path TEXT,
+            sort INTEGER DEFAULT 0, source TEXT DEFAULT 'clone', created_at TEXT)""")
+        rows = [dict(r) for r in con.execute(
+            "SELECT id, gallery_id, name, path, sort FROM gallery_images "
+            "WHERE gallery_id = ? ORDER BY sort, id", (gid,))]
+    finally:
+        con.close()
+    return {"total": len(rows), "rows": rows}
+
+
+@app.post("/api/galleries/{gid}/images")
+async def gallery_images_upload(gid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    cleaned = []
+    async with request.form(max_files=20, max_fields=0) as form:
+        uploads = form.getlist("file")
+        if not uploads:
+            return JSONResponse({"error": "file required"}, 400)
+        for up in uploads:
+            if not hasattr(up, "read"):
+                return JSONResponse({"error": "Choose valid image files."}, 400)
+            data = await up.read(proposal_images.MAX_IMAGE_BYTES + 1)
+            try:
+                mime, image = await run_in_threadpool(proposal_images.clean_image, base64.b64encode(data).decode("ascii"))
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 400)
+            cleaned.append((up.filename or "image", mime, image))
+    con = get_rw()
+    try:
+        con.execute("""CREATE TABLE IF NOT EXISTS gallery_images (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            gallery_id INTEGER, name TEXT, path TEXT,
+            sort INTEGER DEFAULT 0, source TEXT DEFAULT 'clone', created_at TEXT)""")
+        g = con.execute("SELECT name FROM galleries WHERE id = ?", (gid,)).fetchone()
+        if g is None:
+            return JSONResponse({"error": "gallery not found"}, 404)
+        slug = _gallery_slug(g["name"]) or f"gallery-{gid}"
+        dest_dir = os.path.join(GALLERY_FILES, slug)
+        os.makedirs(dest_dir, exist_ok=True)
+        saved = []
+        for original, mime, image in cleaned:
+            fname = os.path.basename(original)
+            ext = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}[mime]
+            dest = os.path.join(dest_dir, f"{secrets.token_hex(6)}{ext}")
+            with open(dest, "wb") as f:
+                f.write(image)
+            cur = con.execute(
+                "INSERT INTO gallery_images(gallery_id, name, path, source, created_at) "
+                "VALUES (?,?,?,?,?)", (gid, fname, dest, "clone", now_iso()))
+            saved.append({"id": cur.lastrowid, "name": fname, "path": dest})
+        con.commit()
+        return {"ok": True, "saved": saved}
+    finally:
+        con.close()
+
+
+@app.get("/api/gallery-image/{iid}")
+async def gallery_image_file(iid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_rw()
+    try:
+        r = con.execute("SELECT path FROM gallery_images WHERE id = ?", (iid,)).fetchone()
+    finally:
+        con.close()
+    if r is None or not os.path.exists(r["path"]):
+        return JSONResponse({"error": "not found"}, 404)
+    try:
+        with open(r["path"], "rb") as source:
+            data = source.read(proposal_images.MAX_IMAGE_BYTES + 1)
+        mime, image = await run_in_threadpool(proposal_images.clean_image, base64.b64encode(data).decode("ascii"))
+    except (OSError, ValueError):
+        return JSONResponse({"error": "Invalid gallery image."}, 404)
+    return Response(image, media_type=mime, headers={"X-Content-Type-Options": "nosniff"})
+
+
+@app.delete("/api/galleries/{gid}/images/{iid}")
+async def gallery_image_delete(gid: int, iid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_rw()
+    try:
+        r = con.execute("SELECT path FROM gallery_images WHERE id = ? AND gallery_id = ?", (iid, gid)).fetchone()
+        if r is None:
+            return JSONResponse({"error": "not found"}, 404)
+        path = r["path"]
+        if os.path.exists(path):
+            os.remove(path)  # removes the file from the gallery media directory
+        con.execute("DELETE FROM gallery_images WHERE id = ?", (iid,))
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "gallery_images", str(iid), "image", path, None))
+        con.commit()
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.post("/api/galleries/{gid}/images/{iid}/sort")
+async def gallery_image_sort(gid: int, iid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    direction = body.get("direction")  # "up" | "down"
+    if direction not in ("up", "down"):
+        return JSONResponse({"error": "direction must be up or down"}, 400)
+    con = get_rw()
+    try:
+        row = con.execute("SELECT sort FROM gallery_images WHERE id = ? AND gallery_id = ?", (iid, gid)).fetchone()
+        if row is None:
+            return JSONResponse({"error": "not found"}, 404)
+        cur_sort = row["sort"] or 0
+        if direction == "up":
+            new_sort = cur_sort - 1
+            con.execute("UPDATE gallery_images SET sort = ? WHERE id = ?", (new_sort, iid))
+            con.execute("UPDATE gallery_images SET sort = ? WHERE gallery_id = ? AND sort = ? AND id != ?",
+                        (cur_sort, gid, new_sort, iid))
+        else:
+            new_sort = cur_sort + 1
+            con.execute("UPDATE gallery_images SET sort = ? WHERE id = ?", (new_sort, iid))
+            con.execute("UPDATE gallery_images SET sort = ? WHERE gallery_id = ? AND sort = ? AND id != ?",
+                        (cur_sort, gid, new_sort, iid))
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "gallery_images", str(iid), "sort", str(cur_sort), str(new_sort)))
+        con.commit()
+        return {"ok": True, "sort": new_sort}
+    finally:
+        con.close()
+
+
+# --- proposal sections/items builder (the quote's line items, clone-side) ---
+def read_proposal_items(con, pid):
+    if not proposal_contracts.table_exists(con, "proposal_items"):
+        return [], []
+    sections = [dict(row) for row in con.execute(
+        "SELECT id,name,sort FROM proposal_sections WHERE proposal_id=? ORDER BY sort,id", (pid,))]
+    description = "description" if any(row[1] == "description" for row in con.execute(
+        "PRAGMA table_info(proposal_items)")) else "NULL AS description"
+    items = [dict(row) for row in con.execute(
+        f"SELECT id,section_id,name,qty,price,row_total,sort,{description} FROM proposal_items "
+        "WHERE proposal_id=? ORDER BY section_id,sort,id", (pid,))]
+    return sections, items
+
+
+@app.get("/api/proposal/{pid}/sections")
+async def proposal_sections_list(pid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    with closing(get_db()) as con:
+        sections, items = read_proposal_items(con, pid)
+    return {"sections": sections, "items": items}
+
+
+@app.post("/api/proposal/{pid}/sections")
+async def proposal_sections_add(pid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    try:
+        name = proposal_contracts.text(body.get("name"), "Section name", 80, required=True)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    con = get_rw()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        db_schema.ensure_proposal_items(con)
+        if con.execute("SELECT 1 FROM proposals WHERE entity_id = ?", (pid,)).fetchone() is None:
+            return JSONResponse({"error": "proposal not found"}, 404)
+        sort = con.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM proposal_sections WHERE proposal_id = ?", (pid,)).fetchone()[0]
+        cur = con.execute("INSERT INTO proposal_sections(proposal_id, name, sort, source, created_at) VALUES (?,?,?,?,?)",
+                          (pid, name, sort, "clone", now_iso()))
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "proposal_sections", str(cur.lastrowid), "name", None, name))
+        con.commit()
+        return {"ok": True, "id": cur.lastrowid, "name": name}
+    finally:
+        con.close()
+
+
+@app.post("/api/proposal/{pid}/items")
+async def proposal_items_add(pid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    try:
+        name = proposal_contracts.text(body.get("name"), "Item name", 240, required=True)
+        description = proposal_contracts.text(body.get("description"), "Item description", 4000)
+        qty, price, row_total = proposal_contracts.item_amounts(body.get("qty"), body.get("price"))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    con = get_rw()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        db_schema.ensure_proposal_items(con)
+        if con.execute("SELECT 1 FROM proposals WHERE entity_id = ?", (pid,)).fetchone() is None:
+            return JSONResponse({"error": "proposal not found"}, 404)
+        section_id = body.get("section_id")
+        if section_id is not None and not con.execute("SELECT 1 FROM proposal_sections WHERE id=? AND proposal_id=?",
+                                                     (section_id, pid)).fetchone():
+            return JSONResponse({"error": "Choose a section from this proposal."}, 400)
+        sort = con.execute("SELECT COALESCE(MAX(sort), 0) + 1 FROM proposal_items WHERE proposal_id = ? AND section_id IS ?",
+                           (pid, section_id)).fetchone()[0]
+        cur = con.execute(
+            "INSERT INTO proposal_items(proposal_id, section_id, name, qty, price, row_total, description, sort, source, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (pid, section_id, name, qty, price, row_total, description, sort, "clone", now_iso()))
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "proposal_items", str(cur.lastrowid), "item", None,
+                     f"{name} / {qty} x {price}"))
+        proposal_contracts.recalculate(con, pid)
+        con.commit()
+        return {"ok": True, "id": cur.lastrowid, "row_total": row_total}
+    finally:
+        con.close()
+
+
+@app.post("/api/proposal/{pid}/items/{iid}")
+async def proposal_items_update(pid: int, iid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    con = get_rw()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        db_schema.ensure_proposal_items(con)
+        row = con.execute("SELECT * FROM proposal_items WHERE id = ? AND proposal_id = ?", (iid, pid)).fetchone()
+        if row is None:
+            return JSONResponse({"error": "not found"}, 404)
+        try:
+            name = proposal_contracts.text(body.get("name", row["name"]), "Item name", 240, required=True)
+            description = proposal_contracts.text(body.get("description", row["description"]), "Item description", 4000)
+            qty, price, total = proposal_contracts.item_amounts(body.get("qty", row["qty"]), body.get("price", row["price"]))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        section = body.get("section_id", row["section_id"])
+        if section is not None and not con.execute("SELECT 1 FROM proposal_sections WHERE id=? AND proposal_id=?",
+                                                  (section, pid)).fetchone():
+            return JSONResponse({"error": "Choose a section from this proposal."}, 400)
+        con.execute("UPDATE proposal_items SET name=?,qty=?,price=?,row_total=?,description=?,section_id=? WHERE id=? AND proposal_id=?",
+                    (name, qty, price, total, description, section, iid, pid))
+        audit(con, "proposal_items", iid, "update", row["row_total"], total)
+        proposal_contracts.recalculate(con, pid)
+        con.commit()
+        return {"ok": True, "row_total": total}
+    finally:
+        con.close()
+
+
+@app.post("/api/proposal/{pid}/items/{iid}/delete")
+async def proposal_items_delete(pid: int, iid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    con = get_rw()
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        db_schema.ensure_proposal_items(con)
+        deleted = con.execute("DELETE FROM proposal_items WHERE id = ? AND proposal_id = ?", (iid, pid))
+        if not deleted.rowcount:
+            return JSONResponse({"error": "Proposal item not found."}, 404)
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "proposal_items", str(iid), "delete", None, "deleted"))
+        proposal_contracts.recalculate(con, pid)
+        con.commit()
+        return {"ok": True}
+    finally:
+        con.close()
+
+
+@app.post("/api/galleries/{gid}/images/sort")
+async def gallery_images_sort(gid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    order = body.get("order")
+    if not order or not isinstance(order, list):
+        return JSONResponse({"error": "order (array of image ids) required"}, 400)
+    con = get_rw()
+    try:
+        _ensure_gallery_images(con)
+        n = 0
+        for sort, iid in enumerate(order):
+            iid = int(iid)
+            row = con.execute("SELECT id FROM gallery_images WHERE id = ? AND gallery_id = ?", (iid, gid)).fetchone()
+            if row is None:
+                return JSONResponse({"error": f"image {iid} not found in gallery {gid}"}, 404)
+            con.execute("UPDATE gallery_images SET sort = ? WHERE id = ?", (sort, iid))
+            n += 1
+        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
+                    (now_iso(), staff.actor(), "gallery_images", f"{gid}", "sort", None, json.dumps(order)))
+        con.commit()
+        return {"ok": True, "sorted": n}
+    except Exception as e:
+        return JSONResponse({"error": str(e)}, 500)
+    finally:
+        con.close()
+
+
+# ------------------------------------------------------ financial reporting --
+FINANCIAL_REPORTS = {"summary", "daily-sales", "invoices", "by-product", "by-category", "by-item", "by-employee",
+                     "house-account", "house-account-activity", "wire-out", "payments", "payment-types", "sales-tax",
+                     "reconciliation", "accounts-receivable", "imported-payments", "flagged-for-review", "cancelled-tickets"}
+
+
+def financial_report(name, params):
+    try:
+        start, end = financials.date_bounds(params)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    with closing(get_db()) as db:
+        db.execute("BEGIN")
+        if name == "flagged-for-review":
+            return imported_payments.report(db, start, end, params, flagged_only=True) or {
+                "note": "No historical payment activity has been imported."}
+        if name == "imported-payments":
+            return imported_payments.report(db, start, end, params) or {
+                "note": "Import a payment-basis report to see dated payment activity."}
+        ledger = financials.OrderLedger(db)
+        if name == "payment-types":
+            try:
+                return payment_type_report.report(db, ledger, params, branch_id())
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 400)
+        if name == "accounts-receivable":
+            balances = receivables.Receivables(db, ledger)
+            report = balances.report(params)
+            report["statement_email_available"] = statement_email.available(sys.modules[__name__], read_settings(db))
+            if params.get("view") not in {"review", "current", "archive", "archive_resolved"}:
+                shared = statement_email.email_counts(balances.accounts)
+                for row in report["rows"]:
+                    _, row["statement_email_issue"] = statement_email.recipient(balances.accounts, row["account_key"], shared)
+                    row["statement_email_available"] = report["statement_email_available"]
+            return report
+        rows = ledger.selection(start, end)
+        if staff.CURRENT.get() and branch_id() is not None:
+            rows = [row for row in rows if row["selling_location_id"] == branch_id()]
+        if name == "cancelled-tickets":
+            return financials.page_rows([financials.ledger_record(row) for row in rows if row["kind"] == "Cancelled"], params)
+        if name == "summary":
+            yearly = financials.grouped_totals(rows, "year", lambda row: row["business_date"][:4] if row["business_date"] else "Unknown")
+            order_types = financials.grouped_totals(rows, "order_type", lambda row: row["order_type"] or "Unassigned")
+            return {"totals": financials.public_money(financials.summarize(rows)),
+                    "yearly": [financials.public_money(row) for row in yearly],
+                    "by_type": [financials.public_money(row) for row in order_types],
+                    "statuses": [{"status": status, "orders": count} for status, count in
+                                 Counter(row["detail_status"] or "Unknown" for row in rows if row["included"]).most_common()]}
+        if name in {"daily-sales", "sales-tax"}:
+            rows = financials.grouped_totals(rows, "business_date", lambda row: row["business_date"] or "Date unknown")
+            if name == "sales-tax":
+                rows = location_api.collection_tax_days(db, rows, start, end, branch_id())
+            return financials.page_rows(list(reversed(rows)), params)
+        if name in {"by-product", "by-category", "by-item"}:
+            return financials.page_rows(financials.item_report(ledger, rows, name), params)
+        if name == "invoices":
+            return financials.page_rows([row for row in rows if row["included"] and row["kind"] in {"Invoice", "Credit"}], params)
+        if name == "by-employee":
+            grouped = financials.grouped_totals(rows, "employee", lambda row: row["employee"] or "Unassigned")
+            return financials.page_rows(sorted(grouped, key=lambda row: row["net_invoiced"], reverse=True), params)
+        if name == "wire-out":
+            return financials.page_rows([row for row in rows if row["wire_out"] and row["kind"] != "Cancelled"], params)
+        if name in {"house-account", "house-account-activity"}:
+            house_rows = [row for row in rows if row["house"] and row["kind"] != "Cancelled"]
+            report = financials.page_rows(house_rows, params)
+            report["totals"] = financials.public_money(financials.summarize(house_rows))
+            if name == "house-account":
+                return report
+            accounts = customer_accounts.Accounts(db, ledger)
+            groups = {}
+            for row in house_rows:
+                key = accounts.order_accounts.get(row["entity_id"]) or f"order:{row['entity_id']}"
+                groups.setdefault(key, []).append(row)
+            balances = [{
+                "account_key": key if key in accounts.profiles else None,
+                "name": accounts.profiles.get(key, {}).get("name") or group[0]["customer_name"] or "Unassigned buyer",
+                **financials.summarize(group),
+            } for key, group in groups.items()]
+            report["accounts"] = [financials.public_money(row) for row in sorted(
+                balances, key=lambda row: row["known_due"], reverse=True)]
+            return report
+        if name == "payments":
+            # The historical order report attributes tenders to the original order.
+            # Branch Collections presents new payments by the register and date that collected them.
+            return financials.page_rows([row for row in rows if row["kind"] != "Cancelled"
+                                         and (row["paid"] or row["refund"] or row["tender_paid"])], params)
+
+        issue_index = reconciliation.Issues(db, ledger)
+        user = staff.CURRENT.get()
+        can_decide = bool(user and staff.authorized(user, "reconcile"))
+        state = params.get("issue_status", "pending")
+        if state not in {"pending", "open", "needs_evidence", "resolved", "all"}:
+            return JSONResponse({"error": "Choose a reconciliation status."}, 400)
+        query = (params.get("q") or "").strip().casefold()
+        exceptions = []
+        counts = Counter()
+        checks = Counter()
+        for row in rows:
+            issues = issue_index.for_order(row)
+            matches = query in str(row["increment_id"] or "").casefold() or query in str(row["customer_name"] or "").casefold()
+            issues = [issue for issue in issues if matches or query in issue["flag"].casefold()]
+            for issue in issues:
+                outcome = issue["outcome"]
+                counts[outcome] += 1
+                if outcome != "resolved":
+                    checks[issue["flag"]] += 1
+                if state in ("all", outcome) or (state == "pending" and outcome != "resolved"):
+                    exceptions.append({**row, **issue, "flags": [issue["flag"]]})
+        report = financials.page_rows(exceptions, params)
+        report["totals"] = financials.public_money(financials.summarize(rows))
+        report["issues"] = dict(checks.most_common())
+        report["issue_counts"] = {key: counts[key] for key in ("open", "needs_evidence", "resolved")}
+        report["can_decide"] = can_decide
+        report["actions"] = {"open_order": bool(user and user.allows("orders")),
+                             "verify_balance": bool(user and user.allows("balance_review")),
+                             "link_buyer": bool(user and user.admin)}
+        report["exports"] = [] if staff.CURRENT.get() and branch_id() is not None else [financials.public_money(check) for check in ledger.export_checks(start, end)]
+        report["excluded"] = dict(Counter(row["kind"] for row in rows if not row["included"] or row["kind"] not in {"Invoice", "Credit"}))
+        return report
+
+
+@app.get("/api/reports/{name}")
+async def api_financial_report(name: str, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    if name not in FINANCIAL_REPORTS:
+        return JSONResponse({"error": "Report not found."}, 404)
+    return await run_in_threadpool(financial_report, name, request.query_params)
+
+
+def receivable_invoice(eid, body=None):
+    with closing(get_db() if body is None else get_rw()) as db, db:
+        db.execute("BEGIN" if body is None else "BEGIN IMMEDIATE")
+        ledger = financials.OrderLedger(db)
+        report = receivables.Receivables(db, ledger)
+        invoice = report.invoice(eid)
+        if invoice is None:
+            return JSONResponse({"error": "House-account invoice not found."}, 404)
+        if body is None:
+            return financials.public_money(invoice)
+        if not invoice["account_key"]:
+            return JSONResponse({"error": "Link the invoice to a verified buyer account first."}, 409)
+        if body.get("revision") != invoice["revision"] or body.get("evidence") != invoice["evidence"]:
+            return JSONResponse({"error": "Invoice or account evidence changed. Reload before verifying the balance."}, 409)
+        note = body.get("note")
+        if not isinstance(note, str) or not 1 <= len(note.strip()) <= 300:
+            return JSONResponse({"error": "Enter the source used to verify this balance (up to 300 characters)."}, 400)
+        try:
+            balance = receivables.verified_amount(body.get("open_balance"), invoice["invoice_total"])
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        applied = invoice["collected"] + invoice["written_off"]
+        if balance + applied > invoice["invoice_total"]:
+            return JSONResponse({"error": "The verified balance plus recorded collections and adjustments exceeds the invoice total."}, 400)
+        receivables.save_review(db, eid, balance + applied, invoice["evidence"], note.strip(), now_iso(), actor=staff.actor())
+        return {"ok": True}
+
+
+@app.get("/api/receivables/{eid}")
+async def get_receivable(eid: int, request: Request):
+    redir = await guard(request)
+    return redir or await run_in_threadpool(receivable_invoice, eid)
+
+
+@app.post("/api/receivables/{eid}")
+async def set_receivable(eid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await request.json()
+    if not isinstance(body, dict):
+        return JSONResponse({"error": "Enter the verified invoice balance and its source."}, 400)
+    return await run_in_threadpool(receivable_invoice, eid, body)
+
+
+def receivable_statement(key):
+    with closing(get_db()) as db:
+        db.execute("BEGIN")
+        receivable = receivables.Receivables(db, financials.OrderLedger(db))
+        invoices = receivable.statement(key)
+        if not invoices:
+            return PlainTextResponse("This account has no confirmed open balances.", 404)
+        settings = read_settings(db, branding=True)
+        profile = receivable.accounts.profiles[key]
+        items = receivable.ledger.lines
+    day = datetime.now(financials.SHOP_TIME).date().isoformat()
+    return HTMLResponse(order_prints.statement(invoices, receivable.raw_orders, items, profile,
+                                               customer_address(profile), settings, day),
+                        headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/print/accounts/{key}/receivables")
+async def print_receivable_statement(key: str, request: Request):
+    redir = await guard(request)
+    return redir or await run_in_threadpool(receivable_statement, key)
+
+
+location_api.install(sys.modules[__name__])
+
+delivery_log.install(sys.modules[__name__])
+timeclock_api.install(sys.modules[__name__])
+
+fsn.install(sys.modules[__name__])
+
+statement_email.install(sys.modules[__name__])
+reconciliation.install(sys.modules[__name__])
+
+terminal_print_api.install(sys.modules[__name__])

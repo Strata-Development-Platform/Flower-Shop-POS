@@ -1,0 +1,120 @@
+# Flower Shop POS feature guide
+
+Menu items vary with staff permissions. Select your active location and register before taking payments or changing an order. The public demo allows browsing fictional records. Use a private sample installation to practice changes.
+
+## Home, orders and fulfillment
+
+| Workspace | How to use it |
+| --- | --- |
+| **Today** | Open orders and assignments for the business day. Use the status and delivery summaries to find work that needs attention. |
+| **Search** | Use the search bar or Ctrl+K to find orders by number and text, customers by name or contact information, and products by name or SKU. Administrators can also find internal CMS pages. |
+| **Orders** | Filter by status, type, channel, employee, designer and dates. Open a ticket to see totals, sender, recipient, materials, payments, print options, notes, and audit information. |
+| **Production** | Review assigned design work and fulfillment dates. Record design notes and mark eligible orders ready. Selling and fulfillment locations are separate fields for orders transferred between shops in the same business. |
+
+### Take an order
+
+1. Open **Take Order**. Select a delivery, pickup, walk-in/taken, or other offered channel. The channel determines which contact and schedule fields are required.
+2. Search for an existing buyer or create a customer. Sender and recipient are separate. Search saved recipients and venues, or enter street, city, state, ZIP and country manually. Address suggestions require a configured Places key. Pickup omits recipient contact and requires a date and time.
+3. Add catalog products or custom lines with quantity and price. Enter the occasion, card message, instructions, designer, and sympathy acknowledgment when appropriate. Commonly ordered items and shortcuts speed up repeat work.
+4. Review merchandise, discounts, delivery or wire-out charges, tax, tips, and any configured credit-card fee. Manager permission controls discounts and delivery overrides. From an authorized order detail, update a pickup schedule with **Save pickup schedule**.
+5. Choose whether to record a payment, charge an eligible house account on Net 30, or save the supported unpaid workflow. Review the quoted total before saving. When checkout sends an initial receipt, retries reuse the same checkout or print reference.
+
+The status selector supports routine production and fulfillment updates. Manager permissions apply to corrections, voids, cancellation, and reopening. Financially active orders cannot become drafts or be permanently deleted. Eligible fully refunded POS orders can be canceled. Permanent deletion is admin-only for eligible unpaid orders and retains a deletion audit entry.
+
+### Delivery and mobile proof
+
+Open **Deliveries** to review day and month views, addresses, routes, and driver assignments. Assign eligible drivers at the fulfillment location, add stop instructions, and use the directions button to open a map. Authorized staff can transfer fulfillment between locations subject to the order's restrictions. Street address validation checks the recorded fields. Google Routes can supply mileage and configured local, per-mile, or cutoff rules. Shop settings may also contain ZIP-based delivery charges.
+
+In **Delivery Log** administration, set or replace a driver's private delivery code. The driver visits `/delivery-log` over HTTPS and opens their assignments. They can record delivery or attempt information. The completion form can collect recipient name, notes, photo, signature, and actual miles. Drivers explicitly start and stop location sharing. Updates require an active app session, browser permission, and connectivity. The dispatch view identifies recently shared locations, and mileage reporting separates estimated round trips from driver-reported miles.
+
+## Customers, catalog and recurring work
+
+- **Customers** lists saved buyers, contacts, history, and verified house-account totals. A permitted user can link an unassigned order to the correct buyer. Administrators can link duplicate customer profiles after verification. Direct relationships and archived order numbers remain visible for audit.
+- **Catalog** supports searches by name or SKU, category browsing, product creation and updates, pricing and cost, and eligible deletion. Order lines retain the price entered for that order.
+- **Standing orders** stores recurring arrangements, frequency, next date, customer, price, and notes. Review due schedules, then generate a draft order. The schedule advances once. Review the draft before publishing and collecting payment.
+- **Shortcuts** includes saved venues and addresses, and can show stored message and product suggestions. Manage address shortcuts in Settings. Validate addresses before relying on an imported postal code.
+- **Gift cards** supports issuing a code and recording redemption against its balance. It is a local gift-card register. Verify the balance and record the separate sale tender according to shop procedure.
+- **Feedback**, **CMS pages**, and **galleries** support local feedback records, simple page content, and image collections with ordering. Gallery uploads are validated and re-encoded as still images. Reference and campaign records are for viewing in the POS. Campaign sending and a public storefront are outside this workflow.
+
+## Events and proposals
+
+Open **Events**, link an existing customer or create the buyer, choose the layout, and enter the event date, venue, description and scope. A proposal can have ordered sections, quantities, pricing, and line descriptions. Review tax and markups before presenting the estimate. In Settings, manage the default templates and editable contract wording.
+
+Use proposal attachments for reference images, captions, and client-visible selection. Use the proposal's print variants for the client contract, itemized detail, internal worksheet, and shopping list. Review which price, contact, and payment fields appear in each version. Record a deposit or later payment only after the tender is handled externally. Payment records distinguish money applied to the proposal from reference-only entries. Verify balances after adjustments.
+
+## Payments and closeout
+
+**Payment types** starts with Cash, Credit, Check, and House Account. Add shop-specific types in Settings and disable custom entries that should no longer appear in checkout. Historical reports retain previous payment types. Credit is offline recording, and House Account creates a receivable rather than a cash or card collection. Hardware or payment-provider transactions happen separately.
+
+### House accounts and collection
+
+1. In **Accounting → Accounts receivable**, search accounts and review invoice detail, known balances, payments, fee history, and issues that need verification. Open an account's printable statement.
+2. Choose **Apply payment** where offered, or open **Collect account payment**. Search by customer or invoice and confirm the active collecting location and register.
+3. Enter the amount and method. An account-level payment lists the oldest eligible invoice allocations first and previews fees and total tender. Verify the quote before confirming. Unverified invoices cannot be collected until reviewed.
+4. Send the receipt from the collecting staff account and register. The initial receipt uses the saved payment record. A successful receipt retry reports that the request was already sent.
+5. For statements by email, configure SMTP first. Preview a single account, selected accounts, or all eligible accounts. Check the recipients and balance preview before sending. Accounts lacking an eligible address are called out for review.
+
+### Refunds and adjustments
+
+For checkout, return the funds through the original tender, open the order, and select **Record checkout refund**. Choose the payment, enter the amount and reason, and confirm. For a house-account collection, use invoice adjustments. Select the specific allocation and review any proportional fee and tax refund. Write-offs require the matching permission and documented reason. Amount limits and replay checks apply.
+
+A fully refunded POS order can be canceled after review. Branch closeout and payment-type reports keep positive and negative tender on the dates they were posted. Archived payments that lack reliable links or supporting records need accounting review before changes. A credit memo or email-receipt follow-up note is an internal record. It does not issue a refund or send email by itself.
+
+### Accounting reports
+
+| Report | What it shows |
+| --- | --- |
+| Summary and daily sales | Invoice and credit totals, known tax, payment and refund totals, known amounts due, and items needing review |
+| Invoices and payments by invoice | Ticket-level totals and recorded tender linked to the invoice |
+| Payment types | Date presets including daily, weekly, monthly, yearly and custom. Filter or compare standard and shop-specific tender, payments, refunds, charges, and adjustments. |
+| Branch collections | Location-based checkout and account payments, fees, fee tax, refunds and register details |
+| Sales tax | Recorded invoice tax, tax requiring review, and tax on qualifying account collection fees |
+| Products, categories, line items, employees | Sales detail by product/SKU, category, billed line, or staff member |
+| House invoices and house-account activity | Invoices billed to accounts and the activity used to understand balances |
+| Accounts receivable | Verified open balances, printable statements, and email review and send selections |
+| Imported payment activity and flagged records | Dated imported evidence and issues such as missing or ambiguous matches |
+| Reconciliation | Review discrepancies in imported totals, balances, payments, tax, or account links and record review decisions |
+| Wire-out, canceled tickets, occasion reminders, mileage | Channel activity, canceled order references, upcoming occasions, and estimated or completed delivery miles |
+
+Use the report date filters and drill down from order links. Financial reports cover recorded data. A blank or flagged amount can mean evidence was unavailable. Reconcile cash and external processor results when closing.
+
+### Imported data and vendor invoices
+
+Authorized users can view stored imported vendor invoice records separately from customer sales. The installation never includes a shop archive. Historical imports require existing order references and shop-approved mapping. For existing mapped records, change to the directory containing the installed copy of `install.py` and use the installation's Python interpreter to preview changes:
+
+```sh
+../.venv/bin/python -m src.import_payment_activity ../data/pos.sqlite /private/payments.csv --from YYYY-MM-DD --through YYYY-MM-DD
+../.venv/bin/python -m src.import_receivable_balances ../data/pos.sqlite /private/balances.csv --as-of YYYY-MM-DD
+../.venv/bin/python -m src.import_verified_invoice_tax ../data/pos.sqlite /private/tax.csv
+```
+
+Review the previews against the source, back up the database, and add `--apply` only to a verified operation. Use `--help` and confirm the column names against the importer before shaping each CSV. Payment activity CSVs use the headings `Order #`, `Order Date`, `Transaction Type`, `Grand Total` and `Payment Method`. Supported activity types are House Account Payment, Refund, and House Account Credit. Each import replaces the previous payment snapshot and must cover the same dates or a wider interval. Review counts of missing prior rows, duplicates, and unlinked tickets before applying it. Original print files are provisioned separately by the operator.
+
+## Printing
+
+From an order, open a current ticket, invoice, work order, or receipt. Review the preview before printing. The current ticket uses Legal landscape and the shop, sympathy and enclosure cards. Invoice, work order, account statement, event, and report layouts use their document-specific formats. Original archived files open in a contained browser view if available.
+
+Administrators can assign a printer to each document type per paired Windows terminal. A stationary browser can share those assignments across POS sign-ins, use a one-time override, or switch back to standard printing while retaining assignments. The connector requires HTTPS, Windows with WebView2, and the appropriate installed printer driver. Standard printing uses the print preview or the existing host receipt printer configuration.
+
+Thermal receipts support 58 mm or 80 mm ESC/POS, network or configured CUPS destinations, optional cutter, and configured cash drawer pin. The initial recorded cash receipt may send the drawer pulse. Copies and test receipts do not open the drawer. If direct printing reports an uncertain outcome, check the actual printer before sending another copy. Use the alignment test on plain Legal paper and confirm performance on the shop's actual stock. See [Windows terminal printing](terminal-printing.md).
+
+## Staff, administration and integrations
+
+| Access | Typical work |
+| --- | --- |
+| Owner and administrators | Shop configuration, staff grants, locations, registers, payment types, print profiles and protected administration |
+| Manager | Order approvals and corrections, local settings, dispatch and production, reports, account collection and authorized refunds |
+| Sales | Order intake, customer lookup and allowed order work |
+| Designer, dispatcher, driver | Production, assignment and route management, or assigned delivery outcomes respectively |
+| Bookkeeper | Company reporting and account history. Posting actions depend on separate grants. |
+| Timeclock Only | Time entry with access limited to Timeclock for the assigned worker |
+
+Use **Staff & locations** to create or disable staff, set a temporary password, grant location roles, and add registers. Individual staff can change their password and display preferences. In Settings, configure shop name, logo and contacts, locations and register-specific defaults, printing, designers, checkout taxes and fees, preferences, document templates, mailing, and address services.
+
+SMTP is used for account statement email. Configure credentials privately and use the connection test before sending. Places and Routes keys are separate. The Flower Shop Network setting supports connectivity checks and reference workflows. Live network order exchange is outside the current release. The app does not charge cards online, run marketing mailouts, or make payroll payments.
+
+## Timeclock
+
+Workers can open **Timeclock** at an eligible POS terminal, verify their credentials, select an approved job as required, and clock in or out. Feature configuration governs paid and unpaid breaks. **My Timeclock** shows time entries and allows correction requests for eligible records.
+
+Use **Timeclock Dashboard** to review missing punches, overlaps, long shifts and corrections. Authorized reviewers can enter a manual adjustment, approve eligible cards, and manage pay periods. Configure employee and contractor profiles, pay schedules, time zones, rates, rate changes, jobs, and workweek rules. Closed periods produce employee and contractor CSV exports. Review the exports and calculation settings before using them with a payroll provider. The POS records and exports time and configured rates. Payroll filing, disbursement and legal classification are outside this workflow.

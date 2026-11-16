@@ -1,0 +1,3952 @@
+/* Flower Shop POS — Phase 2/3 UI (vanilla JS, no build step). */
+"use strict";
+const $ = s => document.querySelector(s);
+const $$ = s => document.querySelectorAll(s);
+const esc = s => (s ?? "").toString().replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function moneyAmount(value) {
+  if (typeof value === "string") {
+    value = value.trim();
+    if (value.startsWith("(") && value.endsWith(")")) value = "-" + value.slice(1, -1);
+    value = value.replace(/[$,]/g, "").trim();
+    if (!value) return null;
+    value = Number(value);
+  }
+  return Number.isFinite(value) ? value : null;
+}
+function money(value) {
+  const amount = moneyAmount(value);
+  return amount === null ? "" : financeMoney(amount);
+}
+const state = { tab: "today", sort: "order", dir: "DESC", page: 1, pageSize: 50, q: "", total: 0, filters: {} };
+const SORT_LABELS = [["order","Order"],["created","Order date"],["delivery","Fulfillment date"],["customer","Customer"],
+  ["status","Status"],["type","Order type"],["total","Total"],["employee","Taken by"],["designer","Designer"]];
+const STATUSES = ["Order Received","In Progress","Ready for Delivery","Out for Delivery","Taken/Delivered","Cancelled"];
+
+/* ---------- helpers ---------- */
+async function jget(url) {
+  const response = await fetch(url, {headers: staffLocationHeaders()});
+  if (response.redirected) throw new Error("Sign in again to continue.");
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data === null) {
+    const message = [data?.error, data?.detail].find(value => typeof value === "string" && value.trim());
+    throw new Error(message || "The POS could not load this data. Try again.");
+  }
+  return data;
+}
+async function jpost(url, body, method = "POST") {
+  const r = await fetch(url, {method, headers: {"Content-Type": "application/json", ...staffLocationHeaders()},
+                              body: JSON.stringify(body)});
+  if (r.redirected) throw new Error("Sign in again to continue.");
+  const d = await r.json().catch(() => null);
+  if (!r.ok || d === null) {
+    const message = [d?.error, d?.detail].find(value => typeof value === "string" && value.trim());
+    throw new Error(message || "The POS could not save your changes. Try again.");
+  }
+  return d;
+}
+async function sendReceipt(url, kind) {
+  const order = /^\/api\/order\/(-?\d+)\/receipt$/.exec(url);
+  if (order && terminalPrint.hasReceipt()) {
+    const result = await terminalPrint.orderReceipt(order[1], kind === "checkout");
+    if (result) return result;
+  }
+  const result = await jpost(url, kind ? {kind} : {});
+  if (!result.ok) throw new Error("Sign in again to use receipt printing.");
+  return result.already_sent ? "Initial receipt was already sent." : "Receipt job submitted.";
+}
+function toast(msg, ok = true) {
+  const t = document.createElement("div");
+  t.className = "toast" + (ok ? "" : " bad");
+  t.setAttribute("role", ok ? "status" : "alert");
+  t.textContent = msg;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), ok ? 3200 : 6500);
+}
+function mapAddress(address) {
+  return (address || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean).join(", ");
+}
+function openDeliveryDirections(origin, destination) {
+  if (!destination?.trim()) { toast("Enter a delivery address first.", false); return; }
+  if (!origin) { toast("Set the shop address under Location settings.", false); return; }
+  const url = new URL("https://www.google.com/maps/dir/");
+  for (const [key, value] of Object.entries({api: "1", origin: mapAddress(origin), destination: mapAddress(destination), travelmode: "driving"})) {
+    url.searchParams.set(key, value);
+  }
+  window.open(url.href, "_blank", "popup,width=1040,height=790,noopener,noreferrer");
+}
+
+/* ---------- navigation ---------- */
+document.addEventListener("click", event => {
+  const button = event.target.closest("button[data-tab]");
+  if (button && WORKSPACES[button.dataset.tab]) show(button.dataset.tab);
+});
+$("#menu-toggle").onclick = () => setMenu($("#menu-toggle").getAttribute("aria-expanded") !== "true");
+$("#menu-scrim").onclick = () => { setMenu(false); $("#menu-toggle").focus(); };
+
+function show(tab) {
+  if (!mayOpen(tab)) return;
+  state.tab = tab;
+  setWorkspace(tab);
+  setMenu(false);
+  $("#view").innerHTML = "";
+  $("#view").focus();
+  const fn = {today: renderToday, orders: loadOrders, deliveries: renderDeliveries, standing: renderStandingOrders,
+              new: renderNewOrder, customers: renderCustomers, billing: renderBilling,
+              catalog: renderCatalog, reports: renderReports, proposals: renderProposals,
+              pipeline: renderEventOverview, "event-calendar": () => renderEventOverview(true),
+              "event-galleries": () => renderWorkspacePanel("Event galleries", "gal-panel", renderGalleriesPanel),
+              ledger: renderLedger, "ledger-tax": () => showLedgerReport("sales-tax"),
+              "ledger-house": () => showLedgerReport("house-account-activity"),
+              "ledger-receivables": () => showLedgerReport("accounts-receivable"),
+              "ledger-review": () => showLedgerReport("flagged-for-review"),
+              "ledger-gifts": () => renderWorkspacePanel("Gift cards", "gc-panel", renderGiftCardsPanel),
+              settings: renderSettings, "staff-admin": renderStaffAdmin, "branch-settings": renderBranchSettings,
+              production: renderProduction, "driver-stops": renderDriverStops, "delivery-log-admin": renderDeliveryLogAdmin, profile: renderStaffProfile,
+              collections: renderCollection, "branch-closeout": renderBranchCloseout,
+              "timeclock-dashboard": () => renderTimeclockDashboard(), "timeclock-mine": () => renderMyTimeclock()}[tab];
+  return Promise.resolve(fn?.()).catch(error => {
+    if (state.tab === tab) $("#view").innerHTML = `<p class="err">${esc(error.message)} <button type="button" data-tab="${tab}">Retry</button></p>`;
+  });
+}
+
+function showLedgerReport(type) {
+  Object.assign(reportState, {type, page: 1});
+  if (type === "accounts-receivable") reportState.receivableView = "open";
+  return renderReports();
+}
+
+/* ---------- standing orders ---------- */
+const SO_FREQS = [["weekly", "Weekly"], ["biweekly", "Biweekly"], ["monthly", "Monthly"],
+                  ["quarterly", "Quarterly"], ["yearly", "Yearly"]];
+async function renderStandingOrders() {
+  const d = await jget("/api/standing-orders");
+  if (state.tab !== "standing") return;
+  window.__so_rows = d.rows;
+  $("#view").innerHTML = `
+    <h2 style="padding:0 1rem">Standing Orders</h2>
+    <section id="so-due"><h3>Due now</h3><div class="sub">loading…</div></section>
+    <section><h3>Schedules (${d.total})</h3>
+      <table class="grid"><thead><tr><th>customer</th><th>product</th><th>frequency</th>
+        <th>next date</th><th>price</th><th>status</th><th>notes</th><th></th></tr></thead>
+      <tbody>${d.rows.map(r => `<tr data-sid="${r.id}">
+        <td>${esc(r.customer_name)}</td><td>${esc(r.description)}</td>
+        <td>${esc(r.frequency)}</td><td>${esc(dateLabel(r.next_date, "short"))}</td>
+        <td class="num">${money(r.price)}</td><td>${esc(r.status)}</td>
+        <td class="sub">${esc(r.notes || "")}</td>
+        <td class="act">
+          <button class="mini so-gen" data-sid="${r.id}" data-date="${esc(r.next_date)}">generate</button>
+          <button class="mini so-edit" data-sid="${r.id}">edit</button>
+          <button class="mini so-del" data-sid="${r.id}">✕</button></td></tr>`).join("")}
+      </tbody></table>
+      ${d.total ? "" : '<p class="sub">no schedules yet — add one below.</p>'}</section>
+    <section id="so-form">
+      <h3>Add schedule</h3>
+      <div class="bar"><input id="so-name" placeholder="customer name *" style="flex:1">
+        <input id="so-desc" placeholder="product description *" style="flex:1"></div>
+      <div class="bar"><label>frequency <select id="so-freq">
+        ${SO_FREQS.map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></label>
+        <label>next date <input id="so-date" type="date"></label>
+        <label>price <input id="so-price" type="number" step="0.01"></label></div>
+      <div class="bar"><input id="so-notes" placeholder="notes" style="flex:1">
+        <button id="so-add">add schedule</button></div></section>`;
+  $("#view").querySelectorAll(".so-gen").forEach(b => b.onclick = () => generateStanding(b));
+  $("#view").querySelectorAll(".so-edit").forEach(b => b.onclick = () => editStanding(b.dataset.sid));
+  $("#view").querySelectorAll(".so-del").forEach(b => b.onclick = () => deleteStanding(b.dataset.sid));
+  $("#so-add").onclick = async () => {
+    const body = {customer_name: $("#so-name").value.trim(), description: $("#so-desc").value.trim(),
+                  frequency: $("#so-freq").value, next_date: $("#so-date").value, price: $("#so-price").value};
+    try { await jpost("/api/standing-orders", body); toast("schedule added"); renderStandingOrders(); }
+    catch (err) { toast(err.message, false); }
+  };
+  await renderSoDue();
+}
+async function renderSoDue() {
+  const target = $("#so-due");
+  const d = await jget("/api/standing-orders/due");
+  if (!target.isConnected) return;
+  target.innerHTML = d.total
+    ? `<table class="grid"><thead><tr><th>customer</th><th>product</th><th>due date</th><th>price</th><th></th></tr></thead>
+       <tbody>${d.rows.map(r => `<tr data-sid="${r.id}"><td>${esc(r.customer_name)}</td><td>${esc(r.description)}</td>
+         <td>${esc(dateLabel(r.next_date, "short"))}</td><td class="num">${money(r.price)}</td>
+         <td><button class="mini so-gen-now" data-sid="${r.id}" data-date="${esc(r.next_date)}">create draft order</button></td></tr>`).join("")}</tbody></table>`
+    : '<p class="sub">nothing due.</p>';
+  target.querySelectorAll(".so-gen-now").forEach(b => b.onclick = () => generateStanding(b));
+}
+async function generateStanding(button) {
+  button.disabled = true;
+  try {
+    const r = await jpost(`/api/standing-orders/${button.dataset.sid}/generate`, {next_date: button.dataset.date});
+    toast(`draft order ${r.order.increment_id} created — next: ${r.next_date}`);
+    renderStandingOrders();
+  } catch (err) { toast(err.message, false); }
+  finally { button.disabled = false; }
+}
+function editStanding(sid) {
+  const row = (window.__so_rows || []).find(r => String(r.id) === String(sid));
+  if (!row) return;
+  const name = prompt("customer name:", row.customer_name || "");
+  if (name === null) return;
+  const desc = prompt("product description:", row.description || "");
+  if (desc === null) return;
+  const freq = prompt("frequency (weekly/biweekly/monthly/quarterly/yearly):", row.frequency || "monthly");
+  if (freq === null) return;
+  const ndate = prompt("next date (YYYY-MM-DD):", (row.next_date || "").slice(0, 10));
+  if (ndate === null) return;
+  const price = prompt("price:", row.price || "");
+  if (price === null) return;
+  jpost(`/api/standing-orders/${sid}`, {customer_name: name, description: desc, frequency: freq,
+    next_date: ndate, price: price}).then(() => { toast("schedule saved"); renderStandingOrders(); })
+    .catch(err => toast(err.message, false));
+}
+async function deleteStanding(sid) {
+  if (!confirm("Delete this schedule?")) return;
+  try { await jpost(`/api/standing-orders/${sid}/delete`, {}); toast("schedule deleted"); renderStandingOrders(); }
+  catch (err) { toast(err.message, false); }
+}
+
+/* ---------- proposals ---------- */
+const propState = {status: "", type: "", q: ""};
+function proposalTermsFields(id, values = {}) {
+  const fee = values.cancellation_fee_cents == null ? "" : (values.cancellation_fee_cents / 100).toFixed(2);
+  return `<div class="bar"><label for="${id}-terms">Contract terms</label>
+      <textarea id="${id}-terms" rows="4" maxlength="8000" style="flex:1">${esc(values.terms)}</textarea></div>
+    <div class="bar"><label>Late cancellation fee ($) <input id="${id}-fee" type="number" min="0.01" step="0.01" value="${fee}"></label>
+      <label>Applies fewer than <input id="${id}-days" type="number" min="1" max="3660" value="${esc(values.cancellation_notice_days)}"> days before the event</label></div>`;
+}
+function proposalTermsValues(id) {
+  return {terms: $(`#${id}-terms`).value, cancellation_fee: $(`#${id}-fee`).value || null,
+    cancellation_notice_days: $(`#${id}-days`).value || null};
+}
+function proposalDepositFields(id, deposit) {
+  return `<fieldset class="proposal-deposit-fields"><legend>Retainer or deposit</legend>
+    <div class="bar"><label>Type <select id="${id}-deposit-kind">
+      <option value="">None</option><option value="retainer" ${deposit?.kind === "retainer" ? "selected" : ""}>Retainer</option>
+      <option value="deposit" ${deposit?.kind === "deposit" ? "selected" : ""}>Deposit</option></select></label></div>
+    <div id="${id}-deposit-fields" ${deposit ? "" : "hidden"}>
+      <div class="bar"><label>Requested amount ($) <input id="${id}-deposit-amount" type="number" min="0.01" step="0.01"
+        value="${deposit ? (deposit.amount_cents / 100).toFixed(2) : ""}"></label>
+        <label>Due date <input id="${id}-deposit-date" type="date" value="${esc(deposit?.due_date)}"></label></div>
+      <div class="bar"><label><input id="${id}-deposit-apply" type="checkbox" ${deposit?.apply_to_total ? "checked" : ""}>
+        Apply toward the proposal total when paid</label></div>
+      ${deposit ? '<p class="sub">Changes to this option apply to payments recorded from now on.</p>' : ""}
+      <div class="bar"><label for="${id}-deposit-conditions">Conditions for the customer</label>
+        <textarea id="${id}-deposit-conditions" rows="3" maxlength="8000" style="flex:1"
+          placeholder="When payment is due, what it reserves, or refund conditions">${esc(deposit?.conditions)}</textarea></div>
+    </div></fieldset>`;
+}
+function bindProposalDeposit(id) {
+  const kind = $(`#${id}-deposit-kind`);
+  kind.onchange = () => { $(`#${id}-deposit-fields`).hidden = !kind.value; };
+}
+function proposalDepositValue(id) {
+  const kind = $(`#${id}-deposit-kind`).value;
+  return kind ? {kind, amount: $(`#${id}-deposit-amount`).value,
+    due_date: $(`#${id}-deposit-date`).value, conditions: $(`#${id}-deposit-conditions`).value,
+    apply_to_total: $(`#${id}-deposit-apply`).checked} : null;
+}
+function proposalTemplateOptions(templates, selected) {
+  return Object.entries(templates).map(([key, value]) => `<option value="${esc(key)}" ${selected === key ? "selected" : ""}>${esc(value.name)}</option>`).join("");
+}
+
+async function renderProposals() {
+  $("#view").innerHTML = `
+    ${pageHeading("Proposals", "", actionButton("+ New proposal", 'id="p-new"', "primary"))}
+    <div class="bar">
+      <select id="p-status"><option value="">status: all</option></select>
+      <select id="p-type"><option value="">type: all</option></select>
+      <input id="p-q" placeholder="search title / person / location…" value="${esc(propState.q)}" style="flex:1">
+      <span id="p-meta" class="sub"></span>
+    </div>
+    <div id="p-body"><section class="sub">loading…</section></div>`;
+  $("#p-status").onchange = () => { propState.status = $("#p-status").value; drawProposals(); };
+  $("#p-type").onchange = () => { propState.type = $("#p-type").value; drawProposals(); };
+  $("#p-q").oninput = debounce(e => { propState.q = e.target.value; drawProposals(); }, 300);
+  $("#p-new").onclick = renderNewProposal;
+  await drawProposals();
+}
+async function drawProposals() {
+  const p = new URLSearchParams();
+  if (propState.status) p.set("status", propState.status);
+  if (propState.type) p.set("type", propState.type);
+  if (propState.q) p.set("q", propState.q);
+  const d = await jget("/api/proposals?" + p.toString());
+  if (!$("#p-body")) return;
+  const names = d.status_names || {};
+  const typeNames = {...d.type_names};
+  for (const proposal of d.rows) if (proposal.type) typeNames[proposal.type] ||= proposal.type;
+  if (propState.type) typeNames[propState.type] ||= propState.type;
+  $("#p-status").innerHTML = `<option value="">status: all</option>` +
+    Object.entries(names).map(([key, label]) => `<option value="${esc(key)}" ${key === propState.status ? "selected" : ""}>${esc(label)}</option>`).join("");
+  $("#p-type").innerHTML = `<option value="">type: all</option>` + Object.entries(typeNames)
+    .map(([key, label]) => `<option value="${esc(key)}" ${key === propState.type ? "selected" : ""}>${esc(label)}</option>`).join("");
+  $("#p-meta").textContent = `${d.total} proposal(s)`;
+  if (!d.total) { $("#p-body").innerHTML = `<section class="sub">no proposals match.</section>`; return; }
+  $("#p-body").innerHTML = `
+    <section><div class="table-scroll">
+    <table class="grid"><thead><tr><th>Proposal</th><th>type</th><th>status</th><th>person</th><th>event date</th>
+      <th>location</th><th>subtotal</th><th>tax</th><th>total</th><th>paid</th></tr></thead>
+    <tbody>${d.rows.map(r => `<tr data-pid="${r.entity_id}">
+      <td><button type="button" class="text-button">${esc(r.title)}</button></td><td>${esc(typeNames[r.type] || r.type)}</td>
+      <td><span class="pill">${esc(r.status_name)}</span></td>
+      <td>${esc([r.person_firstname, r.person_lastname].filter(Boolean).join(" "))}</td>
+      <td>${esc(dateLabel(r.event_date, "short"))}</td>
+      <td>${esc(r.location_name || "")}</td>
+      <td class="num">${money(r.subtotal)}</td>
+      <td class="num">${money(r.tax_amount)}</td>
+      <td class="num">${money(r.grand_total)}</td>
+      <td class="num">${money(r.total_paid_amount)}</td></tr>`).join("")}</tbody></table></div></section>`;
+  $("#p-body").querySelectorAll("tr[data-pid]").forEach(tr => tr.onclick = () => openProposal(tr.dataset.pid));
+}
+async function renderNewProposal() {
+  const {templates} = await jget("/api/proposal-templates");
+  const fields = [["name", "Customer name"], ["email", "Email"], ["phone", "Phone"],
+    ["street", "Street address"], ["city", "City"], ["state", "State"], ["zip", "ZIP"]];
+  let customer = null;
+  $("#view").innerHTML = `<div class="bar"><button id="pn-back">‹ Proposals</button><h2>New proposal</h2></div>
+    <section><h3>Customer</h3><div class="bar"><label>Customer record <select id="pn-customer-mode">
+      <option value="existing">Existing customer</option><option value="new">Add a new customer</option></select></label></div>
+      <div id="pn-existing"><div class="bar"><label>Find customer <input id="pn-search" type="search"></label></div>
+        <div id="pn-results"></div><pre id="pn-picked" class="sub"></pre></div>
+      <div id="pn-new-customer" hidden><div class="bar">${fields.map(([key, label]) => `<label>${label} <input id="pn-customer-${key}"></label>`).join("")}</div></div></section>
+    <section><h3>Event</h3><div class="bar"><label>Proposal title <input id="pn-title" maxlength="160"></label>
+      <label>Event type <select id="pn-type">${proposalTemplateOptions(templates, "event")}</select></label>
+      <a class="btn secondary" id="pn-preview" href="/print/proposal-template/event" target="_blank" rel="noopener">Preview print layout</a></div>
+      <div class="bar"><label>Event date and time <input type="datetime-local" id="pn-date"></label>
+        <label>Venue <input id="pn-venue" maxlength="240"></label></div>
+      <div class="bar"><label for="pn-details">Event details on contract</label><textarea id="pn-details" style="flex:1" rows="3" maxlength="4000"></textarea></div>
+      <h3>Contract terms</h3><div id="pn-terms-fields"></div>
+      ${proposalDepositFields("pn")}
+      <div class="bar"><button id="pn-save">Create proposal</button></div></section>`;
+  $("#pn-back").onclick = renderProposals;
+  bindProposalDeposit("pn");
+  const mode = $("#pn-customer-mode");
+  mode.onchange = () => {
+    $("#pn-existing").hidden = mode.value === "new";
+    $("#pn-new-customer").hidden = mode.value !== "new";
+  };
+  bindAccountLookup($("#pn-search"), $("#pn-results"), profile => {
+    customer = profile;
+    $("#pn-picked").textContent = [profile.name, profile.email, profile.phone, profile.street,
+      [profile.city, profile.state, profile.zip].filter(Boolean).join(" ")].filter(Boolean).join("\n");
+    $("#pn-results").replaceChildren();
+  });
+  const type = $("#pn-type");
+  const setTerms = () => {
+    const template = templates[type.value];
+    $("#pn-terms-fields").innerHTML = proposalTermsFields("pn", template);
+    $("#pn-preview").href = "/print/proposal-template/" + encodeURIComponent(template.layout);
+  };
+  type.onchange = setTerms;
+  setTerms();
+  $("#pn-save").onclick = async event => {
+    const button = event.currentTarget;
+    if (mode.value === "existing" && !customer) { toast("Select a customer.", false); return; }
+    const customerFields = mode.value === "new" ? {new_customer: Object.fromEntries(fields.map(([key]) => [key, $(`#pn-customer-${key}`).value]))}
+      : {customer_id: customer.customer_id};
+    button.disabled = true;
+    try {
+      const result = await jpost("/api/proposals", {title: $("#pn-title").value, type: type.value,
+        location_name: $("#pn-venue").value, event_date: $("#pn-date").value, instructions: $("#pn-details").value,
+        ...customerFields, ...proposalTermsValues("pn"), deposit: proposalDepositValue("pn")});
+      if (!result.ok) throw new Error("Sign in again to create a proposal.");
+      toast("Proposal created");
+      if (button.isConnected) await openProposal(result.entity_id);
+    } catch (err) { toast(err.message, false); }
+    finally { button.disabled = false; }
+  };
+}
+async function openProposal(pid, initialPanel = "design") {
+  const tab = state.tab;
+  const p = await jget("/api/proposal/" + pid);
+  if (tab !== state.tab) return;
+  $("#page-name").textContent = "Proposal";
+  if (p.error) { $("#view").innerHTML = `<p class="err">${esc(p.error)}</p>`; return; }
+  const contract = p.contract || {};
+  const customer = contract.customer || {};
+  const local = p.source === "clone";
+  $("#view").innerHTML = `
+    <div class="bar"><button id="p-back" class="secondary">‹ Proposals</button></div>
+    <div class="event-hero">
+      <div class="event-hero-copy">
+        <h1>${esc(p.title)}</h1>
+        <p class="sub">${esc([contract.name || p.type, p.event_date && dateLabel(p.event_date, "short"), p.location_name].filter(Boolean).join(" · "))}</p>
+        ${statusBadge(p.status_name)}
+        <div class="heading-actions"><button id="p-edit" class="secondary">Edit proposal</button>
+          <a class="btn" target="_blank" rel="noopener" href="/print/proposal/${pid}/contract">Print contract / PDF</a>
+          <a class="btn secondary" target="_blank" rel="noopener" href="/print/proposal/${pid}/itemized">Itemized list</a>
+          <a class="btn secondary" target="_blank" rel="noopener" href="/print/proposal/${pid}/worksheet">Worksheet</a>
+          <a class="btn secondary" target="_blank" rel="noopener" href="/print/proposal/${pid}/shopping-list">Shopping list</a></div>
+      </div><img src="/static/flowers/events.webp" alt="" width="876" height="306">
+    </div>
+    <section id="p-editform" style="display:none"><h3>Edit proposal</h3>
+      <div class="bar"><label>title <input id="pe-title" value="${esc(p.title || "")}" style="flex:1"></label></div>
+      <div class="bar"><label>status <select id="pe-status">${Object.entries(p.status_names || {1: "Send Estimate"}).map(([k, v]) => `<option value="${k}" ${String(p.status) === k ? "selected" : ""}>${esc(v)}</option>`).join("")}</select></label>
+        <label>payment status <select id="pe-paystatus"><option value="0" ${!p.payment_status ? "selected" : ""}>Unpaid</option><option value="1" ${p.payment_status ? "selected" : ""}>Paid</option></select></label></div>
+      <div class="bar"><label>event date <input id="pe-eventdate" type="datetime-local" value="${esc((p.event_date || "").replace(" ", "T").slice(0, 16))}"></label>
+        <label>location <input id="pe-location" value="${esc(p.location_name || "")}" style="flex:1"></label></div>
+      <div class="bar">${local ? "" : `<label>first name <input id="pe-fname" value="${esc(p.person_firstname || "")}"></label>
+        <label>last name <input id="pe-lname" value="${esc(p.person_lastname || "")}"></label>
+        `}<label>tax % <input id="pe-taxpct" type="number" step="0.01" value="${esc(p.tax_percentage)}"></label></div>
+      <div class="bar"><label>labor <input id="pe-labor" type="number" step="0.01" value="${esc(p.labor)}"></label>
+        ${local ? "" : `<label>floral markup <input id="pe-fmarkup" type="number" step="0.01" value="${esc(p.floral_markup)}"></label>
+        <label>supply markup <input id="pe-smarkup" type="number" step="0.01" value="${esc(p.supply_markup)}"></label>`}</div>
+      <div class="bar"><label>notes <textarea id="pe-notes" style="flex:1">${esc(p.notes || "")}</textarea></label></div>
+      <div class="bar"><label>Shopping list (one flower or supply per line)
+        <textarea id="pe-shopping-list" maxlength="8000" rows="4">${esc(contract.shopping_list || "")}</textarea></label></div>
+      <div class="bar"><label>${local ? "Event details on contract" : "Instructions"} <textarea id="pe-instructions" style="flex:1">${esc(p.instructions || "")}</textarea></label></div>
+      ${proposalTermsFields("pe", contract)}
+      ${proposalDepositFields("pe", contract.deposit)}
+      <div class="bar"><button id="pe-save" class="big">SAVE</button><span class="sub">audit-logged</span></div></section>
+    <div class="event-detail-tabs" aria-label="Proposal details">${[["design", "Design"], ["images", "Images"], ["payments", "Payments"], ["schedule", "Schedule"], ["notes", "Client notes"]]
+      .map(([id, label]) => `<button type="button" class="secondary" data-proposal-panel="${id}" aria-pressed="false">${label}</button>`).join("")}</div>
+    <div class="event-layout"><div>
+      <section data-proposal-content="design" id="p-sections"><h3>Sections and items</h3><p class="sub">Loading…</p></section>
+      <section data-proposal-content="images" id="p-images" hidden><h3>Reference images</h3></section>
+      <section data-proposal-content="payments" id="p-payments"><h3>Payments</h3><p class="sub">Loading…</p></section>
+      <section data-proposal-content="schedule"><h3>Event schedule</h3>
+        <p>${esc(p.event_date ? dateTimeLabel(p.event_date) : "Unscheduled")}</p>
+        ${p.location_name ? `<p class="sub">${esc(p.location_name)}</p>` : ""}</section>
+      <section data-proposal-content="notes"><h3>Customer</h3>
+        <pre>${esc([customer.name, customer.company !== customer.name ? customer.company : null, customer.address, customer.email, customer.phone].filter(Boolean).join("\n") || "—")}</pre>
+        ${p.notes ? `<h3>Notes</h3><pre>${esc(p.notes)}</pre>` : ""}
+        ${p.instructions ? `<h3>Instructions</h3><pre>${esc(p.instructions)}</pre>` : ""}</section>
+    </div>
+    <section class="event-totals"><h2>Proposal totals</h2><table class="totals">
+      <tr><td>Subtotal</td><td class="num">${money(p.subtotal)}</td></tr>
+      <tr><td>Labor</td><td class="num">${money(p.labor)}</td></tr>
+      ${local ? "" : `<tr><td>Floral markup</td><td class="num">×${esc(p.floral_markup)}</td></tr>
+        <tr><td>Supply markup</td><td class="num">×${esc(p.supply_markup)}</td></tr>`}
+      <tr><td>Tax (${esc(p.tax_percentage)}%)</td><td class="num">${money(p.tax_amount)}</td></tr>
+      <tr><td>Proposal total</td><td class="num">${money(p.grand_total)}</td></tr>
+      ${contract.deposit ? `<tr><td>${contract.deposit.kind === "retainer" ? "Retainer" : "Deposit"} requested</td>
+        <td class="num">${money(contract.deposit.amount_cents / 100)}</td></tr>` : ""}
+      <tr><td>Payments applied</td><td class="num">${money(p.total_paid_amount) || "—"}</td></tr>
+      <tr class="grand"><td>Balance due</td><td class="num">${p.grand_total == null || p.total_paid_amount == null ? "—" :
+        money((Math.round(Number(p.grand_total) * 100) - Math.round(Number(p.total_paid_amount) * 100)) / 100)}</td></tr>
+      </table><div class="heading-actions"><button type="button" class="primary" id="p-view-payments">Record payment</button></div>
+    </section></div>`;
+  const selectPanel = id => {
+    $$("[data-proposal-panel]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.proposalPanel === id)));
+    $$("[data-proposal-content]").forEach(panel => { panel.hidden = panel.dataset.proposalContent !== id; });
+  };
+  $$("[data-proposal-panel]").forEach(button => button.onclick = () => selectPanel(button.dataset.proposalPanel));
+  $("#p-view-payments").onclick = () => { selectPanel("payments"); $("#pp-amount")?.focus(); };
+  selectPanel(initialPanel);
+  renderProposalImages($("#p-images"), pid, p.images || []);
+  bindProposalDeposit("pe");
+  $("#p-back").onclick = () => show("proposals");
+  $("#p-edit").onclick = () => {
+    const f = $("#p-editform");
+    f.style.display = f.style.display === "none" ? "block" : "none";
+  };
+  $("#pe-save").onclick = async () => {
+    const body = {title: $("#pe-title").value, status: $("#pe-status").value,
+                  payment_status: $("#pe-paystatus").value === "1" ? 1 : 0,
+                  event_date: $("#pe-eventdate").value, location_name: $("#pe-location").value,
+                  person_firstname: $("#pe-fname")?.value, person_lastname: $("#pe-lname")?.value,
+                  tax_percentage: $("#pe-taxpct").value, labor: $("#pe-labor").value,
+                  floral_markup: $("#pe-fmarkup")?.value, supply_markup: $("#pe-smarkup")?.value,
+                  notes: $("#pe-notes").value, instructions: $("#pe-instructions").value,
+                  shopping_list: $("#pe-shopping-list").value, ...proposalTermsValues("pe"), deposit: proposalDepositValue("pe")};
+    try { const r = await jpost("/api/proposal/" + pid, body, "PUT");
+      if (!r.ok) throw new Error("Sign in again to save the proposal.");
+      toast("saved" + (r.updated && r.updated.length ? " (" + r.updated.join(", ") + ")" : " (no changes)"));
+      openProposal(pid);
+    } catch (err) { toast(err.message, false); }
+  };
+  await Promise.all([renderProposalPayments(pid, p.grand_total, p.total_paid_amount, contract.deposit), renderProposalSections(pid, local)]);
+  const paymentButton = $("#p-pay-add");
+  if (!paymentButton) return;
+  let pendingPayment;
+  paymentButton.onclick = async () => {
+    const kind = $("#pp-kind")?.value || "payment";
+    const body = {amount: $("#pp-amount").value, method: $("#pp-method").value,
+                  paid_on: $("#pp-date").value, notes: $("#pp-notes").value, kind,
+                  expected_credit: kind === "payment" ? null : Boolean(contract.deposit?.apply_to_total)};
+    const key = JSON.stringify(body);
+    if (pendingPayment?.key !== key) {
+      const values = crypto.getRandomValues(new Uint32Array(4));
+      pendingPayment = {key, id: Array.from(values, value => value.toString(16).padStart(8, "0")).join("")};
+    }
+    paymentButton.disabled = true;
+    let recorded = false;
+    try {
+      const result = await jpost(`/api/proposal/${pid}/payments`, {...body, request_id: pendingPayment.id});
+      if (!result.ok) throw new Error("Sign in again to record a payment.");
+      recorded = true;
+      toast("Payment recorded");
+      if (paymentButton.isConnected) await openProposal(pid, "payments");
+    } catch (err) { toast(err.message, false); }
+    finally { if (!recorded) paymentButton.disabled = false; }
+  };
+}
+function proposalImageFields(image = {}) {
+  return `<label>Title <input name="title" maxlength="160" value="${esc(image.title)}" required></label>
+    <label>Caption <textarea name="caption" rows="2" maxlength="1000">${esc(image.caption)}</textarea></label>
+    <label class="proposal-image-visibility"><input type="checkbox" name="include" ${image.include_in_contract ? "checked" : ""}> Include in client PDF</label>`;
+}
+
+function proposalImageData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(",", 2)[1]);
+    reader.onerror = () => reject(new Error("Could not read the selected image."));
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderProposalImages(section, pid, images) {
+  const endpoint = `/api/proposal/${pid}/images`;
+  section.innerHTML = `<h3>Reference images</h3>
+    <form class="proposal-image-form" data-image-upload>
+      <label>Image file <input name="image" type="file" accept="image/jpeg,image/png,image/webp" required></label>
+      <p class="sub">Up to 20 JPEG, PNG or WebP images, 5 MB each. Every image appears on the staff worksheet.</p>
+      ${proposalImageFields()}
+      <div><button type="submit">Add image</button></div>
+    </form>
+    <div class="proposal-images-grid">${images.map(image => `<article class="proposal-image-card">
+      <a href="${endpoint}/${image.id}" target="_blank" rel="noopener" aria-label="Open ${esc(image.title)} full size">
+        <img src="${endpoint}/${image.id}" alt="${esc(image.title)}" loading="lazy"></a>
+      <h4>${esc(image.title)}</h4>
+      ${image.caption ? `<p class="contact-lines">${esc(image.caption)}</p>` : ""}
+      <p class="sub">${image.include_in_contract ? "Included in client PDF" : "Staff only"}</p>
+      <details><summary>Edit image details</summary>
+        <form class="proposal-image-form" data-image-id="${image.id}">${proposalImageFields(image)}
+          <div class="bar"><button type="submit">Save details</button>
+          <button type="button" class="secondary" data-remove-image>Remove image</button></div>
+        </form>
+      </details></article>`).join("")}</div>`;
+  const upload = section.querySelector("[data-image-upload]");
+  upload.elements.image.onchange = () => {
+    const file = upload.elements.image.files[0];
+    if (file && !upload.elements.title.value.trim()) {
+      upload.elements.title.value = file.name.replace(/\.[^.]+$/, "").slice(0, 160);
+    }
+  };
+  let saving = false;
+  const change = async (form, method) => {
+    if (saving) return;
+    saving = true;
+    const id = form.dataset.imageId;
+    const fields = form.elements;
+    const buttons = [...section.querySelectorAll("button")];
+    buttons.forEach(button => button.disabled = true);
+    try {
+      const body = method === "DELETE" ? {} : {
+        title: fields.title.value, caption: fields.caption.value, include_in_contract: fields.include.checked,
+      };
+      if (method === "POST") {
+        const file = fields.image.files[0];
+        if (!file || file.size > 5 * 1024 * 1024) throw new Error("Choose an image up to 5 MB.");
+        body.image = await proposalImageData(file);
+      }
+      await jpost(id ? `${endpoint}/${id}` : endpoint, body, method);
+      toast({POST: "Image added", PUT: "Image details saved", DELETE: "Image removed"}[method]);
+      if (section.isConnected) {
+        if (method === "POST") form.reset();
+        const proposal = await jget(`/api/proposal/${pid}`);
+        if (section.isConnected) renderProposalImages(section, pid, proposal.images || []);
+      }
+    } catch (err) { toast(err.message, false); }
+    finally {
+      saving = false;
+      buttons.forEach(button => button.disabled = false);
+    }
+  };
+  section.querySelectorAll("form").forEach(form => {
+    form.onsubmit = event => {
+      event.preventDefault();
+      change(form, form.dataset.imageId ? "PUT" : "POST");
+    };
+    const remove = form.querySelector("[data-remove-image]");
+    if (remove) remove.onclick = () => {
+      if (confirm("Remove this reference image from the proposal?")) change(form, "DELETE");
+    };
+  });
+}
+
+async function renderProposalPayments(pid, grand, recordedTotal, deposit) {
+  const [d, types] = await Promise.all([
+    jget(`/api/proposal/${pid}/payments`).catch(() => ({rows: []})), jget("/api/payment-types"),
+  ]);
+  const paidInEntries = (d.rows || []).reduce((s, r) => s + (r.applied_to_total === 0 ? 0 : Math.round((Number(r.amount) || 0) * 100)), 0);
+  const paid = recordedTotal == null ? paidInEntries : Math.round(Number(recordedTotal) * 100);
+  const openingPaid = paid - paidInEntries;
+  if (!$("#p-payments")) return;
+  $("#p-payments").innerHTML = `
+    ${deposit ? `<h3>${deposit.kind === "retainer" ? "Retainer" : "Deposit"} requested</h3>
+      <p><strong>${money(deposit.amount_cents / 100)}</strong>${deposit.due_date ? ` · Due ${esc(dateLabel(deposit.due_date, "short"))}` : ""}</p>
+      <p>${deposit.apply_to_total ? "Applied toward the proposal total when paid." : "Payable separately from the proposal total."}</p>
+      ${deposit.conditions ? `<pre class="sub">${esc(deposit.conditions)}</pre>` : ""}` : ""}
+    <h3>Payment history</h3>
+    <table class="grid"><thead><tr><th>Date</th><th>Type</th><th>Method</th><th>Amount</th><th>Applied to total</th><th>Notes</th></tr></thead>
+    <tbody>${(d.rows || []).map(r => `<tr><td>${esc(dateLabel(r.paid_on, "short"))}</td>
+      <td>${r.kind === "retainer" ? "Retainer" : r.kind === "deposit" ? "Deposit" : "Proposal payment"}</td><td>${esc(r.method_label || r.method || "")}</td>
+      <td class="num">${money(r.amount)}</td><td>${r.applied_to_total === 0 ? "Separate" : "Yes"}</td><td class="sub">${esc(r.notes || "")}</td></tr>`).join("") || "<tr><td colspan=6>No payments recorded.</td></tr>"}</tbody></table>
+    <div class="bar">${deposit ? `<label>Type <select id="pp-kind"><option value="payment">Proposal payment</option>
+      <option value="${esc(deposit.kind)}">${deposit.kind === "retainer" ? "Retainer" : "Deposit"}</option></select></label>` : ""}
+      <input id="pp-date" type="date" aria-label="Payment date"><label>Payment type <select id="pp-method">${paymentOptions(types)}</select></label>
+      <input id="pp-amount" type="number" step="0.01" placeholder="amount *">
+      <input id="pp-notes" placeholder="notes" style="flex:1"><button id="p-pay-add">Record payment</button></div>
+    ${types.credit_mode === "offline" ? '<p class="sub">Run Credit payments on your terminal before recording them.</p>' : ""}
+    ${openingPaid > 0 ? `<p class="sub">Previously recorded payments ${money(openingPaid / 100)}</p>` : ""}
+    ${openingPaid < 0 ? '<p class="finance-note">Payment entries exceed the stored proposal payment total.</p>' : ""}
+    <div class="sub">Payments applied ${money(paid / 100)} · Balance ${grand == null ? "Unknown" : money((Math.round(Number(grand) * 100) - paid) / 100)}</div>`;
+}
+async function renderProposalSections(pid, local) {
+  const d = await jget(`/api/proposal/${pid}/sections`).catch(() => ({sections: [], items: []}));
+  const sections = d.sections || [];
+  const items = d.items || [];
+  const bySec = {};
+  for (const it of items) {
+    const k = it.section_id || 0;
+    (bySec[k] = bySec[k] || []).push(it);
+  }
+  let html = "";
+  for (const s of sections) {
+    const list = bySec[s.id] || [];
+    html += `<div class="note"><b>${esc(s.name)}</b>
+      <table class="grid"><thead><tr><th>item</th><th>qty</th><th>price</th><th>total</th><th></th></tr></thead>
+      <tbody>${list.map(it => `<tr>
+        <td>${esc(it.name)}${it.description ? `<div class="sub">${esc(it.description)}</div>` : ""}</td><td class="num">${it.qty}</td><td class="num">${money(it.price)}</td><td class="num">${money(it.row_total)}</td>
+        <td class="act"><button class="mini pi-edit" data-iid="${it.id}">Edit</button> <button class="mini pi-del" data-iid="${it.id}">✕</button></td></tr>`).join("")}</tbody></table>
+      <div class="bar"><input class="pi-name" data-sec="${s.id}" placeholder="item name *" style="flex:1">
+        <input class="pi-description" data-sec="${s.id}" aria-label="Item description" placeholder="Description or design notes" maxlength="4000">
+        <input class="pi-qty" data-sec="${s.id}" type="number" step="1" placeholder="qty">
+        <input class="pi-price" data-sec="${s.id}" type="number" step="0.01" placeholder="price">
+        <button class="mini pi-add" data-pid="${pid}" data-sec="${s.id}">add item</button></div></div>`;
+  }
+  const noSec = items.filter(it => !sections.find(s => String(s.id) === String(it.section_id)));
+  if (noSec.length) {
+    html += `<div class="note"><b>(no section)</b>
+      <table class="grid"><tbody>${noSec.map(it => `<tr><td>${esc(it.name)}</td><td class="num">${it.qty}</td><td class="num">${money(it.price)}</td><td class="num">${money(it.row_total)}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+  if (!$("#p-sections")) return;
+  $("#p-sections").innerHTML = `<h3>Sections and items</h3>
+    ${local ? '<p class="sub">Use the quoted unit price for each item.</p>' : '<p class="sub">The imported proposal total is shown separately from the item list.</p>'}
+    <div class="bar"><label>Section name <input id="p-section-name" maxlength="80"></label><button id="p-section-add">Add section</button></div>` + html;
+  $("#p-section-add").onclick = async () => {
+    try { await jpost(`/api/proposal/${pid}/sections`, {name: $("#p-section-name").value}); await renderProposalSections(pid, local); }
+    catch (err) { toast(err.message, false); }
+  };
+  $("#p-sections").querySelectorAll(".pi-edit").forEach(button => button.onclick = () => {
+    const item = items.find(row => String(row.id) === button.dataset.iid);
+    const section = item.section_id;
+    $(`.pi-name[data-sec="${section}"]`).value = item.name;
+    $(`.pi-description[data-sec="${section}"]`).value = item.description || "";
+    $(`.pi-qty[data-sec="${section}"]`).value = item.qty;
+    $(`.pi-price[data-sec="${section}"]`).value = item.price;
+    const save = $(`.pi-add[data-sec="${section}"]`);
+    save.dataset.editId = item.id;
+    save.textContent = "Save item";
+    $(`.pi-name[data-sec="${section}"]`).focus();
+  });
+  $("#p-sections").querySelectorAll(".pi-add").forEach(b => b.onclick = async () => {
+    const sec = b.dataset.sec;
+    const body = {section_id: sec === "0" ? null : Number(sec),
+                  name: document.querySelector(`.pi-name[data-sec="${sec}"]`).value.trim(),
+                  description: document.querySelector(`.pi-description[data-sec="${sec}"]`).value,
+                  qty: document.querySelector(`.pi-qty[data-sec="${sec}"]`).value,
+                  price: document.querySelector(`.pi-price[data-sec="${sec}"]`).value};
+    b.disabled = true;
+    try {
+      await jpost(`/api/proposal/${pid}/items${b.dataset.editId ? "/" + b.dataset.editId : ""}`, body);
+      toast("Item saved");
+      if (b.isConnected) await openProposal(pid);
+    }
+    catch (err) { toast(err.message, false); }
+    finally { b.disabled = false; }
+  });
+  $("#p-sections").querySelectorAll(".pi-del").forEach(b => b.onclick = async () => {
+    if (!confirm("Delete this item?")) return;
+    try { await jpost(`/api/proposal/${pid}/items/${b.dataset.iid}/delete`, {}); toast("item deleted"); if (b.isConnected) await openProposal(pid); }
+    catch (err) { toast(err.message, false); }
+  });
+}
+
+/* ---------- deliveries ---------- */
+const delState = {date: businessDay(), view: "board"};
+function delMonth() { return delState.date.slice(0, 7); }  // YYYY-MM
+
+async function renderDeliveries() {
+  const day = delState.date;
+  const [year, month] = delMonth().split("-").map(Number);
+  const modes = [["board", "Day board"], ["calendar", "Calendar"], ["sheet", "Route sheets"]];
+  $("#view").innerHTML = `${pageHeading("Delivery board", dateLabel(day), actionButton("Print route sheet", 'id="print-route" disabled'))}
+    <div class="dispatch-view-tabs" aria-label="Delivery views">${modes.map(([id, label]) =>
+      `<button type="button" class="secondary" data-delivery-view="${id}" aria-pressed="${id === delState.view}">${label}</button>`).join("")}</div>
+    <div class="dispatch-toolbar">
+      ${delState.view === "calendar" ? `<button id="d-prev-month" class="secondary" aria-label="Previous month">‹</button>
+        <strong>${new Date(year, month - 1, 1).toLocaleString("en-US", {month: "long", year: "numeric"})}</strong>
+        <button id="d-next-month" class="secondary" aria-label="Next month">›</button>` : ""}
+      <label for="d-date">Delivery date</label><input id="d-date" type="date" value="${day}">
+      <span id="d-day-total" class="sub" role="status"></span>
+    </div>
+    <div id="d-cal" ${delState.view !== "calendar" ? "hidden" : ""}></div>
+    <div id="d-board" ${delState.view !== "board" ? "hidden" : ""}></div>
+    <div id="d-sheet" ${delState.view !== "sheet" ? "hidden" : ""}></div>`;
+  $$("[data-delivery-view]").forEach(button => button.onclick = () => {
+    delState.view = button.dataset.deliveryView;
+    renderDeliveries();
+  });
+  if (delState.view === "calendar") {
+    $("#d-prev-month").onclick = () => shiftMonth(-1);
+    $("#d-next-month").onclick = () => shiftMonth(1);
+  }
+  $("#print-route").onclick = () => terminalPrint.report($("#view"), "Delivery route sheet");
+  $("#d-date").onchange = event => {
+    delState.date = event.target.value || delState.date;
+    renderDeliveries();
+  };
+  await Promise.all([delState.view === "calendar" && drawDeliveryCalendar(), drawRouteSheet()]);
+}
+function shiftMonth(delta) {
+  const [y, m] = delMonth().split("-").map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  delState.date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-01`;
+  renderDeliveries();
+}
+async function drawDeliveryCalendar() {
+  const calendar = $("#d-cal");
+  const [y, m] = delMonth().split("-").map(Number);
+  const s = await jget(`/api/deliveries/summary?year=${y}&month=${m}`);
+  if (!calendar.isConnected) return;
+  const byDay = {};
+  s.days.forEach(d => { byDay[d.d] = d; });
+  const first = new Date(y, m - 1, 1);
+  const daysIn = new Date(y, m, 0).getDate();
+  const startDow = first.getDay();  // 0=Sun
+  let cells = "";
+  for (let i = 0; i < startDow; i++) cells += "<span class='cal-cell empty'></span>";
+  for (let d = 1; d <= daysIn; d++) {
+    const iso = `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+    const rec = byDay[iso];
+    cells += `<button class="cal-cell ${iso === delState.date ? "today" : ""} ${rec ? "has" : ""}"
+      data-d="${iso}">${d}${rec ? `<span class="cal-n">${rec.n}</span>` : ""}</button>`;
+  }
+  calendar.innerHTML = `<div class="cal-head">${["S","M","T","W","T","F","S"].map(d => `<span>${d}</span>`).join("")}</div>
+    <div class="cal-grid">${cells}</div>`;
+  calendar.querySelectorAll("button[data-d]").forEach(b => b.onclick = () => {
+    delState.date = b.dataset.d;
+    delState.view = "board";
+    renderDeliveries();
+  });
+}
+async function drawRouteSheet() {
+  const sheet = $("#d-sheet");
+  const date = delState.date;
+  const d = await jget("/api/deliveries?date=" + date).catch(error => ({error: error.message}));
+  if (!sheet.isConnected) return;
+  if (!Array.isArray(d.rows)) {
+    $("#d-day-total").textContent = d.error || "Delivery stops could not be loaded.";
+    return;
+  }
+  const stops = d.rows.filter(row => !row.is_draft && !/cancel|void/i.test(row.detail_status || ""));
+  const count = stops.length;
+  $("#d-day-total").textContent = `${count} ${count === 1 ? "delivery stop" : "delivery stops"}`;
+  if (delState.view === "board") renderDispatchBoard({...d, rows: stops});
+  $("#print-route").disabled = !count;
+  if (!count) { sheet.innerHTML = `<section class="sub">No deliveries scheduled for ${esc(dateLabel(date, "short"))}.</section>`; return; }
+  sheet.innerHTML = `
+    <section><h3>Route sheet · ${esc(dateLabel(date, "short"))}</h3>
+    <div class="table-scroll"><table class="grid"><thead><tr><th>Order</th><th>Recipient</th><th>Address</th><th>Phone</th>
+      <th>Instructions</th><th>Status</th><th>Taken by</th><th>Order type</th><th>Total</th><th>Directions</th></tr></thead>
+    <tbody>${stops.map((r, index) => `<tr data-eid="${r.entity_id}">
+      <td class="num">${esc(r.increment_id)}</td>
+      <td class="contact-lines">${esc(r.recipient_name || r.shipping_name || "Recipient unavailable")}</td>
+      <td class="contact-lines">${esc(r.display_address || r.directions_destination || "Address needed")}</td>
+      <td>${esc(r.phone || "")}</td>
+      <td class="contact-lines">${esc(r.delivery_instructions || "—")}</td>
+      <td><span class="pill" data-s="${esc(r.detail_status)}">${esc(r.detail_status)}</span></td>
+      <td>${esc(r.employee || "")}</td>
+      <td class="sub">${esc(r.order_type || "")}</td>
+      <td class="num">${money(r.grand_total)}</td>
+      <td>${r.directions_destination ? `<button type="button" class="mini" data-directions="${index}">Directions ↗</button>` : ""}</td></tr>`).join("")}</tbody></table></div></section>`;
+  sheet.querySelectorAll("tr[data-eid]").forEach(tr => tr.onclick = () => openOrder(tr.dataset.eid, () => show("deliveries")));
+  sheet.querySelectorAll("[data-directions]").forEach(button => button.onclick = event => {
+    event.stopPropagation();
+    const stop = stops[button.dataset.directions];
+    openDeliveryDirections(stop.directions_origin || d.directions_origin, stop.directions_destination);
+  });
+}
+
+/* ---------- orders grid ---------- */
+async function loadFilters() {
+  const filters = await jget("/api/filters");
+  for (const [id, key] of [["#f-status", "statuses"], ["#f-type", "types"], ["#f-channel", "channels"],
+      ["#f-employee", "employees"], ["#f-designer", "designers"]]) {
+    for (const value of filters[key] || []) {
+      $(id).add(new Option(value, value));
+    }
+  }
+}
+
+async function loadOrders() {
+  $("#meta").textContent = "loading…";
+  const query = filterParams().toString();
+  const r = await jget("/api/orders?" + query);
+  if (document.body.dataset.page !== "orders" || query !== filterParams().toString()) return;
+  state.total = r.total;
+  const from = r.total === 0 ? 0 : (r.page - 1) * r.pageSize + 1;
+  const to = Math.min(r.total, r.page * r.pageSize);
+  $("#meta").textContent = `${formatCount(from)}–${formatCount(to)} of ${formatCount(r.total)}`;
+  let html = `<div class="table-scroll"><table class="grid"><thead><tr>`;
+  for (const [key, label] of SORT_LABELS) {
+    const active = state.sort === key;
+    html += `<th scope="col"${active ? ` aria-sort="${state.dir === "DESC" ? "descending" : "ascending"}" class="active"` : ""}>
+      <button type="button" class="text-button" data-sort="${key}">${label}${active ? ` <span aria-hidden="true">${state.dir === "DESC" ? "▼" : "▲"}</span>` : ""}</button></th>`;
+  }
+  html += "<th scope=\"col\">Archived prints</th></tr></thead><tbody>";
+  for (const row of r.rows) {
+    const prints = ["invoice", "workorder", "ticket"].filter(v => row["has_" + v]);
+    html += `<tr data-eid="${row.entity_id}">
+      <td><button type="button" class="text-button">${esc(row.increment_id)}</button></td>
+      <td>${esc(dateTimeLabel(row.created_at, row.source === "clone"))}</td>
+      <td>${esc(dateLabel(row.delivery_date, "short"))}</td>
+      <td>${esc(row.customer_name)}${row.customer_email ? `<div class="sub">${esc(row.customer_email)}</div>` : ""}</td>
+      <td>${statusBadge(row.detail_status)}</td>
+      <td>${esc(row.order_type)}</td>
+      <td class="num">${money(row.grand_total) || "—"}</td>
+      <td>${esc(row.employee)}</td>
+      <td>${esc(row.designer)}</td>
+      <td class="num">${prints.map(p => `<span class="print">${{invoice: "Invoice", workorder: "Work order", ticket: "Ticket"}[p]}</span>`).join("")}</td></tr>`;
+  }
+  if (!r.rows.length) html += `<tr><td colspan="${SORT_LABELS.length + 1}">No matching orders.</td></tr>`;
+  html += "</tbody></table></div>";
+  const pages = Math.max(1, Math.ceil(r.total / r.pageSize));
+  html += `<div class="pager"><button id="prev" ${r.page <= 1 ? "disabled" : ""}>Previous</button>
+    <span>Page ${r.page} of ${pages}</span>
+    <button id="next" ${r.page >= pages ? "disabled" : ""}>Next</button></div>`;
+  $("#view").innerHTML = pageHeading("Orders") + `<section class="panel">${html}</section>`;
+  $("#view").querySelectorAll("button[data-sort]").forEach(button => button.onclick = () => {
+    const k = button.dataset.sort;
+    if (state.sort === k) state.dir = state.dir === "DESC" ? "ASC" : "DESC";
+    else { state.sort = k; state.dir = "DESC"; }
+    state.page = 1;
+    loadOrders().then(() => $("#view").querySelector(`button[data-sort="${k}"]`)?.focus())
+      .catch(error => toast(error.message, false));
+  });
+  $("#view").querySelectorAll("tr[data-eid]").forEach(tr => tr.onclick = () => openOrder(tr.dataset.eid));
+  const prev = $("#prev"), next = $("#next");
+  if (prev) prev.onclick = () => { state.page--; loadOrders(); };
+  if (next) next.onclick = () => { state.page++; loadOrders(); };
+}
+
+function filterParams() {
+  const p = new URLSearchParams();
+  p.set("sort", state.sort); p.set("dir", state.dir);
+  p.set("page", state.page); p.set("pageSize", state.pageSize);
+  if (state.q) p.set("q", state.q);
+  const f = state.filters;
+  for (const k of ["status", "type", "channel", "employee", "designer"])
+    if (f[k]) p.set(k, f[k]);
+  if (f.date_from) p.set("date_from", f.date_from);
+  if (f.date_to) p.set("date_to", f.date_to);
+  return p;
+}
+
+/* report join is authoritative (detail-page totals.Tax unreliable 2022-2024) */
+function bestTax(o) {
+  if (o.financial) return o.financial.tax;
+  return moneyAmount(o.tax_reported) ?? moneyAmount(o.tax);
+}
+function bestGrand(o) {
+  if (o.financial) return o.financial.invoice_total;
+  return moneyAmount(o.grand_total_reported) ?? moneyAmount(o.grand_total);
+}
+
+/* ---------- order detail ---------- */
+function orderText(value, field, fallback) {
+  const labels = {sender_text: "Edit sender", recipient_text: "Edit recipient",
+    delivery_instructions: "Edit instructions", occasion: "Edit occasion"};
+  return `<div class="order-text"><pre data-order-text="${field}">${esc(value || fallback)}</pre>
+    ${permissions("approvals") ? `<button type="button" class="text-button" data-edit-order-text="${field}">${labels[field]}</button>` : ""}
+    </div>`;
+}
+async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = null) {
+  const tab = state.tab;
+  const [o, pi] = await Promise.all([
+    jget("/api/order/" + eid), jget(`/api/order/${eid}/prints`)]);
+  if (tab !== state.tab) return;
+  setWorkspace(tab, "order-detail");
+  $("#page-name").textContent = o.increment_id ? `Order ${o.increment_id}` : "Order";
+  if (o.error) { $("#view").innerHTML = `<p class="err">${esc(o.error)}</p>`; return; }
+  const items = (o.items || []).map(i => `<tr class="${i.voided ? "voided" : ""}">
+      <td>${esc(i.name)}${i.voided ? " <s>(voided)</s>" : ""}${i.variant ? ` <span class="sub">${esc(i.variant)}</span>` : ""}</td>
+      <td>${esc(i.category || "")}</td><td class="num">${i.qty ?? ""}</td>
+      <td class="num">${money(i.price)}</td><td class="num">${money(i.discount)}</td>
+      <td class="num">${money(i.row_total)}</td>
+      <td class="act">${i.voided ? "" : `<button class="mini void" data-line="${i.line_no}" title="void line">✕</button>`}</td></tr>`).join("");
+  const totalsRows = [["Subtotal", o.subtotal], ["Delivery Charge", o.delivery_charge],
+    ["Credit Card Fee", o.cc_fee], ["Wire Out Fee", o.wire_out_fee], ["Tax", bestTax(o)], ["Tips", o.tips],
+    ["POS Discount", o.pos_discount], ["Grand Total", bestGrand(o)]]
+    .filter(([, v]) => o.financial?.kind !== "Cancelled" && moneyAmount(v) !== null).map(([k, v]) =>
+      `<tr class="${k === "Grand Total" ? "grand" : ""}"><td>${k}</td><td class="num">${money(v)}</td></tr>`).join("");
+  const notes = (o.notes || []).map(n => `<div class="note"><span class="who">${esc(n.kind)} · ${esc(dateTimeLabel(n.ts, (n.source ?? o.source) === "clone"))}${n.actor && n.actor !== "archive" ? ` · ${esc(n.actor)}` : ""}</span> ${esc(n.text)}</div>`).join("");
+  const pays = (o.payments || []).map(p => `<div class="note contact-lines">${esc(p.raw || p.method_label || p.method || "Method unavailable")}${moneyAmount(p.amount) !== null ? ` · <b>${money(p.amount)}</b>` : ""}</div>`).join("");
+  const financial = o.financial;
+  const cancelled = financial?.kind === "Cancelled";
+  const resolvedFlags = financial?.resolved_flags || [];
+  const orderFlags = (financial?.flags || []).filter(flag => !resolvedFlags.includes(flag));
+  const accountingReview = !cancelled && mayOpen("ledger") && (orderFlags.length || resolvedFlags.length);
+  const paymentSummary = cancelled ? `<section><h3>Canceled ticket</h3>
+    <p class="sub">Retained in order history. Excluded from financial totals.</p></section>` : financial ? `<section><h3>Billing and payments</h3>
+    <div class="bar"><span>${esc(financial.kind)}</span><span>Invoiced <b>${money(financial.invoice_total) || "—"}</b></span>
+      <span>Recorded paid <b>${money(financial.paid) || "Unknown"}</b></span>
+      <span>Refunds <b>${money(financial.refund) || "—"}</b></span>
+      ${financial.collections ? `<span>Account collections <b>${money(financial.collections)}</b></span>` : ""}
+      <span>${financial.balance_verified ? "Verified amount due" : "Amount due"} <b>${money(financial.due) || "—"}</b></span></div>
+    ${financial.house_account_due_date ? `<p>House account · Net 30 · Due ${esc(dateLabel(financial.house_account_due_date, "short"))}</p>` : ""}
+    </section>` : "";
+  const accountLink = o.can_link_customer && activeStaff.admin ? `<section><details><summary>Link order to a customer account</summary>
+    ${o.linked_customer ? `<p class="sub">Linked buyer ${esc(o.linked_customer.name)}</p>` : ""}
+    <div class="bar"><label for="order-customer-search">Find the customer profile</label>
+      <input id="order-customer-search" type="search"></div><div id="order-customer-results"></div>
+    </details></section>` : "";
+  const printBtns = [["invoice", "Print invoice"], ["workorder", "Print work order"], ["ticket", "Print ticket"]]
+    .filter(([view]) => !cancelled || view === "ticket")
+    .map(([view, label]) =>
+      `<a class="btn" target="_blank" rel="noopener" href="/print/${eid}/${view}${view === "ticket" ? "?format=current" : ""}">${label}</a>`).join(" ");
+  const originalPrints = [["invoice", "Original invoice"], ["workorder", "Original work order"], ["ticket", "Original ticket"]]
+    .filter(([view]) => pi[view] && (view === "invoice" || !o.fulfillment_location_id || o.fulfillment_location_id === 1))
+    .map(([view, label]) => `<a class="btn secondary" target="_blank" rel="noopener" href="/print/${eid}/${view}${view === "ticket" ? "" : "?format=original"}">${label}</a>`).join(" ");
+  const canPrintReceipt = financial?.included && ["Invoice", "Credit", "Account payment"].includes(financial.kind);
+  const browserReceipt = canPrintReceipt
+    ? `<a class="btn secondary" target="_blank" rel="noopener" href="/print/${eid}/receipt">Receipt / PDF</a>` : "";
+  const receiptBtns = canPrintReceipt && (pi.receipt_enabled || terminalPrint.hasReceipt()) ? `
+    ${pi.receipt_status === "pending" ? '<button data-receipt-kind="checkout">Send initial receipt</button>' : ""}
+    <button data-receipt-kind="copy">${terminalPrint.hasReceipt() ? "Print receipt copy" : "Print thermal receipt copy"}</button>` : "";
+  const receiptStatus = receiptFeedback?.text || (["sending", "uncertain"].includes(pi.receipt_status)
+    ? "Initial receipt status is unconfirmed. Check the printer before printing a copy." : "");
+  const statusOpts = STATUSES.map(s =>
+    `<option ${s === o.detail_status ? "selected" : ""}>${s}</option>`).join("");
+  $("#view").innerHTML = `
+    <div class="bar"><button id="back">‹ orders</button>
+      <h2>${esc(o.increment_id)}</h2>
+      <span class="pill" data-s="${esc(o.detail_status)}">${esc(o.detail_status)}</span>
+      <span class="sub">${esc(o.order_type || "")}</span>
+      ${printBtns} ${originalPrints}${browserReceipt}${receiptBtns}
+      ${o.directions_destination ? '<button id="order-directions" type="button">Delivery directions ↗</button>' : ""}</div>
+    ${receiptStatus ? `<div class="bar ${receiptFeedback?.ok ? "sub" : "err"}" role="status">${esc(receiptStatus)}</div>` : ""}
+    <div class="bar actions">
+      <label>status <select id="set-status">${statusOpts}</select></label>
+      <span class="sub">employee: ${esc(o.employee || "—")} · designer: ${esc(o.designer || "—")} · FSN: ${esc(o.fsn_number || "—")}</span>
+      <div><span class="sub">Occasion</span>${orderText(o.occasion, "occasion", "Not specified")}</div>
+    </div>
+    <div class="bar actions depth">
+      <button id="btn-email-rcpt" class="mini" title="queue the receipt; follow up manually">✉ email receipt${o.email_receipt_queued ? " ✓" : ""}</button>
+      <button id="btn-credit-memo" class="mini" title="record a credit memo (apply manually if needed)">＋ credit memo</button>
+      <button id="btn-design-notes" class="mini">✎ design notes</button>
+      <button id="btn-validate" class="mini" title="Check the order’s postal address fields">Validate address${o.address_validated ? " ✓" : ""}</button>
+      <button id="btn-draft" class="mini">${o.is_draft ? "publish draft" : "mark draft"}</button>
+      ${activeStaff.admin ? '<button id="btn-delete-order" type="button" class="mini">Delete order…</button>' : ""}
+      <span class="sub" id="depth-state">${[o.credit_memo_note ? "memo: " + o.credit_memo_note : "", o.design_notes ? "design: " + o.design_notes : ""].filter(Boolean).join(" · ")}</span>
+    </div>
+    ${o.checkout_refundable?.length ? `<details><summary>Record checkout refund</summary>
+      <form id="checkout-refund" class="bar">
+        <label>Payment <select name="payment_id">
+          ${o.checkout_refundable.map(row => `<option value="${row.id}">${esc(row.label)} · ${money(row.remaining_cents / 100)} available</option>`).join("")}
+        </select></label>
+        <label>Amount <input name="amount" type="number" min="0.01" step="0.01" required></label>
+        <label>Reason <input name="reason" maxlength="500" required></label>
+        <button type="submit">Record refund</button>
+      </form></details>` : ""}
+    <div class="cols">
+      <section><h3>Sender</h3>${orderText(o.contact_display?.sender ?? o.sender_text, "sender_text", "Sender details unavailable")}</section>
+      ${o.pickup_schedule ? "" : `<section><h3>Recipient</h3>${orderText(o.contact_display?.recipient ?? o.recipient_text, "recipient_text", "Recipient details unavailable")}
+        ${o.shipping_information ? `<p class="sub">${esc(o.shipping_information)}</p>` : ""}</section>`}
+      <section><h3>${o.pickup_schedule ? "In-Store Pickup" : "Fulfillment"}</h3>
+        <div class="big">${esc(o.pickup_schedule || dateLabel(o.delivery_date, "short", "Unscheduled"))}</div>
+        ${o.pickup_schedule && permissions("approvals") ? `<form id="reschedule-pickup" class="bar">
+          <label>Pickup date <input type="date" name="date" value="${esc((o.delivery_date || "").slice(0,10))}" required></label>
+          <label>Pickup time <input type="time" name="time" value="${esc(o.pickup_time || "")}" required></label>
+          <button>Save pickup schedule</button>
+        </form>` : ""}
+        ${orderText(o.delivery_instructions, "delivery_instructions", "No instructions recorded")}</section>
+    </div>
+    <section><h3>Order ticket cards</h3>
+      <div class="cols">
+        <div><label for="edit-ack">Center · Sympathy acknowledgment</label>
+          <textarea id="edit-ack" rows="3" maxlength="1200" aria-describedby="edit-ack-help">${esc(o.sympathy_acknowledgment)}</textarea>
+          <p id="edit-ack-help" class="sub">Clear and save to use sender details for Sympathy or Funeral orders.</p>
+          <button data-card-field="sympathy_acknowledgment" data-input="edit-ack">Save acknowledgment</button></div>
+        <div><label for="edit-message">Right · Customer card message</label>
+          <textarea id="edit-message" rows="3">${esc(o.card_message)}</textarea>
+          <button data-card-field="card_message" data-input="edit-message">Save card message</button></div>
+      </div></section>
+    <section><h3>Items (${(o.items || []).length})</h3>
+      <div class="table-scroll"><table class="grid"><thead><tr><th>Product</th><th>Category</th><th>Qty</th><th>Unit price</th><th>Discount</th><th>Line total</th><th aria-label="Actions"></th></tr></thead>
+      <tbody>${items || "<tr><td colspan=7>No items recorded.</td></tr>"}</tbody></table></div>
+      <table class="totals">${totalsRows}</table></section>
+    ${paymentSummary}
+    ${permissions("balance_review") && financial?.house && financial.included && financial.kind === "Invoice" && financial.invoice_total > 0
+      ? '<section><details id="receivable-review"><summary>Verify accounts receivable balance</summary><div id="receivable-review-body"></div></details></section>' : ""}
+    ${accountLink}
+    ${pays ? `<section><h3>Payment history</h3>${pays}</section>` : ""}
+    <section><h3>Add note</h3>
+      <div class="bar"><input id="new-note" placeholder="Internal note…" aria-label="Internal note" style="flex:1">
+      <button id="save-note">Save note</button></div>
+      ${notes ? "<h4>Notes (" + (o.notes || []).length + ")</h4>" + notes : ""}</section>
+    <section><h3>Corrections and audit</h3>
+      <details><summary>Record and billing sources</summary>
+        <p>${o.source === "clone" ? "Entered in POS" : "Imported order"}</p>
+        ${financial?.invoice_source ? `<p>Invoice · ${esc(financial.invoice_source)}</p>` : ""}
+        ${financial?.payment_source ? `<p>Payments · ${esc(financial.payment_source)}</p>` : ""}
+        ${accountingReview ? '<button type="button" class="text-button" data-reconciliation>Open reconciliation in Accounting</button>' : ""}
+      </details>
+      <div id="audit" class="sub">Loading audit history…</div></section>
+    <section class="sub">Created ${esc(dateTimeLabel(o.created_at, o.source === "clone"))}</section>`;
+  $("#back").onclick = goBack;
+  if ($("[data-reconciliation]")) $("[data-reconciliation]").onclick = () => {
+    reportState.type = "reconciliation";
+    reportState.page = 1;
+    reportState.from = reportState.to = financial.business_date || "";
+    reportState.issueStatus = orderFlags.length ? "pending" : "resolved";
+    reportState.issueQuery = o.increment_id || "";
+    show("reports");
+  };
+  if (!permissions("approvals")) {
+    for (const button of $$(".void, #btn-credit-memo, #btn-validate, #btn-draft, [data-card-field]")) button.hidden = true;
+    for (const option of $("#set-status").options) if (/cancel|void/i.test(option.value)) option.disabled = true;
+  }
+  if (!permissions("production") || o.fulfillment_location_id !== activeStaff.location && !activeStaff.admin) $("#btn-design-notes").hidden = true;
+  $("#btn-email-rcpt").hidden = !permissions("sell");
+  if (o.fulfillment_location_id === activeStaff.location) bindFulfillmentTransfer($("#view > .bar.actions"), o, goBack);
+  const receivable = $("#receivable-review");
+  if (receivable) receivable.ontoggle = () => {
+    if (receivable.open && !receivable.dataset.loaded) loadReceivableReview(eid, receivable);
+  };
+  if ($("#order-directions")) {
+    $("#order-directions").onclick = () => openDeliveryDirections(o.directions_origin, o.directions_destination);
+  }
+  $$("[data-card-field]").forEach(button => button.onclick = async () => {
+    const input = document.getElementById(button.dataset.input);
+    const value = input.value;
+    button.disabled = true;
+    try {
+      await jpost(`/api/order/${eid}/correct`, {field: button.dataset.cardField, value});
+      toast("Card saved");
+      if (input.id === "edit-ack" && !value.trim() && input.isConnected) await openOrder(eid, goBack);
+    } catch (err) { toast(err.message, false); }
+    finally { button.disabled = false; }
+  });
+  const receiptControls = [...$$("[data-receipt-kind]")];
+  for (const button of receiptControls) {
+    button.onclick = async () => {
+      receiptControls.forEach(control => control.disabled = true);
+      let feedback;
+      try {
+        feedback = {text: await sendReceipt(`/api/order/${eid}/receipt`, button.dataset.receiptKind), ok: true};
+      } catch (err) {
+        feedback = {text: err.message, ok: false};
+      } finally {
+        receiptControls.forEach(control => control.disabled = false);
+      }
+      if (button.isConnected) await openOrder(eid, goBack, feedback);
+    };
+  }
+  if (o.can_link_customer) bindAccountLookup($("#order-customer-search"), $("#order-customer-results"), async profile => {
+    if (!confirm(`Link order ${o.increment_id} to ${profile.name} (#${profile.customer_id})?`)) return;
+    try {
+      await jpost(`/api/order/${eid}/link-customer`, {customer_id: profile.customer_id});
+      await openOrder(eid, goBack);
+    } catch (err) { toast(err.message, false); }
+  });
+  const pickupForm = $("#reschedule-pickup");
+  if (pickupForm) pickupForm.onsubmit = async event => {
+    event.preventDefault();
+    try {
+      await jpost(`/api/order/${eid}/correct`, {field: "pickup_schedule",
+        value: Object.fromEntries(new FormData(pickupForm))});
+      await openOrder(eid, goBack);
+    } catch (error) { toast(error.message, false); }
+  };
+  const refundForm = $("#checkout-refund");
+  if (refundForm) {
+    let lastRequest;
+    refundForm.onsubmit = async event => {
+      event.preventDefault();
+      const fields = refundForm.elements;
+      const payment = o.checkout_refundable.find(row => row.id === Number(fields.payment_id.value));
+      const cents = Math.round(Number(fields.amount.value) * 100);
+      if (!payment || cents <= 0 || cents > payment.remaining_cents) {
+        toast("Enter an amount within the remaining payment.", false);
+        return;
+      }
+      const payload = {payment_id: payment.id, cents, reason: fields.reason.value.trim()};
+      const fingerprint = JSON.stringify(payload);
+      if (lastRequest?.fingerprint !== fingerprint) {
+        if (!confirm(`Confirm that ${money(cents / 100)} has already been returned to the customer. This only records the refund.`)) return;
+        lastRequest = {fingerprint, key: crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("")};
+      }
+      event.submitter.disabled = true;
+      try {
+        await jpost(`/api/order/${eid}/refund`, {...payload, request_key: lastRequest.key});
+        toast("Refund recorded.");
+        await openOrder(eid, goBack);
+      } catch (err) {
+        toast(err.message, false);
+      } finally {
+        event.submitter.disabled = false;
+      }
+    };
+  }
+  const deleteOrder = $("#btn-delete-order");
+  if (deleteOrder) deleteOrder.onclick = async () => {
+    if (!confirm(`Permanently delete order ${o.increment_id}? Only orders without recorded financial activity can be deleted. This action cannot be undone.`)) return;
+    deleteOrder.disabled = true;
+    try {
+      await jpost(`/api/order/${eid}`, {confirmed: true}, "DELETE");
+      toast(`Deleted order ${o.increment_id}`);
+      if (deleteOrder.isConnected) await goBack();
+    } catch (err) {
+      toast(err.message, false);
+    } finally {
+      deleteOrder.disabled = false;
+    }
+  };
+  $("#set-status").onchange = async e => {
+    try { await jpost(`/api/order/${eid}/status`, {status: e.target.value}); toast("status saved"); }
+    catch (err) { toast(err.message, false); }
+    openOrder(eid);
+  };
+  $("#save-note").onclick = async () => {
+    const t = $("#new-note").value.trim();
+    if (!t) return;
+    try { await jpost(`/api/order/${eid}/note`, {text: t}); toast("note saved"); openOrder(eid); }
+    catch (err) { toast(err.message, false); }
+  };
+  $("#btn-email-rcpt").onclick = async () => {
+    const note = prompt("note for the receipt queue (optional):") || "";
+    try {
+      await jpost(`/api/order/${eid}/email-receipt`, {note});
+      toast("email receipt queued — follow up manually");
+      openOrder(eid);
+    } catch (err) { toast(err.message, false); }
+  };
+  $("#btn-credit-memo").onclick = async () => {
+    const note = prompt("credit memo note (apply manually if needed):");
+    if (!note) return;
+    try { await jpost(`/api/order/${eid}/credit-memo`, {note}); toast("credit memo recorded"); openOrder(eid); }
+    catch (err) { toast(err.message, false); }
+  };
+  $("#btn-design-notes").onclick = async () => {
+    const notes = prompt("designer work notes:", o.design_notes || "");
+    if (notes === null) return;
+    try { await jpost(`/api/order/${eid}/design-notes`, {notes}); toast("design notes saved"); openOrder(eid); }
+    catch (err) { toast(err.message, false); }
+  };
+  $("#btn-validate").onclick = async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const r = await jpost(`/api/order/${eid}/validate-address`, {});
+      button.textContent = r.validated ? "Validate address ✓" : "Validate address";
+      toast(r.message, r.validated);
+    } catch (err) { toast(err.message, false); }
+    finally { button.disabled = false; }
+  };
+  $("#btn-draft").onclick = async () => {
+    try {
+      await jpost(`/api/order/${eid}/draft`, {is_draft: !o.is_draft});
+      toast(o.is_draft ? "order published" : "marked as draft");
+      openOrder(eid);
+    } catch (err) { toast(err.message, false); }
+  };
+  $("#view").querySelectorAll("[data-edit-order-text]").forEach(button => {
+    const field = button.dataset.editOrderText;
+    const role = field.replace(/_text$/, "");
+    const value = o.contact_display?.[role] ?? o[field] ?? "";
+    button.onclick = () => editOrderText(button, eid, field, value, () => openOrder(eid, goBack));
+  });
+  $("#view").querySelectorAll(".void").forEach(b => b.onclick = async e => {
+    e.stopPropagation();
+    if (!confirm("Void this line? (kept, struck through)")) return;
+    try { await jpost(`/api/order/${eid}/void_item`, {line_no: Number(b.dataset.line)}); openOrder(eid); }
+    catch (err) { toast(err.message, false); }
+  });
+  const auditPanel = $("#audit");
+  jget(`/api/order/${eid}/audit`).then(d => {
+    if (!auditPanel.isConnected) return;
+    auditPanel.innerHTML = (d.audit || []).map(a =>
+      `<div class="note"><span class="who">${esc(dateTimeLabel(a.at, true))} · ${esc(a.actor)} · ${esc(a.tbl)}</span>` +
+      `${esc(a.field)}: ${esc((a.old ?? "—").toString().slice(0, 40))} → ${esc((a.new ?? "").toString().slice(0, 60))}</div>`).join("")
+      || "No changes recorded.";
+  }).catch(() => {
+    if (auditPanel.isConnected) auditPanel.textContent = "Audit history could not be loaded.";
+  });
+}
+async function loadReceivableReview(eid, panel) {
+  const target = panel.querySelector("#receivable-review-body");
+  target.textContent = "Loading balance…";
+  try {
+    const invoice = await jget(`/api/receivables/${eid}`);
+    if (!target.isConnected) return;
+    if (invoice.error) throw new Error(invoice.error);
+    panel.dataset.loaded = "true";
+    target.innerHTML = `<p>${esc(invoice.review_reason || `Current balance ${financeMoney(invoice.open_balance)}`)}</p>
+      ${invoice.verified_at ? `<p class="sub">Verified ${esc(dateTimeLabel(invoice.verified_at, true))} · ${esc(invoice.verification_note)}</p>` : ""}
+      ${invoice.account_key ? `<form class="bar">
+        <label>Verified amount due <input name="balance" type="number" min="0" max="${esc(invoice.invoice_total)}"
+          step="0.01" required value="${esc(invoice.open_balance)}"></label>
+        <label>Verification source <input name="note" maxlength="300" required placeholder="Statement or payment reference"></label>
+        <button type="submit">Save verified balance</button>
+      </form><p class="sub">Use the current account statement or payment record. Enter zero for a settled invoice.</p>` : ""}`;
+    const form = target.querySelector("form");
+    if (!form) return;
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const button = form.querySelector("button");
+      button.disabled = true;
+      try {
+        const result = await jpost(`/api/receivables/${eid}`, {open_balance: form.elements.balance.value,
+          note: form.elements.note.value, revision: invoice.revision, evidence: invoice.evidence});
+        if (!result.ok) throw new Error("Sign in again to verify this balance.");
+        toast("Verified balance saved");
+        if (target.isConnected) await loadReceivableReview(eid, panel);
+      } catch (error) { toast(error.message, false); }
+      finally { button.disabled = false; }
+    };
+  } catch (error) {
+    if (target.isConnected) target.textContent = error.message;
+  }
+}
+
+function editOrderText(button, eid, field, value, refresh) {
+  const container = button.closest(".order-text");
+  const isOccasion = field === "occasion";
+  const form = document.createElement("form");
+  const input = isOccasion
+    ? '<input aria-label="Occasion" list="order-occasion-options" autocomplete="off"><datalist id="order-occasion-options"></datalist>'
+    : `<textarea rows="4" aria-label="${esc(button.textContent)}"></textarea>`;
+  form.innerHTML = `${input}
+    <div class="bar"><button type="submit">Save</button><button type="button" class="secondary">Cancel</button></div>`;
+  const editor = form.querySelector("input, textarea");
+  editor.value = value;
+  if (isOccasion) {
+    const options = form.querySelector("datalist");
+    jget("/api/shortcuts").then(({occasions = []}) => {
+      if (form.isConnected) for (const name of occasions) options.append(new Option(name));
+    }).catch(() => {});
+  }
+  const save = form.querySelector('[type="submit"]');
+  const cancel = form.querySelector('[type="button"]');
+  const close = () => {
+    form.remove();
+    container.querySelector("pre").hidden = false;
+    button.hidden = false;
+    button.focus();
+  };
+  button.hidden = true;
+  container.querySelector("pre").hidden = true;
+  container.append(form);
+  editor.focus();
+  cancel.onclick = close;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const nextValue = isOccasion ? editor.value.trim() : editor.value;
+    if (nextValue === value) { close(); return; }
+    save.disabled = cancel.disabled = editor.readOnly = true;
+    try {
+      await jpost(`/api/order/${eid}/correct`, {field, value: isOccasion && !nextValue ? null : nextValue});
+    } catch (error) {
+      toast(error.message, false);
+      save.disabled = cancel.disabled = editor.readOnly = false;
+      return;
+    }
+    toast("Order details saved.");
+    if (form.isConnected) {
+      const display = container.querySelector("pre");
+      if (isOccasion) display.textContent = nextValue || "Not specified";
+      else if (nextValue.trim()) display.textContent = nextValue;
+      close();
+      await refresh().catch(error => toast(error.message, false));
+    }
+  };
+}
+
+function paymentOptions(types, includeHouse = false) {
+  return types.rows.filter(row => includeHouse || row.code !== "house_account").map(({code, name}) => {
+    const label = code === "credit_card" && types.credit_mode === "offline" ? "Credit (offline)"
+      : code === "house_account" ? "House Account (Net 30)" : name;
+    return `<option value="${esc(code)}">${esc(label)}</option>`;
+  }).join("");
+}
+
+/* ---------- new order ---------- */
+const formItems = [];
+let shopSettings = {};
+let orderQuote = null;
+let quoteTimer;
+let quoteRevision = 0;
+let savingOrder = false;
+let pendingCheckout = null;
+let deliveryRoute = null;
+let deliveryRevision = 0;
+let deliveryTimer;
+let deliveryPending = false;
+const intakeAddressFields = ["company", "street", "unit", "city", "state", "postal", "country"];
+const usIntakeCountry = /^(?:U\.?S\.?A?\.?|United States(?: of America)?)$/i;
+function designerOptions({designers}, selected, emptyLabel) {
+  return `<option value="">${emptyLabel}</option>${designers.map(({id, name}) =>
+    `<option value="${id}" ${id === selected ? "selected" : ""}>${esc(name)}</option>`).join("")}`;
+}
+
+function intakeAddressInputs(prefix, party) {
+  const field = (key, label, size, wide = false) => `<label${wide ? ' class="intake-wide"' : ""}>${label}
+    <input id="${prefix}-${key}" maxlength="${size}" autocomplete="off"></label>`;
+  return `<div class="intake-fields" role="group" aria-label="${party} address">
+    ${field("company", party === "Recipient" ? "Company or venue" : "Company", 120, true)}
+    <div class="intake-wide">${field("street", "Street address", 160, true)}
+      <div id="${prefix}-suggestions" class="intake-results address-suggestions" hidden></div>
+      <p id="${prefix}-address-status" class="sub" role="status" hidden></p></div>
+    ${field("unit", "Apartment, suite or room", 80, true)}
+    ${field("city", "City", 80)}${field("state", "State or province", 60)}${field("postal", "ZIP or postal code", 24)}
+    ${field("country", "Country", 60)}</div>`;
+}
+async function renderNewOrder() {
+  await terminalPrint.refresh();
+  if (state.tab !== "new") return;
+  const [settings, designers, takers, types] = await Promise.all([
+    jget("/api/settings?view=location").catch(() => []),
+    jget("/api/order-designers"),
+    activeStaff.admin ? jget("/api/order-taker") : null,
+    jget("/api/payment-types"),
+  ]);
+  if (state.tab !== "new") return;
+  shopSettings = Object.fromEntries(settings.map(setting => [setting.key, setting.value]));
+  deliveryRoute = null;
+  deliveryPending = false;
+  deliveryRevision++;
+  clearTimeout(deliveryTimer);
+  $("#view").innerHTML = `
+    ${pageHeading("Take Order")}
+    <div class="counter-intake">
+    <section class="panel" aria-label="Order setup">
+      <div class="intake-fields">
+        <label>Request type <select id="f-request"><option value="Phone">Phone</option><option value="Walk-In">Walk-in</option></select></label>
+        <label>Fulfillment <select id="f-fulfillment"><option selected>Delivery</option><option value="Pickup">In-Store Pickup</option><option value="Taken">Taken (in store)</option><option>Wire Out</option></select></label>
+        ${takers ? `<label>Order taken by <select id="intake-employee" required aria-describedby="intake-employee-status">
+          <option value="" disabled ${takers.selected_id ? "" : "selected"}>Choose employee</option>${takers.employees.map(({id, name}) =>
+            `<option value="${id}" ${id === takers.selected_id ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
+          <p class="sub" id="intake-employee-status" role="status">${takers.selected_id ? "" : "Choose the employee taking this order."}</p>` : ""}
+      </div>
+      <details><summary>Order reference options</summary>
+        <label>Reference suffix <select id="f-suffix"><option value="">None</option><option>PU</option><option>HA</option><option>FSN-Web</option><option>FSN-In</option><option>Wire Out</option><option>Wire Out-HA</option><option>Web-HA</option><option>PU-HA</option></select></label>
+      </details>
+    </section>
+    <div class="intake-contacts">
+    <section class="panel" id="counter-customer"><h2>Customer and sender</h2>
+      <div class="bar"><label for="cust-search">Find buyer account</label>
+        <input id="cust-search" type="search" placeholder="Name, email or phone" autocomplete="off"></div>
+      <div id="cust-results"></div>
+      <div id="cust-picked" class="sub"></div>
+      <details id="new-cust"><summary>Create new customer</summary>
+        <div class="intake-fields"><label>Name <input id="nc-name"></label>
+          <label>Company <input id="nc-company"></label>
+          <label>Email <input id="nc-email" type="email"></label><label>Phone <input id="nc-phone" type="tel"></label>
+          <label class="intake-wide">Street address <input id="nc-street"></label>
+          <label>City <input id="nc-city"></label><label>State <input id="nc-state"></label>
+          <label>ZIP or postal code <input id="nc-zip"></label><label>Country <input id="nc-country"></label></div>
+      </details>
+      <details id="intake-sender" open><summary>Sender contact for this order</summary>
+        <div class="intake-fields"><label>Sender name <input id="f-sender" autocomplete="off"></label>
+          <label>Sender phone <input id="f-sender-phone" type="tel"></label>
+          <label>Sender email <input id="f-sender-email" type="email"></label></div>
+        ${intakeAddressInputs("f-sender-address", "Sender")}
+      </details>
+    </section>
+    <section class="panel" id="counter-recipient"><h2>Recipient</h2>
+      <div class="intake-fields"><label>Recipient name <input id="f-recipient" autocomplete="off"></label>
+        <label>Recipient phone <input id="f-recipient-phone" type="tel" autocomplete="off"></label>
+        <label>Recipient email <input id="f-recipient-email" type="email"></label></div>
+      <div class="bar"><label>Find recipient customer <input id="recipient-search" type="search" placeholder="Name, email or phone" autocomplete="off"></label></div>
+      <div id="recipient-results" class="intake-results" aria-live="polite"></div>
+      <div id="intake-destination">
+      <div class="bar"><label>Find venue address <input id="venue-search" type="search" placeholder="Hospital or funeral home" autocomplete="off"></label></div>
+      <div id="venue-results" class="intake-results" aria-live="polite"></div>
+      <div class="bar">
+        <button type="button" id="use-sender-address" class="text-button">Use sender address</button>
+        <button type="button" id="new-order-directions" class="secondary">Delivery directions ↗</button></div>
+      ${intakeAddressInputs("f-address", "Recipient")}
+      <div class="bar"><label>Address type <select id="f-address-type"><option value="">Select address type</option>
+          <option>House</option><option>Apartment</option><option>Business</option><option>School</option><option>Hospital</option>
+          <option>Church</option><option>Funeral Home</option><option>Hotel</option><option>Nursing Home</option></select></label></div>
+      <div id="delivery-route">
+        <div class="bar"><button type="button" id="calculate-delivery" class="secondary" hidden>Retry mileage</button>
+          <output id="delivery-route-output" aria-live="polite"></output>
+          <a id="delivery-route-map" target="_blank" rel="noopener noreferrer" hidden>View route on Google Maps</a></div>
+        <p id="delivery-route-warning" class="err" role="status" hidden></p>
+        <div id="delivery-route-confirm" hidden><label><input type="checkbox" id="delivery-route-override"> Approve delivery override</label></div>
+      </div>
+      </div>
+    </section>
+    </div>
+    <section class="panel"><h2>Card message and fulfillment</h2>
+      <div class="intake-fields">
+        <label>Occasion <input id="f-occasion" list="intake-occasions" autocomplete="off"></label>
+        <datalist id="intake-occasions"></datalist>
+        <label id="intake-date"><span id="intake-date-label">Delivery date</span><input id="f-ddate" type="date"></label>
+        <label id="intake-pickup-time" hidden>Pickup time <input id="f-pickup-time" type="time" disabled></label>
+        <label>Designer <select id="intake-designer">${designerOptions(designers, designers.default_id, "Unassigned")}</select></label>
+        <label id="intake-wire" hidden>Wire service reference <input id="f-fsn"></label>
+        <label class="intake-wide" id="intake-instructions"><span id="intake-instructions-label">Delivery instructions</span><input id="f-instructions"></label>
+        <label class="intake-wide" for="f-card">Customer card message (right)<textarea id="f-card" rows="3"></textarea></label>
+      </div>
+      <details id="intake-acknowledgment"><summary>Sympathy acknowledgment (center)</summary>
+        <label for="f-ack">Acknowledgment text</label>
+        <textarea id="f-ack" rows="4" maxlength="1200"></textarea>
+      </details>
+    </section>
+    <section class="panel" aria-labelledby="intake-items-title">
+      <div class="panel-heading"><h2 id="intake-items-title">Order items</h2><span class="pill" id="counter-count">0 items</span></div>
+      <div class="bar intake-item-entry">
+        <button id="add-line" class="secondary" type="button">Add custom arrangement</button>
+        <label>Find a product <input id="item-search" type="search" placeholder="Product name or SKU" autocomplete="off"></label>
+      </div>
+      <div id="item-results" class="bar" aria-live="polite" hidden></div>
+      <div id="common-items" hidden>
+        <div class="bar"><label>Commonly ordered <select id="common-item"><option value="">Choose an item</option></select></label>
+          <button type="button" id="add-common-item" disabled>Add to order</button></div>
+        <p class="sub" id="common-item-price" aria-live="polite"></p>
+      </div>
+      <p class="sub" id="common-item-status" aria-live="polite"></p>
+      <p id="counter-empty" class="empty-state">Add an item to start the order.</p>
+      <div class="table-scroll" id="counter-lines"><table class="grid" id="item-table">
+        <thead><tr><th>Item or description</th><th>Qty</th><th>Price</th><th>Discount</th><th>Total</th><th aria-label="Remove"></th></tr></thead>
+        <tbody id="item-rows"></tbody></table></div>
+    </section>
+    <section class="panel" aria-labelledby="intake-summary-title">
+      <h2 id="intake-summary-title">Order summary and payment</h2>
+      <div class="intake-fields">
+        <label id="intake-delivery-charge">Delivery charge <input id="f-delivery" type="number" step="0.01"></label>
+        <label id="intake-wire-charge" hidden>Wire-out fee <input id="f-wireoutfee" type="number" step="0.01"></label>
+        <label>Tip <input id="f-tip" type="number" step="0.01"></label>
+      </div>
+      <dl class="counter-amounts" id="counter-amounts"></dl>
+      <div class="counter-total"><span>Total</span><strong id="counter-total">—</strong></div>
+      <output id="tax-preview" class="sub counter-status" aria-live="polite"></output>
+      <div class="counter-actions"><button type="button" id="review-payment" class="primary">Take payment / bill account</button></div>
+      <details id="counter-payment" class="counter-payment"><summary>Payment and billing details</summary><div class="bar">
+        <label>Payment type <select id="p-method">${paymentOptions(types, true)}</select></label>
+        <label id="p-amount-field"><span id="p-amount-label">Payment amount</span>
+          <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
+        <button id="use-full-balance" type="button" disabled>Use full balance</button>
+      </div>
+      <p id="credit-offline-help" class="sub" hidden>Run the card on your terminal, then record the approved amount here.</p>
+      <p id="house-charge-help" class="sub" hidden>The full order total will be billed to the buyer’s account and is due in 30 days.</p>
+      </details>
+      <div class="counter-actions"><button id="save-order" class="secondary" disabled>Complete order</button>
+        ${(["network", "cups"].includes(shopSettings.receipt_mode) || terminalPrint.hasReceipt()) ? '<button id="save-print-receipt" class="secondary" disabled>Complete &amp; print receipt</button>' : ""}
+        <span id="save-msg" class="sub"></span></div>
+    </section></div>`;
+  $("#f-delivery").value = shopSettings.delivery_default || "";
+  $("#f-wireoutfee").value = "";
+  const employee = $("#intake-employee");
+  if (employee) {
+    let selected = employee.value;
+    const status = $("#intake-employee-status");
+    employee.onchange = async () => {
+      employee.disabled = true;
+      setOrderSaveDisabled(true);
+      status.textContent = "Saving employee selection…";
+      try {
+        const saved = await jpost("/api/order-taker", {employee_id: Number(employee.value)}, "PUT");
+        employee.value = selected = String(saved.selected_id);
+        status.textContent = "";
+      } catch (error) {
+        employee.value = selected;
+        status.textContent = error.message;
+      } finally {
+        employee.disabled = false;
+        if (employee.isConnected) setOrderSaveDisabled(!orderQuote || savingOrder);
+      }
+    };
+  }
+  $("#review-payment").onclick = () => {
+    $("#counter-payment").open = true;
+    $("#p-method").focus();
+  };
+  const fulfillment = $("#f-fulfillment");
+  const suffix = $("#f-suffix");
+  const syncFulfillment = () => {
+    const mode = fulfillment.value;
+    const taken = mode === "Taken";
+    const pickup = mode === "Pickup";
+    const wire = mode === "Wire Out";
+    $("#counter-recipient").hidden = taken || pickup;
+    $("#new-order-directions").hidden = wire;
+    $("#intake-date").hidden = $("#intake-instructions").hidden = taken;
+    $("#intake-date-label").textContent = pickup ? "Pickup date" : "Delivery date";
+    $("#f-ddate").required = pickup;
+    $("#intake-pickup-time").hidden = $("#f-pickup-time").disabled = !pickup;
+    $("#f-pickup-time").required = pickup;
+    $("#intake-instructions-label").textContent = pickup ? "Pickup instructions" : "Delivery instructions";
+    $("#intake-wire").hidden = !wire && !suffix.value.startsWith("FSN-");
+    $("#intake-wire-charge").hidden = !wire;
+    $("#intake-delivery-charge").hidden = mode !== "Delivery";
+  };
+  fulfillment.onchange = () => {
+    const billingSuffix = suffix.value.endsWith("HA") ? "HA" : "";
+    if (fulfillment.value === "Pickup") suffix.value = billingSuffix ? "PU-HA" : "PU";
+    else if (fulfillment.value === "Wire Out") suffix.value = billingSuffix ? "Wire Out-HA" : "Wire Out";
+    else if (/^(PU|Wire Out)(-|$)/.test(suffix.value)) suffix.value = billingSuffix;
+    $("#f-delivery").value = fulfillment.value === "Delivery" ? shopSettings.delivery_default || "" : "0";
+    suffix.dispatchEvent(new Event("change"));
+  };
+  suffix.addEventListener("change", () => {
+    if (/^PU(-|$)/.test(suffix.value)) fulfillment.value = "Pickup";
+    else if (/^Wire Out(-|$)/.test(suffix.value)) fulfillment.value = "Wire Out";
+    else if (fulfillment.value === "Wire Out") suffix.value = suffix.value.endsWith("HA") ? "Wire Out-HA" : "Wire Out";
+    if (!isLocalDelivery()) $("#f-delivery").value = "0";
+    syncFulfillment();
+  });
+  syncFulfillment();
+  for (const field of [$("#f-ddate"), $("#f-pickup-time")]) {
+    field.addEventListener("input", () => setOrderSaveDisabled(!orderQuote || savingOrder));
+  }
+  {
+    const fee = $("#f-delivery");
+    let automaticFee = false;
+    const clearAutomaticFee = () => {
+      if (!automaticFee) return;
+      fee.value = isLocalDelivery() ? shopSettings.delivery_default || "" : "0";
+      automaticFee = false;
+      taxPreview();
+    };
+    fee.addEventListener("input", () => { automaticFee = false; });
+    let feeRevision = 0;
+    const lookupFee = debounce(async (revision, field) => {
+      if (revision !== feeRevision || !field.isConnected || routeRequired() || !isLocalDelivery()) return;
+      const {postal, country} = intakeAddressValues("f-address");
+      const zip = postal.match(/^(\d{5})(?:-\d{4})?$/)?.[1];
+      if (!zip || country && !usIntakeCountry.test(country)) return;
+      const oldFee = fee.value;
+      const result = await jget("/api/delivery-charges/lookup?zip=" + zip).catch(() => null);
+      if (result?.found && field.isConnected && revision === feeRevision && oldFee === fee.value && isLocalDelivery()) {
+        fee.value = result.price;
+        automaticFee = true;
+        taxPreview();
+      }
+    }, 400);
+    const refreshFee = () => {
+      clearAutomaticFee();
+      lookupFee(++feeRevision, $("#f-address-postal"));
+    };
+    $("#intake-destination").addEventListener("input", event => {
+      if (event.target.id === "f-address-postal" || event.target.id === "f-address-country") refreshFee();
+    });
+    suffix.addEventListener("change", refreshFee);
+  }
+  $("#new-order-directions").onclick = () => {
+    const origin = [shopSettings.shop_addr1, shopSettings.shop_addr2].map(value => (value || "").trim());
+    openDeliveryDirections(origin.every(Boolean) ? origin.join(", ") : null, formattedIntakeAddress(intakeAddressValues("f-address")));
+  };
+  $("#use-sender-address").onclick = () => {
+    const fields = senderAddressValues();
+    if (!fields.street) {
+      $("#intake-sender").open = true;
+      $("#f-sender-address-street").focus();
+      toast("Enter the sender address or select a buyer with a saved address.", false);
+      return;
+    }
+    fillIntakeAddress("f-address", fields);
+    $("#f-address-postal").dispatchEvent(new Event("input", {bubbles: true}));
+  };
+  ["#f-delivery", "#f-wireoutfee", "#f-tip", "#p-amount"].forEach(id => $(id).addEventListener("input", taxPreview));
+  $("#p-method").addEventListener("change", () => {
+    const charge = chargingHouseAccount();
+    $("#p-amount-field").hidden = charge;
+    $("#use-full-balance").hidden = charge;
+    $("#house-charge-help").hidden = !charge;
+    $("#credit-offline-help").hidden = types.credit_mode !== "offline" || $("#p-method").value !== "credit_card";
+    $("#save-order").textContent = charge ? "Complete & charge account" : "Complete order";
+    const printReceipt = $("#save-print-receipt");
+    if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
+    $("#p-amount-label").textContent = $("#p-method").value === "credit_card"
+      ? "Credit payment before fee" : "Payment amount";
+    taxPreview();
+  });
+  $("#use-full-balance").onclick = () => {
+    if (!orderQuote) return;
+    $("#p-amount").value = orderQuote.before_credit_fee.toFixed(2);
+    taxPreview();
+  };
+  $("#f-suffix").addEventListener("change", () => {
+    const v = $("#f-suffix").value || "";
+    const isWire = v.indexOf("Wire Out") >= 0;
+    const fee = parseFloat(shopSettings.live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount) || 0;
+    $("#f-wireoutfee").value = isWire && fee ? fee : "";
+    taxPreview();
+  });
+  $("#intake-destination").addEventListener("input", event => {
+    if (intakeAddressFields.some(key => event.target.id === "f-address-" + key)) queueDeliveryMileage();
+  });
+  suffix.addEventListener("change", queueDeliveryMileage);
+  $("#calculate-delivery").onclick = refreshDeliveryRoute;
+  $("#delivery-route-override").onchange = () => setOrderSaveDisabled(!orderQuote || savingOrder);
+  queueDeliveryMileage();
+  if (shopSettings.address_suggestions_configured === "1") {
+    bindIntakeAddressSuggestions("f-sender-address");
+    bindIntakeAddressSuggestions("f-address");
+  }
+  bindAccountLookup($("#cust-search"), $("#cust-results"), profile => {
+    cust = profile;
+    fillSenderFromBuyer();
+    showSelectedCustomer();
+  }, null, true);
+  let selectedVenue = null;
+  let deliveryVenues = [];
+  bindAccountLookup($("#recipient-search"), $("#recipient-results"), profile => {
+    selectedVenue = null;
+    $("#f-recipient").value = profile.name || "";
+    $("#f-recipient-phone").value = profile.phone || "";
+    $("#f-recipient-email").value = profile.email || "";
+    const address = profile.delivery_address || "";
+    const normalized = value => (value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    const match = deliveryVenues.find(venue => {
+      const street = normalized(venue.street), city = normalized(venue.city), raw = normalized(address);
+      return street && city && raw.startsWith(street + " ") && raw.includes(" " + city + " ");
+    });
+    const possibleCities = [profile.city, ...deliveryVenues.map(venue => venue.city)]
+      .filter(city => city && normalized(address).includes(" " + normalized(city) + " "))
+      .sort((a, b) => b.length - a.length);
+    const hints = match ? {street: match.street, city: match.city, state: match.region, postal: match.postcode}
+      : profile.delivery_address === profile.billing_address ? profileAddressFields(profile)
+      : {city: possibleCities[0] || ""};
+    fillDeliveryLocation(address, {...hints, company: profile.company});
+    if (!profile.delivery_address) toast("This customer has no saved delivery address.", false);
+  }, null, true);
+  bindOrderProductSearch(item => {
+    formItems.push({name: item.name, price: moneyAmount(item.price) ?? "", sku: item.sku,
+      product_id: item.fn_id, category: item.category, qty: 1});
+    drawItems();
+  });
+  $("#add-line").onclick = () => {
+    formItems.push({name: "", qty: 1, price: ""});
+    drawItems();
+    $(`[data-i="${formItems.length - 1}"][data-k="name"]`).focus();
+  };
+  for (const id of ["f-occasion", "f-sender", ...intakeAddressFields.map(key => "f-sender-address-" + key), "f-sender-phone", "nc-name", "nc-street",
+                    "nc-city", "nc-state", "nc-zip", "nc-country", "nc-phone"]) {
+    document.getElementById(id).addEventListener("input", syncIntakeAcknowledgment);
+  }
+  $("#f-occasion").addEventListener("change", syncIntakeAcknowledgment);
+  $("#nc-name").addEventListener("input", () => {
+    if (chargingHouseAccount()) taxPreview();
+  });
+  if (cust) fillSenderFromBuyer();
+  $("#save-order").onclick = () => saveOrder(false);
+  const printReceipt = $("#save-print-receipt");
+  if (printReceipt) printReceipt.onclick = () => saveOrder(true);
+  showSelectedCustomer();
+  drawItems();
+  const card = $("#f-card");
+  const shortcuts = await jget("/api/shortcuts").catch(() => ({messages: []}));
+  if (!card.isConnected) return;
+  deliveryVenues = shortcuts.addresses || [];
+  bindVenueShortcuts(deliveryVenues, venue => {
+    const recipient = $("#f-recipient");
+    const phone = $("#f-recipient-phone");
+    if (!recipient.value.trim() || recipient.value === selectedVenue?.company) {
+      recipient.value = venue.company || "";
+      phone.value = venue.telephone || "";
+    } else if (!phone.value.trim() || phone.value === selectedVenue?.telephone) {
+      phone.value = venue.telephone || "";
+    }
+    selectedVenue = venue;
+    fillDeliveryLocation(venue.full_address || "", {company: venue.company, street: venue.street,
+      city: venue.city, state: venue.region, postal: venue.postcode});
+  });
+  for (const name of shortcuts.occasions || []) $("#intake-occasions").append(new Option(name));
+  const messages = (shortcuts.messages || []).map(m => `<option>${esc(m.message)}</option>`).join("");
+  if (messages) {
+    card.parentElement.insertAdjacentHTML("beforeend",
+      `<select id="f-cardmsg" aria-label="Card message shortcut"><option value="">Card message shortcuts</option>${messages}</select>`);
+    $("#f-cardmsg").onchange = event => { if (event.target.value) card.value = event.target.value; };
+  }
+}
+
+function intakeSenderContact() {
+  const text = id => document.getElementById(id).value.trim();
+  const name = text("f-sender");
+  const address = formattedIntakeAddress(senderAddressValues());
+  const phone = text("f-sender-phone");
+  if (cust) return {name, address, phone};
+  const buyerName = text("nc-name");
+  const sameBuyer = !name || name.toLowerCase() === buyerName.toLowerCase();
+  return {
+    name: name || buyerName,
+    address,
+    phone: phone || (sameBuyer ? text("nc-phone") : ""),
+  };
+}
+
+function syncIntakeAcknowledgment() {
+  const ack = $("#f-ack");
+  const automatic = /\b(sympathy|funeral)\b/i.test($("#f-occasion").value);
+  if (automatic) {
+    ack.value = Object.values(intakeSenderContact()).filter(Boolean).join("\n");
+    $("#intake-acknowledgment").open = true;
+  } else if (ack.readOnly) {
+    ack.value = "";
+  }
+  ack.readOnly = automatic;
+}
+
+function fillSenderFromBuyer() {
+  $("#f-sender").value = cust?.name || "";
+  fillIntakeAddress("f-sender-address", savedIntakeAddress(cust?.billing_address, profileAddressFields(cust)));
+  $("#f-sender-phone").value = cust?.phone || "";
+  $("#f-sender-email").value = cust?.email || "";
+  syncIntakeAcknowledgment();
+}
+
+function showSelectedCustomer() {
+  const selected = $("#cust-picked");
+  selected.replaceChildren();
+  loadCommonItems(cust);
+  if (chargingHouseAccount()) taxPreview();
+  if (!cust) return;
+  const newCustomer = $("#new-cust");
+  newCustomer.open = false;
+  for (const input of newCustomer.querySelectorAll("input")) input.value = "";
+  selected.append(document.createTextNode(`Selected buyer ${cust.name} `));
+  const clear = document.createElement("button");
+  clear.type = "button";
+  clear.className = "mini";
+  clear.textContent = "Clear buyer";
+  clear.onclick = () => {
+    cust = null;
+    fillSenderFromBuyer();
+    showSelectedCustomer();
+  };
+  selected.append(clear);
+}
+
+async function loadCommonItems(buyer) {
+  const panel = $("#common-items"), select = $("#common-item"), add = $("#add-common-item");
+  const status = $("#common-item-status"), price = $("#common-item-price");
+  panel.hidden = true;
+  select.replaceChildren(new Option("Choose an item", ""));
+  add.disabled = true;
+  status.textContent = buyer ? "Checking for repeat purchases…" : "";
+  price.textContent = "";
+  if (!buyer) return;
+  const data = await jget(`/api/customers/${encodeURIComponent(buyer.customer_id)}/commonly-ordered`).catch(() => null);
+  if (!panel.isConnected || cust !== buyer) return;
+  if (!Array.isArray(data?.rows)) {
+    status.textContent = "Commonly ordered items are unavailable.";
+    return;
+  }
+  const items = data.rows;
+  status.textContent = items.length ? "" : "No repeat purchases on this account.";
+  if (!items.length) return;
+  items.forEach((item, index) => {
+    const name = [item.name, item.variant].filter(Boolean).join(" · ");
+    select.add(new Option(`${name} · ${item.order_count} orders`, String(index)));
+  });
+  const selected = () => select.value === "" ? null : items[Number(select.value)];
+  select.onchange = () => {
+    const item = selected();
+    add.disabled = !item;
+    price.textContent = !item ? "" : item.price === null ? "Enter a price before checkout."
+      : `${item.price_source} ${financeMoney(item.price)}`;
+  };
+  add.onclick = () => {
+    const item = selected();
+    if (!item) return;
+    const {name, variant, sku, product_id, category} = item;
+    formItems.push({name, variant, sku, product_id, category, price: item.price ?? "", qty: 1});
+    select.value = "";
+    select.onchange();
+    drawItems();
+    if (item.price === null) $(`[data-i="${formItems.length - 1}"][data-k="price"]`).focus();
+  };
+  panel.hidden = false;
+}
+function intakeAddressValues(prefix) {
+  return Object.fromEntries(intakeAddressFields.map(key => [key, $("#" + prefix + "-" + key)?.value.trim() || ""]));
+}
+function profileAddressFields(profile) {
+  const {street, city, state, zip: postal, country} = profile || {};
+  return {street, city, state, postal, country};
+}
+function senderAddressValues() {
+  const fields = intakeAddressValues("f-sender-address");
+  const name = $("#f-sender").value.trim();
+  if (cust || Object.values(fields).some(Boolean) || name && name.toLowerCase() !== $("#nc-name").value.trim().toLowerCase()) return fields;
+  const value = key => $("#nc-" + key).value.trim();
+  return profileAddressFields({street: value("street"), city: value("city"), state: value("state"),
+    zip: value("zip"), country: value("country")});
+}
+function formattedIntakeAddress({company, street, unit, city, state, postal, country}) {
+  const locality = [[city, state].filter(Boolean).join(", "), postal].filter(Boolean).join(" ");
+  return [company, street, unit, locality, country].filter(Boolean).join("\n");
+}
+function savedIntakeAddress(address, hints = {}) {
+  const raw = (address || "").replace(/<br\s*\/?>/gi, "\n");
+  const parts = raw.split(/[\r\n,]+/).map(part => part.trim()).filter(Boolean);
+  const fields = {};
+  const states = ["Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut", "Delaware",
+    "Florida", "Georgia", "Hawaii", "Idaho", "Illinois", "Indiana", "Iowa", "Kansas", "Kentucky", "Louisiana",
+    "Maine", "Maryland", "Massachusetts", "Michigan", "Minnesota", "Mississippi", "Missouri", "Montana",
+    "Nebraska", "Nevada", "New Hampshire", "New Jersey", "New Mexico", "New York", "North Carolina", "North Dakota",
+    "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island", "South Carolina", "South Dakota", "Tennessee",
+    "Texas", "Utah", "Vermont", "Virginia", "Washington", "West Virginia", "Wisconsin", "Wyoming"];
+  if (parts.length === 1) {
+    const statePattern = states.join("|");
+    const match = parts[0].match(new RegExp(`^(.+?)\\s+(${statePattern}|[A-Z]{2})\\s+(\\d{5}(?:-\\d{4})?)$`, "i"));
+    if (match) {
+      let before = match[1].trim();
+      const city = String(hints.city || "").trim();
+      if (city && before.toLowerCase().endsWith(" " + city.toLowerCase())) {
+        fields.city = city;
+        before = before.slice(0, -city.length).trim();
+      }
+      fields.street = before;
+      fields.state = match[2];
+      fields.postal = match[3];
+      for (const key of intakeAddressFields) if (hints[key] && String(hints[key]).trim()) fields[key] = hints[key];
+      return fields;
+    }
+  }
+  const postalPattern = /(?:^|\s)(\d{5}(?:-\d{4})?|[A-Z]\d[A-Z] ?\d[A-Z]\d)$/i;
+  if (parts.length > 1 && (usIntakeCountry.test(parts.at(-1)) || /^Canada$/i.test(parts.at(-1))
+      || parts.length > 2 && postalPattern.test(parts.at(-2)) && /^[A-Za-z][A-Za-z .'-]+$/.test(parts.at(-1))
+      || hints.country && parts.at(-1).toLowerCase() === hints.country.toLowerCase())) {
+    fields.country = parts.pop();
+  }
+  const postal = parts.at(-1)?.match(postalPattern);
+  if (postal && (parts.length > 1 || postal.index === 0 && hints.street)) {
+    fields.postal = postal[1];
+    const tail = parts.pop().slice(0, postal.index).trim();
+    if (tail) parts.push(tail);
+  }
+  const candidate = parts.at(-1) || "";
+  const state = candidate.match(/^(?:(.+)\s+)?([A-Z]{2})$/);
+  if (state && (parts.length > 1 || hints.city)) {
+    fields.state = state[2].toUpperCase();
+    parts.pop();
+    if (state[1]) fields.city = state[1];
+  }
+  if (!fields.state && fields.postal && parts.length > 2 && /^[A-Za-z][A-Za-z ]{2,59}$/.test(candidate)
+      && !/^\s*(?:apt|suite|room|unit|floor)\b/i.test(parts.at(-2))) {
+    fields.state = parts.pop();
+  }
+  if (!fields.city && (fields.postal || fields.state) && (parts.length > 1 || hints.street)) fields.city = parts.pop();
+  if (parts[0] && hints.company && parts[0].toLowerCase() === hints.company.toLowerCase()) parts.shift();
+  if (parts.length > 1 && !/^\d/.test(parts[0]) && /^\d/.test(parts[1])) fields.company = parts.shift();
+  const street = parts.shift() || "";
+  if (street) fields.street = street;
+  if (parts.length) fields.unit = parts.join(", ");
+  for (const key of intakeAddressFields) {
+    if (hints[key] && String(hints[key]).trim()) fields[key] = hints[key];
+  }
+  return fields;
+}
+function fillIntakeAddress(prefix, fields) {
+  for (const key of intakeAddressFields) $("#" + prefix + "-" + key).value = fields[key] || "";
+  $("#" + prefix + "-street").dispatchEvent(new Event("address-filled"));
+}
+function fillDeliveryLocation(address, hints = {}) {
+  fillIntakeAddress("f-address", savedIntakeAddress(address, hints));
+  $("#f-address-type").value = "";
+  $("#f-address-postal").dispatchEvent(new Event("input", {bubbles: true}));
+}
+function bindIntakeAddressSuggestions(prefix) {
+  const input = $("#" + prefix + "-street"), list = $("#" + prefix + "-suggestions");
+  const status = $("#" + prefix + "-address-status");
+  const group = input.closest('[role="group"]');
+  let session, revision = 0;
+  function clear() {
+    list.replaceChildren();
+    list.hidden = true;
+    status.hidden = true;
+  }
+  function showStatus(text) {
+    status.textContent = text;
+    status.hidden = false;
+  }
+  const refresh = debounce(async (search, current, token) => {
+    if (!input.isConnected || current !== revision) return;
+    try {
+      const rows = await jpost("/api/order-address/suggest", {input: search, session: token});
+      if (!input.isConnected || current !== revision) return;
+      if (!Array.isArray(rows) || !rows.length) return;
+      const buttons = rows.map(({id, label}) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "mini";
+        button.textContent = label;
+        button.onclick = async () => {
+          clear();
+          const selected = ++revision;
+          session = null;
+          input.focus();
+          showStatus("Looking up the selected address…");
+          try {
+            const address = await jpost("/api/order-address/resolve", {id, session: token});
+            if (!input.isConnected || selected !== revision) return;
+            const before = intakeAddressValues(prefix);
+            fillIntakeAddress(prefix, {...address, company: before.company, unit: address.unit || before.unit});
+            if (prefix === "f-address") $("#f-address-postal").dispatchEvent(new Event("input", {bubbles: true}));
+            else syncIntakeAcknowledgment();
+            showStatus("Address filled from ");
+            const attribution = document.createElement("span");
+            attribution.translate = false;
+            attribution.textContent = "Google Maps";
+            status.append(attribution);
+            for (const item of address.attributions || []) {
+              status.append(" · ");
+              if (/^https?:\/\//i.test(item.url)) {
+                const link = document.createElement("a");
+                link.href = item.url;
+                link.textContent = item.provider;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                status.append(link);
+              } else status.append(item.provider);
+            }
+          } catch (error) {
+            if (input.isConnected && selected === revision) showStatus(error.message);
+          }
+        };
+        return button;
+      });
+      const attribution = document.createElement("small");
+      attribution.translate = false;
+      attribution.textContent = "Google Maps";
+      list.replaceChildren(...buttons, attribution);
+      list.hidden = false;
+    } catch (error) {
+      if (input.isConnected && current === revision) showStatus(error.message);
+    }
+  }, 350);
+  group.addEventListener("focusout", event => {
+    if (group.contains(event.relatedTarget)) return;
+    revision++;
+    session = null;
+    clear();
+  });
+  group.addEventListener("keydown", event => {
+    if (event.key === "Escape") {
+      revision++;
+      session = null;
+      clear();
+      input.focus();
+    } else if (event.key === "ArrowDown" && event.target === input && !list.hidden) {
+      event.preventDefault();
+      list.querySelector("button")?.focus();
+    }
+  });
+  input.addEventListener("address-filled", () => {
+    revision++;
+    session = null;
+    clear();
+  });
+  group.addEventListener("input", event => {
+    const current = ++revision;
+    clear();
+    if (event.target !== input) return;
+    const {street, city, state} = intakeAddressValues(prefix);
+    if (street.length < 3) return;
+    session ||= uniquePaymentKey().slice(0, 36);
+    refresh([street, city, state].filter(Boolean).join(", ").slice(0, 200), current, session);
+  });
+}
+function bindVenueShortcuts(addresses, selectVenue) {
+  const input = $("#venue-search");
+  const results = $("#venue-results");
+  const venues = addresses.filter(venue => venue.street?.trim() && venue.city?.trim());
+  input.addEventListener("input", () => {
+    const query = input.value.trim().toLowerCase();
+    results.replaceChildren();
+    if (query.length < 2) return;
+    const matches = venues.filter(venue => [venue.company, venue.street, venue.city, venue.postcode]
+      .some(value => String(value || "").toLowerCase().includes(query))).slice(0, 12);
+    for (const venue of matches) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "mini";
+      button.textContent = [venue.company, venue.street, venue.city].filter(Boolean).join(" · ");
+      button.onclick = () => {
+        selectVenue(venue);
+        input.value = "";
+        results.replaceChildren();
+      };
+      results.append(button);
+    }
+    if (!matches.length) results.textContent = "No matching venue shortcuts.";
+  });
+}
+function isLocalDelivery() {
+  return $("#f-fulfillment").value === "Delivery";
+}
+function routeRequired() {
+  return shopSettings.delivery_distance_enabled === "1" && isLocalDelivery();
+}
+function deliveryApproved() {
+  return !deliveryPending && (!routeRequired() || (deliveryRoute && (!deliveryRoute.requires_override || $("#delivery-route-override").checked)));
+}
+function queueDeliveryMileage() {
+  clearTimeout(deliveryTimer);
+  deliveryRoute = null;
+  deliveryPending = false;
+  const revision = ++deliveryRevision;
+  const panel = $("#delivery-route"), output = $("#delivery-route-output");
+  panel.hidden = !isLocalDelivery();
+  $("#calculate-delivery").hidden = true;
+  const map = $("#delivery-route-map");
+  map.hidden = true;
+  map.removeAttribute("href");
+  $("#delivery-route-warning").hidden = $("#delivery-route-confirm").hidden = true;
+  $("#delivery-route-override").checked = false;
+  $("#f-delivery").readOnly = false;
+  if (routeRequired()) {
+    $("#f-delivery").value = shopSettings.delivery_default || "";
+    taxPreview();
+  }
+  setOrderSaveDisabled(!orderQuote || savingOrder);
+  if (panel.hidden) return;
+  if (!routeRequired() && shopSettings.delivery_routing_configured !== "1") {
+    output.textContent = "Driving mileage is unavailable until Google Routes is configured.";
+    return;
+  }
+  if (!completeDeliveryAddress()) {
+    output.textContent = "Enter the street, city, state and ZIP for estimated mileage.";
+    return;
+  }
+  deliveryPending = true;
+  setOrderSaveDisabled(true);
+  output.textContent = "Calculating estimated driving mileage…";
+  deliveryTimer = setTimeout(() => {
+    if (panel.isConnected && revision === deliveryRevision) refreshDeliveryRoute();
+  }, 500);
+}
+function completeDeliveryAddress() {
+  const {street, city, state, postal, country} = intakeAddressValues("f-address");
+  const isUS = usIntakeCountry.test(country);
+  const zip = /^\d{5}(?:-\d{4})?$/.test(postal);
+  const canada = /^[A-Z]\d[A-Z] ?\d[A-Z]\d$/i.test(postal);
+  return street && city && state && (isUS ? zip : country ? postal : zip || canada);
+}
+async function refreshDeliveryRoute() {
+  if (!isLocalDelivery() || !completeDeliveryAddress()) return;
+  clearTimeout(deliveryTimer);
+  const button = $("#calculate-delivery");
+  const revision = ++deliveryRevision;
+  const output = $("#delivery-route-output");
+  const address = formattedIntakeAddress(intakeAddressValues("f-address"));
+  deliveryRoute = null;
+  deliveryPending = true;
+  $("#delivery-route-override").checked = false;
+  setOrderSaveDisabled(true);
+  button.hidden = true;
+  output.textContent = "Calculating estimated driving mileage…";
+  try {
+    const route = await jpost("/api/delivery/quote", {address});
+    if (!button.isConnected || revision !== deliveryRevision) return;
+    if (routeRequired() && !route.token) throw new Error("Reload the POS to calculate the delivery route.");
+    deliveryRoute = route.token ? route : null;
+    output.textContent = route.round_trip_miles == null
+      ? (routeRequired() ? "Driving mileage unavailable. Enter a delivery charge." : "Driving mileage unavailable.")
+      : `Estimated mileage · ${route.one_way_miles} mi one way · ${route.round_trip_miles} mi round trip${route.charge == null ? "" : ` · ${money(route.charge)} delivery`}`;
+    const map = $("#delivery-route-map");
+    if (route.directions_url) {
+      map.href = route.directions_url;
+      map.hidden = false;
+    }
+    button.hidden = route.round_trip_miles != null;
+    const warning = $("#delivery-route-warning");
+    warning.textContent = (route.warning || "") + (route.requires_override && !permissions("approvals") ? " Ask a manager to approve this delivery." : "");
+    warning.hidden = !route.warning;
+    $("#delivery-route-confirm").hidden = !route.requires_override || !permissions("approvals");
+    if (route.charge != null) {
+      $("#f-delivery").value = route.charge.toFixed(2);
+      $("#f-delivery").readOnly = true;
+    }
+    if (routeRequired()) taxPreview();
+  } catch (err) {
+    if (button.isConnected && revision === deliveryRevision) {
+      output.textContent = err.message;
+      button.hidden = false;
+    }
+  } finally {
+    if (button.isConnected && revision === deliveryRevision) {
+      deliveryPending = false;
+      setOrderSaveDisabled(!orderQuote || savingOrder);
+    }
+  }
+}
+function chargingHouseAccount() {
+  return $("#p-method").value === "house_account";
+}
+
+function houseChargeNeedsBuyer() {
+  return chargingHouseAccount() && !cust && !$("#nc-name").value.trim();
+}
+
+function orderPriceInputs() {
+  const charge = chargingHouseAccount();
+  const amount = $("#p-amount").value;
+  return {
+    items: formItems,
+    channel_suffix: $("#f-suffix").value,
+    delivery_charge: $("#f-delivery").value,
+    wire_out_fee: $("#f-wireoutfee").value,
+    tips: $("#f-tip").value,
+    payment: !charge && amount ? {method: $("#p-method").value, amount} : null,
+    ...(charge ? {charge_to_house_account: true} : {}),
+  };
+}
+function setOrderSaveDisabled(disabled) {
+  const employee = $("#intake-employee");
+  const pickupIncomplete = $("#f-fulfillment").value === "Pickup" &&
+    (!$("#f-ddate").validity.valid || !$("#f-pickup-time").validity.valid);
+  disabled = disabled || !deliveryApproved() || houseChargeNeedsBuyer() || pickupIncomplete ||
+    Boolean(employee && (!employee.value || employee.disabled));
+  $("#save-order").disabled = disabled;
+  const printReceipt = $("#save-print-receipt");
+  if (printReceipt) printReceipt.disabled = disabled;
+}
+function taxPreview() {
+  const el = $("#tax-preview");
+  if (!el) return;
+  clearTimeout(quoteTimer);
+  const revision = ++quoteRevision;
+  orderQuote = null;
+  $("#counter-total").textContent = "—";
+  $("#counter-amounts").replaceChildren();
+  setOrderSaveDisabled(true);
+  $("#use-full-balance").disabled = true;
+  if (!formItems.some(item => item.name.trim())) {
+    el.textContent = "Add an item to see the total.";
+    return;
+  }
+  if (formItems.some(item => item.name.trim() && item.price === "")) {
+    el.textContent = "Enter a price for each item before checkout.";
+    return;
+  }
+  el.textContent = "Updating totals…";
+  quoteTimer = setTimeout(async () => {
+    if (!el.isConnected || revision !== quoteRevision) return;
+    const inputs = orderPriceInputs();
+    try {
+      const q = await jpost("/api/orders/quote", inputs);
+      if (!el.isConnected || revision !== quoteRevision) return;
+      if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
+      orderQuote = q;
+      $("#counter-total").textContent = money(q.grand_total);
+      const breakdown = [["Subtotal", q.subtotal], ["Discount", q.discount ? -q.discount : 0],
+        ["Delivery", Number(inputs.delivery_charge)], ["Wire-out fee", Number(inputs.wire_out_fee)],
+        ["Tip", Number(inputs.tips)], ["Tax", q.tax], ["Credit-card fee", q.credit_card_fee]];
+      $("#counter-amounts").innerHTML = breakdown.filter(([label, amount]) => label === "Subtotal" || amount)
+        .map(([label, amount]) => `<div><dt>${label}</dt><dd>${money(amount)}</dd></div>`).join("");
+      const parts = [`Tax (${q.tax_rate}%) ${money(q.tax)}`];
+      if (q.delivery_tax) parts.push(`Delivery tax ${money(q.delivery_tax)} included`);
+      if (q.credit_card_fee) parts.push(`Credit-card fee (${q.credit_card_fee_rate}%) ${money(q.credit_card_fee)}`);
+      parts.push(`Total ${money(q.grand_total)}`);
+      if (inputs.charge_to_house_account) {
+        parts.push(houseChargeNeedsBuyer() ? "Select a buyer or enter a new buyer’s name to charge the account"
+          : `Charge to House Account ${money(q.house_account_charge)}`);
+      }
+      if (inputs.payment?.method === "credit_card") parts.push(`Collect on terminal ${money(q.payment_total)}`);
+      el.textContent = parts.join(" · ");
+      $("#item-rows").querySelectorAll("[data-line-total]").forEach(cell => {
+        cell.textContent = money(q.line_totals[cell.dataset.lineTotal]) || "—";
+      });
+      setOrderSaveDisabled(savingOrder);
+      $("#use-full-balance").disabled = savingOrder || Boolean(inputs.charge_to_house_account);
+    } catch (err) {
+      if (el.isConnected && revision === quoteRevision) el.textContent = err.message;
+    }
+  }, 140);
+}
+function drawItems() {
+  const count = formItems.length;
+  $("#counter-count").textContent = `${count} ${count === 1 ? "item" : "items"}`;
+  $("#counter-empty").hidden = Boolean(count);
+  $("#counter-lines").hidden = !count;
+  $("#item-rows").innerHTML = formItems.map((it, i) => `
+    <tr><td><input data-i="${i}" data-k="name" aria-label="Item ${i + 1} description" value="${esc(it.name)}" style="width:100%" placeholder="Arrangement description">
+    ${it.variant ? `<div class="sub">${esc(it.variant)}</div>` : ""}</td>
+    <td><input data-i="${i}" data-k="qty" aria-label="Item ${i + 1} quantity" type="number" step="any" value="${it.qty ?? 1}" size="4" class="num"></td>
+    <td><input data-i="${i}" data-k="price" aria-label="Item ${i + 1} price" type="number" step="0.01" value="${it.price ?? ""}" size="7" class="num"></td>
+    <td><input data-i="${i}" data-k="discount" aria-label="Item ${i + 1} discount" type="number" step="0.01" value="${it.discount ?? ""}" size="6" class="num"></td>
+    <td class="num" data-line-total="${i + 1}">—</td>
+    <td><button class="mini" type="button" data-del="${i}" aria-label="Remove item ${i + 1}">✕</button></td></tr>`).join("");
+  $("#item-rows").querySelectorAll("input").forEach(inp => inp.oninput = () => {
+    const it = formItems[+inp.dataset.i];
+    it[inp.dataset.k] = inp.value;
+    taxPreview();
+  });
+  $("#item-rows").querySelectorAll("button[data-del]").forEach(b => b.onclick = () => {
+    formItems.splice(+b.dataset.del, 1); drawItems();
+  });
+  taxPreview();
+}
+async function saveOrder(printReceipt) {
+  if (!orderQuote || savingOrder || $("#save-order").disabled) return;
+  const status = $("#save-msg");
+  const mode = $("#f-fulfillment").value;
+  const taken = mode === "Taken";
+  const pickup = mode === "Pickup";
+  const needsRecipient = !taken && !pickup;
+  const employee = $("#intake-employee");
+  const recipient = needsRecipient ? $("#f-recipient").value.trim() : "";
+  const address = mode === "Delivery" || mode === "Wire Out" ? formattedIntakeAddress(intakeAddressValues("f-address")) : "";
+  const {company: senderCompany, ...senderAddress} = intakeAddressValues("f-sender-address");
+  const body = {
+    ...orderPriceInputs(),
+    expected_total: orderQuote.grand_total,
+    expected_payment_total: orderQuote.payment_total ?? 0,
+    amount_paid: orderQuote.payment_total,
+    customer_id: cust?.customer_id || null,
+    new_customer: $("#nc-name").value ? {name: $("#nc-name").value, email: $("#nc-email").value,
+      phone: $("#nc-phone").value, street: $("#nc-street").value, city: $("#nc-city").value,
+      state: $("#nc-state").value, zip: $("#nc-zip").value, company: $("#nc-company").value, country: $("#nc-country").value} : null,
+    customer_name: cust ? cust.name : ($("#nc-name").value || null),
+    customer_email: cust ? cust.email : ($("#nc-email").value || null),
+    ...(employee ? {employee_id: Number(employee.value)} : {}),
+    order_type: `${$("#f-request").value} / ${mode}`,
+    delivery_date: taken ? null : $("#f-ddate").value || null,
+    ...(pickup ? {pickup_time: $("#f-pickup-time").value} : {}),
+    sender_name: $("#f-sender").value.trim() || null,
+    sender_address: formattedIntakeAddress(senderAddress) || null,
+    sender_company: senderCompany || null,
+    sender_phone: $("#f-sender-phone").value.trim() || null,
+    sender_email: $("#f-sender-email").value.trim() || null,
+    recipient_name: recipient || null,
+    shipping_address: address || null,
+    shipping_information: address ? $("#f-address-type").value || null : null,
+    delivery_route_quote: deliveryRoute?.token || null,
+    delivery_route_override: $("#delivery-route-override")?.checked || false,
+    recipient_text: needsRecipient ? [recipient, address, $("#f-recipient-phone").value.trim()].filter(Boolean).join("\n") || null : null,
+    recipient_email: needsRecipient ? $("#f-recipient-email").value.trim() || null : null,
+    delivery_instructions: taken ? null : $("#f-instructions").value || null,
+    card_message: $("#f-card").value || null,
+    sympathy_acknowledgment: $("#f-ack").value || null,
+    designer_id: Number($("#intake-designer").value) || null,
+    occasion: $("#f-occasion").value || null,
+    fsn_number: mode === "Wire Out" || $("#f-suffix").value.startsWith("FSN-") ? $("#f-fsn").value.trim() || null : null,
+    print_receipt: printReceipt,
+  };
+  const fingerprint = JSON.stringify(body);
+  if (pendingCheckout?.fingerprint !== fingerprint) pendingCheckout = {fingerprint, key: uniquePaymentKey()};
+  body.request_key = pendingCheckout.key;
+  savingOrder = true;
+  setOrderSaveDisabled(true);
+  $("#use-full-balance").disabled = true;
+  try {
+    const r = await jpost("/api/orders", body);
+    if (!r.ok) throw new Error("Sign in again to save orders.");
+    toast(body.charge_to_house_account ? `Charged to House Account · Order ${r.increment_id}` : `Saved as ${r.increment_id}`);
+    formItems.length = 0; cust = null; pendingCheckout = null;
+    let receiptFeedback = null;
+    if (printReceipt) {
+      status.textContent = "Order saved. Sending receipt…";
+      try {
+        receiptFeedback = {text: await sendReceipt(`/api/order/${r.entity_id}/receipt`, "checkout"), ok: true};
+      } catch (err) {
+        receiptFeedback = {text: `Order saved. ${err.message}`, ok: false};
+      }
+    }
+    if (status.isConnected) {
+      state.page = 1;
+      await show("orders");
+      await openOrder(r.entity_id, undefined, receiptFeedback);
+    }
+  } catch (err) {
+    toast(err.message, false);
+    if (err.message === "Calculate the delivery route again before saving this order.") refreshDeliveryRoute();
+    taxPreview();
+  } finally {
+    savingOrder = false;
+  }
+}
+let cust = null;
+
+/* ---------- customer accounts ---------- */
+let custPage = 1;
+let custQuery = "";
+
+function financeMoney(value, currency = "USD") {
+  const amount = moneyAmount(value);
+  if (amount === null) return "—";
+  if (!/^[A-Z]{3}$/.test(currency)) return String(amount);
+  return new Intl.NumberFormat("en-US", {style: "currency", currency}).format(amount);
+}
+
+const integerFormat = new Intl.NumberFormat("en-US");
+const formatCount = value => integerFormat.format(value);
+const mileageFormat = new Intl.NumberFormat("en-US", {maximumFractionDigits: 2});
+
+function financeTable(rows, columns) {
+  if (!rows.length) return '<p class="sub finance-empty">No matching records.</p>';
+  const heading = columns.map(([, label]) => `<th scope="col">${esc(label)}</th>`).join("");
+  const body = rows.map(row => `<tr>${columns.map(([key, , kind]) => {
+    const value = row[key];
+    let content = esc(value === "" || value == null ? "—" : value);
+    if (kind === "num" && typeof value === "number") content = esc(formatCount(value));
+    if (kind === "miles" && typeof value === "number") content = esc(mileageFormat.format(value));
+    if (kind === "date" || kind === "invoice-date") content = esc(dateLabel(value, "short"));
+    if (kind === "timestamp") content = esc(dateTimeLabel(value, true));
+    if (kind === "money") content = esc(financeMoney(value, row.currency || "USD"));
+    if (kind === "house-due") content = value === null ? "Unknown" : esc(financeMoney(value));
+    if (kind === "order" && row.entity_id != null) {
+      content = `<button class="mini" data-finance-order="${esc(row.entity_id)}">${esc(value || row.entity_id)}</button>`;
+    }
+    if (kind === "account" && row.account_key) {
+      content = `<button class="mini" data-finance-account="${esc(row.account_key)}">${esc(value || "Open account")}</button>`;
+    }
+    if (kind === "statement-email") {
+      content = row.statement_email_issue ? `<span class="sub">${esc(row.statement_email_issue)}</span>` :
+        `<input type="checkbox" data-email-select="${esc(row.account_key)}"
+        aria-label="Select ${esc(row.name)} for email" ${selectedStatements.has(row.account_key) ? "checked" : ""}>
+        <button type="button" class="mini" data-email-account="${esc(row.account_key)}" ${row.statement_email_available ? "" : "disabled"}>Email statement</button>`;
+    }
+    if (kind === "receivable-payment" && row.account_key) {
+      content = `<button type="button" class="mini" data-pay-account="${esc(row.account_key)}">Apply payment</button>`;
+    }
+    if (kind === "receivable-statement") {
+      content = `<a class="btn secondary" href="/print/accounts/${encodeURIComponent(row.account_key)}/receivables"
+        target="_blank" rel="noopener">Print statement</a>`;
+    }
+    if (kind === "invoice-date" && /^\d{4}-\d{2}-\d{2}$/.test(value || "")) {
+      content = `<button class="mini" data-invoice-date="${esc(value)}">${content}</button>`;
+    }
+    if (kind === "flags") content = esc((value || []).join(" · ") || "—");
+    if (kind === "review-issue") content = `<button type="button" class="mini" data-review-issue="${esc(value)}">Review issue</button>`;
+    if (kind === "payment-record" && value) {
+      content = `<a href="${esc(value)}" target="_blank" rel="noopener">Print payment record</a>`;
+    }
+    return `<td class="${["money", "num", "house-due", "miles"].includes(kind) ? "num" : ""}">${content}</td>`;
+  }).join("")}</tr>`).join("");
+  return `<div class="finance-table"><table class="grid"><thead><tr>${heading}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+
+function financePager(result) {
+  const pages = Math.max(1, Math.ceil(result.total / result.pageSize));
+  if (pages === 1) return `<p class="sub">${formatCount(result.total)} ${result.total === 1 ? "record" : "records"}</p>`;
+  return `<div class="pager">
+    <button data-finance-page="${result.page - 1}" ${result.page <= 1 ? "disabled" : ""}>Previous</button>
+    <span>Page ${result.page} of ${pages} · ${formatCount(result.total)} ${result.total === 1 ? "record" : "records"}</span>
+    <button data-finance-page="${result.page + 1}" ${result.page >= pages ? "disabled" : ""}>Next</button>
+  </div>`;
+}
+
+function bindFinance(container, {goBack, changePage} = {}) {
+  container.querySelectorAll("[data-finance-order]").forEach(button => {
+    button.onclick = () => openOrder(button.dataset.financeOrder, goBack);
+  });
+  container.querySelectorAll("[data-finance-account]").forEach(button => {
+    button.onclick = () => renderCustomerDetail(button.dataset.financeAccount, 1, goBack);
+  });
+  if (changePage) container.querySelectorAll("[data-finance-page]").forEach(button => {
+    button.onclick = () => changePage(Number(button.dataset.financePage));
+  });
+}
+
+const INVOICE_COLUMNS = [
+  ["increment_id", "Order / invoice", "order"], ["business_date", "Order date", "date"],
+  ["kind", "Record type"], ["invoice_total", "Invoice amount", "money"], ["paid", "Recorded paid", "money"],
+  ["refund", "Recorded refund", "money"], ["due", "Known due", "money"], ["payment_source", "Payment source"],
+];
+
+function financeSummary(totals, dueLabel = "Known invoice balances") {
+  const cards = [
+    ["billed", "Invoiced"], ["credits", "Credit invoices"], ["payments", "Recorded payments"],
+    ["refunds", "Recorded refunds"], ["known_due", dueLabel],
+  ];
+  return `<div class="finance-summary">${cards.map(([key, label]) => `<div class="finance-stat">
+    <span>${label}</span><strong>${financeMoney(totals[key])}</strong></div>`).join("")}</div>
+    <p class="sub">${totals.invoices} invoices · ${totals.missing_payment} with payments to verify</p>`;
+}
+
+async function renderCustomers() {
+  $("#view").innerHTML = `<section><h2>Customer accounts</h2>
+    <div class="bar"><label for="csearch">Search by name, email or phone</label>
+      <input id="csearch" type="search" value="${esc(custQuery)}"></div>
+    <div id="customer-results" aria-live="polite"><p class="sub">Loading accounts…</p></div></section>`;
+  const target = $("#customer-results");
+  let revision = 0;
+  async function load() {
+    const current = ++revision;
+    const query = new URLSearchParams({page: custPage, pageSize: 50, q: custQuery});
+    const r = await jget("/api/customers?" + query);
+    if (!target.isConnected || current !== revision) return;
+    if (r.error) { target.textContent = r.error; return; }
+    target.innerHTML = financeTable(r.rows, [
+      ["name", "Account", "account"], ["email", "Email"], ["phone", "Phone"], ["city", "City"],
+      ["order_count", "Invoices", "num"], ["net_invoiced", "Invoiced less credits", "money"],
+      ["payments", "Recorded payments", "money"], ["known_due", "Known due", "money"], ["last_order_at", "Last order", "date"],
+    ]) + financePager(r);
+    bindFinance(target, {goBack: renderCustomers, changePage: page => { custPage = page; load(); }});
+  }
+  const update = debounce(load, 250);
+  $("#csearch").oninput = event => { custQuery = event.target.value; custPage = 1; update(); };
+  await load();
+}
+
+async function renderCustomerDetail(id, page = 1, goBack = renderCustomers) {
+  const key = String(id).includes(":") ? id : "customer:" + id;
+  const c = await jget("/api/customer-account?" + new URLSearchParams({key, page, pageSize: 100}));
+  if (c.error) { toast(c.error, false); return; }
+  const billing = c.history.rows.map(row => ({...row, kind: row.included ? row.kind : row.kind + " · Review"}));
+  const house = c.house_account;
+  const columns = INVOICE_COLUMNS.map(column => column[0] === "due" ? ["due", "Order ledger due", "money"] : column);
+  if (billing.some(row => "house_account_due" in row)) columns.push(["house_account_due", "House account due", "house-due"]);
+  if (billing.some(row => row.house_account_due_date)) columns.push(["house_account_due_date", "House account due date", "date"]);
+  $("#view").innerHTML = `
+    <div class="bar"><button id="back">‹ Back</button><h2>${esc(c.name || "Customer account")}</h2></div>
+    ${house ? `<section><h3>Verified house account due</h3><p class="big">${financeMoney(house.open_balance)}</p>
+      <p>${formatCount(house.open_invoices)} open tickets${house.late_fees ? ` · ${financeMoney(house.late_fees)} in imported late fees` : ""}</p>
+      ${house.current_review_count ? `<p class="finance-note">${formatCount(house.current_review_count)} current billing exceptions need review for this account.</p>` : ""}
+      ${house.open_balance ? `<a class="btn secondary" target="_blank" rel="noopener"
+        href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables">Print statement</a>` : ""}</section>` : ""}
+    <section><h3>Account details</h3><dl class="account-contact">
+      ${c.company && c.company !== c.name ? `<div><dt>Company</dt><dd>${esc(c.company)}</dd></div>` : ""}
+      <div><dt>Mailing address</dt><dd class="contact-lines">${esc([c.street, [[c.city, c.state].filter(Boolean).join(", "), c.zip]
+        .filter(Boolean).join(" ")].filter(Boolean).join("\n") || c.billing_raw || "Address unavailable")}</dd></div>
+      <div><dt>Email</dt><dd>${esc(c.email || "—")}</dd></div>
+      <div><dt>Phone</dt><dd>${esc(c.phone || "—")}</dd></div>
+    </dl>
+    ${c.ambiguous_email ? '<p class="finance-note">This email belongs to multiple profiles. Review the buyer before linking the records.</p>' : ""}
+    ${c.linked_profiles > 1 ? `<p class="sub">${c.linked_profiles} linked profiles</p>` : ""}
+    ${c.customer_id != null && activeStaff.admin ? `<details><summary>Link a duplicate profile</summary>
+      <div class="bar"><label for="duplicate-search">Find the other customer profile</label>
+        <input id="duplicate-search" type="search"></div><div id="duplicate-results"></div>
+    </details>` : ""}</section>
+    <section><h3>Order billing history</h3>${financeSummary(c, "Order ledger due")}
+      ${financeTable(billing, columns)}${financePager(c.history)}
+    </section>
+    ${c.collections?.rows.length ? `<section><h3>House-account collections</h3>
+      ${financeTable(c.collections.rows.map(row => ({...row, branch: activeStaff.locations.find(loc => loc.id === row.location_id)?.name || row.location_id})),
+        [["collected_at", "Recorded at", "timestamp"], ["increment_id", "Invoice"], ["branch", "Collecting location"],
+         ["method", "Method"], ["paid", "Amount", "money"]])}</section>` : ""}
+    ${c.imported_activity?.length ? `<section><h3>Imported payment activity for these invoices</h3>
+      ${financeTable(c.imported_activity, [["business_date", "Posted date", "date"], ["kind", "Activity"],
+        ["increment_id", "Invoice", "order"], ["method", "Method"], ["amount", "Amount", "money"],
+        ["review", "Review"], ["payment_record_url", "Print", "payment-record"]])}</section>` : ""}`;
+  $("#back").onclick = goBack;
+  bindFinance($("#view"), {
+    goBack: () => renderCustomerDetail(c.account_key, page, goBack),
+    changePage: next => renderCustomerDetail(c.account_key, next, goBack),
+  });
+  if (c.customer_id != null && activeStaff.admin) bindDuplicateProfiles(c, goBack);
+}
+
+function bindDuplicateProfiles(account, goBack) {
+  bindAccountLookup($("#duplicate-search"), $("#duplicate-results"), async profile => {
+    if (!confirm(`Link ${profile.name} (#${profile.customer_id}) to ${account.name} (#${account.customer_id})?`)) return;
+    try {
+      const result = await jpost("/api/customer/" + account.customer_id + "/link-profile", {customer_id: profile.customer_id});
+      await renderCustomerDetail(result.account_key, 1, goBack);
+    } catch (err) { toast(err.message, false); }
+  }, account.customer_id);
+}
+
+function bindAccountLookup(search, results, select, excludeId = null, clearOnSelect = false,
+                           lookup = q => jget("/api/customers/search?" + new URLSearchParams({q}))) {
+  search.oninput = debounce(async () => {
+    const q = search.value.trim();
+    if (q.length < 2) { results.replaceChildren(); return; }
+    const candidates = await lookup(q).catch(() => null);
+    if (!results.isConnected || q !== search.value.trim()) return;
+    results.replaceChildren();
+    if (!Array.isArray(candidates)) { results.textContent = "Customer search is unavailable. Try again."; return; }
+    for (const profile of candidates.filter(profile => profile.customer_id !== excludeId)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = [profile.name, profile.company, profile.email, profile.phone, "#" + profile.customer_id]
+        .filter(Boolean).join(" · ");
+      button.onclick = () => {
+        if (clearOnSelect) { search.value = ""; results.replaceChildren(); }
+        select(profile);
+      };
+      results.append(button);
+    }
+    if (!results.childElementCount) results.textContent = "No matching customer profiles.";
+  }, 250);
+}
+
+/* ---------- vendor billing ---------- */
+async function renderBilling() {
+  const rows = await jget("/api/billing");
+  if (state.tab !== "billing") return;
+  $("#view").innerHTML = `<section><h2>Imported vendor invoices</h2>
+    <p class="sub">Service charges billed to the shop.</p>
+    ${financeTable(rows, [
+      ["number", "Invoice"], ["date", "Date", "date"], ["description", "Description"], ["status", "Status"],
+      ["total", "Invoice total", "money"], ["amount_paid", "Paid", "money"],
+      ["credits_applied", "Credits", "money"], ["amount_refunded", "Refunded", "money"],
+      ["amount_remaining", "Remaining", "money"], ["flags", "Review", "flags"],
+    ])}</section>`;
+}
+
+/* ---------- catalog ---------- */
+async function renderCatalog() {
+  const canManage = activeStaff.admin;
+  $("#view").innerHTML = `${pageHeading("Catalog", "", canManage ? actionButton("Add product", 'id="cat-add"', "primary") : "")}
+    <section>
+      <div class="bar"><label>Search <input id="catsearch" type="search" placeholder="Name, SKU, or category"></label>
+        <label>Category <select id="cat-filter"><option value="">All categories</option></select></label></div>
+      ${canManage ? '<div class="bar"><button type="button" id="cat-delete" class="danger" disabled>Delete selected</button><button type="button" id="cat-clear" class="secondary" disabled>Clear selection</button><span id="cat-selection" class="sub" role="status"></span></div>' : ""}
+      <div id="cat-body"></div>
+    </section>
+    ${canManage ? `<dialog id="cat-editor" aria-labelledby="cat-editor-title">
+      <form id="cat-product-form">
+        <h2 id="cat-editor-title"></h2>
+        <p id="cat-error" class="err" role="alert"></p>
+        <div class="bar"><label>Product name <input name="name" maxlength="240" required></label>
+          <label>SKU <input name="sku" maxlength="120" required></label></div>
+        <div class="bar"><label>Category <input name="category" maxlength="120" list="cat-category-list"></label>
+          <datalist id="cat-category-list"></datalist></div>
+        <div class="bar"><label>Price ($) <input name="price" type="number" min="0" step="0.01" required></label>
+          <label>Cost ($) <input name="cost" type="number" min="0" step="0.01"></label></div>
+        <div class="bar"><button type="submit" class="primary">Save product</button>
+          <button type="button" id="cat-cancel" class="secondary">Cancel</button></div>
+      </form></dialog>` : ""}`;
+  const search = $("#catsearch"), filter = $("#cat-filter"), target = $("#cat-body");
+  const selected = new Map();
+  let page = 1, requestId = 0, deleting = false;
+  let rows = [];
+  const reloadCategories = async () => {
+    const {rows: categories} = await jget("/api/categories");
+    if (!filter.isConnected) return;
+    const current = filter.value;
+    filter.replaceChildren(new Option("All categories", ""), ...categories.map(category =>
+      new Option(`${category.category} (${category.products})`, category.category)));
+    filter.value = categories.some(category => category.category === current) ? current : "";
+    if (canManage) $("#cat-category-list").replaceChildren(...categories.filter(category => category.category !== "(none)")
+      .map(category => new Option(category.category)));
+  };
+  const updateSelection = () => {
+    if (!canManage || !target.isConnected) return;
+    $("#cat-selection").textContent = selected.size ? `${selected.size} selected across pages` : "";
+    $("#cat-delete").disabled = deleting || !selected.size;
+    $("#cat-clear").disabled = deleting || !selected.size;
+    const all = target.querySelector("#cat-page-select");
+    if (all) {
+      all.checked = rows.every(product => selected.has(product.id));
+      all.indeterminate = !all.checked && rows.some(product => selected.has(product.id));
+      target.querySelectorAll("[data-cat-select]").forEach(box => { box.checked = selected.has(Number(box.dataset.catSelect)); });
+    }
+  };
+  const refresh = async (next = 1) => {
+    const id = ++requestId;
+    target.textContent = "Loading catalog…";
+    try {
+      const result = await jget("/api/catalog?" + new URLSearchParams({q: search.value, category: filter.value, page: next}));
+      if (id !== requestId || !target.isConnected) return;
+      page = result.page;
+      rows = result.rows;
+      target.innerHTML = `<div class="table-scroll"><table class="grid"><thead><tr>
+        ${canManage ? (rows.length ? '<th scope="col"><input type="checkbox" id="cat-page-select" aria-label="Select all products on this page"></th>' : "<th></th>") : ""}
+        <th scope="col">Product</th><th scope="col">Category</th><th scope="col">SKU</th><th scope="col">Price</th>
+        ${canManage ? '<th scope="col">Cost</th><th scope="col">Actions</th>' : ""}</tr></thead><tbody>
+        ${rows.map(product => `<tr>
+          ${canManage ? `<td><input type="checkbox" data-cat-select="${product.id}" aria-label="Select ${esc(product.name || product.sku || "product")}"></td>` : ""}
+          <td>${esc(product.name)}</td><td>${esc(product.category)}</td><td>${esc(product.sku)}</td><td class="num">${money(product.price)}</td>
+          ${canManage ? `<td class="num">${money(product.cost)}</td><td><div class="bar">
+            <button type="button" class="secondary" data-cat-edit="${product.id}">Edit</button>
+            <button type="button" class="text-button" data-cat-delete="${product.id}">Delete</button></div></td>` : ""}</tr>`).join("")
+          || `<tr><td colspan="${canManage ? 7 : 4}">No products found.</td></tr>`}
+        </tbody></table></div>${financePager(result)}`;
+      bindFinance(target, {changePage: refresh});
+      if (canManage) {
+        const byId = new Map(rows.map(product => [product.id, product]));
+        const select = (product, checked) => checked ? selected.set(product.id, product) : selected.delete(product.id);
+        const all = target.querySelector("#cat-page-select");
+        if (all) all.onchange = () => { rows.forEach(product => select(product, all.checked)); updateSelection(); };
+        target.querySelectorAll("[data-cat-select]").forEach(box => box.onchange = () => {
+          select(byId.get(Number(box.dataset.catSelect)), box.checked);
+          updateSelection();
+        });
+        target.querySelectorAll("[data-cat-edit]").forEach(button => button.onclick = () =>
+          edit(byId.get(Number(button.dataset.catEdit))));
+        target.querySelectorAll("[data-cat-delete]").forEach(button => button.onclick = () =>
+          remove([byId.get(Number(button.dataset.catDelete))]));
+        updateSelection();
+      }
+    } catch (error) {
+      if (id === requestId && target.isConnected) target.textContent = error.message;
+    }
+  };
+  const refreshAfterChange = async () => {
+    if (!target.isConnected) return;
+    await reloadCategories().catch(error => toast(error.message, false));
+    if (target.isConnected) await refresh(page);
+  };
+  const remove = async products => {
+    if (deleting || !products.length) return;
+    const description = products.length === 1 ? `${products[0].name || products[0].sku || "this product"}` : `${products.length} products`;
+    if (!confirm(`Delete ${description} from the catalog? Past orders and proposals keep their recorded items.`)) return;
+    deleting = true;
+    updateSelection();
+    try {
+      const result = await jpost("/api/catalog/delete", {products: products.map(({id, sku, fn_id}) => ({id, sku, fn_id}))});
+      if (!result.ok) throw new Error("Sign in again to delete products.");
+      products.forEach(product => selected.delete(product.id));
+      toast(`${result.deleted} product${result.deleted === 1 ? "" : "s"} deleted`);
+      await refreshAfterChange();
+    } catch (error) { toast(error.message, false); }
+    finally { deleting = false; updateSelection(); }
+  };
+  const edit = product => {
+    const dialog = $("#cat-editor"), form = $("#cat-product-form"), error = $("#cat-error");
+    $("#cat-editor-title").textContent = product ? "Edit product" : "Add product";
+    error.textContent = "";
+    for (const field of ["name", "sku", "category", "price", "cost"]) form.elements.namedItem(field).value = product?.[field] ?? "";
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const button = form.querySelector('[type="submit"]');
+      const values = Object.fromEntries(new FormData(form));
+      if (product) Object.assign(values, {original_sku: product.sku, original_fn_id: product.fn_id});
+      button.disabled = true;
+      error.textContent = "";
+      try {
+        const result = await jpost(product ? `/api/catalog/products/${product.id}` : "/api/catalog", values, product ? "PUT" : "POST");
+        if (!result.ok) throw new Error("Sign in again to save the product.");
+        if (product) selected.delete(product.id);
+        dialog.close();
+        toast(product ? "Product updated" : "Product added");
+        await refreshAfterChange();
+      } catch (err) { error.textContent = err.message; }
+      finally { button.disabled = false; }
+    };
+    dialog.showModal();
+  };
+  if (canManage) {
+    $("#cat-add").onclick = () => edit(null);
+    $("#cat-cancel").onclick = () => $("#cat-editor").close();
+    $("#cat-delete").onclick = () => remove([...selected.values()]);
+    $("#cat-clear").onclick = () => { selected.clear(); updateSelection(); };
+  }
+  const searchChanged = debounce(() => refresh(), 250);
+  search.oninput = () => { ++requestId; searchChanged(); };
+  filter.onchange = () => refresh();
+  await Promise.all([reloadCategories().catch(error => toast(error.message, false)), refresh()]);
+}
+
+/* ---------- reports ---------- */
+const REPORT_TYPES = [
+  ["summary", "Summary"], ["daily-sales", "Daily sales"], ["invoices", "Invoices"],
+  ["payment-types", "Payment types"], ["payments", "Payments by invoice"], ["imported-payments", "Imported payment activity"], ["sales-tax", "Sales tax"],
+  ["by-product", "Products"], ["by-category", "Categories"], ["by-item", "Line items"], ["by-employee", "Employees"],
+  ["accounts-receivable", "Accounts receivable"], ["flagged-for-review", "Flagged for Review"],
+  ["house-account", "House invoices"], ["house-account-activity", "House-account activity"],
+  ["wire-out", "Wire-out"], ["cancelled-tickets", "Canceled tickets"], ["reconciliation", "Reconciliation"],
+  ["occasion-reminders", "Occasion reminders"], ["mileage", "Mileage"],
+];
+const selectedStatements = new Set();
+const reportState = {type: "summary", from: "", to: "", page: 1, receivableView: "open", arQuery: "", arFrom: "", arTo: "",
+  issueStatus: "pending", issueQuery: "", paymentReview: "pending"};
+const COMPANY_REPORTS = new Set(["accounts-receivable", "flagged-for-review", "imported-payments"]);
+
+const TOTAL_COLUMNS = [
+  ["invoices", "Invoices", "num"], ["billed", "Invoiced", "money"], ["credits", "Credit invoices", "money"],
+  ["net_invoiced", "Invoiced less credits", "money"], ["tax", "Recorded tax", "money"],
+  ["payments", "Recorded payments", "money"], ["refunds", "Recorded refunds", "money"],
+  ["known_due", "Known due", "money"], ["missing_payment", "Payment to verify", "num"],
+];
+const PRODUCT_COLUMNS = [
+  ["invoices", "Invoices", "num"], ["items", "Line items", "num"], ["merchandise", "Merchandise after discount", "money"],
+  ["discount", "Discounts", "money"], ["tax", "Recorded item tax", "money"], ["missing_tax", "Tax unknown", "num"],
+  ["missing_merchandise", "Price unknown", "num"],
+];
+const REPORT_COLUMNS = {
+  "daily-sales": [["business_date", "Order date", "invoice-date"], ...TOTAL_COLUMNS],
+  "invoices": [["customer_name", "Customer"], ...INVOICE_COLUMNS],
+  "sales-tax": [["business_date", "Order date", "date"], ["invoices", "Invoices", "num"],
+    ["tax", "Recorded tax", "money"], ["collection_fee_tax", "Tax on account payment fees", "money"], ["missing_tax", "Tax unknown", "num"]],
+  "payments": INVOICE_COLUMNS,
+  "cancelled-tickets": [["increment_id", "Ticket", "order"], ["business_date", "Order date", "date"],
+    ["customer_name", "Customer"], ["order_type", "Order type"], ["kind", "Record type"]],
+  "by-product": [["name", "Product"], ["sku", "SKU"], ...PRODUCT_COLUMNS],
+  "by-category": [["category", "Category"], ...PRODUCT_COLUMNS],
+  "by-item": [["increment_id", "Order", "order"], ["business_date", "Order date", "date"], ["name", "Item"],
+    ["category", "Category"], ["qty", "Quantity", "num"], ["merchandise", "Merchandise", "money"],
+    ["discount", "Discount", "money"], ["tax", "Item tax", "money"], ["line_total", "Line total", "money"]],
+  "by-employee": [["employee", "Employee"], ...TOTAL_COLUMNS],
+  "wire-out": [["customer_name", "Customer"], ...INVOICE_COLUMNS, ["wire_out_fee", "Wire-out fee", "money"]],
+  "house-account": [["customer_name", "Customer"], ...INVOICE_COLUMNS],
+  "house-account-activity": [["customer_name", "Customer"], ...INVOICE_COLUMNS],
+  "occasion-reminders": [["delivery_date", "Delivery date", "date"], ["increment_id", "Order", "order"],
+    ["customer_name", "Customer"], ["occasion_name", "Occasion"], ["detail_status", "Status"]],
+  mileage: [["delivery_date", "Delivery date", "date"], ["increment_id", "Order"],
+    ["estimated_round_trip_miles", "Estimated round-trip miles", "miles"],
+    ["actual_miles", "Actual miles", "miles"], ["reported_by", "Reported by"]],
+};
+
+async function renderReports() {
+  $("#view").innerHTML = `${pageHeading(WORKSPACES[state.tab]?.[2] || "Reports", "", actionButton("Print current report page", 'id="print-current-report"'))}
+    <section class="finance-controls">
+      <nav class="bar" aria-label="Report sections">${REPORT_TYPES.filter(([key]) => !COMPANY_REPORTS.has(key) || activeStaff.company_reports).map(([key, label]) =>
+        `<button class="tab ${reportState.type === key ? "active" : ""}" data-rt="${key}"
+          aria-pressed="${reportState.type === key}">${label}</button>`).join("")}</nav>
+      ${reportState.type === "accounts-receivable" ? `<div class="bar" aria-label="Receivable views">
+        ${[["open", "Open balances"], ["current", "Current billing exceptions"], ["archive", "Archive review"],
+          ["archive_resolved", "Resolved archive review"]].map(([id, label]) =>
+          `<button class="tab" data-ar-view="${id}" aria-pressed="${reportState.receivableView === id}">${label}</button>`).join("")}
+      </div>${reportState.receivableView !== "open" ? `<form class="bar" id="ar-filters">
+        <label>Search account, ticket, or reason <input type="search" name="query" value="${esc(reportState.arQuery)}"></label>
+        <label>From <input name="from" type="date" value="${esc(reportState.arFrom)}"></label>
+        <label>Through <input name="to" type="date" value="${esc(reportState.arTo)}"></label>
+        <button type="submit">Apply filters</button></form>` : ""}` : reportState.type === "payment-types" ? "" : `<form class="bar" id="report-dates">
+        <label>From <input id="report-from" type="date" value="${esc(reportState.from)}"></label>
+        <label>Through <input id="report-to" type="date" value="${esc(reportState.to)}"></label>
+        <button type="submit">Apply dates</button><button type="button" id="clear-report-dates">All dates</button>
+      </form>`}
+      ${reportState.type === "flagged-for-review" ? `<nav class="bar" aria-label="Payment review status">
+        ${[["pending", "Pending review"], ["resolved", "Resolved review"]].map(([id, label]) =>
+          `<button class="tab" data-payment-review="${id}" aria-pressed="${reportState.paymentReview === id}">${label}</button>`).join("")}
+      </nav>` : ""}
+    </section><div id="report-body" aria-live="polite"><section class="sub">Loading report…</section></div>`;
+  $("#print-current-report").onclick = () => terminalPrint.report($("#report-body"), REPORT_TYPES.find(([key]) => key === reportState.type)?.[1] || "Report");
+  $("#view").querySelectorAll("[data-rt]").forEach(button => {
+    button.onclick = () => { reportState.type = button.dataset.rt; reportState.page = 1; renderReports(); };
+  });
+  $$("[data-ar-view]").forEach(button => button.onclick = () => {
+    reportState.receivableView = button.dataset.arView; reportState.page = 1; renderReports();
+  });
+  $$("[data-payment-review]").forEach(button => button.onclick = () => {
+    reportState.paymentReview = button.dataset.paymentReview; reportState.page = 1; renderReports();
+  });
+  if ($("#ar-filters")) $("#ar-filters").onsubmit = event => {
+    event.preventDefault();
+    const fields = event.currentTarget.elements;
+    Object.assign(reportState, {arQuery: fields.query.value, arFrom: fields.from.value, arTo: fields.to.value, page: 1});
+    renderReports();
+  };
+  if ($("#report-dates")) $("#report-dates").onsubmit = event => {
+    event.preventDefault();
+    reportState.from = $("#report-from").value;
+    reportState.to = $("#report-to").value;
+    reportState.page = 1;
+    renderReports();
+  };
+  if ($("#clear-report-dates")) $("#clear-report-dates").onclick = () => {
+    reportState.from = reportState.to = ""; reportState.page = 1; renderReports();
+  };
+  const target = $("#report-body");
+  const type = reportState.type;
+  if (type === "payment-types") return renderPaymentTypeReport(target);
+  const query = new URLSearchParams({page: reportState.page, pageSize: 100});
+  if (type === "accounts-receivable") {
+    query.set("view", reportState.receivableView);
+    if (reportState.receivableView !== "open") {
+      query.set("q", reportState.arQuery);
+      query.set("from", reportState.arFrom);
+      query.set("to", reportState.arTo);
+    }
+  }
+  else { query.set("from", reportState.from); query.set("to", reportState.to); }
+  if (type === "flagged-for-review") query.set("review_status", reportState.paymentReview);
+  if (type === "reconciliation") {
+    query.set("issue_status", reportState.issueStatus);
+    query.set("q", reportState.issueQuery);
+  }
+  try {
+    const data = await jget(`/api/reports/${type}?${query}`);
+    if (!target.isConnected) return;
+    if (data.error) { target.innerHTML = `<section>${esc(data.error)}</section>`; return; }
+    target.innerHTML = reportBody(type, data);
+    if (type === "reconciliation") bindReconciliation(target, data);
+    target.querySelectorAll("[data-ar-jump]").forEach(button => button.onclick = () => {
+      Object.assign(reportState, {receivableView: button.dataset.arJump, page: 1, arQuery: "", arFrom: "", arTo: ""});
+      renderReports();
+    });
+    if (type === "accounts-receivable" && reportState.receivableView === "open") {
+      bindStatementEmail(target, data.statement_email_available);
+      target.querySelectorAll("[data-pay-account]").forEach(button => button.onclick = () => {
+        pendingCollectionAccount = button.dataset.payAccount.startsWith("customer:")
+          ? Number(button.dataset.payAccount.slice("customer:".length)) : button.dataset.payAccount;
+        show("collections");
+      });
+    }
+    bindFinance(target, {goBack: () => { setWorkspace(state.tab); return renderReports(); },
+      changePage: page => { reportState.page = page; renderReports(); }});
+    target.querySelectorAll("[data-invoice-date]").forEach(button => {
+      button.onclick = () => {
+        reportState.from = reportState.to = button.dataset.invoiceDate;
+        reportState.type = "invoices"; reportState.page = 1; renderReports();
+      };
+    });
+  } catch (err) {
+    if (target.isConnected) target.textContent = err.message;
+  }
+}
+
+function bindStatementEmail(target, emailAvailable) {
+  const dialog = target.querySelector("#statement-email-dialog");
+  if (!dialog) return;
+  const preview = dialog.querySelector("#statement-email-preview");
+  const status = dialog.querySelector("#statement-email-status");
+  const send = dialog.querySelector("#statement-email-send");
+  const close = dialog.querySelector("#statement-email-close");
+  const page = target.querySelector("#email-select-page");
+  const selected = target.querySelector("#email-selected");
+  const clear = target.querySelector("#email-clear");
+  const selectAll = target.querySelector("#email-select-all");
+  const boxes = [...target.querySelectorAll("[data-email-select]")];
+  let sending = false;
+  let revision = 0;
+
+  function updateSelection() {
+    for (const box of boxes) box.checked = selectedStatements.has(box.dataset.emailSelect);
+    page.checked = boxes.length > 0 && boxes.every(box => box.checked);
+    page.indeterminate = !page.checked && boxes.some(box => box.checked);
+    selected.disabled = !emailAvailable || selectedStatements.size === 0;
+    clear.disabled = selectedStatements.size === 0;
+    selected.textContent = selectedStatements.size ? `Email selected (${selectedStatements.size})` : "Email selected";
+  }
+
+  async function review(accountKeys) {
+    const current = ++revision;
+    const scope = accountKeys ? {account_keys: accountKeys} : {all_open: true};
+    preview.replaceChildren();
+    status.textContent = "Preparing statement emails…";
+    send.disabled = true;
+    send.onclick = null;
+    dialog.showModal();
+    try {
+      const {rows, digest} = await jpost("/api/receivables/email/preview", scope);
+      if (!dialog.open || current !== revision) return;
+      const ready = rows.filter(row => !row.reason).length;
+      preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: row.reason || "Ready to send"})),
+        [["name", "Account"], ["email", "Email"], ["open_balance", "Balance due", "money"], ["email_status", "Status"]]);
+      status.textContent = `${ready} ready to email · ${rows.length - ready} skipped`;
+      send.disabled = ready === 0;
+      const request_key = uniquePaymentKey();
+      send.onclick = async () => {
+        sending = true;
+        send.disabled = close.disabled = true;
+        status.textContent = "Sending statements…";
+        try {
+          const result = await jpost("/api/receivables/email/send", {...scope, digest, request_key});
+          for (const key of result.sent) selectedStatements.delete(key);
+          updateSelection();
+          status.textContent = `${result.sent.length} accepted by relay · ${result.failed.length} failed · ${result.skipped.length} skipped · ${result.uncertain.length} unconfirmed · ${result.not_attempted.length} not attempted`;
+          if (result.issue) status.textContent += `. ${result.issue}`;
+          const outcomes = Object.fromEntries([
+            ...result.sent.map(key => [key, "Accepted by relay"]),
+            ...result.failed.map(key => [key, "Rejected by relay"]),
+            ...result.uncertain.map(key => [key, "Send outcome unconfirmed"]),
+            ...result.not_attempted.map(key => [key, "Not attempted"]),
+          ]);
+          preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: outcomes[row.account_key] || row.reason})),
+            [["name", "Account"], ["email", "Email"], ["open_balance", "Balance due", "money"], ["email_status", "Outcome"]]);
+        } catch (error) {
+          status.textContent = error.message;
+          send.disabled = false;
+        } finally {
+          sending = false;
+          close.disabled = false;
+        }
+      };
+    } catch (error) {
+      if (dialog.open && current === revision) status.textContent = error.message;
+    }
+  }
+
+  for (const box of boxes) box.onchange = () => {
+    if (box.checked) selectedStatements.add(box.dataset.emailSelect);
+    else selectedStatements.delete(box.dataset.emailSelect);
+    updateSelection();
+  };
+  page.onchange = () => {
+    for (const box of boxes) {
+      if (page.checked) selectedStatements.add(box.dataset.emailSelect);
+      else selectedStatements.delete(box.dataset.emailSelect);
+    }
+    updateSelection();
+  };
+  selectAll.onclick = async () => {
+    selectAll.disabled = true;
+    try {
+      const {rows} = await jpost("/api/receivables/email/preview", {all_open: true});
+      for (const row of rows) if (!row.reason) selectedStatements.add(row.account_key);
+      updateSelection();
+    } catch (error) {
+      toast(error.message, false);
+    } finally {
+      selectAll.disabled = false;
+    }
+  };
+  clear.onclick = () => { selectedStatements.clear(); updateSelection(); };
+  selected.onclick = () => review([...selectedStatements]);
+  target.querySelector("#email-all").onclick = () => review();
+  for (const button of target.querySelectorAll("[data-email-account]")) {
+    button.onclick = () => review([button.dataset.emailAccount]);
+  }
+  close.onclick = () => dialog.close();
+  dialog.addEventListener("cancel", event => { if (sending) event.preventDefault(); });
+  updateSelection();
+}
+
+async function renderPaymentTypeReport(target) {
+  const today = reportState.from && reportState.from === reportState.to ? reportState.from : businessDay();
+  target.innerHTML = `<section><h3>Payment types</h3>
+    <form class="bar" id="payment-type-filters">
+      <label>Period <select name="period"><option value="daily">Daily</option><option value="weekly">Weekly</option>
+        <option value="monthly">Monthly</option><option value="yearly">Yearly</option><option value="custom">Custom</option></select></label>
+      <label data-anchor-date>Report date <input name="date" type="date" value="${today}" required></label>
+      <label data-custom-date hidden>From <input name="from" type="date" value="${today}" disabled required></label>
+      <label data-custom-date hidden>Through <input name="to" type="date" value="${today}" disabled required></label>
+      <label>Payment type <select name="payment_type"><option value="">All payment types</option></select></label>
+      <button type="submit">Run report</button>
+    </form>
+    <div id="payment-type-results" aria-live="polite"></div></section>`;
+  const form = target.querySelector("form"), results = target.querySelector("#payment-type-results");
+  const {period, payment_type: picker} = form.elements;
+  let revision = 0;
+
+  async function load(page = 1) {
+    const request = ++revision;
+    const filters = new URLSearchParams(new FormData(form));
+    filters.set("page", String(page));
+    results.textContent = "Loading payment activity…";
+    try {
+      const data = await jget(`/api/reports/payment-types?${filters}`);
+      if (!results.isConnected || request !== revision) return;
+      const selected = filters.get("payment_type");
+      picker.innerHTML = '<option value="">All payment types</option>' + data.payment_types.map(({code, name}) =>
+        `<option value="${esc(code)}">${esc(name)}</option>`).join("");
+      picker.value = selected;
+      results.innerHTML = `<h4>${esc(dateLabel(data.from, "short"))}${data.from !== data.to ? ` – ${esc(dateLabel(data.to, "short"))}` : ""}</h4>
+        <p class="sub">House-account charges and archived adjustments have separate totals. Collections use the payment date.</p>
+        ${financeTable(data.summary, [["name", "Payment type"], ["received", "Received", "money"],
+          ["refunded", "Refunds", "money"], ["net_received", "Net received", "money"],
+          ["house_billed", "Billed to house account", "money"], ["archive_adjustments", "Archived adjustments", "money"]])}
+        <h4>Transactions</h4>${financeTable(data.rows, [["business_date", "Date", "date"], ["reference", "Reference"],
+          ["type_label", "Payment type"], ["activity", "Activity"], ["amount", "Amount", "money"]])}${financePager(data)}`;
+      bindFinance(results, {changePage: next => load(next)});
+    } catch (error) {
+      if (results.isConnected && request === revision) results.textContent = error.message;
+    }
+  }
+  period.onchange = () => {
+    const custom = period.value === "custom";
+    form.querySelector("[data-anchor-date]").hidden = form.elements.date.disabled = custom;
+    form.querySelectorAll("[data-custom-date]").forEach(label => {
+      label.hidden = label.querySelector("input").disabled = !custom;
+    });
+  };
+  form.onsubmit = event => { event.preventDefault(); load(); };
+  await load();
+}
+
+function reportBody(type, data) {
+  if (type === "accounts-receivable") {
+    const review = reportState.receivableView !== "open";
+    const archiveResolved = reportState.receivableView === "archive_resolved";
+    const archive = archiveResolved || reportState.receivableView === "archive";
+    const heading = {
+      open: "Accounts with open balances",
+      current: "Current billing exceptions",
+      archive: "Archive review",
+      archive_resolved: "Resolved archive review",
+    }[reportState.receivableView];
+    const reviewDescription = {
+      current: "Check these tickets or recent payment records against the account evidence before billing.",
+      archive: "Archived tickets in this view lack a verified remaining balance and are excluded from statements and collections.",
+      archive_resolved: "These archive reviews were closed administratively. The original reasons and resolution notes are shown below.",
+    }[reportState.receivableView];
+    const columns = review ? [["name", "Account", "account"], ["increment_id", "Invoice", "order"],
+      ["business_date", "Date", "date"], ["invoice_total", "Invoice amount", "money"],
+      ...(!archive ? [["review_kind", "Activity"], ["review_amount", "Activity amount", "money"]] : []),
+      ["review_reason", archiveResolved ? "Original flag" : "What to verify"],
+      ...(archiveResolved ? [["resolution_note", "Resolution"]] : [])]
+      : [["name", "Account", "account"], ["open_invoices", "Open invoices", "num"],
+        ["late_fees", "Late fees included", "money"], ["open_balance", "Open balance", "money"],
+        ["statement", "Statement", "receivable-statement"],
+        ...(permissions("collect") && activeStaff.location != null ? [["payment", "Payment", "receivable-payment"]] : []),
+        ["email", "Email", "statement-email"]];
+    return `<section><h3>${heading}</h3>
+      ${review ? `<p class="sub">${reviewDescription}</p>` : `
+        <p>${financeMoney(data.open_balance)} due across ${formatCount(data.open_accounts)} accounts · ${formatCount(data.open_invoices)} open tickets</p>
+        <div class="bar">
+          ${data.current_review_count ? `<button type="button" class="secondary" data-ar-jump="current">Current billing exceptions · ${formatCount(data.current_review_count)}</button>` : ""}
+          ${data.archive_review_count ? `<button type="button" class="secondary" data-ar-jump="archive">Archive review · ${formatCount(data.archive_review_count)} tickets</button>` : ""}
+        </div>
+        ${data.late_fees && data.late_fee_as_of ? `<p class="sub">Includes ${financeMoney(data.late_fees)} in late fees imported as of ${esc(dateLabel(data.late_fee_as_of, "short"))}.</p>` : ""}`}
+      ${data.archived_balances_missing ? '<p class="finance-note">Verified balances for archived house accounts are missing. Import the verified account statements before using this list for billing.</p>' : ""}
+      ${!review && data.open_accounts ? `<div class="bar">
+        <label><input id="email-select-page" type="checkbox"> Select this page</label>
+        <button type="button" id="email-select-all" class="secondary" ${data.statement_email_available ? "" : "disabled"}>Select all eligible accounts</button>
+        <button type="button" id="email-selected">Email selected</button>
+        <button type="button" id="email-all" class="secondary" ${data.statement_email_available ? "" : "disabled"}>Email all statements</button>
+        <button type="button" id="email-clear" class="secondary">Clear selection</button>
+      </div>
+      <p class="sub">${data.statement_email_available ? "Only open accounts with an eligible customer email are sent a statement."
+        : "To email statements, configure SMTP in Settings → Network &amp; email."}</p>
+      <dialog id="statement-email-dialog" aria-labelledby="statement-email-title">
+        <h2 id="statement-email-title">Review statement emails</h2>
+        <div id="statement-email-preview"></div>
+        <p id="statement-email-status" role="status"></p>
+        <div class="bar"><button id="statement-email-send" type="button" disabled>Send statements</button>
+          <button id="statement-email-close" type="button" class="secondary">Close</button></div>
+      </dialog>` : !review && !data.statement_email_available
+        ? '<p class="sub">To email statements, configure SMTP in Settings → Network &amp; email.</p>' : ""}
+      ${financeTable(data.rows, columns)}${financePager(data)}</section>`;
+  }
+  if (type === "summary") {
+    return `<section><h3>Order invoices and recorded payments</h3>${financeSummary(data.totals)}
+      <p class="sub">Invoice amounts include recorded tax. Payments are grouped by order date. Credit invoices and recorded refunds are shown separately.</p>
+      <h3>By year</h3>${financeTable(data.yearly, [["year", "Year"], ...TOTAL_COLUMNS])}
+      <h3>By order type</h3>${financeTable(data.by_type, [["order_type", "Order type"], ...TOTAL_COLUMNS])}
+      <h3>Order statuses</h3>${financeTable(data.statuses, [["status", "Status"], ["orders", "Orders", "num"]])}</section>`;
+  }
+  if (type === "flagged-for-review") {
+    if (data.note) return `<section><p class="sub">${esc(data.note)}</p></section>`;
+    const rows = data.rows.map(row => ({...row, linked_order: row.entity_id ? row.increment_id : null}));
+    const resolved = reportState.paymentReview === "resolved";
+    const heading = resolved ? "Resolved historical payments and credits" : "Historical imported payments and credits";
+    return `<section><h3>${heading}</h3>
+      ${resolved ? '<p class="sub">Each entry shows the original flag and the reason the review was closed.</p>' : `
+        <p class="sub">Review these entries against the original receipts or account statements. Use
+          <button type="button" class="text-button" data-tab="ledger-receivables">Accounts receivable</button> for verified open balances.</p>`}
+      ${rows.length ? financeTable(rows, [
+        ["business_date", "Posted date", "date"], ["sender", "Source customer"], ["kind", "Activity"],
+        ["source_reference", "Source reference"], ["linked_order", "Linked invoice", "order"],
+        ["method", "Method"], ["amount", "Amount", "money"], ["review_flags", "Original flag", "flags"],
+        ...(resolved ? [["resolution_note", "Resolution"]] : []),
+      ]) + financePager(data) : `<p class="sub finance-empty">No ${resolved ? "resolved" : "pending"} entries in this date range.</p>`}</section>`;
+  }
+  if (type === "imported-payments") {
+    if (data.note) return `<section><p>${esc(data.note)}</p></section>`;
+    const rows = data.rows.map(row => ({...row, linked_order: row.entity_id ? row.increment_id : ""}));
+    return `<section><h3>Imported payment activity</h3>
+      <p class="sub">Export coverage ${esc(dateLabel(data.coverage.from_day, "short"))} through ${esc(dateLabel(data.coverage.through_day, "short"))}.
+        Net activity excluding canceled tickets totals ${financeMoney(data.net_activity)}.
+        Review status and source references appear beside each entry.</p>
+      ${financeTable(rows, [["business_date", "Posted date", "date"], ["kind", "Activity"], ["linked_order", "Order", "order"],
+        ["increment_id", "Source reference"], ["method", "Method"], ["amount", "Amount", "money"],
+        ["review", "Review"], ["payment_record_url", "Print", "payment-record"]])}${financePager(data)}</section>`;
+  }
+  if (type === "reconciliation") return renderReconciliation(data);
+  const heading = REPORT_TYPES.find(([key]) => key === type)?.[1];
+  const context = {
+    "cancelled-tickets": "Canceled tickets are retained here for reference and excluded from invoices, payments, refunds, and balances.",
+    payments: "Recorded amounts are grouped by order date. Use the payment source to trace each amount.",
+    "sales-tax": "Recorded order tax, including signed credit invoices. Review invoices with unknown tax.",
+    "by-product": "Invoice line items after discounts. Order-level delivery, credits and tax are shown in Summary.",
+    "by-category": "Invoice line items after discounts. Order-level delivery, credits and tax are shown in Summary.",
+    "house-account-activity": "Known balances are calculated per invoice. Unknown payments and credit invoices appear separately.",
+    mileage: "Estimates come from saved driving routes. Actual miles are entered by drivers when they mark a stop delivered. A dash means mileage wasn’t recorded.",
+  }[type];
+  const accounts = data.accounts ? `<h3>Balances by account</h3>${financeTable(data.accounts, [
+    ["name", "Account", "account"], ...TOTAL_COLUMNS,
+  ])}<h3>House invoices and activity</h3>` : "";
+  const table = data.note ? `<p class="sub">${esc(data.note)}</p>` : financeTable(data.rows, REPORT_COLUMNS[type]);
+  return `<section><h3>${esc(heading)}</h3>
+    ${context ? `<p class="sub">${esc(context)}</p>` : ""}
+    ${data.totals ? financeSummary(data.totals) : ""}${accounts}${table}
+    ${data.pageSize ? financePager(data) : ""}</section>`;
+}
+
+function renderReconciliation(data) {
+  const exports = data.exports.map(row => ({...row, export: {
+    report_daily_sales: "Daily sales", report_sales: "Sales", report_sales_tax: "Sales tax",
+  }[row.export]}));
+  const issues = Object.entries(data.issues).map(([name, count]) => ({name, count}));
+  const excluded = Object.entries(data.excluded).map(([name, count]) => ({name, count}));
+  const states = [["pending", "Open and needs evidence"], ["open", "Open"], ["needs_evidence", "Needs evidence"],
+    ["resolved", "Resolved"], ["all", "All issues"]];
+  return `<section><h3>Reconciliation</h3>
+    <form class="bar" id="reconciliation-filter">
+      <label>Find ticket, customer, or issue <input type="search" name="query" value="${esc(reportState.issueQuery)}"></label>
+      <label>Issue status <select name="issue_status">${states.map(([key, label]) =>
+        `<option value="${key}" ${key === reportState.issueStatus ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+      <button type="submit">Filter issues</button></form>
+    <p class="sub">${formatCount(data.issue_counts.open)} open · ${formatCount(data.issue_counts.needs_evidence)} need evidence · ${formatCount(data.issue_counts.resolved)} resolved</p>
+    ${financeTable(data.rows.map((row, index) => ({...row, issue_label: RECONCILIATION_OUTCOMES[row.outcome], review_index: index})), [
+      ["increment_id", "Ticket"], ["business_date", "Order date", "date"], ["customer_name", "Customer"],
+      ["flag", "Issue"], ["issue_label", "Status"], ["review_index", "Action", "review-issue"],
+    ])}${financePager(data)}
+    <dialog id="reconciliation-issue" aria-labelledby="reconciliation-issue-title"></dialog>
+  </section><details><summary>Financial totals and archive comparisons</summary><section>${financeSummary(data.totals)}
+    <p class="sub">Archive exports are compared to invoice records. Canceled tickets are excluded from the comparison.</p>
+    ${financeTable(exports, [["export", "Archive export"], ["rows", "Rows", "num"], ["duplicate_rows", "Repeated references", "num"],
+      ["matched_rows", "Matched rows", "num"], ["unmatched_rows", "Unmatched rows", "num"],
+      ["rows_without_reference", "Without order reference", "num"], ["different_totals", "Different totals", "num"],
+      ["matched_export_total", "Matched export amount", "money"], ["distinct_invoice_total", "Distinct invoice amount", "money"],
+      ["export_difference", "Difference", "money"]])}
+    <div class="cols"><div><h3>Checks to review</h3>${financeTable(issues, [["name", "Check"], ["count", "Issues", "num"]])}</div>
+      <div><h3>Orders outside sales</h3>${financeTable(excluded, [["name", "Record type"], ["count", "Orders", "num"]])}</div></div>
+    </section></details>`;
+}
+
+const RECONCILIATION_OUTCOMES = {open: "Open", needs_evidence: "Needs evidence", resolved: "Resolved"};
+const REFUND_CLASSIFICATIONS = {account_adjustment: "House-account adjustment", payment_reversal: "Payment or credit reversal",
+  money_returned: "Money returned with supporting evidence"};
+
+function bindReconciliation(target, data) {
+  const filter = target.querySelector("#reconciliation-filter");
+  filter.onsubmit = event => {
+    event.preventDefault();
+    Object.assign(reportState, {issueQuery: filter.elements.query.value, issueStatus: filter.elements.issue_status.value, page: 1});
+    renderReports();
+  };
+  const dialog = target.querySelector("#reconciliation-issue");
+  target.querySelectorAll("[data-review-issue]").forEach(button => button.onclick = () => {
+    const issue = data.rows[Number(button.dataset.reviewIssue)];
+    const buyerIssue = ["Invoice buyer is unassigned", "Shared email needs buyer review"].includes(issue.flag);
+    const refundIssue = issue.events?.length > 0;
+    const reviewedDate = issue.reviewed_at?.length === 10
+      ? dateLabel(issue.reviewed_at, "short") : dateTimeLabel(issue.reviewed_at, true);
+    const options = Object.entries(RECONCILIATION_OUTCOMES).filter(([value]) => value !== issue.outcome
+      && !(buyerIssue && value === "resolved"));
+    const amountFields = [["invoice_total", "Invoice"], ["captured_total", "Captured invoice"], ["joined_report_total", "Imported report"],
+      ["header_paid", "Order paid"], ["tender_paid", "Tender evidence"], ["refund", "Archived refund"], ["tax", "Tax"]];
+    dialog.innerHTML = `<h2 id="reconciliation-issue-title">${esc(issue.flag)}</h2>
+      <p>Ticket ${esc(issue.increment_id || issue.entity_id)} · ${esc(dateLabel(issue.business_date, "short"))}</p>
+      <dl class="account-contact">${amountFields.filter(([key]) => issue[key] != null).map(([key, label]) =>
+        `<div><dt>${label}</dt><dd>${financeMoney(issue[key])}</dd></div>`).join("")}</dl>
+      ${(issue.events || []).map(event => `<p>Imported house-account activity · ${esc(dateLabel(event.date, "short"))} · ${financeMoney(event.amount)}</p>`).join("")}
+      ${issue.note ? `<p>Last decision · ${esc(RECONCILIATION_OUTCOMES[issue.previous_outcome])} · ${esc(issue.reviewed_by)} · ${esc(reviewedDate)}</p>
+        ${issue.refund_classification ? `<p>${esc(REFUND_CLASSIFICATIONS[issue.refund_classification])}</p>` : ""}
+        <p class="contact-lines">${esc(issue.note)}</p>` : ""}
+      <div class="bar">
+        ${data.actions.open_order ? '<button type="button" class="secondary" data-issue-order>Open ticket</button>' : ""}
+        ${buyerIssue && data.actions.link_buyer ? '<button type="button" class="secondary" data-issue-buyer>Link buyer</button>' : ""}
+        ${issue.house && issue.included && issue.kind === "Invoice" && issue.invoice_total > 0 && data.actions.verify_balance
+          ? '<button type="button" class="secondary" data-issue-balance>Verify balance</button>' : ""}
+        <button type="button" class="secondary" data-issue-close>Close</button></div>
+      ${data.can_decide && options.length ? `<form id="reconciliation-decision">
+        <label>Outcome <select name="outcome" required><option value="">Choose an outcome</option>${options.map(([value, label]) =>
+          `<option value="${value}">${value === "open" ? "Reopen" : value === "resolved" ? "Mark resolved" : label}</option>`).join("")}</select></label>
+        ${refundIssue ? `<label data-refund-classification hidden>Refund classification <select name="classification" disabled>
+          <option value="">Choose a classification</option>${Object.entries(REFUND_CLASSIFICATIONS).map(([value, label]) =>
+            `<option value="${value}">${label}</option>`).join("")}</select></label>` : ""}
+        <label>Evidence or reason <textarea name="note" maxlength="500" rows="3" required></textarea></label>
+        <p class="sub">A decision updates the review status. Use the ticket’s accounting controls for balance corrections.</p>
+        <button type="submit">Save decision</button></form>` : ""}`;
+    dialog.querySelector("[data-issue-close]").onclick = () => dialog.close();
+    for (const [selector, detail] of [["[data-issue-order]", null], ["[data-issue-buyer]", "#order-customer-search"],
+                                      ["[data-issue-balance]", "#receivable-review"]]) {
+      const action = dialog.querySelector(selector);
+      if (action) action.onclick = async () => {
+        dialog.close();
+        try {
+          await openOrder(issue.entity_id, renderReports);
+          const field = detail && $(detail);
+          if (field) {
+            const panel = field.closest("details");
+            if (panel) panel.open = true;
+            field.scrollIntoView({block: "center"});
+            field.focus();
+          }
+        } catch (error) { toast(error.message, false); }
+      };
+    }
+    const form = dialog.querySelector("form");
+    if (form && refundIssue) form.elements.outcome.onchange = () => {
+      const visible = form.elements.outcome.value === "resolved";
+      dialog.querySelector("[data-refund-classification]").hidden = !visible;
+      form.elements.classification.required = visible;
+      form.elements.classification.disabled = !visible;
+    };
+    if (form) form.onsubmit = async event => {
+      event.preventDefault();
+      const save = form.querySelector("button");
+      save.disabled = true;
+      try {
+        await jpost(`/api/reconciliation/${issue.entity_id}/decision`, {flag: issue.flag, evidence: issue.evidence,
+          revision: issue.revision, outcome: form.elements.outcome.value, note: form.elements.note.value,
+          refund_classification: form.elements.classification?.disabled === false ? form.elements.classification.value : null});
+        dialog.close();
+        toast("Reconciliation decision saved.");
+        reportState.page = 1;
+        await renderReports();
+      } catch (error) { toast(error.message, false); }
+      finally { save.disabled = false; }
+    };
+    dialog.showModal();
+  });
+}
+
+/* ---------- settings ---------- */
+const checkoutSettingKeys = ["tax_rate", "tax_delivery", "credit_card_fee_enabled", "credit_card_fee_rate"];
+const receiptSettingKeys = ["receipt_mode", "receipt_address", "receipt_queue", "receipt_width", "receipt_drawer", "receipt_cut"];
+const ticketSettingKeys = ["ticket_offset_x_mm", "ticket_offset_y_mm", "ticket_logo_height_mm", "ticket_shop_font", "ticket_shop_size",
+  "ticket_ack_font", "ticket_ack_size", "ticket_message_font", "ticket_message_size"];
+const brandingSettingKeys = ["shop_name", "shop_addr1", "shop_addr2", "shop_phone", "shop_email", "shop_website"];
+const smtpSettingKeys = ["smtp_enabled", "smtp_host", "smtp_port", "smtp_security", "smtp_username", "smtp_from_address", "smtp_from_name", "smtp_reply_to"];
+const deliverySettingKeys = ["delivery_distance_enabled", "delivery_default", "delivery_local_miles", "delivery_extra_mile_fee", "delivery_cutoff_miles"];
+const printChoices = {
+  receipt_mode: [["disabled", "Disabled"], ["network", "Network ESC/POS (port 9100)"], ["cups", "CUPS queue on POS host"]],
+  receipt_width: [["58", "58 mm"], ["80", "80 mm"]],
+  receipt_drawer: [["off", "Off"], ["pin2", "Pin 2"], ["pin5", "Pin 5"]],
+};
+function settingField(s) {
+  if (s.kind === "bool") {
+    const checked = ["1", "on", "true", "yes"].includes(s.value.trim().toLowerCase()) ? "checked" : "";
+    return `<div class="bar"><label><input type="checkbox" data-key="${esc(s.key)}" data-kind="bool" ${checked}> ${esc(s.label)}</label></div>`;
+  }
+  const choices = s.options || printChoices[s.key];
+  if (choices) {
+    const options = choices.map(([value, label]) => `<option value="${esc(value)}" ${s.value === value ? "selected" : ""}>${esc(label)}</option>`).join("");
+    return `<div class="bar"><label><span style="min-width:240px">${esc(s.label)}</span>
+      <select data-key="${esc(s.key)}">${options}</select></label></div>`;
+  }
+  const limits = s.key === "credit_card_fee_rate" ? 'type="number" min="0" max="3" step="0.01"'
+    : s.key === "tax_rate" ? 'type="number" min="0" max="100" step="any"'
+    : deliverySettingKeys.includes(s.key) ? 'type="number" min="0" step="0.01"'
+    : s.min != null ? `type="number" min="${esc(s.min)}" max="${esc(s.max)}" step="1"` : "";
+  return `<div class="bar"><label><span style="min-width:240px">${esc(s.label)}</span>
+    <input ${limits} data-key="${esc(s.key)}" data-kind="${esc(s.kind)}" value="${esc(s.value)}"></label></div>`;
+}
+async function renderProposalTemplateSettings(selected = "event") {
+  const section = $("#proposal-template-settings");
+  if (!section) return;
+  try {
+    const {templates, layouts} = await jget("/api/proposal-templates");
+    if (!section.isConnected) return;
+    section.innerHTML = `<h3>Event contract templates</h3><div class="bar"><label>Event type
+      <select id="pt-type">${proposalTemplateOptions(templates, selected)}<option value="">Add an event type</option></select></label></div>
+      <div id="pt-editor"></div><div class="bar"><button id="pt-save">Save event template</button></div>`;
+    const type = $("#pt-type");
+    const renderEditor = () => {
+      const template = templates[type.value] || {layout: "event"};
+      $("#pt-editor").innerHTML = `<div class="bar"><label>Event type name <input id="pt-name" maxlength="80" value="${esc(template.name)}"></label>
+        <label>Print layout <select id="pt-layout">${Object.entries(layouts).map(([key, label]) =>
+          `<option value="${esc(key)}" ${key === template.layout ? "selected" : ""}>${esc(label)}</option>`).join("")}</select></label></div>
+        <div class="bar"><label>Contract heading <input id="pt-heading" maxlength="100" value="${esc(template.heading)}"></label>
+        <label>First section name <input id="pt-section" maxlength="80" value="${esc(template.section)}"></label></div>
+        <div class="bar"><label for="pt-intro">Contract introduction</label><textarea id="pt-intro" rows="3" maxlength="1500" style="flex:1">${esc(template.introduction)}</textarea></div>
+        ${proposalTermsFields("pt", template)}`;
+    };
+    type.onchange = renderEditor;
+    renderEditor();
+    $("#pt-save").onclick = async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const result = await jpost("/api/proposal-templates", {type: type.value || null, name: $("#pt-name").value,
+          layout: $("#pt-layout").value, heading: $("#pt-heading").value, section: $("#pt-section").value,
+          introduction: $("#pt-intro").value, ...proposalTermsValues("pt")});
+        if (!result.ok) throw new Error("Sign in again to save the template.");
+        toast("Event template saved");
+        if (section.isConnected) await renderProposalTemplateSettings(result.type);
+      } catch (err) { toast(err.message, false); }
+      finally { button.disabled = false; }
+    };
+  } catch (err) {
+    section.textContent = "Could not load event contract templates.";
+  }
+}
+const SETTINGS_PANELS = [
+  ["shop", "Shop"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["printing", "Printing"], ["delivery", "Delivery"],
+  ["proposals", "Proposals"], ["connections", "Network & email"], ["reference", "Reference data"],
+];
+let settingsPanel = "shop";
+
+async function bindPaymentTypeSettings(panel) {
+  const endpoint = "/api/settings/payment-types";
+  const form = panel.querySelector("form"), status = panel.querySelector('[role="status"]');
+  const list = panel.querySelector("[data-custom-types]"), suggestions = panel.querySelector("datalist");
+  const submit = form.querySelector("button");
+
+  function render({rows, suggested}) {
+    suggestions.innerHTML = suggested.map(name => `<option value="${esc(name)}"></option>`).join("");
+    list.innerHTML = rows.filter(row => row.custom).map(({name, code, active}) => `<div class="bar">
+      <span>${esc(name)}</span><button type="button" class="secondary" data-code="${esc(code)}"
+      data-active="${Number(active)}" aria-label="${active ? "Disable" : "Enable"} ${esc(name)}">${active ? "Disable" : "Enable"}</button>
+      <span class="sub">${active ? "Available at checkout" : "Available in reports"}</span></div>`).join("");
+    list.querySelectorAll("[data-code]").forEach(button => button.onclick = async () => {
+      button.disabled = true;
+      try {
+        render(await jpost(`${endpoint}/${encodeURIComponent(button.dataset.code)}`, {active: button.dataset.active === "0"}, "PUT"));
+        status.textContent = "Availability updated.";
+      } catch (error) {
+        status.textContent = error.message;
+        button.disabled = false;
+      }
+    });
+  }
+  form.onsubmit = async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    try {
+      render(await jpost(endpoint, {name: form.elements.name.value}));
+      form.reset();
+      status.textContent = "Payment type added.";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  };
+  try {
+    render(await jget(endpoint));
+    status.textContent = "";
+    submit.disabled = false;
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+async function bindOrderDesigners(panel) {
+  const editor = panel.querySelector("#order-designer-editor");
+  const defaults = panel.querySelector("#order-designer-default-form");
+  const status = panel.querySelector('[role="status"]');
+  const {designer, name} = editor.elements;
+  const defaultDesigner = defaults.elements.default_designer;
+  const save = editor.querySelector('[type="submit"]');
+  const remove = editor.querySelector("[data-remove-designer]");
+  const controls = [designer, name, save, remove, defaultDesigner, defaults.querySelector('[type="submit"]')];
+  const endpoint = "/api/settings/order-designers";
+  let choices;
+  try {
+    choices = await jget("/api/order-designers");
+  } catch (error) {
+    status.textContent = error.message;
+    return;
+  }
+  if (!panel.isConnected) return;
+
+  function selectDesigner() {
+    const id = Number(designer.value);
+    name.value = choices.designers.find(item => item.id === id)?.name || "";
+    save.textContent = id ? "Save designer name" : "Add designer";
+    remove.disabled = !id;
+  }
+  function render(selected = Number(designer.value)) {
+    designer.innerHTML = designerOptions(choices, selected, "Add a designer");
+    defaultDesigner.innerHTML = designerOptions(choices, choices.default_id, "No default");
+    selectDesigner();
+  }
+  async function change(path, method, body, message, selected) {
+    for (const control of controls) control.disabled = true;
+    try {
+      choices = await jpost(endpoint + path, body, method);
+      render(selected);
+      status.textContent = message;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      for (const control of controls) control.disabled = false;
+      remove.disabled = !designer.value;
+    }
+  }
+  designer.onchange = selectDesigner;
+  editor.onsubmit = event => {
+    event.preventDefault();
+    const id = Number(designer.value);
+    change(id ? `/${id}` : "", id ? "PUT" : "POST", {name: name.value},
+      id ? "Designer name saved." : "Designer added.", id);
+  };
+  remove.onclick = () => {
+    const id = Number(designer.value);
+    if (id) change(`/${id}`, "DELETE", {}, "Designer removed.", 0);
+  };
+  defaults.onsubmit = event => {
+    event.preventDefault();
+    change("/default", "PUT", {designer_id: Number(defaultDesigner.value) || null},
+      "Default designer saved.");
+  };
+  render();
+  editor.hidden = defaults.hidden = false;
+  status.textContent = "";
+}
+
+async function bindGoogleKeys(panel) {
+  const endpoint = "/api/settings/google-keys";
+  const labels = {saved: "Key saved", environment: "Using server configuration", missing: "No key configured"};
+  let sources;
+  try { sources = await jget(endpoint); }
+  catch (error) {
+    for (const status of panel.querySelectorAll('[role="status"]')) status.textContent = error.message;
+    return;
+  }
+  if (!panel.isConnected) return;
+  for (const form of panel.querySelectorAll("[data-google-key]")) {
+    const service = form.dataset.googleKey;
+    const input = form.elements.api_key, save = form.querySelector('[type="submit"]');
+    const remove = form.querySelector("[data-remove-key]"), status = form.querySelector('[role="status"]');
+    let source = sources[service];
+    function render() {
+      status.textContent = labels[source] || labels.missing;
+      save.disabled = false;
+      remove.disabled = source !== "saved";
+    }
+    async function change(method, body) {
+      save.disabled = remove.disabled = true;
+      try {
+        const result = await jpost(`${endpoint}/${service}`, body, method);
+        source = result.source;
+        render();
+      } catch (error) {
+        render();
+        status.textContent = error.message;
+      }
+    }
+    form.onsubmit = event => {
+      event.preventDefault();
+      const key = input.value.trim();
+      input.value = "";
+      change("PUT", {key});
+    };
+    remove.onclick = () => change("DELETE", {});
+    render();
+  }
+}
+
+async function renderSettings() {
+  const rows = await jget("/api/settings");
+  if (state.tab !== "settings") return;
+  const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
+  const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
+  const sectionKeys = new Set([...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...brandingSettingKeys,
+    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "fsn_enabled"]);
+  const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
+  const hasLogo = byKey.shop_logo_configured?.value === "1";
+  const hasSmtpPassword = byKey.smtp_password_configured?.value === "1";
+  const invoiceLinksAllowed = byKey.invoice_payment_links_allowed?.value === "1";
+  $("#view").innerHTML = `${pageHeading("Settings")}
+    <nav class="bar settings-nav" aria-label="Settings panels">${SETTINGS_PANELS.map(([key, label]) =>
+      `<button type="button" class="tab" data-settings-tab="${key}" aria-controls="settings-${key}">${esc(label)}</button>`).join("")}</nav>
+    <div id="settings-designers" data-settings-panel="designers" hidden>
+    <section id="order-designer-settings"><h3>Order designers</h3>
+      <form id="order-designer-editor" class="bar" hidden>
+        <label>Designer to edit <select name="designer"></select></label>
+        <label>Designer name <input name="name" maxlength="100" required></label>
+        <button type="submit">Add designer</button>
+        <button type="button" class="secondary" data-remove-designer disabled>Remove designer</button>
+      </form>
+      <form id="order-designer-default-form" class="bar" hidden>
+        <label>Default designer <select name="default_designer"></select></label>
+        <button type="submit">Save default</button>
+      </form>
+      <p class="sub" role="status">Loading designers…</p>
+    </section></div>
+    <div id="settings-checkout" data-settings-panel="checkout" hidden>
+    <section><h3>Sales tax and credit-card fees</h3>
+    ${fields(checkoutSettingKeys)}
+    <p class="sub">Use your processor-approved fee rate, up to 3%. Select Credit card after verifying the card type on the terminal.</p>
+    <div class="bar"><button data-save-settings>Save checkout settings</button></div></section></div>
+    <div id="settings-payment-types" data-settings-panel="payment-types" hidden>
+    <section><h3>Payment types</h3><p class="sub">Cash, Credit, Check and House Account are built in. Custom types appear in checkout, collections and reports.</p>
+      <form class="bar"><label>New payment type <input name="name" list="historical-payment-types" maxlength="100" required></label>
+        <datalist id="historical-payment-types"></datalist><button type="submit" disabled>Add payment type</button></form>
+      <div data-custom-types></div><p class="sub" role="status">Loading payment types…</p></section></div>
+    <div id="settings-printing" data-settings-panel="printing" hidden>
+    ${terminalPrint.editor()}
+    <section><h3>Receipt printer</h3>${fields(receiptSettingKeys)}
+      <p class="sub">Enter the printer's LAN address or a raw CUPS queue. If your cash drawer plugs into the printer, select the pin specified for your model.</p>
+      <div class="bar"><button data-save-settings>Save receipt settings</button><button id="test-receipt">Print test receipt</button></div>
+      <p class="sub">The test uses saved settings.</p></section>
+    <section><h3>Order tickets</h3>${fields(ticketSettingKeys)}
+      <p class="sub">The customer message starts at its maximum size and shrinks when needed. Print the alignment test on plain Legal paper at 100% before using ticket stock. Positive shifts move the print right or down. Save before testing.</p>
+      <div class="bar"><button data-save-settings>Save ticket settings</button>
+        <a class="btn" href="/print/ticket-test" target="_blank" rel="noopener">Open alignment test</a></div></section></div>
+    <div id="settings-delivery" data-settings-panel="delivery" hidden>
+    <section><h3>Delivery pricing</h3>${fields(deliverySettingKeys)}
+      <p class="sub">Routes start at the address in Shop branding. The extra charge applies to each started mile over the local threshold.</p>
+      <div class="bar"><button data-save-settings>Save delivery settings</button></div></section>
+    <section id="google-key-settings"><h3>Google Maps API keys</h3>
+      <p class="sub">Use a Places API (New) key for address suggestions and a Routes API key for driving mileage.</p>
+      ${[["places", "Google Places API key"], ["routes", "Google Routes API key"]].map(([service, label]) => `
+        <form class="bar" data-google-key="${service}">
+          <label>${label} <input name="api_key" type="password" maxlength="128" autocomplete="new-password" required></label>
+          <button type="submit" disabled>Save key</button>
+          <button type="button" class="secondary" data-remove-key disabled>Remove saved key</button>
+          <span class="sub" role="status">Checking configuration…</span>
+        </form>`).join("")}
+    </section>
+    <section id="address-shortcut-settings"><h3>Address shortcuts</h3>
+      <form id="address-shortcut-form">
+        <div class="bar">
+          <label>Shortcut name <input name="company" maxlength="120" placeholder="Hospital or funeral home" required></label>
+          <label>Street address <input name="street" maxlength="200" required></label>
+          <label>City <input name="city" maxlength="100" required></label>
+          <label>State or province <input name="region" maxlength="100"></label>
+          <label>ZIP or postal code <input name="postcode" maxlength="24"></label>
+          <label>Country <input name="country" maxlength="100"></label>
+          <label>Phone <input name="telephone" type="tel" maxlength="40"></label>
+          <button type="submit">Add shortcut</button>
+          <button type="button" class="secondary" id="cancel-shortcut-edit" hidden>Cancel edit</button>
+        </div>
+      </form>
+      <p class="sub" id="address-shortcut-status" role="status"></p>
+      <div id="address-shortcut-list"><p class="sub">Loading shortcuts…</p></div>
+    </section>
+    <section><details><summary>Imported delivery rates</summary><div id="settings-delivery-rates"><p class="sub">Loading rates…</p></div></details></section></div>
+    <div id="settings-shop" data-settings-panel="shop" hidden>
+    <section><h3>Shop branding</h3>${fields(brandingSettingKeys)}
+      <div class="bar"><button data-save-settings>Save shop branding</button></div>
+      <div class="bar"><img id="shop-logo-preview" class="settings-logo" ${hasLogo ? 'src="/api/settings/shop-logo"' : "hidden"} alt="Shop logo">
+        <label>Shop logo <input id="shop-logo-file" type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <button id="shop-logo-upload">Upload logo</button><button id="shop-logo-remove" ${hasLogo ? "" : "disabled"}>Remove logo</button></div>
+      <p class="sub">PNG, JPEG, or WebP up to 512 KB.</p></section>
+    <section><h3>Shop settings</h3>${shopRows.map(settingField).join("")}
+      <div class="bar"><button data-save-settings>Save shop settings</button></div></section></div>
+    <div id="settings-connections" data-settings-panel="connections" hidden>
+    <section><h3>Network access</h3>${fields(["access_mode"])}
+      <p class="sub" id="invoice-links-policy">Future invoice payment links ${invoiceLinksAllowed ? "require this HTTPS mode" : "are blocked in local-network mode"}.</p>
+      <p class="sub">Use local network mode for a private LAN installation. To switch back, sign in over HTTPS first.</p>
+      <div class="bar"><button data-save-settings id="save-access-mode">Save network access</button></div></section>
+    <section><h3>SMTP email relay</h3>${fields(smtpSettingKeys)}
+      <div class="bar"><button data-save-settings>Save SMTP settings</button><button id="smtp-test">Test connection</button></div>
+      <div class="bar"><label>SMTP password <input id="smtp-password" type="password" autocomplete="new-password"></label>
+        <button id="smtp-password-save">Save password</button><button id="smtp-password-remove" ${hasSmtpPassword ? "" : "disabled"}>Remove password</button>
+        <span class="sub" id="smtp-password-status">${hasSmtpPassword ? "Password saved" : "No password saved"}</span></div>
+      <p class="sub">The test checks the saved relay settings without sending mail.</p></section>
+    <section id="fsn-connection"><h3>Flower Shop Network</h3>
+      <form id="fsn-settings">
+        <div class="bar">
+          <label><input id="fsn-enabled" type="checkbox" disabled> Enable Flower Shop Network</label>
+          <button id="fsn-save" type="submit" disabled>Save FSN setting</button>
+          <button id="fsn-test" type="button" disabled>Test FSN connection</button>
+        </div>
+        <p id="fsn-status" class="sub" role="status">Checking configuration…</p>
+      </form>
+    </section></div>
+    <div id="settings-proposals" data-settings-panel="proposals" hidden>
+      <section id="proposal-template-settings"><h3>Event contract templates</h3></section></div>
+    <div id="settings-reference" data-settings-panel="reference" hidden>
+      <section id="ref-data"><h3>Reference data</h3><p class="sub">Loading reference data…</p></section></div>`;
+  const tabs = [...$("#view").querySelectorAll("[data-settings-tab]")];
+  const panels = [...$("#view").querySelectorAll("[data-settings-panel]")];
+  const loadPanel = {
+    designers: () => bindOrderDesigners($("#order-designer-settings")),
+    printing: () => terminalPrint.bind($("#terminal-printer-settings")),
+    "payment-types": () => bindPaymentTypeSettings($("#settings-payment-types")),
+    delivery: () => {
+      bindGoogleKeys($("#google-key-settings"));
+      bindAddressShortcutSettings($("#address-shortcut-settings"));
+      renderImportedDeliveryRates($("#settings-delivery-rates"));
+    },
+    connections: bindFsnConnection,
+    proposals: renderProposalTemplateSettings,
+    reference: () => renderSettingsReference($("#ref-data"), rows.filter(row => row.key.startsWith("live_"))),
+  };
+  const visited = new Set();
+  function selectPanel(key) {
+    settingsPanel = key;
+    for (const button of tabs) {
+      const active = button.dataset.settingsTab === key;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    for (const panel of panels) panel.hidden = panel.dataset.settingsPanel !== key;
+    if (!visited.has(key)) {
+      visited.add(key);
+      loadPanel[key]?.();
+    }
+  }
+  for (const button of tabs) button.onclick = () => selectPanel(button.dataset.settingsTab);
+  selectPanel(settingsPanel);
+  panels.forEach(panel => {
+    panel.onclick = async event => {
+      const button = event.target.closest("[data-save-settings]");
+      if (!button || button.disabled) return;
+      const body = {};
+      button.closest("section").querySelectorAll("[data-key]").forEach(el => {
+        body[el.dataset.key] = el.dataset.kind === "bool" ? (el.checked ? "1" : "0") : el.value;
+      });
+      button.disabled = true;
+      try {
+        const result = await jpost("/api/settings", body);
+        if (!result.ok) throw new Error("Sign in again to save settings.");
+        toast("settings saved");
+        if ("shop_name" in body) loadWorkspaceBrand();
+        if (button.id === "save-access-mode") await renderSettings();
+      }
+      catch (err) { toast(err.message, false); }
+      finally { button.disabled = false; }
+    };
+  });
+  const testReceipt = $("#test-receipt");
+  testReceipt.onclick = async () => {
+    testReceipt.disabled = true;
+    try { toast(await sendReceipt("/api/receipt/test")); }
+    catch (err) { toast(err.message, false); }
+    finally { testReceipt.disabled = false; }
+  };
+  const logo = $("#shop-logo-preview"), logoFile = $("#shop-logo-file");
+  const logoUpload = $("#shop-logo-upload"), logoRemove = $("#shop-logo-remove");
+  for (const [button, method] of [[logoUpload, "POST"], [logoRemove, "DELETE"]]) {
+    button.onclick = async () => {
+      const file = logoFile.files[0];
+      if (method === "POST" && !file) { toast("Choose a logo file.", false); return; }
+      logoUpload.disabled = logoRemove.disabled = true;
+      try {
+        const response = await fetch("/api/settings/shop-logo", {method, body: method === "POST" ? file : undefined});
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok || !result.ok) throw new Error(result.error || "Could not update the shop logo.");
+        logo.hidden = method === "DELETE";
+        if (method === "POST") logo.src = `/api/settings/shop-logo?v=${Date.now()}`;
+        else logo.removeAttribute("src");
+        logoFile.value = "";
+        loadWorkspaceBrand();
+        toast(method === "POST" ? "Logo uploaded" : "Logo removed");
+      } catch (err) { toast(err.message, false); }
+      finally { logoUpload.disabled = false; logoRemove.disabled = logo.hidden; }
+    };
+  }
+  const smtpPassword = $("#smtp-password"), passwordStatus = $("#smtp-password-status");
+  const passwordSave = $("#smtp-password-save"), passwordRemove = $("#smtp-password-remove");
+  let passwordConfigured = hasSmtpPassword;
+  for (const [button, method] of [[passwordSave, "POST"], [passwordRemove, "DELETE"]]) {
+    button.onclick = async () => {
+      passwordSave.disabled = passwordRemove.disabled = true;
+      try {
+        const result = await jpost("/api/settings/smtp-password", method === "POST" ? {password: smtpPassword.value} : {}, method);
+        if (!result.ok) throw new Error("Sign in again to update the SMTP password.");
+        smtpPassword.value = "";
+        passwordConfigured = method === "POST";
+        passwordStatus.textContent = passwordConfigured ? "Password saved" : "No password saved";
+      } catch (err) { toast(err.message, false); }
+      finally { passwordSave.disabled = false; passwordRemove.disabled = !passwordConfigured; }
+    };
+  }
+  $("#smtp-test").onclick = async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const result = await jpost("/api/settings/smtp-test", {});
+      if (!result.ok) throw new Error("Sign in again to test SMTP.");
+      toast("SMTP connection succeeded");
+    } catch (err) { toast(err.message, false); }
+    finally { button.disabled = false; }
+  };
+}
+
+async function bindFsnConnection() {
+  const form = $("#fsn-settings"), enabled = $("#fsn-enabled"), save = $("#fsn-save");
+  const status = $("#fsn-status"), test = $("#fsn-test");
+  let settings;
+
+  function update() {
+    enabled.checked = settings.enabled;
+    enabled.disabled = save.disabled = false;
+    test.disabled = !settings.enabled || !settings.configured;
+    status.textContent = !settings.enabled ? "Flower Shop Network is off."
+      : settings.configured ? `FSN ${settings.environment} token configured` : settings.message;
+  }
+
+  try {
+    settings = await jget("/api/settings/fsn");
+    if (!form.isConnected) return;
+    update();
+  } catch (err) {
+    status.textContent = err.message;
+    return;
+  }
+
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const selected = enabled.checked;
+    enabled.disabled = save.disabled = test.disabled = true;
+    try {
+      await jpost("/api/settings", {fsn_enabled: selected ? "1" : "0"});
+      settings.enabled = selected;
+      update();
+    } catch (err) {
+      update();
+      status.textContent = err.message;
+    }
+  };
+
+  test.onclick = async () => {
+    enabled.disabled = save.disabled = test.disabled = true;
+    status.textContent = "Testing the FSN connection…";
+    try {
+      const result = await jpost("/api/settings/fsn/test", {});
+      status.textContent = `FSN ${result.environment} connection succeeded.`;
+    } catch (err) {
+      status.textContent = err.message;
+    } finally {
+      enabled.disabled = save.disabled = test.disabled = false;
+    }
+  };
+}
+
+function bindAddressShortcutSettings(section) {
+  const form = section.querySelector("form");
+  const addButton = form.querySelector('button[type="submit"]');
+  const cancel = section.querySelector("#cancel-shortcut-edit");
+  const status = section.querySelector("#address-shortcut-status");
+  const list = section.querySelector("#address-shortcut-list");
+  let listRevision = 0;
+  let editing = null;
+  function edit(row) {
+    editing = row?.entity_id ?? null;
+    form.reset();
+    addButton.textContent = row ? "Save changes" : "Add shortcut";
+    cancel.hidden = !row;
+    if (!row) return;
+    const fields = savedIntakeAddress(row.full_address, {company: row.company, street: row.street,
+      city: row.city, state: row.region, postal: row.postcode});
+    for (const [name, value] of Object.entries({company: row.company, street: fields.street, city: fields.city,
+      region: fields.state, postcode: fields.postal, country: fields.country, telephone: row.telephone})) {
+      form.elements[name].value = value || "";
+    }
+    form.elements.company.focus();
+  }
+
+  async function refresh() {
+    const revision = ++listRevision;
+    const data = await jget("/api/shortcuts");
+    if (!section.isConnected || revision !== listRevision) return;
+    if (!Array.isArray(data.addresses)) throw new Error("Could not load address shortcuts.");
+    list.innerHTML = data.addresses.length ? `<div class="table-scroll"><table class="grid">
+      <thead><tr><th scope="col">Shortcut name</th><th scope="col">Address</th><th scope="col">Phone</th>
+        <th scope="col">Actions</th></tr></thead>
+      <tbody>${data.addresses.map(row => `<tr>
+        <td>${esc(row.company || "Unnamed shortcut")}</td>
+        <td>${esc(row.full_address || [row.street, row.city, row.postcode].filter(Boolean).join(", "))}</td>
+        <td>${esc(row.telephone)}</td>
+        <td><button class="mini" type="button" data-edit-shortcut="${esc(row.entity_id)}"
+          aria-label="Edit ${esc(row.company || row.full_address || "address shortcut")}">Edit</button>
+          <button class="mini" type="button" data-remove-shortcut="${esc(row.entity_id)}"
+          aria-label="Remove ${esc(row.company || row.full_address || "address shortcut")}">Remove</button></td>
+      </tr>`).join("")}</tbody></table></div>` : '<p class="sub">No address shortcuts yet.</p>';
+    list.querySelectorAll("[data-remove-shortcut]").forEach(button => {
+      button.onclick = () => change(`/api/settings/address-shortcuts/${button.dataset.removeShortcut}`, {}, "DELETE");
+    });
+    list.querySelectorAll("[data-edit-shortcut]").forEach(button => {
+      button.onclick = () => edit(data.addresses.find(row => String(row.entity_id) === button.dataset.editShortcut));
+    });
+  }
+
+  async function change(url, body, method) {
+    const controls = [...form.elements, ...list.querySelectorAll("button")];
+    controls.forEach(control => { control.disabled = true; });
+    status.textContent = "";
+    let saved = false;
+    try {
+      const result = await jpost(url, body, method);
+      if (!result.ok) throw new Error("Sign in again to update address shortcuts.");
+      saved = true;
+      if (method !== "DELETE" || url.endsWith(`/${editing}`)) edit(null);
+      status.textContent = {POST: "Address shortcut added.", PUT: "Address shortcut updated.",
+        DELETE: "Address shortcut removed."}[method];
+      await refresh();
+    } catch (err) {
+      status.textContent = saved ? "Change saved. Reopen Settings to refresh the list." : err.message;
+    } finally {
+      controls.forEach(control => { control.disabled = false; });
+    }
+  }
+
+  form.onsubmit = event => {
+    event.preventDefault();
+    const endpoint = "/api/settings/address-shortcuts";
+    change(editing === null ? endpoint : `${endpoint}/${editing}`, Object.fromEntries(new FormData(form)),
+      editing === null ? "POST" : "PUT");
+  };
+  cancel.onclick = () => edit(null);
+  refresh().catch(() => { if (listRevision === 1) list.textContent = "Could not load address shortcuts."; });
+}
+
+async function renderImportedDeliveryRates(target) {
+  const data = await jget("/api/delivery-charges").catch(() => null);
+  if (!target.isConnected) return;
+  if (!Array.isArray(data?.zip)) {
+    target.textContent = "Imported delivery rates are unavailable.";
+    return;
+  }
+  target.innerHTML = `<div class="table-scroll"><table class="grid">
+    <thead><tr><th>ZIP</th><th>Price</th><th>Cost</th><th>Tax rate</th></tr></thead>
+    <tbody>${data.zip.map(row => `<tr><td>${esc(row.dest_zip)}</td><td>${money(row.price)}</td>
+      <td>${money(row.cost)}</td><td>${esc(row.tax_rate)}</td></tr>`).join("")}</tbody></table></div>
+    <p class="sub">${(data.distance || []).length} imported distance rates</p>`;
+}
+
+async function renderSettingsReference(refData, importedSettings) {
+  const [pu, sc, ec] = await Promise.all([
+    jget("/api/pos-users").catch(() => ({})),
+    jget("/api/shortcuts").catch(() => ({})),
+    jget("/api/email-campaigns").catch(() => ({})),
+  ]);
+  if (!refData.isConnected) return;
+  refData.innerHTML = `
+    <section><h3>POS users / drivers (${(pu.rows || []).length})</h3>
+        <table class="grid"><thead><tr><th>name</th><th>email</th><th>phone</th><th>driver</th></tr></thead>
+        <tbody>${(pu.rows || []).map(u => `<tr><td>${esc(u.name)}</td><td>${esc(u.email || "")}</td><td>${esc(u.telephone || "")}</td><td>${u.is_driver_only ? "driver" : ""}</td></tr>`).join("")}</tbody></table></section>
+    <div class="cols">
+      <section><h3>Card-message shortcuts (${(sc.messages || []).length})</h3>
+        ${(sc.messages || []).map(m => `<div class="note">${esc(m.message)}</div>`).join("") || '<p class="sub">No matching records.</p>'}</section>
+      <section><h3>Product shortcuts (${(sc.products || []).length})</h3>
+        ${(sc.products || []).map(p => `<div class="note">${esc(p.description)}</div>`).join("") || '<p class="sub">No matching records.</p>'}</section>
+    </div>
+    <div class="cols">
+      <section><h3>Email campaigns (${(ec.rows || []).length})</h3>
+        ${(ec.rows || []).map(c => `<div class="note">${esc(c.name)} — ${esc(c.status)} — ${c.emails_sent} sent</div>`).join("") || '<p class="sub">No matching records.</p>'}
+        <div class="sub">Imported campaign history is read-only</div></section>
+      <section><h3>Gift cards</h3><div id="gc-panel"><div class="sub">loading…</div></div></section>
+    </div>
+    <div class="cols">
+      <section><h3>Galleries</h3><div id="gal-panel"><div class="sub">loading…</div></div></section>
+      <section><h3>Customer feedback</h3><div id="fb-panel"><div class="sub">loading…</div></div></section>
+    </div>
+    ${importedSettings.length ? `<section><details><summary>Imported settings</summary>
+      ${importedSettings.map(settingField).join("")}<div class="bar"><button type="button" data-save-settings>
+        Save imported settings</button></div></details></section>` : ""}`;
+  renderGiftCardsPanel();
+  renderGalleriesPanel();
+  renderFeedbackPanel();
+}
+
+async function renderGiftCardsPanel() {
+  const d = await jget("/api/gift-cards").catch(() => ({rows: []}));
+  const gc = $("#gc-panel");
+  if (!gc) return;
+  gc.innerHTML = `
+    <table class="grid"><thead><tr><th>code</th><th>amount</th><th>balance</th><th>recipient</th><th>status</th><th>redeem</th></tr></thead>
+    <tbody>${(d.rows || []).map(r => `<tr>
+      <td>${esc(r.code)}</td><td class="num">${money(r.amount)}</td><td class="num">${money(r.balance)}</td><td>${esc(r.recipient || "")}</td><td>${esc(r.status)}</td>
+      <td><button class="mini gc-redeem" data-gid="${r.id}" data-balance="${r.balance}">redeem</button></td></tr>`).join("")}</tbody></table>
+    <div class="bar"><input id="gc-code" placeholder="code (blank = auto)" style="flex:1">
+      <input id="gc-amount" type="number" step="0.01" placeholder="amount *">
+      <input id="gc-recipient" placeholder="recipient" style="flex:1">
+      <button id="gc-issue">issue</button></div>`;
+  gc.querySelectorAll(".gc-redeem").forEach(b => b.onclick = async () => {
+    const amt = prompt("redeem amount:", "");
+    if (!amt) return;
+    try { const r = await jpost(`/api/gift-cards/${b.dataset.gid}/redeem`, {amount: amt});
+      toast("redeemed — balance " + money(r.balance)); renderGiftCardsPanel();
+    } catch (err) { toast(err.message, false); }
+  });
+  $("#gc-issue").onclick = async () => {
+    const body = {code: $("#gc-code").value.trim() || null, amount: $("#gc-amount").value,
+                  recipient: $("#gc-recipient").value.trim()};
+    try { await jpost("/api/gift-cards", body); toast("gift card issued"); renderGiftCardsPanel(); }
+    catch (err) { toast(err.message, false); }
+  };
+}
+async function renderGalleriesPanel() {
+  const d = await jget("/api/galleries").catch(() => ({rows: []}));
+  const gal = $("#gal-panel");
+  if (!gal) return;
+  const galleries = d.rows || [];
+  gal.innerHTML = (galleries.map(g => `
+    <div class="note"><b>${esc(g.name)}</b>${g.description ? " — " + esc(g.description) : ""}
+      <div class="bar" id="gal-imgs-${g.id}"><span class="sub">loading images…</span></div>
+      <div class="bar"><input type="file" id="gal-up-${g.id}" multiple accept="image/*" style="flex:1">
+        <button class="mini gal-up-btn" data-gid="${g.id}">upload</button></div></div>`).join(""))
+    + `<div class="bar"><input id="gal-name" placeholder="gallery name *" style="flex:1">
+       <input id="gal-desc" placeholder="description" style="flex:1">
+       <button id="gal-add">add</button></div>`;
+  for (const g of galleries) {
+    jget(`/api/galleries/${g.id}/images`).then(imgs => {
+      const el = $(`#gal-imgs-${g.id}`);
+      if (el) el.innerHTML = (imgs.rows || []).length
+        ? (imgs.rows.map(im => `<img src="/api/gallery-image/${im.id}" style="max-height:80px;max-width:80px;margin:2px" alt="${esc(im.name)}">`).join(""))
+        : '<span class="sub">no images</span>';
+    }).catch(() => {});
+    const btn = $(`#gal-up-${g.id}`);
+    if (btn) btn.previousElementSibling && null;  // no-op guard
+    const upBtn = document.querySelector(`.gal-up-btn[data-gid="${g.id}"]`);
+    if (upBtn) upBtn.onclick = async () => {
+      const inp = document.getElementById(`gal-up-${g.id}`);
+      if (!inp.files.length) { toast("choose image(s) first", false); return; }
+      const fd = new FormData();
+      for (const f of inp.files) fd.append("file", f);
+      const r = await fetch(`/api/galleries/${g.id}/images`, {method: "POST", body: fd, credentials: "same-origin"});
+      if (r.ok) { toast("images uploaded"); renderGalleriesPanel(); }
+      else toast("upload failed", false);
+    };
+    const addBtn = document.getElementById("gal-add");
+    if (addBtn) addBtn.onclick = () => {};
+  }
+  $("#gal-add").onclick = async () => {
+    const body = {name: $("#gal-name").value.trim(), description: $("#gal-desc").value.trim()};
+    try { await jpost("/api/galleries", body); toast("gallery added"); renderGalleriesPanel(); }
+    catch (err) { toast(err.message, false); }
+  };
+}
+async function renderFeedbackPanel() {
+  const d = await jget("/api/feedback").catch(() => ({rows: []}));
+  const fb = $("#fb-panel");
+  if (!fb) return;
+  fb.innerHTML = `
+    <table class="grid"><thead><tr><th>customer</th><th>message</th><th>status</th></tr></thead>
+    <tbody>${(d.rows || []).map(r => `<tr><td>${esc(r.customer_name || "")}</td><td>${esc(r.message)}</td><td>${esc(r.status)}</td></tr>`).join("")}</tbody></table>
+    <div class="bar"><input id="fb-name" placeholder="customer name" style="flex:1">
+      <input id="fb-msg" placeholder="message *" style="flex:2">
+      <button id="fb-add">add</button></div>`;
+  $("#fb-add").onclick = async () => {
+    const body = {customer_name: $("#fb-name").value.trim(), message: $("#fb-msg").value.trim()};
+    try { await jpost("/api/feedback", body); toast("feedback added"); renderFeedbackPanel(); }
+    catch (err) { toast(err.message, false); }
+  };
+}
+
+/* ---------- misc wiring ---------- */
+function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
+$("#global-search").addEventListener("submit", event => {
+  event.preventDefault();
+  const query = $("#q").value.trim();
+  if (query.length >= 2) renderGlobalSearch(query);
+});
+$("#q").addEventListener("input", debounce(event => {
+  if (document.body.dataset.page !== "orders") return;
+  state.q = event.target.value;
+  state.page = 1;
+  loadOrders();
+}, 350));
+async function renderGlobalSearch(q) {
+  state.tab = "search";
+  setWorkspace("search");
+  $("#view").innerHTML = '<p class="loading">Searching…</p>';
+  const target = $("#view").firstElementChild;
+  let d;
+  try {
+    d = await jget("/api/search?q=" + encodeURIComponent(q));
+    if (!d.orders) throw new Error(d.error || "Search is unavailable.");
+  } catch (error) {
+    if (target.isConnected) target.textContent = error.message;
+    return;
+  }
+  if (!target.isConnected) return;
+  const orderRows = d.orders.map(o => `<tr data-eid="${o.entity_id}">
+      <td class="num">${esc(o.increment_id)}</td><td>${esc(o.detail_status)}</td>
+      <td>${esc(dateTimeLabel(o.created_at, o.source === "clone"))}</td><td class="num">${financeMoney(o.grand_total)}</td>
+      <td class="sub">${esc(o.snippet || "")}</td></tr>`).join("");
+  const custRows = d.customers.map(c => `<tr data-cid="${c.customer_id}">
+      <td>${esc(c.name)}</td><td>${esc(c.email || "")}</td><td>${esc(c.phone || "")}</td></tr>`).join("");
+  const prodRows = d.products.map(p => `<tr>
+      <td>${esc(p.name)}</td><td>${esc(p.sku || "")}</td><td>${esc(p.category || "")}</td>
+      <td class="num">${money(p.price)}</td></tr>`).join("");
+  $("#view").innerHTML = `
+    ${pageHeading(`Search: “${esc(q)}”`)}
+    <section><h3>Orders (${d.orders.length})</h3>
+      ${orderRows ? searchTable(["Order", "Status", "Order date", "Total", "Card message"], orderRows) : '<p class="sub">No matching orders.</p>'}</section>
+    <section><h3>Customers (${d.customers.length})</h3>
+      ${custRows ? searchTable(["Customer", "Email", "Phone"], custRows) : '<p class="sub">No matching customers.</p>'}</section>
+    <section><h3>Catalog (${d.products.length})</h3>
+      ${prodRows ? searchTable(["Product", "SKU", "Category", "Price"], prodRows) : '<p class="sub">No matching products.</p>'}</section>`;
+  $("#view").querySelectorAll("tr[data-eid]").forEach(tr => tr.onclick = () => openOrder(tr.dataset.eid));
+  $("#view").querySelectorAll("tr[data-cid]").forEach(tr => tr.onclick = () => renderCustomerDetail(tr.dataset.cid));
+}
+function searchTable(columns, rows) {
+  return `<div class="table-scroll"><table class="grid"><thead><tr>${columns.map(label =>
+    `<th scope="col">${esc(label)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+document.addEventListener("keydown", e => {
+  if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); $("#q").focus(); }
+  if (e.key === "Escape" && $("#sidebar").classList.contains("is-open")) { setMenu(false); $("#menu-toggle").focus(); }
+});
+for (const [id, key] of [["#f-status", "status"], ["#f-type", "type"], ["#f-channel", "channel"],
+    ["#f-employee", "employee"], ["#f-designer", "designer"], ["#f-from", "date_from"], ["#f-to", "date_to"]]) {
+  $(id).addEventListener("change", e => {
+    state.filters[key] = e.target.value; state.page = 1; loadOrders();
+  });
+}
+$("#f-clear").onclick = () => {
+  state.filters = {}; state.q = ""; $("#q").value = "";
+  for (const id of ["#f-status", "#f-type", "#f-channel", "#f-employee", "#f-designer", "#f-from", "#f-to"])
+    $(id).value = "";
+  state.page = 1; loadOrders();
+};
+startStaffWorkspace().catch(error => {
+  $("#view").textContent = error.message;
+});
+
+terminalPrint.start();

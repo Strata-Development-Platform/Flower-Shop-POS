@@ -1,0 +1,57 @@
+@page { size: legal landscape; margin: 0; }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #edf1ee; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; padding: 16px 24px; background: white; }
+.toolbar h1 { margin: 0; font-size: 1.25rem; }
+.toolbar p { margin: 4px 0 0; font-size: .9rem; }
+.toolbar button { padding: 8px 16px; border: 0; border-radius: 6px; background: #28664f; color: white; font: inherit; cursor: pointer; }
+.toolbar button:disabled { opacity: .55; cursor: default; }
+.toolbar a { color: #245a48; }
+#ticket-warning { flex: 0 0 100%; color: #922b17; }
+.print-fit-warning { display: none; }
+.sheet { position: relative; width: 14in; height: 8.5in; overflow: hidden; margin: 24px auto; background: white; color: black; box-shadow: 0 1px 8px #1b2f2633; }
+.registration { position: absolute; width: 100%; height: 100%; }
+.panel { position: absolute; overflow: hidden; overflow-wrap: anywhere; font-family: var(--shop-font, Arial, sans-serif); font-size: var(--shop-size, 12pt); line-height: 1.22; }
+.address, .acknowledgment, .enclosure { top: .24in; height: 3.06in; }
+.address { left: 1.225in; width: 3.24in; }
+.acknowledgment { left: 6.11in; width: 3.05in; font-family: var(--ack-font, 'Times New Roman', serif); font-size: var(--ack-size, 14pt); }
+.enclosure { left: 9.37in; width: 3.38in; font-family: var(--message-font, 'Times New Roman', serif); font-size: var(--message-size, 20pt); }
+.address, .acknowledgment, .enclosure { display: flex; flex-direction: column; padding: .12in; text-align: center; }
+.card-content { flex: none; min-width: 0; margin-block: auto; }
+.shop-logo { display: block; height: var(--logo-height, 13mm); width: 100%; object-fit: contain; object-position: center; margin-bottom: .05in; }
+.shop-name { font-weight: bold; }
+.return-address { font-size: .9em; line-height: 1.18; }
+.ack-imprint { margin-bottom: .15in; font-size: .76em; line-height: 1.18; }
+.destination { margin-top: .28in; font-size: 1.14em; line-height: 1.27; }
+.store, .driver { top: 3.62in; height: 4.55in; }
+.store { left: .32in; width: 8.75in; }
+.driver { left: 9.6in; width: 4in; }
+.driver-details { height: calc(100% - .55in); overflow: hidden; }
+.lines { white-space: pre-wrap; }
+.contacts { display: flex; gap: .2in; }
+.contacts > div { flex: 1; min-width: 0; }
+.panel h2, .panel h3, .panel p { margin: 0 0 .045in; }
+.panel h2 { font-size: 1.2em; }
+.panel h3 { margin-top: .065in; font-size: 1em; }
+.panel table { width: 100%; margin-top: .08in; border-collapse: collapse; text-align: left; }
+.panel th, .panel td { border-bottom: 1px solid #bbb; padding: .02in .035in; }
+.panel th { font-size: .88em; }
+.panel th:first-child { width: .5in; }
+.panel th:nth-child(n+4), .panel td:nth-child(n+4) { width: 1in; text-align: right; }
+.panel td small { display: block; }
+.panel .charges { margin-top: .055in; text-align: right; }
+.panel .totals { width: auto; margin-top: .045in; font-weight: bold; }
+.shop-notes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .2in; }
+.shop-notes > :only-child { grid-column: 1 / -1; }
+.signature { position: absolute; bottom: .1in; left: 0; width: 3in; padding-top: .04in; border-top: 1px solid black; text-align: center; }
+.calibration .panel { outline: 1px dashed #777; outline-offset: -1px; }
+@media print {
+  html, body { width: 14in; height: 8.5in; background: white; }
+  .toolbar { display: none; }
+  .sheet { margin: 0; box-shadow: none; break-inside: avoid; }
+  .ticket-overflow .sheet { display: none; }
+  .ticket-overflow .print-fit-warning { display: block; margin: .35in; }
+}
+
+.contact-address { font-style: normal; overflow-wrap: anywhere; }

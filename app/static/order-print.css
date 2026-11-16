@@ -1,0 +1,81 @@
+@page { size: letter portrait; margin: .55in .62in; }
+* { box-sizing: border-box; }
+body { margin: 0; color: #202825; background: #edf0ed; font: 10.5pt/1.45 "Inter", Arial, sans-serif; }
+.print-toolbar { max-width: 8.5in; margin: 1rem auto; padding: 0 1rem; text-align: right; }
+.print-toolbar button { background: #225342; color: white; border: 0; border-radius: 5px; padding: .5rem .85rem; font: inherit; cursor: pointer; }
+.print-sheet { max-width: 8.5in; min-height: 10in; margin: 0 auto 2rem; padding: .55in .62in; background: white; box-shadow: 0 3px 14px #22392e20; }
+.masthead { display: table; width: 100%; table-layout: fixed; border-bottom: 2px solid #225342; padding-bottom: 15pt; }
+.imprint, .document-heading { display: table-cell; vertical-align: top; }
+.imprint { padding-right: 14pt; overflow-wrap: anywhere; }
+.shop-logo { display: block; max-width: 1.65in; max-height: .7in; object-fit: contain; margin-bottom: 7pt; }
+.shop-name { font-size: 13pt; font-weight: 700; margin-bottom: 3pt; }
+.document-heading { text-align: right; }
+h1 { margin: 0; color: #225342; font: bold 29pt/1.06 Georgia, serif; }
+.reference { margin: 4pt 0 8pt; font-weight: 700; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.details { margin: 0; }
+.details div { margin: 1pt 0; }
+.details dt, .details dd { display: inline; margin: 0; }
+.details dt { color: #4c5954; margin-right: 5pt; }
+.details dd { overflow-wrap: anywhere; }
+.contacts { display: flex; gap: 16pt; margin: 15pt 0; align-items: flex-start; }
+.contacts > * { flex: 1; min-width: 0; }
+.contacts:empty { display: none; }
+.text-block { margin: 12pt 0 0; border-left: 1pt solid #b6c6bd; padding: 2pt 0 2pt 9pt; }
+.contacts .text-block { margin: 0; }
+h2 { color: #273c32; font-size: 9pt; letter-spacing: .045em; text-transform: uppercase; margin: 0 0 3pt; }
+p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+table { width: 100%; border-collapse: collapse; table-layout: fixed; margin: 14pt 0 0; }
+thead { display: table-header-group; }
+th, td { padding: 6pt 5pt; border-bottom: 1px solid #cdd7d1; vertical-align: top; overflow-wrap: anywhere; }
+th { color: #273c32; border-top: 1px solid #9db0a5; text-align: left; font-size: 9pt; background: #eef3ef; }
+td small { display: block; color: #4c5954; font-size: 9pt; margin-top: 2pt; }
+.document-body { margin-top: 12pt; }
+.number { text-align: right; font-variant-numeric: tabular-nums; }
+.invoice th.item { width: 45%; }
+.invoice th:nth-child(2), .workorder th:nth-child(2) { width: 9%; }
+.invoice-totals { width: 55%; max-width: 3.1in; margin: 13pt 0 0 auto; font-variant-numeric: tabular-nums; }
+.invoice-totals div { display: flex; justify-content: space-between; gap: 10pt; padding: 3pt 5pt; }
+.invoice-totals dd { margin: 0; text-align: right; }
+.invoice-totals .total { font-weight: 700; border-top: 1px solid #9db0a5; }
+.invoice-totals .balance { font-size: 13pt; font-weight: 700; border-top: 2px solid #225342; margin-top: 4pt; }
+@media screen and (max-width: 580px) {
+  .print-sheet { padding: 1rem; }
+  .masthead { padding-bottom: .65rem; }
+  h1 { font-size: 22pt; }
+  .invoice-totals { width: 100%; }
+}
+@media print {
+  body { background: white; }
+  .print-toolbar { display: none; }
+  .print-sheet { padding: 0; max-width: none; min-height: 0; margin: 0; box-shadow: none; }
+  .masthead, .contacts, .invoice-totals, tr { break-inside: avoid; }
+  h2 { break-after: avoid; }
+}
+
+/* US Letter, top panel facing the front of a #10 double-window envelope.
+   At 100% scale, measured from the Letter sheet's top-left:
+   return address 0.62in left / 0.72in down, customer 1.04in left / 2.59in down. */
+.print-toolbar span { float: left; text-align: left; padding: .45rem 0; }
+.statement-header { position: relative; height: 2.85in; border-bottom: 2px solid #225342; }
+.statement-header address { position: absolute; font: normal 9.5pt/1.15 Arial, sans-serif; overflow-wrap: anywhere; }
+.return-address { top: .17in; left: 0; width: 2.68in; }
+.mailing-address { top: 2.04in; left: .42in; width: 3.8in; }
+.statement-header .document-heading { display: block; width: 2.55in; margin-left: auto; padding-top: .11in; }
+.statement-header .shop-logo { margin-left: auto; }
+.statement-balance { margin: 10pt 0 3pt; }
+.statement-balance span, .statement-balance strong { display: block; }
+.statement-balance strong { font-size: 19pt; color: #225342; font-variant-numeric: tabular-nums; }
+.amount-enclosed span { display: inline-block; width: .85in; border-bottom: 1px solid #9db0a5; }
+.statement-lines th:first-child { width: 20%; }
+.statement-lines th:nth-child(3), .statement-lines th:nth-child(4) { width: 16%; }
+.statement-lines .statement-total th, .statement-lines .statement-total td { border-top: 2px solid #225342; font-weight: 700; }
+.statement-lines .statement-total th { text-align: right; }
+@media screen and (max-width: 580px) {
+  .statement-header { height: auto; padding-bottom: .8rem; display: flex; flex-direction: column; gap: .8rem; }
+  .statement-header address { position: static; width: auto; }
+  .statement-header .document-heading { order: -1; margin: 0; width: auto; text-align: left; }
+  .statement-header .shop-logo { margin-left: 0; }
+}
+@media print { .statement-header { break-inside: avoid; } }
+
+.contact-address { font-style: normal; overflow-wrap: anywhere; }

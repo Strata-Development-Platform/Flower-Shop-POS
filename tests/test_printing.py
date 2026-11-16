@@ -1,0 +1,217 @@
+import sqlite3
+import subprocess
+import unittest
+from io import BytesIO
+from unittest.mock import patch
+
+from PIL import Image
+
+from app import order_prints, order_ticket, print_contacts, proposal_contracts, receipt_printing as receipt
+
+
+class PrintingTest(unittest.TestCase):
+    def setUp(self):
+        self.settings = {"receipt_mode": "network", "receipt_address": "192.168.0.12", "receipt_width": "58",
+                         "receipt_drawer": "pin2", "receipt_cut": "1", "shop_name": "Fixture Florist"}
+        self.printer = receipt.configuration(self.settings)
+        self.order = {
+            "entity_id": 1, "increment_id": "1000", "payment_method": "cash", "subtotal": 50,
+            "recipient_text": "Sample Recipient\n100 Example Lane", "card_message": "Hello <friend>\nSee you soon!",
+            "delivery_instructions": "Ring once.", "delivery_date": "2026-11-15",
+            "items": [{"qty": 1, "name": "Example \x1bp bouquet", "subtotal": 50},
+                      {"qty": 1, "name": "Voided flowers", "voided": True, "subtotal": 200}],
+            "financial": {"tax": 3.50, "invoice_total": 53.50, "paid": 50, "refund": None, "due": 3.50},
+        }
+
+    def test_formats_amounts_and_restricts_pulse_to_the_original(self):
+        pulse = b"\x1bp\x00\x32\xfa"
+        original = receipt.format_receipt(self.printer, self.settings, self.order, cash_drawer=True)
+        self.assertTrue(original.endswith(b"\x1dVB\x03" + pulse))
+        self.assertEqual(original.count(b"\x1bp"), 1)
+        self.assertIn(b"Payment method: Cash", original)
+        self.assertIn(b"Total                     $53.50", original)
+        self.assertNotIn(b"Voided flowers", original)
+        for options in ({}, {"copy": True, "cash_drawer": True}):
+            payload = receipt.format_receipt(self.printer, self.settings, self.order, **options)
+            self.assertNotIn(b"\x1bp", payload)
+        test = receipt.format_receipt(self.printer, self.settings, cash_drawer=True)
+        self.assertIn(b"TEST RECEIPT", test)
+        self.assertNotIn(b"\x1bp", test)
+
+    def test_browser_receipts_use_posted_amounts_and_shared_branding(self):
+        order = {**self.order, "financial": {**self.order["financial"], "kind": "Invoice",
+                                             "business_date": "2026-11-12", "delivery_date": "2026-11-15"},
+                 "items": [{"name": "<Sample arrangement>", "qty": 1, "row_total": 50},
+                           {"name": "Voided flowers", "voided": True}]}
+        settings = {**self.settings, "has_shop_logo": True}
+        html = receipt.browser_receipt(settings, order=order)
+        self.assertIn("max-width:58mm", html)
+        self.assertIn("/api/settings/shop-logo", html)
+        self.assertIn("&lt;Sample arrangement&gt;", html)
+        self.assertIn("$53.50", html)
+        self.assertNotIn("Voided flowers", html)
+        record = receipt.browser_receipt(settings, activity={"customer_name": "Example buyer",
+                                         "payment_date": "2026-11-12", "increment_id": "1000",
+                                         "method": "Check", "amount_cents": 2500})
+        self.assertIn("Amount applied to this invoice</th><td>$25.00", record)
+        self.assertNotIn("Total payment", record)
+
+    def test_printer_configuration_requires_local_address_or_safe_queue(self):
+        self.assertFalse(receipt.enabled({}))
+        for address in ("169.254.169.254", "127.0.0.1", "8.8.8.8", "host.example", "192.168.0.12:9100"):
+            with self.assertRaises(ValueError):
+                receipt.configuration({**self.settings, "receipt_address": address})
+        with self.assertRaises(ValueError):
+            receipt.configuration({"receipt_mode": "cups", "receipt_queue": "-bad argument"})
+
+    def test_thermal_receipt_renders_the_uploaded_logo_without_changing_drawer_rules(self):
+        logo = BytesIO()
+        Image.new("RGBA", (400, 100), "black").save(logo, format="PNG")
+        payload = receipt.format_receipt(self.printer, self.settings, self.order, copy=True, logo=logo.getvalue())
+        self.assertIn(b"\x1ba\x01\x1dv0\x00\x20\x00\x40\x00", payload)
+        self.assertIn(b"PAYMENT RECEIPT COPY", payload)
+        self.assertNotIn(b"\x1bp", payload)
+        self.assertEqual(receipt.logo_commands(b"invalid", self.printer.columns), b"")
+
+    def test_distinguishes_connection_error_from_possible_send(self):
+        with patch.object(receipt.socket, "create_connection", side_effect=ConnectionRefusedError):
+            with self.assertRaises(receipt.PrinterError) as error:
+                receipt.send(self.printer, b"receipt")
+            self.assertFalse(error.exception.uncertain)
+        with patch.object(receipt.socket, "create_connection") as connect:
+            connect.return_value.sendall.side_effect = TimeoutError
+            with self.assertRaises(receipt.PrinterError) as error:
+                receipt.send(self.printer, b"receipt")
+            self.assertTrue(error.exception.uncertain)
+            connect.assert_called_once_with(("192.168.0.12", 9100), timeout=receipt.TIMEOUT)
+
+    def test_passes_esc_pos_bytes_to_cups(self):
+        printer = receipt.configuration({"receipt_mode": "cups", "receipt_queue": "Counter_Thermal"})
+        with patch.object(receipt.subprocess, "run") as run:
+            receipt.send(printer, b"\x1b@test")
+            args, kwargs = run.call_args
+            self.assertEqual(args[0][:5], ["lp", "-d", "Counter_Thermal", "-o", "raw"])
+            self.assertEqual(kwargs["input"], b"\x1b@test")
+            run.side_effect = subprocess.TimeoutExpired(args[0], receipt.TIMEOUT)
+            with self.assertRaises(receipt.PrinterError) as error:
+                receipt.send(printer, b"receipt")
+            self.assertTrue(error.exception.uncertain)
+
+    def test_receipt_intent_is_additive_for_existing_databases(self):
+        with sqlite3.connect(":memory:") as con:
+            con.execute("CREATE TABLE orders(entity_id INTEGER PRIMARY KEY)")
+            con.execute("INSERT INTO orders VALUES (1), (2)")
+            self.assertIsNone(receipt.status(con, 1))
+            receipt.create_intent(con, 2)
+            self.assertIsNone(receipt.status(con, 1))
+            self.assertEqual(receipt.status(con, 2), "pending")
+
+    def test_ticket_keeps_prices_off_enclosure_and_driver_slip(self):
+        html = order_ticket.render(self.order, {**self.settings, "ticket_offset_x_mm": "2", "ticket_offset_y_mm": "-3"})
+        self.assertIn("left:2mm;top:-3mm", html)
+        self.assertIn("Legal · Landscape · 100%", html)
+        self.assertIn("Delivery signature", html)
+        self.assertIn("$53.50", html)
+        enclosure = html.split('aria-label="Enclosure card"', 1)[1].split("</section>", 1)[0]
+        driver = html.split('class="panel driver"', 1)[1].split("</section>", 1)[0]
+        self.assertIn("Hello &lt;friend&gt;\nSee you soon!", enclosure)
+        self.assertIn("100 Example Lane", driver)
+        self.assertIn("Ring once.", driver)
+        self.assertNotIn("$", enclosure + driver)
+        self.assertNotIn("Voided flowers", html)
+        with self.assertRaises(ValueError):
+            order_ticket.validate_settings({"ticket_offset_x_mm": "8"})
+
+    def test_ticket_has_larger_defaults_and_formats_top_card_addresses(self):
+        settings = {**self.settings, "shop_addr1": "12 Shop Lane, Example, SC, 29115",
+                    "shop_phone": "Phone: 803-555-0100", "shop_website": "shop.example.test"}
+        order = {**self.order, "sympathy_acknowledgment": "Jordan Example\nWillow Home & Co.\n"
+                 "42 Example Lane, Example, SC 29115\n\nHome: (803) 555-0123 / 803-555-0145 (Cell)\n"
+                 "+1 803-555-0160 ext. 2 - Work\n803-555-0180 803-555-0190"}
+        ticket = order_ticket.render(order, settings)
+        for expected in ("--shop-size:12pt", "--ack-size:14pt", "--message-size:20pt", "/static/order-ticket.js"):
+            self.assertIn(expected, ticket)
+        envelope = ticket.split('class="panel address"')[1].split("</section>")[0]
+        ack = ticket.split('class="panel acknowledgment"')[1].split("</section>")[0]
+        self.assertIn('<div class="card-content"><div class="return-address">', envelope)
+        self.assertIn("<div>12 Shop Lane</div><div>Example, SC 29115</div>", envelope)
+        self.assertNotIn("803-555-0100", envelope)
+        self.assertNotIn("shop.example.test", envelope)
+        self.assertNotIn("<h2>", ack)
+        self.assertIn("<div>803-555-0100</div>", ack)
+        self.assertIn("Jordan Example\nWillow Home &amp; Co.\n42 Example Lane\nExample, SC 29115\n\n"
+                      "(803) 555-0123\n803-555-0145\n+1 803-555-0160 ext. 2\n803-555-0180\n803-555-0190", ack)
+
+    def test_imported_contact_breaks_are_used_across_order_prints(self):
+        recipient = ["Taylor Example", "Magnolia & Sons", "55 Venue Avenue", "Suite 4",
+                     "Example, SC 29115", "United States", "803-555-0145"]
+        sender = ["Jordan Example", "Willow & Co.", "12 Shop Lane", "Example, SC 29115",
+                  "4111-1111-1111-1111 01-30 123"]
+        order = {**self.order, "source": "archive", "billing_name": "Jordan Example Willow & Co.",
+                 "shipping_name": "Taylor Example", "billing_addr_raw": "12 Shop Lane, Example, SC, 29115",
+                 "shipping_addr_raw": "55 Venue Avenue\nSuite 4, Example, SC, 29115",
+                 "sender_text": " ".join([*sender[:-1], "sender@example.test", sender[-1]]), "sender_lines": sender,
+                 "sender_email": "sender@example.test", "recipient_text": " ".join(recipient),
+                 "recipient_lines": recipient}
+        ticket = order_ticket.render(order, self.settings)
+        address = ticket.split('class="contact-address destination">', 1)[1].split("</address>", 1)[0]
+        self.assertEqual(address, "Taylor Example<br>Magnolia &amp; Sons<br>55 Venue Avenue<br>Suite 4<br>Example, SC 29115")
+        self.assertIn("Example, SC 29115<br>803-555-0145", ticket)
+        self.assertIn("Jordan Example<br>Willow &amp; Co.<br>12 Shop Lane", ticket)
+        self.assertIn("sender@example.test", ticket)
+        self.assertNotIn("4111", ticket)
+        for view in ("invoice", "workorder"):
+            html = order_prints.render(order, self.settings, view, show_sender=True)
+            self.assertIn(address, html)
+            self.assertIn("Jordan Example<br>Willow &amp; Co.<br>12 Shop Lane", html)
+            self.assertNotIn("4111", html)
+
+    def test_address_fallbacks_preserve_edits_and_split_known_company(self):
+        order = {"shipping_name": "Taylor Example", "shipping_addr_raw": "55 Venue Avenue,Example,South Carolina,29115",
+                 "recipient_text": "Updated Recipient\nNew Chapel\n8 New Road", "recipient_lines": ["Old Recipient"]}
+        self.assertEqual(print_contacts.order_contact(order, "recipient").postal,
+                         ("Updated Recipient", "New Chapel", "8 New Road"))
+        order["recipient_text"] = "Taylor Example Magnolia Chapel 55 Venue Avenue,Example,South Carolina,29115"
+        self.assertEqual(print_contacts.order_contact(order, "recipient").postal,
+                         ("Taylor Example", "Magnolia Chapel", "55 Venue Avenue", "Example, South Carolina 29115"))
+        contact = print_contacts.profile_contact("Jordan Example, Willow & Co.", "Willow & Co.",
+                                                 "Willow & Co.<br>12 Shop Lane<br>Example, SC 29115",
+                                                 company_first=True)
+        self.assertEqual(contact.postal, ("Willow & Co.", "Jordan Example", "12 Shop Lane", "Example, SC 29115"))
+
+    def test_proposal_print_separates_customer_business_and_address(self):
+        proposal = {"title": "Sample event", "entity_id": 1, "source": "clone"}
+        contract = {"customer": {"name": "Jordan Example", "company": "Willow & Co.",
+                                 "address": "12 Shop Lane,Example,SC,29115", "email": "buyer@example.test"}}
+        html = proposal_contracts.render(proposal, contract, [], [], self.settings)
+        self.assertIn("Jordan Example<br>Willow &amp; Co.<br>12 Shop Lane<br>Example, SC 29115<br>buyer@example.test", html)
+
+    def test_configured_brand_and_each_card_are_printed_in_their_own_panel(self):
+        order = {**self.order, "order_date_disp": "2026-11-10", "payment_method_print": "Cash",
+                 "sympathy_acknowledgment": "Acknowledge <sender>\n42 Example Lane",
+                 "items": [{"qty": 2, "name": "Lilies", "category": "Sympathy", "price": 25,
+                            "tax": 3.50, "row_total": 53.50}]}
+        html = order_ticket.render(order, {**self.settings, "shop_website": "shop.example.test", "has_shop_logo": True,
+                                           "ticket_shop_size": "11", "ticket_ack_font": "georgia", "ticket_message_size": "16"})
+        self.assertIn("--ack-font:Georgia, serif", html)
+        self.assertIn("--shop-size:11pt", html)
+        self.assertIn("--message-size:16pt", html)
+        ack = html.split('class="panel acknowledgment"')[1].split("</section>")[0]
+        message = html.split('class="panel enclosure"')[1].split("</section>")[0]
+        store = html.split('class="panel store"')[1].split("</section>")[0]
+        self.assertIn("/api/settings/shop-logo", ack)
+        self.assertIn("shop.example.test", ack)
+        self.assertIn("Acknowledge &lt;sender&gt;\n42 Example Lane", ack)
+        self.assertNotIn("Hello", ack)
+        self.assertNotIn("Example Lane", message)
+        self.assertIn("Hello &lt;friend&gt;", message)
+        self.assertIn("<td>2</td><td>Lilies</td><td>Sympathy</td><td>$25.00</td><td>$3.50</td><td>$53.50</td>", store)
+        self.assertIn("Ordered</b> 2026-11-10", store)
+        self.assertIn("Delivery / pickup</b> 2026-11-15", store)
+        self.assertIn("Payment method</b> Cash", store)
+        with self.assertRaises(ValueError):
+            order_ticket.validate_settings({"ticket_shop_font": "sans-serif;display:none"})
+
+
+if __name__ == "__main__":
+    unittest.main()

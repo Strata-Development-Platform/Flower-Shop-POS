@@ -1,0 +1,49 @@
+name: Tests
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt httpx
+      - run: python -m pip check
+      - run: python -m unittest discover -s tests
+      - run: |
+          node --check app/static/app.js
+          node --check app/static/terminal-print.js
+      - name: Build clean distribution
+        run: |
+          python -m src.package_clean . "$RUNNER_TEMP/flower-shop-pos.zip"
+          python -m zipfile -t "$RUNNER_TEMP/flower-shop-pos.zip"
+          mkdir "$RUNNER_TEMP/unpacked"
+          python -m zipfile -e "$RUNNER_TEMP/flower-shop-pos.zip" "$RUNNER_TEMP/unpacked"
+          python "$RUNNER_TEMP/unpacked/install.py" "$RUNNER_TEMP/practice" --mode sample
+          test -x "$RUNNER_TEMP/practice/run-pos"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flower-shop-pos-clean
+          path: ${{ runner.temp }}/flower-shop-pos.zip
+  windows-connector:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Build Windows connector installer
+        shell: pwsh
+        run: |
+          $staging = Join-Path $env:RUNNER_TEMP 'print-connector'
+          dotnet publish print-connector/FlowerShopPrintConnector.csproj -c Release -r win-x64 --self-contained true -o "$staging/app"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item print-connector/Install.cmd "$staging/Install.cmd"
+          Compress-Archive -Path "$staging/*" -DestinationPath "$env:RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flower-shop-pos-windows-print-connector
+          path: ${{ runner.temp }}/Flower-Shop-POS-Print-Connector.zip

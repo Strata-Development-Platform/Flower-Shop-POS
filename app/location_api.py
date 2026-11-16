@@ -1,0 +1,1001 @@
+"""Location administration and operations that have their own permission boundaries."""
+from contextlib import closing
+from decimal import Decimal
+from hashlib import sha256
+import json
+import re
+import sqlite3
+
+from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+if __package__:
+    from . import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
+else:
+    import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
+
+
+def error(message, status=400):
+    return JSONResponse({"error": message}, status)
+
+
+def install(pos):
+    app = pos.app
+
+    def audit(con, table, row, field, old, new):
+        pos.audit(con, table, row, field, old, new)
+
+    def user():
+        return staff.CURRENT.get()
+
+    async def data(request):
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(400, "Send a valid JSON object.") from None
+        if not isinstance(body, dict):
+            raise HTTPException(400, "Send an object.")
+        return body
+
+    @app.get("/api/staff/session")
+    async def staff_session_info(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        u = user()
+        with closing(pos.get_db()) as con:
+            locations = staff.available_locations(con, u.id, u.company_role)
+            display = staff.display_preferences(con, u.id)
+            registers = [dict(row) for row in con.execute("SELECT id,name FROM registers WHERE location_id=? AND active=1 ORDER BY id", (u.location,))]
+        permissions = sorted(permission for permission in set().union(*staff.ROLE_PERMISSIONS.values(), staff.EXTRA_PERMISSIONS)
+                             if u.allows(permission))
+        return {"name": u.name, "admin": u.admin, "owner": u.company_role == "owner", "location": u.location,
+                "locations": locations, "register": u.register, "registers": registers, "permissions": permissions, "company_reports": u.admin or u.company_role == "bookkeeper",
+                "display": display}
+
+    @app.post("/api/staff/display")
+    async def save_display_preferences(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await data(request)
+        text_size, bold = body.get("text_size"), body.get("bold")
+        if (body.keys() != staff.DEFAULT_DISPLAY.keys() or type(text_size) is not int
+                or text_size not in staff.DISPLAY_SIZES or type(bold) is not bool):
+            return error("Choose a supported text size and bold setting.")
+        with closing(pos.get_rw()) as con, con:
+            con.execute("""INSERT INTO staff_display_preferences (staff_id,text_size,bold) VALUES (?,?,?)
+                ON CONFLICT(staff_id) DO UPDATE SET text_size=excluded.text_size,bold=excluded.bold""",
+                        (user().id, text_size, bold))
+        return {"display": body}
+
+    @app.post("/api/staff/location")
+    async def switch_location(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await data(request)
+        location = body.get("location_id")
+        u = user()
+        if location is None:
+            if not (u.admin or u.company_role == "bookkeeper"):
+                return error("Select an assigned location.", 403)
+        elif type(location) is not int or location not in u.grants:
+            return error("Select an assigned location.", 403)
+        with closing(pos.get_rw()) as con, con:
+            con.execute("UPDATE staff_sessions SET location_id=?,register_id=? WHERE digest=?",
+                        (location, staff.default_register(con, location), staff.digest(request.cookies[pos.COOKIE])))
+        return {"ok": True}
+
+    @app.post("/api/staff/register")
+    async def switch_register(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await data(request)
+        register = body.get("register_id")
+        with closing(pos.get_rw()) as con, con:
+            if type(register) is not int or not con.execute(
+                    "SELECT 1 FROM registers WHERE id=? AND location_id=? AND active=1", (register, user().location)).fetchone():
+                return error("Select a register at your location.", 403)
+            con.execute("UPDATE staff_sessions SET register_id=? WHERE digest=?",
+                        (register, staff.digest(request.cookies[pos.COOKIE])))
+        return {"ok": True}
+
+    @app.post("/api/staff/password")
+    async def change_staff_password(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            body = await data(request)
+            token = await run_in_threadpool(pos.update_staff_password, user(),
+                                            body.get("current_password"), body.get("password") or "")
+        except ValueError as exc:
+            return error(str(exc))
+        return pos.set_session_cookie(JSONResponse({"ok": True}), request, token)
+
+    @app.get("/api/admin/staff")
+    async def list_staff(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        with closing(pos.get_db()) as con:
+            rows = [dict(row) for row in con.execute("SELECT id,username,name,active,company_role FROM staff_accounts ORDER BY name")]
+            for row in rows:
+                row["grants"] = [dict(grant) for grant in con.execute(
+                    "SELECT location_id,grant_name FROM staff_locations WHERE staff_id=? ORDER BY location_id,grant_name", (row["id"],))]
+            locations = [dict(row) for row in con.execute("SELECT id,code,name,active FROM locations ORDER BY id")]
+        return {"rows": rows, "locations": locations, "roles": list(staff.ROLE_PERMISSIONS),
+                "extra_permissions": sorted(staff.EXTRA_PERMISSIONS)}
+
+    @app.post("/api/admin/staff")
+    async def save_staff(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            body = await data(request)
+            target = body.get("id")
+            if target is not None and type(target) is not int:
+                raise ValueError("Choose a staff account.")
+            company = body.get("company_role")
+            if company not in (None, "admin", "bookkeeper"):
+                raise ValueError("Choose a supported company role.")
+            active = body.get("active", True)
+            if type(active) is not bool:
+                raise ValueError("Choose whether the account is active.")
+            grants = body.get("grants", [])
+            if not isinstance(grants, list) or len(grants) > 500:
+                raise ValueError("Choose staff roles and locations.")
+            validated = set()
+            for grant in grants:
+                if (not isinstance(grant, dict) or type(grant.get("location_id")) is not int
+                        or not isinstance(grant.get("grant_name"), str)
+                        or grant["grant_name"] not in staff.ROLE_PERMISSIONS.keys() | staff.EXTRA_PERMISSIONS):
+                    raise ValueError("Choose a valid location and role.")
+                validated.add((grant["location_id"], grant["grant_name"]))
+            roles = {role for _, role in validated}
+            if "timeclock_only" in roles and (roles != {"timeclock_only"} or company):
+                raise ValueError("Timeclock Only cannot be combined with POS or company roles.")
+            if active and not (validated or company):
+                raise ValueError("Assign a location role or a company role.")
+            password = body.get("password") or None
+            if not target and password is None:
+                raise ValueError("Enter an initial password.")
+            username, name = staff.validate_identity(body.get("username"), body.get("name"), password)
+            encoded = await run_in_threadpool(staff.PASSWORDS.hash, password) if password is not None else None
+            with closing(pos.get_rw()) as con, con:
+                con.execute("BEGIN IMMEDIATE")
+                existing = con.execute("SELECT * FROM staff_accounts WHERE id=?", (target,)).fetchone()
+                if target is not None and existing is None:
+                    return error("Staff account not found.", 404)
+                if (existing and existing["company_role"] == "owner") or target == user().id:
+                    return error("Use your personal account settings to change your password.", 403)
+                if (company == "admin" or existing and existing["company_role"] == "admin") and user().company_role != "owner":
+                    return error("Only the owner can manage administrator accounts.", 403)
+                available = {row[0] for row in con.execute("SELECT id FROM locations WHERE active=1")}
+                if any(location not in available for location, _ in validated):
+                    raise ValueError("Choose an active location.")
+                if target:
+                    con.execute("""UPDATE staff_accounts SET username=?,name=?,active=?,company_role=?,
+                        password_hash=coalesce(?,password_hash),
+                        must_change_password=CASE WHEN ? IS NOT NULL THEN 1 ELSE must_change_password END
+                        WHERE id=?""", (username, name, active, company, encoded, encoded, target))
+                    if encoded or not active:
+                        con.execute("DELETE FROM staff_sessions WHERE staff_id=?", (target,))
+                else:
+                    target = con.execute("""INSERT INTO staff_accounts(username,name,active,company_role,password_hash,must_change_password)
+                                         VALUES(?,?,?,?,?,1)""",
+                                         (username, name, active, company, encoded)).lastrowid
+                con.execute("DELETE FROM staff_locations WHERE staff_id=?", (target,))
+                con.executemany("INSERT INTO staff_locations VALUES(?,?,?)",
+                                [(target, location, role) for location, role in sorted(validated)])
+                audit(con, "staff_accounts", target, "access", None,
+                      json.dumps({"active": active, "company_role": company, "grants": sorted(validated)}))
+        except sqlite3.IntegrityError:
+            return error("That username is already in use.", 409)
+        except ValueError as exc:
+            return error(str(exc))
+        return {"ok": True, "id": target}
+
+    @app.post("/api/admin/locations")
+    async def save_location(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            body = await data(request)
+            code, name = body.get("code"), body.get("name")
+            if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,12}", code):
+                raise ValueError("Enter a unique code of up to 12 letters, digits or hyphens.")
+            if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
+                raise ValueError("Enter a location name of up to 100 characters.")
+            target, active = body.get("id"), body.get("active", True)
+            if (target is not None and type(target) is not int) or type(active) is not bool:
+                raise ValueError("Choose a location and its active status.")
+            if target == 1 and not active:
+                raise ValueError("The original shop must stay active.")
+            with closing(pos.get_rw()) as con, con:
+                con.execute("BEGIN IMMEDIATE")
+                if target is None:
+                    target = con.execute("INSERT INTO locations(code,name,active) VALUES(?,?,?)",
+                                         (code.upper(), name.strip(), active)).lastrowid
+                    con.execute("INSERT INTO registers(location_id,name) VALUES(?,'Main counter')", (target,))
+                elif not con.execute("UPDATE locations SET code=?,name=?,active=? WHERE id=?",
+                                     (code.upper(), name.strip(), active, target)).rowcount:
+                    return error("Location not found.", 404)
+                audit(con, "locations", target, "profile", None, json.dumps({"code": code.upper(), "name": name.strip(), "active": active}))
+        except sqlite3.IntegrityError:
+            return error("That location code is already in use.", 409)
+        except ValueError as exc:
+            return error(str(exc))
+        return {"ok": True, "id": target}
+
+    @app.get("/api/admin/registers")
+    async def list_registers(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        with closing(pos.get_db()) as con:
+            rows = [{**dict(row), "settings": json.loads(row["settings"])} for row in con.execute(
+                "SELECT id,name,active,settings FROM registers WHERE location_id=? ORDER BY id", (user().location,))]
+        return {"rows": rows}
+
+    @app.post("/api/admin/registers")
+    async def save_register(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            body = await data(request)
+            name, settings, target = body.get("name"), body.get("settings"), body.get("id")
+            location = user().location
+            active = body.get("active", True)
+            if (location is None or not isinstance(name, str) or not 1 <= len(name.strip()) <= 100
+                    or not isinstance(settings, dict) or settings.keys() - receipt_printing.SETTINGS.keys()
+                    or any(not isinstance(value, str) or len(value) > 200 for value in settings.values())
+                    or (target is not None and type(target) is not int) or type(active) is not bool):
+                raise ValueError("Choose a location and enter valid register settings.")
+            with closing(pos.get_rw()) as con, con:
+                con.execute("BEGIN IMMEDIATE")
+                receipt_printing.configuration({**pos.read_settings(con, location=location), **settings})
+                if target is None:
+                    target = con.execute("INSERT INTO registers(location_id,name,settings,active) VALUES(?,?,?,?)",
+                                         (location,name.strip(),json.dumps(settings),active)).lastrowid
+                elif not con.execute("UPDATE registers SET name=?,settings=?,active=? WHERE id=? AND location_id=?",
+                                     (name.strip(),json.dumps(settings),active,target,location)).rowcount:
+                    return error("Register not found at this location.", 404)
+                audit(con, "registers", target, "profile", None, name.strip())
+        except sqlite3.IntegrityError:
+            return error("That register name is already in use at this location.", 409)
+        except ValueError as exc:
+            return error(str(exc))
+        return {"ok": True, "id": target}
+
+    manager_keys = {"shop_addr1", "shop_addr2", "shop_phone", "hours"} | delivery_routing.SETTINGS.keys()
+    admin_keys = manager_keys | pos.CHECKOUT_SETTINGS.keys() | receipt_printing.SETTINGS.keys() | {"manager_discount_limit", "manager_refund_limit"}
+
+    @app.api_route("/api/location/settings", methods=["GET", "POST"])
+    async def branch_settings(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        location = pos.branch_id()
+        if location is None:
+            return error("Select a location.")
+        keys = admin_keys if user().admin else manager_keys
+        if request.method == "GET":
+            with closing(pos.get_db()) as con:
+                values = pos.read_settings(con, location=location)
+            defaults = {**pos.SETTING_DEFAULTS, "hours": ("", "Business hours", "text"),
+                        "manager_discount_limit": ("", "Manager discount limit per order ($)", "money"),
+                        "manager_refund_limit": ("", "Manager refund limit per collection ($)", "money")}
+            return {key: {"value": values.get(key, defaults.get(key, ("",))[0]),
+                          "label": defaults.get(key, ("", key, ""))[1]} for key in sorted(keys)}
+        try:
+            body = await data(request)
+            if body.keys() - keys:
+                return error("This role cannot change those settings.", 403)
+            values = {}
+            for key, value in body.items():
+                if not isinstance(value, str) or len(value) > 500:
+                    raise ValueError("Location settings must be text of up to 500 characters.")
+                values[key] = value.strip()
+            for key in values.keys() & {"tax_delivery", "credit_card_fee_enabled", "delivery_distance_enabled", "receipt_cut"}:
+                values[key] = order_pricing.checkbox(values[key])
+            if "tax_rate" in values:
+                values["tax_rate"] = str(order_pricing.rate(values["tax_rate"], "Sales tax rate"))
+            for key in ("manager_discount_limit", "manager_refund_limit"):
+                if values.get(key):
+                    values[key] = str(order_pricing.amount(values[key], key.replace("_", " ")))
+            if "credit_card_fee_rate" in values:
+                values["credit_card_fee_rate"] = str(order_pricing.rate(
+                    values["credit_card_fee_rate"], "Credit-card fee", order_pricing.MAX_CREDIT_FEE_RATE, order_pricing.CENT))
+            with closing(pos.get_rw()) as con, con:
+                con.execute("BEGIN IMMEDIATE")
+                effective = {**pos.read_settings(con, location=location), **values}
+                delivery_routing.preferences(effective)
+                if delivery_routing.enabled(effective):
+                    delivery_routing.shop_address(effective)
+                if values.keys() & receipt_printing.SETTINGS.keys():
+                    receipt_printing.configuration(effective)
+                old = staff.location_settings(con, location)
+                con.execute("UPDATE locations SET settings=? WHERE id=?", (json.dumps({**old, **values}), location))
+                for key, value in values.items():
+                    if old.get(key) != value:
+                        audit(con, "locations", location, key, old.get(key), value)
+        except (ValueError, pos.DecimalException) as exc:
+            return error(str(exc))
+        return {"ok": True}
+
+    @app.get("/api/production")
+    async def production_queue(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        with closing(pos.get_db()) as con:
+            rows = [dict(row) for row in con.execute("""SELECT entity_id,increment_id,delivery_date,detail_status,
+                shipping_name,card_message,design_notes FROM orders WHERE (? IS NULL OR coalesce(fulfillment_location_id,1)=?)
+                AND NOT is_draft AND lower(coalesce(detail_status,status,'')) NOT IN ('cancelled','canceled','voided','taken/delivered')
+                ORDER BY delivery_date IS NULL,delivery_date,entity_id DESC LIMIT 100""", (pos.branch_id(), pos.branch_id()))]
+            for row in rows:
+                row["items"] = [dict(item) for item in con.execute(
+                    "SELECT name,variant,qty FROM order_items WHERE entity_id=? AND NOT voided ORDER BY line_no", (row["entity_id"],))]
+        return {"rows": rows}
+
+    @app.post("/api/production/{eid}/ready")
+    async def production_ready(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        with closing(pos.get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute("SELECT detail_status,status,is_draft FROM orders WHERE entity_id=?", (eid,)).fetchone()
+            if not row or row["is_draft"] or any((row[key] or "").lower() in financials.CANCELLED | {"taken/delivered", "out for delivery"}
+                                                for key in ("detail_status", "status")):
+                return error("This order cannot be marked ready.", 409)
+            con.execute("UPDATE orders SET detail_status='Ready for Delivery' WHERE entity_id=?", (eid,))
+            audit(con, "orders", eid, "detail_status", row["detail_status"], "Ready for Delivery")
+            pos.save_version(con, eid, staff.actor(), "status")
+        return {"ok": True}
+
+    @app.get("/api/dispatch/drivers")
+    async def delivery_drivers(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        with closing(pos.get_db()) as con:
+            rows = [dict(row) for row in con.execute("""SELECT a.id,a.name FROM staff_accounts a
+                JOIN staff_locations g ON a.id=g.staff_id WHERE a.active AND g.location_id=? AND g.grant_name='driver'
+                ORDER BY a.name""", (pos.branch_id(),))]
+        return {"rows": rows}
+
+    @app.post("/api/dispatch/{eid}/driver")
+    async def assign_delivery(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await data(request)
+        driver = body.get("driver_id")
+        if type(driver) is not int:
+            return error("Choose a driver.")
+        with closing(pos.get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            order = con.execute(f"""SELECT coalesce(fulfillment_location_id,1) location FROM orders
+                WHERE entity_id=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft AND shipping_addr_raw IS NOT NULL
+                AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided','taken/delivered')""", (eid,)).fetchone()
+            if not order or not user().allows("dispatch", order["location"]):
+                return error("Delivery is unavailable.", 409)
+            if not con.execute("""SELECT 1 FROM staff_locations g JOIN staff_accounts a ON a.id=g.staff_id
+                WHERE a.active AND g.staff_id=? AND g.location_id=? AND g.grant_name='driver'""", (driver, order["location"])).fetchone():
+                return error("Choose an active driver at the fulfillment location.")
+            old = con.execute("SELECT driver_id FROM delivery_assignments WHERE entity_id=?", (eid,)).fetchone()
+            con.execute("""INSERT INTO delivery_assignments(entity_id,driver_id,updated_at) VALUES(?,?,?)
+                ON CONFLICT(entity_id) DO UPDATE SET driver_id=excluded.driver_id, outcome='assigned',note=NULL,
+                actual_miles=NULL,updated_at=excluded.updated_at""",
+                        (eid, driver, pos.now_iso()))
+            audit(con, "delivery_assignments", eid, "driver", old[0] if old else None, driver)
+        return {"ok": True}
+
+    @app.post("/api/dispatch/{eid}/instructions")
+    async def update_stop_instructions(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        instructions = (await data(request)).get("instructions")
+        if not isinstance(instructions, str) or len(instructions) > 1000:
+            return error("Enter up to 1,000 characters of delivery instructions.")
+        with closing(pos.get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(f"""SELECT delivery_instructions FROM orders WHERE entity_id=?
+                AND coalesce(fulfillment_location_id,1)=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft
+                AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided','taken/delivered')""",
+                (eid, user().location)).fetchone()
+            if not row:
+                return error("This stop cannot be edited.", 409)
+            con.execute("UPDATE orders SET delivery_instructions=? WHERE entity_id=?", (instructions.strip(),eid))
+            audit(con, "orders", eid, "delivery_instructions", row["delivery_instructions"], instructions.strip())
+            pos.save_version(con, eid, staff.actor(), "delivery_instructions")
+        return {"ok": True}
+
+    @app.get("/api/driver/stops")
+    async def driver_stops(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        with closing(pos.get_db()) as con:
+            rows = [dict(row) for row in con.execute(f"""SELECT o.entity_id, o.increment_id,o.delivery_date,
+                o.shipping_name,o.shipping_addr_raw,o.delivery_instructions,o.recipient_text,o.recipient_lines,d.outcome,d.note,d.actual_miles,
+                coalesce(o.fulfillment_location_id,1) location FROM delivery_assignments d JOIN orders o USING(entity_id)
+                WHERE d.driver_id=? AND coalesce(o.fulfillment_location_id,1)=? AND NOT o.is_draft
+                AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided')
+                AND (d.outcome<>'delivered' OR date(d.updated_at)=date('now')) ORDER BY o.delivery_date,o.entity_id""",
+                (user().id, pos.branch_id()))]
+            for row in rows:
+                row["recipient_name"] = "\n".join(print_contacts.identity_lines(row, "recipient")) or None
+                row["display_address"] = "\n".join(print_contacts.postal_lines(row["shipping_addr_raw"])) or None
+                row.pop("recipient_lines")
+                contact = re.search(r"\(?\d{3}\)?[-. ]?\d{3}[-. ]?\d{4}", row.pop("recipient_text") or "")
+                row["phone"] = contact[0] if contact else None
+                row["directions_origin"] = pos.directions_origin(con, row.pop("location"))
+        return {"rows": rows}
+
+    @app.post("/api/driver/stops/{eid}")
+    async def driver_outcome(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await data(request)
+        outcome, note = body.get("outcome"), body.get("note") or ""
+        if outcome not in ("attempted", "delivered") or not isinstance(note, str) or len(note) > 500 or (outcome == "attempted" and not note.strip()):
+            return error("Choose delivered or enter a note for the attempted delivery.")
+        try:
+            actual_miles = delivery_routing.reported_miles(body.get("actual_miles")) if outcome == "delivered" else None
+        except ValueError as exc:
+            return error(str(exc))
+        with closing(pos.get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            row = con.execute(f"""SELECT d.outcome FROM delivery_assignments d JOIN orders o USING(entity_id)
+                WHERE o.entity_id=? AND d.driver_id=? AND coalesce(o.fulfillment_location_id,1)=?
+                AND NOT o.is_draft AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided')""",
+                (eid, user().id, pos.branch_id())).fetchone()
+            if not row:
+                return error("Assigned stop not found.", 404)
+            if row["outcome"] == "delivered":
+                return {"ok": True} if outcome == "delivered" else error("This stop has been delivered.", 409)
+            con.execute("UPDATE delivery_assignments SET outcome=?,note=?,updated_at=?,actual_miles=? WHERE entity_id=?",
+                        (outcome, note.strip(), pos.now_iso(), actual_miles, eid))
+            if outcome == "delivered":
+                con.execute("UPDATE orders SET detail_status='Taken/Delivered' WHERE entity_id=?", (eid,))
+                pos.save_version(con, eid, staff.actor(), "delivery")
+            audit(con, "delivery_assignments", eid, "outcome", row["outcome"], outcome)
+            if actual_miles is not None:
+                audit(con, "delivery_assignments", eid, "actual_miles", None, actual_miles)
+        return {"ok": True}
+
+    register_transfer(app, pos, data, user, audit)
+    register_collections(app, pos, data, user, audit)
+
+
+def register_transfer(app, pos, data, user, audit):
+    def transfer_inputs(con, eid, target, u):
+        if type(target) is not int or target == u.location or not u.allows("approvals", target):
+            raise ValueError("Choose a different location you can manage.")
+        if not con.execute("SELECT 1 FROM locations WHERE id=? AND active=1", (target,)).fetchone():
+            raise ValueError("Choose an active fulfillment location.")
+        order = con.execute("""SELECT coalesce(fulfillment_location_id,1) fulfillment, shipping_addr_raw,
+            delivery_charge,order_type,channel_suffix,detail_status,status FROM orders WHERE entity_id=?""", (eid,)).fetchone()
+        if not order or u.location is None or order["fulfillment"] != u.location or not u.allows("approvals", order["fulfillment"]):
+            raise ValueError("Select the current fulfillment location first.")
+        if any((order[key] or "").lower() in financials.CANCELLED | {"taken/delivered", "out for delivery"}
+               for key in ("detail_status", "status")):
+            raise ValueError("An order in transit or closed cannot be transferred.")
+        return order, pos.read_settings(con, location=target)
+
+    @app.post("/api/fulfillment/{eid}/quote")
+    async def preview_transfer(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            body = await data(request)
+            target = body.get("location_id")
+            with closing(pos.get_db()) as con:
+                order, settings = transfer_inputs(con, eid, target, user())
+            destination = order["shipping_addr_raw"]
+            if not delivery_routing.is_delivery({**dict(order), "shipping_address": destination}):
+                return {"route_required": False}
+            if not destination or not delivery_routing.enabled(settings):
+                return {"route_required": False, "warning": "Review delivery pricing at the new location."}
+            prices = delivery_routing.preferences(settings)
+            origin = delivery_routing.shop_address(settings)
+            address = delivery_routing.address(destination)
+            warning = None
+            try:
+                distances = await run_in_threadpool(delivery_routing.driving_distances,
+                    pos.google_api_key("routes"), origin, address)
+            except delivery_routing.RouteError as exc:
+                distances, warning = delivery_routing.NO_ROUTE, str(exc)
+            quote = delivery_routing.estimate(prices, *distances)
+            if quote["requires_override"] and not warning:
+                warning = f"Destination is outside the {quote['cutoff_miles']:g}-mile cutoff."
+            return {**quote, "route_required": True, "warning": warning,
+                    "token": delivery_routing.make_quote(pos.SECRET, prices, origin, address, distances, location=target),
+                    "original_charge": order["delivery_charge"]}
+        except ValueError as exc:
+            return error(str(exc))
+
+    @app.post("/api/fulfillment/{eid}/transfer")
+    async def transfer_fulfillment(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            body = await data(request)
+            reason = body.get("reason")
+            if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+                raise ValueError("Enter the reason for the fulfillment transfer.")
+            target = body.get("location_id")
+            with closing(pos.get_rw()) as con, con:
+                con.execute("BEGIN IMMEDIATE")
+                order, settings = transfer_inputs(con, eid, target, user())
+                if body.get("confirmed") is not True and delivery_routing.is_delivery({**dict(order), "shipping_address": order["shipping_addr_raw"]}):
+                    raise ValueError("Confirm the delivery review before transferring.")
+                route = None
+                if order["shipping_addr_raw"]:
+                    route = delivery_routing.checkout_quote({**dict(order), "shipping_address": order["shipping_addr_raw"],
+                        "delivery_route_quote": body.get("token"), "delivery_route_override": body.get("confirmed")},
+                        settings, pos.SECRET, location=target)
+                if route and route["charge"] != order["delivery_charge"] and body.get("confirmed") is not True:
+                    raise ValueError("Review the changed delivery quote before transferring.")
+                con.execute("UPDATE orders SET fulfillment_location_id=?, estimated_round_trip_miles=? WHERE entity_id=?",
+                            (target, route["round_trip_miles"] if route else None, eid))
+                con.execute("DELETE FROM delivery_assignments WHERE entity_id=?", (eid,))
+                audit(con, "orders", eid, "fulfillment_location_id", order["fulfillment"], target)
+                audit(con, "orders", eid, "fulfillment_transfer_reason", None, reason.strip())
+                if route:
+                    audit(con, "orders", eid, "fulfillment_transfer_route", order["delivery_charge"],
+                          json.dumps({"charge": route["charge"], "one_way_miles": route["one_way_miles"],
+                                      "round_trip_miles": route["round_trip_miles"], "override": route["requires_override"]}))
+                pos.save_version(con, eid, staff.actor(), "fulfillment_transfer")
+        except ValueError as exc:
+            return error(str(exc))
+        return {"ok": True}
+
+
+def register_collections(app, pos, data, user, audit):
+    def account_invoices(con, customer_id):
+        report = receivables.Receivables(con, financials.OrderLedger(con))
+        if isinstance(customer_id, str) and re.fullmatch(r"guest:[a-f0-9]{24}", customer_id):
+            key = customer_id
+        else:
+            try:
+                customer_id = int(customer_id)
+            except (TypeError, ValueError):
+                return None
+            key = customer_accounts.account_key(report.accounts.aliases.get(customer_id, customer_id))
+        if key not in report.accounts.profiles:
+            return None
+        invoices = report.open_invoices(key)
+        return report, key, invoices, report.account_totals(key, invoices)
+
+    @app.get("/api/collections/accounts")
+    async def search_collection_accounts(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        query = (request.query_params.get("q") or "").strip()
+        if not 2 <= len(query) <= 120:
+            return error("Enter 2 to 120 characters to search for a customer.")
+        with closing(pos.get_db()) as con, con:
+            con.execute("BEGIN")
+            matches = customer_accounts.Accounts(con).search(query, registered_only=True)[:10]
+        return {"rows": [{field: profile.get(field) for field in ("customer_id", "name", "company", "email", "phone")}
+                         for _, profile in matches]}
+
+    def account_open_invoices(customer_id):
+        with closing(pos.get_db()) as con, con:
+            con.execute("BEGIN")
+            account = account_invoices(con, customer_id)
+        if not account:
+            return error("Customer account not found.", 404)
+        _, _, invoices, totals = account
+        fields = ("entity_id", "increment_id", "business_date", "house_account_due_date", "open_balance")
+        return {**financials.public_money(totals), "payable_balance": (totals["open_balance"] - totals["late_fees"]) / 100,
+                "rows": [financials.public_money({field: row[field] for field in fields}) for row in invoices]}
+
+    @app.get("/api/collections/accounts/{customer_id}")
+    async def collection_account_invoices(customer_id: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(account_open_invoices, customer_id)
+
+    def account_payment_inputs(body):
+        method = payment_types.tender_code(body.get("method"))
+        if not method:
+            raise ValueError("Choose a payment type.")
+        amount = financials.cents(order_pricing.amount(body.get("amount"), "Payment amount"))
+        if not amount or amount > (2**53 - 1) // 2:
+            raise ValueError("Enter a positive payment amount within the supported range.")
+        return method, amount
+
+    def account_quote(con, customer_id, method, amount, location, register):
+        payment_types.validate_tender(con, method)
+        account = account_invoices(con, customer_id)
+        if not account:
+            return error("Customer account not found.", 404)
+        report, key, invoices, totals = account
+        if amount > totals["open_balance"] - totals["late_fees"]:
+            return error("Payment exceeds the verified invoice balance that can be collected here.", 409)
+        settings = pos.read_settings(con, location=location, register=register)
+        fee_rate = order_pricing.configured_credit_fee_rate(settings) if method == "credit_card" else order_pricing.ZERO
+        fee = financials.cents(order_pricing.credit_card_fee(Decimal(amount) / 100, fee_rate))
+        remaining, allocations = amount, []
+        for invoice in invoices:
+            eid = invoice["entity_id"]
+            principal = min(remaining, invoice["open_balance"])
+            fee_part = fee * (amount - remaining + principal) // amount - fee * (amount - remaining) // amount
+            remaining -= principal
+            fee_tax = 0
+            if fee_part:
+                if invoice["tax"] is None:
+                    return error("The invoice tax is unverified. Verify it before recording a credit-card fee, or use another payment method.", 409)
+                if invoice["tax"] > 0:
+                    raw = report.raw_orders[eid]
+                    recorded = re.fullmatch(r"(?:Default\s*-\s*)?(\d+(?:\.\d+)?)\s*%?",
+                                            str(raw.get("report_tax_rate") or "").strip(), re.IGNORECASE)
+                    rate = recorded[1] if recorded else None
+                    if rate is None:
+                        sale = pos.read_settings(con, location=invoice["selling_location_id"])
+                        rate = sale.get("tax_rate", pos.CHECKOUT_SETTINGS["tax_rate"][0])
+                    tax_rate = order_pricing.rate(rate, "Sales tax rate")
+                    fee_tax = financials.cents(fee_part * tax_rate / 10000)
+            allocations.append({"entity_id": eid, "increment_id": invoice["increment_id"], "cents": principal,
+                                "fee_cents": fee_part, "fee_tax_cents": fee_tax})
+            if not remaining:
+                break
+        tax = sum(row["fee_tax_cents"] for row in allocations)
+        result = {"name": totals["name"], "cents": amount, "fee_cents": fee, "fee_tax_cents": tax,
+                  "total_cents": amount + fee + tax, "balance_cents": totals["open_balance"] - amount,
+                  "allocations": allocations}
+        evidence = (customer_id, key, location, register, method, str(fee_rate), result,
+                    [(row["entity_id"], row["revision"], row["open_balance"]) for row in invoices])
+        return {**result, "quote_hash": sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()}
+
+    @app.post("/api/collections/accounts/{customer_id}/quote")
+    async def quote_account_collection(customer_id: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            method, amount = account_payment_inputs(await data(request))
+            customer_id = int(customer_id) if customer_id.isdecimal() else customer_id
+            u = user()
+            if u.location is None:
+                return error("Select a collecting location.")
+            def quote():
+                with closing(pos.get_db()) as con, con:
+                    con.execute("BEGIN")
+                    return account_quote(con, customer_id, method, amount, u.location, u.register)
+            return await run_in_threadpool(quote)
+        except (ValueError, pos.DecimalException) as exc:
+            return error(str(exc))
+
+    def record_invoice_payment(con, eid, amount, method, u, key, *, account_request_key=None, fee=0, fee_tax=0):
+        payment_id = con.execute("""INSERT INTO payments(entity_id,method,amount,note,source,collection_location_id,register_id)
+            VALUES(?,?,?,'House-account collection','pos-collection',?,?)""", (eid,method,amount/100,u.location,u.register)).lastrowid
+        collection_id = pos.order_numbers.next_collection_id(con)
+        con.execute("""INSERT INTO invoice_collections
+            (id,request_key,entity_id,payment_id,location_id,staff_id,cents,method,collected_at,register_id,account_request_key,fee_cents,fee_tax_cents)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (collection_id,key,eid,payment_id,u.location,u.id,amount,method,pos.now_iso(),
+                                                       u.register,account_request_key,fee,fee_tax))
+        pos.order_numbers.advance_sequence(con, "invoice_collection_id", collection_id + 1)
+        audit(con, "orders", eid, "house_account_collection", None,
+              json.dumps({"id": collection_id, "location": u.location, "cents": amount, "method": method,
+                          "fee_cents": fee, "fee_tax_cents": fee_tax}))
+        return collection_id
+
+    @app.post("/api/collections/accounts/{customer_id}")
+    async def collect_account(customer_id: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            body = await data(request)
+            method, amount = account_payment_inputs(body)
+            customer_id = int(customer_id) if customer_id.isdecimal() else customer_id
+            key, quoted = body.get("request_key"), body.get("quote_hash")
+            if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
+                raise ValueError("A unique collection reference is required.")
+            if not isinstance(quoted, str) or not re.fullmatch(r"[a-f0-9]{64}", quoted):
+                raise ValueError("Review the payment total before recording it.")
+            u = user()
+            with closing(pos.get_rw()) as con, con:
+                con.execute("BEGIN IMMEDIATE")
+                if not con.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active", (u.register,u.location)).fetchone():
+                    return error("Select an active collecting register.")
+                previous = con.execute("SELECT * FROM account_collection_requests WHERE request_key=?", (key,)).fetchone()
+                fingerprint = (customer_id,u.location,u.id,u.register,method,amount,quoted)
+                if previous:
+                    fields = ("customer_id", "location_id", "staff_id", "register_id", "method", "cents", "quote_hash")
+                    if tuple(previous[field] for field in fields) != fingerprint:
+                        return error("This collection reference is already in use.", 409)
+                    response = json.loads(previous["response"])
+                    count = con.execute("SELECT count(*) FROM invoice_collections WHERE account_request_key=?", (key,)).fetchone()[0]
+                    if count != len(response["allocations"]):
+                        return error("This payment was recorded and one of its invoices has since been removed.", 409)
+                    return {**response, "replayed": True}
+                quote = account_quote(con, customer_id, method, amount, u.location, u.register)
+                if isinstance(quote, JSONResponse):
+                    return quote
+                if quote["quote_hash"] != quoted:
+                    return error("The account balance or payment total changed. Review the updated amounts before recording.", 409)
+                con.execute("INSERT INTO account_collection_requests VALUES(?,?,?,?,?,?,?,?,'{}')", (key,*fingerprint))
+                ids = [record_invoice_payment(con, row["entity_id"], row["cents"], method, u,
+                                              "account:" + sha256(f"{key}:{row['entity_id']}".encode()).hexdigest(),
+                                              account_request_key=key, fee=row["fee_cents"], fee_tax=row["fee_tax_cents"])
+                       for row in quote["allocations"]]
+                con.execute("INSERT INTO collection_receipts(collection_id,status) VALUES(?,'pending')", (ids[0],))
+                result = {k: v for k, v in quote.items() if k != "quote_hash"}
+                result.update(ok=True, collection_id=ids[0])
+                con.execute("UPDATE account_collection_requests SET response=? WHERE request_key=?", (json.dumps(result),key))
+            return result
+        except (ValueError, pos.DecimalException) as exc:
+            return error(str(exc))
+
+    @app.get("/api/collections/lookup")
+    async def lookup_collection(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        reference = (request.query_params.get("reference") or "").strip()
+        if not reference or len(reference) > 100 or pos.branch_id() is None:
+            return error("Enter the invoice number and select a collecting location.")
+        with closing(pos.get_db()) as con:
+            matches = con.execute("SELECT entity_id FROM orders WHERE increment_id=? LIMIT 2", (reference,)).fetchall()
+        if len(matches) != 1:
+            return error("A unique invoice could not be found for that number.", 404)
+        return await invoice_for_collection(matches[0][0], request)
+
+    @app.get("/api/collections/{eid}")
+    async def invoice_for_collection(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        if pos.branch_id() is None:
+            return error("Select a collecting location.")
+        invoice = await run_in_threadpool(pos.receivable_invoice, eid)
+        if isinstance(invoice, JSONResponse):
+            return invoice
+        result = {key: invoice[key] for key in ("entity_id", "increment_id", "name", "open_balance", "review_reason")}
+        account_key = invoice["account_key"] or ""
+        if account_key.startswith("customer:"):
+            result["customer_id"] = int(account_key.removeprefix("customer:"))
+        return result
+
+    @app.post("/api/collections/{eid}")
+    async def collect_invoice(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            body = await data(request)
+            key = body.get("request_key")
+            method, amount = account_payment_inputs(body)
+            if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
+                raise ValueError("A unique collection reference is required.")
+            location = pos.branch_id()
+            u = user()
+            with closing(pos.get_rw()) as con, con:
+                con.execute("BEGIN IMMEDIATE")
+                previous = con.execute("SELECT * FROM invoice_collections WHERE request_key=?", (key,)).fetchone()
+                if previous:
+                    if tuple(previous[field] for field in ("entity_id","location_id","staff_id","cents","method","register_id")) != (eid,location,u.id,amount,method,u.register):
+                        return error("This collection reference is already in use.", 409)
+                    return {"ok": True, "collection_id": previous["id"], "replayed": True}
+                payment_types.validate_tender(con, method)
+                ledger = financials.OrderLedger(con)
+                invoice = pos.receivables.Receivables(con, ledger).invoice(eid)
+                if not invoice or invoice["open_balance"] is None or not invoice["account_key"]:
+                    return error("Only a confirmed open house-account invoice can accept a payment.", 409)
+                if amount > invoice["open_balance"]:
+                    return error("Payment exceeds the current open balance.", 409)
+                if u.register is None:
+                    return error("Select an active collecting register.")
+                collection_id = record_invoice_payment(con, eid, amount, method, u, key)
+                con.execute("INSERT INTO collection_receipts(collection_id,status) VALUES(?,'pending')", (collection_id,))
+        except (ValueError, pos.DecimalException) as exc:
+            return error(str(exc))
+        return {"ok": True, "collection_id": collection_id}
+
+    @app.get("/api/collections/{eid}/adjustments")
+    async def collection_adjustments(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        with closing(pos.get_db()) as con:
+            invoice = pos.receivables.Receivables(con, financials.OrderLedger(con)).invoice(eid)
+            if not invoice:
+                return error("House-account invoice not found.", 404)
+            rows = [{**row, "method_label": payment_types.label(con, row["method"])} for row in con.execute(
+                """SELECT c.id,c.method,c.collected_at,c.cents,c.fee_cents,c.fee_tax_cents,
+                c.cents-coalesce(sum(a.cents),0) remaining_cents, coalesce(sum(a.fee_cents),0) refunded_fee_cents,
+                coalesce(sum(a.fee_tax_cents),0) refunded_tax_cents FROM invoice_collections c
+                LEFT JOIN invoice_adjustments a ON a.collection_id=c.id WHERE c.entity_id=? AND c.location_id=?
+                GROUP BY c.id ORDER BY c.id DESC""",
+                (eid,user().location))]
+        return {"refundable": [row for row in rows if row["remaining_cents"] > 0] if user().allows("refund_collection") else [],
+                "can_write_off": user().allows("write_off") and invoice["selling_location_id"] == user().location}
+
+    @app.post("/api/collections/{eid}/adjustments")
+    async def adjust_invoice(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            body = await data(request)
+            kind, key, reason = body.get("kind"), body.get("request_key"), body.get("reason")
+            if kind not in ("refund", "write_off") or not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
+                raise ValueError("Choose an adjustment type and reference.")
+            if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+                raise ValueError("Enter a reason for this adjustment.")
+            amount = financials.cents(order_pricing.amount(body.get("amount"), "Adjustment amount"))
+            if not amount:
+                raise ValueError("Enter a positive adjustment amount.")
+            u = user()
+            collection_id = body.get("collection_id") if kind == "refund" else None
+            if kind == "refund" and type(collection_id) is not int:
+                raise ValueError("Choose the payment being refunded.")
+            permission = "refund_collection" if kind == "refund" else "write_off"
+            if not u.allows(permission):
+                return error("This role cannot post that adjustment.", 403)
+            with closing(pos.get_rw()) as con, con:
+                con.execute("BEGIN IMMEDIATE")
+                previous = con.execute("SELECT * FROM invoice_adjustments WHERE request_key=?", (key,)).fetchone()
+                if previous:
+                    fields = ("entity_id","collection_id","location_id","register_id","staff_id","kind","cents","reason")
+                    if tuple(previous[field] for field in fields) != (eid,collection_id,u.location,u.register,u.id,kind,amount,reason.strip()):
+                        return error("This adjustment reference is already in use.", 409)
+                    if previous["fee_cents"] or previous["fee_tax_cents"]:
+                        if body.get("expected_refund_cents") != amount + previous["fee_cents"] + previous["fee_tax_cents"]:
+                            return error("This adjustment reference is already in use.", 409)
+                    return {"ok":True,"id":previous["id"],"replayed":True}
+                invoice = pos.receivables.Receivables(con, financials.OrderLedger(con)).invoice(eid)
+                if not invoice or invoice["open_balance"] is None:
+                    return error("Verify the invoice balance before adjusting it.", 409)
+                fee_refund = tax_refund = 0
+                if kind == "write_off":
+                    if invoice["selling_location_id"] != u.location:
+                        return error("Switch to the selling location to write off this invoice.", 403)
+                    if amount > invoice["open_balance"]:
+                        return error("Write-off exceeds the open balance.", 409)
+                else:
+                    if u.register is None:
+                        return error("Select a register to record the refund.")
+                    payment = con.execute("SELECT * FROM invoice_collections WHERE id=? AND entity_id=? AND location_id=?",
+                                          (collection_id,eid,u.location)).fetchone()
+                    if not payment:
+                        return error("Choose a collection at this location.", 404)
+                    refunded, refunded_fee, refunded_tax = con.execute("""SELECT coalesce(sum(cents),0),
+                        coalesce(sum(fee_cents),0),coalesce(sum(fee_tax_cents),0) FROM invoice_adjustments WHERE collection_id=?""",
+                        (collection_id,)).fetchone()
+                    if refunded + amount > payment["cents"]:
+                        return error("Refund exceeds the remaining collection.", 409)
+                    fee_refund = (refunded + amount) * payment["fee_cents"] // payment["cents"] - refunded_fee
+                    tax_refund = (refunded + amount) * payment["fee_tax_cents"] // payment["cents"] - refunded_tax
+                    if payment["account_request_key"] and payment["fee_cents"] and body.get("expected_refund_cents") != amount + fee_refund + tax_refund:
+                        return error("Review the refund amount, including its card fee and tax.", 409)
+                    limit = pos.read_settings(con, location=u.location).get("manager_refund_limit")
+                    if limit and not u.admin and refunded + amount > financials.cents(order_pricing.amount(limit,"Manager refund limit")):
+                        return error("This refund exceeds the manager limit.", 403)
+                adjustment = con.execute("""INSERT INTO invoice_adjustments
+                    (request_key,entity_id,collection_id,location_id,register_id,staff_id,kind,cents,reason,posted_at,fee_cents,fee_tax_cents)
+                    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (key,eid,collection_id,u.location,u.register,u.id,kind,amount,reason.strip(),pos.now_iso(),fee_refund,tax_refund)).lastrowid
+                audit(con, "orders", eid, kind, None, json.dumps({"id":adjustment,"cents":amount,"reason":reason.strip(),
+                      "fee_cents":fee_refund,"fee_tax_cents":tax_refund}))
+        except (ValueError,pos.DecimalException) as exc:
+            return error(str(exc))
+        return {"ok":True,"id":adjustment}
+
+    @app.post("/api/collections/receipt/{collection_id}")
+    async def collection_receipt(collection_id: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(send_collection_receipt, pos, collection_id)
+
+    @app.get("/api/collections")
+    async def branch_collections(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            start, end = financials.date_bounds(request.query_params)
+        except ValueError as exc:
+            return error(str(exc))
+        location = pos.branch_id()
+        with closing(pos.get_db()) as con:
+            rows = [row for row in collection_activity(con, location)
+                    if financials.within(row["business_date"], start, end)]
+            types = payment_types.configured(con)
+            for row in rows:
+                choice = types.get(row["method"])
+                row["method_label"] = choice["name"] if choice else payment_types.identity(row["method"])[1]
+        total_fee = sum(row["fee_cents"] for row in rows)
+        total_fee_tax = sum(row["fee_tax_cents"] for row in rows)
+        total = sum(row["cents"] for row in rows)
+        return {**financials.page_rows(rows, request.query_params), "total_amount": (total + total_fee + total_fee_tax) / 100,
+                "fee_amount": total_fee / 100, "fee_tax_amount": total_fee_tax / 100}
+
+
+
+def collection_activity(con, location):
+    records = con.execute("""SELECT c.id,c.entity_id,o.increment_id,c.location_id,c.cents,c.method,c.collected_at,c.register_id,
+        c.fee_cents,c.fee_tax_cents,'Account collection' AS activity
+        FROM invoice_collections c JOIN orders o USING(entity_id) WHERE (? IS NULL OR c.location_id=?)
+        UNION ALL
+        SELECT NULL,p.entity_id,o.increment_id,coalesce(p.collection_location_id,1),
+            CAST(round(p.amount*100) AS INTEGER),p.method,o.created_at,p.register_id,0,0,'Checkout payment'
+        FROM payments p JOIN orders o USING(entity_id)
+        WHERE p.source='clone' AND p.amount>0 AND o.source='clone'
+          AND (? IS NULL OR coalesce(p.collection_location_id,1)=?)
+        UNION ALL
+        SELECT NULL,a.entity_id,o.increment_id,a.location_id,-a.cents,c.method,a.posted_at,a.register_id,
+            -a.fee_cents,-a.fee_tax_cents,'Account refund'
+        FROM invoice_adjustments a JOIN invoice_collections c ON c.id=a.collection_id JOIN orders o ON o.entity_id=a.entity_id
+        WHERE a.kind='refund' AND (? IS NULL OR a.location_id=?)
+        UNION ALL
+        SELECT NULL,p.entity_id,o.increment_id,r.location_id,-r.cents,p.method,r.posted_at,r.register_id,0,0,'Checkout refund'
+        FROM checkout_refunds r JOIN payments p ON p.id=r.payment_id JOIN orders o ON o.entity_id=p.entity_id
+        WHERE (? IS NULL OR r.location_id=?)
+        ORDER BY collected_at DESC""", (location,) * 8)
+    return [{**dict(record), "business_date": financials.date_text(record["collected_at"], utc=True)}
+            for record in records]
+
+
+def collection_receipt_record(con, collection_id, u):
+    row = con.execute("""SELECT c.*,o.increment_id,r.status,o.status AS order_status,o.detail_status AS order_detail_status,a.response
+        FROM invoice_collections c
+        JOIN orders o USING(entity_id) JOIN collection_receipts r ON r.collection_id=c.id
+        LEFT JOIN account_collection_requests a ON a.request_key=c.account_request_key
+        WHERE c.id=? AND c.location_id=? AND c.staff_id=? AND c.register_id=?""", (collection_id,u.location,u.id,u.register)).fetchone()
+    if not row or (row["status"] != "sent" and financials.is_cancelled(row["order_status"], row["order_detail_status"])):
+        return error("Collection receipt not found.", 404)
+    return row
+
+
+def collection_receipt_order(con, row):
+    account_payment = json.loads(row["response"]) if row["response"] else None
+    if account_payment and con.execute("SELECT count(*) FROM invoice_collections WHERE account_request_key=?",
+                                       (row["account_request_key"],)).fetchone()[0] != len(account_payment["allocations"]):
+        return error("An invoice for this payment has been removed.", 409)
+    amount = (account_payment["total_cents"] if account_payment else row["cents"]) / 100
+    return {"increment_id": row["increment_id"], "items": [], "created_at": row["collected_at"],
+             "account_payment": account_payment, "collection_id": row["id"],
+             "payment_method": row["method"], "payment_method_print": payment_types.label(con, row["method"]),
+             "financial": {"kind": "Account payment", "invoice_total": amount, "paid": amount,
+                           "tax": None, "refund": None, "due": None,
+                           "business_date": financials.date_text(row["collected_at"], utc=True)}}
+
+
+def send_collection_receipt(pos, collection_id):
+    u = staff.CURRENT.get()
+    with closing(pos.get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        row = collection_receipt_record(con, collection_id, u)
+        if isinstance(row, Response):
+            return row
+        if row["status"] == "sent":
+            return {"ok": True, "already_sent": True}
+        if row["status"] != "pending":
+            return error("Check the printer. This receipt may already have been sent.", 409)
+        settings = pos.read_settings(con, location=u.location, register=u.register)
+        try:
+            printer = receipt_printing.configuration(settings)
+        except ValueError as exc:
+            return error(str(exc))
+        if printer.mode == "disabled":
+            return error("Enable a printer at the collecting location.", 409)
+        order = collection_receipt_order(con, row)
+        if isinstance(order, Response):
+            return order
+        payload = receipt_printing.format_receipt(printer, settings, order, cash_drawer=row["method"] == "cash")
+        con.execute("UPDATE collection_receipts SET status='sending' WHERE collection_id=?", (collection_id,))
+    result, state = {"ok": True}, "sent"
+    try:
+        receipt_printing.send(printer, payload)
+    except receipt_printing.PrinterError as exc:
+        result, state = error(str(exc), 502), "uncertain" if exc.uncertain else "pending"
+    with closing(pos.get_rw()) as con, con:
+        con.execute("UPDATE collection_receipts SET status=? WHERE collection_id=?", (state, collection_id))
+    return result
+
+
+def collection_tax_days(con, rows, start, end, location):
+    by_day = {row["business_date"]: row for row in rows}
+    records = con.execute("""SELECT c.collected_at AS posted, c.fee_tax_cents AS amount, o.status, o.detail_status
+        FROM invoice_collections c JOIN orders o USING (entity_id)
+        WHERE c.fee_tax_cents>0 AND (? IS NULL OR coalesce(o.selling_location_id,1)=?)
+        UNION ALL SELECT a.posted_at, -a.fee_tax_cents, o.status, o.detail_status
+        FROM invoice_adjustments a JOIN orders o USING (entity_id)
+        WHERE a.fee_tax_cents>0 AND (? IS NULL OR coalesce(o.selling_location_id,1)=?)""", (location,location,location,location))
+    for record in records:
+        day = financials.date_text(record["posted"], utc=True)
+        if not day or not financials.within(day, start, end):
+            continue
+        row = by_day.setdefault(day, {"business_date": day, "invoices": 0, "tax": 0, "missing_tax": 0})
+        row["collection_fee_tax"] = row.get("collection_fee_tax", 0) + record["amount"]
+    return sorted(by_day.values(), key=lambda row: row["business_date"])

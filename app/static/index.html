@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#173a30">
+  <title>Flower Shop POS</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/credits-footer.css">
+</head>
+<body data-workspace="garden" data-page="today">
+  <a class="skip-link" href="#view">Skip to workspace</a>
+  <div class="pos-shell">
+    <aside id="sidebar" class="sidebar" aria-label="Shop navigation">
+      <button class="shop-brand" id="shop-brand-home" type="button" data-tab="today">
+        <span class="brand-mark" aria-hidden="true"><span>✿</span><img id="brand-logo" alt="" hidden></span>
+        <span class="brand-text"><strong id="brand-name">Flower Shop POS</strong><small>Strata Development Platform</small></span>
+      </button>
+      <nav id="tabs" aria-label="Workspaces">
+        <div class="nav-group">
+          <span>Daily work</span>
+          <button class="tab active" data-tab="today" aria-current="page"><span aria-hidden="true">▦</span> Today</button>
+          <button class="tab" data-tab="orders"><span aria-hidden="true">▤</span> Orders</button>
+          <button class="tab" data-tab="deliveries"><span aria-hidden="true">➝</span> Deliveries</button>
+          <button class="tab" data-tab="standing"><span aria-hidden="true">▣</span> Standing orders</button>
+        </div>
+        <div class="nav-group">
+          <span>Shop</span>
+          <button class="tab" data-tab="customers"><span aria-hidden="true">♙</span> Customers</button>
+          <button class="tab" data-tab="catalog"><span aria-hidden="true">▧</span> Catalog</button>
+          <button class="tab" data-tab="proposals"><span aria-hidden="true">◇</span> Events</button>
+          <button class="tab" data-tab="ledger"><span aria-hidden="true">▥</span> Accounting</button>
+        </div>
+        <div class="nav-group nav-admin">
+          <span>Administration</span>
+          <button class="tab" data-tab="production">Production</button>
+          <button class="tab" data-tab="driver-stops">My delivery stops</button>
+          <button class="tab" data-tab="collections">Collect account payment</button>
+          <button class="tab" data-tab="branch-closeout">Branch collections</button>
+          <button class="tab" data-tab="branch-settings">Location settings</button>
+          <button class="tab" data-tab="delivery-log-admin">Delivery Log</button>
+          <button class="tab" data-tab="staff-admin">Staff &amp; locations</button>
+          <button class="tab" data-tab="timeclock-dashboard">Timeclock Dashboard</button>
+          <button class="tab" data-tab="timeclock-mine">My Timeclock</button>
+          <button class="tab" data-tab="profile">My account</button>
+          <button class="tab" data-tab="settings"><span aria-hidden="true">⚙</span> Settings</button>
+        </div>
+      </nav>
+      <form action="/logout" method="post"><button type="submit" class="tab" id="logout"><span aria-hidden="true">↪</span> Sign out</button></form>
+    </aside>
+    <button id="menu-scrim" class="menu-scrim" type="button" aria-label="Close navigation" hidden></button>
+    <div class="workspace">
+      <header class="workspace-header">
+        <button id="menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar">☰ <span>Menu</span></button>
+        <div class="breadcrumbs" aria-label="Current workspace"><span id="workspace-name">Garden Desk</span><span aria-hidden="true">/</span><strong id="page-name">Today</strong></div>
+        <form id="global-search" class="global-search" role="search">
+          <label class="visually-hidden" for="q">Search orders, customers and products</label>
+          <span class="search-icon" aria-hidden="true"></span>
+          <input id="q" type="search" placeholder="Search orders, customers, products" autocomplete="off">
+          <kbd aria-hidden="true">Ctrl K</kbd>
+        </form>
+        <div class="workspace-controls">
+          <label>Location <select id="active-location" aria-label="Active location"></select></label>
+          <label hidden>Register <select id="active-register" aria-label="Active register"></select></label>
+          <span id="current-staff"></span>
+          <button id="open-timeclock" type="button" class="secondary" hidden>Timeclock</button>
+          <button type="button" data-tab="new" class="primary new-order"><span aria-hidden="true">+</span> Take Order</button>
+        </div>
+        <details id="display-settings" hidden>
+          <summary>Display</summary>
+          <form id="display-form">
+            <label for="display-size">Text size</label>
+            <select id="display-size" name="text_size">
+              <option value="100">100% (default)</option>
+              <option value="115">115%</option>
+              <option value="130">130%</option>
+              <option value="150">150%</option>
+            </select>
+            <label class="display-bold"><input name="bold" type="checkbox"> Bold text</label>
+            <div class="bar">
+              <button type="submit">Save</button>
+              <button type="button" id="display-reset" class="secondary">Reset</button>
+            </div>
+            <p id="display-status" role="status" hidden></p>
+          </form>
+        </details>
+      </header>
+      <nav id="workspace-tabs" class="workspace-tabs" aria-label="Workspace sections" hidden></nav>
+      <div id="filters" class="bar order-filters" hidden>
+        <select id="f-status" aria-label="Order status"><option value="">All statuses</option></select>
+        <select id="f-type" aria-label="Order type"><option value="">All types</option></select>
+        <select id="f-channel" aria-label="Order channel"><option value="">All channels</option></select>
+        <select id="f-employee" aria-label="Employee"><option value="">All employees</option></select>
+        <select id="f-designer" aria-label="Designer"><option value="">All designers</option></select>
+        <input id="f-from" type="date" aria-label="From date">
+        <input id="f-to" type="date" aria-label="Through date">
+        <button id="f-clear" class="secondary" type="button">Clear filters</button>
+        <span id="meta" role="status"></span>
+      </div>
+      <main id="view" tabindex="-1"></main>
+      <!-- site-credits -->
+    </div>
+  </div>
+  <script src="/static/workspaces.js"></script>
+  <dialog id="timeclock-dialog" aria-labelledby="timeclock-title">
+    <h2 id="timeclock-title">Timeclock</h2>
+    <form id="timeclock-credentials" class="timeclock-fields">
+      <label>Worker username <input name="username" autocomplete="username" maxlength="100" required></label>
+      <label>Worker password <input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+      <button type="submit">Verify credentials</button>
+    </form>
+    <div id="timeclock-actions" hidden></div>
+    <p id="timeclock-feedback" role="status"></p>
+    <button id="close-timeclock" type="button" class="secondary">Close</button>
+  </dialog>
+  <script src="/static/staff.js"></script>
+  <script src="/static/timeclock.js"></script>
+  <script src="/static/terminal-print.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

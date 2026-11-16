@@ -1,0 +1,224 @@
+"""Project purchases under a stable buyer account without rewriting archived orders."""
+
+from collections import defaultdict
+from hashlib import sha256
+import re
+import sqlite3
+
+if __package__:
+    from . import financials, imported_payments
+else:
+    import financials
+    import imported_payments
+
+
+def links(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='customer_account_links'").fetchone():
+        return {}
+    return dict(db.execute("SELECT customer_id,primary_customer_id FROM customer_account_links"))
+
+
+def merge(db, primary_id, duplicate_id):
+    primary = db.execute("SELECT 1 FROM customers WHERE customer_id=?", (primary_id,)).fetchone()
+    duplicate = db.execute("SELECT 1 FROM customers WHERE customer_id=?", (duplicate_id,)).fetchone()
+    if not primary or not duplicate:
+        raise LookupError("Choose two existing customer profiles.")
+    aliases = links(db)
+    primary_id = aliases.get(primary_id, primary_id)
+    duplicate_id = aliases.get(duplicate_id, duplicate_id)
+    if primary_id == duplicate_id:
+        return primary_id, None
+    db.execute("""CREATE TABLE IF NOT EXISTS customer_account_links (
+        customer_id INTEGER PRIMARY KEY REFERENCES customers(customer_id),
+        primary_customer_id INTEGER NOT NULL REFERENCES customers(customer_id),
+        CHECK (customer_id != primary_customer_id)
+    )""")
+    db.execute("UPDATE customer_account_links SET primary_customer_id=? WHERE primary_customer_id=?",
+               (primary_id, duplicate_id))
+    db.execute("INSERT INTO customer_account_links(customer_id,primary_customer_id) VALUES (?,?)",
+               (duplicate_id, primary_id))
+    return primary_id, duplicate_id
+
+
+def account_key(customer_id):
+    return f"customer:{customer_id}"
+
+
+MISSING_BUYER_FIELD = "imported_missing_buyer"
+
+
+def order_links(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='customer_order_links'").fetchone():
+        return {}
+    return dict(db.execute("SELECT entity_id,customer_id FROM customer_order_links"))
+
+
+def link_order(db, entity_id, customer_id):
+    order = db.execute("SELECT customer_id FROM orders WHERE entity_id=?", (entity_id,)).fetchone()
+    if order is None or not db.execute("SELECT 1 FROM customers WHERE customer_id=?", (customer_id,)).fetchone():
+        raise LookupError("Order or customer profile not found.")
+    if db.execute("SELECT 1 FROM customers WHERE customer_id=?", (order["customer_id"],)).fetchone():
+        raise ValueError("This order already belongs to a registered customer. Link duplicate profiles from Customer Accounts.")
+    primary = links(db).get(customer_id, customer_id)
+    db.execute("""CREATE TABLE IF NOT EXISTS customer_order_links (
+        entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id),
+        customer_id INTEGER NOT NULL REFERENCES customers(customer_id)
+    )""")
+    previous = db.execute("SELECT customer_id FROM customer_order_links WHERE entity_id=?", (entity_id,)).fetchone()
+    db.execute("INSERT INTO customer_order_links(entity_id,customer_id) VALUES (?,?) "
+               "ON CONFLICT(entity_id) DO UPDATE SET customer_id=excluded.customer_id", (entity_id, primary))
+    return primary, previous["customer_id"] if previous else None
+
+
+class Accounts:
+    def __init__(self, db, ledger=None):
+        self.db = db
+        self.aliases = links(db)
+        profiles = {row["customer_id"]: dict(row) for row in db.execute("SELECT * FROM customers")}
+        self.profiles = {}
+        self.members = defaultdict(list)
+        self.orders = defaultdict(list)
+        self.order_accounts = {}
+        emails = defaultdict(set)
+        for cid, customer in profiles.items():
+            primary = self.aliases.get(cid, cid)
+            if primary not in profiles:
+                primary = cid
+            key = account_key(primary)
+            self.profiles[key] = profiles[primary]
+            self.members[key].append(customer)
+            if email := financials.buyer_email(customer["email"]):
+                emails[email].add(key)
+        if ledger is None:
+            return
+        assigned = order_links(db)
+        unlinked = {row[0] for row in db.execute(
+            "SELECT row_id FROM audit_log WHERE tbl='orders' AND actor='import' AND field=?",
+            (MISSING_BUYER_FIELD,),
+        )}
+        for order in reversed(ledger.raw_orders):
+            eid, cid = order["entity_id"], order["customer_id"]
+            cid = assigned.get(eid, cid)
+            key = None
+            email = financials.buyer_email(order["guest_email_key"]) or financials.buyer_email(order["customer_email"])
+            if cid in profiles:
+                key = account_key(self.aliases.get(cid, cid))
+            elif email and str(eid) not in unlinked:
+                matches = emails[email]
+                if len(matches) == 1:
+                    key = next(iter(matches))
+                else:
+                    key = "guest:" + sha256(email.encode()).hexdigest()[:24]
+                    self.profiles.setdefault(key, {
+                        "customer_id": None, "name": "Guest orders for shared email" if matches else
+                        (order["customer_name"] or "Guest buyer"), "email": email,
+                        "phone": None, "city": None, "state": None,
+                        "ambiguous_email": len(matches) > 1,
+                    })
+            if key:
+                self.order_accounts[eid] = key
+                self.orders[key].append(ledger.entries[eid])
+
+    def search(self, term, *, registered_only=False):
+        term = term.casefold().strip()
+        phone = re.sub(r"\D", "", term) if re.fullmatch(r"[+0-9(). -]+", term) else ""
+        matched = []
+        for key, profile in self.profiles.items():
+            if registered_only and profile["customer_id"] is None:
+                continue
+            contacts = self.members.get(key) or [profile]
+            if term and not any(
+                any(term in str(contact.get(field) or "").casefold() for field in ("name", "company", "email", "phone"))
+                or (len(phone) >= 3 and phone in re.sub(r"\D", "", str(contact.get("phone") or "")))
+                for contact in contacts
+            ):
+                continue
+            matched.append((key, profile))
+        return sorted(matched, key=lambda pair: ((pair[1]["name"] or "").casefold(), pair[0]))
+
+    def list_row(self, key, profile):
+        entries = self.orders[key]
+        totals = financials.summarize(entries)
+        dates = [row["business_date"] for row in entries if row["business_date"] and row["included"] and row["kind"] == "Invoice"]
+        return financials.public_money({
+            **{field: profile.get(field) for field in ("customer_id", "name", "email", "phone", "city", "state", "street", "zip")},
+            "account_key": key, "order_count": totals["invoices"], "lifetime_value": totals["net_invoiced"] / 100,
+            "last_order_at": max(dates, default=None),
+            "linked_profiles": len(self.members.get(key, [])), **totals,
+        })
+
+    def commonly_ordered(self, key, ledger):
+        catalog = list(self.db.execute("SELECT fn_id,sku,name,price,category FROM catalog"))
+        by_sku = {row["sku"]: row for row in catalog if row["sku"]}
+        by_product = defaultdict(list)
+        for row in catalog:
+            if row["fn_id"]:
+                by_product[row["fn_id"]].append(row)
+        counts = defaultdict(set)
+        suggestions = {}
+        orders = sorted(self.orders[key], key=lambda order: (order["business_date"] or "", order["entity_id"]), reverse=True)
+        for order in orders:
+            if not order["included"] or order["kind"] != "Invoice":
+                continue
+            eid = order["entity_id"]
+            for item in ledger.lines[eid]:
+                name = " ".join((item["name"] or "").split())
+                if not name or item["voided"] or not item["qty"] or item["qty"] < 0:
+                    continue
+                variant = " ".join((item["variant"] or "").split())
+                catalog_item = by_sku.get(item["sku"])
+                products = by_product.get(item["product_id"], ())
+                if catalog_item is None and len(products) == 1:
+                    catalog_item = products[0]
+                if catalog_item is not None:
+                    identity = ("catalog", catalog_item["sku"] or catalog_item["fn_id"], variant.casefold())
+                    price = financials.cents(catalog_item["price"])
+                    sku, product_id, category = (catalog_item[field] for field in ("sku", "fn_id", "category"))
+                    name = catalog_item["name"] or name
+                else:
+                    identity = ("custom", item["sku"] or item["product_id"] or name.casefold(), variant.casefold())
+                    price = None
+                    sku, product_id, category = item["sku"], item["product_id"], item["category"]
+                source = "Catalog price" if price is not None and price >= 0 else "Last ordered price"
+                if source == "Last ordered price":
+                    price = financials.cents(item["price"])
+                counts[identity].add(eid)
+                suggestions.setdefault(identity, {"name": name, "variant": variant, "sku": sku, "product_id": product_id,
+                    "category": category, "price": price / 100 if price is not None and price >= 0 else None,
+                    "price_source": source if price is not None and price >= 0 else None})
+        ranked = sorted((identity for identity in suggestions if len(counts[identity]) >= 2),
+                        key=lambda identity: -len(counts[identity]))
+        return [{**suggestions[identity], "order_count": len(counts[identity])} for identity in ranked[:12]]
+
+    def detail(self, key, params):
+        if key not in self.profiles:
+            return None
+        profile = self.profiles[key]
+        entries = sorted(self.orders[key], key=lambda row: (row["business_date"] or "", row["entity_id"]), reverse=True)
+        stats = self.list_row(key, profile)
+        history = financials.page_rows([financials.ledger_record(row) for row in entries], params)
+        collections = []
+        collection_entries = [row for row in entries if row["kind"] != "Cancelled"]
+        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_collections'").fetchone():
+            for invoice in collection_entries:
+                collections.extend(financials.public_money(dict(row)) for row in self.db.execute(
+                    """SELECT c.id,c.entity_id,c.location_id,c.collected_at,c.method,c.cents AS paid,o.increment_id
+                       FROM invoice_collections c JOIN orders o USING(entity_id) WHERE c.entity_id=?""",
+                    (invoice["entity_id"],)))
+            if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_adjustments'").fetchone():
+                for invoice in collection_entries:
+                    collections.extend(financials.public_money(dict(row)) for row in self.db.execute(
+                        """SELECT a.id,a.entity_id,a.location_id,a.posted_at AS collected_at,a.kind AS method,
+                           -a.cents AS paid,o.increment_id FROM invoice_adjustments a JOIN orders o USING(entity_id)
+                           WHERE a.entity_id=?""", (invoice["entity_id"],)))
+            collections.sort(key=lambda row: (row["collected_at"], row["id"]), reverse=True)
+        return {
+            **stats,
+            "company": profile.get("company"), "billing_raw": profile.get("billing_raw"),
+            "since": profile.get("since"), "ambiguous_email": profile.get("ambiguous_email", False),
+            "members": [{field: member.get(field) for field in ("customer_id", "name", "email")}
+                        for member in self.members.get(key, [])],
+            "history": history,
+            "collections": financials.page_rows(collections, params),
+            "imported_activity": imported_payments.account_events(self.db, [row["entity_id"] for row in history["rows"]]),
+        }

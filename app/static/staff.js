@@ -1,0 +1,756 @@
+/* Staff workspaces. Every action also has a server-side permission check. */
+"use strict";
+
+let activeStaff = null;
+const permissions = name => Boolean(activeStaff?.permissions.includes(name));
+const staffRoles = {
+  manager: "Location manager", sales: "Sales / counter", designer: "Designer",
+  dispatcher: "Dispatcher", driver: "Delivery driver", bookkeeper: "Bookkeeper",
+  events: "Event proposals", account_history: "Company customer history",
+  collect: "Collect house-account payments", balance_review: "Verify receivable balances",
+  refund_collection: "Record refunds on account payments", write_off: "Post invoice write-offs",
+  timeclock_only: "Timeclock Only", time_self: "Use Timeclock", time_approve: "Review branch timecards",
+};
+const tabPermissions = {
+  today: "orders", orders: "orders", standing: "standing", customers: "account_history",
+  catalog: "catalog", new: "sell", deliveries: "dispatch", pipeline: "events",
+  proposals: "events", "event-calendar": "events", ledger: "reports", reports: "reports",
+  "ledger-tax": "reports", "ledger-house": "reports", "ledger-receivables": "companyReports",
+  "ledger-review": "companyReports", "ledger-gifts": "admin", billing: "admin",
+  "event-galleries": "admin", search: "orders", settings: "admin", "staff-admin": "admin", "delivery-log-admin": "admin",
+  "branch-settings": "branch_settings", production: "production", "driver-stops": "drive",
+  collections: "accountActions", "branch-closeout": "reports", "timeclock-dashboard": "time_approve",
+  "timeclock-mine": "time_self", profile: "any",
+};
+
+function mayOpen(tab) {
+  if (!activeStaff) return false;
+  const permission = tabPermissions[tab];
+  if (permission === "admin") return activeStaff.admin;
+  if (permission === "companyReports") return activeStaff.company_reports;
+  if (permission === "any") return true;
+  if (permission === "accountActions") return activeStaff.location != null && ["collect","refund_collection","write_off"].some(permissions);
+  if (permission === "catalog") return ["sell", "production", "events"].some(permissions);
+  if (activeStaff.location == null && ["new","collections","branch-settings"].includes(tab)) return false;
+  return permissions(permission);
+}
+
+function staffLocationHeaders() {
+  return activeStaff ? {"X-POS-Location": activeStaff.location ?? "all", "X-POS-Register": activeStaff.register ?? "none"} : {};
+}
+
+function bindDisplaySettings(saved) {
+  const settings = $("#display-settings");
+  const form = $("#display-form");
+  const {text_size: size, bold} = form.elements;
+  const reset = $("#display-reset"), status = $("#display-status"), save = form.querySelector('[type="submit"]');
+  const defaults = {text_size: 100, bold: true};
+  let preferences = saved ?? defaults;
+
+  function apply({text_size, bold: weight}) {
+    document.documentElement.dataset.textSize = text_size;
+    document.documentElement.toggleAttribute("data-bold-text", weight);
+  }
+
+  function show(values) {
+    size.value = values.text_size;
+    bold.checked = values.bold;
+    apply(values);
+    status.hidden = true;
+  }
+
+  function values() {
+    return {text_size: Number(size.value), bold: bold.checked};
+  }
+
+  show(preferences);
+  settings.hidden = false;
+  form.onchange = () => show(values());
+  reset.onclick = () => show(defaults);
+  settings.addEventListener("toggle", () => {
+    if (!settings.open && !save.disabled) show(preferences);
+  });
+  document.addEventListener("pointerdown", event => {
+    if (settings.open && !settings.contains(event.target)) settings.open = false;
+  });
+  settings.addEventListener("keydown", event => {
+    if (settings.open && event.key === "Escape") {
+      settings.open = false;
+      settings.querySelector("summary").focus();
+    }
+  });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const selected = values();
+    size.disabled = bold.disabled = save.disabled = reset.disabled = true;
+    status.hidden = true;
+    try {
+      const result = await jpost("/api/staff/display", selected);
+      preferences = result.display;
+      show(preferences);
+      status.textContent = "Display preferences saved.";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      size.disabled = bold.disabled = save.disabled = reset.disabled = false;
+      if (!settings.open) show(preferences);
+      else status.hidden = false;
+    }
+  };
+}
+
+async function startStaffWorkspace() {
+  activeStaff = await jget("/api/staff/session");
+  bindDisplaySettings(activeStaff.display);
+  const select = $("#active-location");
+  const options = activeStaff.locations.map(location => new Option(location.name, String(location.id)));
+  if (activeStaff.company_reports && (options.length > 1 || activeStaff.location == null)) options.push(new Option("All locations", ""));
+  if (!options.length) options.push(new Option("No assigned locations", ""));
+  select.replaceChildren(...options);
+  select.value = activeStaff.location ?? "";
+  select.disabled = options.length < 2;
+  select.onchange = async () => {
+    if (state.tab === "new" && (formItems.length || Object.values(intakeAddressValues("f-address")).some(Boolean)
+        || Object.values(intakeAddressValues("f-sender-address")).some(Boolean) || cust) &&
+        !window.confirm("Switch location and discard this unsaved order?")) {
+      select.value = activeStaff.location ?? "";
+      return;
+    }
+    try {
+      await jpost("/api/staff/location", {location_id: select.value ? Number(select.value) : null});
+      window.location.reload();
+    } catch (error) {
+      select.value = activeStaff.location ?? "";
+      toast(error.message, false);
+    }
+  };
+  const register = $("#active-register");
+  const registers = activeStaff.registers || [];
+  register.replaceChildren(...registers.map(item => new Option(item.name, String(item.id))));
+  register.value = activeStaff.register ?? "";
+  register.disabled = registers.length < 2;
+  register.parentElement.hidden = !permissions("sell") || registers.length < 2;
+  register.onchange = async () => {
+    try {
+      await jpost("/api/staff/register", {register_id: Number(register.value)});
+      activeStaff.register = Number(register.value);
+      if (state.tab === "new") {
+        const controls = await jget("/api/settings?view=location");
+        shopSettings = Object.fromEntries(controls.map(row => [row.key, row.value]));
+      } else {
+        await show(state.tab);
+      }
+    } catch (error) {
+      register.value = activeStaff.register ?? "";
+      toast(error.message, false);
+    }
+  };
+  $("#current-staff").textContent = activeStaff.name;
+  if (typeof bindTimeclockTerminal === "function") bindTimeclockTerminal();
+  for (const button of $$("[data-tab]")) button.hidden = !mayOpen(button.dataset.tab);
+  $("#global-search").hidden = !mayOpen("search");
+  $("#shop-brand-home").dataset.tab = Object.keys(tabPermissions).find(mayOpen) || "profile";
+  $("#shop-brand-home").hidden = false;
+  if (mayOpen("orders")) loadFilters().catch(error => toast(error.message, false));
+  loadWorkspaceBrand();
+  await show(Object.keys(tabPermissions).find(mayOpen) || "profile");
+}
+
+async function renderStaffAdmin() {
+  const result = await jget("/api/admin/staff");
+  if (state.tab !== "staff-admin") return;
+  const {rows, locations, roles, extra_permissions: extras} = result;
+  $("#view").innerHTML = `${pageHeading("Staff & locations")}
+    <section class="panel"><h2>Staff accounts</h2>
+      <label>Account <select id="staff-pick"><option value="">New staff account</option>${rows.map(row =>
+        `<option value="${row.id}">${esc(row.name)}${row.active ? "" : " (disabled)"}</option>`).join("")}</select></label>
+      <form id="staff-form">
+        <div class="bar"><label>Name <input name="name" required maxlength="100"></label>
+          <label>Username <input name="username" required maxlength="100"></label>
+          <label>Temporary password <input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label></div>
+        <div class="bar"><label>Company access <select name="company_role"><option value="">Branch roles only</option>
+          <option value="bookkeeper">Company bookkeeper</option>${activeStaff.owner ? '<option value="admin">Administrator</option>' : ""}</select></label>
+          <label><input type="checkbox" name="active" checked> Active</label></div>
+        <div id="staff-grants"></div><button type="submit">Save account</button>
+      </form>
+    </section><section class="panel"><h2>Locations</h2>
+      <label>Location <select id="location-pick"><option value="">New location</option>${locations.map(loc =>
+        `<option value="${loc.id}">${esc(loc.name)}${loc.active ? "" : " (inactive)"}</option>`).join("")}</select></label>
+      <form id="location-form" class="bar"><label>Code <input name="code" required maxlength="12"></label>
+        <label>Name <input name="name" required maxlength="100"></label>
+        <label><input type="checkbox" name="active" checked> Active</label><button type="submit">Save location</button></form>
+    </section>`;
+  const pick = $("#staff-pick"), form = $("#staff-form");
+  const showGrants = () => {
+    const row = rows.find(item => String(item.id) === pick.value);
+    form.reset();
+    for (const name of ["name", "username", "company_role"]) form.elements[name].value = row?.[name] || "";
+    form.elements.active.checked = row ? Boolean(row.active) : true;
+    form.elements.password.required = !row;
+    const editable = row?.company_role !== "owner" && (row?.company_role !== "admin" || activeStaff.owner);
+    for (const field of form.elements) field.disabled = !editable;
+    $("#staff-grants").innerHTML = locations.filter(loc => loc.active).map(loc => `<fieldset><legend>${esc(loc.name)}</legend>
+      <div class="bar">${[...roles, ...extras].map(role => `<label><input type="checkbox" data-role="${esc(role)}" data-location="${loc.id}"
+      ${row?.grants.some(g => g.location_id === loc.id && g.grant_name === role) ? "checked" : ""} ${editable ? "" : "disabled"}>
+      ${esc(staffRoles[role] || role)}</label>`).join("")}</div></fieldset>`).join("");
+  };
+  pick.onchange = showGrants;
+  showGrants();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    try {
+      const values = Object.fromEntries(new FormData(form));
+      const grants = [...form.querySelectorAll("[data-role]:checked")].map(input =>
+        ({location_id: Number(input.dataset.location), grant_name: input.dataset.role}));
+      await jpost("/api/admin/staff", {...values, id: pick.value ? Number(pick.value) : null,
+        active: form.elements.active.checked, company_role: values.company_role || null, grants});
+      toast("Staff account saved");
+      await renderStaffAdmin();
+    } catch (error) { toast(error.message, false); }
+  };
+  const locPick = $("#location-pick"), locForm = $("#location-form");
+  locPick.onchange = () => {
+    const loc = locations.find(item => String(item.id) === locPick.value);
+    locForm.elements.code.value = loc?.code || "";
+    locForm.elements.name.value = loc?.name || "";
+    locForm.elements.active.checked = loc ? Boolean(loc.active) : true;
+  };
+  locForm.onsubmit = async event => {
+    event.preventDefault();
+    try {
+      await jpost("/api/admin/locations", {...Object.fromEntries(new FormData(locForm)),
+        id: locPick.value ? Number(locPick.value) : null, active: locForm.elements.active.checked});
+      window.location.reload();
+    } catch (error) { toast(error.message, false); }
+  };
+}
+
+async function renderBranchSettings() {
+  const settings = await jget("/api/location/settings");
+  if (state.tab !== "branch-settings") return;
+  $("#view").innerHTML = `${pageHeading("Location settings")}<form id="branch-settings" class="panel">
+    ${Object.entries(settings).map(([key, field]) => `<div class="bar"><label>${esc(field.label)}
+      <input name="${esc(key)}" value="${esc(field.value)}" maxlength="500"></label></div>`).join("")}
+    <button type="submit">Save location settings</button></form><div id="register-settings"></div>`;
+  if (activeStaff.admin) await renderRegisterSettings($("#register-settings"));
+  if (state.tab !== "branch-settings") return;
+  $("#branch-settings").onsubmit = async event => {
+    event.preventDefault();
+    try {
+      const values = Object.fromEntries(new FormData(event.currentTarget));
+      await jpost("/api/location/settings", Object.fromEntries(Object.entries(values).filter(([key,value]) => value !== settings[key].value)));
+      toast("Location settings saved");
+      await renderBranchSettings();
+    } catch (error) { toast(error.message, false); }
+  };
+}
+
+async function renderRegisterSettings(panel) {
+  const {rows} = await jget("/api/admin/registers");
+  if (!panel.isConnected) return;
+  const fields = {receipt_mode:"Connection", receipt_address:"LAN printer address", receipt_queue:"CUPS queue",
+    receipt_width:"Paper width", receipt_drawer:"Drawer connector", receipt_cut:"Cut paper"};
+  panel.innerHTML = `<section class="panel"><h2>Registers</h2><label>Register <select><option value="">New register</option>
+    ${rows.map(row => `<option value="${row.id}">${esc(row.name)}${row.active ? "" : " (inactive)"}</option>`).join("")}</select></label>
+    <form><label>Register name <input name="name" maxlength="100" required></label>
+    <label><input name="active" type="checkbox" checked> Active</label>
+    ${Object.entries(fields).map(([key,label]) => `<label>${label} <input name="${key}" maxlength="200" placeholder="Use location setting"></label>`).join("")}
+    <button>Save register</button></form></section>`;
+  const pick = panel.querySelector("select"), form = panel.querySelector("form");
+  pick.onchange = () => {
+    const row = rows.find(item => String(item.id) === pick.value);
+    form.elements.name.value = row?.name || "";
+    form.elements.active.checked = row ? Boolean(row.active) : true;
+    for (const key of Object.keys(fields)) form.elements[key].value = row?.settings[key] ?? "";
+  };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    try {
+      const settings = Object.fromEntries(Object.keys(fields).map(key => [key,form.elements[key].value.trim()]).filter(([,value]) => value));
+      await jpost("/api/admin/registers", {id:pick.value ? Number(pick.value) : null,
+        name:form.elements.name.value,active:form.elements.active.checked,settings});
+      window.location.reload();
+    } catch (error) { toast(error.message, false); }
+  };
+}
+
+function renderStaffProfile() {
+  $("#view").innerHTML = `${pageHeading(activeStaff.name)}<form id="staff-password" class="panel">
+    <h2>Change password</h2><label>Current password <input type="password" name="current_password" autocomplete="current-password" required></label>
+    <label>New password <input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+    <button>Change password</button></form>`;
+  $("#staff-password").onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    try {
+      await jpost("/api/staff/password", Object.fromEntries(new FormData(form)));
+      form.reset();
+      toast("Password updated");
+    } catch (error) { toast(error.message, false); }
+  };
+}
+
+async function renderProduction() {
+  const {rows} = await jget("/api/production");
+  if (state.tab !== "production") return;
+  $("#view").innerHTML = `${pageHeading("Production queue")}${rows.map(row => `<section class="panel">
+    <h2>Order ${esc(row.increment_id)} · ${esc(row.shipping_name || "Order")}</h2>
+    <p>${esc(dateLabel(row.delivery_date, "short"))} ${statusBadge(row.detail_status)}</p>
+    <ul>${row.items.map(item => `<li>${esc(item.qty)} × ${esc(item.name)} ${esc(item.variant || "")}</li>`).join("")}</ul>
+    <p>${esc(row.card_message || "")}</p>
+    <label>Design notes <textarea data-design-notes="${row.entity_id}" maxlength="4000">${esc(row.design_notes || "")}</textarea></label>
+    <button data-save-design="${row.entity_id}">Save design notes</button>
+    <a href="/print/${row.entity_id}/ticket?format=current" target="_blank" rel="noopener">Work ticket</a>
+    <button data-ready="${row.entity_id}">Mark ready</button></section>`).join("") || "<p>No orders in production.</p>"}`;
+  for (const button of $$("[data-save-design]")) button.onclick = async () => {
+    const id = button.dataset.saveDesign;
+    try { await jpost(`/api/order/${id}/design-notes`, {notes:$(`[data-design-notes="${id}"]`).value}); toast("Design notes saved"); }
+    catch (error) { toast(error.message, false); }
+  };
+  for (const button of $$("[data-ready]")) button.onclick = async () => {
+    try { await jpost(`/api/production/${button.dataset.ready}/ready`, {}); await renderProduction(); }
+    catch (error) { toast(error.message, false); }
+  };
+}
+
+async function renderDriverStops() {
+  const {rows} = await jget("/api/driver/stops");
+  if (state.tab !== "driver-stops") return;
+  $("#view").innerHTML = `${pageHeading("My delivery stops")}${rows.map(row => `<section class="panel" data-driver-stop="${row.entity_id}">
+    <h2 class="contact-lines">${esc(row.recipient_name || row.shipping_name || row.increment_id)}</h2>
+    <p>${esc(dateLabel(row.delivery_date, "short"))} · ${statusBadge({delivered:"Delivered", attempted:"Attempted", assigned:"Assigned"}[row.outcome] || row.outcome)}</p>
+    <address class="contact-lines">${esc(row.display_address || row.shipping_addr_raw || "Address needed")}</address>${row.phone ? `<p><a href="tel:${esc(row.phone.replace(/[^+0-9]/g, ""))}">${esc(row.phone)}</a></p>` : ""}
+    <p>${esc(row.delivery_instructions || "")}</p><button type="button" data-directions>Directions</button>
+    ${row.outcome === "delivered" ? `<p>${esc(row.note || "")}</p>
+      ${row.actual_miles != null ? `<p>${esc(row.actual_miles)} mi reported</p>` : ""}` : `<label>Delivery note <textarea maxlength="500"></textarea></label>
+      <label>Actual miles for this delivery (optional) <input data-actual-miles type="number" inputmode="decimal" min="0" step="0.01"></label>
+      <button data-outcome="attempted">Mark attempted</button><button data-outcome="delivered">Mark delivered</button>`}
+    </section>`).join("") || "<p>No assigned stops.</p>"}`;
+  for (const panel of $$("[data-driver-stop]")) {
+    const row = rows.find(stop => String(stop.entity_id) === panel.dataset.driverStop);
+    panel.querySelector("[data-directions]").onclick = () => openDeliveryDirections(row.directions_origin, row.shipping_addr_raw);
+    for (const button of panel.querySelectorAll("[data-outcome]")) button.onclick = async () => {
+      try {
+        const outcome = button.dataset.outcome;
+        const miles = panel.querySelector("[data-actual-miles]");
+        if (outcome === "delivered" && !miles.reportValidity()) return;
+        await jpost(`/api/driver/stops/${row.entity_id}`, {outcome, note:panel.querySelector("textarea").value,
+          actual_miles: outcome === "delivered" ? miles.value : null});
+        await renderDriverStops();
+      } catch (error) { toast(error.message, false); }
+    };
+  }
+}
+
+function bindFulfillmentTransfer(panel, row, onSaved) {
+  if (!permissions("approvals") || !activeStaff.location) return;
+  const choices = activeStaff.locations.filter(location => location.id !== activeStaff.location);
+  if (!choices.length) return;
+  panel.insertAdjacentHTML("beforeend", `<details><summary>Transfer fulfillment</summary><form class="bar" data-transfer>
+    <label>Destination <select required>${choices.map(location =>
+      `<option value="${location.id}">${esc(location.name)}</option>`).join("")}</select></label>
+    <label>Reason <input required maxlength="500"></label><button>Review transfer</button></form></details>`);
+  panel.querySelector("[data-transfer]").onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const location_id = Number(form.querySelector("select").value), reason = form.querySelector("input").value;
+    try {
+      const quote = await jpost(`/api/fulfillment/${row.entity_id}/quote`, {location_id});
+      const detail = [quote.warning, quote.charge == null ? "" : `New route quote ${money(quote.charge)}.`].filter(Boolean).join(" ");
+      if (!window.confirm(`Transfer fulfillment? ${detail} The posted invoice amount stays as billed.`)) return;
+      await jpost(`/api/fulfillment/${row.entity_id}/transfer`, {location_id,reason,token:quote.token,confirmed:true});
+      toast("Fulfillment transferred");
+      await onSaved();
+    } catch (error) { toast(error.message, false); }
+  };
+}
+
+async function bindDriverAssignment(panel, row) {
+  if (!activeStaff.location || !permissions("dispatch")) return;
+  const instructions = document.createElement("form");
+  instructions.className = "bar";
+  instructions.innerHTML = `<label>Delivery instructions <input maxlength="1000" value="${esc(row.delivery_instructions || "")}"></label><button>Save instructions</button>`;
+  panel.append(instructions);
+  instructions.onsubmit = async event => {
+    event.preventDefault();
+    try {
+      await jpost(`/api/dispatch/${row.entity_id}/instructions`, {instructions:instructions.querySelector("input").value});
+      await renderDeliveries();
+    } catch (error) { toast(error.message, false); }
+  };
+  try {
+    const {rows} = await jget("/api/dispatch/drivers");
+    if (!panel.isConnected || panel.dataset.orderId !== String(row.entity_id) || !rows.length) return;
+    const form = document.createElement("form");
+    form.className = "bar";
+    form.innerHTML = `<label>Driver <select required><option value="">Choose driver</option>${rows.map(driver =>
+      `<option value="${driver.id}" ${driver.id === row.driver_id ? "selected" : ""}>${esc(driver.name)}</option>`).join("")}</select></label>
+      <button>Assign stop</button>`;
+    panel.append(form);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      try { await jpost(`/api/dispatch/${row.entity_id}/driver`, {driver_id:Number(form.querySelector("select").value)}); toast("Driver assigned"); }
+      catch (error) { toast(error.message, false); }
+    };
+  } catch (error) { toast(error.message, false); }
+}
+
+function uniquePaymentKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
+}
+
+let pendingCollectionAccount = null;
+
+async function renderCollection() {
+  const types = await jget("/api/payment-types");
+  if (state.tab !== "collections") return;
+  const options = paymentOptions(types);
+  $("#view").innerHTML = `${pageHeading("House-account payments")}
+    <section class="panel">
+      <h2>Find a customer account</h2>
+      <label for="collection-customer">Name, company, email or phone</label>
+      <input id="collection-customer" type="search" maxlength="120" autocomplete="off">
+      <div id="collection-customers" class="bar" aria-live="polite"></div>
+      <div id="collection-invoices" aria-live="polite"></div>
+    </section>
+    <div id="collection-result" aria-live="polite"></div>
+    <form id="collection-lookup" class="panel"><label>Invoice number <input name="invoice" maxlength="100" required></label><button>Find invoice</button></form>
+    <div id="collection-details"></div>`;
+  const account = $("#collection-invoices"), details = $("#collection-details");
+  const receipt = $("#collection-result");
+  let selectedCustomer = null;
+  let accountRevision = 0;
+  let invoiceRevision = 0, paymentInProgress = false;
+
+  async function loadAccount(customerId) {
+    const revision = ++accountRevision;
+    try {
+      const {name, rows, open_balance, payable_balance, late_fees} = await jget(`/api/collections/accounts/${encodeURIComponent(customerId)}`);
+      if (!account.isConnected || revision !== accountRevision) return;
+      const canAdjust = permissions("refund_collection") || permissions("write_off");
+      account.innerHTML = `<h3>${esc(name || "Customer account")}</h3><p><strong>Total due ${money(open_balance)}</strong></p>
+        ${late_fees ? `<p class="sub">Includes ${money(late_fees)} in imported late fees. ${money(payable_balance)} can be applied to verified invoices here.</p>` : ""}
+        ${rows.length
+        ? `<div class="table-scroll"><table class="grid"><thead><tr><th>Invoice</th><th>Order date</th><th>Due date</th>
+          <th class="num">Amount due</th>${canAdjust ? '<th scope="col"><span class="visually-hidden">Invoice actions</span></th>' : ""}</tr></thead>
+          <tbody>${rows.map(row => `<tr><td>${esc(row.increment_id)}</td><td>${esc(dateLabel(row.business_date, "short"))}</td>
+            <td>${esc(dateLabel(row.house_account_due_date, "short"))}</td><td class="num">${money(row.open_balance)}</td>
+            ${canAdjust ? `<td><button type="button" class="mini" data-invoice="${row.entity_id}" aria-label="Review invoice ${esc(row.increment_id)}">Review</button></td>` : ""}</tr>`).join("")}</tbody></table></div>`
+        : '<p class="sub">This account has no confirmed open invoices.</p>'}
+        ${payable_balance > 0 && permissions("collect") ? `<form id="account-payment" class="bar">
+          <label>Payment type <select name="method">${options}</select></label>
+          <label>Amount paid toward invoices <input name="amount" type="number" inputmode="decimal" min=".01" max="${payable_balance}" step=".01" required></label>
+          <button type="button" data-pay-full class="secondary">Pay invoice balance</button><button type="submit">Review payment</button>
+        </form><div id="account-payment-review" aria-live="polite"></div>` : ""}`;
+      for (const button of account.querySelectorAll("[data-invoice]")) {
+        button.onclick = () => loadInvoice(`/api/collections/${button.dataset.invoice}`, () => {
+          if (selectedCustomer === customerId) loadAccount(customerId);
+        });
+      }
+      const form = account.querySelector("#account-payment");
+      if (form) bindAccountPayment(form, account.querySelector("#account-payment-review"), customerId, payable_balance);
+    } catch (error) {
+      if (account.isConnected && revision === accountRevision) account.textContent = error.message;
+    }
+  }
+
+  function showPayment(result, target = receipt) {
+    target.innerHTML = `<p><strong>Payment recorded.</strong>${result.cents == null ? "" :
+      ` ${money(result.cents / 100)} applied · ${money(result.balance_cents / 100)} total due`}</p>
+      <button type="button" class="secondary">Print payment receipt</button>`;
+    const print = target.querySelector("button");
+    print.onclick = async () => {
+      print.disabled = true;
+      try {
+        const message = terminalPrint.hasReceipt() ? await terminalPrint.collectionReceipt(result.collection_id) : null;
+        if (!message) await jpost(`/api/collections/receipt/${result.collection_id}`, {});
+        toast(message || "Receipt sent");
+      }
+      catch (error) { toast(error.message, false); print.disabled = false; }
+    };
+  }
+
+  function bindAccountPayment(form, review, customerId, balance) {
+    const endpoint = `/api/collections/accounts/${encodeURIComponent(customerId)}`;
+    const submit = form.querySelector('[type="submit"]');
+    let revision = 0, pendingPayment;
+    const invalidate = () => { ++revision; review.replaceChildren(); };
+    form.oninput = invalidate;
+    form.querySelector("[data-pay-full]").onclick = () => {
+      form.elements.amount.value = balance.toFixed(2);
+      invalidate();
+    };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const current = ++revision;
+      const payment = Object.fromEntries(new FormData(form));
+      submit.disabled = true;
+      review.textContent = "Calculating payment…";
+      try {
+        const quote = await jpost(endpoint + "/quote", payment);
+        if (!review.isConnected || current !== revision) return;
+        review.innerHTML = `<dl><dt>Applied to invoices</dt><dd>${money(quote.cents / 100)}</dd>
+          ${quote.fee_cents ? `<dt>Credit-card fee</dt><dd>${money(quote.fee_cents / 100)}</dd>` : ""}
+          ${quote.fee_tax_cents ? `<dt>Tax on card fee</dt><dd>${money(quote.fee_tax_cents / 100)}</dd>` : ""}
+          <dt>Total to collect</dt><dd><strong>${money(quote.total_cents / 100)}</strong></dd>
+          <dt>Due after payment</dt><dd>${money(quote.balance_cents / 100)}</dd></dl>
+          <p>Applies oldest first to ${quote.allocations.map(row =>
+            `${esc(row.increment_id)} (${money(row.cents / 100)})`).join(", ")}.</p>
+          ${payment.method === "credit_card" && types.credit_mode === "offline"
+            ? '<p class="sub">Process the total on the card terminal before recording the payment.</p>' : ""}
+          <button type="button">Record payment</button><p data-payment-error role="alert"></p>`;
+        const button = review.querySelector("button");
+        const fingerprint = JSON.stringify([payment.method, payment.amount, quote.quote_hash]);
+        if (pendingPayment?.fingerprint !== fingerprint) pendingPayment = {fingerprint, key: uniquePaymentKey()};
+        const request_key = pendingPayment.key;
+        button.onclick = async () => {
+          if (paymentInProgress) return;
+          paymentInProgress = true;
+          for (const input of form.elements) input.disabled = true;
+          button.disabled = true;
+          try {
+            const result = await jpost(endpoint, {...payment, request_key, quote_hash:quote.quote_hash});
+            if (!review.isConnected) return;
+            showPayment(result);
+            loadAccount(customerId);
+          } catch (error) {
+            if (!review.isConnected) return;
+            review.querySelector("[data-payment-error]").textContent = error instanceof TypeError
+              ? "Payment confirmation was unavailable. Retry Record payment to check the same transaction." : error.message;
+            button.disabled = false;
+          } finally {
+            paymentInProgress = false;
+            for (const input of form.elements) input.disabled = false;
+          }
+        };
+      } catch (error) {
+        if (review.isConnected && current === revision) review.textContent = error.message;
+      } finally { submit.disabled = false; }
+    };
+  }
+
+  async function loadInvoice(url, refreshAccount) {
+    const revision = ++invoiceRevision;
+    details.replaceChildren();
+    try {
+      const invoice = await jget(url);
+      if (!details.isConnected || revision !== invoiceRevision) return;
+      const panel = document.createElement("div");
+      details.append(panel);
+      panel.innerHTML = `<section class="panel"><h2>Invoice ${esc(invoice.increment_id)}</h2>
+        <p>${esc(invoice.name)} · ${invoice.open_balance == null ? esc(invoice.review_reason) : money(invoice.open_balance) + " due"}</p>
+        ${invoice.open_balance > 0 && permissions("collect") && !invoice.customer_id ? `<form id="collection-payment" class="bar"><label>Amount <input name="amount" type="number" min=".01" max="${invoice.open_balance}" step=".01" required></label>
+          <label>Payment type <select name="method">${options}</select></label>
+          <button>Record payment</button></form>` : ""}</section>`;
+      if (permissions("refund_collection") || permissions("write_off")) {
+        bindAccountAdjustment(panel, invoice, refreshAccount).catch(error => {
+          if (panel.isConnected) toast(error.message, false);
+        });
+      }
+      if (invoice.customer_id && permissions("collect") && selectedCustomer !== invoice.customer_id) {
+        selectedCustomer = invoice.customer_id;
+        receipt.replaceChildren();
+        account.textContent = "Loading open invoices…";
+        const customerId = selectedCustomer;
+        loadAccount(customerId);
+      }
+      const form = panel.querySelector("#collection-payment");
+      if (!form) return;
+      const request_key = uniquePaymentKey();
+      form.onsubmit = async action => {
+        action.preventDefault();
+        const button = form.querySelector("button");
+        button.disabled = true;
+        try {
+          const result = await jpost(`/api/collections/${invoice.entity_id}`, {...Object.fromEntries(new FormData(form)),request_key});
+          if (!panel.isConnected) return;
+          form.replaceWith(document.createTextNode("Payment recorded. "));
+          showPayment(result);
+          refreshAccount?.();
+        } catch (error) { button.disabled = false; toast(error.message, false); }
+      };
+    } catch (error) {
+      if (details.isConnected && revision === invoiceRevision) toast(error.message, false);
+    }
+  }
+
+  if (pendingCollectionAccount != null) {
+    selectedCustomer = pendingCollectionAccount;
+    pendingCollectionAccount = null;
+    account.textContent = "Loading open invoices…";
+    await loadAccount(selectedCustomer);
+  }
+
+  bindAccountLookup($("#collection-customer"), $("#collection-customers"), profile => {
+    if (paymentInProgress) return;
+    selectedCustomer = profile.customer_id;
+    ++invoiceRevision;
+    details.replaceChildren();
+    receipt.replaceChildren();
+    account.textContent = "Loading open invoices…";
+    loadAccount(selectedCustomer);
+  }, null, true, async q => (await jget("/api/collections/accounts?" + new URLSearchParams({q}))).rows);
+
+  $("#collection-lookup").onsubmit = event => {
+    event.preventDefault();
+    if (paymentInProgress) return;
+    const reference = new FormData(event.currentTarget).get("invoice").trim();
+    loadInvoice("/api/collections/lookup?" + new URLSearchParams({reference}), () => {
+      if (selectedCustomer != null) loadAccount(selectedCustomer);
+    });
+  };
+}
+
+async function bindAccountAdjustment(panel, invoice, refreshAccount) {
+  const choices = await jget(`/api/collections/${invoice.entity_id}/adjustments`);
+  if (!panel.isConnected || (!choices.refundable.length && !(choices.can_write_off && invoice.open_balance > 0))) return;
+  const form = document.createElement("form");
+  form.className = "panel";
+  form.innerHTML = `<h3>Record an adjustment</h3><label>Type <select name="adjustment" required>
+    ${choices.refundable.map(row => `<option value="${row.id}">Refund ${esc(row.method_label || row.method)} payment · ${money(row.remaining_cents/100)} available · ${esc(dateTimeLabel(row.collected_at, true))}</option>`).join("")}
+    ${choices.can_write_off && invoice.open_balance > 0 ? '<option value="write_off">Write off invoice balance</option>' : ""}</select></label>
+    <label>Amount <input name="amount" type="number" min=".01" step=".01" required></label>
+    <label>Reason <input name="reason" maxlength="500" required></label><button>Record adjustment</button>`;
+  panel.append(form);
+  const request_key = uniquePaymentKey();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const {adjustment,amount,reason} = Object.fromEntries(new FormData(form));
+    const kind = adjustment === "write_off" ? "write_off" : "refund";
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+      let expected_refund_cents;
+      if (kind === "refund") {
+        const row = choices.refundable.find(item => String(item.id) === adjustment);
+        const cents = Math.round(Number(amount) * 100);
+        if (!row || cents > row.remaining_cents) { toast("Refund exceeds the remaining collection.", false); return; }
+        const refundedAfter = row.cents - row.remaining_cents + cents;
+        const fee = Math.floor(refundedAfter * row.fee_cents / row.cents) - row.refunded_fee_cents;
+        const tax = Math.floor(refundedAfter * row.fee_tax_cents / row.cents) - row.refunded_tax_cents;
+        expected_refund_cents = cents + fee + tax;
+        if (!window.confirm(`Confirm ${money(expected_refund_cents / 100)} has already been refunded to the customer. This records the refund in the POS.`)) return;
+      }
+      await jpost(`/api/collections/${invoice.entity_id}/adjustments`, {kind,amount,reason,request_key,
+        expected_refund_cents, collection_id:kind === "refund" ? Number(adjustment) : null});
+      panel.replaceChildren(document.createTextNode("Adjustment recorded. Select the invoice again to see its current balance."));
+      refreshAccount?.();
+    } catch (error) { toast(error.message, false); }
+    finally { button.disabled = false; }
+  };
+}
+
+async function renderBranchCloseout() {
+  const today = businessDay();
+  $("#view").innerHTML = `${pageHeading("Collections by location")}
+    <form id="closeout-filter" class="bar"><label>From <input name="from" type="date" value="${today}"></label>
+    <label>Through <input name="to" type="date" value="${today}"></label><button>Show collections</button></form>
+    <div id="closeout-data"></div>`;
+  const form = $("#closeout-filter"), results = $("#closeout-data");
+  const load = async () => {
+    try {
+      const data = await jget("/api/collections?" + new URLSearchParams(new FormData(form)));
+      if (!results.isConnected) return;
+      results.innerHTML = `<h2>${money(data.total_amount)} collected</h2>` + financeTable(data.rows.map(row => ({...row, amount:row.cents/100,
+        fee:row.fee_cents/100, fee_tax:row.fee_tax_cents/100, tender:(row.cents + row.fee_cents + row.fee_tax_cents)/100,
+        branch:activeStaff.locations.find(loc => loc.id === row.location_id)?.name || row.location_id})),
+        [["increment_id","Order"],["branch","Collecting location"],["activity","Activity"],["method_label","Payment type"],["amount","Applied amount","money"],
+          ["fee","Card fee","money"],["fee_tax","Tax on fee","money"],["tender","Collected","money"],["collected_at","Recorded at","timestamp"]]);
+    } catch (error) { toast(error.message, false); }
+  };
+  form.onsubmit = event => { event.preventDefault(); load(); };
+  await load();
+}
+
+const deliveryLogTimestamp = new Intl.DateTimeFormat("en-US", {
+  dateStyle: "medium", timeStyle: "short", timeZone: "America/New_York"
+});
+
+async function renderDeliveryLogAdmin() {
+  $("#view").innerHTML = `
+    ${pageHeading("Delivery Log", "", '<a class="btn secondary" href="/delivery-log" target="_blank" rel="noopener">Open driver screen</a>')}
+    <section class="panel"><h2>Driver access</h2>
+      <p class="sub">Assign a unique code to each driver. Replacing or revoking a code signs the driver out.</p>
+      <form id="delivery-code-form" class="bar">
+        <label>Driver <select name="driver" required><option value="">Choose a driver</option></select></label>
+        <label>New code <input name="code" type="password" required minlength="8" maxlength="32"
+          pattern="[A-Za-z0-9]{8,32}" autocomplete="new-password" placeholder="8–32 letters or numbers"></label>
+        <button type="submit">Save code</button><button type="button" id="delivery-code-revoke" class="secondary">Revoke code</button>
+      </form>
+    </section>
+    <section class="panel"><div class="panel-heading"><h2>Driver locations</h2><button id="delivery-log-refresh" class="secondary">Refresh</button></div>
+      <p class="sub">Locations refresh every 15 seconds while this screen is open.</p>
+      <div id="delivery-locations"><p class="loading">Loading drivers…</p></div>
+    </section>
+    <section class="panel"><h2>Recent delivery proof</h2><div id="delivery-proofs"><p class="loading">Loading deliveries…</p></div></section>`;
+  const form = $("#delivery-code-form"), picker = form.elements.driver, locations = $("#delivery-locations"), proofs = $("#delivery-proofs");
+  const revoke = $("#delivery-code-revoke");
+  let loading = false, drivers = [];
+  const driverOption = () => drivers.find(driver => String(driver.id) === picker.value);
+  const updateRevoke = () => { revoke.disabled = !driverOption()?.has_code; };
+  picker.onchange = updateRevoke;
+  updateRevoke();
+  const load = async () => {
+    if (loading || !form.isConnected) return;
+    loading = true;
+    try {
+      const data = await jget("/api/admin/delivery-log");
+      if (!form.isConnected) return;
+      drivers = data.drivers;
+      const chosen = picker.value;
+      picker.replaceChildren(new Option("Choose a driver", ""), ...drivers.map(driver =>
+        new Option(driver.name + (driver.has_code ? " · Code set" : ""), String(driver.id))));
+      picker.value = drivers.some(driver => String(driver.id) === chosen) ? chosen : "";
+      updateRevoke();
+      locations.innerHTML = drivers.length ? `<div class="table-scroll"><table class="grid">
+        <thead><tr><th>Driver</th><th>Location status</th><th>Last update (Eastern)</th><th>Map</th></tr></thead>
+        <tbody>${drivers.map(driver => {
+          const map = driver.latitude == null ? "" : "https://www.google.com/maps/search/?api=1&query=" +
+            encodeURIComponent(driver.latitude + "," + driver.longitude);
+          return `<tr><td>${esc(driver.name)}</td><td>${driver.sharing ? "Sharing now" : map ? "Last known location" : "No location shared"}</td>
+            <td>${driver.recorded_at ? esc(deliveryLogTimestamp.format(new Date(driver.recorded_at))) : "—"}
+              ${driver.accuracy != null ? `<div class="sub">Accuracy ±${Math.round(driver.accuracy)} m</div>` : ""}</td>
+            <td>${map ? `<a href="${esc(map)}" target="_blank" rel="noopener noreferrer">Open in Google Maps</a>` : "—"}</td></tr>`;
+        }).join("")}</tbody></table></div>` : '<p class="empty-state">Give a staff member the Delivery driver role to get started.</p>';
+      proofs.innerHTML = data.deliveries.length ? `<div class="table-scroll"><table class="grid">
+        <thead><tr><th>Order</th><th>Driver</th><th>Delivered (Eastern)</th><th>Received by</th><th>Proof</th><th>Note</th></tr></thead>
+        <tbody>${data.deliveries.map(row => {
+          const base = "/api/admin/delivery-log/proof/" + row.entity_id;
+          const links = [["photo", row.has_photo], ["signature", row.has_signature]].filter(([, exists]) => exists)
+            .map(([kind]) => `<a href="${base}/${kind}" target="_blank" rel="noopener">${kind === "photo" ? "Photo" : "Signature"}</a>`);
+          return `<tr><td>${esc(row.increment_id)}</td><td>${esc(row.driver)}</td>
+            <td>${esc(deliveryLogTimestamp.format(new Date(row.delivered_at)))}</td>
+            <td>${esc(row.recipient || row.shipping_name || "—")}</td><td>${links.join(" · ") || "—"}</td>
+            <td>${esc(row.note || "—")}</td></tr>`;
+        }).join("")}</tbody></table></div>` : '<p class="empty-state">No deliveries recorded through the Delivery Log yet.</p>';
+    } catch (error) {
+      if (locations.isConnected) {
+        locations.textContent = error.message;
+        proofs.textContent = "Delivery proof could not be loaded.";
+      }
+    } finally { loading = false; }
+  };
+  const changeCode = async code => {
+    const driver = driverOption();
+    if (!driver) return;
+    const save = form.querySelector('[type="submit"]');
+    save.disabled = revoke.disabled = true;
+    try {
+      await jpost("/api/admin/delivery-log/codes/" + driver.id, {code}, "PUT");
+      form.elements.code.value = "";
+      toast(code === null ? "Delivery code revoked." : "Delivery code saved.");
+      await load();
+    } catch (error) { toast(error.message, false); }
+    finally { save.disabled = false; updateRevoke(); }
+  };
+  form.onsubmit = event => { event.preventDefault(); changeCode(form.elements.code.value.trim()); };
+  revoke.onclick = () => {
+    if (driverOption()?.has_code && confirm("Revoke the driver’s delivery code?")) changeCode(null);
+  };
+  $("#delivery-log-refresh").onclick = load;
+  const timer = setInterval(() => {
+    if (!form.isConnected) clearInterval(timer);
+    else if (!document.hidden) load();
+  }, 15000);
+  await load();
+}

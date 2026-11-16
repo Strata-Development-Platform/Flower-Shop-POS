@@ -1,0 +1,415 @@
+/* Shared workspace shell and views backed by the existing POS APIs. */
+"use strict";
+
+const WORKSPACES = {
+  today: ["garden", "Garden Desk", "Today"],
+  orders: ["garden", "Garden Desk", "Orders"],
+  standing: ["garden", "Garden Desk", "Standing orders"],
+  customers: ["garden", "Garden Desk", "Customers"],
+  catalog: ["garden", "Garden Desk", "Catalog"],
+  settings: ["garden", "Garden Desk", "Settings"],
+  new: ["counter", "Counter", "Take Order"],
+  deliveries: ["dispatch", "Dispatch", "Delivery board"],
+  pipeline: ["events", "Event Studio", "Pipeline"],
+  proposals: ["events", "Event Studio", "Proposals"],
+  "event-galleries": ["events", "Event Studio", "Galleries"],
+  "event-calendar": ["events", "Event Studio", "Calendar"],
+  ledger: ["ledger", "Ledger", "Daily review"],
+  reports: ["ledger", "Ledger", "Reports"],
+  "ledger-tax": ["ledger", "Ledger", "Sales tax"],
+  "ledger-house": ["ledger", "Ledger", "House-account activity"],
+  "ledger-receivables": ["ledger", "Ledger", "Accounts receivable"],
+  "ledger-review": ["ledger", "Ledger", "Flagged for Review"],
+  "ledger-gifts": ["ledger", "Ledger", "Gift cards"],
+  billing: ["ledger", "Ledger", "Vendor billing"],
+  search: ["garden", "Garden Desk", "Search results"],
+  "delivery-log-admin": ["dispatch", "Dispatch", "Delivery Log"],
+  "staff-admin": ["garden", "Administration", "Staff & locations"],
+  "branch-settings": ["garden", "Administration", "Location settings"],
+  profile: ["garden", "Staff", "My account"],
+  production: ["garden", "Garden Desk", "Production"],
+  "driver-stops": ["dispatch", "Dispatch", "My delivery stops"],
+  collections: ["counter", "Counter", "Collect account payment"],
+  "branch-closeout": ["ledger", "Ledger", "Branch collections"],
+  "timeclock-dashboard": ["timeclock", "Time & Payroll", "Timeclock Dashboard"],
+  "timeclock-mine": ["timeclock", "Time & Payroll", "My Timeclock"],
+};
+const WORKSPACE_MENUS = {
+  counter: [["new", "Take Order"], ["orders", "Orders"], ["customers", "Customers"]],
+  events: [["pipeline", "Pipeline"], ["proposals", "Proposals"], ["event-galleries", "Galleries"], ["event-calendar", "Calendar"]],
+  ledger: [["ledger", "Daily review"], ["reports", "Reports"], ["ledger-tax", "Sales tax"],
+    ["ledger-receivables", "House accounts due"], ["ledger-house", "House-account activity"], ["ledger-review", "Flagged for Review"],
+    ["ledger-gifts", "Gift cards"], ["billing", "Vendor billing"]],
+};
+
+function setMenu(open) {
+  $("#sidebar").classList.toggle("is-open", open);
+  $("#menu-toggle").setAttribute("aria-expanded", String(open));
+  $("#menu-scrim").hidden = !open;
+}
+
+function setWorkspace(tab, page = tab) {
+  const [workspace, title, label] = WORKSPACES[tab];
+  document.body.dataset.workspace = workspace;
+  document.body.dataset.page = page;
+  $("#workspace-name").textContent = title;
+  $("#page-name").textContent = label;
+  $("#filters").hidden = page !== "orders";
+  const sidebarTab = workspace === "events" ? "proposals" : workspace === "ledger" ? "ledger" : tab;
+  for (const button of $$("#tabs [data-tab]")) {
+    const active = button.dataset.tab === sidebarTab;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+  const menu = $("#workspace-tabs");
+  const entries = (WORKSPACE_MENUS[workspace] || []).filter(([key]) => mayOpen(key));
+  menu.hidden = !entries.length;
+  menu.innerHTML = entries.map(([key, name]) =>
+    `<button type="button" class="tab${key === tab ? " active" : ""}" data-tab="${key}"${key === tab ? ' aria-current="page"' : ""}>${name}</button>`).join("");
+}
+
+async function loadWorkspaceBrand() {
+  try {
+    const rows = await jget("/api/settings?view=location");
+    const name = rows.find(row => row.key === "shop_name")?.value;
+    $("#brand-name").textContent = name || "Flower Shop";
+    document.title = `${name || "Flower Shop"} · POS`;
+    const logo = $("#brand-logo");
+    if (rows.find(row => row.key === "shop_logo_configured")?.value === "1") {
+      logo.onload = () => { logo.hidden = false; logo.previousElementSibling.hidden = true; };
+      logo.src = `/api/settings/shop-logo?v=${Date.now()}`;
+    } else {
+      logo.hidden = true;
+      logo.previousElementSibling.hidden = false;
+      logo.removeAttribute("src");
+    }
+  } catch {
+    // The initial brand remains visible while settings are unavailable.
+  }
+}
+
+function businessDay() {
+  const parts = new Intl.DateTimeFormat("en-US", {timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit"})
+    .formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(({type, value}) => [type, value]));
+  return `${values.year}-${values.month}-${values.day}`;
+}
+
+const displayDates = {
+  short: new Intl.DateTimeFormat("en-US", {dateStyle: "medium", timeZone: "UTC"}),
+  full: new Intl.DateTimeFormat("en-US", {dateStyle: "full", timeZone: "UTC"}),
+  localTime: new Intl.DateTimeFormat("en-US", {dateStyle: "medium", timeStyle: "short", timeZone: "UTC"}),
+  shopTime: new Intl.DateTimeFormat("en-US", {dateStyle: "medium", timeStyle: "short", timeZone: "America/New_York"}),
+};
+function dateLabel(value, style = "full", fallback = "—") {
+  const raw = String(value ?? "").trim();
+  const [day] = raw.split(/[T ]/);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return raw || fallback;
+  const date = new Date(day + "T12:00:00Z");
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return raw;
+  return displayDates[style].format(date);
+}
+
+function dateTimeLabel(value, utc = false) {
+  const raw = String(value ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(raw)) return dateLabel(raw, "short");
+  const hasZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw);
+  const stamp = new Date(raw.replace(" ", "T") + (hasZone ? "" : "Z"));
+  return Number.isFinite(stamp.getTime()) ? displayDates[hasZone || utc ? "shopTime" : "localTime"].format(stamp) : raw;
+}
+
+function fulfillmentMode(order) {
+  const type = order.order_type || "";
+  if (/pickup|pick\s+up/i.test(type) || /^PU(?:-|$)/i.test(order.channel_suffix || "")) return "Pickup";
+  if (/delivery|standing order/i.test(type)) return "Delivery";
+  return type || "Unspecified";
+}
+
+function statusTone(status) {
+  if (/cancel|void/i.test(status)) return "alert";
+  if (/ready|complete|delivered|confirmed/i.test(status) && !/out for/i.test(status)) return "good";
+  if (/progress|out for|sent/i.test(status)) return "active";
+  return "neutral";
+}
+
+function statusBadge(status) {
+  return `<span class="pill" data-tone="${statusTone(status || "")}">${esc(status || "Unassigned")}</span>`;
+}
+
+function actionButton(label, attributes, style = "secondary") {
+  return `<button type="button" class="${style}" ${attributes}>${label}</button>`;
+}
+
+function pageHeading(title, subtitle = "", actions = "") {
+  return `<div class="page-heading"><div><h1>${title}</h1>${subtitle ? `<p>${subtitle}</p>` : ""}</div>
+    ${actions ? `<div class="heading-actions">${actions}</div>` : ""}</div>`;
+}
+
+function metric(label, value, tone = "", filter) {
+  const content = `<span>${label}</span><strong>${value}</strong>`;
+  const style = `workspace-metric${tone ? " " + tone : ""}`;
+  return filter ? actionButton(content, `data-today-filter="${filter}"`, style) : `<article class="${style}">${content}</article>`;
+}
+
+async function renderToday(initial = "orders") {
+  const day = businessDay();
+  $("#view").innerHTML = `${pageHeading("Today at the shop", dateLabel(day), actionButton("Print work list", 'id="print-work-list" disabled'))}
+    <div id="today-content" aria-live="polite"><p class="loading">Loading today’s orders…</p></div>`;
+  const target = $("#today-content");
+  $("#print-work-list").onclick = () => terminalPrint.report($("#view"), "Today’s work list");
+  try {
+    const data = await jget(`/api/deliveries?date=${day}&all=1&scope=sales`);
+    if (!target.isConnected) return;
+    const orders = data.rows.filter(row => !row.is_draft && !/cancel|void/i.test(row.detail_status || ""));
+    const deliveries = orders.filter(row => fulfillmentMode(row) === "Delivery");
+    const pickups = orders.filter(row => fulfillmentMode(row) === "Pickup");
+    const pending = orders.filter(row => !/taken|delivered|complete/i.test(row.detail_status || ""));
+    const needsAddress = row => fulfillmentMode(row) === "Delivery" && !row.directions_destination?.trim();
+    const needsDesigner = row => !row.designer?.trim();
+    const groups = {
+      orders: ["Order queue", orders],
+      deliveries: ["Deliveries", deliveries],
+      pickups: ["Pickups", pickups],
+      attention: ["Orders needing attention", pending.filter(row => needsDesigner(row) || needsAddress(row))],
+      addresses: ["Deliveries needing an address", pending.filter(needsAddress)],
+      designers: ["Orders needing a designer", pending.filter(needsDesigner)],
+      ready: ["Deliveries ready for the driver", deliveries.filter(row => /ready/i.test(row.detail_status || ""))],
+      enRoute: ["Orders out for delivery", deliveries.filter(row => /out for delivery/i.test(row.detail_status || ""))],
+    };
+    const countButton = (key, label) => actionButton(
+      `<strong>${groups[key][1].length}</strong> ${label}`, `data-today-filter="${key}"`, "text-button"
+    );
+    target.innerHTML = `<div class="metric-grid">
+      ${metric("Orders due", orders.length, "", "orders")}${metric("Deliveries", deliveries.length, "", "deliveries")}
+      ${metric("Pickups", pickups.length, "", "pickups")}
+      ${metric("Need attention", groups.attention[1].length, groups.attention[1].length ? "warn" : "", "attention")}
+      </div>
+      <div class="today-layout">
+        <section id="today-work-list" class="panel">
+          <div class="panel-heading"><h2 tabindex="-1"></h2>${actionButton("All orders ›", 'data-tab="orders"', "text-button")}</div>
+          <div class="today-order-list"></div>
+        </section>
+        <div class="side-stack">
+          <section class="panel delivery-summary"><h2>Delivery run</h2>
+            <div class="bar">${countButton("ready", "ready")} ${countButton("enRoute", "out for delivery")}</div>
+            ${actionButton("Open deliveries ›", 'data-tab="deliveries"', "text-button")}
+          </section>
+          <section class="panel"><h2>Needs attention</h2>
+            <ul class="attention-list"><li>${countButton("addresses", "missing an address")}</li>
+              <li>${countButton("designers", "missing a designer")}</li></ul>
+          </section>
+        </div>
+      </div>`;
+    const title = target.querySelector("#today-work-list h2");
+    const list = target.querySelector(".today-order-list");
+    function openItem(id, key) {
+      return openOrder(id, () => {
+        setWorkspace("today");
+        return renderToday(key);
+      }).catch(error => toast(error.message, false));
+    }
+    function showGroup(key, follow = false) {
+      const [label, rows] = groups[key];
+      if (follow && rows.length === 1) return openItem(rows[0].entity_id, key);
+      title.textContent = label;
+      list.innerHTML = rows.length ? `<div class="table-scroll"><table class="grid">
+        <thead><tr><th>Order</th><th>Customer</th><th>Method</th><th>Status</th></tr></thead>
+        <tbody>${rows.map(row => `<tr><td>${actionButton(esc(row.increment_id), `data-today-order="${esc(row.entity_id)}"`, "text-button")}</td>
+          <td>${esc(row.customer_name || "—")}</td><td>${esc(fulfillmentMode(row))}</td><td>${statusBadge(row.detail_status)}</td></tr>`).join("")}</tbody></table></div>`
+        : '<p class="empty-state">No orders in this group today.</p>';
+      for (const button of list.querySelectorAll("[data-today-order]")) {
+        button.onclick = () => openItem(button.dataset.todayOrder, key);
+      }
+      $("#print-work-list").disabled = !rows.length;
+      if (follow) title.focus();
+    }
+    for (const button of target.querySelectorAll("[data-today-filter]")) {
+      button.onclick = () => showGroup(button.dataset.todayFilter, true);
+    }
+    showGroup(initial);
+  } catch {
+    if (target.isConnected) target.innerHTML = '<p class="err">Today’s orders could not be loaded. <button data-tab="today">Retry</button></p>';
+  }
+}
+
+function renderDispatchBoard(data) {
+  const target = $("#d-board");
+  const orders = data.rows.filter(row => !/taken|delivered|complete/i.test(row.detail_status || ""));
+  const lanes = [
+    ["Preparing", row => !/ready|out for/i.test(row.detail_status || "")],
+    ["Ready for driver", row => /ready/i.test(row.detail_status || "")],
+    ["Out for delivery", row => /out for/i.test(row.detail_status || "")],
+  ];
+  target.innerHTML = `<div class="dispatch-lanes">${lanes.map(([title, select]) => {
+    const rows = orders.filter(select);
+    return `<section class="panel dispatch-lane"><div class="panel-heading"><h2>${title}</h2><span class="pill">${rows.length}</span></div>
+      ${rows.length ? rows.map(row => `<button type="button" class="dispatch-card" data-stop="${esc(row.entity_id)}" aria-pressed="false">
+        <span class="contact-lines">${esc(row.recipient_name || row.shipping_name || "Recipient unavailable")}</span>
+        <small>${esc(row.increment_id)}${row.directions_destination ? "" : " · Address needed"}</small>
+      </button>`).join("") : '<p class="sub">No stops</p>'}</section>`;
+  }).join("")}</div><section id="dispatch-stop" class="panel dispatch-stop"></section>`;
+  const stopPanel = target.querySelector("#dispatch-stop");
+  const showStop = row => {
+    for (const button of target.querySelectorAll("[data-stop]")) {
+      button.setAttribute("aria-pressed", String(Boolean(row && String(row.entity_id) === button.dataset.stop)));
+    }
+    stopPanel.innerHTML = row ? `<h2>Stop details</h2>
+      <p class="stop-name contact-lines">${esc(row.recipient_name || row.shipping_name || "Recipient unavailable")}</p>
+      ${statusBadge(row.detail_status)}
+      <address class="contact-lines">${esc(row.display_address || row.directions_destination || "Address needed")}</address>
+      ${row.phone ? `<p>${esc(row.phone)}</p>` : ""}
+      ${row.delivery_instructions ? `<p>${esc(row.delivery_instructions)}</p>` : ""}
+      <div class="heading-actions">${row.directions_destination ? actionButton("Directions ↗", 'data-stop-directions') : ""}
+        ${mayOpen("orders") && row.selling_location_id === activeStaff.location ? actionButton("Open order", 'data-stop-open', "primary") : ""}</div>` : '<h2>Stop details</h2><p class="sub">No active stops.</p>';
+    if (!row) return;
+    const directions = stopPanel.querySelector("[data-stop-directions]");
+    if (directions) directions.onclick = () => openDeliveryDirections(row.directions_origin || data.directions_origin, row.directions_destination);
+    stopPanel.dataset.orderId = String(row.entity_id);
+    const open = stopPanel.querySelector("[data-stop-open]");
+    if (open) open.onclick = () => openOrder(row.entity_id, () => show("deliveries"));
+    bindFulfillmentTransfer(stopPanel, row, () => show("deliveries"));
+    bindDriverAssignment(stopPanel, row);
+  };
+  target.querySelectorAll("[data-stop]").forEach(button => {
+    button.onclick = () => showStop(orders.find(row => String(row.entity_id) === button.dataset.stop));
+  });
+  showStop(orders[0]);
+}
+
+async function renderEventOverview(calendar = false) {
+  const heading = calendar ? "Event calendar" : "Event pipeline";
+  $("#view").innerHTML = `${pageHeading(heading, "", actionButton("+ New proposal", 'id="studio-new"', "primary"))}
+    <div id="event-overview"><p class="loading">Loading events…</p></div>`;
+  $("#studio-new").onclick = () => { show("proposals"); renderNewProposal(); };
+  const target = $("#event-overview");
+  try {
+    const data = await jget("/api/proposals");
+    if (!target.isConnected) return;
+    const rows = [...data.rows].sort((a, b) => (a.event_date || "9999").localeCompare(b.event_date || "9999"));
+    const statuses = Object.entries(data.status_names || {}).map(([id, label]) =>
+      [id, label, rows.filter(row => String(row.status) === id).length]).filter(([, , count]) => count);
+    const today = businessDay();
+    const upcoming = rows.filter(row => row.event_date?.slice(0, 10) >= today && !/cancel/i.test(row.status_name || ""));
+    target.innerHTML = `${!calendar ? `<div class="metric-grid pipeline-stats">${statuses.map(([id, label, count]) =>
+      `<button type="button" class="workspace-metric" data-event-status="${esc(id)}"><span>${esc(label)}</span><strong>${count}</strong></button>`).join("")}</div>` : ""}
+      <section class="panel"><div class="panel-heading"><h2>${calendar ? "Scheduled events" : "Upcoming events"}</h2>
+        ${actionButton("All proposals ›", 'data-tab="proposals"', "text-button")}</div>
+      ${upcoming.length ? `<div class="table-scroll"><table class="grid"><thead><tr><th>Event</th><th>Date</th><th>Venue</th><th>Status</th></tr></thead>
+        <tbody>${upcoming.map(row => `<tr><td><button class="text-button" data-event-open="${esc(row.entity_id)}">${esc(row.title)}</button></td>
+          <td>${esc(dateLabel(row.event_date, "short", "Unscheduled"))}</td><td>${esc(row.location_name || "—")}</td>
+          <td>${statusBadge(row.status_name)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="empty-state">No upcoming events are scheduled.</p>'}</section>`;
+    target.querySelectorAll("[data-event-status]").forEach(button => button.onclick = () => {
+      propState.status = button.dataset.eventStatus;
+      show("proposals");
+    });
+    target.querySelectorAll("[data-event-open]").forEach(button => button.onclick = () => openProposal(button.dataset.eventOpen));
+  } catch {
+    if (target.isConnected) target.innerHTML = '<p class="err">Events could not be loaded.</p>';
+  }
+}
+
+function renderWorkspacePanel(title, id, renderPanel) {
+  $("#view").innerHTML = `${pageHeading(title)}<section class="panel" id="${id}"><p class="loading">Loading…</p></section>`;
+  return renderPanel();
+}
+
+let ledgerDate = null;
+async function renderLedger() {
+  const day = ledgerDate || businessDay();
+  $("#view").innerHTML = `${pageHeading("Daily close review", dateLabel(day),
+    actionButton("Download CSV", 'id="ledger-export" disabled'))}
+    <form id="ledger-date-form" class="bar ledger-date"><label>Order date <input id="ledger-date" type="date" required value="${esc(day)}"></label>
+      <button type="submit" class="secondary">View date</button></form>
+    <div id="ledger-content" aria-live="polite"><p class="loading">Loading recorded activity…</p></div>`;
+  $("#ledger-date-form").onsubmit = event => {
+    event.preventDefault();
+    ledgerDate = $("#ledger-date").value;
+    renderLedger();
+  };
+  const target = $("#ledger-content");
+  const range = new URLSearchParams({from: day, to: day, pageSize: 8});
+  try {
+    const data = await jget(`/api/reports/reconciliation?${range}`);
+    if (!target.isConnected) return;
+    if (!data.totals) throw new Error(data.error || "Reconciliation is unavailable.");
+    const totals = data.totals;
+    target.innerHTML = `<div class="metric-grid">
+      ${metric("Net recorded payments", financeMoney(totals.net_payments))}
+      ${metric("Recorded sales tax", financeMoney(totals.tax))}
+      ${metric("Orders to review", data.total, data.total ? "warn" : "")}</div>
+      <div class="today-layout ledger-layout">
+        <section class="panel"><div class="panel-heading"><h2>Recorded activity</h2>
+          ${actionButton("Payment types ›", 'data-ledger-report="payment-types"', "text-button")}</div>
+          <p class="sub">Amounts grouped by order date. Use your till count and terminal batch totals to verify the close.</p>
+          ${financeTable([
+            {name: "Net invoices", amount: totals.net_invoiced}, {name: "Payments recorded", amount: totals.payments},
+            {name: "Refunds recorded", amount: totals.refunds}, {name: "Known amount due", amount: totals.known_due}
+          ], [["name", "Activity"], ["amount", "Amount", "money"]])}</section>
+        <section class="panel"><div class="panel-heading"><h2>Exceptions</h2></div>
+          ${Object.keys(data.issues).length ? `<ul class="attention-list">${Object.entries(data.issues).slice(0, 5)
+            .map(([label, count]) => `<li>${esc(label)} <strong>${count}</strong></li>`).join("")}</ul>`
+            : '<p class="sub">No reconciliation exceptions for this date.</p>'}
+          ${actionButton("Review reconciliation ›", 'data-ledger-report="reconciliation"', "text-button")}</section>
+      </div>`;
+    target.querySelectorAll("[data-ledger-report]").forEach(button => button.onclick = () => {
+      Object.assign(reportState, {type: button.dataset.ledgerReport, from: day, to: day, page: 1});
+      show("reports");
+    });
+    $("#ledger-export").disabled = false;
+    $("#ledger-export").onclick = () => {
+      const fields = [["Order date", day], ["Invoices", totals.invoices], ["Net invoices", totals.net_invoiced],
+        ["Recorded tax", totals.tax], ["Recorded payments", totals.payments], ["Recorded refunds", totals.refunds],
+        ["Net payments", totals.net_payments], ["Known due", totals.known_due], ["Orders to review", data.total]];
+      const url = URL.createObjectURL(new Blob(["Metric,Value\r\n" + fields.map(row => row.join(",")).join("\r\n")],
+        {type: "text/csv;charset=utf-8"}));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `ledger-${day}.csv`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
+  } catch (error) {
+    if (target.isConnected) target.innerHTML = `<p class="err">${esc(error.message)}</p>`;
+  }
+}
+
+function bindOrderProductSearch(addItem) {
+  const search = $("#item-search");
+  const result = $("#item-results");
+  let revision = 0;
+  const refresh = debounce(async (query, request) => {
+    if (!result.isConnected || request !== revision) return;
+    result.hidden = false;
+    result.textContent = "Searching products…";
+    try {
+      const rows = await jget("/api/catalog?" + new URLSearchParams({q: query}));
+      if (!result.isConnected || request !== revision) return;
+      if (!Array.isArray(rows)) throw new Error("Catalog unavailable");
+      result.replaceChildren();
+      for (const row of rows.slice(0, 8)) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "secondary";
+        button.textContent = [row.name, row.sku, money(row.price) || "Set price"].filter(Boolean).join(" · ");
+        button.onclick = () => {
+          addItem(row);
+          search.value = "";
+          search.dispatchEvent(new Event("input"));
+          search.focus();
+        };
+        result.append(button);
+      }
+      if (!rows.length) result.textContent = "No products found.";
+    } catch {
+      if (result.isConnected && request === revision) result.textContent = "Products could not be loaded.";
+    }
+  }, 200);
+  search.addEventListener("input", () => {
+    const query = search.value.trim();
+    const request = ++revision;
+    result.hidden = true;
+    result.replaceChildren();
+    if (query) refresh(query, request);
+  });
+}

@@ -1,0 +1,1968 @@
+"""Signed-in API regression coverage for branch and staff boundaries."""
+from datetime import date, timedelta
+import gzip
+import os
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from html import unescape
+from urllib.parse import parse_qs, urlsplit
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+
+class LocationTest(unittest.TestCase):
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        db = Path(temp) / "pos.sqlite"
+        self.enterContext(patch.dict(os.environ, {"POS_SECRET": str(Path(temp) / "secret")}))
+        from app import main, staff
+        self.main = main
+        self.staff = staff
+        self.enterContext(patch.object(main, "DB", str(db)))
+        self.enterContext(patch.object(main, "INITIAL_PASSWORD_FILE", Path(temp) / "initial-admin-password"))
+        self.enterContext(patch.object(main, "GOOGLE_KEYS_DIR", Path(temp) / "google-keys"))
+        self.enterContext(patch.object(main, "ARGON_HASH", staff.PASSWORDS.hash("server setup password")))
+        with sqlite3.connect(db) as con:
+            con.executescript(Path("src/schema.sql").read_text())
+            con.executescript(Path("src/schema_writes.sql").read_text())
+            con.execute("INSERT OR REPLACE INTO settings(key,value,label,kind) VALUES('access_mode','https','Access','text')")
+            con.execute("INSERT OR REPLACE INTO settings(key,value,label,kind) VALUES('shop_addr1','10 Shop Lane','Street','text')")
+            con.execute("INSERT OR REPLACE INTO settings(key,value,label,kind) VALUES('shop_addr2','Example, SC 29115','City','text')")
+            con.execute("INSERT INTO orders(entity_id,increment_id,store_name,grand_total,base_grand_total) VALUES(1,'500','Legacy',20,20)")
+            con.execute("INSERT INTO payments(entity_id,method,amount) VALUES(1,'cash',20)")
+        self.owner = self.client()
+        self.assertEqual(self.owner.get("/").status_code, 303)
+        self.sign_in_temporary(self.owner, "admin", "server setup password")
+        self.change_temporary_password(self.owner, "server setup password", "owner password long")
+        self.branch = self.post(self.owner, "/api/admin/locations", {"code":"WEST","name":"West Shop"})["id"]
+
+    def client(self):
+        return TestClient(self.main.app, base_url="https://pos.example.test", follow_redirects=False)
+
+    def sign_in_temporary(self, client, username, password):
+        response = client.post("/login", data={"username": username, "password": password})
+        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.headers["location"], "/password/change")
+        self.assertIn("Max-Age=900", response.headers["set-cookie"])
+
+    def change_temporary_password(self, client, current, new):
+        response = client.post("/password/change", data={"current_password": current,
+            "password": new, "confirmation": new})
+        self.assertEqual(response.status_code, 303, response.text)
+        self.assertEqual(response.headers["location"], "/")
+
+    def post(self, client, path, body, status=200):
+        r = client.post(path, json=body)
+        self.assertEqual(r.status_code, status, (path,r.text))
+        return r.json()
+
+    def get(self, client, path, status=200):
+        r = client.get(path)
+        self.assertEqual(r.status_code, status, (path,r.text))
+        return r.json()
+
+    def add_staff(self, username, grants, company=None):
+        profile = {"username":username,"name":username,"password":"staff password long",
+                   "grants":[{"location_id":branch,"grant_name":role} for branch,role in grants],"company_role":company}
+        uid = self.post(self.owner, "/api/admin/staff", profile)["id"]
+        client = self.client()
+        self.sign_in_temporary(client, username, "staff password long")
+        self.change_temporary_password(client, "staff password long", "staff permanent password")
+        return client, uid, profile
+
+
+    def test_terminal_printer_profiles_are_admin_only_and_mode_toggle_preserves_assignments(self):
+        endpoint = "/api/settings/terminal-printers"
+        worker, _, _ = self.add_staff("printer-cashier", [(1, "sales")])
+        self.get(worker, endpoint, 403)
+        self.post(worker, endpoint, {"name": "Front"}, 403)
+        first = self.post(self.owner, endpoint, {"name": "Front counter"})
+        second = self.post(self.owner, endpoint, {"name": "Back counter"})
+        path = endpoint + "/" + first["terminal_id"]
+        self.assertEqual(worker.put(path, json={"mode": "configured"}).status_code, 403)
+        response = self.owner.put(path, json={"mode": "configured", "printers": {"ticket": "Office"}})
+        self.assertEqual(response.status_code, 200, response.text)
+        response = self.owner.put(path, json={"mode": "standard"})
+        self.assertEqual(response.json()["printers"], {"ticket": "Office"})
+        self.assertEqual(response.json()["mode"], "standard")
+        response = self.owner.put(path, json={"name": "Changed", "printers": {"ticket": "bad\nprinter"}})
+        self.assertEqual(response.status_code, 400)
+        rows = self.get(self.owner, endpoint)
+        self.assertEqual(next(x for x in rows if x["terminal_id"] == first["terminal_id"])["name"], "Front counter")
+        self.assertEqual(next(x for x in rows if x["terminal_id"] == second["terminal_id"])["printers"], {})
+        self.assertEqual(self.owner.put(endpoint + "/invalid", json={"mode": "standard"}).status_code, 400)
+        self.assertEqual(self.owner.put(endpoint + "/00000000-0000-0000-0000-000000000000", json={}).status_code, 404)
+
+    def test_terminal_connector_pairs_spools_once_and_preserves_print_authorization(self):
+        from app import terminal_print_queue
+        from uuid import uuid4
+
+        endpoint = "/api/terminal-print"
+        setup = "/api/settings/terminal-printers"
+        first = self.post(self.owner, setup, {"name": "Front"})["terminal_id"]
+        second = self.post(self.owner, setup, {"name": "Back"})["terminal_id"]
+        other_admin_browser = self.client()
+        other_admin_browser.cookies.set(self.main.COOKIE, self.owner.cookies.get(self.main.COOKIE))
+        connector = self.client()
+        front = self.post(self.owner, endpoint + f"/setup/{first}", {"action": "pair"})["code"]
+        back = self.post(other_admin_browser, endpoint + f"/setup/{second}", {"action": "pair"})["code"]
+        self.assertEqual(self.get(self.owner, endpoint + "/status"), {"mode": "standard"})
+
+        def pair(code):
+            reply = self.post(connector, endpoint + "/device/pair", {"code": code})
+            self.post(connector, endpoint + "/device/pair", {"code": code}, 401)
+            return {"Authorization": "Bearer " + reply["token"]}
+
+        first_auth, second_auth = pair(front), pair(back)
+        def poll(headers):
+            response = connector.post(endpoint + "/device/poll", headers=headers, json={"printers": ["Office", "Thermal"]})
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()["job"]
+
+        self.assertIsNone(poll(first_auth))
+        self.assertIsNone(poll(second_auth))
+        configured = {"mode": "configured", "printers": {"invoice": "Office", "ticket": "Office",
+                      "receipt": "Thermal", "receipt_raw": "Thermal"}}
+        for terminal in (first, second):
+            self.assertEqual(self.owner.put(setup + "/" + terminal, json=configured).status_code, 200)
+        cashier, _, _ = self.add_staff("paired-cashier", [(1, "sales")])
+        cashier.cookies.set(terminal_print_queue.COOKIE, self.owner.cookies.get(terminal_print_queue.COOKIE),
+                            path=endpoint)
+        self.assertEqual(self.get(cashier, endpoint + "/status")["name"], "Front")
+        self.post(cashier, endpoint + f"/setup/{first}", {"action": "disconnect"}, 403)
+        job_path = endpoint + "/jobs"
+        payload = {"path": "/print/1/invoice", "key": str(uuid4())}
+        job = self.post(cashier, job_path, payload)
+        self.assertEqual(job["state"], "queued")
+        self.assertEqual(self.post(cashier, job_path, payload), job)
+        self.assertIsNone(poll(second_auth))
+        claimed = poll(first_auth)
+        self.assertEqual(claimed["printer"], "Office")
+        self.assertEqual(claimed["paper"], "letter")
+        self.assertIn("500", claimed["html"])
+        self.assertIn("<style>", claimed["html"])
+        self.assertNotIn('href="/static/order-print.css"', claimed["html"])
+        self.assertIsNone(poll(first_auth))
+        status = job_path + "/" + job["id"]
+        self.get(other_admin_browser, status, 404)
+        result = {"id": job["id"], "state": "sent"}
+        self.assertEqual(connector.post(endpoint + "/device/result", headers=second_auth, json=result).status_code, 404)
+        self.assertEqual(connector.post(endpoint + "/device/result", headers=first_auth, json=result).status_code, 200)
+        self.assertEqual(self.get(cashier, status)["state"], "sent")
+
+        self.post(cashier, job_path, {"path": "/print/1/invoice?format=original", "key": str(uuid4())}, 400)
+        self.post(cashier, job_path, {"test": "invoice", "key": str(uuid4())}, 403)
+        with sqlite3.connect(self.main.DB) as db:
+            db.execute("UPDATE orders SET selling_location_id=? WHERE entity_id=1", (self.branch,))
+        self.post(cashier, job_path, {"path": "/print/1/invoice", "key": str(uuid4())}, 403)
+        with sqlite3.connect(self.main.DB) as db:
+            db.execute("UPDATE orders SET selling_location_id=1 WHERE entity_id=1")
+
+        ticket = self.post(cashier, job_path, {"path": "/print/1/ticket?format=current", "key": str(uuid4())})
+        self.assertEqual(poll(first_auth)["paper"], "legal")
+        with sqlite3.connect(self.main.DB) as db:
+            db.execute("UPDATE terminal_print_jobs SET expires=0 WHERE id=?", (ticket["id"],))
+        self.assertEqual(self.get(cashier, job_path + "/" + ticket["id"])["state"], "uncertain")
+
+        # The two output paths share the original receipt reservation. A queued job
+        # that was never claimed can be retried, while a claimed job is never replayed.
+        self.post(cashier, "/api/staff/register", {"register_id": 1})
+        with self.main.get_rw() as db:
+            self.main.receipt_printing.create_intent(db, 1)
+            db.execute("UPDATE payments SET source='clone' WHERE entity_id=1")
+            db.execute("INSERT INTO settings(key,value,label,kind) VALUES('receipt_drawer','pin2','Drawer','text') ON CONFLICT(key) DO UPDATE SET value='pin2'")
+        original = {"path": "/print/1/receipt", "initial": True, "key": str(uuid4())}
+        receipt_job = self.post(cashier, job_path, original)
+        self.assertEqual(receipt_job["state"], "queued")
+        duplicate = self.post(cashier, job_path, {**original, "key": str(uuid4())})
+        self.assertEqual(duplicate["state"], "uncertain")
+        self.assertEqual(self.owner.put(setup + "/" + first, json={"mode": "standard"}).status_code, 200)
+        self.assertIsNone(poll(first_auth))
+        self.assertEqual(self.get(cashier, job_path + "/" + receipt_job["id"])["state"], "failed")
+        self.assertEqual(self.get(cashier, endpoint + "/status")["printers"]["receipt"], "Thermal")
+        self.assertEqual(self.owner.put(setup + "/" + first, json={"mode": "configured"}).status_code, 200)
+        retry = self.post(cashier, job_path, {**original, "key": str(uuid4())})
+        self.assertEqual(retry["state"], "queued")
+        from base64 import b64decode
+        original_data = b64decode(poll(first_auth)["raw"])
+        self.assertIn(b"500", original_data)
+        self.assertEqual(original_data.count(b"\x1bp"), 1)
+        self.post(self.owner, endpoint + f"/setup/{first}", {"action": "disconnect"})
+        self.assertEqual(connector.post(endpoint + "/device/poll", headers=first_auth, json={"printers": []}).status_code, 401)
+        with self.main.get_db() as db:
+            self.assertEqual(self.main.receipt_printing.status(db, 1), "uncertain")
+
+    def test_timeclock_shared_terminal_uses_worker_identity_and_replays_one_punch(self):
+        from app import timeclock_api
+        owner = self.owner
+        cashier, cashier_id, _ = self.add_staff("clock-cashier", [(1, "sales")])
+        worker_client, worker, _ = self.add_staff("clock-worker", [(1, "timeclock_only")])
+        manager, _, _ = self.add_staff("clock-approver", [(1, "time_approve")])
+        base = "/api/timeclock/"
+        schedule = self.post(owner, base + "schedule", {
+            "name": "Weekly", "employer": "Fixture Florist", "zone": "America/New_York",
+            "jurisdiction": "US-SC", "currency": "USD", "frequency": "weekly", "anchor": "2026-11-09",
+        })["id"]
+        self.post(owner, base + "profile", {
+            "worker": worker, "relationship": "employee", "basis": "hourly", "enabled": True, "schedule": schedule,
+        })
+        before = self.get(cashier, "/api/staff/session")
+        cookie = cashier.cookies.get(self.main.COOKIE)
+        verification = {"username": "clock-worker", "password": "staff permanent password"}
+        self.post(cashier, base + "verify", {**verification, "password": "wrong"}, 401)
+        self.get(worker_client, "/api/orders", 403)
+        self.get(cashier, base + "dashboard", 403)
+        self.get(manager, base + "dashboard?location=" + str(self.branch), 403)
+        self.get(manager, base + "settings", 403)
+        with patch.object(timeclock_api, "time", return_value=1794652200) as clock:
+            auth = self.post(cashier, base + "verify", verification)
+            self.assertEqual(auth["actions"], ["in"])
+            request = {"nonce": auth["nonce"], "request_key": "one", "action": "in"}
+            self.post(owner, base + "punch", request, 403)
+            saved = self.post(cashier, base + "punch", request)
+            self.assertEqual(self.post(cashier, base + "punch", request), saved)
+            self.post(cashier, base + "punch", {**request, "request_key": "other"}, 403)
+            self.post(cashier, base + "punch", {**request, "action": "out"}, 403)
+            card = saved["card"]
+            data = self.get(manager, base + "dashboard")
+            self.assertEqual([(item["worker"], item["status"]) for item in data["live"]], [(worker, "working")])
+            self.get(cashier, base + f"history?card={card}", 403)
+            history = self.get(worker_client, base + f"history?card={card}")
+            self.assertEqual(history[0]["actor"], worker)
+            import json
+            self.assertEqual(json.loads(history[0]["after_data"])["terminal"]["staff"], cashier_id)
+            clock.return_value += 60
+            auth = self.post(cashier, base + "verify", verification)
+            clock.return_value += 91
+            self.post(cashier, base + "punch", {"nonce": auth["nonce"], "request_key": "expired", "action": "out"}, 403)
+            actions = (("break_unpaid", 150), ("break_end", 1800), ("out", 600))
+            for action, elapsed in actions:
+                clock.return_value += elapsed
+                auth = self.post(cashier, base + "verify", verification)
+                self.post(cashier, base + "punch", {"nonce": auth["nonce"], "request_key": action, "action": action})
+            self.assertEqual(self.get(worker_client, base + "mine")["cards"][0]["unpaid_break"], 1800)
+        self.assertEqual(cashier.cookies.get(self.main.COOKIE), cookie)
+        self.assertEqual(self.get(cashier, "/api/staff/session"), before)
+
+    def test_timeclock_corrections_rates_and_pay_period_exports(self):
+        import csv
+        from io import StringIO
+        owner = self.owner
+        worker_client, worker, _ = self.add_staff("hours-worker", [(1, "timeclock_only")])
+        salary_client, salaried, _ = self.add_staff("salary-worker", [(1, "timeclock_only")])
+        contractor_client, contractor, _ = self.add_staff("contractor-worker", [(1, "timeclock_only")])
+        base = "/api/timeclock/"
+        schedule = self.post(owner, base + "schedule", {
+            "name": "Test payroll", "employer": "Fixture Florist", "zone": "America/New_York",
+            "jurisdiction": "US-SC", "currency": "USD", "frequency": "custom", "anchor": "2026-01-01",
+        })["id"]
+        for uid, basis, relationship in ((worker, "hourly", "employee"), (salaried, "salary", "employee"),
+                                         (contractor, "flat", "contractor")):
+            self.post(owner, base + "profile", {
+                "worker": uid, "relationship": relationship, "basis": basis, "enabled": True, "schedule": schedule,
+            })
+        self.post(owner, base + "job", {"worker": contractor, "name": "Wedding"})
+        for payload in ({"worker": worker, "unit": "hour", "amount": "15.50"},
+                        {"worker": salaried, "unit": "annual", "amount": "52000"},
+                        {"worker": contractor, "unit": "job", "amount": "250", "job": "Wedding"}):
+            self.post(owner, base + "rate", {**payload, "starts": "2026-01-01"})
+        replacement = {"worker": worker, "unit": "hour", "amount": "20", "starts": "2026-01-04"}
+        self.post(owner, base + "rate", replacement, 409)
+        self.post(owner, base + "rate", {**replacement, "supersede": True})
+        ids = []
+        for uid in (worker, salaried, contractor):
+            ids.append(self.post(owner, base + "manual", {"worker": uid, "location": 1,
+                "started": "2026-01-03T23:00:00-05:00", "ended": "2026-01-04T01:00:00-05:00",
+                "job": "Wedding" if uid == contractor else "", "reason": "Imported signed timecard."})["card"])
+        p = self.post(owner, base + "period", {
+            "schedule": schedule, "start_day": "2026-01-01", "end_day": "2026-01-10",
+        })["id"]
+        self.post(owner, base + "close", {"id": p}, 409)
+        self.assertEqual(len(self.post(owner, base + "approve", {"cards": [{"id": cid, "revision": 1} for cid in ids]})["approved"]), 3)
+        change = {"card": ids[0], "revision": 1, "started": "2026-01-03T23:00:00-05:00",
+                  "ended": "2026-01-04T02:00:00-05:00", "reason": "Forgot the final hour."}
+        requested = self.post(worker_client, base + "request", change)["id"]
+        self.post(owner, base + "review", {"id": requested, "approve": True})
+        self.assertTrue(self.post(owner, base + "approve", {"cards": [{"id": ids[0], "revision": 1}]})["skipped"])
+        self.post(owner, base + "approve", {"cards": [{"id": ids[0], "revision": 2}]})
+        self.post(owner, base + "close", {"id": p})
+        exports = self.get(owner, base + f"exports?period={p}")
+        employee = next(item["id"] for item in exports if item["kind"] == "employees")
+        vendor = next(item["id"] for item in exports if item["kind"] == "contractors")
+        url = base + f"download?export={employee}"
+        before = owner.get(url).text
+        employee_rows = list(csv.DictReader(StringIO(before)))
+        self.assertEqual([(r["Rate amount"], r["Paid seconds"]) for r in employee_rows if r["Worker ID"] == str(worker)],
+                         [("15.50", "3600"), ("20", "7200")])
+        estimate = self.get(worker_client, base + "mine?week=2026-01-04")["pay_period"]
+        self.assertEqual((estimate["paid"], estimate["earnings"]), (10800, "55.50"))
+        estimate = self.get(salary_client, base + "mine?week=2026-01-04")["pay_period"]
+        self.assertEqual((estimate["rates"][0]["amount"], estimate["earnings"]), ("52000", None))
+        self.assertIn("custom pay schedule", estimate["earnings_note"])
+        estimate = self.get(contractor_client, base + "mine?week=2026-01-04")["pay_period"]
+        self.assertEqual((estimate["rates"][0]["amount"], estimate["earnings"]), ("250", None))
+        self.assertIn("job completion", estimate["earnings_note"])
+        self.assertTrue(all(r["Rate amount"] == "52000" and not r["Straight-time estimate"]
+                            for r in employee_rows if r["Worker ID"] == str(salaried)))
+        contract_rows = list(csv.DictReader(StringIO(owner.get(base + f"download?export={vendor}").text)))
+        self.assertEqual({(r["Worker"], r["Rate amount"], r["Job"], r["Straight-time estimate"]) for r in contract_rows},
+                         {("contractor-worker", "250", "Wedding", "")})
+        self.get(worker_client, url, 403)
+        self.post(owner, base + "manual", {**change, "worker": worker, "revision": 2}, 409)
+        self.post(owner, base + "reopen", {"id": p, "reason": "Bookkeeper requested correction."})
+        self.assertEqual(owner.get(url).text, before)
+
+    def test_worker_timesheet_history_pay_estimate_and_break_policy(self):
+        from app import timeclock_api
+        base = "/api/timeclock/"
+        worker, worker_id, _ = self.add_staff("clock-sales-contractor", [(1, "sales"), (1, "time_self")])
+        admin, _, _ = self.add_staff("clock-admin", [(1, "sales")], company="admin")
+        schedule = self.post(self.owner, base + "schedule", {
+            "name": "Biweekly", "employer": "Fixture Florist", "zone": "America/New_York",
+            "jurisdiction": "US-SC", "currency": "USD", "frequency": "biweekly", "anchor": "2026-11-02",
+        })["id"]
+        self.post(self.owner, base + "profile", {"worker": worker_id, "relationship": "contractor",
+                                               "basis": "hourly", "enabled": True, "schedule": schedule})
+        assigned = next(account for account in self.get(self.owner, base + "settings")["staff"] if account["id"] == worker_id)
+        self.assertEqual([location["id"] for location in assigned["clock_locations"]], [1])
+        self.get(worker, "/api/orders")
+        self.post(self.owner, base + "rate", {"worker": worker_id, "unit": "hour",
+                                             "amount": "20", "starts": "2026-01-01"})
+        self.post(worker, base + "break_policy", {"paid": True, "unpaid": False}, 403)
+        self.post(admin, base + "break_policy", {"paid": True, "unpaid": False}, 403)
+        self.post(self.owner, base + "break_policy", {"paid": True, "unpaid": False})
+        verification = {"username": "clock-sales-contractor", "password": "staff permanent password"}
+        with patch.object(timeclock_api, "time", return_value=timeclock_api.tc.timestamp("2026-11-14T09:00:00-05:00")) as clock:
+            historical = self.post(self.owner, base + "manual", {
+                "worker": worker_id, "location": 1, "started": "2026-11-05T09:00:00-05:00",
+                "ended": "2026-11-05T13:00:00-05:00", "reason": "Signed timesheet.",
+            })["card"]
+
+            def auth():
+                return self.post(worker, base + "verify", verification)
+
+            def punch(action, challenge, expected=200):
+                return self.post(worker, base + "punch", {
+                    "nonce": challenge["nonce"], "request_key": action, "action": action,
+                }, expected)
+
+            punch("in", auth())
+            clock.return_value += 3600
+            challenge = auth()
+            self.assertEqual(challenge["actions"], ["break_paid", "out"])
+            punch("break_unpaid", challenge, 409)
+            punch("break_paid", challenge)
+            self.post(self.owner, base + "break_policy", {"paid": False, "unpaid": True})
+            clock.return_value += 600
+            challenge = auth()
+            self.assertEqual(challenge["actions"], ["break_end", "out"])
+            punch("break_end", challenge)
+            clock.return_value += 1800
+            punch("break_unpaid", auth())
+            clock.return_value += 1200
+            punch("out", auth())
+            current = self.get(worker, base + "mine")
+            self.assertEqual(current["week"]["paid"], 6000)
+            self.assertEqual(current["week"]["worked"], 5400)
+            self.assertEqual(current["pay_period"]["paid"], 20400)
+            self.assertEqual(current["pay_period"]["earnings"], "113.33")
+            self.assertEqual(current["pay_period"]["rates"], [{"currency": "USD", "unit": "hour", "amount": "20"}])
+            previous = self.get(worker, base + "mine?week=" + current["week"]["previous"])
+            self.assertEqual(previous["week"]["paid"], 14400)
+            self.assertEqual(previous["week"]["next"], current["week"]["start_day"])
+            self.assertEqual([card["id"] for card in previous["cards"]], [historical])
+            printout = worker.get(base + "print?scope=period")
+            self.assertEqual(printout.status_code, 200)
+            self.assertIn("Pay period timesheet", printout.text)
+            self.assertIn("USD 113.33", printout.text)
+            self.assertIn("clock-sales-contractor", printout.text)
+            self.assertNotIn("clock-admin", printout.text)
+            self.assertEqual(admin.get(base + "print?worker=" + str(worker_id)).status_code, 404)
+
+    def test_display_preferences_follow_only_the_signed_in_staff_account(self):
+        route = "/api/staff/display"
+        session = "/api/staff/session"
+        cashier, _, _ = self.add_staff("display-cashier", [(1,"sales"), (self.branch,"sales")])
+        defaults = {"text_size":100, "bold":True}
+        selected = {"text_size":150, "bold":False}
+        self.assertEqual(self.get(cashier, session)["display"], defaults)
+        self.assertEqual(self.post(cashier, route, selected)["display"], selected)
+        self.assertEqual(self.get(self.owner, session)["display"], defaults)
+        self.post(cashier, route, {**selected, "staff_id":1}, 400)
+        self.post(cashier, route, {**selected, "text_size":300}, 400)
+        self.post(cashier, route, {**selected, "bold":"true"}, 400)
+        self.post(cashier, "/api/staff/location", {"location_id":self.branch})
+        self.assertEqual(self.get(cashier, session)["display"], selected)
+        fresh = self.client()
+        reply = fresh.post("/login", data={"username":"display-cashier", "password":"staff permanent password"})
+        self.assertEqual(reply.headers["location"], "/")
+        self.assertEqual(self.get(fresh, session)["display"], selected)
+        self.post(fresh, route, defaults)
+        self.assertEqual(self.get(cashier, session)["display"], defaults)
+        self.assertEqual(self.client().post(route, json=selected).status_code, 303)
+
+    def test_collection_customer_lookup_uses_verified_open_invoices_across_branches(self):
+        collector, _, _ = self.add_staff("collector", [(self.branch,"collect")])
+        sales, _, _ = self.add_staff("non-collector", [(1,"sales")])
+        root = "/api/collections/accounts"
+        body = {"items":[{"name":"Flowers","price":"20"}], "delivery_charge":"0",
+                "order_type":"Walk-In / Taken", "charge_to_house_account":True}
+        first = self.post(self.owner, "/api/orders", {**body, "new_customer":{
+            "name":"Account Buyer", "company":"Magnolia Hall", "email":"buyer@example.test", "phone":"(803) 555-0123"}})
+        customer_id = self.get(self.owner, f"/api/order/{first['entity_id']}")["customer_id"]
+        second = self.post(self.owner, "/api/orders", {**body, "customer_id":customer_id})
+        self.post(self.owner, "/api/orders", {**body, "customer_id":customer_id, "charge_to_house_account":False})
+        other = self.post(self.owner, "/api/orders", {**body, "new_customer":{"name":"Unrelated Buyer"}})
+        self.assertNotEqual(other["entity_id"], first["entity_id"])
+        self.get(sales, root + "?q=Magnolia", 403)
+        self.get(sales, f"{root}/{customer_id}", 403)
+        for query in ("Account", "Magnolia", "buyer%40example.test", "803555"):
+            matches = self.get(collector, root + "?q=" + query)["rows"]
+            self.assertEqual([row["customer_id"] for row in matches], [customer_id])
+            self.assertEqual(set(matches[0]), {"customer_id", "name", "company", "email", "phone"})
+        self.get(collector, root + "?q=a", 400)
+        self.get(collector, root + "/999999", 404)
+        rows = self.get(collector, f"{root}/{customer_id}")["rows"]
+        self.assertEqual([row["entity_id"] for row in rows], [first["entity_id"], second["entity_id"]])
+        self.assertEqual(rows[0]["open_balance"], 21.4)
+        self.assertTrue(rows[0]["house_account_due_date"])
+        self.post(self.owner, "/api/staff/location", {"location_id":self.branch})
+        register = self.post(self.owner, "/api/admin/registers", {"name":"Collecting register","settings":{}})["id"]
+        self.post(collector, "/api/staff/register", {"register_id":register})
+        self.post(collector, f"/api/collections/{first['entity_id']}",
+                  {"amount":"21.40", "method":"check", "request_key":"account-lookup-payment"})
+        rows = self.get(collector, f"{root}/{customer_id}")["rows"]
+        self.assertEqual([row["entity_id"] for row in rows], [second["entity_id"]])
+        direct = self.get(collector, "/api/collections/lookup?reference=" + first["increment_id"])
+        self.assertEqual(direct["open_balance"], 0)
+
+    def test_regular_staff_collects_account_payment_oldest_first_with_configured_fee(self):
+        collector, _, _ = self.add_staff("account-collector", [(1, "sales"), (1, "collect")])
+        sales, _, _ = self.add_staff("account-sales", [(1, "sales")])
+        root = "/api/collections/accounts"
+        body = {"items": [{"name": "Flowers", "price": "20"}], "delivery_charge": "0",
+                "order_type": "Walk-In / Taken", "charge_to_house_account": True}
+        first = self.post(self.owner, "/api/orders", {**body, "new_customer": {"name": "Account Buyer"}})
+        customer_id = self.get(self.owner, f"/api/order/{first['entity_id']}")["customer_id"]
+        second = self.post(self.owner, "/api/orders", {**body, "customer_id": customer_id})
+        endpoint = f"{root}/{customer_id}"
+        with self.main.get_rw() as con:
+            self.main.receivables.save_late_fee_snapshot(con, "2026-11-12", {(f"customer:{customer_id}", "2026-11-10"): 250})
+        account = self.get(collector, endpoint)
+        self.assertEqual((account["open_balance"], account["payable_balance"], account["late_fees"]), (45.30, 42.80, 2.50))
+        self.assertEqual([row["entity_id"] for row in account["rows"]], [first["entity_id"], second["entity_id"]])
+        control = {"amount": "30", "method": "credit_card"}
+        self.post(sales, endpoint + "/quote", control, 403)
+        self.post(sales, endpoint, control, 403)
+        self.post(collector, endpoint + "/quote", {"amount": "45.30", "method": "check"}, 409)
+        initial = self.post(collector, endpoint + "/quote", control)
+        self.assertEqual(initial["total_cents"], 3000)
+        self.post(self.owner, "/api/location/settings", {"credit_card_fee_enabled": "1", "credit_card_fee_rate": "3.00",
+                                                        "tax_rate": "10.00"})
+        self.post(collector, endpoint, {**control, "quote_hash": initial["quote_hash"], "request_key": "account-stale-test"}, 409)
+        for method in ("cash", "check", "debit_card"):
+            no_fee = self.post(collector, endpoint + "/quote", {**control, "method": method})
+            self.assertEqual((no_fee["fee_cents"], no_fee["fee_tax_cents"], no_fee["total_cents"]), (0, 0, 3000))
+        quote = self.post(collector, endpoint + "/quote", control)
+        self.assertEqual((quote["cents"], quote["fee_cents"], quote["fee_tax_cents"], quote["total_cents"]), (3000, 90, 6, 3096))
+        self.assertEqual([(row["entity_id"], row["cents"]) for row in quote["allocations"]],
+                         [(first["entity_id"], 2140), (second["entity_id"], 860)])
+        pending = {**control, "quote_hash": quote["quote_hash"], "request_key": "account-confirm-test"}
+        saved = self.post(collector, endpoint, pending)
+        self.assertTrue(self.post(collector, endpoint, pending)["replayed"])
+        self.post(collector, endpoint, {**pending, "method": "cash"}, 409)
+        self.post(collector, endpoint, {**pending, "request_key": "account-stale-again"}, 409)
+        account = self.get(collector, endpoint)
+        self.assertEqual(account["open_balance"], 15.30)
+        self.assertEqual([row["entity_id"] for row in account["rows"]], [second["entity_id"]])
+        report = self.get(self.owner, "/api/collections")
+        self.assertEqual((report["total_amount"], report["fee_amount"], report["fee_tax_amount"]), (30.96, .90, .06))
+        tax_report = self.get(self.owner, "/api/reports/sales-tax")
+        self.assertEqual(sum(row.get("collection_fee_tax", 0) for row in tax_report["rows"]), .06)
+        self.post(self.owner, "/api/settings", {"receipt_mode": "network", "receipt_address": "192.168.1.30"})
+        receipt = f"/api/collections/receipt/{saved['collection_id']}"
+        with patch.object(self.main.receipt_printing, "send") as send:
+            self.post(collector, receipt, {})
+            self.assertTrue(self.post(collector, receipt, {})["already_sent"])
+        send.assert_called_once()
+        _, payload = send.call_args.args
+        for line in (b"HOUSE-ACCOUNT PAYMENT", b"Credit-card fee", b"Tax on card fee", b"$30.96"):
+            self.assertIn(line, payload)
+        for order in (first, second):
+            self.assertIn(f"Invoice {order['increment_id']}".encode(), payload)
+        refund_path = f"/api/collections/{first['entity_id']}/adjustments"
+        refundable = self.get(self.owner, refund_path)["refundable"][0]
+        refund = {"kind": "refund", "amount": "21.40", "reason": "Card refund confirmed.",
+                  "request_key": "account-refund-fee", "collection_id": refundable["id"]}
+        self.post(self.owner, refund_path, refund, 409)
+        self.post(self.owner, refund_path, {**refund, "expected_refund_cents": 2208})
+        self.assertEqual(self.get(collector, endpoint)["open_balance"], 36.70)
+        first_url = f"/api/order/{first['entity_id']}"
+        self.post(self.owner, first_url + "/status", {"status": "Cancelled"})
+        self.assertEqual(self.get(collector, endpoint)["open_balance"], 15.30)
+        preserved = self.get(self.owner, "/api/collections")
+        self.assertEqual(preserved["total_amount"], 8.88)
+        self.assertCountEqual([row["activity"] for row in preserved["rows"]],
+                              ["Account collection", "Account collection", "Account refund"])
+        with patch.object(self.main.receipt_printing, "send") as send:
+            self.assertTrue(self.post(collector, receipt, {})["already_sent"])
+            send.assert_not_called()
+        self.assertEqual(self.owner.request("DELETE", first_url, json={"confirmed": True}).status_code, 409)
+        self.post(self.owner, first_url + "/status", {"status": "In Progress"})
+        payment = {"method": "check", "amount": "34.20"}
+        due = self.post(collector, endpoint + "/quote", payment)
+        final = self.post(collector, endpoint, {**payment, "quote_hash": due["quote_hash"],
+                                               "request_key": "account-check-payment"})
+        self.assertEqual((final["total_cents"], final["balance_cents"]), (3420, 250))
+        from app.terminal_print_queue import COOKIE as print_cookie
+        printer_setup = "/api/settings/terminal-printers"
+        printer_api = "/api/terminal-print"
+        terminal = self.post(self.owner, printer_setup, {"name": "Collections"})["terminal_id"]
+        code = self.post(self.owner, printer_api + f"/setup/{terminal}", {"action": "pair"})["code"]
+        device = self.client()
+        token = self.post(device, printer_api + "/device/pair", {"code": code})["token"]
+        headers = {"Authorization": "Bearer " + token}
+        inventory = {"printers": ["Office"]}
+        self.assertEqual(device.post(printer_api + "/device/poll", headers=headers, json=inventory).status_code, 200)
+        self.assertEqual(self.owner.put(printer_setup + "/" + terminal,
+                         json={"mode": "configured", "printers": {"receipt": "Office"}}).status_code, 200)
+        collector.cookies.set(print_cookie, self.owner.cookies.get(print_cookie), path=printer_api)
+        request = {"collection": final["collection_id"], "key": "paid-account-print"}
+        self.post(self.owner, printer_api + "/jobs", request, 404)
+        job = self.post(collector, printer_api + "/jobs", request)
+        self.post(collector, f"/api/collections/receipt/{final['collection_id']}", {}, 409)
+        claimed = device.post(printer_api + "/device/poll", headers=headers, json=inventory).json()["job"]
+        self.assertEqual(claimed["id"], job["id"])
+        self.assertIn("$34.20", claimed["html"])
+        self.assertEqual(device.post(printer_api + "/device/result", headers=headers,
+                         json={"id": job["id"], "state": "sent"}).status_code, 200)
+        self.assertTrue(self.post(collector, f"/api/collections/receipt/{final['collection_id']}", {})["already_sent"])
+
+        self.assertEqual(self.get(collector, endpoint)["rows"], [])
+
+    def test_statement_email_previews_verified_balances_and_sends_each_account_once(self):
+        from contextlib import nullcontext
+        import smtplib
+        from unittest.mock import Mock
+
+        preview_path = "/api/receivables/email/preview"
+        send_path = "/api/receivables/email/send"
+        report = "/api/reports/accounts-receivable"
+        cashier, _, _ = self.add_staff("email-counter", [(1,"sales")])
+        self.assertFalse(self.get(self.owner, report)["statement_email_available"])
+        self.post(self.owner, preview_path, {}, 400)
+        self.post(cashier, preview_path, {}, 403)
+        self.post(cashier, send_path, {}, 403)
+        self.post(self.owner, "/api/settings", {"smtp_enabled":"1", "smtp_host":"smtp.example.test",
+                  "smtp_from_address":"shop@example.test", "smtp_reply_to":"reply@example.test"})
+        self.assertTrue(self.get(self.owner, report)["statement_email_available"])
+        body = {"items":[{"name":"Flowers","price":"20"}], "delivery_charge":"0",
+                "order_type":"Walk-In / Taken", "charge_to_house_account":True}
+        for name, address in (("First Buyer","first@example.test"), ("Second Buyer","second@example.test"),
+                              ("Missing Email",""), ("Shared Mailbox","shared@example.test"),
+                              ("Imported Fake Email","fixture@placeholder.example.invalid")):
+            self.post(self.owner, "/api/orders", {**body,"new_customer":{"name":name,"email":address}})
+        self.post(self.owner, "/api/orders", {**body,"charge_to_house_account":False,
+                  "new_customer":{"name":"Other Profile","email":"shared@example.test"}})
+        accounts = {row["name"]:row for row in self.get(self.owner, report)["rows"]}
+        self.assertIsNone(accounts["First Buyer"]["statement_email_issue"])
+        self.assertIn("Missing", accounts["Imported Fake Email"]["statement_email_issue"])
+        # An imported value written after startup is still ineligible immediately.
+        fake = "  fixture@Placeholder.Example.Invalid "
+        with sqlite3.connect(self.main.DB) as db:
+            self.assertIsNone(db.execute("SELECT email FROM customers WHERE name='Imported Fake Email'").fetchone()[0])
+            db.execute("UPDATE customers SET email=? WHERE name='Imported Fake Email'", (fake,))
+        relay = Mock()
+        relay.send_message.side_effect = [None, smtplib.SMTPRecipientsRefused({})]
+        with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)) as connect:
+            self.post(self.owner, preview_path, {}, 400)
+            preview = self.post(self.owner, preview_path, {"all_open":True})
+            self.assertEqual(len(preview["rows"]), 5)
+            by_name = {row["name"]:row for row in preview["rows"]}
+            first, second = (by_name[name]["account_key"] for name in ("First Buyer","Second Buyer"))
+            self.assertEqual(by_name["First Buyer"]["open_balance"], 21.4)
+            self.assertIn("Missing", by_name["Missing Email"]["reason"])
+            self.assertIsNone(by_name["Imported Fake Email"]["email"])
+            self.assertIn("shared", by_name["Shared Mailbox"]["reason"])
+            self.assertEqual(self.post(self.owner, preview_path, {"account_keys":[first]})["rows"], [by_name["First Buyer"]])
+            connect.assert_not_called()
+            self.post(self.owner, send_path, {"all_open":True, "digest":"invalid", "request_key":"a"*32}, 409)
+            connect.assert_not_called()
+            payload = {"all_open":True, "digest":preview["digest"], "request_key":"b"*32}
+            result = self.post(self.owner, send_path, payload)
+            self.assertEqual(result, {"sent":[first],"failed":[second],"uncertain":[], "not_attempted":[],
+                                      "skipped":[row["account_key"] for row in preview["rows"] if row["reason"]]})
+            self.assertEqual(self.post(self.owner, send_path, payload), result)
+            self.assertEqual(relay.send_message.call_count, 2)
+            sent = relay.send_message.call_args_list[0].args[0]
+            self.assertEqual(str(sent["To"]), "first@example.test")
+            self.assertEqual(str(sent["Reply-To"]), "reply@example.test")
+            self.assertIn("Total amount due: $21.40", sent.get_content())
+            self.assertIn("due ", sent.get_content())
+            self.assertNotIn("Second Buyer", sent.get_content())
+
+    def test_legacy_placeholder_cleanup_preserves_customer_links_and_genuine_emails(self):
+        fake = "  fixture@PLACEHOLDER.EXAMPLE.INVALID "
+        real = "buyer@placeholder.example.invalid.example"
+        with sqlite3.connect(self.main.DB) as db:
+            db.executemany("INSERT INTO customers(customer_id,name,email) VALUES(?,?,?)",
+                           [(200, "Imported buyer", fake), (201, "Other buyer", real)])
+            db.execute("UPDATE orders SET customer_id=200,customer_email=?,sender_email=?,recipient_email=? WHERE entity_id=1",
+                       (fake, fake, real))
+            db.execute("INSERT INTO orders(entity_id,increment_id,guest_email_key) VALUES(900,'900',?)", (fake,))
+            db.execute("INSERT INTO search(rowid,email) VALUES(1,?)", (fake,))
+        self.main.initialize_locations.cache_clear()
+        self.get(self.owner, "/api/staff/session")
+        with sqlite3.connect(self.main.DB) as db:
+            self.assertEqual(db.execute("SELECT email FROM customers WHERE customer_id IN (200,201) ORDER BY customer_id").fetchall(),
+                             [(None,), (real,)])
+            self.assertEqual(db.execute("SELECT customer_id,customer_email,sender_email,recipient_email FROM orders WHERE entity_id=1").fetchone(),
+                             (200, None, None, real))
+            self.assertIsNone(db.execute("SELECT guest_email_key FROM orders WHERE entity_id=900").fetchone()[0])
+            self.assertIsNone(db.execute("SELECT email FROM search WHERE rowid=1").fetchone()[0])
+
+    def test_validate_address_on_snapshot_schema_and_clear_badge_after_correction(self):
+        route = "/api/order/1/validate-address"
+        with sqlite3.connect(self.main.DB) as db:
+            db.execute("UPDATE orders SET order_type='Phone / Delivery', shipping_addr_raw=? WHERE entity_id=1",
+                       ("55 Fixture Ave & Suite 2, Example, SC 29115",))
+        cashier, _, _ = self.add_staff("validation-cashier", [(1,"sales")])
+        self.post(cashier, route, {}, 403)
+        self.assertTrue(self.post(self.owner, route, {})["validated"])
+        self.assertEqual(self.get(self.owner, "/api/order/1")["address_validated"], 1)
+        self.post(self.owner, "/api/order/1/correct", {"field":"shipping_addr_raw","value":"Example, SC 29115"})
+        self.assertEqual(self.get(self.owner, "/api/order/1")["address_validated"], 0)
+        self.assertFalse(self.post(self.owner, route, {})["validated"])
+        with sqlite3.connect(self.main.DB) as db:
+            db.execute("UPDATE orders SET order_type='Phone / Pickup', shipping_addr_raw=NULL, billing_addr_raw=? WHERE entity_id=1",
+                       ("55 Fixture Ave\nExample, SC 29115",))
+        self.assertTrue(self.post(self.owner, route, {})["validated"])
+
+    def test_admin_can_edit_imported_saved_venue(self):
+        with sqlite3.connect(self.main.DB) as db:
+            db.execute("""INSERT INTO shortcut_addresses(entity_id,company,street,city,postcode,full_address,status)
+                          VALUES(55,'Old Chapel','5 Main Street','Example','29115','5 Main Street, Example, SC 29115',1)""")
+        cashier, _, _ = self.add_staff("venue-cashier", [(1,"sales")])
+        route = "/api/settings/address-shortcuts/55"
+        body = {"company":"New Chapel","street":"8 Main Street","city":"Example","region":"SC",
+                "postcode":"29115","country":"US","telephone":"803-555-0100"}
+        self.assertEqual(cashier.put(route, json=body).status_code, 403)
+        self.assertEqual(self.owner.put(route, json={**body,"street":""}).status_code, 400)
+        updated = self.owner.put(route, json=body)
+        self.assertEqual(updated.status_code, 200)
+        rows = self.get(cashier, "/api/shortcuts")["addresses"]
+        self.assertEqual(rows, [updated.json()["shortcut"]])
+        self.assertEqual(rows[0]["full_address"], "8 Main Street, Example, SC 29115, US")
+        with sqlite3.connect(self.main.DB) as db:
+            self.assertEqual(db.execute("SELECT source FROM shortcut_addresses WHERE entity_id=55").fetchone()[0], "clone")
+
+    def test_application_credits_render_on_web_pages_only(self):
+        anonymous = self.client()
+        for client, route in ((anonymous, "/login"), (anonymous, "/delivery-log"), (self.owner, "/")):
+            with self.subTest(route=route):
+                response = client.get(route)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.text.count('<footer class="site-credits"'), 1)
+                self.assertIn("Strata Development Platform", response.text)
+                self.assertIn('href="https://www.stratadevplatform.com"', response.text)
+                self.assertIn('href="/static/credits-footer.css"', response.text)
+                self.assertNotIn("<!-- site-credits -->", response.text)
+        stylesheet = anonymous.get("/static/credits-footer.css")
+        self.assertEqual(stylesheet.status_code, 200)
+        self.assertIn("@media print { .site-credits { display: none !important; } }", stylesheet.text)
+        self.assertNotIn("site-credits", self.owner.get("/print/1/invoice").text)
+
+    def test_mobile_delivery_log_separates_driver_sessions_and_saves_proof(self):
+        import base64
+        from io import BytesIO
+        from PIL import Image
+
+        driver, driver_id, _ = self.add_staff("mobile-driver", [(1, "driver")])
+        _, other_id, _ = self.add_staff("other-driver", [(1, "driver")])
+        phone = self.client()
+        root = "/delivery-log/api"
+        admin = "/api/admin/delivery-log"
+        self.assertEqual(phone.get("/delivery-log").status_code, 200)
+        self.assertEqual(phone.get("/delivery-log/manifest.webmanifest").json()["display"], "standalone")
+        self.get(phone, root + "/stops", 401)
+        self.get(driver, root + "/stops", 401)
+        self.get(driver, admin, 403)
+        code_route = f"{admin}/codes/{driver_id}"
+        self.assertEqual(driver.put(code_route, json={"code": "DriverCode1"}).status_code, 403)
+        self.assertEqual(self.owner.put(code_route, json={"code": "123"}).status_code, 400)
+        self.assertEqual(self.owner.put(code_route, json={"code": "DriverCode1"}).status_code, 200)
+        self.assertEqual(self.owner.put(f"{admin}/codes/{other_id}", json={"code": "drivercode1"}).status_code, 409)
+        with self.main.get_rw() as con:
+            con.execute("""UPDATE orders SET shipping_name='Taylor Example',
+                shipping_addr_raw='55 Venue Avenue,Example,SC,29115',delivery_date='2026-11-13',
+                order_type='Phone / Delivery',estimated_round_trip_miles=11.5 WHERE entity_id=1""")
+            con.execute("INSERT INTO orders(entity_id,increment_id,detail_status,shipping_addr_raw,order_type)"
+                        " VALUES (2,'501','Ready for Delivery','Other address','Phone / Delivery')")
+        for eid, did in ((1, driver_id), (2, other_id)):
+            self.post(self.owner, f"/api/dispatch/{eid}/driver", {"driver_id": did})
+        response = phone.post(root + "/session", json={"code": "drivercode1"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("HttpOnly", response.headers["set-cookie"])
+        self.assertIn("Secure", response.headers["set-cookie"])
+        self.assertIn("Path=/delivery-log", response.headers["set-cookie"])
+        self.assertEqual(phone.get("/api/orders").status_code, 303)
+        stops = self.get(phone, root + "/stops")["rows"]
+        self.assertEqual([row["entity_id"] for row in stops], [1])
+        self.assertEqual(stops[0]["address"], "55 Venue Avenue\nExample, SC 29115")
+        self.assertNotIn("customer_email", stops[0])
+        self.post(phone, root + "/stops/2/delivered", {}, 404)
+        self.post(phone, root + "/stops/1/delivered", {"photo": "invalid"}, 400)
+        for invalid in (-1, "NaN", "1.001", True):
+            self.post(phone, root + "/stops/1/delivered", {"actual_miles": invalid}, 400)
+        self.assertEqual(self.get(phone, root + "/stops")["rows"][0]["outcome"], "assigned")
+        image = BytesIO()
+        Image.new("RGB", (20, 16), "red").save(image, format="PNG")
+        encoded = base64.b64encode(image.getvalue()).decode()
+        proof = {"photo": encoded, "signature": encoded, "recipient": "Taylor Example",
+                 "note": "Handed to recipient.", "actual_miles": "13.75"}
+        self.post(phone, root + "/stops/1/delivered", proof)
+        self.assertTrue(self.post(phone, root + "/stops/1/delivered", {**proof, "actual_miles": "15"})["already_delivered"])
+        self.assertEqual(self.get(self.owner, "/api/order/1")["detail_status"], "Taken/Delivered")
+        stop = self.get(phone, root + "/stops")["rows"][0]
+        self.assertEqual((stop["outcome"], stop["actual_miles"]), ("delivered", 13.75))
+        report = self.get(self.owner, "/api/reports/mileage?from=2026-11-13&to=2026-11-13")["rows"]
+        self.assertEqual([(row["entity_id"], row["estimated_round_trip_miles"], row["actual_miles"], row["reported_by"])
+                          for row in report], [(1, 11.5, 13.75, "mobile-driver")])
+        self.get(driver, "/api/reports/mileage", 403)
+        history = self.get(self.owner, admin)["deliveries"]
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["note"], proof["note"])
+        for kind, mime in (("photo", "image/jpeg"), ("signature", "image/png")):
+            path = f"{admin}/proof/1/{kind}"
+            self.get(driver, path, 403)
+            media = self.owner.get(path)
+            self.assertEqual(media.status_code, 200)
+            self.assertEqual(media.headers["content-type"], mime)
+            self.assertEqual(Image.open(BytesIO(media.content)).size, (20, 16))
+        share = self.post(phone, root + "/location", {"action": "start"})["share_key"]
+        update = {"action": "update", "share_key": share, "latitude": 33.49, "longitude": -80.86, "accuracy": 25}
+        self.post(phone, root + "/location", {**update, "latitude": 91}, 400)
+        self.post(phone, root + "/location", update)
+        row = next(row for row in self.get(self.owner, admin)["drivers"] if row["id"] == driver_id)
+        self.assertTrue(row["sharing"])
+        self.assertEqual(row["latitude"], 33.49)
+        self.post(phone, root + "/location", {"action": "stop", "share_key": share})
+        self.post(phone, root + "/location", update, 409)
+        row = next(row for row in self.get(self.owner, admin)["drivers"] if row["id"] == driver_id)
+        self.assertFalse(row["sharing"])
+        self.assertEqual(row["latitude"], 33.49)
+        self.assertEqual(self.owner.put(code_route, json={"code": None}).status_code, 200)
+        self.get(phone, root + "/stops", 401)
+        self.assertEqual(len(self.get(self.owner, admin)["deliveries"]), 1)
+
+    def test_mobile_delivery_code_rate_limit_and_https(self):
+        root = "/delivery-log/api"
+        phone = self.client()
+        for _ in range(8):
+            self.post(phone, root + "/session", {"code": "WrongCode"}, 401)
+        self.post(phone, root + "/session", {"code": "WrongCode"}, 429)
+        self.assertEqual(phone.post(root + "/session", json={"code": "WrongCode"},
+            headers={"Origin": "https://another.example.test"}).status_code, 403)
+        http = TestClient(self.main.app, base_url="http://pos.example.test", follow_redirects=False)
+        self.assertEqual(http.get("/delivery-log").status_code, 403)
+
+    def test_first_login_limits_access_and_invalidates_old_credentials(self):
+        # Rehearse a clean install independently from the configured upgrade used in setUp.
+        fresh = Path(self.main.DB).with_name("fresh.sqlite")
+        with sqlite3.connect(fresh) as con:
+            con.executescript(Path("src/schema.sql").read_text())
+        with patch.object(self.main, "DB", str(fresh)), patch.object(self.main, "ARGON_HASH", None):
+            client = self.client()
+            self.assertEqual(client.get("/").headers["location"], "/setup/network")
+            page = client.get("/setup/network")
+            self.assertEqual(page.status_code, 200)
+            path = self.main.INITIAL_PASSWORD_FILE
+            password = path.read_text().strip()
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertGreaterEqual(len(password), 24)
+            self.assertNotIn(password, page.text)
+            setup = client.post("/setup/network", data={"username": "admin", "password": password,
+                "access_mode": "https"})
+            self.assertEqual(setup.headers["location"], "/login")
+            self.sign_in_temporary(client, "admin", password)
+            parallel = self.client()
+            self.sign_in_temporary(parallel, "admin", password)
+            self.assertEqual(client.get("/").headers["location"], "/password/change")
+            self.assertEqual(client.get("/print/1/invoice").headers["location"], "/password/change")
+            self.get(client, "/api/staff/session", 403)
+            self.post(client, "/api/staff/password", {"current_password": password, "password": "other password"}, 403)
+            self.post(client, "/api/settings", {"tax_rate": "0"}, 403)
+            same = client.post("/password/change", data={"current_password": password,
+                "password": password, "confirmation": password})
+            self.assertEqual(same.status_code, 400)
+            self.change_temporary_password(client, password, "new owner password")
+            self.assertFalse(path.exists())
+            self.assertEqual(client.get("/").status_code, 200)
+            self.assertEqual(parallel.get("/api/staff/session").status_code, 303)
+            self.assertIsNone(self.main.verify_staff_credentials("admin", password))
+            self.assertIsNotNone(self.main.verify_staff_credentials("admin", "new owner password"))
+            self.main.initialize_locations.cache_clear()
+            self.assertEqual(client.get("/").status_code, 200)
+            self.assertFalse(path.exists())
+            with sqlite3.connect(fresh) as con:
+                self.assertEqual(con.execute("SELECT username,must_change_password FROM staff_accounts").fetchall(), [("admin", 0)])
+
+    def test_existing_staff_schema_preserves_owner_login(self):
+        db = Path(self.main.DB).with_name("legacy-staff.sqlite")
+        with sqlite3.connect(db) as con:
+            con.executescript(Path("src/schema.sql").read_text())
+            con.execute("INSERT OR REPLACE INTO settings(key,value,label,kind) VALUES('access_mode','https','Access','text')")
+            con.execute("""CREATE TABLE staff_accounts(
+                id INTEGER PRIMARY KEY,username TEXT UNIQUE COLLATE NOCASE,name TEXT NOT NULL,
+                password_hash TEXT NOT NULL,active INTEGER NOT NULL DEFAULT 1,company_role TEXT)""")
+            con.execute("INSERT INTO staff_accounts(username,name,password_hash,company_role) VALUES(?,?,?,'owner')",
+                        ("existingowner", "Existing Owner", self.staff.PASSWORDS.hash("existing owner password")))
+        with patch.object(self.main, "DB", str(db)), patch.object(self.main, "ARGON_HASH", None):
+            client = self.client()
+            response = client.post("/login", data={"username": "existingowner", "password": "existing owner password"})
+            self.assertEqual(response.headers["location"], "/")
+            self.assertEqual(client.get("/").status_code, 200)
+            self.assertFalse(self.main.INITIAL_PASSWORD_FILE.exists())
+            with sqlite3.connect(db) as con:
+                self.assertEqual(con.execute("SELECT username,must_change_password FROM staff_accounts").fetchall(),
+                                 [("existingowner", 0)])
+
+    def test_staff_password_reset_requires_rotation(self):
+        sales, uid, profile = self.add_staff("resetcase", [(self.branch, "sales")])
+        self.post(self.owner, "/api/admin/staff", {**profile, "id": uid, "password": "reset password only"})
+        self.assertEqual(sales.get("/").headers["location"], "/login")
+        self.sign_in_temporary(sales, "resetcase", "reset password only")
+        self.get(sales, "/api/orders", 403)
+        self.change_temporary_password(sales, "reset password only", "permanent after reset")
+        self.get(sales, "/api/orders")
+
+    def test_role_and_location_revocation(self):
+        sales, uid, profile = self.add_staff("counter", [(self.branch,"sales")])
+        self.get(sales, "/api/staff/session")
+        self.get(sales, "/api/orders")
+        self.assertEqual(sales.get("/").status_code, 200)
+        self.get(sales, "/api/order/1",403)
+        self.get(sales, "/print/1/invoice",403)
+        self.assertEqual(sales.get("/api/orders", headers={"X-POS-Location":"1"}).status_code,409)
+        self.get(sales, "/api/reports/summary",403)
+        self.get(sales, "/api/collections/lookup?reference=500",403)
+        self.post(sales, "/api/staff/location", {"location_id":1},403)
+        self.post(sales, "/api/settings", {"tax_rate":"20"},403)
+        self.post(self.owner, "/api/admin/staff", {**profile,"id":uid,"active":False})
+        self.assertEqual(sales.get("/api/orders").status_code,303)
+        with sqlite3.connect(self.main.DB) as con:
+            self.assertEqual(con.execute("SELECT selling_location_id,fulfillment_location_id,grand_total FROM orders WHERE entity_id=1").fetchone(),(1,1,20))
+            self.assertEqual(con.execute("SELECT collection_location_id,amount FROM payments WHERE entity_id=1").fetchone(),(1,20))
+
+    def test_take_order_uses_the_signed_in_employee(self):
+        cashier, _, _ = self.add_staff("intake-counter", [(self.branch, "sales")])
+        shortcuts = self.get(cashier, "/api/shortcuts")
+        self.assertIn("Sympathy and Funeral", shortcuts["occasions"])
+        self.assertNotIn("Not chosen", shortcuts["occasions"])
+        order = self.post(cashier, "/api/orders", {
+            "items": [{"name": "Arrangement", "qty": 1, "price": "30.00"}],
+            "order_type": "Walk-In / Taken",
+            "employee": "Forged employee name",
+            "occasion": "Retirement",
+            "sympathy_acknowledgment": "Sender Name\n8 Shop Road\nOrangeburg, SC 29115\n803-555-0123",
+        })
+        detail = self.get(cashier, f"/api/order/{order['entity_id']}")
+        self.assertEqual(detail["employee"], "intake-counter")
+        self.assertEqual(detail["occasion"], "Retirement")
+        self.assertEqual(detail["sympathy_acknowledgment"],
+                         "Sender Name\n8 Shop Road\nOrangeburg, SC 29115\n803-555-0123")
+
+    def test_admin_order_taker_persists_and_pickup_prints_the_schedule(self):
+        counter, employee, _ = self.add_staff("pickup-counter", [(1, "sales")])
+        _, other_employee, _ = self.add_staff("second-counter", [(1, "sales")])
+        _, other_branch_employee, _ = self.add_staff("west-counter", [(self.branch, "sales")])
+        admin, _, _ = self.add_staff("other-admin", [(1, "sales")], company="admin")
+        route = "/api/order-taker"
+        choices = self.get(self.owner, route)
+        self.assertIsNone(choices["selected_id"])
+        self.assertIn(employee, {item["id"] for item in choices["employees"]})
+        self.assertNotIn(other_branch_employee, {item["id"] for item in choices["employees"]})
+        self.get(counter, route, 403)
+        self.assertEqual(counter.put(route, json={"employee_id": employee}).status_code, 403)
+        self.assertEqual(self.owner.put(route, json={"employee_id": other_branch_employee}).status_code, 400)
+        self.assertEqual(self.owner.put(route, json={"employee_id": employee}).json(), {"selected_id": employee})
+        another_terminal = self.client()
+        another_terminal.post("/login", data={"username": "admin", "password": "owner password long"})
+        self.assertEqual(self.get(another_terminal, route)["selected_id"], employee)
+        self.assertIsNone(self.get(admin, route)["selected_id"])
+
+        payload = {"items": [{"name": "Pickup bouquet", "price": "25"}], "order_type": "Phone / Pickup",
+                   "channel_suffix": "PU", "employee_id": employee, "delivery_date": "2026-11-16",
+                   "new_customer": {"name": "Pickup buyer"}, "recipient_name": "Hidden Recipient",
+                   "recipient_text": "Hidden Recipient", "recipient_lines": ["Hidden Recipient"],
+                   "recipient_email": "hidden@example.test", "shipping_address": "Hidden Lane",
+                   "shipping_information": "House", "delivery_instructions": "Knock at the side door."}
+        self.post(counter, "/api/orders", {**payload, "pickup_time": "15:30"}, 403)
+        self.post(self.owner, "/api/orders", {**payload, "employee_id": None, "pickup_time": "15:30"}, 400)
+        self.post(self.owner, "/api/orders", payload, 400)
+        self.post(self.owner, "/api/orders", {**payload, "pickup_time": "24:15"}, 400)
+        eid = self.post(another_terminal, "/api/orders", {**payload, "pickup_time": "15:30"})["entity_id"]
+        detail = self.get(self.owner, f"/api/order/{eid}")
+        self.assertEqual(detail["employee"], "pickup-counter")
+        self.assertEqual(detail["pickup_schedule"], "2026-11-16 · 3:30 PM")
+        receipt = self.owner.get(f"/print/{eid}/receipt")
+        self.assertEqual(receipt.status_code, 200)
+        self.assertIn("Pickup:", receipt.text)
+        self.assertIn("3:30 PM", receipt.text)
+        settings = self.main.receipt_printing.configuration({})
+        thermal = self.main.receipt_printing.format_receipt(settings, {}, detail)
+        self.assertIn(b"Pickup: 2026-11-16 3:30 PM", thermal)
+        self.post(self.owner, f"/api/order/{eid}/correct", {"field": "pickup_time", "value": "16:45"})
+        self.assertEqual(self.get(self.owner, f"/api/order/{eid}")["pickup_schedule"], "2026-11-16 · 4:45 PM")
+        self.post(self.owner, f"/api/order/{eid}/correct", {"field": "pickup_time", "value": "15:30"})
+        for field in ("shipping_name", "shipping_addr_raw", "shipping_information", "recipient_email",
+                      "recipient_lines", "recipient_text", "directions_destination"):
+            self.assertIsNone(detail[field])
+        change = next(item for item in detail["audit"] if item["field"] == "employee")
+        self.assertEqual(change["new"], "pickup-counter")
+        self.assertTrue(change["actor"].endswith(":admin"))
+        for view in ("ticket?format=current", "invoice", "workorder"):
+            printed = self.owner.get(f"/print/{eid}/{view}")
+            self.assertEqual(printed.status_code, 200)
+            self.assertIn("In-Store Pickup", printed.text)
+            self.assertIn("2026-11-16 · 3:30 PM", printed.text)
+            self.assertNotIn("Recipient", printed.text)
+            self.assertNotIn("Delivery signature", printed.text)
+        self.assertEqual(self.get(self.owner, route)["selected_id"], employee)
+        self.assertEqual(another_terminal.put(route, json={"employee_id": other_employee}).status_code, 200)
+        self.assertEqual(self.get(self.owner, route)["selected_id"], other_employee)
+        self.assertEqual(self.get(self.owner, f"/api/order/{eid}")["employee"], "pickup-counter")
+
+        with sqlite3.connect(self.main.DB) as db:
+            db.execute("""UPDATE orders SET order_type='Walk-In / Pickup', delivery_date='2026-11-15 00:00:00',
+                shipping_name='Archived Recipient', shipping_addr_raw='Archived Lane' WHERE entity_id=1""")
+        archived = self.owner.get("/print/1/ticket?format=current")
+        self.assertEqual(archived.status_code, 200)
+        self.assertIn("2026-11-15 · Time not recorded", archived.text)
+        self.assertNotIn("Archived Recipient", archived.text)
+        self.assertNotIn("Archived Lane", archived.text)
+
+    def test_imported_fsn_order_occasion_can_be_corrected_and_cleared(self):
+        with sqlite3.connect(self.main.DB) as con:
+            con.execute("""UPDATE orders SET increment_id='500-FSN-In',fsn_number='FSN-500',
+                           customer_name='Example Sender',sender_email='sender@example.test',
+                           sender_text=?,recipient_text='Example Recipient' WHERE entity_id=1""",
+                        ("Example Sender\n18 Sender Lane, Example, SC 29115\nHome: (803) 555-0100 / 803-555-0101 (Cell)",))
+        before = self.get(self.owner, "/api/order/1")
+        self.assertIsNone(before["occasion"])
+        self.assertIsNone(before["sympathy_acknowledgment"])
+        sales, _, _ = self.add_staff("occasion-counter", [(1, "sales")])
+        correction = {"field": "occasion", "value": "Sympathy and Funeral"}
+        self.post(sales, "/api/order/1/correct", correction, 403)
+        self.post(self.owner, "/api/order/1/correct", correction)
+        detail = self.get(self.owner, "/api/order/1")
+        expected = "Example Sender\n18 Sender Lane\nExample, SC 29115\n(803) 555-0100\n803-555-0101"
+        self.assertEqual(detail["occasion"], correction["value"])
+        self.assertEqual(detail["sympathy_acknowledgment"], expected)
+        for view in ("ticket?format=current", "workorder"):
+            printed = self.owner.get(f"/print/1/{view}")
+            self.assertEqual(printed.status_code, 200)
+            self.assertIn(correction["value"], printed.text)
+            if view.startswith("ticket"):
+                acknowledgment = printed.text.split('class="panel acknowledgment"', 1)[1].split("</section>", 1)[0]
+                self.assertIn(expected, acknowledgment)
+                self.assertNotIn("sender@example.test", acknowledgment)
+                self.assertNotIn("Example Recipient", acknowledgment)
+        audit = self.get(self.owner, "/api/order/1/audit")["audit"]
+        self.assertTrue(any(row["field"] == "occasion" and row["new"] == correction["value"] for row in audit))
+        edit_card = {"field": "sympathy_acknowledgment", "value": "Custom acknowledgment"}
+        self.post(self.owner, "/api/order/1/correct", edit_card)
+        self.post(self.owner, "/api/order/1/correct", {"field": "occasion", "value": "Funeral"})
+        self.assertEqual(self.get(self.owner, "/api/order/1")["sympathy_acknowledgment"], edit_card["value"])
+        self.post(self.owner, "/api/order/1/correct", {**edit_card, "value": ""})
+        self.assertEqual(self.get(self.owner, "/api/order/1")["sympathy_acknowledgment"], expected)
+        self.post(self.owner, "/api/order/1/correct", {"field": "occasion", "value": None})
+        detail = self.get(self.owner, "/api/order/1")
+        self.assertIsNone(detail["occasion"])
+        self.assertIsNone(detail["sympathy_acknowledgment"])
+
+    def test_catalog_mutations_are_admin_only_and_bulk_delete_is_atomic(self):
+        sales, _, _ = self.add_staff("sales", [(1, "sales")])
+        product = {"sku": "ROSE-1", "name": "Garden roses", "price": "25.50", "cost": "9.25", "category": "Flowers"}
+        self.post(sales, "/api/catalog", product, 403)
+        created = self.post(self.owner, "/api/catalog", product)["product"]
+        self.post(self.owner, "/api/catalog", {**product, "sku": "rose-1"}, 409)
+        self.post(self.owner, "/api/catalog", {**product, "sku": "BAD", "price": "-1"}, 400)
+        self.post(self.owner, "/api/catalog", {**product, "sku": "LILY-2", "name": "Lilies", "cost": ""})
+        matches = self.get(sales, "/api/catalog?q=ROSE")
+        self.assertIsInstance(matches, list)
+        self.assertEqual(matches[0]["price"], 25.50)
+        page = self.get(self.owner, "/api/catalog?category=Flowers&page=1")
+        self.assertEqual(page["total"], 2)
+        rose, lily = page["rows"]
+        edit = {**product, "sku": "ROSE-3", "name": "Seasonal roses", "price": "29.95",
+                "original_sku": rose["sku"], "original_fn_id": rose["fn_id"]}
+        endpoint = f"/api/catalog/products/{rose['id']}"
+        self.assertEqual(sales.put(endpoint, json=edit).status_code, 403)
+        saved = self.owner.put(endpoint, json=edit)
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["product"]["fn_id"], created["fn_id"])
+        self.assertEqual(self.get(self.owner, "/api/catalog?q=ROSE")[0]["price"], 29.95)
+        with self.main.get_rw() as con:
+            con.execute("INSERT INTO order_items(entity_id,name,sku,product_id,price) VALUES (1,?,?,?,?)",
+                        (product["name"], product["sku"], created["fn_id"], 25.50))
+        selected = {"products": [lily, rose]}
+        self.post(sales, "/api/catalog/delete", selected, 403)
+        self.post(self.owner, "/api/catalog/delete", selected, 409)
+        self.assertEqual(self.get(self.owner, "/api/catalog?page=1")["total"], 2)
+        selected["products"][1] = {**rose, "sku": "ROSE-3"}
+        self.assertEqual(self.post(self.owner, "/api/catalog/delete", selected)["deleted"], 2)
+        self.assertEqual(self.get(self.owner, "/api/catalog?page=1")["total"], 0)
+        self.assertEqual(self.get(self.owner, "/api/order/1")["items"][0]["name"], "Garden roses")
+        with self.main.get_db() as con:
+            self.assertEqual(con.execute("SELECT count(*) FROM audit_log WHERE tbl='catalog'").fetchone()[0], 5)
+
+    def test_proposal_reference_images_are_private_and_print_on_selected_copies(self):
+        from base64 import b64encode
+        from io import BytesIO
+        from PIL import Image
+        from PIL.PngImagePlugin import PngInfo
+
+        manager, _, _ = self.add_staff("image-preparer", [(1, "manager")])
+        other_branch, _, _ = self.add_staff("image-west", [(self.branch, "manager")])
+        sale, _, _ = self.add_staff("image-counter", [(1, "sales")])
+        with sqlite3.connect(self.main.DB) as con:
+            con.execute("INSERT INTO proposals(entity_id,title,location_id) VALUES(100,'Reception flowers',1)")
+            con.execute("INSERT INTO proposals(entity_id,title,location_id) VALUES(101,'Other reception',1)")
+
+        def encoded_png(size):
+            buffer = BytesIO()
+            info = PngInfo()
+            info.add_text("comment", "Private source metadata")
+            Image.new("RGBA", size, (90, 150, 100, 0)).save(buffer, "PNG", pnginfo=info)
+            return b64encode(buffer.getvalue()).decode("ascii")
+
+        api = "/api/proposal/100"
+        picture = {"title": "Example <arrangement>", "caption": "White roses\nwith green foliage",
+                   "image": encoded_png((3000, 100)), "include_in_contract": True}
+        self.assertEqual(self.get(manager, api)["images"], [])
+        self.post(other_branch, api + "/images", picture, 403)
+        self.post(sale, api + "/images", picture, 403)
+        self.post(manager, api + "/images", {**picture, "image": b64encode(b"<svg></svg>").decode()}, 400)
+        self.post(manager, api + "/images", {**picture, "image": encoded_png((6000, 4200))}, 400)
+        self.post(manager, api + "/images", {**picture, "include_in_contract": "true"}, 400)
+        self.post(manager, api + "/images", {**picture, "image": "a" * (7 * 1024 * 1024)}, 413)
+        client_id = self.post(manager, api + "/images", picture)["id"]
+        staff_id = self.post(manager, api + "/images", {**picture, "title": "Floor layout", "image": encoded_png((160, 80)),
+                                                      "include_in_contract": False})["id"]
+        client_url = f"{api}/images/{client_id}"
+        staff_url = f"{api}/images/{staff_id}"
+        self.assertEqual(self.client().get(staff_url).status_code, 303)
+        self.assertEqual(other_branch.get(staff_url).status_code, 403)
+        self.assertEqual(manager.get(f"/api/proposal/101/images/{staff_id}").status_code, 404)
+        self.assertEqual(other_branch.delete(staff_url).status_code, 403)
+        image = manager.get(client_url)
+        self.assertEqual(image.status_code, 200)
+        self.assertEqual(image.headers["content-type"], "image/png")
+        self.assertEqual(image.headers["cache-control"], "private, no-store")
+        with Image.open(BytesIO(image.content)) as clean:
+            self.assertEqual(clean.width, 2800)
+            self.assertEqual(clean.mode, "RGBA")
+            self.assertNotIn("comment", clean.info)
+        metadata = self.get(manager, api)["images"]
+        self.assertEqual([row["id"] for row in metadata], [client_id, staff_id])
+        self.assertNotIn("image", metadata[0])
+
+        printable = "/print/proposal/100"
+        contract = manager.get(printable + "/contract").text
+        self.assertIn(client_url, contract)
+        self.assertIn("Example &lt;arrangement&gt;", contract)
+        self.assertNotIn(staff_url, contract)
+        self.assertIn(staff_url, manager.get(printable + "/worksheet").text)
+        self.assertNotIn(client_url, manager.get(printable + "/shopping-list").text)
+        edited = manager.put(staff_url, json={"title": "Reception floor plan", "caption": "West entrance",
+                                             "include_in_contract": True})
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertIn("West entrance", manager.get(printable + "/contract").text)
+        self.assertEqual(manager.delete(client_url).status_code, 200)
+        self.assertEqual(manager.get(client_url).status_code, 404)
+        self.assertNotIn(client_url, manager.get(printable + "/contract").text)
+
+    def test_proposal_retainer_or_deposit_is_separate_from_recorded_payments(self):
+        preparer, _, _ = self.add_staff("preparer", [(1, "events")])
+        deposit = {"kind": "retainer", "amount": "150.25", "due_date": "2027-01-10",
+                   "conditions": "Reserves the date.\nRefund terms <as agreed>."}
+        draft = {"type": "event", "title": "Winter Dinner", "deposit": deposit,
+                 "new_customer": {"name": "Sample Customer"}}
+        self.post(preparer, "/api/proposals", {**draft, "deposit": {**deposit, "amount": "0"}}, 400)
+        self.post(preparer, "/api/proposals", {**draft, "deposit": {**deposit, "due_date": "2027-02-30"}}, 400)
+        pid = self.post(preparer, "/api/proposals", draft)["entity_id"]
+        api = f"/api/proposal/{pid}"
+        printable = f"/print/proposal/{pid}/contract"
+        created = self.get(preparer, api)
+        self.assertEqual(created["contract"]["deposit"], {"kind": "retainer", "amount_cents": 15025,
+            "due_date": "2027-01-10", "conditions": deposit["conditions"], "apply_to_total": False})
+        self.assertEqual(created["total_paid_amount"], 0)
+        self.assertEqual(self.get(preparer, f"{api}/payments")["rows"], [])
+        printed = preparer.get(printable)
+        self.assertEqual(printed.status_code, 200, printed.text)
+        for value in ("Retainer", "$150.25", "2027-01-10", "Refund terms &lt;as agreed&gt;."):
+            self.assertIn(value, printed.text)
+        self.assertEqual(preparer.put(api, json={"deposit": {**deposit, "kind": "deposit", "amount": "50"}}).status_code, 200)
+        self.assertIn("Deposit", preparer.get(printable).text)
+        self.assertEqual(preparer.put(api, json={"title": "Updated Dinner"}).status_code, 200)
+        self.assertEqual(self.get(preparer, api)["contract"]["deposit"]["amount_cents"], 5000)
+        self.assertEqual(preparer.put(api, json={"deposit": None}).status_code, 200)
+        self.assertIsNone(self.get(preparer, api)["contract"]["deposit"])
+        self.assertNotIn("Requested amount", preparer.get(printable).text)
+
+    def test_proposal_deposit_credit_follows_preparer_choice_and_is_recorded_once(self):
+        preparer, _, _ = self.add_staff("events", [(1, "events")])
+        terms = {"kind": "deposit", "amount": "100", "apply_to_total": False}
+        pid = self.post(preparer, "/api/proposals", {"type": "event", "title": "Fall dinner",
+            "new_customer": {"name": "Sample Customer"}, "deposit": terms})["entity_id"]
+        api = f"/api/proposal/{pid}"
+        printable = f"/print/proposal/{pid}/contract"
+        self.assertEqual(preparer.put(api, json={"labor": 500, "tax_percentage": 0}).status_code, 200)
+        payment = {"kind": "deposit", "amount": "40", "method": "check", "request_id": "deposit-part-1"}
+        self.post(preparer, f"{api}/payments", payment, 403)
+        self.post(self.owner, f"{api}/payments", {**payment, "kind": "retainer"}, 409)
+        self.assertEqual(self.post(self.owner, f"{api}/payments", payment)["total_paid_amount"], 0)
+        self.assertIn("Payable separately from the proposal total.", preparer.get(printable).text)
+        edited = preparer.put(api, json={"deposit": {**terms, "apply_to_total": True}})
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(self.get(preparer, api)["total_paid_amount"], 0)
+        print_before_payment = preparer.get(printable).text
+        self.assertIn("Applied toward the proposal total when paid.", print_before_payment)
+        self.assertIn("<dt>Balance</dt><dd>$500.00", print_before_payment)
+        payment = {**payment, "amount": "60.25", "request_id": "deposit-part-2"}
+        self.post(self.owner, f"{api}/payments", {**payment, "expected_credit": False}, 409)
+        receipt = self.post(self.owner, f"{api}/payments", payment)
+        self.assertEqual(receipt["total_paid_amount"], 60.25)
+        self.assertEqual(self.post(self.owner, f"{api}/payments", payment), receipt)
+        self.post(self.owner, f"{api}/payments", {**payment, "amount": "10"}, 409)
+        self.post(self.owner, f"{api}/payments", {"amount": "50", "method": "cash"})
+        entries = self.get(preparer, f"{api}/payments")["rows"]
+        self.assertEqual([(entry["kind"], entry["applied_to_total"]) for entry in entries],
+                         [("deposit", 0), ("deposit", 1), ("payment", 1)])
+        self.assertEqual(self.get(preparer, api)["total_paid_amount"], 110.25)
+        self.assertIn("<dt>Balance</dt><dd>$389.75", preparer.get(printable).text)
+
+    def test_legacy_proposal_payments_still_apply_to_total_after_upgrade(self):
+        with self.main.get_rw() as con:
+            con.execute("DROP TABLE proposal_payments")
+            con.execute("CREATE TABLE proposal_payments(id INTEGER PRIMARY KEY,proposal_id INTEGER,amount REAL,"
+                        "method TEXT,paid_on TEXT,notes TEXT,source TEXT,created_at TEXT)")
+            con.execute("INSERT INTO proposals(entity_id,grand_total,total_paid_amount) VALUES(100,150,25)")
+            con.execute("INSERT INTO proposal_payments(id,proposal_id,amount) VALUES(1,100,25)")
+        self.main.initialize_locations.cache_clear()
+        entry = self.get(self.owner, "/api/proposal/100/payments")["rows"][0]
+        self.assertEqual((entry["amount"], entry["kind"], entry["applied_to_total"]), (25, "payment", 1))
+        self.assertEqual(self.get(self.owner, "/api/proposal/100")["total_paid_amount"], 25)
+
+    def test_print_invoice_and_work_order_use_letter_templates(self):
+        prints = Path(self.main.DB).parent / "fixture-prints"
+        prints.mkdir()
+        with sqlite3.connect(self.main.DB) as con:
+            con.execute("""UPDATE orders SET sender_text='Fixture Sender', recipient_text='Fixture Recipient',
+                        card_message='With sympathy', delivery_instructions='Use side entrance',
+                        design_notes='Use white flowers' WHERE entity_id=1""")
+            con.execute("INSERT INTO order_items(entity_id,line_no,name,qty,price,row_total) VALUES(1,1,'White roses',2,10,20)")
+        for view in ("invoice", "workorder"):
+            with gzip.open(prints / f"1-{view}.html.gz", "wt", encoding="utf-8") as file:
+                file.write(f"Original {view} fixture")
+        with patch.object(self.main, "PRINTS", prints):
+            invoice = self.owner.get("/print/1/invoice")
+            workorder = self.owner.get("/print/1/workorder")
+            for response, view in ((invoice, "invoice"), (workorder, "workorder")):
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("size: letter portrait", response.text)
+                self.assertIn("White roses", response.text)
+                self.assertNotIn(f"Original {view} fixture", response.text)
+                self.assertEqual(self.owner.get(f"/print/1/{view}?format=original").text,
+                                 f"Original {view} fixture")
+            self.assertIn("Amount due", invoice.text)
+            self.assertIn("$20.00", invoice.text)
+            self.assertIn("Use side entrance", workorder.text)
+            self.assertIn("Use white flowers", workorder.text)
+            self.assertNotIn("$20.00", workorder.text)
+            self.assertNotIn("Unit price", workorder.text)
+
+    def test_order_and_dispatch_display_recover_contact_lines(self):
+        import json
+
+        sender = ["Jordan Example", "Willow & Co.", "12 Shop Lane", "Example, SC 29115"]
+        recipient = ["Taylor Example", "Magnolia Chapel", "55 Venue Avenue", "Example, SC 29115", "803-555-0102"]
+        address = "55 Venue Avenue,Example,SC,29115"
+        with sqlite3.connect(self.main.DB) as con:
+            con.execute("""UPDATE orders SET order_type='Phone / Delivery', delivery_date='2026-11-12',
+                sender_text=?, sender_lines=?, recipient_text=?, recipient_lines=?,
+                shipping_name=?, shipping_addr_raw=? WHERE entity_id=1""",
+                (" ".join(sender), json.dumps(sender), " ".join(recipient), json.dumps(recipient), recipient[0], address))
+        order = self.get(self.owner, "/api/order/1")
+        self.assertEqual(order["contact_display"], {"sender": "\n".join(sender), "recipient": "\n".join(recipient)})
+        stop = self.get(self.owner, "/api/deliveries?date=2026-11-12")["rows"][0]
+        self.assertEqual(stop["recipient_name"], "Taylor Example\nMagnolia Chapel")
+        self.assertEqual(stop["display_address"], "55 Venue Avenue\nExample, SC 29115")
+        self.assertEqual(stop["directions_destination"], address)
+        self.assertNotIn("recipient_lines", stop)
+        self.post(self.owner, "/api/order/1/correct", {"field":"recipient_text", "value":"Updated recipient\n22 New Road"})
+        self.assertEqual(self.get(self.owner, "/api/order/1")["contact_display"]["recipient"],
+                         "Updated recipient\n22 New Road")
+
+    def test_fsn_connection_test_uses_server_token_and_admin_access(self):
+        import json
+        from app import fsn
+
+        cashier, _, _ = self.add_staff("fsn-counter", [(1,"sales")])
+        self.get(cashier, "/api/settings/fsn", 403)
+        self.post(cashier, "/api/settings", {"fsn_enabled":True}, 403)
+        self.post(cashier, "/api/settings/fsn/test", {}, 403)
+        with patch.dict(os.environ, {"POS_FSN_API_TOKEN":"", "POS_FSN_ENVIRONMENT":"development"}):
+            self.assertFalse(self.get(self.owner, "/api/settings/fsn")["configured"])
+            self.post(self.owner, "/api/settings/fsn/test", {}, 409)
+        with patch.dict(os.environ, {"POS_FSN_API_TOKEN":"fixture-token", "POS_FSN_ENVIRONMENT":"development"}):
+            settings = self.get(self.owner, "/api/settings/fsn")
+            self.assertEqual(settings, {"enabled":False,"configured":True,"environment":"development"})
+            client = fsn.Client.from_environment(self.main.get_db)
+            with patch.object(fsn, "HTTPSConnection") as connector:
+                self.assertIn("disabled", self.post(self.owner, "/api/settings/fsn/test", {}, 409)["error"])
+                connector.assert_not_called()
+                self.post(self.owner, "/api/settings", {"fsn_enabled":"sometimes"}, 400)
+                self.post(self.owner, "/api/settings", {"fsn_enabled":True})
+                self.assertTrue(self.get(self.owner, "/api/settings/fsn")["enabled"])
+                connection = connector.return_value
+                response = connection.getresponse.return_value
+                response.status = 200
+                response.read.return_value = b'{"valid":true}'
+                self.assertTrue(self.post(self.owner, "/api/settings/fsn/test", {})["ok"])
+                connector.assert_called_once_with("dev-api.flowershopnetwork.com", timeout=10)
+                args, kwargs = connection.request.call_args
+                self.assertEqual(args, ("POST","/api/API/Token.apiCheck"))
+                self.assertEqual(json.loads(kwargs["body"]), {"__token":"fixture-token"})
+                response.read.return_value = b'{"exception":{"message":"do not show fixture-token"}}'
+                failure = self.post(self.owner, "/api/settings/fsn/test", {}, 502)
+                self.assertNotIn("fixture-token", failure["error"])
+                self.post(self.owner, "/api/settings", {"fsn_enabled":False})
+                self.assertFalse(self.get(self.owner, "/api/settings/fsn")["enabled"])
+                connector.reset_mock()
+                self.post(self.owner, "/api/settings/fsn/test", {}, 409)
+                with self.assertRaisesRegex(fsn.ConfigurationError, "disabled"):
+                    client.request("RelayOrder.apiReceiveOrders")
+                with self.assertRaisesRegex(fsn.ConfigurationError, "disabled"):
+                    client.request("RelayOrder.apiSendOrder", {"recipient": "fixture"})
+                connector.assert_not_called()
+
+    def test_guest_receivable_accepts_account_payment_and_retry(self):
+        from app import customer_accounts, financials
+        with self.main.get_rw() as db, db:
+            db.execute("""INSERT INTO orders(entity_id,increment_id,customer_email,guest_email_key,created_at,
+                grand_total,base_grand_total,house_account_due_date,source)
+                VALUES (99,'guest-99','guest@example.test','guest@example.test','2026-11-01',25,25,'2026-12-01','clone')""")
+            accounts = customer_accounts.Accounts(db, financials.OrderLedger(db))
+            key = accounts.order_accounts[99]
+        path = "/api/collections/accounts/" + key
+        self.assertEqual(self.get(self.owner, path)["payable_balance"], 25)
+        self.post(self.owner, "/api/staff/register", {"register_id": 1})
+        payment = {"method":"cash","amount":"10"}
+        quote = self.post(self.owner, path + "/quote", payment)
+        body = {**payment, "quote_hash":quote["quote_hash"], "request_key":"guest-payment-fixture"}
+        self.post(self.owner, path, body)
+        self.assertTrue(self.post(self.owner, path, body)["replayed"])
+        self.assertEqual(self.get(self.owner, path)["payable_balance"], 15)
+
+    def test_venue_state_uses_unambiguous_saved_shipping_evidence(self):
+        from app import address_shortcuts
+        with self.main.get_rw() as db, db:
+            db.execute("INSERT INTO shortcut_addresses(entity_id,company,street,city,postcode,full_address,status) VALUES (91,'Example','3379 Columbia','Orangeburg','29118','3379 Columbia, Orangeburg, 29118, US',1)")
+            db.execute("INSERT INTO customers(customer_id,name,shipping_raw) VALUES (91,'Buyer','3379 Columbia Orangeburg South Carolina 29118')")
+            venues = address_shortcuts.list_active(db)
+            venue = next(row for row in venues if row["entity_id"] == 91)
+            self.assertEqual(venue["region"], "South Carolina")
+            db.execute("INSERT INTO customers(customer_id,name,shipping_raw) VALUES (92,'Other','3379 Columbia Orangeburg Georgia 29118')")
+            venue = next(row for row in address_shortcuts.list_active(db) if row["entity_id"] == 91)
+            self.assertNotIn("region", venue)
+
+    def test_custom_tenders_flow_through_checkout_collections_and_reports(self):
+        path = "/api/settings/payment-types"
+        rows = self.post(self.owner, path, {"name": "Sample card terminal"})["rows"]
+        code = next(row["code"] for row in rows if row["custom"])
+        self.post(self.owner, path, {"name": " sAmPlE cArD  terminal "}, 400)
+        self.post(self.owner, path, {"name": "Credit card"}, 400)
+        cashier, _, _ = self.add_staff("payment-types-cashier", [(1, "sales"), (1, "collect")])
+        self.get(cashier, path, 403)
+        self.post(cashier, path, {"name": "Not an admin"}, 403)
+        types = self.get(cashier, "/api/payment-types")
+        self.assertEqual(types["credit_mode"], "offline")
+        self.assertEqual([row["name"] for row in types["rows"]],
+                         ["Cash", "Credit", "Check", "House Account", "Sample card terminal"])
+
+        body = {"items": [{"name": "Arrangement", "price": "30"}], "delivery_charge": "0"}
+        custom = {**body, "payment": {"method": code, "amount": 20}}
+        self.post(cashier, "/api/staff/register", {"register_id": 1})
+        paid = self.post(cashier, "/api/orders", custom)
+        house = self.post(cashier, "/api/orders", {**body, "charge_to_house_account": True,
+                                                 "new_customer": {"name": "Payment test buyer"}})
+        detail = self.get(self.owner, f"/api/order/{paid['entity_id']}")
+        self.assertEqual(detail["payments"][0]["method_label"], "Sample card terminal")
+        day = detail["financial"]["business_date"]
+        billed = self.get(self.owner, f"/api/order/{house['entity_id']}")
+        self.assertEqual(billed["financial"]["due"], 32.10)
+        account = f"/api/collections/accounts/{billed['customer_id']}"
+        self.post(cashier, account + "/quote", {"method":"house_account","amount":10}, 400)
+        collection = {"method": code, "amount": 10}
+        quote = self.post(cashier, account + "/quote", collection)
+        payload = {**collection, "quote_hash": quote["quote_hash"], "request_key": "test-custom-tender-request"}
+        self.post(cashier, account, payload)
+
+        result = self.owner.put(path + "/" + code, json={"active": False})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertNotIn(code, [row["code"] for row in self.get(cashier, "/api/payment-types")["rows"]])
+        self.post(cashier, "/api/orders/quote", custom, 400)
+        self.assertTrue(self.post(cashier, account, payload)["replayed"])
+
+        base = "/api/reports/payment-types"
+        custom_report = self.get(self.owner, f"{base}?period=daily&date={day}&payment_type={code}")
+        self.assertCountEqual([row["activity"] for row in custom_report["rows"]], ["Checkout payment", "Account collection"])
+        self.assertEqual(custom_report["summary"][0]["net_received"], 30)
+        house_report = self.get(self.owner, f"{base}?period=custom&from={day}&to={day}&payment_type=house_account")
+        self.assertEqual((house_report["summary"][0]["net_received"], house_report["summary"][0]["house_billed"]), (0, 32.10))
+        self.assertEqual(self.get(self.owner, f"{base}?period=weekly&date=2026-02-01")["from"], "2026-01-26")
+        self.assertEqual(self.get(self.owner, f"{base}?period=monthly&date=2024-02-01")["to"], "2024-02-29")
+        self.assertEqual(self.get(self.owner, f"{base}?period=yearly&date=2026-02-01")["to"], "2026-12-31")
+        self.get(self.owner, f"{base}?period=custom&from=2026-02-01", 400)
+        self.post(self.owner, "/api/staff/location", {"location_id": self.branch})
+        self.assertEqual(self.get(self.owner, f"{base}?period=daily&date={day}&payment_type={code}")["total"], 0)
+
+    def test_payment_reports_keep_archive_custom_labels_and_exclude_non_cash_activity(self):
+        from app import financials, imported_payments
+
+        day = "2026-11-10"
+        with self.main.get_rw() as db, db:
+            db.executemany("""INSERT INTO orders(entity_id,increment_id,payment_method,payment_method_print,
+                created_at,base_grand_total,grand_total,total_paid,status)
+                VALUES (?,?,?,?,?,?,?,?,?)""", [
+                (21,"520","apayment_custom_1","Paid by Local Terminal",day,20,20,20,"complete"),
+                (22,"521","apayment_custom_1",None,day,25,25,25,"complete"),
+                (23,"522-HA","apayment_house","House Account",day,30,30,30,"complete"),
+                (24,"523","apayment_custom_1","Paid by Local Terminal",day,40,40,40,"cancelled"),
+            ])
+            def payment(kind, method, reference, amount):
+                return {"Transaction Type": kind, "Payment Method": method, "Order #": reference,
+                        "Grand Total": amount, "Order Date": day}
+            imported_payments.save_snapshot(db, financials.OrderLedger(db), [
+                payment("House Account Payment", "Local Terminal", "522-HA", "$10.00"),
+                payment("House Account Payment", "Closed Account Write-Off", "522-HA", "$5.00"),
+                payment("Refund", "Local Terminal", "523", "-$40.00"),
+            ], day, day, "fixture")
+        endpoint = "/api/reports/payment-types"
+        data = self.get(self.owner, f"{endpoint}?period=daily&date={day}")
+        totals = {row["name"]: row for row in data["summary"]}
+        self.assertEqual(totals["Local Terminal"]["net_received"], 55)
+        self.assertEqual(totals["House Account"]["house_billed"], 30)
+        self.assertEqual(totals["House Account"]["net_received"], 0)
+        self.assertEqual(totals["Closed Account Write-Off"]["archive_adjustments"], 5)
+        self.assertEqual(totals["Closed Account Write-Off"]["net_received"], 0)
+        self.assertNotIn("523", [row["reference"] for row in data["rows"]])
+        options = self.get(self.owner, "/api/settings/payment-types")
+        self.assertIn("Local Terminal", options["suggested"])
+        self.assertNotIn("Closed Account Write-Off", options["suggested"])
+        configured = self.post(self.owner, "/api/settings/payment-types", {"name":"Local Terminal"})
+        code = next(row["code"] for row in configured["rows"] if row["name"] == "Local Terminal")
+        after = self.get(self.owner, f"{endpoint}?period=daily&date={day}&payment_type={code}")
+        self.assertEqual(after["summary"][0]["net_received"], 55)
+
+    def test_charge_to_house_account_posts_net_30_receivable_and_no_tender(self):
+        with self.main.get_rw() as db:
+            db.execute("UPDATE registers SET active=0 WHERE id=1")
+        self.post(self.owner, "/api/location/settings", {"credit_card_fee_enabled":"1","credit_card_fee_rate":"3"})
+        body = {"items":[{"name":"Arrangement","price":"30"}], "delivery_charge":"0",
+                "charge_to_house_account": True, "order_type": "Walk-In / Taken"}
+        quote = self.post(self.owner, "/api/orders/quote", body)
+        self.assertEqual((quote["grand_total"], quote["house_account_charge"], quote["credit_card_fee"]), (32.1, 32.1, 0))
+        self.assertIsNone(quote["payment_total"])
+        self.post(self.owner, "/api/orders", body, 400)
+        self.post(self.owner, "/api/orders", {**body, "new_customer":{"name":"  "}}, 400)
+        self.post(self.owner, "/api/orders/quote", {**body, "payment":{"method":"cash","amount":10}}, 400)
+        self.post(self.owner, "/api/orders/quote", {**body, "charge_to_house_account":False,
+                  "payment":{"method":"house_account","amount":32.1}}, 400)
+        self.post(self.owner, "/api/orders/quote", {**body, "items":[{"name":"Free","price":"0"}]}, 400)
+
+        payload = {**body, "request_key":"test-net-30-checkout", "expected_total":quote["grand_total"],
+                   "expected_payment_total":0, "new_customer":{"name":"House Buyer","street":"44 Test Lane"}}
+        order = self.post(self.owner, "/api/orders", payload)
+        self.assertEqual(self.post(self.owner, "/api/orders", payload), order)
+        eid = order["entity_id"]
+        detail = self.get(self.owner, f"/api/order/{eid}")
+        finance = detail["financial"]
+        due_date = (date.fromisoformat(finance["business_date"]) + timedelta(days=30)).isoformat()
+        self.assertEqual((finance["house_account_due_date"], finance["paid"], finance["due"]), (due_date, 0, 32.1))
+        self.assertEqual(finance["flags"], [])
+        self.assertEqual(finance["payment_source"], "Billed to house account")
+        self.assertEqual(detail["payments"], [])
+        self.assertIsNone(detail["payment_method"])
+        self.assertIsNone(detail["register_id"])
+        key = f"customer:{detail['customer_id']}"
+        account_url = f"/api/customer-account?key={key}"
+        account = self.get(self.owner, account_url)
+        self.assertEqual(account["known_due"], 32.1)
+        self.assertEqual(account["house_account"]["open_balance"], 32.1)
+        self.assertEqual(account["history"]["rows"][0]["house_account_due_date"], due_date)
+        report = self.get(self.owner, "/api/reports/accounts-receivable")
+        self.assertEqual((report["open_accounts"], report["open_balance"]), (1, 32.1))
+        for url, label in (
+            (f"/print/{eid}/invoice", "Net 30"), (f"/print/{eid}/ticket", "House account"),
+            (f"/print/{eid}/receipt", "Billed to house account"),
+            (f"/print/accounts/{key}/receivables", "Net 30"),
+        ):
+            with self.subTest(url=url):
+                page = self.owner.get(url)
+                self.assertEqual(page.status_code, 200)
+                self.assertIn(label, page.text)
+                self.assertIn(due_date, page.text)
+
+        with self.main.get_rw() as db:
+            db.execute("UPDATE registers SET active=1 WHERE id=1")
+        self.post(self.owner, "/api/staff/register", {"register_id":1})
+        self.post(self.owner, f"/api/collections/{eid}",
+                  {"request_key":"test-net-30-collection","method":"check","amount":"10"})
+        self.assertEqual(self.get(self.owner, f"/api/order/{eid}")["financial"]["due"], 22.1)
+        self.assertEqual(self.get(self.owner, account_url)["known_due"], 22.1)
+        self.assertEqual(self.get(self.owner, account_url)["house_account"]["open_balance"], 22.1)
+        self.assertEqual(self.get(self.owner, "/api/reports/accounts-receivable")["open_balance"], 22.1)
+        other = self.post(self.owner, "/api/orders", {**body, "customer_id":detail["customer_id"]})
+        self.assertEqual(self.get(self.owner, f"/api/order/{other['entity_id']}")["customer_id"], detail["customer_id"])
+
+    def test_only_admin_can_permanently_delete_an_order_and_its_dependents(self):
+        manager, _, _ = self.add_staff("delete-manager", [(1,"manager")])
+        payload = {"items":[{"name":"Delete test arrangement","price":"20"}],"delivery_charge":"0",
+                   "new_customer":{"name":"Delete test buyer"},"request_key":"test-delete-checkout",
+                   "charge_to_house_account":True,"print_receipt":True,"sympathy_acknowledgment":"Sample"}
+        order = self.post(self.owner, "/api/orders", payload)
+        eid = order["entity_id"]
+        url = f"/api/order/{eid}"
+        cid = self.get(self.owner, url)["customer_id"]
+        self.assertEqual(manager.request("DELETE",url,json={"confirmed":True}).status_code,403)
+        self.assertEqual(self.owner.delete(url).status_code,400)
+        self.post(self.owner, "/api/staff/location", {"location_id": self.branch})
+        self.assertEqual(self.owner.request("DELETE",url,json={"confirmed":True}).status_code,403)
+        self.post(self.owner, "/api/staff/location", {"location_id":1})
+        self.post(self.owner, "/api/staff/register", {"register_id":1})
+        payment = {"request_key":"test-delete-collection","method":"cash","amount":"5"}
+        collection = self.post(self.owner, f"/api/collections/{eid}", payment)["collection_id"]
+        self.post(self.owner, f"/api/collections/{eid}/adjustments", {
+            "kind":"refund","request_key":"test-delete-refund","collection_id":collection,
+            "amount":"1","reason":"Test adjustment"})
+        with self.main.get_rw() as db:
+            db.execute("INSERT INTO search(rowid,order_ref) VALUES (?,?)", (eid,order["increment_id"]))
+            db.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw) VALUES ('order',?,'billing','Test')", (str(eid),))
+            staff_id = db.execute("SELECT id FROM staff_accounts WHERE username='admin'").fetchone()[0]
+            db.execute("INSERT INTO delivery_assignments(entity_id,driver_id,updated_at) VALUES (?,?,'2026-11-13')", (eid,staff_id))
+            db.execute("INSERT INTO delivery_log_proof(entity_id,driver_id,delivered_at,photo) VALUES (?,?,'2026-11-13',?)",
+                       (eid,staff_id,b"proof fixture"))
+        reply = self.owner.request("DELETE",url,json={"confirmed":True})
+        self.assertEqual(reply.status_code, 409, reply.text)
+        self.assertEqual(self.get(self.owner, url)["entity_id"], eid)
+        self.assertEqual(self.get(self.owner, "/api/collections")["total_amount"], 4)
+        with self.main.get_rw() as db:
+            self.assertIsNotNone(db.execute("SELECT 1 FROM invoice_collections WHERE entity_id=?", (eid,)).fetchone())
+            self.assertIsNotNone(db.execute("SELECT 1 FROM invoice_adjustments WHERE entity_id=?", (eid,)).fetchone())
+            self.assertIsNotNone(db.execute("SELECT 1 FROM delivery_log_proof WHERE entity_id=?", (eid,)).fetchone())
+            self.assertEqual(list(db.execute("PRAGMA foreign_key_check")), [])
+
+    def test_admin_deleting_unpaid_archive_order_records_source_tombstone(self):
+        with self.main.get_rw() as db:
+            db.execute("CREATE TABLE imported_order_ids(source_id INTEGER PRIMARY KEY, entity_id INTEGER REFERENCES orders(entity_id))")
+            db.execute("INSERT INTO imported_order_ids VALUES (8,1)")
+            db.execute("DELETE FROM payments WHERE entity_id=1")
+        self.assertEqual(self.owner.request("DELETE", "/api/order/1", json={"confirmed": True}).status_code, 200)
+        self.assertEqual(self.owner.get("/print/1/ticket").status_code, 404)
+        with self.main.get_rw() as db:
+            self.assertEqual(self.main.order_numbers.deleted_archived_ids(db), {8})
+            self.assertEqual(list(db.execute("PRAGMA foreign_key_check")), [])
+
+    def test_house_account_order_and_report_use_verified_statement_balance(self):
+        from app import financials, receivables
+
+        with self.main.get_rw() as db:
+            db.execute("""INSERT INTO customers(customer_id,name,company,street,city,state,zip)
+                       VALUES(10,'Fixture buyer','Fixture buyer','20 Billing Street','Example','SC','29115')""")
+            db.execute("UPDATE orders SET customer_id=10,payment_method_print='House Account' WHERE entity_id=1")
+        before = self.get(self.owner, "/api/reports/accounts-receivable")
+        self.assertTrue(before["archived_balances_missing"])
+        self.assertIsNone(self.get(self.owner, "/api/order/1")["financial"]["due"])
+        self.assertEqual(self.get(self.owner, "/api/customers?q=Fixture")["rows"][0]["known_due"], 0)
+
+        with self.main.get_rw() as db:
+            invoice = receivables.Receivables(db, financials.OrderLedger(db)).invoice(1)
+            receivables.save_review(db, 1, 750, invoice["evidence"], "Fixture statement", "2026-11-12")
+        after = self.get(self.owner, "/api/reports/accounts-receivable")
+        self.assertFalse(after["archived_balances_missing"])
+        self.assertEqual((after["open_accounts"], after["open_balance"]), (1, 7.50))
+        account = self.get(self.owner, "/api/customer-account?key=customer:10")
+        self.assertEqual(account["house_account"]["open_balance"], 7.50)
+        self.assertEqual(account["history"]["rows"][0]["house_account_due"], 7.50)
+        listed = self.get(self.owner, "/api/customers?q=Fixture")["rows"][0]
+        self.assertEqual((listed["known_due"], listed["house_account_due"]), (7.50, 7.50))
+        self.assertEqual(self.get(self.owner, "/api/collections/accounts/10")["rows"][0]["open_balance"], 7.50)
+        order = self.get(self.owner, "/api/order/1")["financial"]
+        self.assertTrue(order["balance_verified"])
+        self.assertEqual(order["due"], after["open_balance"])
+        invoice = self.owner.get("/print/1/invoice")
+        self.assertIn('<dt>Billing</dt><dd>House account</dd>', invoice.text)
+        self.assertIn('<dt>Amount due</dt><dd>$7.50</dd>', invoice.text)
+        self.assertNotIn('<dt>Recorded payment</dt>', invoice.text)
+        statement = self.owner.get("/print/accounts/customer:10/receivables")
+        self.assertEqual(statement.status_code, 200)
+        self.assertIn('size: letter portrait', statement.text)
+        self.assertIn('aria-label="Store return address"', statement.text)
+        self.assertIn('10 Shop Lane', statement.text)
+        self.assertIn('aria-label="Customer mailing address">Fixture buyer<br>20 Billing Street<br>Example, SC 29115', statement.text)
+        self.assertIn('Total amount due</th><td class="number">$7.50', statement.text)
+        with self.main.get_rw() as db:
+            db.execute("UPDATE customers SET name='Jordan Example Willow & Co.',company='Willow & Co.' WHERE customer_id=10")
+        statement = self.owner.get("/print/accounts/customer:10/receivables")
+        self.assertIn('aria-label="Customer mailing address">Willow &amp; Co.<br>Jordan Example<br>20 Billing Street<br>Example, SC 29115',
+                      statement.text)
+        with self.main.get_rw() as db:
+            receivables.save_late_fee_snapshot(db, "2026-11-12", {("customer:10", "2026-11-11"): 135})
+        listed = self.get(self.owner, "/api/customers?q=Jordan")["rows"][0]
+        self.assertEqual((listed["known_due"], listed["house_account_due"]), (8.85, 8.85))
+        self.assertEqual(self.get(self.owner, "/api/reports/accounts-receivable")["open_balance"], 8.85)
+        self.assertEqual(self.owner.post("/api/admin/locations",json={},headers={"Origin":"https://other.example.test"}).status_code,403)
+
+    def test_cancelled_tickets_are_reference_records_and_excluded_from_financial_reports(self):
+        from app import financials, imported_payments
+
+        order = self.post(self.owner, "/api/orders", {
+            "items": [{"name": "Fixture arrangement", "price": "30"}], "order_type": "Walk-In / Taken",
+            "new_customer": {"name": "Fixture buyer"}, "payment": {"method": "cash", "amount": "32.10"}})
+        eid = order["entity_id"]
+        cid = self.get(self.owner, f"/api/order/{eid}")["customer_id"]
+        # Model a historical canceled record without allowing a new paid-order cancellation.
+        self.post(self.owner, f"/api/order/{eid}/status", {"status": "Canceled"}, 409)
+        with self.main.get_rw() as db:
+            db.execute("UPDATE orders SET detail_status='Canceled' WHERE entity_id=?", (eid,))
+            db.execute("UPDATE orders SET status=' canceled ', payment_method_print='House Account', total_refunded=20 WHERE entity_id=1")
+            db.execute("UPDATE orders SET total_refunded=32.10 WHERE entity_id=?", (eid,))
+            ledger = financials.OrderLedger(db)
+            event = {"Order #": "500", "Order Date": "Mar 25, 2024", "Transaction Type": "House Account Payment",
+                     "Grand Total": "20", "Payment Method": "Check"}
+            imported_payments.save_snapshot(db, ledger, [event, {**event, "Transaction Type": "Refund", "Grand Total": "-5"}],
+                                             "2024-03-01", "2024-03-31", "fixture")
+            key = db.execute("SELECT source_key FROM imported_payment_activity WHERE kind='House Account Payment'").fetchone()[0]
+
+        base = "/api/reports/"
+        self.assertEqual({row["entity_id"] for row in self.get(self.owner, base + "cancelled-tickets")["rows"]}, {1, eid})
+        totals = self.get(self.owner, base + "summary")["totals"]
+        self.assertEqual([totals[field] for field in ("invoices", "billed", "payments", "refunds", "tax", "known_due")], [0] * 6)
+        for name in ("daily-sales", "invoices", "payments", "house-account-activity"):
+            self.assertEqual(self.get(self.owner, base + name)["rows"], [])
+        self.assertEqual(self.get(self.owner, "/api/collections")["total_amount"], 32.10)
+        history = self.get(self.owner, f"/api/customer-account?key=customer:{cid}")
+        self.assertEqual((history["invoices"], history["payments"], history["refunds"]), (0, 0, 0))
+        self.assertEqual(history["history"]["rows"][0]["kind"], "Cancelled")
+        self.assertIsNone(history["history"]["rows"][0]["refund"])
+        activity = self.get(self.owner, base + "imported-payments")
+        self.assertEqual((activity["total"], activity["net_activity"]), (2, 0))
+        self.assertTrue(all("Canceled ticket" in row["review"] for row in activity["rows"]))
+        self.assertEqual(self.owner.get(f"/print/imported-payments/{key}").status_code, 404)
+        self.assertIn("Canceled ticket", self.owner.get(f"/print/{eid}/invoice").text)
+        self.assertNotIn("Invoice totals", self.owner.get(f"/print/{eid}/invoice").text)
+        self.assertIn("Canceled ticket", self.owner.get(f"/print/{eid}/ticket?format=current").text)
+        self.assertEqual(self.owner.get(f"/print/{eid}/receipt").status_code, 409)
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT total_refunded FROM orders WHERE entity_id=?", (eid,)).fetchone()[0], 32.10)
+            self.assertEqual(db.execute("SELECT amount FROM payments WHERE entity_id=?", (eid,)).fetchone()[0], 32.10)
+
+    def test_reconciliation_decisions_are_scoped_audited_and_reopen_on_changed_evidence(self):
+        from app import financials, imported_payments
+
+        with self.main.get_rw() as db:
+            db.execute("UPDATE orders SET payment_method_print='House Account',total_refunded=20 WHERE entity_id=1")
+            source = {"Order #": "500", "Order Date": "Mar 25, 2024", "Transaction Type": "Refund",
+                      "Grand Total": "-20", "Payment Method": "House Account"}
+            imported_payments.save_snapshot(db, financials.OrderLedger(db), [source],
+                                             "2024-03-01", "2024-03-31", "fixture")
+        report = "/api/reports/reconciliation"
+        action = "/api/reconciliation/1/decision"
+        query = "q=House-account+refund"
+        issue = self.get(self.owner, f"{report}?{query}")["rows"][0]
+        self.assertEqual(issue["events"], [{"amount": -20, "date": "2024-03-25"}])
+        decision = {key: issue[key] for key in ("flag", "evidence", "revision")}
+        decision.update(outcome="resolved", note="Reviewed source receipt Reference 60")
+        self.post(self.owner, action, decision, 400)
+        decision["refund_classification"] = "account_adjustment"
+        counter, _, _ = self.add_staff("issue-counter", [(1, "sales")])
+        self.post(counter, action, decision, 403)
+        west, _, _ = self.add_staff("issue-west", [(self.branch, "manager")])
+        self.post(west, action, decision, 403)
+        self.assertEqual(self.get(west, f"{report}?{query}")["rows"], [])
+        bookkeeper, _, _ = self.add_staff("issue-bookkeeper", [], company="bookkeeper")
+        self.assertTrue(self.get(bookkeeper, report)["can_decide"])
+        balances = self.get(self.owner, "/api/reports/accounts-receivable")
+        self.post(bookkeeper, action, decision)
+        self.post(bookkeeper, action, decision, 409)
+        self.assertEqual(self.get(self.owner, f"{report}?{query}")["total"], 0)
+        done = self.get(self.owner, f"{report}?{query}&issue_status=resolved")["rows"][0]
+        self.assertEqual(done["refund_classification"], "account_adjustment")
+        self.assertIn("issue-bookkeeper", done["reviewed_by"])
+        self.assertEqual(self.get(self.owner, "/api/reports/accounts-receivable"), balances)
+        with self.main.get_rw() as db:
+            self.assertEqual(db.execute("SELECT total_refunded FROM orders WHERE entity_id=1").fetchone()[0], 20)
+            db.execute("UPDATE payments SET raw='Updated payment evidence' WHERE entity_id=1")
+        reopened = self.get(self.owner, f"{report}?{query}")["rows"][0]
+        self.assertEqual((reopened["outcome"], reopened["previous_outcome"]), ("open", "resolved"))
+        decision = {key: reopened[key] for key in ("flag", "evidence", "revision")}
+        self.post(self.owner, action, {**decision, "outcome": "needs_evidence", "note": "Check source payments."})
+        self.assertEqual(self.get(self.owner, f"{report}?{query}&issue_status=needs_evidence")["total"], 1)
+
+    def test_receivable_review_keeps_historical_tickets_out_of_current_billing(self):
+        from app import financials, imported_payments, receivables
+
+        with self.main.get_rw() as db:
+            db.execute("INSERT INTO customers(customer_id,name) VALUES(10,'Fixture House Buyer')")
+            db.execute("UPDATE orders SET customer_id=10,payment_method_print='House Account',created_at='2020-02-01' WHERE entity_id=1")
+            db.executemany("""INSERT INTO orders(entity_id,increment_id,customer_id,payment_method_print,
+                created_at,base_grand_total,source) VALUES(?, ?,10,'House Account',?,20,'archive')""",
+                           [(21, "502-HA", "2021-01-01"), (22, "503-HA", "2026-11-13"),
+                            (23, "504-HA", "2021-01-01"), (24, "505-HA", "2021-01-01")])
+            ledger = financials.OrderLedger(db)
+            ar = receivables.Receivables(db, ledger)
+            for eid in (1, 24):
+                ticket = ar.invoice(eid)
+                receivables.save_review(db, eid, 750, ticket["evidence"], "Imported statement as of 2026-11-12",
+                                        "2026-11-13", actor="migration")
+            receivables.save_late_fee_snapshot(db, "2026-11-12", {("customer:10", "2026-11-11"): 125})
+            db.execute("UPDATE orders SET base_grand_total=21 WHERE entity_id=1")
+            imported_payments.save_snapshot(db, ledger, [
+                {"Transaction Type": "House Account Payment", "Order Date": "Nov 13, 2026", "Grand Total": amount,
+                 "Order #": reference, "Payment Method": "Check", "Sender": "Fixture House Buyer"}
+                for amount, reference in [("2.00", "504-HA"), ("3.00", "506-HA"), ("1.00", "505-HA")]
+            ], "2020-01-01", "2026-11-13", "fixture")
+
+        url = "/api/reports/accounts-receivable"
+        summary = self.get(self.owner, url)
+        self.assertEqual((summary["open_balance"], summary["open_accounts"], summary["open_invoices"], summary["late_fees"]),
+                         (8.75, 1, 1, 1.25))
+        self.assertEqual((summary["current_review_count"], summary["archive_review_count"]), (5, 1))
+        current = self.get(self.owner, url + "?view=current")
+        self.assertEqual({row["increment_id"] for row in current["rows"]}, {"500", "503-HA", "504-HA", "505-HA", "506-HA"})
+        archive = self.get(self.owner, url + "?view=archive&q=fixture&from=2021-01-01&to=2021-01-01")
+        self.assertEqual([row["increment_id"] for row in archive["rows"]], ["502-HA"])
+        self.assertEqual(self.get(self.owner, url + "?view=archive&q=503-HA")["total"], 0)
+        detail = self.get(self.owner, "/api/customer-account?key=customer:10")
+        self.assertEqual(detail["house_account"]["open_balance"], 8.75)
+        self.assertEqual(detail["house_account"]["current_review_count"], 4)
+        ticket = next(row for row in detail["history"]["rows"] if row["entity_id"] == 21)
+        self.assertIsNone(ticket["house_account_due"])
+        sales, _, _ = self.add_staff("report-counter", [(1, "sales")])
+        self.get(sales, url + "?view=current", 403)
+        self.get(sales, url + "?view=archive", 403)
+        self.assertEqual(self.owner.get("/print/accounts/customer:10/receivables").status_code, 200)
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM receivable_reviews").fetchone()[0], 2)
+
+    def test_cross_branch_transfer_collection_and_dispatch(self):
+        manager, _, _ = self.add_staff("manager", [(1,"manager"),(self.branch,"manager")])
+        driver, driver_id, _ = self.add_staff("driver", [(self.branch,"driver")])
+        designer, _, _ = self.add_staff("designer", [(self.branch,"designer")])
+        payload = {"request_key":"fixture-checkout-main","items":[{"name":"Fixture flowers","price":"30.00"}],"delivery_charge":"0","channel_suffix":"HA",
+                   "new_customer":{"name":"Fixture Buyer","email":"buyer@example.test"},"order_type":"Phone / Delivery",
+                   "shipping_address":"30 Delivery Street, Example, SC 29115","recipient_name":"Fixture Recipient",
+                   "delivery_date":"2026-11-12"}
+        order = self.post(manager, "/api/orders", payload)
+        eid = order["entity_id"]
+        self.assertEqual(self.post(manager, "/api/orders", payload)["entity_id"],eid)
+        self.get(driver, f"/api/order/{eid}",403)
+        self.get(designer, f"/print/{eid}/invoice",403)
+        self.post(driver,f"/api/driver/stops/{eid}",{"outcome":"delivered"},404)
+        preview = self.post(manager,f"/api/fulfillment/{eid}/quote",{"location_id":self.branch})
+        self.assertFalse(preview["route_required"])
+        self.post(manager,f"/api/fulfillment/{eid}/transfer",{"location_id":self.branch,"reason":"West has the stems.","confirmed":True})
+        self.post(manager,"/api/staff/location",{"location_id":self.branch})
+        self.post(self.owner,"/api/staff/location",{"location_id":self.branch})
+        self.post(self.owner,"/api/location/settings",{"shop_addr1":"24 West Main St","shop_addr2":"Example, SC 29115"})
+        register = self.post(self.owner,"/api/admin/registers",{"name":"West checkout","settings":{
+                  "receipt_mode":"network","receipt_address":"192.168.1.30","receipt_drawer":"pin2"}})["id"]
+        self.post(manager,"/api/staff/register",{"register_id":register})
+        self.get(manager,f"/api/order/{eid}",403)
+        rows = self.get(designer,"/api/production")["rows"]
+        self.assertEqual([row["entity_id"] for row in rows],[eid])
+        ticket = designer.get(f"/print/{eid}/ticket?format=current")
+        self.assertEqual(ticket.status_code,200,ticket.text)
+        self.assertIn("24 West Main St",ticket.text)
+        self.assertNotIn("32.10",ticket.text)
+        workorder = designer.get(f"/print/{eid}/workorder")
+        self.assertEqual(workorder.status_code, 200)
+        self.assertIn("24 West Main St", workorder.text)
+        self.assertIn("Fixture Recipient", workorder.text)
+        self.assertNotIn("Fixture Buyer", workorder.text)
+        self.assertNotIn("$32.10", workorder.text)
+        self.post(designer,f"/api/production/{eid}/ready",{})
+        self.post(manager,f"/api/dispatch/{eid}/driver",{"driver_id":driver_id})
+        self.post(manager,f"/api/dispatch/{eid}/instructions",{"instructions":"Use side entrance."})
+        stops = self.get(driver,"/api/driver/stops")["rows"]
+        self.assertEqual([stop["entity_id"] for stop in stops],[eid])
+        self.assertNotIn("customer_email",stops[0])
+        self.assertEqual(stops[0]["recipient_name"], "Fixture Recipient")
+        self.assertEqual(stops[0]["display_address"], "30 Delivery Street\nExample, SC 29115")
+        self.assertIn("24 West Main St",stops[0]["directions_origin"])
+        self.assertEqual(stops[0]["delivery_instructions"],"Use side entrance.")
+        self.post(driver, f"/api/driver/stops/{eid}", {"outcome":"attempted", "note":"Nobody answered.", "actual_miles":"15"})
+        self.assertIsNone(self.get(driver, "/api/driver/stops")["rows"][0]["actual_miles"])
+        completed = {"outcome":"delivered", "note":"Handed to recipient.", "actual_miles":"0"}
+        self.post(driver, f"/api/driver/stops/{eid}", completed)
+        self.post(driver, f"/api/driver/stops/{eid}", {**completed, "actual_miles":"4.60"})
+        report = self.get(manager, "/api/reports/mileage")["rows"]
+        self.assertEqual([(row["entity_id"], row["estimated_round_trip_miles"], row["actual_miles"], row["reported_by"])
+                          for row in report], [(eid, None, 0, "driver")])
+        self.assertEqual(self.get(manager,f"/api/collections/{eid}")["open_balance"],32.1)
+        self.assertEqual(self.get(manager,"/api/collections/lookup?reference="+order["increment_id"])["entity_id"],eid)
+        payment = {"request_key":"fixture-collection-1","amount":"15.00","method":"cash"}
+        first = self.post(manager,f"/api/collections/{eid}",payment)
+        replay = self.post(manager,f"/api/collections/{eid}",payment)
+        self.assertEqual(first["collection_id"],replay["collection_id"])
+        receipt = f"/api/collections/receipt/{first['collection_id']}"
+        with patch.object(self.main.receipt_printing,"send") as send:
+            self.post(manager,receipt,{})
+            self.assertTrue(self.post(manager,receipt,{})["already_sent"])
+            send.assert_called_once()
+            printer,payload = send.call_args.args
+            self.assertEqual(printer.address,"192.168.1.30")
+            self.assertEqual(payload.count(bytes((27,112,0,50,250))),1)
+        self.assertEqual(self.get(manager,f"/api/collections/{eid}")["open_balance"],17.1)
+        self.assertEqual(self.get(manager,"/api/collections")["total_amount"],15)
+        adjust = f"/api/collections/{eid}/adjustments"
+        refund = {"kind":"refund","request_key":"fixture-refund-0001","amount":"2.00",
+                  "collection_id":first["collection_id"],"reason":"Tender refund confirmed."}
+        recorded = self.post(manager,adjust,refund)
+        self.assertEqual(self.post(manager,adjust,refund)["id"],recorded["id"])
+        self.assertEqual(self.get(manager,"/api/collections")["total_amount"],13)
+        self.assertEqual(self.get(manager,f"/api/collections/{eid}")["open_balance"],19.1)
+        self.post(manager,adjust,{"kind":"write_off","request_key":"fixture-writeoff-01","amount":1,"reason":"Test"},403)
+        self.post(manager,f"/api/collections/{eid}",{**payment,"request_key":"fixture-collection-2","amount":"20"},409)
+        self.assertEqual(self.get(manager,"/api/reports/summary")["totals"]["billed"],0)
+        self.post(manager,"/api/staff/location",{"location_id":1})
+        self.assertEqual(self.get(manager,"/api/reports/summary")["totals"]["billed"],52.1)
+        self.assertEqual(self.get(manager,"/api/collections")["total_amount"],0)
+        self.assertEqual(self.get(manager,f"/api/order/{eid}")["selling_location_id"],1)
+        self.post(self.owner,"/api/staff/location",{"location_id":1})
+        self.post(self.owner,adjust,{"kind":"write_off","request_key":"fixture-writeoff-01","amount":"4.00","reason":"Approved adjustment."})
+        self.assertEqual(self.get(manager,f"/api/order/{eid}")["financial"]["due"],15.1)
+        self.assertEqual(self.get(manager,"/api/reports/summary")["totals"]["billed"],52.1)
+
+    def test_order_amounts_and_delivery_ticket_use_archived_data(self):
+        with sqlite3.connect(self.main.DB) as con:
+            con.execute("""UPDATE orders SET grand_total='$1,234.50',base_grand_total='unavailable',tax=NULL,
+                order_type='Phone / Delivery',shipping_addr_raw=? WHERE entity_id=1""",
+                ("55 Fixture Ave & Suite 2\nExample, SC 29115",))
+            con.execute("INSERT INTO order_items(entity_id,line_no,name,qty,row_total) VALUES(1,1,'Fixture bouquet',1,'$1,234.50')")
+        grid = self.get(self.owner, "/api/orders?sort=total")
+        self.assertEqual(grid["rows"][0]["grand_total"], 1234.50)
+        order = self.get(self.owner, "/api/order/1")
+        self.assertEqual(order["financial"]["invoice_total"], 1234.50)
+        self.assertIsNone(order["financial"]["tax"])
+        review = self.get(self.owner, "/api/reports/reconciliation")
+        self.assertIn("Invoice tax is unknown", {row["flag"] for row in review["rows"]})
+        prints = Path(self.main.DB).parent / "fixture-prints"
+        prints.mkdir()
+        with gzip.open(prints / "1-ticket.html.gz", "wt", encoding="utf-8") as file:
+            file.write("<!doctype html><html><body>Original ticket fixture</body></html>")
+        with patch.object(self.main, "PRINTS", prints):
+            for suffix, original in (("", True), ("?format=current", False)):
+                with self.subTest(original=original):
+                    response = self.owner.get("/print/1/ticket" + suffix)
+                    self.assertEqual(response.status_code, 200)
+                    url = unescape(response.text.split('id="ticket-directions" href="', 1)[1].split('"', 1)[0])
+                    parts = urlsplit(url)
+                    self.assertEqual((parts.netloc, parts.path), ("www.google.com", "/maps/dir/"))
+                    params = parse_qs(parts.query)
+                    self.assertEqual(params["origin"], ["10 Shop Lane, Example, SC 29115"])
+                    self.assertEqual(params["destination"], ["55 Fixture Ave & Suite 2, Example, SC 29115"])
+                    self.assertEqual(params["travelmode"], ["driving"])
+                    self.assertNotIn("Invoice tax is unknown", response.text)
+                    self.assertEqual("Original ticket fixture" in response.text, original)
+                    if not original:
+                        self.assertIn("$1,234.50", response.text)
+
+    def test_admin_google_keys_are_write_only_and_override_environment(self):
+        seller, _, _ = self.add_staff("maps-key-seller", [(1, "sales")])
+        endpoint = "/api/settings/google-keys"
+        key = "fixture-Routes-administration-key"
+        self.get(seller, endpoint, 403)
+        self.assertEqual(seller.put(endpoint + "/routes", json={"key": key}).status_code, 403)
+        self.assertEqual(self.owner.put(endpoint + "/routes", json={"key": "bad"}).status_code, 400)
+        self.assertEqual(self.owner.put(endpoint + "/unknown", json={"key": key}).status_code, 404)
+        with patch.dict(os.environ, {"POS_GOOGLE_ROUTES_API_KEY": "fixture-environment", "POS_GOOGLE_PLACES_API_KEY": ""}):
+            self.assertEqual(self.get(self.owner, endpoint), {"routes": "environment", "places": "missing"})
+            saved = self.owner.put(endpoint + "/routes", json={"key": key})
+            self.assertEqual(saved.json(), {"source": "saved"})
+            self.assertEqual((self.main.GOOGLE_KEYS_DIR / "google-routes-key").stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.owner.put(endpoint + "/places", json={"key": key}).json(), {"source": "saved"})
+            self.assertNotIn(key, self.owner.get("/api/settings").text)
+            settings = {row["key"]: row["value"] for row in self.get(seller, "/api/settings?view=location")}
+            self.assertEqual(settings["address_suggestions_configured"], "1")
+            self.assertEqual(settings["delivery_routing_configured"], "1")
+            self.assertNotIn(key, str(settings))
+            with patch.object(self.main.address_suggestions, "suggest", return_value=[]) as suggest:
+                self.post(seller, "/api/order-address/suggest", {"input": "20 Main", "session": "fixture-address-session"})
+            self.assertEqual(suggest.call_args.args[1], key)
+            with patch.object(self.main.delivery_routing, "driving_distances", return_value=(1600, 3200)) as routes:
+                self.post(seller, "/api/delivery/quote", {"address": "20 Main Street, Example, SC 29115"})
+            self.assertEqual(routes.call_args.args[0], key)
+            self.assertEqual(self.owner.delete(endpoint + "/routes").json(), {"source": "environment"})
+            self.assertEqual(self.owner.delete(endpoint + "/places").json(), {"source": "missing"})
+        with self.main.get_db() as con:
+            self.assertFalse(con.execute("SELECT 1 FROM audit_log WHERE old=? OR new=?", (key, key)).fetchone())
+
+    def test_sales_staff_can_resolve_google_address_suggestions(self):
+        from app import address_suggestions
+        seller, _, _ = self.add_staff("address-seller", [(1, "sales")])
+        driver, _, _ = self.add_staff("address-driver", [(1, "driver")])
+        root = "/api/order-address/"
+        query = {"input": "20 Recipient", "session": "fixture-address-session"}
+        component = lambda kind, long_text, short_text=None: {
+            "types": [kind], "longText": long_text, "shortText": short_text or long_text,
+        }
+        with patch.dict(os.environ, {"POS_GOOGLE_PLACES_API_KEY": "fixture-places-key"}), patch.object(
+                address_suggestions, "places", side_effect=[
+                    {"suggestions": [{"placePrediction": {"placeId": "fixture-place", "text": {"text": "20 Recipient St"}}}]},
+                    {"addressComponents": [
+                        component("street_number", "20"), component("route", "Recipient Street"),
+                        component("subpremise", "4"), component("locality", "Orangeburg"),
+                        component("administrative_area_level_1", "South Carolina", "SC"), component("postal_code", "29115"),
+                        component("postal_code_suffix", "1234"), component("country", "United States", "US"),
+                    ]},
+                ]) as places:
+            self.post(driver, root + "suggest", query, 403)
+            self.post(seller, root + "resolve", {"id": "../../places", "session": query["session"]}, 400)
+            self.assertEqual(self.post(seller, root + "suggest", query), [{"id": "fixture-place", "label": "20 Recipient St"}])
+            fields = self.post(seller, root + "resolve", {"id": "fixture-place", "session": query["session"]})
+            self.assertEqual(fields, {"street": "20 Recipient Street", "unit": "4", "city": "Orangeburg",
+                                     "state": "SC", "postal": "29115-1234", "country": "US", "attributions": []})
+            settings = self.get(seller, "/api/settings?view=location")
+            self.assertNotIn("fixture-places-key", str(settings))
+        self.assertEqual(places.call_args_list[0].args[3]["sessionToken"], query["session"])
+        self.assertIn("sessionToken=fixture-address-session", places.call_args_list[1].args[1])
+        with patch.dict(os.environ, {"POS_GOOGLE_PLACES_API_KEY": ""}):
+            self.post(seller, root + "suggest", query, 503)
+
+    def test_admin_manages_take_order_designers_and_existing_assignments_are_preserved(self):
+        seller, _, _ = self.add_staff("designer-list-seller", [(1, "sales")])
+        driver, _, _ = self.add_staff("designer-list-driver", [(1, "driver")])
+        endpoint = "/api/settings/order-designers"
+        blank = {"designers": [], "default_id": None}
+        self.assertEqual(self.get(seller, "/api/order-designers"), blank)
+        self.get(driver, "/api/order-designers", 403)
+        self.post(seller, endpoint, {"name": "Sam"}, 403)
+        self.post(self.owner, endpoint, {"name": "  "}, 400)
+        first = self.post(self.owner, endpoint, {"name": " Sam "})["designers"][0]["id"]
+        self.post(self.owner, endpoint, {"name": "sam"}, 400)
+        options = self.post(self.owner, endpoint, {"name": "Robin"})
+        second = options["designers"][0]["id"]
+        self.assertNotEqual(second, first)
+        self.assertEqual(seller.put(endpoint + "/default", json={"designer_id": first}).status_code, 403)
+        for invalid in (True, 2**63, "Sam"):
+            self.assertEqual(self.owner.put(endpoint + "/default", json={"designer_id": invalid}).status_code, 400)
+        self.assertEqual(self.owner.put(endpoint + "/default", json={"designer_id": first}).json()["default_id"],
+                         first)
+        self.assertEqual(self.get(seller, "/api/order-designers")["default_id"], first)
+        payload = {"items": [{"name": "Flowers", "price": 20}]}
+
+        def saved_designer(**designer):
+            order = self.post(seller, "/api/orders", {**payload, **designer})
+            return order["entity_id"], self.get(seller, f"/api/order/{order['entity_id']}")["designer"]
+
+        old_order, name = saved_designer()
+        self.assertEqual(name, "Sam")
+        self.assertEqual(saved_designer(designer_id=None)[1], None)
+        self.assertEqual(saved_designer(designer_id=second)[1], "Robin")
+        self.assertEqual(saved_designer(designer="Legacy designer")[1], "Legacy designer")
+        renamed = self.owner.put(f"{endpoint}/{first}", json={"name": "Sam Rivera"})
+        self.assertEqual(renamed.status_code, 200)
+        self.assertEqual(saved_designer(designer_id=first)[1], "Sam Rivera")
+        self.assertEqual(self.owner.delete(f"{endpoint}/{first}").json()["default_id"], None)
+        self.post(seller, "/api/orders", {**payload, "designer_id": first}, 400)
+        self.assertEqual(self.get(seller, f"/api/order/{old_order}")["designer"], "Sam")
+        self.assertEqual(self.get(seller, "/api/order-designers"),
+                         {"designers": [{"id": second,"name": "Robin"}], "default_id": None})
+
+    def test_mileage_only_quote_saves_estimate_without_changing_delivery_charge(self):
+        with patch.dict(os.environ, {"POS_GOOGLE_ROUTES_API_KEY": ""}):
+            self.post(self.owner, "/api/delivery/quote", {"address": "20 Recipient Street"}, 409)
+        seller, _, _ = self.add_staff("mileage-seller", [(1, "sales")])
+        destination = "Magnolia Chapel\n20 Recipient Street\nSuite 4\nExample, SC 29115"
+        with patch.dict(os.environ, {"POS_GOOGLE_ROUTES_API_KEY": "fixture"}), patch.object(
+                self.main.delivery_routing, "driving_distances", return_value=(1600, 3200)) as routes:
+            settings = {item["key"]: item["value"] for item in self.get(seller, "/api/settings?view=location")}
+            self.assertEqual((settings["delivery_distance_enabled"], settings["delivery_routing_configured"]), ("0", "1"))
+            quote = self.post(seller, "/api/delivery/quote", {"address": destination})
+        self.assertEqual(routes.call_args.args[2], "Magnolia Chapel, 20 Recipient Street, Suite 4, Example, SC 29115")
+        self.assertEqual((quote["one_way_miles"], quote["round_trip_miles"], quote["charge"], quote["requires_override"]),
+                         (0.99, 2.98, None, False))
+        directions = urlsplit(quote["directions_url"])
+        self.assertEqual((directions.scheme, directions.netloc, directions.path),
+                         ("https", "www.google.com", "/maps/dir/"))
+        self.assertEqual(parse_qs(directions.query), {
+            "api": ["1"], "origin": ["10 Shop Lane, Example, SC 29115"],
+            "destination": ["Magnolia Chapel, 20 Recipient Street, Suite 4, Example, SC 29115"],
+            "travelmode": ["driving"],
+        })
+        body = {"items": [{"name": "Flowers", "price": "20"}], "order_type": "Phone / Delivery",
+                "delivery_date": "2026-11-14", "delivery_charge": "6.50", "shipping_address": destination,
+                "delivery_route_quote": quote["token"], "sender_name": "Example Sender",
+                "sender_company": "Sender Company", "sender_address": "18 Sender Lane\nExample, SC 29115"}
+        saved = self.post(seller, "/api/orders", body)
+        other = self.post(seller, "/api/orders", {**body, "shipping_address": destination.replace("20", "21")})
+        detail = self.get(seller, f"/api/order/{saved['entity_id']}")
+        self.assertEqual(detail["shipping_addr_raw"], destination)
+        self.assertEqual(detail["sender_text"], "Example Sender\nSender Company\n" + body["sender_address"])
+        self.assertEqual(detail["delivery_charge"], 6.5)
+        rows = {row["entity_id"]: row for row in self.get(self.owner, "/api/reports/mileage")['rows']}
+        self.assertEqual(rows[saved["entity_id"]]["estimated_round_trip_miles"], 2.98)
+        self.assertIsNone(rows[other["entity_id"]]["estimated_round_trip_miles"])
+
+    def test_delivery_quote_uses_selected_branch_and_cannot_cross_locations(self):
+        manager, _, _ = self.add_staff("deliverymgr", [(1,"manager"),(self.branch,"manager")])
+        self.post(manager,"/api/location/settings",{"delivery_distance_enabled":"1"})
+        self.post(manager,"/api/staff/location",{"location_id":self.branch})
+        self.post(manager,"/api/location/settings",{"shop_addr1":"24 West Main St","shop_addr2":"Example, SC 29115",
+                  "delivery_distance_enabled":"1"})
+        destination = "20 Recipient Street, Example, SC 29115"
+        with patch.object(self.main.delivery_routing,"driving_distances",return_value=(1000,1100)) as route:
+            quote = self.post(manager,"/api/delivery/quote",{"address":destination})
+            self.assertIn("24 West Main St",route.call_args.args[1])
+        self.post(manager,"/api/staff/location",{"location_id":1})
+        payload = {"items":[{"name":"Fixture bouquet","price":35}],"order_type":"Phone / Delivery",
+                   "shipping_address":destination,"delivery_route_quote":quote["token"]}
+        self.post(manager,"/api/orders",payload,400)
+        with patch.object(self.main.delivery_routing,"driving_distances",return_value=(1000,1100)):
+            quote = self.post(manager,"/api/delivery/quote",{"address":destination})
+        order = self.post(manager, "/api/orders", {**payload, "delivery_route_quote":quote["token"],
+                          "delivery_date":"2026-11-13", "estimated_round_trip_miles":99})
+        eid = order["entity_id"]
+        self.assertEqual(quote["round_trip_miles"], 1.30)
+        self.assertEqual(self.get(manager, "/api/reports/mileage")["rows"], [{
+            "entity_id":eid, "increment_id":order["increment_id"], "delivery_date":"2026-11-13",
+            "estimated_round_trip_miles":1.30, "actual_miles":None, "reported_by":None}])
+        self.assertEqual(self.get(manager, "/api/reports/mileage?to=2026-11-12")["rows"], [])
+        self.get(manager, "/api/reports/mileage?from=2026-11-14&to=2026-11-13", 400)
+        with patch.object(self.main.delivery_routing, "driving_distances", return_value=(3200, 3200)):
+            transfer = self.post(manager, f"/api/fulfillment/{eid}/quote", {"location_id":self.branch})
+        self.post(manager, f"/api/fulfillment/{eid}/transfer", {"location_id":self.branch,
+                  "reason":"Closer to recipient.", "confirmed":True, "token":transfer["token"]})
+        self.assertEqual(self.get(manager, "/api/reports/mileage")["rows"], [])
+        self.post(manager, "/api/staff/location", {"location_id":self.branch})
+        self.assertEqual(self.get(manager, "/api/reports/mileage")["rows"][0]["estimated_round_trip_miles"], 3.98)
+        self.post(manager, "/api/staff/location", {"location_id":1})
+        self.post(manager, f"/api/order/{eid}/correct", {"field":"shipping_addr_raw", "value":"21 Recipient Street"})
+        self.post(manager, "/api/staff/location", {"location_id":self.branch})
+        self.assertIsNone(self.get(manager, "/api/reports/mileage")["rows"][0]["estimated_round_trip_miles"])
+        with self.main.get_rw() as con:
+            con.execute("UPDATE orders SET status='canceled' WHERE entity_id=?", (eid,))
+            con.executemany("""INSERT INTO orders(entity_id,increment_id,delivery_date_disp,order_type,is_draft,fulfillment_location_id)
+                VALUES(?,?,'11/13/2026',?,?,?)""", ((eid+1, '600', 'Phone / Pickup', 0, self.branch),
+                (eid+2, '601', 'Phone / Delivery', 1, self.branch), (eid+3, '602', 'Phone / Delivery', 0, self.branch)))
+        rows = self.get(manager, "/api/reports/mileage?from=2026-11-13&pageSize=1")
+        self.assertEqual(rows["total"], 1)
+        self.assertEqual(rows["rows"][0]["entity_id"], eid+3)
+        self.assertEqual(self.get(manager, "/api/reports/mileage?page=2&pageSize=1")["rows"], [])

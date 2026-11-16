@@ -1,0 +1,44 @@
+# Install Flower Shop POS
+
+## Requirements
+
+Use Linux with Python 3.12 or newer, the Python `venv` module, and an unprivileged service account. The installer keeps application files and persistent data in separate directories. Use a private server volume with regular backups. Use HTTPS for operational deployments, and always use HTTPS for the mobile Delivery Log, terminal pairing, and public demo.
+
+## Choose a mode
+
+| Mode | Intended use | Initial contents |
+| --- | --- | --- |
+| `clean` | A new shop | Empty business records and one temporary owner password |
+| `sample` | Private training and evaluation | Fictional records and a temporary owner password. Staff can practice changing records. |
+| `demo` | A public walkthrough | Fictional records and short read-only visitor sessions. Administration and operational writes are disabled. |
+
+### Install and start
+
+Download and extract the clean ZIP from a successful repository build. From the extracted directory, run:
+
+```sh
+python3 install.py /srv/flower-pos/practice --mode sample
+/srv/flower-pos/practice/run-pos
+```
+
+The installation destination must be new and its parent must exist. The installer creates a virtual environment, installs the pinned dependencies, initializes SQLite, and creates a private session key. For offline installation, pass `--wheelhouse /path/to/wheels` with the matching dependencies for your server. To make the Windows connector available in **Settings → Printing**, pass `--print-connector /path/to/Flower-Shop-POS-Print-Connector.zip` using the Windows ZIP from the same GitHub Actions build. For a repeatable restart, run the same `run-pos` command against the same volume.
+
+In clean or sample mode, open `/setup/network`. Use `admin` and the temporary password in `data/initial-password`. Choose the network mode, sign in, and set your permanent password. The app removes the temporary password file after rotation. Use HTTP only on the intended local network during private testing.
+
+### HTTPS and service configuration
+
+`run-pos` listens on loopback by default. Run it through your service supervisor and have an HTTPS reverse proxy forward requests to the private upstream. Append `--proxy-headers --forwarded-allow-ips=127.0.0.1` only when the proxy actually connects from that address. If it uses a different address, trust that specific address. Strip client-supplied forwarding headers at the proxy, set the forwarded scheme and client address there, and set request size and connection limits at the edge. Keep the database, gallery files, settings secrets, and original print storage outside the web root.
+
+For the public demo, use its own hostname, service account, database and volume. Deny outbound connections and provide no shop credentials, archives, or printer mounts. Quick-start is the **Open demo** button on `/login`. To reset, generate a new `--demo` database under a new filename, stop the service, switch the active file, and restart. Visitors receive new sessions, and the fictional dates update based on the new seed.
+
+## Existing installations and recovery
+
+Use SQLite's online backup operation, which includes committed WAL changes. For example, save a backup at a new private path by opening `data/pos.sqlite` with SQLite and running `.backup '/private/backups/pos-YYYY-MM-DD.sqlite'`. Store a separate protected backup of the session key, credential files, configuration and uploaded assets. Check that `PRAGMA integrity_check;` returns `ok` on the backup.
+
+To upgrade, rehearse the new code against a disposable backup first. Verify staff sign-in, order entry, payments, closeout, and printing. Pause live writers, take a fresh backup, and point the tested release at the persistent data. The application applies additive schema updates on first use. For recovery, rehearse the previous release against the pre-upgrade copy. Reconcile any payments or orders recorded since the backup before switching live traffic.
+
+The installer refuses to overwrite an existing directory. Keep each independent shop in its own installation.
+
+## Clean package and printing
+
+From a reviewed checkout, run `python3 -m src.package_clean . /tmp/flower-shop-pos.zip`. The explicit source list omits private archives, runtime databases and credentials. GitHub Actions also scans and builds this archive. See [Windows terminal printing](terminal-printing.md) to build and stage the optional Windows installer.

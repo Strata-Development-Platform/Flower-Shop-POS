@@ -1,0 +1,97 @@
+"""Create and upgrade POS tables shared by the installer and application."""
+if __package__:
+    from . import (address_shortcuts, customer_email, delivery_log, order_designers, order_intake,
+                   order_refunds, payment_types, proposal_contracts, proposal_images, staff,
+                   statement_email, terminal_print_queue, timeclock)
+else:
+    import address_shortcuts, customer_email, delivery_log, order_designers, order_intake
+    import order_refunds, payment_types, proposal_contracts, proposal_images, staff
+    import statement_email, terminal_print_queue, timeclock
+
+
+def ensure_standing_orders(cur):
+    cur.execute("""CREATE TABLE IF NOT EXISTS standing_orders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        customer_id INTEGER,
+        customer_name TEXT,
+        description TEXT,
+        frequency TEXT,
+        next_date TEXT,
+        price TEXT,
+        status TEXT DEFAULT 'active',
+        notes TEXT,
+        source TEXT DEFAULT 'clone',
+        created_at TEXT
+    )""")
+
+
+def proposal_payments_table(con):
+    con.execute("""CREATE TABLE IF NOT EXISTS proposal_payments (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        proposal_id INTEGER,
+        amount REAL,
+        method TEXT,
+        paid_on TEXT,
+        notes TEXT,
+        source TEXT DEFAULT 'clone',
+        created_at TEXT)""")
+    columns = {row["name"] for row in con.execute("PRAGMA table_info(proposal_payments)")}
+    for name, definition in {
+        "kind": "TEXT NOT NULL DEFAULT 'payment'",
+        "applied_to_total": "INTEGER NOT NULL DEFAULT 1 CHECK(applied_to_total IN (0,1))",
+        "request_id": "TEXT",
+    }.items():
+        if name not in columns:
+            con.execute(f"ALTER TABLE proposal_payments ADD COLUMN {name} {definition}")
+    con.execute("""CREATE UNIQUE INDEX IF NOT EXISTS proposal_payment_request
+                   ON proposal_payments(proposal_id,request_id) WHERE request_id IS NOT NULL""")
+
+
+def ensure_proposal_items(cur):
+    cur.execute("""CREATE TABLE IF NOT EXISTS proposal_sections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        proposal_id INTEGER,
+        name TEXT,
+        sort INTEGER DEFAULT 0,
+        source TEXT DEFAULT 'clone',
+        created_at TEXT)""")
+    cur.execute("""CREATE TABLE IF NOT EXISTS proposal_items (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        proposal_id INTEGER,
+        section_id INTEGER,
+        name TEXT,
+        qty REAL DEFAULT 1,
+        price REAL DEFAULT 0,
+        row_total REAL DEFAULT 0,
+        description TEXT,
+        sort INTEGER DEFAULT 0,
+        source TEXT DEFAULT 'clone',
+        created_at TEXT)""")
+    if not any(row[1] == "description" for row in cur.execute("PRAGMA table_info(proposal_items)")):
+        cur.execute("ALTER TABLE proposal_items ADD COLUMN description TEXT")
+
+
+def initialize(con):
+    con.execute(proposal_contracts.SCHEMA.read_text())
+    con.execute(address_shortcuts.SCHEMA)
+    proposal_images.migrate(con)
+    proposal_payments_table(con)
+    ensure_standing_orders(con)
+    columns = {row[1] for row in con.execute("PRAGMA table_info(orders)")}
+    for column, definition in {
+        "is_draft": "INTEGER NOT NULL DEFAULT 0", "design_notes": "TEXT", "photo_refs": "TEXT",
+        "house_account_due_date": "TEXT", "estimated_round_trip_miles": "REAL",
+        "address_validated": "INTEGER NOT NULL DEFAULT 0", "pickup_time": "TEXT",
+    }.items():
+        if column not in columns:
+            con.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
+    staff.migrate(con)
+    order_refunds.migrate(con)
+    order_intake.migrate(con)
+    order_designers.migrate(con)
+    con.execute(payment_types.SCHEMA)
+    timeclock.migrate(con)
+    terminal_print_queue.migrate(con)
+    statement_email.migrate(con)
+    customer_email.remove_placeholders(con)
+    delivery_log.migrate(con)
