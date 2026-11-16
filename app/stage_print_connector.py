@@ -10,14 +10,18 @@ FILENAME = "Flower-Shop-POS-Print-Connector.zip"
 REQUIRED = {"Install.cmd", "app/FlowerShopPrintConnector.exe", "app/FlowerShopPrintConnector.dll"}
 
 
-def stage(source, app_dir):
-    source, app_dir = Path(source), Path(app_dir)
+def validate(source):
     with zipfile.ZipFile(source) as archive:
         if not REQUIRED.issubset(set(archive.namelist())):
             raise ValueError("The installer archive is missing required connector files.")
         bad = archive.testzip()
         if bad:
             raise ValueError(f"Installer archive failed its integrity check: {bad}")
+
+
+def stage(source, app_dir):
+    source, app_dir = Path(source), Path(app_dir)
+    validate(source)
     directory = app_dir / "downloads"
     directory.mkdir(parents=True, exist_ok=True)
     destination = directory / FILENAME

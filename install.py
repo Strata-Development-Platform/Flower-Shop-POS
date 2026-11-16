@@ -9,7 +9,7 @@ import subprocess
 import sys
 import venv
 
-from app.stage_print_connector import stage
+from app.stage_print_connector import FILENAME, stage
 
 ROOT = Path(__file__).resolve().parent
 FILE_LIST = ROOT / "src" / "clean_release_files.txt"
@@ -47,8 +47,9 @@ def install(target, mode, wheelhouse=None, print_connector=None):
             file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, file)
         (code / "install.sh").chmod(0o755)
-        if print_connector:
-            stage(print_connector, code / "app")
+        bundled_connector = ROOT / "app" / "downloads" / FILENAME
+        if print_connector is not None or bundled_connector.is_file():
+            stage(print_connector if print_connector is not None else bundled_connector, code / "app")
         venv.EnvBuilder(with_pip=True).create(target / ".venv")
         python = target / ".venv" / "bin" / "python"
         pip_options = ["--no-index", "--find-links", str(wheelhouse.resolve())] if wheelhouse else []
