@@ -3239,7 +3239,8 @@ function bindReconciliation(target, data) {
 const checkoutSettingKeys = ["tax_rate", "tax_delivery", "credit_card_fee_enabled", "credit_card_fee_rate"];
 const receiptSettingKeys = ["receipt_mode", "receipt_address", "receipt_queue", "receipt_width", "receipt_drawer", "receipt_cut"];
 const ticketSettingKeys = ["ticket_offset_x_mm", "ticket_offset_y_mm", "ticket_logo_height_mm", "ticket_shop_font", "ticket_shop_size",
-  "ticket_ack_font", "ticket_ack_size", "ticket_message_font", "ticket_message_size"];
+  "ticket_ack_font", "ticket_ack_size"];
+const ticketMessageSettingKeys = ["ticket_message_font", "ticket_message_size", "ticket_message_weight"];
 const brandingSettingKeys = ["shop_name", "shop_addr1", "shop_addr2", "shop_phone", "shop_email", "shop_website"];
 const smtpSettingKeys = ["smtp_enabled", "smtp_host", "smtp_port", "smtp_security", "smtp_username", "smtp_from_address", "smtp_from_name", "smtp_reply_to"];
 const deliverySettingKeys = ["delivery_distance_enabled", "delivery_mileage_basis", "delivery_default", "delivery_local_miles",
@@ -3473,7 +3474,7 @@ async function renderSettings() {
   if (state.tab !== "settings") return;
   const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
-  const sectionKeys = new Set([...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...brandingSettingKeys,
+  const sectionKeys = new Set([...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
     ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "fsn_enabled"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
@@ -3513,7 +3514,9 @@ async function renderSettings() {
       <div class="bar"><button data-save-settings>Save receipt settings</button><button id="test-receipt">Print test receipt</button></div>
       <p class="sub">The test uses saved settings.</p></section>
     <section><h3>Order tickets</h3>${fields(ticketSettingKeys)}
-      <p class="sub">The customer message starts at its maximum size and shrinks when needed. Print the alignment test on plain Legal paper at 100% before using ticket stock. Positive shifts move the print right or down. Save before testing.</p>
+      <h4>Customer card message (enclosure)</h4>
+      ${fields(ticketMessageSettingKeys)}
+      <p class="sub">The message is centered on the card and shrinks from its maximum size when needed. Print the alignment test on plain Legal paper at 100% before using ticket stock. Positive shifts move the print right or down. Save before testing.</p>
       <div class="bar"><button data-save-settings>Save ticket settings</button>
         <a class="btn" href="/print/ticket-test" target="_blank" rel="noopener">Open alignment test</a></div></section></div>
     <div id="settings-delivery" data-settings-panel="delivery" hidden>

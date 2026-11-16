@@ -16,13 +16,20 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .address, .acknowledgment, .enclosure { top: .24in; height: 3.06in; }
 .address { left: 1.225in; width: 3.24in; }
 .acknowledgment { left: 6.11in; width: 3.05in; font-family: var(--ack-font, 'Times New Roman', serif); font-size: var(--ack-size, 14pt); }
-.enclosure { left: 9.37in; width: 3.38in; font-family: var(--message-font, 'Times New Roman', serif); font-size: var(--message-size, 20pt); }
+.enclosure {
+  left: 9.37in;
+  width: 3.38in;
+  font-family: var(--message-font, 'Times New Roman', serif);
+  font-size: var(--message-size, 20pt);
+  font-weight: var(--message-weight, normal);
+  justify-content: safe center;
+}
 .address, .acknowledgment, .enclosure { display: flex; flex-direction: column; padding: .12in; text-align: center; }
 .card-content { flex: none; min-width: 0; margin-block: auto; }
+.enclosure .card-content { margin-block: 0; }
 .shop-logo { display: block; height: var(--logo-height, 13mm); width: 100%; object-fit: contain; object-position: center; margin-bottom: .05in; }
 .shop-name { font-weight: bold; }
 .return-address { font-size: .9em; line-height: 1.18; }
-.ack-imprint { margin-bottom: .15in; font-size: .76em; line-height: 1.18; }
 .destination { margin-top: .28in; font-size: 1.14em; line-height: 1.27; }
 .store, .driver { top: 3.62in; height: 4.55in; }
 .store { left: .32in; width: 8.75in; }
