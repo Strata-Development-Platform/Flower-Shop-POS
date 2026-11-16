@@ -39,6 +39,7 @@ app/request_payloads.py
 app/shop_branding.py
 app/smtp_relay.py
 app/staff.py
+app/local_time.py
 app/stage_print_connector.py
 app/statement_email.py
 app/static/app.css
