@@ -382,6 +382,137 @@ class LocationTest(unittest.TestCase):
             self.assertNotIn("clock-admin", printout.text)
             self.assertEqual(admin.get(base + "print?worker=" + str(worker_id)).status_code, 404)
 
+    def test_payroll_lifecycle_and_personal_history_with_scoped_access(self):
+        from app import timeclock_api as clock
+
+        base, payroll = "/api/timeclock/", "/api/payroll"
+        worker, worker_id, _ = self.add_staff("payroll-worker", [(1, "time_self"), (self.branch, "time_self")])
+        peer, peer_id, _ = self.add_staff("payroll-peer", [(1, "time_self")])
+        bookkeeper, _, _ = self.add_staff("payroll-bookkeeper", [(location, permission)
+            for location in (1, self.branch) for permission in ("payroll_view", "payroll_prepare", "payroll_export")],
+            company="bookkeeper")
+        restricted, _, _ = self.add_staff("payroll-location", [(1, "payroll_view"), (1, "payroll_export")])
+        unassigned, _, _ = self.add_staff("payroll-unassigned", [], company="bookkeeper")
+        schedule = self.post(self.owner, base + "schedule", {
+            "name": "Fixture semi-monthly", "employer": "Example Florist", "zone": "UTC",
+            "jurisdiction": "US-SC", "currency": "USD", "frequency": "semimonthly",
+            "anchor": "2026-11-01", "semimonthly_day": 5, "pay_lag": 2,
+        })["id"]
+        self.post(self.owner, base + "profile", {"worker": worker_id, "relationship": "employee",
+                  "basis": "hourly", "enabled": True, "schedule": schedule})
+        self.post(self.owner, base + "profile", {"worker": peer_id, "relationship": "employee",
+                  "basis": "hourly", "enabled": True, "schedule": schedule})
+        self.post(self.owner, base + "rate", {"worker": worker_id, "unit": "hour", "amount": "20", "starts": "2026-11-01"})
+        self.post(self.owner, payroll, {"action": "configure", "schedule": schedule, "employer_key": "fixture",
+                  "overtime": "standard", "independent": True})
+        self.post(self.owner, payroll, {"action": "worker", "worker": worker_id, "external_id": "=fixture-worker",
+                  "overtime_eligible": 1})
+        ids = []
+        with patch.object(clock, "time", return_value=clock.tc.timestamp("2026-12-06T18:00:00Z")):
+            for day in range(2, 7):
+                location = self.branch if day == 6 else 1
+                response = self.post(self.owner, base + "manual", {"worker": worker_id, "location": location,
+                    "started": f"2026-11-0{day}T08:00:00Z",
+                    "ended": f"2026-11-0{day}T" + ("12:00:00Z" if day == 6 else "17:30:00Z"),
+                    "reason": "Fixture punch"})
+                ids.append(response["card"])
+            self.post(self.owner, base + "approve", {"cards": [{"id": identifier, "revision": 1} for identifier in ids]})
+            query = f"?schedule={schedule}&date=2026-11-06"
+            payroll_view = self.get(bookkeeper, payroll + query)
+            self.assertEqual(payroll_view["previous"], "2026-11-05")
+            self.assertEqual(payroll_view["next"], "2026-12-01")
+            self.assertEqual(payroll_view["captured"]["totals"]["gross"], 10000)
+            saved_worker = payroll_view["captured"]["workers"][0]
+            self.assertEqual(saved_worker["overtime"], 7200)
+            self.assertEqual(saved_worker["regular"], 7200)
+            self.assertEqual(self.get(self.owner, f"{payroll}?schedule={schedule}&date=2026-11-05")
+                             ["captured"]["totals"]["gross"], 76000)
+            self.get(unassigned, payroll, 403)
+            self.get(worker, payroll, 403)
+            limited = self.get(restricted, payroll + query)
+            self.assertFalse(limited["full"])
+            self.assertFalse(limited["can"]["payroll_export"])
+            self.assertEqual(limited["captured"]["totals"]["paid"], 0)
+            personal = self.get(worker, base + "mine?view=period&date=2026-11-06")
+            self.assertEqual([card["id"] for card in personal["cards"]], [ids[-1]])
+            self.assertEqual(personal["range"]["previous"], "2026-11-05")
+            earlier = self.get(worker, base + "mine?view=period&date=" + personal["range"]["previous"])
+            self.assertEqual(len(earlier["cards"]), 4)
+            self.assertEqual(earlier["range"]["next"], "2026-11-06")
+            self.get(peer, base + f"history?card={ids[-1]}", 403)
+            self.assertIn("Pay period timesheet", worker.get(base + "print?view=period&date=2026-11-06").text)
+
+            fields = {"schedule": schedule, "date": "2026-11-06"}
+            self.post(restricted, payroll, {**fields, "action": "prepare"}, 403)
+            run = self.post(bookkeeper, payroll, {**fields, "action": "prepare"})["run"]
+            revision = self.get(bookkeeper, payroll + query)["run"]
+            approve = {**fields, "action": "approve", "run": run, "digest": revision["digest"]}
+            self.post(bookkeeper, payroll, approve, 403)
+            self.post(self.owner, payroll, {"action": "worker", "worker": worker_id, "external_id": "changed-id",
+                                              "overtime_eligible": 1})
+            self.post(self.owner, payroll, approve, 409)
+            self.post(self.owner, payroll, {"action": "worker", "worker": worker_id, "external_id": "=fixture-worker",
+                                              "overtime_eligible": 1})
+            self.post(self.owner, payroll, approve)
+            self.post(self.owner, payroll, approve)
+            url = f"{payroll}?download={run}&kind=employees"
+            self.get(restricted, url, 403)
+            response = bookkeeper.get(url)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertIn("no-store", response.headers["cache-control"])
+            self.assertIn("Gross wages,14400,100.00", response.text)
+            self.assertIn("'=fixture-worker", response.text)
+            self.assertEqual(bookkeeper.get(url).content, response.content)
+            self.post(self.owner, payroll, {**fields, "action": "submit", "run": run, "provider_ref": "fixture-1"})
+            self.post(self.owner, payroll, {**fields, "action": "paid", "run": run,
+                                           "confirmed": True, "paid_on": "2026-12-03", "actual_cents": 10000})
+            self.post(self.owner, base + "reopen", {"id": revision["period"], "reason": "Test"}, 409)
+            self.post(worker, base + "request", {"card": ids[-1], "revision": 1, "payroll_review": True,
+                      "started": "2026-11-06T08:00:00Z", "ended": "2026-11-06T12:15:00Z",
+                      "reason": "A quarter hour is missing."})
+            disputed = self.get(worker, base + "mine?view=period&date=2026-11-06")
+            self.assertTrue(disputed["cards"][0]["locked"])
+            self.assertEqual(disputed["corrections"][0]["status"], "payroll_review")
+            self.assertEqual(self.get(bookkeeper, payroll + query)["discrepancies"][0]["worker"], worker_id)
+            self.post(self.owner, base + "review", {"id": disputed["corrections"][0]["id"], "approve": True,
+                      "note": "Use a linked adjustment."})
+            adjustment = self.post(bookkeeper, payroll, {**fields, "action": "adjustment", "run": run})["run"]
+            self.assertNotEqual(adjustment, run)
+            self.post(bookkeeper, payroll, {**fields, "action": "line", "run": adjustment,
+                      "worker": worker_id, "code": "Time adjustment", "seconds": 900, "cents": 750,
+                      "reason": "Approved missing time."})
+            self.post(bookkeeper, payroll, {**fields, "action": "prepare", "run": adjustment})
+            latest = self.get(self.owner, payroll + query)["run"]
+            self.post(self.owner, payroll, {**fields, "action": "approve", "run": adjustment, "digest": latest["digest"]})
+            exported = bookkeeper.get(f"{payroll}?download={adjustment}&kind=employees")
+            self.assertIn("Time adjustment,900,7.50", exported.text)
+            self.assertEqual(bookkeeper.get(url).content, response.content)
+            with sqlite3.connect(self.main.DB) as db:
+                db.executemany("""INSERT INTO time_corrections(worker,location,schedule,relationship,started,
+                    ended,job,invoice,reason,status,submitted) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                    [(worker_id, self.branch, schedule, "employee", clock.tc.timestamp("2026-11-07T12:00:00Z"),
+                      clock.tc.timestamp("2026-11-07T13:00:00Z"), "", "", f"Fixture note {index}",
+                      "returned", index) for index in range(109)])
+                db.executescript(Path("src/schema_reference.sql").read_text())
+            page = self.get(worker, base + "mine?view=period&date=2026-11-06&corrections_page=5")
+            self.assertEqual(len(page["corrections"]), 10)
+            self.assertFalse(page["more_corrections"])
+
+            backup = self.owner.get("/api/admin/backup/download?category=records")
+            self.assertEqual(backup.status_code, 200, backup.text if backup.status_code != 200 else "")
+            headers = {"Content-Type": "application/zip"}
+            summary = self.owner.post("/api/admin/backup/preview", content=backup.content, headers=headers)
+            self.assertEqual(summary.status_code, 200, summary.text)
+            restored = self.owner.post("/api/admin/backup/restore?category=records", content=backup.content,
+                                      headers={**headers, "X-POS-Restore": "replace", "X-POS-Backup-Digest": summary.json()["digest"]})
+            self.assertEqual(restored.status_code, 200, restored.text)
+            self.assertEqual(self.owner.post("/login", data={"username": "admin",
+                             "password": "owner password long"}).status_code, 303)
+            self.assertEqual(self.owner.get(url).content, response.content)
+            self.assertEqual(bookkeeper.post("/login", data={"username": "payroll-bookkeeper",
+                             "password": "staff permanent password"}).status_code, 303)
+            self.get(bookkeeper, payroll + query, 403)
+
     def test_display_preferences_follow_only_the_signed_in_staff_account(self):
         route = "/api/staff/display"
         session = "/api/staff/session"

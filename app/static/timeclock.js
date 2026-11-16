@@ -156,13 +156,13 @@ function timeTotals(cards) {
     "No hours recorded.")).join("")}</details>`;
 }
 
-function timeEntry({card, locationOptions = "", workerOptions = "", jobs = [], management = false, onSave}) {
+function timeEntry({card, locationOptions = "", workerOptions = "", jobs = [], management = false, payrollReview = false, onSave}) {
   const dialog = document.createElement("dialog");
   const utc = seconds => seconds == null ? "" : new Date(seconds * 1000).toISOString().replace(".000Z", "Z");
   const projects = jobs.length && !management ? `<select name="job">${timeOption("", "No job")}
     ${timeOptions(jobs, card?.job, "name")}</select>` : `<input name="job" maxlength="120" value="${esc(card?.job || "")}">`;
   dialog.className = "timeclock-entry";
-  dialog.innerHTML = `<h2>${card ? "Correct a shift" : "Add missing time"}</h2><form class="timeclock-fields">
+  dialog.innerHTML = `<h2>${card?.locked ? "Flag for payroll review" : card ? "Correct a shift" : "Add missing time"}</h2><form class="timeclock-fields">
     ${workerOptions ? `<label>Worker <select name="worker" required>${workerOptions}</select></label>` : ""}
     ${!card ? `<label>Work location <select name="location" required>${locationOptions}</select></label>` : ""}
   ${card ? `<p class="sub">Recorded time · ${esc(timeLocal(card.started, card.zone))} to ${esc(timeLocal(card.ended, card.zone))} · ${esc(card.zone)}</p>` : ""}
@@ -204,7 +204,8 @@ function timeEntry({card, locationOptions = "", workerOptions = "", jobs = [], m
     button.disabled = true;
     try {
       await timeApi(management ? "manual" : "request", {...data, card:card?.id,
-        worker:card?.worker ?? timeNumber(data.worker), location:timeNumber(data.location), revision:card?.revision});
+        worker:card?.worker ?? timeNumber(data.worker), location:timeNumber(data.location), revision:card?.revision,
+        payroll_review:payrollReview});
       dialog.close();
       await onSave();
     } catch (error) {
@@ -239,13 +240,16 @@ async function renderMyTimeclock() {
   const data = await timeRead("mine", myTimeRange);
   if (state.tab !== "timeclock-mine" || revision !== myTimeRevision) return;
   const root = $("#view");
-  const {week, pay_period:period} = data;
+  const {week, range:shown, view, pay_period:period} = data;
+  const byPeriod = view === "period";
+  const unit = byPeriod ? "pay period" : "week";
   const clockAction = data.actions.includes("in") ? "Clock in" : data.actions.includes("out") ? "Clock out" : "Open Timeclock";
   const range = selected => `${dateLabel(selected.start_day, "short")} – ${dateLabel(selected.end_day, "short")}`;
   const money = value => financeMoney(Number(value), period.currency);
   const rateUnits = {hour:"per hour",period:"per pay period",annual:"per year",job:"per job"};
   const rates = period?.rates.map(rate => `${financeMoney(Number(rate.amount), rate.currency)} ${rateUnits[rate.unit]}`).join(" · ");
-  const printParams = new URLSearchParams({week:week.start_day, ...(period ? {period:period.start_day} : {})});
+  const printParams = new URLSearchParams({date:myTimeRange.date || shown.start_day, view});
+  if (!byPeriod) printParams.set("week", week.start_day);
   const print = "/api/timeclock/print?" + printParams.toString();
   root.innerHTML = pageHeading("My Timeclock") +
     timePanel("Current shift", `<p><strong>${esc(data.worker)}</strong> · ${esc(timeStatuses[data.status])}
@@ -254,40 +258,51 @@ async function renderMyTimeclock() {
       ${data.started && data.locations.some(loc => loc.id !== data.open_location) && data.status !== "on_break" ?
         `<label>Transfer to <select id="my-time-location">${timeOptions(data.locations.filter(loc => loc.id !== data.open_location))}</select></label>
         <button id="my-time-transfer">Transfer active shift</button>` : ""}</div>`) +
-    timePanel("Weekly timesheet", `<div class="bar">
-      <button type="button" class="secondary" data-my-week="${esc(week.previous)}" ${week.previous ? "" : "disabled"}>Previous week</button>
-      <strong>${esc(range(week))}</strong>
-      <button type="button" class="secondary" data-my-week="${esc(week.next)}" ${week.next ? "" : "disabled"}>Next week</button>
-      ${myTimeRange.week ? '<button type="button" class="secondary" id="my-time-current">This week</button>' : ""}
-      <a class="btn secondary" href="${esc(print)}" target="_blank" rel="noopener">Print week</a>
+    timePanel("My timecards", `<div class="bar">
+      <label>View <select id="my-time-mode">${timeMapOptions({week:"Week",period:"Pay period"},view)}</select></label>
+      <button type="button" class="secondary" data-my-date="${esc(shown.previous || "")}" ${shown.previous ? "" : "disabled"}>Previous ${unit}</button>
+      <strong>${esc(range(shown))}</strong>
+      <button type="button" class="secondary" data-my-date="${esc(shown.next || "")}" ${shown.next ? "" : "disabled"}>Next ${unit}</button>
+      <button type="button" class="secondary" id="my-time-current">Current</button>
+      <form class="bar" id="my-time-jump"><label>Jump to date <input type="date" name="date" value="${esc(myTimeRange.date || shown.start_day)}" required></label>
+        <button class="secondary">Go</button></form>
+      ${!byPeriod || period ? `<a class="btn secondary" href="${esc(print)}" target="_blank" rel="noopener">Print ${unit}</a>` : ""}
       <button id="my-missing-time" class="secondary">Request missing time</button></div>
-      ${week.cutoff ? `<p class="sub">Workweek ends ${esc(timeLocal(week.cutoff, data.zone, data.locale))} · ${esc(data.zone)}</p>` : ""}
-      <div class="metric-grid">${metric("Weekly paid hours", timeHours(week.paid))}
-        ${metric("Weekly hours worked", timeHours(week.worked))}</div>` +
+      ${!byPeriod && week.cutoff ? `<p class="sub">Workweek ends ${esc(timeLocal(week.cutoff, data.zone, data.locale))} · ${esc(data.zone)}</p>` : ""}
+      ${byPeriod && !period ? '<p class="sub">No pay period covers the selected date.</p>' : ""}
+      <div class="metric-grid">${metric("Paid hours", timeHours(shown.paid))}
+        ${metric("Hours worked", timeHours(shown.worked))}</div>` +
       timeTable(["Location", "Start", "End", "Paid breaks", "Unpaid breaks", "Paid hours", "Status", "Actions"], data.cards.map(card => [
         esc(card.location_name), esc(timeLocal(card.visible_start, card.zone)), esc(timeLocal(card.visible_end, card.zone)),
         timeHours(card.paid_break), timeHours(card.unpaid_break), timeHours(card.paid), esc(timeCardState(card)),
-        `<button data-my-correction="${card.id}">Request correction</button> <button data-time-history="${card.id}">History</button>`
+        `<button data-my-correction="${card.id}">${card.locked ? "Flag for payroll review" : "Request correction"}</button> <button data-time-history="${card.id}">History</button>`
       ]), "No timecards yet.")) +
     timePanel("Pay period", period ? `<div class="bar">
-      ${data.periods.length > 1 ? `<label>Pay period <select id="my-time-period">${data.periods.map(p => timeOption(p.start_day,range(p),period.start_day)).join("")}</select></label>`
-        : `<strong>${esc(range(period))}</strong>`}
-      <a class="btn secondary" href="${esc(print)}&amp;scope=period" target="_blank" rel="noopener">Print pay period</a></div>
+      <strong>${esc(range(period))}</strong></div>
       <div class="metric-grid">${metric("Pay period paid hours", timeHours(period.paid))}
         ${metric("Pay rate", esc(rates || "Unavailable"))}
         ${metric("Estimated gross earnings", esc(period.earnings == null ? "Unavailable" : money(period.earnings)))}</div>
       <p class="sub">${esc(period.earnings_note || "Estimate before overtime, taxes, and deductions.")}</p>`
       : '<p class="sub">No pay period is set for this week.</p>') +
     timePanel("My correction requests", timeTable(["Start", "End", "Reason", "Status", "Review note"], data.corrections.map(item => [
-      esc(timeLocal(item.started)), esc(timeLocal(item.ended)), esc(item.reason), esc(item.status), esc(item.review_note)]), "No correction requests."));
+      esc(timeLocal(item.started)), esc(timeLocal(item.ended)), esc(item.reason), esc(item.status.replaceAll("_"," ")), esc(item.review_note)]), "No correction requests in this range.") +
+      `<div class="bar"><button data-corrections-page="${data.corrections_page - 1}" ${data.corrections_page > 1 ? "" : "disabled"}>Newer requests</button>
+      <button data-corrections-page="${data.corrections_page + 1}" ${data.more_corrections ? "" : "disabled"}>Older requests</button></div>`);
   $("#my-clock").onclick = () => $("#open-timeclock").click();
   function navigate(next) {
     myTimeRange = next;
     renderMyTimeclock().catch(error => toast(error.message, false));
   }
-  for (const button of root.querySelectorAll("[data-my-week]")) button.onclick = () => navigate({week:button.dataset.myWeek});
-  $("#my-time-current")?.addEventListener("click", () => navigate({}));
-  $("#my-time-period")?.addEventListener("change", event => navigate({...myTimeRange, period:event.target.value}));
+  for (const button of root.querySelectorAll("[data-my-date]")) button.onclick = () =>
+    navigate({view, date:button.dataset.myDate});
+  $("#my-time-current").onclick = () => navigate({view});
+  $("#my-time-mode").onchange = event => navigate({view:event.target.value, ...(myTimeRange.date ? {date:myTimeRange.date} : {})});
+  $("#my-time-jump").onsubmit = event => {
+    event.preventDefault();
+    navigate({view, date:event.target.elements.date.value});
+  };
+  for (const button of root.querySelectorAll("[data-corrections-page]")) button.onclick = () =>
+    navigate({...myTimeRange, corrections_page:button.dataset.correctionsPage});
   $("#my-time-transfer")?.addEventListener("click", async event => {
     event.currentTarget.disabled = true;
     try {
@@ -298,7 +313,7 @@ async function renderMyTimeclock() {
       if ($("#my-time-transfer")) $("#my-time-transfer").disabled = false;
     }
   });
-  const edit = card => timeEntry({card, jobs:data.jobs,
+  const edit = card => timeEntry({card, jobs:data.jobs, payrollReview:true,
     locationOptions:timeOptions(data.locations, data.active), onSave:renderMyTimeclock});
   $("#my-missing-time").onclick = () => edit();
   root.querySelectorAll("[data-my-correction]").forEach(button => {
@@ -364,7 +379,7 @@ function timeReviewList(data) {
   ]),"No timecard exceptions in this range.")) +
     timePanel("Correction requests", timeTable(["Worker","Location","Requested time","Reason","Action"],data.corrections.map(item => [
     esc(item.name),esc(item.location_name),esc(timeLocal(item.started,data.zone) + " – " + timeLocal(item.ended,data.zone)),
-    esc(item.reason), `<button data-time-apply="${item.id}">Apply</button> <button data-time-return="${item.id}">Return</button>`
+    esc(item.reason), `<button data-time-apply="${item.id}" data-closed="${item.status === "payroll_review"}">${item.status === "payroll_review" ? "Acknowledge payroll flag" : "Apply"}</button> <button data-time-return="${item.id}">Return</button>`
   ]),"No pending correction requests."));
 }
 
@@ -458,7 +473,8 @@ async function renderTimeclockDashboard() {
   };
   for (const button of root.querySelectorAll("[data-time-apply],[data-time-return]")) button.onclick = async () => {
     const apply = Boolean(button.dataset.timeApply);
-    const note = apply ? "" : window.prompt("Enter a reason for returning this request.");
+    const note = apply && button.dataset.closed !== "true" ? "" : window.prompt(
+      apply ? "Describe how payroll will address this discrepancy." : "Enter a reason for returning this request.");
     if (note === null) return;
     button.disabled = true;
     try {

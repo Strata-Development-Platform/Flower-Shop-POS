@@ -31,6 +31,7 @@ const WORKSPACES = {
   "driver-stops": ["dispatch", "Dispatch", "My delivery stops"],
   collections: ["counter", "Counter", "Collect account payment"],
   "branch-closeout": ["ledger", "Ledger", "Branch collections"],
+  payroll: ["timeclock", "Time & Payroll", "Payroll"],
   "timeclock-dashboard": ["timeclock", "Time & Payroll", "Timeclock Dashboard"],
   "timeclock-mine": ["timeclock", "Time & Payroll", "My Timeclock"],
 };

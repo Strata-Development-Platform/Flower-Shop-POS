@@ -30,3 +30,5 @@ python3 -m venv .venv
 ```
 
 Card and other tenders are recorded in the POS after the amount is handled externally. See the feature guide for integration limits and the differences between practice and public demo modes.
+
+See [Payroll and timecard history](docs/payroll.md) for setup and processing.

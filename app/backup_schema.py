@@ -63,3 +63,10 @@ OPTIONAL = {
         id INTEGER PRIMARY KEY CHECK (id=1), mime TEXT NOT NULL, data BLOB NOT NULL
     )""",
 }
+
+if __package__:
+    from .payroll import SCHEMA as PAYROLL_SCHEMA
+else:
+    from payroll import SCHEMA as PAYROLL_SCHEMA
+
+OPTIONAL.update(PAYROLL_SCHEMA)

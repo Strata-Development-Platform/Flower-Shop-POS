@@ -48,7 +48,8 @@ def install(pos):
             display = staff.display_preferences(con, u.id)
             registers = [dict(row) for row in con.execute("SELECT id,name FROM registers WHERE location_id=? AND active=1 ORDER BY id", (u.location,))]
         permissions = sorted(permission for permission in set().union(*staff.ROLE_PERMISSIONS.values(), staff.EXTRA_PERMISSIONS)
-                             if u.allows(permission))
+                             if u.allows(permission) or permission in staff.PAYROLL_PERMISSIONS
+                             and any(permission in grants for grants in u.grants.values()))
         return {"name": u.name, "admin": u.admin, "owner": u.company_role == "owner", "location": u.location,
                 "locations": locations, "register": u.register, "registers": registers, "permissions": permissions, "company_reports": u.admin or u.company_role == "bookkeeper",
                 "display": display}
@@ -168,6 +169,12 @@ def install(pos):
                     return error("Use your personal account settings to change your password.", 403)
                 if (company == "admin" or existing and existing["company_role"] == "admin") and user().company_role != "owner":
                     return error("Only the owner can manage administrator accounts.", 403)
+                if user().company_role != "owner":
+                    old_payroll = {(row[0], row[1]) for row in con.execute(
+                        "SELECT location_id,grant_name FROM staff_locations WHERE staff_id=?", (target,))
+                        if row[1] in staff.PAYROLL_PERMISSIONS}
+                    if old_payroll != {grant for grant in validated if grant[1] in staff.PAYROLL_PERMISSIONS}:
+                        return error("Only the owner can change payroll access.", 403)
                 available = {row[0] for row in con.execute("SELECT id FROM locations WHERE active=1")}
                 if any(location not in available for location, _ in validated):
                     raise ValueError("Choose an active location.")

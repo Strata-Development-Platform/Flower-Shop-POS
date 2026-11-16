@@ -22,8 +22,9 @@ ROLE_PERMISSIONS = {
     "bookkeeper": {"reports"},
     "timeclock_only": {"time_self"},
 }
+PAYROLL_PERMISSIONS = {"payroll_view", "payroll_prepare", "payroll_approve", "payroll_export", "payroll_reconcile"}
 EXTRA_PERMISSIONS = {"events", "account_history", "collect", "balance_review", "refund_collection", "write_off",
-                     "time_self", "time_approve"}
+                     "time_self", "time_approve"} | PAYROLL_PERMISSIONS
 CURRENT = ContextVar("pos_staff", default=None)
 PASSWORDS = PasswordHasher()
 BOOTSTRAP_USERNAME = "admin"
@@ -317,7 +318,7 @@ ROUTES = {
     "validate_address": "approvals", "set_draft": "approvals",
     "deliveries_day": "dispatch", "deliveries_month": "dispatch",
     "report_mileage": "reports",
-    "timeclock_request": "authenticated", "payment_type_choices": "authenticated",
+    "timeclock_request": "authenticated", "payroll": "authenticated", "payment_type_choices": "authenticated",
     "delivery_charge_lookup": "sell", "shortcuts_all": "sell", "order_designer_choices": "sell",
     "standing_orders_list": "standing", "standing_orders_create": "standing",
     "standing_orders_update": "standing", "standing_orders_delete": "standing",

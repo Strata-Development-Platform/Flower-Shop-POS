@@ -82,6 +82,11 @@ SCHEMA = (
 def migrate(db):
     for sql in SCHEMA:
         db.execute(sql)
+    if __package__:
+        from . import payroll
+    else:
+        import payroll
+    payroll.migrate(db)
 
 
 def break_policy(db):
@@ -232,11 +237,17 @@ def period_times(period, schedule):
     return midnight(day(period["start_day"]), schedule["zone"]), midnight(day(period["end_day"]) + timedelta(days=1), schedule["zone"])
 
 
-def require_open(db, schedule, start, end):
+def closed_overlap(db, schedule, start, end):
     for period in rows(db, "SELECT * FROM time_periods WHERE schedule=? AND closed IS NOT NULL", (schedule["id"],)):
         a, b = period_times(period, schedule)
         if start < b and end > a:
-            raise TimeError("This time overlaps a closed pay period. Reopen the period to make a correction.", 409)
+            return True
+    return False
+
+
+def require_open(db, schedule, start, end):
+    if closed_overlap(db, schedule, start, end):
+        raise TimeError("This time overlaps a closed pay period. Reopen the period to make a correction.", 409)
 
 
 def overlaps(db, worker, start, end, except_card=None):

@@ -9,6 +9,8 @@ const staffRoles = {
   events: "Event proposals", account_history: "Company customer history",
   collect: "Collect house-account payments", balance_review: "Verify receivable balances",
   refund_collection: "Record refunds on account payments", write_off: "Post invoice write-offs",
+  payroll_view: "View payroll and wages", payroll_prepare: "Prepare payroll", payroll_approve: "Approve payroll",
+  payroll_export: "Download payroll files", payroll_reconcile: "Record provider results",
   timeclock_only: "Timeclock Only", time_self: "Use Timeclock", time_approve: "Review branch timecards",
 };
 const tabPermissions = {
@@ -20,7 +22,7 @@ const tabPermissions = {
   "event-galleries": "admin", search: "orders", settings: "admin", "staff-admin": "admin", "delivery-log-admin": "admin",
   "branch-settings": "branch_settings", production: "production", "driver-stops": "drive",
   collections: "accountActions", "branch-closeout": "reports", "timeclock-dashboard": "time_approve",
-  "timeclock-mine": "time_self", profile: "any",
+  "timeclock-mine": "time_self", payroll: "payroll_view", profile: "any",
 };
 
 function mayOpen(tab) {
@@ -190,9 +192,14 @@ async function renderStaffAdmin() {
     const editable = row?.company_role !== "owner" && (row?.company_role !== "admin" || activeStaff.owner);
     for (const field of form.elements) field.disabled = !editable;
     $("#staff-grants").innerHTML = locations.filter(loc => loc.active).map(loc => `<fieldset><legend>${esc(loc.name)}</legend>
-      <div class="bar">${[...roles, ...extras].map(role => `<label><input type="checkbox" data-role="${esc(role)}" data-location="${loc.id}"
+      <div class="bar">${[...roles, ...extras.filter(role => !role.startsWith("payroll_"))].map(role => `<label><input type="checkbox" data-role="${esc(role)}" data-location="${loc.id}"
       ${row?.grants.some(g => g.location_id === loc.id && g.grant_name === role) ? "checked" : ""} ${editable ? "" : "disabled"}>
-      ${esc(staffRoles[role] || role)}</label>`).join("")}</div></fieldset>`).join("");
+      ${esc(staffRoles[role] || role)}</label>`).join("")}</div>
+      <details><summary>Payroll access</summary><div class="bar">${extras.filter(role => role.startsWith("payroll_")).map(role => `
+        <label><input type="checkbox" data-role="${esc(role)}" data-location="${loc.id}"
+        ${row?.grants.some(g => g.location_id === loc.id && g.grant_name === role) ? "checked" : ""}
+        ${editable && activeStaff.owner ? "" : "disabled"}> ${esc(staffRoles[role])}</label>`).join("")}</div></details>
+      </fieldset>`).join("");
   };
   pick.onchange = showGrants;
   showGrants();
