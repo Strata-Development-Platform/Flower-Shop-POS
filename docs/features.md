@@ -19,7 +19,7 @@ Menu items vary with staff permissions. Select your active location and register
 4. Review merchandise, discounts, delivery or wire-out charges, tax, tips, and any configured credit-card fee. Manager permission controls discounts and delivery overrides. From an authorized order detail, update a pickup schedule with **Save pickup schedule**.
 5. Choose whether to record a payment, charge an eligible house account on Net 30, or save the supported unpaid workflow. Review the quoted total before saving. When checkout sends an initial receipt, retries reuse the same checkout or print reference.
 
-The status selector supports routine production and fulfillment updates. Manager permissions apply to corrections, voids, cancellation, and reopening. Financially active orders cannot become drafts or be permanently deleted. Eligible fully refunded POS orders can be canceled. Permanent deletion is admin-only for eligible unpaid orders and retains a deletion audit entry.
+The status selector supports routine production and fulfillment updates. Manager permissions apply to corrections, voids, cancellation, and reopening. Orders with recorded payments stay in the accounting ledger. Admins can use **Delete order** to remove an eligible, fully refunded order from the order list, search, and fulfillment. An eligible unpaid order can still be permanently deleted by an admin.
 
 ### Delivery and mobile proof
 
@@ -56,9 +56,9 @@ Use proposal attachments for reference images, captions, and client-visible sele
 
 ### Refunds and adjustments
 
-For checkout, return the funds through the original tender, open the order, and select **Record checkout refund**. Choose the payment, enter the amount and reason, and confirm. For a house-account collection, use invoice adjustments. Select the specific allocation and review any proportional fee and tax refund. Write-offs require the matching permission and documented reason. Amount limits and replay checks apply.
+Open the order and choose **Issue refund**. Select a checkout payment or house-account collection, review the amount including any fees and tax, and return the funds through the original tender. Enter a reason and record the refund. When a staff member opens this action, an owner or administrator signs in to approve that refund. Staff continue using their own POS session. Write-offs and adjustments in Accounting have their own permissions.
 
-A fully refunded POS order can be canceled after review. Branch closeout and payment-type reports keep positive and negative tender on the dates they were posted. Archived payments that lack reliable links or supporting records need accounting review before changes. A credit memo or email-receipt follow-up note is an internal record. It does not issue a refund or send email by itself.
+An administrator can remove an eligible order after all of its recorded payments are refunded. Branch closeout and payment-type reports keep positive and negative tender on the dates they were posted. Archived payments that lack reliable links or supporting records need accounting review before changes. A credit memo or email-receipt follow-up note is an internal record. It does not issue a refund or send email by itself.
 
 ### Accounting reports
 

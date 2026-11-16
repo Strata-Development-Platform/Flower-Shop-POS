@@ -21,38 +21,99 @@ class FinancialOrderSafetyTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM orders WHERE entity_id=1").fetchone()[0], 1)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class CheckoutRefundWorkflowTest(unittest.TestCase):
-    def test_partial_and_full_refund_preserve_tender_after_cancellation(self):
+    def test_admin_approval_and_full_refund_allow_removal_with_accounting_history(self):
         fixture = test_locations.LocationTest("runTest")
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         owner = fixture.owner
+        cashier, cashier_id, _ = fixture.add_staff("refund-cashier", [(1, "sales")])
         order = fixture.post(owner, "/api/orders", {
             "items": [{"name": "Refund fixture", "price": "10"}],
             "payment": {"method": "cash", "amount": "10.70"},
         })
         eid = order["entity_id"]
         url = f"/api/order/{eid}"
-        payment = fixture.get(owner, url)["checkout_refundable"][0]
+        payment = fixture.get(cashier, url)["checkout_refundable"][0]
+        self.assertFalse(fixture.get(owner, url)["can_delete"])
         fixture.post(owner, url + "/draft", {"is_draft": True}, 409)
         body = {"payment_id": payment["id"], "cents": 400, "reason": "Returned to customer",
                 "request_key": "refund-partial-fixture"}
-        first = fixture.post(owner, url + "/refund", body)
+        fixture.post(cashier, url + "/refund", body, 403)
+        fixture.post(cashier, url + "/refund", {**body, "admin": {
+            "username": "refund-cashier", "password": "staff permanent password"}}, 401)
+        approved = cashier.post(url + "/refund", json={**body, "admin": {
+            "username": "admin", "password": "owner password long"}})
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.assertNotIn("set-cookie", approved.headers)
+        self.assertFalse(fixture.get(cashier, "/api/staff/session")["admin"])
+        fixture.get(cashier, "/api/admin/staff", 403)
+        first = approved.json()
+        with sqlite3.connect(fixture.main.DB) as db:
+            self.assertEqual(db.execute("""SELECT a.username FROM checkout_refunds r JOIN staff_accounts a
+                ON a.id=r.staff_id WHERE r.id=?""", (first["id"],)).fetchone()[0], "admin")
+            self.assertIn(str(cashier_id), db.execute(
+                "SELECT new FROM audit_log WHERE field='checkout_refund' ORDER BY id DESC LIMIT 1").fetchone()[0])
+        self.assertEqual(owner.request("DELETE", url, json={"confirmed": True}).status_code, 409)
         self.assertEqual(fixture.post(owner, url + "/refund", body)["id"], first["id"])
         fixture.post(owner, url + "/refund", {**body, "cents": 401}, 409)
         fixture.post(owner, url + "/status", {"status": "Cancelled"}, 409)
         fixture.post(owner, url + "/refund", {**body, "cents": 671, "request_key": "refund-over-fixture"}, 409)
         full = {**body, "cents": 670, "request_key": "refund-remainder-fixture"}
         fixture.post(owner, url + "/refund", full)
-        fixture.post(owner, url + "/status", {"status": "Cancelled"})
+        self.assertTrue(fixture.get(owner, url)["can_delete"])
+        self.assertEqual(cashier.request("DELETE", url, json={"confirmed": True}).status_code, 403)
+        deleted = owner.request("DELETE", url, json={"confirmed": True})
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertTrue(deleted.json()["retained_for_accounting"])
+        self.assertEqual(owner.request("DELETE", url, json={"confirmed": True}).status_code, 200)
+        self.assertTrue(fixture.get(owner, url)["removed"])
+        self.assertEqual(cashier.get(url).status_code, 404)
+        fixture.post(owner, url + "/status", {"status": "Order Received"}, 403)
         self.assertTrue(fixture.post(owner, url + "/refund", full)["replayed"])
-        self.assertEqual(owner.request("DELETE", url, json={"confirmed": True}).status_code, 409)
+        self.assertNotIn(eid, [row["entity_id"] for row in fixture.get(owner, "/api/orders")["rows"]])
+        self.assertNotIn(eid, [row["entity_id"] for row in fixture.get(cashier, "/api/search?q=" + order["increment_id"])["orders"]])
+        with sqlite3.connect(fixture.main.DB) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (eid,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
         closeout = fixture.get(owner, "/api/collections")
         self.assertEqual(closeout["total_amount"], 0)
         self.assertCountEqual(
             [(row["activity"], row["cents"]) for row in closeout["rows"]],
             [("Checkout payment", 1070), ("Checkout refund", -400), ("Checkout refund", -670)])
+
+
+    def test_order_refunds_include_house_account_collections(self):
+        fixture = test_locations.LocationTest("runTest")
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        owner = fixture.owner
+        order = fixture.post(owner, "/api/orders", {
+            "items": [{"name": "House refund fixture", "price": "20"}], "delivery_charge": "0",
+            "new_customer": {"name": "House refund buyer"}, "charge_to_house_account": True,
+        })
+        eid = order["entity_id"]
+        url = f"/api/order/{eid}"
+        collection = fixture.post(owner, f"/api/collections/{eid}", {
+            "request_key": "order-house-collection", "method": "cash", "amount": "10",
+        })["collection_id"]
+        detail = fixture.get(owner, url)
+        self.assertEqual(detail["refund_collections"][0]["id"], collection)
+        self.assertEqual(detail["refund_collections"][0]["remaining_cents"], 1000)
+        refund = {"kind": "collection", "payment_id": collection, "cents": 1000,
+                  "expected_refund_cents": 1000, "reason": "Returned house account payment",
+                  "request_key": "order-house-refund"}
+        fixture.post(owner, url + "/refund", {**refund, "expected_refund_cents": 999}, 409)
+        first = fixture.post(owner, url + "/refund", refund)
+        self.assertEqual(fixture.post(owner, url + "/refund", refund)["id"], first["id"])
+        deleted = owner.request("DELETE", url, json={"confirmed": True})
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        self.assertTrue(fixture.post(owner, url + "/refund", refund)["replayed"])
+        self.assertEqual(fixture.get(owner, "/api/collections")["total_amount"], 0)
+        with sqlite3.connect(fixture.main.DB) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM invoice_adjustments WHERE entity_id=?", (eid,)).fetchone()[0], 1)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

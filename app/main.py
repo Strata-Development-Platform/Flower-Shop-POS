@@ -21,6 +21,7 @@ import sqlite3
 import time
 from collections import Counter
 from contextlib import asynccontextmanager, closing, suppress
+from dataclasses import replace
 from datetime import datetime, timezone
 from decimal import DecimalException
 from pathlib import Path
@@ -293,8 +294,11 @@ def authorize_request(request, user):
             if action in {"collect_invoice", "invoice_for_collection"}:
                 return user.location is not None and (user.allows("collect") or
                     action == "invoice_for_collection" and staff.authorized(user, "invoice_adjustment"))
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and action not in {"record_checkout_refund", "delete_order"}:
+                if order_refunds.removed(con, eid):
+                    return False
             if action == "record_checkout_refund":
-                permission = "refund_collection"
+                permission = "orders"
             if action in {"collection_adjustments", "adjust_invoice"}:
                 return staff.authorized(user, permission)
             location = record_location(con, "orders", field, "entity_id", eid)
@@ -736,7 +740,7 @@ async def api_orders(request: Request):
            "CASE WHEN source = 'clone' THEN COALESCE(pos_cents(grand_total),pos_cents(base_grand_total)) "
            "ELSE COALESCE(pos_cents(base_grand_total),pos_cents(grand_total)) END / 100.0 AS grand_total, "
            "selling_location_id, fulfillment_location_id, payment_method_print, has_invoice, has_ticket, has_workorder, source "
-           "FROM orders WHERE 1=1")
+           "FROM orders WHERE 1=1 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)")
     args = []
     if branch_id() is not None:
         sql += " AND coalesce(selling_location_id,1)=?"
@@ -818,8 +822,10 @@ def order_detail(eid):
     try:
         con.execute("BEGIN")
         o = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
-        if o is None:
-            return JSONResponse({"error": "not found"}, 404)
+        user = staff.CURRENT.get()
+        removed = o is not None and order_refunds.removed(con, eid)
+        if o is None or removed and not (user and user.admin):
+            return JSONResponse({"error": "Order not found."}, 404)
         out = dict(o)
         out[order_ticket.ACK_FIELD] = order_ticket.saved_acknowledgment(con, eid)
         ledger = financials.OrderLedger(con, entity_id=eid)
@@ -863,12 +869,20 @@ def order_detail(eid):
             "SELECT ts,kind,text,actor,source FROM notes WHERE entity_id=? ORDER BY source<>'archive',id", (eid,))]
         out["payments"] = [{**row, "method_label": payment_types.label(con, row["method"])} for row in con.execute(
             "SELECT method,amount,raw,note FROM payments WHERE entity_id=? ORDER BY id", (eid,))]
-        user = staff.CURRENT.get()
         out["checkout_refundable"] = []
-        if user and user.location and user.register and user.allows("refund_collection") and not financials.is_cancelled(o["status"], o["detail_status"]):
+        out["removed"] = removed
+        out["can_delete"] = bool(user and user.admin and not removed and (
+            not has_recorded_financial_activity(con, eid) or order_refunds.can_cancel(con, o)))
+        out["refund_collections"] = []
+        if (user and user.location and user.register and not removed and not o["is_draft"]
+                and not financials.is_cancelled(o["status"], o["detail_status"])):
             out["checkout_refundable"] = [
                 {**row, "label": payment_types.label(con, row["method"])}
                 for row in order_refunds.refundable(con, eid, user.location)
+            ]
+            out["refund_collections"] = [
+                {**row, "label": payment_types.label(con, row["method"])}
+                for row in order_refunds.refundable_collections(con, eid, user.location)
             ]
         out["addresses"] = [dict(r) for r in con.execute(
             "SELECT kind,raw,street,city,state,zip FROM addresses WHERE owner_kind='order' AND owner_id=?",
@@ -1643,7 +1657,8 @@ async def create_order(request: Request):
                         user.id, branch_id(), user.register, payload_hash):
                     return JSONResponse({"error": "This checkout reference is already in use."}, 409)
                 result = json.loads(saved["response"])
-                if not con.execute("SELECT 1 FROM orders WHERE entity_id=?", (result["entity_id"],)).fetchone():
+                if (not con.execute("SELECT 1 FROM orders WHERE entity_id=?", (result["entity_id"],)).fetchone()
+                        or order_refunds.removed(con, result["entity_id"])):
                     return JSONResponse({"error": "This checkout belongs to a deleted order. Start a new order."}, 409)
                 return result
         try:
@@ -1832,34 +1847,75 @@ async def record_checkout_refund(eid: int, request: Request):
     if denied := await guard(request):
         return denied
     body = await json_object(request)
-    user = staff.CURRENT.get()
-    if user.location is None or user.register is None:
-        return JSONResponse({"error": "Select the collecting location and a register."}, 403)
+    operator = staff.CURRENT.get()
+    if operator.location is None or operator.register is None:
+        return JSONResponse({"error": "Select the collecting location and an active register."}, 403)
+    credentials = body.pop("admin", None)
+    approved = None
+    if not operator.admin:
+        if not isinstance(credentials, dict):
+            return JSONResponse({"error": "An administrator must sign in to approve this refund."}, 403)
+        if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
+            return JSONResponse({"error": "Too many sign-in attempts. Try again later."}, 429)
+        approved = await run_in_threadpool(verify_staff_credentials, credentials.get("username"),
+                                            credentials.get("password"))
+        credentials.clear()
+        if not approved or approved["company_role"] not in {"owner", "admin"} or approved["must_change_password"]:
+            await asyncio.sleep(1.5)
+            return JSONResponse({"error": "Enter valid administrator credentials."}, 401)
+    return await run_in_threadpool(save_order_refund, eid, operator, request.cookies.get(COOKIE), body, approved)
+
+
+def save_order_refund(eid, operator, token, body, approved):
+    kind = body.get("kind", "checkout")
+    if kind not in ("checkout", "collection"):
+        return JSONResponse({"error": "Choose a supported refund type."}, 400)
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
+        session = staff.session(con, token)
+        if (not session or session.must_change_password or not session.allows("orders")
+                or (session.id, session.location, session.register) != (operator.id, operator.location, operator.register)):
+            return JSONResponse({"error": "Your POS session changed. Open the order again."}, 409)
         order = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
         if order is None:
             return JSONResponse({"error": "Order not found."}, 404)
+        if (order["selling_location_id"] or 1) != operator.location:
+            return JSONResponse({"error": "Switch to the order’s selling location."}, 403)
+        identity = approved["id"] if approved else operator.id
+        current = con.execute("""SELECT id,username,name,password_hash,company_role,must_change_password
+                                 FROM staff_accounts WHERE id=? AND active=1""", (identity,)).fetchone()
+        if (not current or current["company_role"] not in {"owner", "admin"} or current["must_change_password"]
+                or approved and current["password_hash"] != approved["password_hash"]):
+            return JSONResponse({"error": "Administrator approval expired. Sign in again."}, 403)
+        authorizer = replace(operator, id=current["id"], username=current["username"], name=current["name"],
+                             company_role=current["company_role"])
+        actor = f"staff:{authorizer.id}:{authorizer.username}"
         key, amount = body.get("request_key"), body.get("cents")
-        retry = isinstance(key, str) and con.execute(
-            "SELECT 1 FROM checkout_refunds WHERE request_key=?", (key,)).fetchone()
-        if not retry and (order["is_draft"] or financials.is_cancelled(order["status"], order["detail_status"])):
+        table = "invoice_adjustments" if kind == "collection" else "checkout_refunds"
+        retry = isinstance(key, str) and con.execute(f"SELECT 1 FROM {table} WHERE request_key=?", (key,)).fetchone()
+        if not retry and (order["is_draft"] or financials.is_cancelled(order["status"], order["detail_status"])
+                          or order_refunds.removed(con, eid)):
             return JSONResponse({"error": "Refunds require an active posted order."}, 409)
         try:
-            limit = read_settings(con, location=user.location).get("manager_refund_limit")
-            cap = None if user.admin or not limit else financials.cents(order_pricing.amount(limit, "Manager refund limit"))
-            refund_id, replayed = order_refunds.record(
-                con, eid, user, key, body.get("payment_id"), amount, body.get("reason"), now_iso(), cap)
-        except PermissionError as exc:
-            return JSONResponse({"error": str(exc)}, 403)
+            if kind == "collection":
+                if not retry:
+                    invoice = receivables.Receivables(con, financials.OrderLedger(con, entity_id=eid)).invoice(eid)
+                    if not invoice or invoice["open_balance"] is None:
+                        return JSONResponse({"error": "Verify the invoice balance in Accounting first."}, 409)
+                refund_id, replayed = order_refunds.record_collection(con, eid, authorizer, body, now_iso())
+            else:
+                refund_id, replayed = order_refunds.record(
+                    con, eid, authorizer, key, body.get("payment_id"), amount, body.get("reason"), now_iso())
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 409)
         if not replayed:
-            con.execute("UPDATE orders SET total_refunded=(coalesce(round(total_refunded*100),0)+?)/100.0 WHERE entity_id=?",
-                        (amount, eid))
-            audit(con, "orders", eid, "checkout_refund", None, json.dumps({"id": refund_id, "cents": amount,
-                  "reason": body["reason"].strip()}))
-            save_version(con, eid, staff.actor(), "checkout_refund")
+            if kind == "checkout":
+                con.execute("UPDATE orders SET total_refunded=(coalesce(round(total_refunded*100),0)+?)/100.0 WHERE entity_id=?",
+                            (amount, eid))
+            audit(con, "orders", eid, f"{kind}_refund", None, json.dumps({
+                "id": refund_id, "cents": amount, "reason": body["reason"].strip(), "requested_by": operator.id,
+            }), actor=actor)
+            save_version(con, eid, actor, f"{kind}_refund")
         return {"ok": True, "id": refund_id, "replayed": replayed}
 
 
@@ -1888,7 +1944,7 @@ async def delete_order(eid: int, request: Request):
         body = None
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
-        order = con.execute("SELECT increment_id,customer_id,selling_location_id FROM orders WHERE entity_id=?",
+        order = con.execute("SELECT * FROM orders WHERE entity_id=?",
                             (eid,)).fetchone()
         if order is None:
             return JSONResponse({"error": "Order not found."}, 404)
@@ -1896,8 +1952,17 @@ async def delete_order(eid: int, request: Request):
             return JSONResponse({"error": "Switch to the order’s selling location."}, 403)
         if not isinstance(body, dict) or body.get("confirmed") is not True:
             return JSONResponse({"error": "Confirm permanent order deletion."}, 400)
+        if order_refunds.removed(con, eid):
+            return {"ok": True, "retained_for_accounting": True}
         if has_recorded_financial_activity(con, eid):
-            return JSONResponse({"error": "This order has recorded financial activity and cannot be deleted. Reconcile it through accounting."}, 409)
+            if not order_refunds.can_cancel(con, order):
+                return JSONResponse({"error": "Refund all recorded payments before deleting this order. Review imported or unresolved activity in Accounting."}, 409)
+            con.execute("INSERT INTO refunded_order_removals VALUES (?,?,?)",
+                        (eid, now_iso(), staff.CURRENT.get().id))
+            con.execute("UPDATE orders SET detail_status='Cancelled' WHERE entity_id=?", (eid,))
+            audit(con, "orders", eid, "delete_after_refund", order["detail_status"], "Cancelled")
+            save_version(con, eid, staff.actor(), "delete_after_refund")
+            return {"ok": True, "retained_for_accounting": True}
 
         # Preserve allocated numbers and keep archive imports from restoring deleted orders.
         order_numbers.advance_sequences(con)
@@ -2438,6 +2503,7 @@ async def global_search(request: Request):
             """SELECT entity_id, increment_id, detail_status, created_at, source, grand_total,
                       substr(card_message,1,80) AS snippet
                FROM orders WHERE (increment_id LIKE ? OR customer_name LIKE ? OR card_message LIKE ?)
+                 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
                  AND (? IS NULL OR coalesce(selling_location_id,1)=?)
                ORDER BY created_at DESC LIMIT 20""", (like, like, like, branch_id(), branch_id()))]
         customers = [dict(r) for r in con.execute(
@@ -2604,6 +2670,7 @@ async def deliveries_day(request: Request):
                       card_message, source, {delivery_draft_column(con)} AS is_draft
                FROM orders
                WHERE {DELIVERY_DAY_SQL} = ?{fulfill}{scope}
+                 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
                ORDER BY entity_id""", (date, location) if scope else (date,))]
         origins = {loc: directions_origin(con, loc) for loc in {row["fulfillment_location_id"] for row in rows}}
         origin = directions_origin(con, location) if location else None
@@ -2696,6 +2763,7 @@ async def report_occasion_reminders(request: Request):
                       detail_status, grand_total
                FROM orders
                WHERE event_reminder_status = 1
+                 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
                  AND delivery_date IS NOT NULL
                  AND date(delivery_date) >= date('now', ?)
                  AND date(delivery_date) <= date('now', ?)

@@ -7,6 +7,12 @@ else:
     from financials import cents
 
 
+REMOVAL_SCHEMA = """CREATE TABLE IF NOT EXISTS refunded_order_removals (
+    entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id),
+    removed_at TEXT NOT NULL, staff_id INTEGER NOT NULL REFERENCES staff_accounts(id)
+)"""
+
+
 def migrate(db):
     db.execute("""CREATE TABLE IF NOT EXISTS checkout_refunds (
         id INTEGER PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
@@ -18,6 +24,18 @@ def migrate(db):
         reason TEXT NOT NULL, posted_at TEXT NOT NULL
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS checkout_refunds_payment ON checkout_refunds(payment_id)")
+    db.execute(REMOVAL_SCHEMA)
+
+
+def removed(db, eid):
+    return db.execute("SELECT 1 FROM refunded_order_removals WHERE entity_id=?", (eid,)).fetchone() is not None
+
+
+def validate_request(key, payment_id, amount, reason):
+    if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key)
+            or type(payment_id) is not int or type(amount) is not int or amount <= 0
+            or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500):
+        raise ValueError("Choose a payment, a positive refund amount, and a reason.")
 
 
 def refundable(db, eid, location):
@@ -32,11 +50,8 @@ def refundable(db, eid, location):
     """, (eid, location))]
 
 
-def record(db, eid, user, key, payment_id, amount, reason, posted_at, limit=None):
-    if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key)
-            or type(payment_id) is not int or type(amount) is not int or amount <= 0
-            or not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500):
-        raise ValueError("Choose a payment, a positive refund amount, and a reason.")
+def record(db, eid, user, key, payment_id, amount, reason, posted_at):
+    validate_request(key, payment_id, amount, reason)
     identity = (payment_id, user.location, user.register, user.id, amount, reason.strip())
     previous = db.execute("""SELECT r.*, p.entity_id FROM checkout_refunds r
                               JOIN payments p ON p.id=r.payment_id WHERE request_key=?""", (key,)).fetchone()
@@ -48,15 +63,53 @@ def record(db, eid, user, key, payment_id, amount, reason, posted_at, limit=None
     available = next((row for row in refundable(db, eid, user.location) if row["id"] == payment_id), None)
     if not available or amount > available["remaining_cents"]:
         raise ValueError("Refund exceeds the remaining payment at this location.")
-    if limit is not None:
-        refunded = db.execute("SELECT coalesce(sum(cents),0) FROM checkout_refunds WHERE payment_id=?",
-                              (payment_id,)).fetchone()[0]
-        if refunded + amount > limit:
-            raise PermissionError("This refund exceeds the manager limit.")
     row = db.execute("""INSERT INTO checkout_refunds
         (request_key,payment_id,location_id,register_id,staff_id,cents,reason,posted_at)
         VALUES (?,?,?,?,?,?,?,?)""", (key, *identity, posted_at))
     return row.lastrowid, False
+
+
+def refundable_collections(db, eid, location):
+    return [dict(row) for row in db.execute("""
+        SELECT c.id,c.method,c.cents,c.fee_cents,c.fee_tax_cents,
+               c.cents-coalesce(sum(a.cents),0) AS remaining_cents,
+               coalesce(sum(a.fee_cents),0) AS refunded_fee_cents,
+               coalesce(sum(a.fee_tax_cents),0) AS refunded_tax_cents
+        FROM invoice_collections c LEFT JOIN invoice_adjustments a ON a.collection_id=c.id
+        WHERE c.entity_id=? AND c.location_id=?
+        GROUP BY c.id HAVING remaining_cents>0 ORDER BY c.id
+    """, (eid, location))]
+
+
+def collection_fees(payment, amount, refunded, refunded_fee, refunded_tax):
+    if refunded + amount > payment["cents"]:
+        raise ValueError("Refund exceeds the remaining collection.")
+    fee = (refunded + amount) * payment["fee_cents"] // payment["cents"] - refunded_fee
+    tax = (refunded + amount) * payment["fee_tax_cents"] // payment["cents"] - refunded_tax
+    return fee, tax
+
+
+def record_collection(db, eid, user, body, posted_at):
+    key, payment_id, amount, reason = (body.get(field) for field in ("request_key", "payment_id", "cents", "reason"))
+    validate_request(key, payment_id, amount, reason)
+    identity = (eid, payment_id, user.location, user.register, user.id, "refund", amount, reason.strip())
+    if previous := db.execute("SELECT * FROM invoice_adjustments WHERE request_key=?", (key,)).fetchone():
+        fields = ("entity_id", "collection_id", "location_id", "register_id", "staff_id", "kind", "cents", "reason")
+        if tuple(previous[field] for field in fields) != identity or body.get("expected_refund_cents") != (
+                amount + previous["fee_cents"] + previous["fee_tax_cents"]):
+            raise ValueError("This refund reference is already in use.")
+        return previous["id"], True
+    payment = next((row for row in refundable_collections(db, eid, user.location) if row["id"] == payment_id), None)
+    if payment is None:
+        raise ValueError("Choose a collection with a refundable balance at this location.")
+    fee, tax = collection_fees(payment, amount, payment["cents"] - payment["remaining_cents"],
+                               payment["refunded_fee_cents"], payment["refunded_tax_cents"])
+    if body.get("expected_refund_cents") != amount + fee + tax:
+        raise ValueError("Review the updated refund total, including card fees and tax.")
+    record_id = db.execute("""INSERT INTO invoice_adjustments
+        (request_key,entity_id,collection_id,location_id,register_id,staff_id,kind,cents,reason,posted_at,fee_cents,fee_tax_cents)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""", (key, *identity, posted_at, fee, tax)).lastrowid
+    return record_id, False
 
 
 def can_cancel(db, order):

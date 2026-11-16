@@ -641,7 +641,7 @@ class LocationTest(unittest.TestCase):
         with patch.object(self.main.receipt_printing, "send") as send:
             self.assertTrue(self.post(collector, receipt, {})["already_sent"])
             send.assert_not_called()
-        self.assertEqual(self.owner.request("DELETE", first_url, json={"confirmed": True}).status_code, 409)
+        self.assertTrue(self.get(self.owner, first_url)["can_delete"])
         self.post(self.owner, first_url + "/status", {"status": "In Progress"})
         payment = {"method": "check", "amount": "34.20"}
         due = self.post(collector, endpoint + "/quote", payment)

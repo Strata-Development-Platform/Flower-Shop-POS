@@ -11,8 +11,10 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from . import order_refunds
     from . import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
 else:
+    import order_refunds
     import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
 
 
@@ -860,10 +862,10 @@ def register_collections(app, pos, data, user, audit):
                     refunded, refunded_fee, refunded_tax = con.execute("""SELECT coalesce(sum(cents),0),
                         coalesce(sum(fee_cents),0),coalesce(sum(fee_tax_cents),0) FROM invoice_adjustments WHERE collection_id=?""",
                         (collection_id,)).fetchone()
-                    if refunded + amount > payment["cents"]:
-                        return error("Refund exceeds the remaining collection.", 409)
-                    fee_refund = (refunded + amount) * payment["fee_cents"] // payment["cents"] - refunded_fee
-                    tax_refund = (refunded + amount) * payment["fee_tax_cents"] // payment["cents"] - refunded_tax
+                    try:
+                        fee_refund, tax_refund = order_refunds.collection_fees(payment, amount, refunded, refunded_fee, refunded_tax)
+                    except ValueError as exc:
+                        return error(str(exc), 409)
                     if payment["account_request_key"] and payment["fee_cents"] and body.get("expected_refund_cents") != amount + fee_refund + tax_refund:
                         return error("Review the refund amount, including its card fee and tax.", 409)
                     limit = pos.read_settings(con, location=u.location).get("manager_refund_limit")
