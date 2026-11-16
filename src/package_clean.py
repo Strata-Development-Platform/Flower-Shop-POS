@@ -3,7 +3,9 @@ import argparse
 from pathlib import Path, PurePosixPath
 import re
 from tempfile import NamedTemporaryFile
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+
+from app.stage_print_connector import FILENAME, validate
 
 MANIFEST = Path("src/clean_release_files.txt")
 REQUIRED = {"app/main.py", "install.py", "install.sh", "requirements.txt",
@@ -32,9 +34,11 @@ def release_paths(root):
     return sorted(paths)
 
 
-def build(root, output):
+def build(root, output, print_connector=None):
     root, output = Path(root).resolve(), Path(output).absolute()
     paths = release_paths(root)
+    if print_connector is not None:
+        validate(print_connector)
     with NamedTemporaryFile(dir=output.parent, prefix=".pos-release-", suffix=".zip") as staging:
         with ZipFile(staging, "w") as archive:
             for name in paths:
@@ -45,14 +49,17 @@ def build(root, output):
                 entry.create_system = 3  # Unix permissions for ZIP extractors.
                 entry.external_attr = (0o100755 if name == "install.sh" else 0o100644) << 16
                 archive.writestr(entry, data, compress_type=ZIP_DEFLATED)
+            if print_connector is not None:
+                archive.write(print_connector, f"app/downloads/{FILENAME}", compress_type=ZIP_STORED)
         staging.flush()
         output.hardlink_to(staging.name)
-    return len(paths)
+    return len(paths) + int(print_connector is not None)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", help="Reviewed source checkout")
     parser.add_argument("output", help="New ZIP path")
+    parser.add_argument("--print-connector", type=Path, help="Bundle the verified Windows connector ZIP")
     args = parser.parse_args()
-    print(f"Packaged {build(args.source, args.output)} reviewed files.")
+    print(f"Packaged {build(args.source, args.output, args.print_connector)} files.")

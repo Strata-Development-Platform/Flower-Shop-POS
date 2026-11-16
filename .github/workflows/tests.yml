@@ -17,14 +17,29 @@ jobs:
           node --check app/static/app.js
           node --check app/static/backup.js
           node --check app/static/terminal-print.js
-      - name: Build clean distribution
+  clean-distribution:
+    needs: [test, windows-connector]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: flower-shop-pos-windows-print-connector
+          path: ${{ runner.temp }}
+      - name: Build clean distribution with the Windows print connector
         run: |
-          python -m src.package_clean . "$RUNNER_TEMP/flower-shop-pos.zip"
+          python -m src.package_clean . "$RUNNER_TEMP/flower-shop-pos.zip" \
+            --print-connector "$RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip"
           python -m zipfile -t "$RUNNER_TEMP/flower-shop-pos.zip"
           unzip -q "$RUNNER_TEMP/flower-shop-pos.zip" -d "$RUNNER_TEMP/unpacked"
           "$RUNNER_TEMP/unpacked/install.sh" "$RUNNER_TEMP/practice" --mode sample
           test -x "$RUNNER_TEMP/practice/run-pos"
           test -x "$RUNNER_TEMP/practice/app/install.sh"
+          cmp "$RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip" \
+            "$RUNNER_TEMP/practice/app/app/downloads/Flower-Shop-POS-Print-Connector.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: flower-shop-pos-clean

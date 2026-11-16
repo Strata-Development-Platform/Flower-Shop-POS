@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
+from app.stage_print_connector import FILENAME, REQUIRED as CONNECTOR_FILES
 from src.package_clean import MANIFEST, REQUIRED, build
 
 
@@ -21,6 +22,23 @@ class CleanPackageTest(unittest.TestCase):
             with ZipFile(target) as archive:
                 self.assertEqual(set(archive.namelist()), REQUIRED | {"app/static/site.js"})
                 self.assertEqual(archive.getinfo("install.sh").external_attr >> 16, 0o100755)
+            connector = Path(temp) / "connector.zip"
+            with ZipFile(connector, "w") as archive:
+                archive.writestr("Install.cmd", "incomplete")
+            with self.assertRaisesRegex(ValueError, "missing required connector files"):
+                build(root, Path(temp) / "invalid-connector.zip", connector)
+            self.assertFalse((Path(temp) / "invalid-connector.zip").exists())
+
+            with ZipFile(connector, "w") as archive:
+                for name in CONNECTOR_FILES:
+                    archive.writestr(name, "connector fixture")
+            installed = Path(temp) / "with-connector.zip"
+            build(root, installed, connector)
+            bundled = f"app/downloads/{FILENAME}"
+            with ZipFile(installed) as archive:
+                self.assertEqual(set(archive.namelist()), REQUIRED | {"app/static/site.js", bundled})
+                self.assertEqual(archive.read(bundled), connector.read_bytes())
+
             (root / "app/static/site.js").write_bytes(b"SQLite format 3\0private record")
             with self.assertRaises(ValueError):
                 build(root, Path(temp) / "bad.zip")

@@ -23,7 +23,7 @@ Download and extract the clean ZIP from a successful repository build. From the 
 
 If your ZIP extractor drops executable permissions, run `sh ./install.sh /srv/flower-pos/practice --mode sample`.
 
-The installation destination must be new and its parent must exist. The installer creates a virtual environment, installs the pinned dependencies, initializes SQLite, and creates a private session key. For offline installation, pass `--wheelhouse /path/to/wheels` with the matching dependencies for your server. To make the Windows connector available in **Settings → Printing**, pass `--print-connector /path/to/Flower-Shop-POS-Print-Connector.zip` using the Windows ZIP from the same GitHub Actions build. For a repeatable restart, run the same `run-pos` command against the same volume.
+The installation destination must be new and its parent must exist. The installer creates a virtual environment, installs the pinned dependencies, initializes SQLite, and creates a private session key. For offline installation, pass `--wheelhouse /path/to/wheels` with the matching dependencies for your server. The GitHub Actions distribution includes the Windows installer for **Settings → Printing**. To add it to a source-only install or supply a specific build, pass `--print-connector /path/to/Flower-Shop-POS-Print-Connector.zip`. For a repeatable restart, run the same `run-pos` command against the same volume.
 
 In clean or sample mode, open `/setup/network`. Use `admin` and the temporary password in `data/initial-password`. Choose the network mode, sign in, and set your permanent password. The app removes the temporary password file after rotation. Use HTTP only on the intended local network during private testing.
 
@@ -55,4 +55,4 @@ The installer refuses to overwrite an existing directory. Keep each independent 
 
 ## Clean package and printing
 
-From a reviewed checkout, run `python3 -m src.package_clean . /tmp/flower-shop-pos.zip`. The explicit source list omits private archives, runtime databases and credentials. GitHub Actions also scans and builds this archive. See [Windows terminal printing](terminal-printing.md) to build and stage the optional Windows installer.
+From a reviewed checkout, run `python3 -m src.package_clean . /tmp/flower-shop-pos.zip`. The explicit source list omits private archives, runtime databases and credentials. GitHub Actions scans the source and bundles the Windows installer from the same build. See [Windows terminal printing](terminal-printing.md) to build and stage the optional Windows installer.
