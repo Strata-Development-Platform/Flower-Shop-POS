@@ -1306,8 +1306,7 @@ async def print_view(eid: int, view: str, request: Request):
                             headers={"Cache-Control": "private, no-store"})
     if view not in _PRINT_VIEWS:
         return JSONResponse({"error": "view must be invoice|workorder|ticket"}, 400)
-    print_format = request.query_params.get("format")
-    archived = print_format != "current" if view == "ticket" else print_format == "original"
+    archived = request.query_params.get("format") == "original"
     path = None
     archived_directions = ""
     if archived:

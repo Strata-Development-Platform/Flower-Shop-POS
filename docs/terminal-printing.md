@@ -16,7 +16,7 @@ To return to the ordinary workflow, open **Settings → Printing** and click **U
 
 ## Card layout and lettering
 
-The sympathy acknowledgment contains the sender's information. In **Settings → Printing → Order tickets**, set the enclosure message's font, maximum point size, and Regular or Bold weight. The message is centered horizontally and vertically inside the card. Long messages shrink to fit. Save the settings before opening the alignment test.
+The current ticket prints the sender's information on the sympathy acknowledgment. Use **Print ticket** for that layout. **Original ticket** opens the stored historical copy with its original layout and content. In **Settings → Printing → Order tickets**, set the enclosure message's font, maximum point size, and Regular or Bold weight. The message is centered horizontally and vertically inside the card. Long messages shrink to fit. Save the settings before opening the alignment test.
 
 ## Pilot checklist
 

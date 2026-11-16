@@ -1003,7 +1003,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       `<a class="btn" target="_blank" rel="noopener" href="/print/${eid}/${view}${view === "ticket" ? "?format=current" : ""}">${label}</a>`).join(" ");
   const originalPrints = [["invoice", "Original invoice"], ["workorder", "Original work order"], ["ticket", "Original ticket"]]
     .filter(([view]) => pi[view] && (view === "invoice" || !o.fulfillment_location_id || o.fulfillment_location_id === 1))
-    .map(([view, label]) => `<a class="btn secondary" target="_blank" rel="noopener" href="/print/${eid}/${view}${view === "ticket" ? "" : "?format=original"}">${label}</a>`).join(" ");
+    .map(([view, label]) => `<a class="btn secondary" target="_blank" rel="noopener" href="/print/${eid}/${view}?format=original">${label}</a>`).join(" ");
   const canPrintReceipt = financial?.included && ["Invoice", "Credit", "Account payment"].includes(financial.kind);
   const browserReceipt = canPrintReceipt
     ? `<a class="btn secondary" target="_blank" rel="noopener" href="/print/${eid}/receipt">Receipt / PDF</a>` : "";
