@@ -20,6 +20,7 @@ class CleanPackageTest(unittest.TestCase):
             build(root, target)
             with ZipFile(target) as archive:
                 self.assertEqual(set(archive.namelist()), REQUIRED | {"app/static/site.js"})
+                self.assertEqual(archive.getinfo("install.sh").external_attr >> 16, 0o100755)
             (root / "app/static/site.js").write_bytes(b"SQLite format 3\0private record")
             with self.assertRaises(ValueError):
                 build(root, Path(temp) / "bad.zip")

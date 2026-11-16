@@ -46,6 +46,7 @@ def install(target, mode, wheelhouse=None, print_connector=None):
             file = code / path
             file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, file)
+        (code / "install.sh").chmod(0o755)
         if print_connector:
             stage(print_connector, code / "app")
         venv.EnvBuilder(with_pip=True).create(target / ".venv")
@@ -73,7 +74,7 @@ def private_open(path, flags):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="install.sh", description=__doc__)
     parser.add_argument("directory", type=Path, help="New installation directory. Its parent must exist.")
     parser.add_argument("--mode", choices=["clean", "sample", "demo"], default="clean")
     parser.add_argument("--wheelhouse", type=Path, help="Install offline from a directory of Python wheels")

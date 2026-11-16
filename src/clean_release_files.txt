@@ -70,6 +70,7 @@ docs/features.md
 docs/sample-data.md
 docs/terminal-printing.md
 install.py
+install.sh
 print-connector/FlowerShopPrintConnector.csproj
 print-connector/Install.cmd
 print-connector/Program.cs

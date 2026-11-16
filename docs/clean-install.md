@@ -17,9 +17,11 @@ Use Linux with Python 3.12 or newer, the Python `venv` module, and an unprivileg
 Download and extract the clean ZIP from a successful repository build. From the extracted directory, run:
 
 ```sh
-python3 install.py /srv/flower-pos/practice --mode sample
+./install.sh /srv/flower-pos/practice --mode sample
 /srv/flower-pos/practice/run-pos
 ```
+
+If your ZIP extractor drops executable permissions, run `sh ./install.sh /srv/flower-pos/practice --mode sample`.
 
 The installation destination must be new and its parent must exist. The installer creates a virtual environment, installs the pinned dependencies, initializes SQLite, and creates a private session key. For offline installation, pass `--wheelhouse /path/to/wheels` with the matching dependencies for your server. To make the Windows connector available in **Settings → Printing**, pass `--print-connector /path/to/Flower-Shop-POS-Print-Connector.zip` using the Windows ZIP from the same GitHub Actions build. For a repeatable restart, run the same `run-pos` command against the same volume.
 

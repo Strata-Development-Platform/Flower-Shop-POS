@@ -23,7 +23,7 @@ To return to the ordinary workflow, open **Settings → Printing** and click **U
 
 ## Build and deploy to a test POS
 
-The POS adds the printing tables automatically on startup. Download the Windows connector artifact from the same GitHub Actions build as the clean POS ZIP. For a fresh POS installation, pass `--print-connector /absolute/path/Flower-Shop-POS-Print-Connector.zip` to `install.py`. For an existing installation, change to the directory containing the installed copy of `install.py` and run:
+The POS adds the printing tables automatically on startup. Download the Windows connector artifact from the same GitHub Actions build as the clean POS ZIP. For a fresh POS installation, pass `--print-connector /absolute/path/Flower-Shop-POS-Print-Connector.zip` to `./install.sh`. For an existing installation, change to the directory containing the installed copy of `install.sh` and run:
 
 ```sh
 python3 -m app.stage_print_connector /absolute/path/Flower-Shop-POS-Print-Connector.zip

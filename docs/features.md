@@ -80,7 +80,7 @@ Use the report date filters and drill down from order links. Financial reports c
 
 ### Imported data and vendor invoices
 
-Authorized users can view stored imported vendor invoice records separately from customer sales. The installation never includes a shop archive. Historical imports require existing order references and shop-approved mapping. For existing mapped records, change to the directory containing the installed copy of `install.py` and use the installation's Python interpreter to preview changes:
+Authorized users can view stored imported vendor invoice records separately from customer sales. The installation never includes a shop archive. Historical imports require existing order references and shop-approved mapping. For existing mapped records, change to the directory containing the installed copy of `install.sh` and use the installation's Python interpreter to preview changes:
 
 ```sh
 ../.venv/bin/python -m src.import_payment_activity ../data/pos.sqlite /private/payments.csv --from YYYY-MM-DD --through YYYY-MM-DD
