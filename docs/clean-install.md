@@ -43,6 +43,12 @@ Restoring business records signs staff out and preserves sign-in credentials and
 
 Use SQLite's online backup operation, which includes committed WAL changes. For example, save a backup at a new private path by opening `data/pos.sqlite` with SQLite and running `.backup '/private/backups/pos-YYYY-MM-DD.sqlite'`. Store a separate protected backup of the session key, credential files, configuration and uploaded assets. Check that `PRAGMA integrity_check;` returns `ok` on the backup.
 
+### Import Garden Gate shop data
+
+Install in `clean` mode and complete first sign-in. In Garden Gate, choose **Flower Shop POS product** in the backup screen or use its SQLite export command to create the migration ZIP. Open **Settings → Backup & restore** in the receiving POS, preview the ZIP, and choose which categories to replace. Business records keep linked orders, customers, payments, fees, staff references, and archived originals together.
+
+Sign back in with the receiving administrator's password. Review order counts, closeout totals, house-account balances, and original documents before going live. New staff identities start inactive. Set up staff access, integration credentials, and terminal pairing on the receiving installation. Store the migration ZIP in a protected location.
+
 To upgrade, rehearse the new code against a disposable backup first. Verify staff sign-in, order entry, payments, closeout, and printing. Pause live writers, take a fresh backup, and point the tested release at the persistent data. The application applies additive schema updates on first use. For recovery, rehearse the previous release against the pre-upgrade copy. Reconcile any payments or orders recorded since the backup before switching live traffic.
 
 The installer refuses to overwrite an existing directory. Keep each independent shop in its own installation.

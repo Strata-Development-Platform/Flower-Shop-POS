@@ -38,7 +38,7 @@ import gzip
 import io
 from zipfile import ZipFile
 import json
-from app import main, staff
+from app import backup_schema, main, staff
 from contextlib import closing
 main.PRINTS.mkdir()
 (main.PRINTS / "9-invoice.html.gz").write_bytes(gzip.compress(b'<link href="print.css"><p>Sample original print</p>'))
@@ -47,6 +47,9 @@ img = (main.APP / "static" / "flowers" / "counter.webp").read_bytes()
 assert client.post("/api/settings/shop-logo", content=img).status_code == 200
 with closing(main.get_rw()) as db, db:
     db.execute("UPDATE orders SET source='archive' WHERE entity_id=9")
+    db.execute(backup_schema.OPTIONAL["imported_customer_ids"])
+    db.execute("INSERT INTO imported_customer_ids SELECT 301, min(customer_id) FROM customers")
+    db.execute("INSERT INTO pos_users(entity_id,name,timeclock_pincode) VALUES (20,'Imported worker','legacy-pin')")
     worker = staff.new_session(db, 102, 600)
     db.execute("UPDATE settings SET value='Backup shop' WHERE key='shop_name'")
 headers = {"Cookie": f"pos_session={worker}"}
@@ -68,6 +71,7 @@ with ZipFile(io.BytesIO(full.content)) as zipped:
     assert "data/terminal_print_devices.jsonl" not in zipped.namelist()
     assert b"argon2" not in zipped.read("data/staff_accounts.jsonl")
     assert b"access_mode" not in zipped.read("data/settings.jsonl")
+    assert b"legacy-pin" not in zipped.read("data/pos_users.jsonl")
 Path("full.zip").write_bytes(full.content)
 Path("catalog.zip").write_bytes(catalog.content)
 '''
@@ -130,6 +134,8 @@ with closing(main.get_db()) as db:
     assert db.execute("PRAGMA foreign_key_check").fetchone() is None
     assert db.execute("SELECT count(*) FROM orders").fetchone()[0] == 9
     assert db.execute("SELECT count(*) FROM imported_payment_activity").fetchone()[0] == 2
+    assert db.execute("SELECT source_id FROM imported_customer_ids").fetchone()[0] == 301
+    assert db.execute("SELECT timeclock_pincode FROM pos_users WHERE entity_id=20").fetchone()[0] is None
     assert db.execute("SELECT next FROM seq WHERE name='invoice_collection_id'").fetchone()[0] == 999
     assert db.execute("SELECT username FROM staff_accounts WHERE id=102").fetchone()[0] == "local-only"
     workers = db.execute("SELECT s.active, s.password_hash FROM time_profiles p JOIN staff_accounts s ON p.worker=s.id").fetchall()
