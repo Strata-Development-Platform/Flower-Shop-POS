@@ -1,0 +1,32 @@
+# Flower Shop POS
+
+Flower Shop POS is a browser-based sales and operations application for florists, maintained by Strata Development Platform. It covers taking orders, production, delivery, events, customer accounts, accounting, printing, and staff timekeeping.
+
+## Install
+
+Download the clean ZIP from a successful [GitHub Actions build](https://github.com/Strata-Development-Platform/Flower-Shop-POS/actions), extract it, and install on Linux with Python 3.12 or newer:
+
+```sh
+python3 install.py ~/flower-shop-practice --mode sample
+~/flower-shop-practice/run-pos
+```
+
+From the server itself, open `http://127.0.0.1:8000/setup/network`. Use the temporary admin password noted by the installer. Choose `--mode clean` for an empty business or `--mode demo` for a separate, read-only HTTPS demo.
+
+- [Installation, deployment, backup, and recovery](docs/clean-install.md)
+- [Feature and workflow guide](docs/features.md)
+- [Practice scenarios and sample records](docs/sample-data.md)
+- [Windows printing and supported paper formats](docs/terminal-printing.md)
+
+One installation serves one business with one or more locations. For independent businesses, give each its own installation and database.
+
+## Development
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt httpx
+.venv/bin/python -m unittest discover -s tests
+.venv/bin/python -m src.package_clean . /tmp/flower-shop-pos.zip
+```
+
+Card and other tenders are recorded in the POS after the amount is handled externally. See the feature guide for integration limits and the differences between practice and public demo modes.
