@@ -863,6 +863,100 @@ function orderText(value, field, fallback) {
     ${permissions("approvals") ? `<button type="button" class="text-button" data-edit-order-text="${field}">${labels[field]}</button>` : ""}
     </div>`;
 }
+function issueOrderRefund(order, onRecorded) {
+  const payments = [
+    ...(order.checkout_refundable || []).map(row => ({...row, kind:"checkout"})),
+    ...(order.refund_collections || []).map(row => ({...row, kind:"collection"})),
+  ];
+  const dialog = document.createElement("dialog");
+  dialog.className = "timeclock-entry";
+  dialog.setAttribute("aria-labelledby", "issue-refund-title");
+  dialog.innerHTML = `<h2 id="issue-refund-title">Issue refund · ${esc(order.increment_id)}</h2>
+    ${payments.length ? `<form class="timeclock-fields" autocomplete="off">
+      <label>Payment <select name="payment">${payments.map((row, index) => `<option value="${index}">
+        ${esc(row.label)} · ${money(row.remaining_cents / 100)} available${row.kind === "collection" ? " · House account" : ""}
+      </option>`).join("")}</select></label>
+      <label>Refund amount <input name="amount" type="number" min="0.01" step="0.01" required></label>
+      <p data-refund-total></p>
+      <label>Reason <textarea name="reason" maxlength="500" required></textarea></label>
+      ${activeStaff.admin ? "" : `<fieldset><legend>Administrator approval</legend>
+        <label>Administrator username <input name="admin_username" autocomplete="off" maxlength="100" required></label>
+        <label>Administrator password <input name="admin_password" type="password" autocomplete="off" maxlength="256" required></label>
+      </fieldset>`}
+      <label><input name="returned" type="checkbox" required> Confirm the refund has been returned to the customer.</label>
+      <p class="sub">For card payments, issue the refund through your card processor before confirming.</p>
+      <p role="alert" data-refund-error></p>
+      <div class="bar"><button type="submit">Record refund</button>
+        <button type="button" class="secondary" data-close-refund>Cancel</button></div></form>`
+     : `<p>${order.removed ? "This order was removed after the refund." :
+       (activeStaff.register == null ? "Select the order’s selling location and an active register." :
+         "There is no refundable payment at this register. Review payments from other locations or imported payments in Accounting.")}</p>
+       <button type="button" data-close-refund>Close</button>`}`;
+  document.body.append(dialog);
+  dialog.addEventListener("close", () => dialog.remove(), {once:true});
+  dialog.querySelector("[data-close-refund]").onclick = () => dialog.close();
+  const form = dialog.querySelector("form");
+  if (!form) { dialog.showModal(); return; }
+
+  const fields = form.elements;
+  const selected = () => payments[Number(fields.payment.value)];
+  const amount = () => Math.round(Number(fields.amount.value) * 100);
+  const total = (payment, cents) => {
+    if (payment.kind !== "collection") return cents;
+    const refunded = BigInt(payment.cents - payment.remaining_cents + cents);
+    const fee = Number(refunded * BigInt(payment.fee_cents) / BigInt(payment.cents)) - payment.refunded_fee_cents;
+    const tax = Number(refunded * BigInt(payment.fee_tax_cents) / BigInt(payment.cents)) - payment.refunded_tax_cents;
+    return cents + fee + tax;
+  };
+  const preview = () => {
+    const payment = selected(), cents = amount();
+    fields.returned.checked = false;
+    dialog.querySelector("[data-refund-total]").textContent = Number.isSafeInteger(cents) && cents > 0 && cents <= payment.remaining_cents
+      ? `Total to return ${money(total(payment, cents) / 100)}` : "";
+  };
+  const selectPayment = () => {
+    const value = (selected().remaining_cents / 100).toFixed(2);
+    fields.amount.max = fields.amount.value = value;
+    preview();
+  };
+  fields.payment.onchange = selectPayment;
+  fields.amount.oninput = preview;
+  selectPayment();
+  let lastRequest;
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const payment = selected(), cents = amount();
+    const feedback = dialog.querySelector("[data-refund-error]");
+    if (!Number.isSafeInteger(cents) || cents <= 0 || cents > payment.remaining_cents || !fields.returned.checked) return;
+    const payload = {kind:payment.kind, payment_id:payment.id, cents, reason:fields.reason.value.trim(),
+      expected_refund_cents:total(payment, cents)};
+    const fingerprint = JSON.stringify(payload);
+    if (lastRequest?.fingerprint !== fingerprint) {
+      lastRequest = {fingerprint, key:crypto.randomUUID ? crypto.randomUUID() :
+        Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("")};
+    }
+    const button = event.submitter || form.querySelector('[type="submit"]');
+    button.disabled = true;
+    try {
+      if (fields.admin_password) {
+        payload.admin = {username:fields.admin_username.value.trim(), password:fields.admin_password.value};
+        fields.admin_password.value = "";
+      }
+      await jpost(`/api/order/${order.entity_id}/refund`, {...payload, request_key:lastRequest.key});
+      dialog.close();
+      toast("Refund recorded.");
+      await onRecorded();
+    } catch (error) {
+      feedback.textContent = error.message;
+      fields.admin_password?.focus();
+    } finally {
+      if (payload.admin) payload.admin.password = "";
+      button.disabled = false;
+    }
+  };
+  dialog.showModal();
+}
+
 async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = null) {
   const tab = state.tab;
   const [o, pi] = await Promise.all([
@@ -939,18 +1033,12 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       <button id="btn-design-notes" class="mini">✎ design notes</button>
       <button id="btn-validate" class="mini" title="Check the order’s postal address fields">Validate address${o.address_validated ? " ✓" : ""}</button>
       <button id="btn-draft" class="mini">${o.is_draft ? "publish draft" : "mark draft"}</button>
-      ${activeStaff.admin ? '<button id="btn-delete-order" type="button" class="mini">Delete order…</button>' : ""}
+      ${!o.removed ? '<button id="btn-issue-refund" type="button" class="mini">Issue refund…</button>' : ""}
+      ${activeStaff.admin && !o.removed ? `<button id="btn-delete-order" type="button" class="mini" ${o.can_delete ? "" :
+        'disabled title="Refund all recorded payments before deleting."'}>Delete order…</button>` : ""}
+      ${o.removed ? '<strong>Removed after refund · retained in Accounting</strong>' : ""}
       <span class="sub" id="depth-state">${[o.credit_memo_note ? "memo: " + o.credit_memo_note : "", o.design_notes ? "design: " + o.design_notes : ""].filter(Boolean).join(" · ")}</span>
     </div>
-    ${o.checkout_refundable?.length ? `<details><summary>Record checkout refund</summary>
-      <form id="checkout-refund" class="bar">
-        <label>Payment <select name="payment_id">
-          ${o.checkout_refundable.map(row => `<option value="${row.id}">${esc(row.label)} · ${money(row.remaining_cents / 100)} available</option>`).join("")}
-        </select></label>
-        <label>Amount <input name="amount" type="number" min="0.01" step="0.01" required></label>
-        <label>Reason <input name="reason" maxlength="500" required></label>
-        <button type="submit">Record refund</button>
-      </form></details>` : ""}
     <div class="cols">
       <section><h3>Sender</h3>${orderText(o.contact_display?.sender ?? o.sender_text, "sender_text", "Sender details unavailable")}</section>
       ${o.pickup_schedule ? "" : `<section><h3>Recipient</h3>${orderText(o.contact_display?.recipient ?? o.recipient_text, "recipient_text", "Recipient details unavailable")}
@@ -997,6 +1085,12 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       <div id="audit" class="sub">Loading audit history…</div></section>
     <section class="sub">Created ${esc(dateTimeLabel(o.created_at, o.source === "clone"))}</section>`;
   $("#back").onclick = goBack;
+  if (o.removed) {
+    for (const control of $("#view").querySelectorAll("button:not(#back), input, select, textarea")) {
+      control.disabled = true;
+    }
+    return;
+  }
   if ($("[data-reconciliation]")) $("[data-reconciliation]").onclick = () => {
     reportState.type = "reconciliation";
     reportState.page = 1;
@@ -1061,39 +1155,10 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       await openOrder(eid, goBack);
     } catch (error) { toast(error.message, false); }
   };
-  const refundForm = $("#checkout-refund");
-  if (refundForm) {
-    let lastRequest;
-    refundForm.onsubmit = async event => {
-      event.preventDefault();
-      const fields = refundForm.elements;
-      const payment = o.checkout_refundable.find(row => row.id === Number(fields.payment_id.value));
-      const cents = Math.round(Number(fields.amount.value) * 100);
-      if (!payment || cents <= 0 || cents > payment.remaining_cents) {
-        toast("Enter an amount within the remaining payment.", false);
-        return;
-      }
-      const payload = {payment_id: payment.id, cents, reason: fields.reason.value.trim()};
-      const fingerprint = JSON.stringify(payload);
-      if (lastRequest?.fingerprint !== fingerprint) {
-        if (!confirm(`Confirm that ${money(cents / 100)} has already been returned to the customer. This only records the refund.`)) return;
-        lastRequest = {fingerprint, key: crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("")};
-      }
-      event.submitter.disabled = true;
-      try {
-        await jpost(`/api/order/${eid}/refund`, {...payload, request_key: lastRequest.key});
-        toast("Refund recorded.");
-        await openOrder(eid, goBack);
-      } catch (err) {
-        toast(err.message, false);
-      } finally {
-        event.submitter.disabled = false;
-      }
-    };
-  }
+  $("#btn-issue-refund")?.addEventListener("click", () => issueOrderRefund(o, () => openOrder(eid, goBack)));
   const deleteOrder = $("#btn-delete-order");
   if (deleteOrder) deleteOrder.onclick = async () => {
-    if (!confirm(`Permanently delete order ${o.increment_id}? Only orders without recorded financial activity can be deleted. This action cannot be undone.`)) return;
+    if (!confirm(`Delete order ${o.increment_id}? Any recorded payments and refunds will stay in Accounting.`)) return;
     deleteOrder.disabled = true;
     try {
       await jpost(`/api/order/${eid}`, {confirmed: true}, "DELETE");
