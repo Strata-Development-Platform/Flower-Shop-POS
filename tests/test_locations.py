@@ -1933,6 +1933,7 @@ class LocationTest(unittest.TestCase):
                 order_type='Phone / Delivery',shipping_addr_raw=? WHERE entity_id=1""",
                 ("55 Fixture Ave & Suite 2\nExample, SC 29115",))
             con.execute("INSERT INTO order_items(entity_id,line_no,name,qty,row_total) VALUES(1,1,'Fixture bouquet',1,'$1,234.50')")
+            self.main.order_ticket.save_acknowledgment(con, 1, "Fixture Sender\n45 Sender Lane")
         grid = self.get(self.owner, "/api/orders?sort=total")
         self.assertEqual(grid["rows"][0]["grand_total"], 1234.50)
         order = self.get(self.owner, "/api/order/1")
@@ -1943,10 +1944,10 @@ class LocationTest(unittest.TestCase):
         prints = Path(self.main.DB).parent / "fixture-prints"
         prints.mkdir()
         with gzip.open(prints / "1-ticket.html.gz", "wt", encoding="utf-8") as file:
-            file.write("<!doctype html><html><body>Original ticket fixture</body></html>")
+            file.write("<!doctype html><html><body>Original ticket fixture — Archived Flower Shop</body></html>")
         with patch.object(self.main, "PRINTS", prints):
-            for suffix, original in (("", True), ("?format=current", False)):
-                with self.subTest(original=original):
+            for suffix, original in (("", False), ("?format=current", False), ("?format=original", True)):
+                with self.subTest(format=suffix or "default"):
                     response = self.owner.get("/print/1/ticket" + suffix)
                     self.assertEqual(response.status_code, 200)
                     url = unescape(response.text.split('id="ticket-directions" href="', 1)[1].split('"', 1)[0])
@@ -1958,8 +1959,14 @@ class LocationTest(unittest.TestCase):
                     self.assertEqual(params["travelmode"], ["driving"])
                     self.assertNotIn("Invoice tax is unknown", response.text)
                     self.assertEqual("Original ticket fixture" in response.text, original)
-                    if not original:
+                    if original:
+                        self.assertIn("Archived Flower Shop", response.text)
+                    else:
                         self.assertIn("$1,234.50", response.text)
+                        acknowledgment = response.text.split('class="panel acknowledgment"', 1)[1].split("</section>", 1)[0]
+                        self.assertIn("Fixture Sender\n45 Sender Lane", acknowledgment)
+                        self.assertNotIn("10 Shop Lane", acknowledgment)
+                        self.assertNotIn("Archived Flower Shop", response.text)
 
     def test_admin_google_keys_are_write_only_and_override_environment(self):
         seller, _, _ = self.add_staff("maps-key-seller", [(1, "sales")])
