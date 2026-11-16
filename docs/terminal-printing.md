@@ -23,13 +23,13 @@ To return to the ordinary workflow, open **Settings → Printing** and click **U
 
 ## Build and deploy to a test POS
 
-The POS adds the printing tables automatically on startup. Download the Windows connector artifact from the same GitHub Actions build as the clean POS ZIP. For a fresh POS installation, pass `--print-connector /absolute/path/Flower-Shop-POS-Print-Connector.zip` to `./install.sh`. For an existing installation, change to the directory containing the installed copy of `install.sh` and run:
+The POS adds the printing tables automatically on startup. The GitHub Actions clean distribution includes the Windows connector, and `./install.sh` stages it automatically. For an existing server, download and extract the Windows connector artifact from the matching GitHub Actions build. From the POS release root, the directory containing `app/main.py`, run:
 
 ```sh
 python3 -m app.stage_print_connector /absolute/path/Flower-Shop-POS-Print-Connector.zip
 ```
 
-This validates the archive and installs it at `app/downloads/Flower-Shop-POS-Print-Connector.zip`, where the administrator download link finds it automatically. The app service account must be able to read that path. For container deployments, include the staged file in the image or mount durable storage at that path. Stage the ZIP in every new release before activation; source-only Git checkouts do not include the built installer. An explicitly configured `POS_PRINT_CONNECTOR_INSTALLER` still overrides this default path.
+This validates the archive and installs it at `app/downloads/Flower-Shop-POS-Print-Connector.zip`, where the administrator download link finds it automatically. The app service account must be able to read that path. For container deployments, include the staged file in the image or mount durable storage at that path. When deploying from a Git checkout, stage the ZIP in each new release before activation. The download uses the staged file on the next request. An explicitly configured `POS_PRINT_CONNECTOR_INSTALLER` still overrides this default path.
 
 From the repository root, build with the .NET 8 SDK:
 
