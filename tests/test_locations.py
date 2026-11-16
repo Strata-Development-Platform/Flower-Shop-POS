@@ -195,6 +195,50 @@ class LocationTest(unittest.TestCase):
         with self.main.get_db() as db:
             self.assertEqual(self.main.receipt_printing.status(db, 1), "uncertain")
 
+    def test_location_time_zone_applies_to_manual_time_and_printed_timecards(self):
+        from app import timeclock_api as clock
+
+        owner = self.owner
+        worker, worker_id, _ = self.add_staff("local-clock", [(self.branch, "time_self")])
+        base = "/api/timeclock/"
+        self.assertEqual(self.get(owner, "/api/staff/session")["time_zone"], "America/New_York")
+        self.post(owner, "/api/staff/location", {"location_id": self.branch})
+        self.post(owner, "/api/location/settings", {"display_time_zone": "Mars/Olympus"}, 400)
+        self.post(owner, "/api/location/settings", {"display_time_zone": "America/Los_Angeles"})
+        self.assertEqual(self.get(worker, "/api/staff/session")["time_zone"], "America/Los_Angeles")
+        self.post(worker, "/api/location/settings", {"display_time_zone": "Pacific/Honolulu"}, 403)
+
+        schedule = self.post(owner, base + "schedule", {
+            "name": "UTC schedule", "employer": "Fixture Florist", "zone": "UTC",
+            "jurisdiction": "US-SC", "currency": "USD", "frequency": "weekly", "anchor": "2026-01-01",
+        })["id"]
+        self.post(owner, base + "profile", {"worker": worker_id, "enabled": True, "schedule": schedule,
+                                          "relationship": "employee", "basis": "hourly"})
+        shift = {"worker": worker_id, "location": self.branch, "display_zone": "America/Los_Angeles",
+                 "started": "2026-11-01T01:10", "ended": "2026-11-01T02:10", "reason": "Local shift"}
+        with patch.object(clock, "time", return_value=1793610000):
+            self.assertIn("occurs twice", self.post(owner, base + "manual", shift, 400)["error"])
+            self.assertIn("does not exist", self.post(owner, base + "manual", {
+                **shift, "started": "2026-03-08T02:30", "ended": "2026-03-08T03:30",
+            }, 400)["error"])
+            self.post(owner, base + "manual", {**shift, "display_zone": "America/New_York"}, 409)
+            saved = self.post(owner, base + "manual", {**shift, "started_occurrence": "first",
+                "breaks": [{"kind": "unpaid", "started": "2026-11-01T01:30", "started_occurrence": "second",
+                            "ended": "2026-11-01T01:40", "ended_occurrence": "second"}]})
+            view = self.get(worker, base + "mine?date=2026-11-01")
+            card = next(c for c in view["cards"] if c["id"] == saved["card"])
+            self.assertEqual((card["zone"], card["display_zone"]), ("UTC", "America/Los_Angeles"))
+            self.assertEqual(card["started"], clock.tc.timestamp("2026-11-01T08:10:00Z"))
+            self.assertEqual((card["ended"] - card["started"], card["unpaid_break"]), (7200, 600))
+            printout = worker.get(base + "print?date=2026-11-01")
+            self.assertEqual(printout.status_code, 200)
+            self.assertIn("01:10 AM PDT", printout.text)
+            self.assertIn("02:10 AM PST", printout.text)
+            review = self.get(owner, "/api/payroll?schedule=" + str(schedule) + "&date=2026-11-01")
+            worker_row = next(row for row in review["captured"]["workers"] if row["worker"] == worker_id)
+            self.assertEqual(worker_row["cards"][0]["display_zone"], "America/Los_Angeles")
+
+
     def test_timeclock_shared_terminal_uses_worker_identity_and_replays_one_punch(self):
         from app import timeclock_api
         owner = self.owner

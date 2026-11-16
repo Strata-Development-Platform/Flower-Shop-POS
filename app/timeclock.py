@@ -145,6 +145,32 @@ def timestamp(value):
         raise TimeError("Enter a date and time with its UTC offset.") from None
 
 
+def correction_timestamp(value, timezone_name, occurrence=None):
+    """Resolve a local clock reading, including repeats and gaps due to daylight saving."""
+    try:
+        parsed = datetime.fromisoformat(value)
+        if not 1900 <= parsed.year <= 2199 or len(value) <= 10:
+            raise ValueError
+    except (ValueError, TypeError):
+        raise TimeError("Enter a date and time for each shift and break.") from None
+    if parsed.tzinfo is not None:
+        return timestamp(value)
+    parsed = parsed.replace(microsecond=0)
+    tz = zone(timezone_name)
+    candidates = set()
+    for fold in (0, 1):
+        seconds = int(parsed.replace(tzinfo=tz, fold=fold).timestamp())
+        if datetime.fromtimestamp(seconds, tz).replace(tzinfo=None) == parsed:
+            candidates.add(seconds)
+    if not candidates:
+        raise TimeError(f"{value} does not exist in {timezone_name}. Choose another time.")
+    if len(candidates) == 1:
+        return candidates.pop()
+    if occurrence not in ("first", "second"):
+        raise TimeError(f"{value} occurs twice in {timezone_name}. Choose the first or second occurrence.")
+    return min(candidates) if occurrence == "first" else max(candidates)
+
+
 def local_time(value, timezone_name):
     return datetime.fromtimestamp(value, zone(timezone_name))
 

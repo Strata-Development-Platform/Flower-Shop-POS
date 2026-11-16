@@ -42,11 +42,12 @@ def profile(db, worker, at=None):
 
 
 def worker_locations(db, worker):
-    return tc.rows(db, """SELECT l.id,l.name FROM locations l WHERE l.active AND EXISTS (
+    locations = tc.rows(db, """SELECT l.id,l.name FROM locations l WHERE l.active AND EXISTS (
         SELECT 1 FROM staff_locations s WHERE s.staff_id=? AND s.location_id=l.id
         AND s.grant_name IN ('time_self','timeclock_only')
         UNION ALL SELECT 1 FROM staff_accounts a WHERE a.id=? AND a.company_role IN ('owner','admin'))
         ORDER BY l.name,l.id""", (worker, worker))
+    return [{**loc, "display_zone": staff.location_time_zone(db, loc["id"])} for loc in locations]
 
 
 def worker_at(db, worker, location):
@@ -91,14 +92,18 @@ def status(db, worker, location, *, allow_transfer=False):
         actions = ["in"]
     return {"status": "on_break" if on_break else "working" if current else "off",
             "started": current["started"] if current else None, "actions": actions,
-            "open_location": current["location"] if current else None}
+            "open_location": current["location"] if current else None,
+            "open_display_zone": staff.location_time_zone(db, current["location"]) if current else None}
 
 
 def punch_receipt(db, worker):
-    return tc.row(db, """SELECT h.action,h.happened AS at,l.name AS location,c.zone
+    result = tc.row(db, """SELECT h.action,h.happened AS at,l.name AS location,c.zone,c.location AS location_id
         FROM time_history h JOIN time_cards c ON c.id=h.card JOIN locations l ON l.id=c.location
         WHERE c.worker=? AND h.action IN ('in','out','break_paid','break_unpaid','break_end','transfer_in')
         ORDER BY h.id DESC LIMIT 1""", (worker,))
+    if result:
+        result["display_zone"] = staff.location_time_zone(db, result.pop("location_id"))
+    return result
 
 
 def allowed_job(db, p, name):
@@ -172,7 +177,8 @@ def get_card(db, cid):
 
 def managing_locations(db, user):
     all_locations = tc.rows(db, "SELECT id,name,active FROM locations ORDER BY name,id")
-    return [loc for loc in all_locations if user.allows("time_approve", loc["id"])]
+    return [{**loc, "display_zone": staff.location_time_zone(db, loc["id"])}
+            for loc in all_locations if user.allows("time_approve", loc["id"])]
 
 
 def review_location(db, user, location):
@@ -192,6 +198,7 @@ def card_view(db, card, now, start=None, stop=None, *, clip=False):
              for _, day, week, a, b, pb, ub in tc.segments({**card, "ended": end}, breaks, schedule,
                                                          card["started"] if start is None else start, end if stop is None else min(end, stop))]
     return {**card, "breaks": breaks, "paid_break": paid_break, "unpaid_break": unpaid,
+            "display_zone": staff.location_time_zone(db, card["location"]),
             "visible_start": a, "visible_end": None if card["ended"] is None and b == now else b,
             "worked": duration - paid_break - unpaid, "paid": duration - unpaid, "daily": daily,
             "issues": tc.card_issues(db, card, now), "is_approved": card["approved"] == card["revision"]}
@@ -215,10 +222,18 @@ def review_card(db, user, data, now):
     return card["id"]
 
 
+def correction_times(data, display_zone):
+    return (tc.correction_timestamp(data.get("started"), display_zone, data.get("started_occurrence")),
+            tc.correction_timestamp(data.get("ended"), display_zone, data.get("ended_occurrence")))
+
+
 def correction_data(db, data, worker, location, now, card=None):
     if card and (card["worker"] != worker or location != card["location"]):
         raise tc.TimeError("A correction must target the original worker and location.", 403)
-    start, end = tc.timestamp(data.get("started")), tc.timestamp(data.get("ended"))
+    display_zone = staff.location_time_zone(db, location)
+    if data.get("display_zone", display_zone) != display_zone:
+        raise tc.TimeError("The work location time zone changed. Refresh and reopen the correction.", 409)
+    start, end = correction_times(data, display_zone)
     if not start < end <= now or end - start > 7 * 86400:
         raise tc.TimeError("Enter a completed shift with an end after its start, within seven days.")
     job = tc.plain(data.get("job", card["job"] if card else ""), "job", optional=True)
@@ -234,7 +249,7 @@ def correction_data(db, data, worker, location, now, card=None):
         for item in breaks:
             if not isinstance(item, dict) or item.get("kind") not in ("paid", "unpaid"):
                 raise tc.TimeError("Choose a paid or unpaid break.")
-            a, b = tc.timestamp(item.get("started")), tc.timestamp(item.get("ended"))
+            a, b = correction_times(item, display_zone)
             if not start <= a <= b <= end or validated and a < validated[-1]["ended"]:
                 raise tc.TimeError("List breaks in start order, within the shift, with no overlapping breaks.")
             validated.append({"kind": item["kind"], "started": a, "ended": b})
@@ -302,6 +317,7 @@ def dashboard(db, user, filters, now):
     periods = tc.rows(db, """SELECT p.*,EXISTS(SELECT 1 FROM time_exports e WHERE e.period=p.id) AS has_export
         FROM time_periods p WHERE p.schedule=? ORDER BY p.start_day DESC""", (sid,)) if sid else []
     tz = schedule["zone"] if schedule else staff.location_settings(db, selection).get("timeclock_zone", "UTC")
+    display_zone = staff.location_time_zone(db, selection if type(selection) is int else user.location)
     today = tc.local_time(now, tz).date()
     today_text = today.isoformat()
     suggestions = tc.previews(schedule, None, now) if schedule else []
@@ -329,10 +345,14 @@ def dashboard(db, user, filters, now):
         (SELECT max(h.happened) FROM time_history h WHERE h.card=c.id) AS last_punch,c.id AS card
         FROM time_cards c JOIN locations l ON l.id=c.location WHERE c.ended IS NULL AND c.location IN ({marks})""", tuple(allowed))
     live_map = {item["worker"]: item for item in live}
-    last_punches = {item["worker"]: item["last_punch"] for item in tc.rows(db, f"""SELECT c.worker,max(h.happened) AS last_punch
-        FROM time_history h JOIN time_cards c ON c.id=h.card WHERE c.location IN ({marks})
-        AND h.action IN ('in','out','break_paid','break_unpaid','break_end','transfer','transfer_in') GROUP BY c.worker""", tuple(allowed))}
-    roster = [{**worker, **live_map.get(worker["worker"], {"last_punch": last_punches.get(worker["worker"])}),
+    last_punches = {item["worker"]: item for item in tc.rows(db, f"""SELECT worker,location,location_name,last_punch FROM (
+        SELECT c.worker,c.location,l.name AS location_name,h.happened AS last_punch,
+               row_number() OVER (PARTITION BY c.worker ORDER BY h.happened DESC,h.id DESC) AS recency
+        FROM time_history h JOIN time_cards c ON c.id=h.card JOIN locations l ON l.id=c.location
+        WHERE c.location IN ({marks})
+          AND h.action IN ('in','out','break_paid','break_unpaid','break_end','transfer','transfer_in')
+        ) WHERE recency=1""", tuple(allowed))}
+    roster = [{**worker, **live_map.get(worker["worker"], last_punches.get(worker["worker"], {"last_punch": None})),
                "status": ("on_break" if live_map[worker["worker"]]["on_break"] else "working")
                if worker["worker"] in live_map else "off"}
               for worker in workers]
@@ -364,7 +384,9 @@ def dashboard(db, user, filters, now):
                          "unresolved": sorted(period_workers[worker] for worker in overdue), "pending_corrections": pending,
                          "missing_rates": sorted(missing_rates(db, period_cards, schedule, period_start, period_end)),
                          "workweek_crosses_period": tc.workweek(schedule, period_end - 1) == tc.workweek(schedule, period_end)}
-    return {"now": now, "zone": tz, "locale": schedule["locale"] if schedule else None,
+    for item in roster + corrections:
+        item["display_zone"] = staff.location_time_zone(db, item["location"]) if item.get("location") else display_zone
+    return {"now": now, "zone": tz, "display_zone": display_zone, "locale": schedule["locale"] if schedule else None,
             "location": selection, "locations": locations, "workers": workers,
             "schedules": schedules, "schedule": sid, "periods": periods, "period": period,
             "from": first.isoformat(), "through": last.isoformat(), "previews": suggestions,
@@ -607,13 +629,16 @@ def my_time(db, user, now, query):
     if not page_text.isascii() or not page_text.isdecimal() or len(page_text) > 7:
         raise tc.TimeError("Choose a valid correction page.")
     page = tc.integer(int(page_text), "correction page", 1, 1_000_000)
-    corrections = tc.rows(db, """SELECT r.id,r.card,r.started,r.ended,r.reason,r.status,r.review_note,r.reviewed_at
+    corrections = tc.rows(db, """SELECT r.id,r.card,r.location,r.started,r.ended,r.reason,r.status,r.review_note,r.reviewed_at
         FROM time_corrections r LEFT JOIN time_cards c ON c.id=r.card
         WHERE r.worker=? AND (r.started<?2 AND r.ended>?3 OR c.started<?2 AND coalesce(c.ended,?2)>?3)
           AND (?4 IS NULL OR r.schedule=?4)
         ORDER BY r.started DESC,r.id DESC LIMIT 26 OFFSET ?5""",
                           (user.id, end, start, schedule["id"] if mode == "period" else None, (page - 1) * 25))
+    for item in corrections:
+        item["display_zone"] = staff.location_time_zone(db, item.pop("location"))
     return {"worker": p["name"], "relationship": p["relationship"], "locations": locations, "active": active,
+            "display_zone": staff.location_time_zone(db, active),
             "now": now, "zone": schedule["zone"], "locale": schedule["locale"], "schedule": schedule["id"],
             "week": week, "range": selected_range, "view": mode,
             "periods": periods, "pay_period": pay_period,
@@ -777,7 +802,8 @@ def dispatch(pos, operation, method, data, user, token, client):
             timezone_name, _ = work_context(db, settings, current.location)
             return {"nonce": nonce, "expires_in": AUTH_SECONDS, "worker": p["name"], "relationship": p["relationship"],
                     "location": db.execute("SELECT name FROM locations WHERE id=?", (current.location,)).fetchone()[0],
-                    "zone": timezone_name, "locale": settings["locale"], **status(db, p["worker"], current.location),
+                    "zone": timezone_name, "display_zone": staff.location_time_zone(db, current.location),
+                    "locale": settings["locale"], **status(db, p["worker"], current.location),
                     "last_punch": punch_receipt(db, p["worker"]),
                     "jobs": tc.rows(db, "SELECT name FROM time_jobs WHERE worker=? AND active ORDER BY name", (p["worker"],))}
     elif operation in ("punch", "cancel"):

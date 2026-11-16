@@ -13,6 +13,12 @@ from hashlib import sha256
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError, InvalidHashError
 
+if __package__:
+    from . import local_time
+else:
+    import local_time
+
+
 ROLE_PERMISSIONS = {
     "manager": {"orders", "sell", "approvals", "dispatch", "production", "reports", "events", "standing", "branch_settings", "collect", "refund_collection"},
     "sales": {"orders", "sell"},
@@ -301,6 +307,17 @@ def display_preferences(con, staff_id):
 def location_settings(con, location):
     row = con.execute("SELECT settings FROM locations WHERE id=?", (location,)).fetchone()
     return json.loads(row[0]) if row else {}
+
+def location_time_zone(con, location):
+    settings = location_settings(con, location if location is not None else 1)
+    for value in (settings.get("display_time_zone"), settings.get("timeclock_zone")):
+        if value:
+            try:
+                return local_time.zone_name(value)
+            except ValueError:
+                continue
+    return local_time.DEFAULT_ZONE
+
 
 # Unlisted handlers require company administration. The individual order routes
 # also check the record's branch inside the request's database context.

@@ -8,19 +8,19 @@ const payrollStates = {open:"Open",ready:"Ready for approval",approved:"Approved
 const payrollDate = period => period ? `${dateLabel(period.start_day, "short")} – ${dateLabel(period.end_day, "short")}` : "";
 const payrollAmount = (amount, currency) => amount == null ? "Incomplete estimate" : financeMoney(amount / 100,currency);
 const payrollStatus = row => [...row.flags, ...row.warnings, ...row.cards.flatMap(card => card.flags)];
-const payrollDetails = (worker, zone, currency) => `
+const payrollDetails = (worker, currency) => `
   ${timeTable(["Location","Start","End","Paid hours","Review"],worker.cards.map(card => [
-    esc(card.location),esc(timeLocal(card.started,zone)),esc(timeLocal(card.ended,zone)),timeHours(card.paid),
+    esc(card.location),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),timeHours(card.paid),
     esc(card.flags.join(", ") || "Approved"),
   ]),"No timecards.")}
   ${worker.cards.map(card => card.segments.map(part => part.rate == null ? "" :
-    `<p class="sub">${esc(timeLocal(part.start,zone))} · ${esc(financeMoney(Number(part.rate),currency))} · ${esc(part.unit)}</p>`).join("")).join("")}
+    `<p class="sub">${esc(timeLocal(part.start,card.display_zone))} · ${esc(financeMoney(Number(part.rate),currency))} · ${esc(part.unit)}</p>`).join("")).join("")}
   ${worker.lines.map(line => `<p>${esc(line.code)} · ${esc(timeHours(line.seconds))} ·
     ${esc(payrollAmount(line.cents,currency))} · ${esc(line.reason)}</p>`).join("")}`;
 
 function payrollTable(workers, schedule) {
   return timeTable(["Staff","Worked hours","Paid hours","Regular","Overtime","Gross","Needs review"], workers.map(worker => [
-    `<details><summary>${esc(worker.name)}</summary>${payrollDetails(worker,schedule.zone,schedule.currency)}</details>`,
+    `<details><summary>${esc(worker.name)}</summary>${payrollDetails(worker,schedule.currency)}</details>`,
     timeHours(worker.worked),timeHours(worker.paid),worker.regular == null ? "—" : timeHours(worker.regular),
     worker.overtime == null ? "—" : timeHours(worker.overtime),
     esc(payrollAmount(worker.gross,schedule.currency)),esc([...new Set(payrollStatus(worker))].join(" · ") || "—"),
@@ -65,7 +65,7 @@ function payrollProcess(data) {
     ${captured.pending_corrections ? `<p>${captured.pending_corrections} time correction requests awaiting review.</p>` : ""}
     ${mayOpen("timeclock-dashboard") ? '<button class="secondary" type="button" data-payroll-time>Review timecards</button>' : ""}
     ${data.discrepancies.length ? "<h3>Closed timecard discrepancies</h3>" + timeTable(["Worker","Start","Reason"], data.discrepancies.map(
-      item => [esc(item.name),esc(timeLocal(item.started,schedule.zone)),esc(item.reason)])) : ""}
+      item => [esc(item.name),esc(timeLocal(item.started,item.display_zone)),esc(item.reason)])) : ""}
     ${editable && can.payroll_prepare ? `<details><summary>Add earnings or confirm zero hours</summary>
       ${payrollForm("line","Add entry",`${sources}
         <label>Pay code <input name="code" maxlength="60" list="payroll-codes" required></label>
@@ -98,7 +98,7 @@ function payrollHistory(data) {
   const {schedule,run} = data;
   const events = data.events.map(e => {
     const detail = JSON.parse(e.details);
-    return [esc(timeLocal(e.happened,schedule.zone)),esc(e.name),esc(e.action.replaceAll("_"," ")),
+    return [esc(timeLocal(e.happened,data.display_zone)),esc(e.name),esc(e.action.replaceAll("_"," ")),
       esc([detail.reason,detail.kind,detail.hours_only ? "Hours-only handoff" : ""].filter(Boolean).join(" · "))];
   });
   return timePanel("Payroll history", `<div class="bar"><label>Revision <select id="payroll-run">
@@ -113,7 +113,7 @@ function payrollHistory(data) {
       <a href="/api/payroll?download=${run.id}&amp;kind=contractors">Contractor CSV</a></p>` : ""}
     ${timeTable(["When","User","Action","Details"],events,"No events in this revision.")}
     ${data.legacy.length ? "<h3>Legacy hours exports</h3>" + data.legacy.map(item =>
-      `<p>${esc(item.kind)} · ${esc(timeLocal(item.generated,schedule.zone))}
+      `<p>${esc(item.kind)} · ${esc(timeLocal(item.generated,data.display_zone))}
       ${data.can.payroll_export ? `<a href="/api/payroll?legacy=${item.id}">Download CSV</a>` : ""}</p>`).join("") : ""}`);
 }
 
@@ -144,7 +144,7 @@ async function renderPayroll() {
       <button class="secondary">Go</button></form>
     ${data.dates?.length ? `<label>Saved periods <select id="payroll-dates">${timeOption("", "Choose period")}${
       data.dates.map(row => timeOption(row.start_day,payrollDate(row),period?.start_day)).join("")}</select></label>` : ""}</div>
-    ${period ? `<p>${esc(payrollStates[status])} · Payday ${esc(period.pay_day || "not set")} · As of ${esc(timeLocal(data.now,schedule.zone))}</p>` :
+    ${period ? `<p>${esc(payrollStates[status])} · Payday ${esc(period.pay_day || "not set")} · As of ${esc(timeLocal(data.now,data.display_zone))}</p>` :
       "<p>No pay period covers the selected date.</p>"}`) + (period ? `
     <div class="bar">${Object.entries(titles).map(([key,label]) =>
       `<button class="secondary" type="button" data-payroll-view="${key}" aria-pressed="${payrollView === key}">${esc(label)}</button>`).join("")}</div>
