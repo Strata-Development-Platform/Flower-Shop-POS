@@ -25,6 +25,8 @@ The status selector supports routine production and fulfillment updates. Manager
 
 Open **Deliveries** to review day and month views, addresses, routes, and driver assignments. Assign eligible drivers at the fulfillment location, add stop instructions, and use the directions button to open a map. Authorized staff can transfer fulfillment between locations subject to the order's restrictions. Street address validation checks the recorded fields. Google Routes can supply mileage and configured local, per-mile, or cutoff rules. Shop settings may also contain ZIP-based delivery charges.
 
+Under **Settings → Delivery**, enable driving-distance pricing and choose **One way (outbound)** or **Round trip (outbound and return)** in **Delivery mileage to charge for**. Locations can override the shop default under **Location settings**. The standard charge includes the configured number of miles, with an extra charge for each started mile beyond that amount. Delivery eligibility uses the outbound miles and the configured cutoff. Existing pricing defaults to one way.
+
 In **Delivery Log** administration, set or replace a driver's private delivery code. The driver visits `/delivery-log` over HTTPS and opens their assignments. They can record delivery or attempt information. The completion form can collect recipient name, notes, photo, signature, and actual miles. Drivers explicitly start and stop location sharing. Updates require an active app session, browser permission, and connectivity. The dispatch view identifies recently shared locations, and mileage reporting separates estimated round trips from driver-reported miles.
 
 ## Customers, catalog and recurring work

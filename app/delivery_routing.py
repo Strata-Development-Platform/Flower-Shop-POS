@@ -19,7 +19,8 @@ else:
 SETTINGS = {
     "delivery_distance_enabled": ("0", "Use driving distance for delivery charges", "bool"),
     "delivery_default": ("10.00", "Standard delivery charge ($)", "money"),
-    "delivery_local_miles": ("5.00", "Local delivery threshold (one-way miles)", "money"),
+    "delivery_mileage_basis": ("one_way", "Delivery mileage to charge for", "text"),
+    "delivery_local_miles": ("5.00", "Miles included in the standard charge", "money"),
     "delivery_extra_mile_fee": ("0.00", "Charge per extra mile ($)", "money"),
     "delivery_cutoff_miles": ("25.00", "Delivery cutoff (one-way miles)", "money"),
 }
@@ -45,14 +46,20 @@ def enabled(settings):
 
 
 def preferences(settings):
+    basis = settings.get("delivery_mileage_basis", SETTINGS["delivery_mileage_basis"][0])
+    if basis not in ("one_way", "round_trip"):
+        raise ValueError("Choose one-way or round-trip delivery pricing.")
     try:
         prices = {key: order_pricing.amount(settings.get(key, default), label)
-                  for key, (default, label, _) in SETTINGS.items() if key != "delivery_distance_enabled"}
+                  for key, (default, label, kind) in SETTINGS.items() if kind == "money"}
     except DecimalException:
         raise ValueError("Delivery settings exceed the supported precision.") from None
-    if prices["delivery_cutoff_miles"] <= 0 or prices["delivery_cutoff_miles"] < prices["delivery_local_miles"]:
-        raise ValueError("The delivery cutoff must be positive and at least the local delivery threshold.")
-    return prices
+    cutoff = prices["delivery_cutoff_miles"]
+    if cutoff <= 0:
+        raise ValueError("The delivery cutoff must be positive.")
+    if basis == "one_way" and cutoff < prices["delivery_local_miles"]:
+        raise ValueError("For one-way pricing, the delivery cutoff must be at least the included mileage.")
+    return {**prices, "delivery_mileage_basis": basis}
 
 
 def address(value):
@@ -128,17 +135,21 @@ def miles(meters):
 
 def estimate(prices, outbound, inbound):
     cutoff = prices["delivery_cutoff_miles"]
-    distance = mileage_estimate(outbound, inbound)
+    basis = prices["delivery_mileage_basis"]
+    quote = {**mileage_estimate(outbound, inbound), "mileage_basis": basis, "cutoff_miles": float(cutoff)}
     if (outbound, inbound) == NO_ROUTE:
-        return {**distance, "cutoff_miles": float(cutoff), "requires_override": True}
-    one_way = miles(outbound)
-    extra_miles = max(Decimal(0), one_way - prices["delivery_local_miles"]).to_integral_value(rounding=ROUND_CEILING)
+        return {**quote, "requires_override": True}
+    billable_miles = miles(outbound + inbound if basis == "round_trip" else outbound)
+    extra_miles = max(Decimal(0), billable_miles - prices["delivery_local_miles"]).to_integral_value(rounding=ROUND_CEILING)
     charge = prices["delivery_default"] + extra_miles * prices["delivery_extra_mile_fee"]
-    return {**distance, "charge": float(charge), "cutoff_miles": float(cutoff), "requires_override": one_way > cutoff}
+    return {**quote, "charge": float(charge), "requires_override": miles(outbound) > cutoff}
 
 
 def quote_signature(secret, data, origin, destination, prices, location=None):
-    message = json.dumps([data, origin, destination, location, {key: str(value) for key, value in prices.items()}], sort_keys=True)
+    # Keep active one-way quotes valid across an upgrade and bind round-trip quotes to their pricing basis.
+    terms = {key: str(value) for key, value in prices.items()
+             if key != "delivery_mileage_basis" or value != "one_way"}
+    message = json.dumps([data, origin, destination, location, terms], sort_keys=True)
     return hmac.new(secret, ("delivery-v1:" + message).encode(), hashlib.sha256).hexdigest()
 
 
