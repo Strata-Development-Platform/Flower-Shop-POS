@@ -28,7 +28,7 @@ CATEGORIES = {
                 invoice_collections invoice_adjustments invoice_tax_reviews account_collection_requests
                 collection_receipts checkout_refunds customer_account_links customer_order_links receivable_reviews
                 imported_payment_activity imported_payment_snapshot imported_late_fees imported_late_fee_snapshot
-                imported_order_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
+                imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_images proposal_payments
                 proposal_contracts delivery_assignments delivery_log_proof statement_email_requests gift_cards
                 time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_breaks
@@ -93,6 +93,8 @@ def table_columns(db, table):
     if table == "staff_accounts":
         return ACCOUNT_COLUMNS
     columns = [row[1] for row in db.execute(f"PRAGMA table_info({quoted(table)})")]
+    if table == "pos_users":
+        columns = [column for column in columns if column != "timeclock_pincode"]
     return ["rowid", *columns] if table == "search" and columns else columns
 
 
@@ -304,7 +306,9 @@ def restore_accounts(db, archive, details):
 
 def restore_rows(db, archive, entry, details, staff_ids):
     table = table_name(entry)
-    columns = details["columns"]
+    input_columns = details["columns"]
+    # Older product backups included reference PINs. Accept their schema and discard the PINs.
+    columns = [column for column in input_columns if table != "pos_users" or column != "timeclock_pincode"]
     expected = table_columns(db, table)
     if set(columns) != set(expected):
         raise BackupError(f"The {table.replace('_', ' ')} table differs from this POS version.")
@@ -313,7 +317,9 @@ def restore_rows(db, archive, entry, details, staff_ids):
     linked = set(STAFF_REFERENCES.get(table, ()))
     linked.update(row[3] for row in db.execute(f"PRAGMA foreign_key_list({quoted(table)})") if row[2] == "staff_accounts")
     indexes = [columns.index(col) for col in linked]
-    for row in rows_from(archive, entry, details):
+    positions = [input_columns.index(column) for column in columns]
+    for values in rows_from(archive, entry, details):
+        row = [values[index] for index in positions]
         for index in indexes:
             value = row[index]
             if value is not None:

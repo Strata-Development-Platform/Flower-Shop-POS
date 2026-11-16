@@ -19,6 +19,9 @@ OPTIONAL = {
         remaining_cents INTEGER NOT NULL CHECK(remaining_cents>0), PRIMARY KEY(customer_id,charge_date)
     )""",
     "imported_order_ids": """CREATE TABLE IF NOT EXISTS imported_order_ids (entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id), source_id INTEGER NOT NULL)""",
+    "imported_customer_ids": """CREATE TABLE IF NOT EXISTS imported_customer_ids (
+        source_id INTEGER PRIMARY KEY, customer_id INTEGER UNIQUE NOT NULL REFERENCES customers(customer_id)
+    )""",
     "imported_payment_activity": """CREATE TABLE IF NOT EXISTS imported_payment_activity (
         id INTEGER PRIMARY KEY, source_key TEXT NOT NULL, payment_date TEXT NOT NULL, kind TEXT NOT NULL,
         amount_cents INTEGER NOT NULL, order_reference TEXT NOT NULL, entity_id INTEGER REFERENCES orders(entity_id),
