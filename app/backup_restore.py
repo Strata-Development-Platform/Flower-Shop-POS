@@ -32,7 +32,8 @@ CATEGORIES = {
                 order_designers pos_users proposals proposal_sections proposal_items proposal_images proposal_payments
                 proposal_contracts delivery_assignments delivery_log_proof statement_email_requests gift_cards
                 time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_breaks
-                time_corrections time_periods time_exports time_history time_break_policy""".split()),
+                time_corrections time_periods time_exports time_history time_break_policy
+                payroll_settings payroll_workers payroll_runs payroll_lines payroll_events payroll_exports""".split()),
     "catalog": ("Catalog and shortcuts", "Products, saved addresses, messages and product shortcuts.",
                 "catalog shortcut_addresses shortcut_messages shortcut_products".split()),
     "settings": ("Shop settings", "Checkout and delivery defaults, payment types and terminal printer profiles.",
@@ -189,6 +190,8 @@ def create(db, destination, categories, gallery_root, sample_assets, print_root,
                 if not columns:
                     continue
                 clause, params = settings_clause(entry)
+                if entry == "staff_locations":
+                    clause, params = " WHERE substr(grant_name,1,8)<>'payroll_'", ()
                 projection = ",".join(map(quoted, columns))
                 rows = 0
                 with archive.open(f"data/{entry}.jsonl", "w", force_zip64=True) as member:
@@ -320,6 +323,17 @@ def restore_rows(db, archive, entry, details, staff_ids):
     positions = [input_columns.index(column) for column in columns]
     for values in rows_from(archive, entry, details):
         row = [values[index] for index in positions]
+        if table == "staff_locations" and row[columns.index("grant_name")] in staff.PAYROLL_PERMISSIONS:
+            continue
+        if table == "payroll_runs":
+            index = columns.index("snapshot")
+            snapshot = json.loads(row[index])
+            for worker in snapshot.get("workers", ()):
+                worker["worker"] = staff_ids[worker["worker"]]
+                for line in worker["lines"]:
+                    line["worker"] = staff_ids[line["worker"]]
+                    line["actor"] = staff_ids[line["actor"]]
+            row[index] = json.dumps(snapshot, sort_keys=True)
         for index in indexes:
             value = row[index]
             if value is not None:

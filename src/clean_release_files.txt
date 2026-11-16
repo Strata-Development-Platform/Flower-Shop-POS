@@ -28,6 +28,7 @@ app/order_refunds.py
 app/order_ticket.py
 app/payment_type_report.py
 app/payment_types.py
+app/payroll.py
 app/print_contacts.py
 app/proposal_contracts.py
 app/proposal_images.py
@@ -56,6 +57,7 @@ app/static/index.html
 app/static/order-print.css
 app/static/order-ticket.css
 app/static/order-ticket.js
+app/static/payroll.js
 app/static/proposal-contract.css
 app/static/staff.js
 app/static/terminal-print.js
@@ -70,6 +72,7 @@ app/timeclock.py
 app/timeclock_api.py
 app/timeclock_sheet.py
 docs/clean-install.md
+docs/payroll.md
 docs/features.md
 docs/sample-data.md
 docs/terminal-printing.md

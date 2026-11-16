@@ -323,7 +323,7 @@ def dashboard(db, user, filters, now):
         AND (? IS NULL OR c.schedule=?) ORDER BY c.started DESC,c.id DESC""", (*allowed, end, start, sid, sid))
     corrections = tc.rows(db, f"""SELECT r.*,a.name,l.name AS location_name FROM time_corrections r
         JOIN staff_accounts a ON a.id=r.worker JOIN locations l ON l.id=r.location
-        WHERE r.location IN ({marks}) AND r.status='pending' ORDER BY r.submitted,r.id""", tuple(allowed))
+        WHERE r.location IN ({marks}) AND r.status IN ('pending','payroll_review') ORDER BY r.submitted,r.id""", tuple(allowed))
     live = tc.rows(db, f"""SELECT c.worker,c.location,l.name AS location_name,c.started,
         EXISTS (SELECT 1 FROM time_breaks b WHERE b.card=c.id AND b.ended IS NULL) AS on_break,
         (SELECT max(h.happened) FROM time_history h WHERE h.card=c.id) AS last_punch,c.id AS card
@@ -509,6 +509,8 @@ def close_period(db, user, data, now):
     p, schedule = period_for(db, data.get("id"))
     if p["closed"] is not None:
         return {"id": p["id"]}
+    if db.execute("SELECT 1 FROM payroll_runs WHERE period=? AND status='ready'", (p["id"],)).fetchone():
+        raise tc.TimeError("Use Payroll to approve or return this prepared period.", 409)
     start, end = tc.period_times(p, schedule)
     if end > now:
         raise tc.TimeError("Wait until the pay period has ended before closing it.", 409)
@@ -538,11 +540,15 @@ def my_time(db, user, now, query):
     active = user.location if user.location in {loc["id"] for loc in locations} else locations[0]["id"]
     schedule = tc.get_schedule(db, p["schedule"])
     focus = now
-    if query.get("week"):
-        requested = tc.day(query["week"])
+    mode = query.get("view", "week")
+    if mode not in ("week", "period"):
+        raise tc.TimeError("Choose a week or pay-period view.")
+    if selected := query.get("date") or query.get("week"):
+        requested = tc.day(selected)
         focus = min(now, tc.midnight(requested + timedelta(days=1), schedule["zone"]) - 1)
         historical = profile(db, user.id, focus)
         schedule = tc.get_schedule(db, historical["schedule"])
+        focus = min(now, tc.midnight(requested + timedelta(days=1), schedule["zone"]) - 1)
     first = tc.workweek(schedule, focus)
     next_week = first + timedelta(days=7)
     start, end = tc.week_boundary(schedule, first), tc.week_boundary(schedule, next_week)
@@ -557,25 +563,65 @@ def my_time(db, user, now, query):
     else:
         date = tc.local_time(focus, schedule["zone"]).date().isoformat()
         period = next((item for item in periods if item["start_day"] <= date <= item["end_day"]),
-                      periods[0] if periods else None)
+                      periods[0] if periods and mode == "week" else None)
     pay_period = None
     if period:
         at = min(now, tc.period_times(period, schedule)[1] - 1)
         pay_period = sheet.period_summary(db, profile(db, user.id, at), schedule, period, now, active)
-    earliest = db.execute("SELECT min(started) FROM time_cards WHERE worker=?", (user.id,)).fetchone()[0]
+    earliest = db.execute("""SELECT min(started) FROM
+        (SELECT started FROM time_cards WHERE worker=? UNION ALL SELECT started FROM time_corrections WHERE worker=?)""",
+                          (user.id, user.id)).fetchone()[0]
+    week = {"start_day": first.isoformat(), "end_day": last.isoformat(),
+            "cutoff": end if schedule["week_time"] != "00:00" else None,
+            "previous": (first - timedelta(days=7)).isoformat() if earliest is not None and earliest < start else None,
+            "next": next_week.isoformat() if end <= now else None,
+            **{key: sum(card[key] for card in cards) for key in ("worked", "paid", "paid_break", "unpaid_break")}}
+    selected_range = week
+    if mode == "period":
+        today = tc.local_time(now, schedule["zone"]).date()
+        day = tc.local_time(focus, schedule["zone"]).date()
+        if period:
+            start, end = tc.period_times(period, schedule)
+            cards = [card_view(db, card, now, start, end, clip=True)
+                     for card in sheet.timecards(db, user.id, start, min(end, now), schedule["id"])]
+            selected_range = pay_period.copy()
+        else:
+            start, end = tc.midnight(day, schedule["zone"]), tc.midnight(day + timedelta(days=1), schedule["zone"])
+            cards = []
+            selected_range = {"start_day": day.isoformat(), "end_day": day.isoformat(), "paid": 0, "worked": 0}
+        previous = tc.day(selected_range["start_day"]) - timedelta(days=1)
+        following = tc.day(selected_range["end_day"]) + timedelta(days=1)
+        if schedule["frequency"] == "custom":
+            older = tc.row(db, "SELECT end_day FROM time_periods WHERE schedule=? AND end_day<=? ORDER BY end_day DESC LIMIT 1",
+                           (schedule["id"], previous.isoformat()))
+            newer = tc.row(db, """SELECT start_day FROM time_periods WHERE schedule=? AND start_day>=? AND start_day<=?
+                                  ORDER BY start_day LIMIT 1""", (schedule["id"], following.isoformat(), today.isoformat()))
+            previous = tc.day(older["end_day"]) if older else previous
+            following = tc.day(newer["start_day"]) if newer else following
+        selected_range.update(previous=previous.isoformat() if earliest is not None and earliest < start else None,
+                              next=following.isoformat() if following <= today else None)
+    for card in cards:
+        own_schedule = tc.get_schedule(db, card["schedule"])
+        card["locked"] = tc.closed_overlap(db, own_schedule, card["started"], card["ended"] or now + 1)
+    page_text = query.get("corrections_page", "1")
+    if not page_text.isascii() or not page_text.isdecimal() or len(page_text) > 7:
+        raise tc.TimeError("Choose a valid correction page.")
+    page = tc.integer(int(page_text), "correction page", 1, 1_000_000)
+    corrections = tc.rows(db, """SELECT r.id,r.card,r.started,r.ended,r.reason,r.status,r.review_note,r.reviewed_at
+        FROM time_corrections r LEFT JOIN time_cards c ON c.id=r.card
+        WHERE r.worker=? AND (r.started<?2 AND r.ended>?3 OR c.started<?2 AND coalesce(c.ended,?2)>?3)
+          AND (?4 IS NULL OR r.schedule=?4)
+        ORDER BY r.started DESC,r.id DESC LIMIT 26 OFFSET ?5""",
+                          (user.id, end, start, schedule["id"] if mode == "period" else None, (page - 1) * 25))
     return {"worker": p["name"], "relationship": p["relationship"], "locations": locations, "active": active,
             "now": now, "zone": schedule["zone"], "locale": schedule["locale"], "schedule": schedule["id"],
-            "week": {"start_day": first.isoformat(), "end_day": last.isoformat(),
-                     "cutoff": end if schedule["week_time"] != "00:00" else None,
-                     "previous": (first - timedelta(days=7)).isoformat() if earliest is not None and earliest < start else None,
-                     "next": next_week.isoformat() if end <= now else None,
-                     **{key: sum(card[key] for card in cards) for key in ("worked", "paid", "paid_break", "unpaid_break")}},
+            "week": week, "range": selected_range, "view": mode,
             "periods": periods, "pay_period": pay_period,
             **status(db, user.id, active, allow_transfer=True),
             "jobs": tc.rows(db, "SELECT name FROM time_jobs WHERE worker=? AND active ORDER BY name", (user.id,)),
             "cards": cards,
-            "corrections": tc.rows(db, """SELECT id,card,started,ended,reason,status,review_note FROM time_corrections
-                WHERE worker=? ORDER BY submitted DESC,id DESC LIMIT 100""", (user.id,))}
+            "corrections": corrections[:25], "corrections_page": page, "more_corrections": len(corrections) > 25}
+
 
 
 def review_correction(db, user, data, now):
@@ -584,20 +630,23 @@ def review_correction(db, user, data, now):
     if request is None:
         raise tc.TimeError("Correction not found.", 404)
     review_location(db, user, request["location"])
-    if request["status"] != "pending":
+    if request["status"] not in ("pending", "payroll_review"):
         raise tc.TimeError("This correction has already been reviewed.", 409)
     approve = data.get("approve")
     if type(approve) is not bool:
         raise tc.TimeError("Choose whether to apply or return the correction.")
     note = tc.plain(data.get("note", ""), "review note", 500, optional=approve)
-    if approve:
+    closed_request = request["status"] == "payroll_review"
+    if closed_request and not note:
+        raise tc.TimeError("Record how this payroll discrepancy will be resolved.")
+    if approve and not closed_request:
         card = get_card(db, request["card"]) if request["card"] else None
         if card and card["revision"] != request["revision"]:
             raise tc.TimeError("This request refers to an earlier timecard revision. Return it for review.", 409)
         apply_correction(db, user.id, request["worker"], request["location"],
                          (request["started"], request["ended"], request["job"], request["invoice"], request["reason"],
                           json.loads(request["breaks"])), now, card)
-    outcome = "applied" if approve else "returned"
+    outcome = ("payroll_acknowledged" if closed_request else "applied") if approve else "returned"
     db.execute("UPDATE time_corrections SET status=?,review_note=?,reviewed_by=?,reviewed_at=? WHERE id=?",
                (outcome, note, user.id, now, rid))
     tc.history(db, user.id, "correction_" + outcome, now, card=request["card"], after={"request": rid}, reason=note)
@@ -605,6 +654,12 @@ def review_correction(db, user, data, now):
 
 
 def install(pos):
+    if __package__:
+        from . import payroll
+    else:
+        import payroll
+    payroll.install(pos)
+
     @pos.app.api_route("/api/timeclock/{operation}", methods=["GET", "POST"])
     async def timeclock_request(operation: str, request: Request):
         if denied := await pos.guard(request):
@@ -628,9 +683,9 @@ def dispatch(pos, operation, method, data, user, token, client):
             if operation in ("mine", "print"):
                 result = my_time(db, user, now, data)
                 if operation == "mine":
-                    return result
+                    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
                 cards = None
-                if data.get("scope") == "period":
+                if data.get("scope") == "period" or result["view"] == "period":
                     period = result["pay_period"]
                     if not period:
                         raise tc.TimeError("This week has no pay period to print.")
@@ -656,8 +711,9 @@ def dispatch(pos, operation, method, data, user, token, client):
                     raise tc.TimeError("Choose a timecard.") from exc
                 if card["worker"] != user.id:
                     review_location(db, user, card["location"])
-                return tc.rows(db, """SELECT h.*,a.name FROM time_history h JOIN staff_accounts a ON a.id=h.actor
+                history = tc.rows(db, """SELECT h.*,a.name FROM time_history h JOIN staff_accounts a ON a.id=h.actor
                     WHERE h.card=? ORDER BY h.id DESC""", (card["id"],))
+                return JSONResponse(history, headers={"Cache-Control": "private, no-store"})
             if not user.admin:
                 raise tc.TimeError("Timeclock administration is required.", 403)
             if operation == "settings":
@@ -764,7 +820,11 @@ def dispatch(pos, operation, method, data, user, token, client):
             if card and card["worker"] != worker:
                 raise tc.TimeError("This timecard belongs to a different worker.", 403)
             location = card["location"] if card else tc.integer(data.get("location"), "location")
-            if operation == "request":
+            if operation == "request" and card and data.get("payroll_review") is True:
+                terms = profile(db, worker)
+                if not terms["enabled"] or not worker_locations(db, worker):
+                    raise tc.TimeError("Timeclock access is unavailable for this worker.", 403)
+            elif operation == "request":
                 worker_at(db, worker, location)
             else:
                 review_location(db, user, location)
@@ -775,18 +835,21 @@ def dispatch(pos, operation, method, data, user, token, client):
                 raise tc.TimeError("This timecard changed. Open its latest revision.", 409)
             if operation == "manual":
                 return {"card": apply_correction(db, user.id, worker, location, changes, now, card)}
-            if card and db.execute("SELECT 1 FROM time_corrections WHERE card=? AND status='pending'", (card["id"],)).fetchone():
-                raise tc.TimeError("A correction is already pending for this timecard.", 409)
+            if card and db.execute("SELECT 1 FROM time_corrections WHERE card=? AND status IN ('pending','payroll_review')",
+                                   (card["id"],)).fetchone():
+                raise tc.TimeError("A correction is already awaiting review for this timecard.", 409)
             terms = card or profile(db, worker, changes[0])
             correction_schedule = tc.get_schedule(db, terms["schedule"])
-            tc.require_open(db, correction_schedule, changes[0], changes[1])
-            if card:
-                tc.require_open(db, correction_schedule, card["started"], card["ended"] or now + 1)
+            locked = tc.closed_overlap(db, correction_schedule, changes[0], changes[1]) or bool(
+                card and tc.closed_overlap(db, correction_schedule, card["started"], card["ended"] or now + 1))
+            if locked and data.get("payroll_review") is not True:
+                raise tc.TimeError("This pay period is closed. Flag the discrepancy for payroll review.", 409)
+            request_status = "payroll_review" if locked else "pending"
             rid = db.execute("""INSERT INTO time_corrections(card,worker,location,schedule,relationship,revision,
-                started,ended,job,invoice,reason,breaks,submitted) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                started,ended,job,invoice,reason,breaks,submitted,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (card["id"] if card else None, worker, location, terms["schedule"], terms["relationship"],
-                 card["revision"] if card else None, *changes[:-1], json.dumps(changes[-1]), now)).lastrowid
-            return {"id": rid}
+                 card["revision"] if card else None, *changes[:-1], json.dumps(changes[-1]), now, request_status)).lastrowid
+            return {"id": rid, "status": request_status}
     elif operation == "review":
         with transaction(pos) as db:
             return review_correction(db, user, data, now)
@@ -865,6 +928,9 @@ def administration(db, user, operation, data, now):
     period, _ = period_for(db, data.get("id"))
     reason = tc.plain(data.get("reason"), "reopening reason", 500)
     if period["closed"] is not None:
+        if db.execute("SELECT 1 FROM payroll_runs WHERE period=? AND status IN ('approved','submitted','paid','rejected','voided')",
+                      (period["id"],)).fetchone():
+            raise tc.TimeError("Use Payroll to return an approved run or record an adjustment.", 409)
         db.execute("UPDATE time_periods SET closed=NULL WHERE id=?", (period["id"],))
         tc.history(db, user.id, "pay_period_reopened", now, before=period, after=period_for(db, period["id"])[0], reason=reason)
     return {"id": period["id"]}

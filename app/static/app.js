@@ -103,7 +103,7 @@ function show(tab) {
               settings: renderSettings, "staff-admin": renderStaffAdmin, "branch-settings": renderBranchSettings,
               production: renderProduction, "driver-stops": renderDriverStops, "delivery-log-admin": renderDeliveryLogAdmin, profile: renderStaffProfile,
               collections: renderCollection, "branch-closeout": renderBranchCloseout,
-              "timeclock-dashboard": () => renderTimeclockDashboard(), "timeclock-mine": () => renderMyTimeclock()}[tab];
+              payroll: () => renderPayroll(), "timeclock-dashboard": () => renderTimeclockDashboard(), "timeclock-mine": () => renderMyTimeclock()}[tab];
   return Promise.resolve(fn?.()).catch(error => {
     if (state.tab === tab) $("#view").innerHTML = `<p class="err">${esc(error.message)} <button type="button" data-tab="${tab}">Retry</button></p>`;
   });
