@@ -14,6 +14,10 @@ Use **Print options** to choose a different installed printer, select copies, or
 
 To return to the ordinary workflow, open **Settings → Printing** and click **Use standard printing**. Saved assignments remain available if you later switch back. The previous LAN or CUPS receipt settings remain available for standard mode.
 
+## Card layout and lettering
+
+The sympathy acknowledgment contains the sender's information. In **Settings → Printing → Order tickets**, set the enclosure message's font, maximum point size, and Regular or Bold weight. The message is centered horizontally and vertically inside the card. Long messages shrink to fit. Save the settings before opening the alignment test.
+
 ## Pilot checklist
 
 - **Ticket:** print the alignment test and a current order ticket on plain Legal paper first. Verify landscape orientation, scale, offsets and message fit before using ticket stock.

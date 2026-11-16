@@ -129,7 +129,7 @@ class PrintingTest(unittest.TestCase):
                  "42 Example Lane, Example, SC 29115\n\nHome: (803) 555-0123 / 803-555-0145 (Cell)\n"
                  "+1 803-555-0160 ext. 2 - Work\n803-555-0180 803-555-0190"}
         ticket = order_ticket.render(order, settings)
-        for expected in ("--shop-size:12pt", "--ack-size:14pt", "--message-size:20pt", "/static/order-ticket.js"):
+        for expected in ("--shop-size:12pt", "--ack-size:14pt", "--message-size:20pt", "--message-weight:normal", "/static/order-ticket.js"):
             self.assertIn(expected, ticket)
         envelope = ticket.split('class="panel address"')[1].split("</section>")[0]
         ack = ticket.split('class="panel acknowledgment"')[1].split("</section>")[0]
@@ -138,7 +138,9 @@ class PrintingTest(unittest.TestCase):
         self.assertNotIn("803-555-0100", envelope)
         self.assertNotIn("shop.example.test", envelope)
         self.assertNotIn("<h2>", ack)
-        self.assertIn("<div>803-555-0100</div>", ack)
+        self.assertNotIn("12 Shop Lane", ack)
+        self.assertNotIn("803-555-0100", ack)
+        self.assertNotIn("shop.example.test", ack)
         self.assertIn("Jordan Example\nWillow Home &amp; Co.\n42 Example Lane\nExample, SC 29115\n\n"
                       "(803) 555-0123\n803-555-0145\n+1 803-555-0160 ext. 2\n803-555-0180\n803-555-0190", ack)
 
@@ -189,28 +191,41 @@ class PrintingTest(unittest.TestCase):
     def test_configured_brand_and_each_card_are_printed_in_their_own_panel(self):
         order = {**self.order, "order_date_disp": "2026-11-10", "payment_method_print": "Cash",
                  "sympathy_acknowledgment": "Acknowledge <sender>\n42 Example Lane",
+                 "card_message": "\n\nHello <friend>\nSee you soon!\n",
                  "items": [{"qty": 2, "name": "Lilies", "category": "Sympathy", "price": 25,
                             "tax": 3.50, "row_total": 53.50}]}
         html = order_ticket.render(order, {**self.settings, "shop_website": "shop.example.test", "has_shop_logo": True,
-                                           "ticket_shop_size": "11", "ticket_ack_font": "georgia", "ticket_message_size": "16"})
+                                           "ticket_shop_size": "11", "ticket_ack_font": "georgia",
+                                           "ticket_message_font": "verdana", "ticket_message_size": "16",
+                                           "ticket_message_weight": "bold"})
         self.assertIn("--ack-font:Georgia, serif", html)
         self.assertIn("--shop-size:11pt", html)
         self.assertIn("--message-size:16pt", html)
+        self.assertIn("--message-font:Verdana, sans-serif", html)
+        self.assertIn("--message-weight:bold", html)
         ack = html.split('class="panel acknowledgment"')[1].split("</section>")[0]
         message = html.split('class="panel enclosure"')[1].split("</section>")[0]
         store = html.split('class="panel store"')[1].split("</section>")[0]
-        self.assertIn("/api/settings/shop-logo", ack)
-        self.assertIn("shop.example.test", ack)
+        envelope = html.split('class="panel address"')[1].split("</section>")[0]
+        self.assertIn("/api/settings/shop-logo", envelope)
+        self.assertIn(self.settings["shop_name"], envelope)
+        self.assertNotIn("/api/settings/shop-logo", ack)
+        self.assertNotIn(self.settings["shop_name"], ack)
+        self.assertNotIn("shop.example.test", ack)
         self.assertIn("Acknowledge &lt;sender&gt;\n42 Example Lane", ack)
         self.assertNotIn("Hello", ack)
         self.assertNotIn("Example Lane", message)
-        self.assertIn("Hello &lt;friend&gt;", message)
+        self.assertIn('<div class="card-content lines">Hello &lt;friend&gt;\nSee you soon!</div>', message)
         self.assertIn("<td>2</td><td>Lilies</td><td>Sympathy</td><td>$25.00</td><td>$3.50</td><td>$53.50</td>", store)
         self.assertIn("Ordered</b> 2026-11-10", store)
         self.assertIn("Delivery / pickup</b> 2026-11-15", store)
         self.assertIn("Payment method</b> Cash", store)
         with self.assertRaises(ValueError):
             order_ticket.validate_settings({"ticket_shop_font": "sans-serif;display:none"})
+        self.assertEqual(order_ticket.setting_controls("ticket_message_weight"),
+                         {"options": [("normal", "Regular"), ("bold", "Bold")]})
+        with self.assertRaisesRegex(ValueError, "Choose Regular or Bold"):
+            order_ticket.validate_settings({"ticket_message_weight": "bold;display:none"})
 
 
 if __name__ == "__main__":
