@@ -117,18 +117,33 @@ class DeliveryRoutingTest(unittest.TestCase):
                          "shop_addr1": "10 Shop Lane", "shop_addr2": "Sample City, SC 29000"}
         self.prices = delivery_routing.preferences(self.settings)
 
-    def test_round_trip_uses_both_route_legs_and_increment_begins_after_local_miles(self):
+    def test_delivery_charge_uses_the_selected_miles_and_outbound_cutoff(self):
         self.assertEqual(delivery_routing.estimate(self.prices, 8046, 9000)["charge"], 10)
         self.assertEqual(delivery_routing.estimate(self.prices, 8047, 9000)["charge"], 12.50)
         result = delivery_routing.estimate(self.prices, 16000, 19000)
         self.assertEqual((result["one_way_miles"], result["round_trip_miles"], result["charge"]), (9.94, 21.75, 22.5))
         self.assertFalse(result["requires_override"])
         self.assertTrue(delivery_routing.estimate(self.prices, 19313, 20000)["requires_override"])
+        self.assertEqual(result["mileage_basis"], "one_way")
+
+        round_trip = delivery_routing.preferences({**self.settings, "delivery_mileage_basis": "round_trip"})
+        quote = delivery_routing.estimate(round_trip, 16000, 19000)
+        self.assertEqual((quote["mileage_basis"], quote["round_trip_miles"], quote["charge"]), ("round_trip", 21.75, 52.50))
+        self.assertFalse(quote["requires_override"])
+        self.assertTrue(delivery_routing.estimate(round_trip, 19313, 20000)["requires_override"])
+
+        included = delivery_routing.preferences({**self.settings, "delivery_mileage_basis": "round_trip",
+                                                  "delivery_local_miles": "22"})
+        self.assertEqual(delivery_routing.estimate(included, 16000, 19000)["charge"], 10)
+        for invalid in ("invalid", []):
+            with self.assertRaisesRegex(ValueError, "one-way or round-trip"):
+                delivery_routing.preferences({**self.settings, "delivery_mileage_basis": invalid})
 
     def test_checkout_binds_delivery_override_to_address_and_saved_rates(self):
         origin = delivery_routing.shop_address(self.settings)
         destination = "40 Example Lane, Sample City, SC 29000"
-        token = delivery_routing.make_quote(b"fixture", self.prices, origin, destination, (20000, 21000))
+        old_prices = {key: value for key, value in self.prices.items() if key != "delivery_mileage_basis"}
+        token = delivery_routing.make_quote(b"fixture", old_prices, origin, destination, (20000, 21000))
         body = {"shipping_address": destination, "delivery_route_quote": token}
         with self.assertRaisesRegex(ValueError, "confirm the delivery warning"):
             delivery_routing.checkout_quote(body, self.settings, b"fixture")
@@ -139,6 +154,8 @@ class DeliveryRoutingTest(unittest.TestCase):
             delivery_routing.checkout_quote({**body, "shipping_address": "41 Example Lane"}, self.settings, b"fixture")
         with self.assertRaisesRegex(ValueError, "again"):
             delivery_routing.checkout_quote(body, {**self.settings, "delivery_extra_mile_fee": "3"}, b"fixture")
+        with self.assertRaisesRegex(ValueError, "again"):
+            delivery_routing.checkout_quote(body, {**self.settings, "delivery_mileage_basis": "round_trip"}, b"fixture")
 
     def test_only_local_deliveries_require_a_route(self):
         for body in ({"channel_suffix": "PU-HA"}, {"channel_suffix": "Wire Out-HA"},

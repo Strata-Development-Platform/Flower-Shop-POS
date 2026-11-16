@@ -2098,24 +2098,32 @@ class LocationTest(unittest.TestCase):
 
     def test_delivery_quote_uses_selected_branch_and_cannot_cross_locations(self):
         manager, _, _ = self.add_staff("deliverymgr", [(1,"manager"),(self.branch,"manager")])
-        self.post(manager,"/api/location/settings",{"delivery_distance_enabled":"1"})
+        self.post(self.owner, "/api/settings", {"delivery_mileage_basis": "invalid"}, 400)
+        self.post(self.owner, "/api/settings", {"delivery_local_miles": "1", "delivery_extra_mile_fee": "2",
+                                               "delivery_mileage_basis": "round_trip"})
+        self.assertEqual(self.get(manager, "/api/location/settings")["delivery_mileage_basis"]["value"], "round_trip")
+        self.post(manager, "/api/location/settings", {"delivery_distance_enabled": "1", "delivery_mileage_basis": "one_way"})
         self.post(manager,"/api/staff/location",{"location_id":self.branch})
+        self.post(manager, "/api/location/settings", {"delivery_mileage_basis": "invalid"}, 400)
         self.post(manager,"/api/location/settings",{"shop_addr1":"24 West Main St","shop_addr2":"Example, SC 29115",
                   "delivery_distance_enabled":"1"})
         destination = "20 Recipient Street, Example, SC 29115"
         with patch.object(self.main.delivery_routing,"driving_distances",return_value=(1000,1100)) as route:
             quote = self.post(manager,"/api/delivery/quote",{"address":destination})
             self.assertIn("24 West Main St",route.call_args.args[1])
+        self.assertEqual((quote["mileage_basis"], quote["charge"]), ("round_trip", 12))
         self.post(manager,"/api/staff/location",{"location_id":1})
         payload = {"items":[{"name":"Fixture bouquet","price":35}],"order_type":"Phone / Delivery",
                    "shipping_address":destination,"delivery_route_quote":quote["token"]}
         self.post(manager,"/api/orders",payload,400)
         with patch.object(self.main.delivery_routing,"driving_distances",return_value=(1000,1100)):
             quote = self.post(manager,"/api/delivery/quote",{"address":destination})
+        self.assertEqual((quote["mileage_basis"], quote["charge"]), ("one_way", 10))
         order = self.post(manager, "/api/orders", {**payload, "delivery_route_quote":quote["token"],
-                          "delivery_date":"2026-11-13", "estimated_round_trip_miles":99})
+                          "delivery_date":"2026-11-13", "estimated_round_trip_miles":99, "delivery_charge": 0})
         eid = order["entity_id"]
         self.assertEqual(quote["round_trip_miles"], 1.30)
+        self.assertEqual(self.get(manager, f"/api/order/{eid}")["delivery_charge"], 10)
         self.assertEqual(self.get(manager, "/api/reports/mileage")["rows"], [{
             "entity_id":eid, "increment_id":order["increment_id"], "delivery_date":"2026-11-13",
             "estimated_round_trip_miles":1.30, "actual_miles":None, "reported_by":None}])
@@ -2141,3 +2149,9 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(rows["total"], 1)
         self.assertEqual(rows["rows"][0]["entity_id"], eid+3)
         self.assertEqual(self.get(manager, "/api/reports/mileage?page=2&pageSize=1")["rows"], [])
+
+        with patch.object(self.main.delivery_routing, "driving_distances", return_value=(1000, 1100)):
+            west_quote = self.post(manager, "/api/delivery/quote", {"address": destination})
+        west_order = self.post(manager, "/api/orders", {**payload, "delivery_route_quote": west_quote["token"],
+                                                      "delivery_charge": 0})
+        self.assertEqual(self.get(manager, f"/api/order/{west_order['entity_id']}")["delivery_charge"], 12)

@@ -2114,9 +2114,11 @@ async function refreshDeliveryRoute() {
     if (!button.isConnected || revision !== deliveryRevision) return;
     if (routeRequired() && !route.token) throw new Error("Reload the POS to calculate the delivery route.");
     deliveryRoute = route.token ? route : null;
+    const fee = route.charge == null ? "" :
+      ` · ${money(route.charge)} delivery (${route.mileage_basis === "round_trip" ? "round trip" : "one way"})`;
     output.textContent = route.round_trip_miles == null
       ? (routeRequired() ? "Driving mileage unavailable. Enter a delivery charge." : "Driving mileage unavailable.")
-      : `Estimated mileage · ${route.one_way_miles} mi one way · ${route.round_trip_miles} mi round trip${route.charge == null ? "" : ` · ${money(route.charge)} delivery`}`;
+      : `Estimated mileage · ${route.one_way_miles} mi one way · ${route.round_trip_miles} mi round trip${fee}`;
     const map = $("#delivery-route-map");
     if (route.directions_url) {
       map.href = route.directions_url;
@@ -3240,20 +3242,25 @@ const ticketSettingKeys = ["ticket_offset_x_mm", "ticket_offset_y_mm", "ticket_l
   "ticket_ack_font", "ticket_ack_size", "ticket_message_font", "ticket_message_size"];
 const brandingSettingKeys = ["shop_name", "shop_addr1", "shop_addr2", "shop_phone", "shop_email", "shop_website"];
 const smtpSettingKeys = ["smtp_enabled", "smtp_host", "smtp_port", "smtp_security", "smtp_username", "smtp_from_address", "smtp_from_name", "smtp_reply_to"];
-const deliverySettingKeys = ["delivery_distance_enabled", "delivery_default", "delivery_local_miles", "delivery_extra_mile_fee", "delivery_cutoff_miles"];
-const printChoices = {
+const deliverySettingKeys = ["delivery_distance_enabled", "delivery_mileage_basis", "delivery_default", "delivery_local_miles",
+  "delivery_extra_mile_fee", "delivery_cutoff_miles"];
+const settingChoices = {
+  delivery_mileage_basis: [["one_way", "One way (outbound)"], ["round_trip", "Round trip (outbound and return)"]],
   receipt_mode: [["disabled", "Disabled"], ["network", "Network ESC/POS (port 9100)"], ["cups", "CUPS queue on POS host"]],
   receipt_width: [["58", "58 mm"], ["80", "80 mm"]],
   receipt_drawer: [["off", "Off"], ["pin2", "Pin 2"], ["pin5", "Pin 5"]],
 };
+function settingOptions(choices, current) {
+  return choices.map(([value, label]) => `<option value="${esc(value)}" ${current === value ? "selected" : ""}>${esc(label)}</option>`).join("");
+}
 function settingField(s) {
   if (s.kind === "bool") {
     const checked = ["1", "on", "true", "yes"].includes(s.value.trim().toLowerCase()) ? "checked" : "";
     return `<div class="bar"><label><input type="checkbox" data-key="${esc(s.key)}" data-kind="bool" ${checked}> ${esc(s.label)}</label></div>`;
   }
-  const choices = s.options || printChoices[s.key];
+  const choices = s.options || settingChoices[s.key];
   if (choices) {
-    const options = choices.map(([value, label]) => `<option value="${esc(value)}" ${s.value === value ? "selected" : ""}>${esc(label)}</option>`).join("");
+    const options = settingOptions(choices, s.value);
     return `<div class="bar"><label><span style="min-width:240px">${esc(s.label)}</span>
       <select data-key="${esc(s.key)}">${options}</select></label></div>`;
   }
@@ -3511,7 +3518,7 @@ async function renderSettings() {
         <a class="btn" href="/print/ticket-test" target="_blank" rel="noopener">Open alignment test</a></div></section></div>
     <div id="settings-delivery" data-settings-panel="delivery" hidden>
     <section><h3>Delivery pricing</h3>${fields(deliverySettingKeys)}
-      <p class="sub">Routes start at the address in Shop branding. The extra charge applies to each started mile over the local threshold.</p>
+      <p class="sub">Routes start at the shop address. Your choice sets which miles count toward the standard charge and each started extra mile. The delivery cutoff uses outbound miles. Use Location settings to override the shop default.</p>
       <div class="bar"><button data-save-settings>Save delivery settings</button></div></section>
     <section id="google-key-settings"><h3>Google Maps API keys</h3>
       <p class="sub">Use a Places API (New) key for address suggestions and a Routes API key for driving mileage.</p>

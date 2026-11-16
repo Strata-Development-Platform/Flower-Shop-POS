@@ -237,7 +237,9 @@ async function renderBranchSettings() {
   if (state.tab !== "branch-settings") return;
   $("#view").innerHTML = `${pageHeading("Location settings")}<form id="branch-settings" class="panel">
     ${Object.entries(settings).map(([key, field]) => `<div class="bar"><label>${esc(field.label)}
-      <input name="${esc(key)}" value="${esc(field.value)}" maxlength="500"></label></div>`).join("")}
+      ${key === "delivery_mileage_basis"
+        ? `<select name="${esc(key)}">${settingOptions(settingChoices[key], field.value)}</select>`
+        : `<input name="${esc(key)}" value="${esc(field.value)}" maxlength="500">`}</label></div>`).join("")}
     <button type="submit">Save location settings</button></form><div id="register-settings"></div>`;
   if (activeStaff.admin) await renderRegisterSettings($("#register-settings"));
   if (state.tab !== "branch-settings") return;
