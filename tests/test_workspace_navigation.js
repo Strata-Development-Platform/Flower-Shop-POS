@@ -18,7 +18,7 @@ function loadApp() {
       querySelector: selector => selector === "#view" ? view : fsnControls.get(selector) || control,
     },
     startStaffWorkspace: async () => {},
-    terminalPrint: {start() {}},
+    terminalPrint: {start() {}, editor: () => ""},
     businessDay: () => "2026-11-17",
     mayOpen: () => true,
     setWorkspace() {},
