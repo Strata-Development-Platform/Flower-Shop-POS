@@ -84,32 +84,62 @@ document.addEventListener("click", event => {
 $("#menu-toggle").onclick = () => setMenu($("#menu-toggle").getAttribute("aria-expanded") !== "true");
 $("#menu-scrim").onclick = () => { setMenu(false); $("#menu-toggle").focus(); };
 
-function show(tab) {
+const WORKSPACE_RENDERERS = {
+  today: () => renderToday(),
+  orders: () => renderOrders(),
+  deliveries: () => renderDeliveries(),
+  standing: () => renderStandingOrders(),
+  new: () => renderNewOrder(),
+  customers: () => renderCustomers(),
+  billing: () => renderBilling(),
+  catalog: () => renderCatalog(),
+  reports: () => renderReports(),
+  proposals: () => renderProposals(),
+  pipeline: () => renderEventOverview(),
+  "event-calendar": () => renderEventOverview(true),
+  "event-galleries": () => renderWorkspacePanel("Event galleries", "gal-panel", renderGalleriesPanel),
+  ledger: () => renderLedger(),
+  "ledger-tax": () => showLedgerReport("sales-tax"),
+  "ledger-house": () => showLedgerReport("house-account-activity"),
+  "ledger-receivables": () => showLedgerReport("accounts-receivable"),
+  "ledger-review": () => showLedgerReport("flagged-for-review"),
+  "ledger-gifts": () => renderWorkspacePanel("Gift cards", "gc-panel", renderGiftCardsPanel),
+  settings: () => renderSettings(),
+  "staff-admin": () => renderStaffAdmin(),
+  "branch-settings": () => renderBranchSettings(),
+  production: () => renderProduction(),
+  "driver-stops": () => renderDriverStops(),
+  "delivery-log-admin": () => renderDeliveryLogAdmin(),
+  "delivery-history": () => {
+    if (typeof renderDeliveryHistory !== "function") {
+      throw new Error("Delivery Log could not load. Refresh the POS to try again.");
+    }
+    return renderDeliveryHistory();
+  },
+  profile: () => renderStaffProfile(),
+  collections: () => renderCollection(),
+  "branch-closeout": () => renderBranchCloseout(),
+  payroll: () => renderPayroll(),
+  "timeclock-dashboard": () => renderTimeclockDashboard(),
+  "timeclock-mine": () => renderMyTimeclock(),
+};
+
+async function show(tab) {
   if (!mayOpen(tab)) return;
   orderDetailRequest++;
   state.tab = tab;
   setWorkspace(tab);
   setMenu(false);
-  $("#view").innerHTML = "";
-  $("#view").focus();
-  const fn = {today: renderToday, orders: renderOrders, deliveries: renderDeliveries, standing: renderStandingOrders,
-              new: renderNewOrder, customers: renderCustomers, billing: renderBilling,
-              catalog: renderCatalog, reports: renderReports, proposals: renderProposals,
-              pipeline: renderEventOverview, "event-calendar": () => renderEventOverview(true),
-              "event-galleries": () => renderWorkspacePanel("Event galleries", "gal-panel", renderGalleriesPanel),
-              ledger: renderLedger, "ledger-tax": () => showLedgerReport("sales-tax"),
-              "ledger-house": () => showLedgerReport("house-account-activity"),
-              "ledger-receivables": () => showLedgerReport("accounts-receivable"),
-              "ledger-review": () => showLedgerReport("flagged-for-review"),
-              "ledger-gifts": () => renderWorkspacePanel("Gift cards", "gc-panel", renderGiftCardsPanel),
-              settings: renderSettings, "staff-admin": renderStaffAdmin, "branch-settings": renderBranchSettings,
-              production: renderProduction, "driver-stops": renderDriverStops, "delivery-log-admin": renderDeliveryLogAdmin,
-              "delivery-history": renderDeliveryHistory, profile: renderStaffProfile,
-              collections: renderCollection, "branch-closeout": renderBranchCloseout,
-              payroll: () => renderPayroll(), "timeclock-dashboard": () => renderTimeclockDashboard(), "timeclock-mine": () => renderMyTimeclock()}[tab];
-  return Promise.resolve(fn?.()).catch(error => {
-    if (state.tab === tab) $("#view").innerHTML = `<p class="err">${esc(error.message)} <button type="button" data-tab="${tab}">Retry</button></p>`;
-  });
+  const view = $("#view");
+  view.innerHTML = "";
+  view.focus();
+  try {
+    await WORKSPACE_RENDERERS[tab]?.();
+  } catch (error) {
+    if (state.tab === tab) {
+      view.innerHTML = `<p class="err" role="alert">${esc(error.message)} <button type="button" data-tab="${esc(tab)}">Retry</button></p>`;
+    }
+  }
 }
 
 function showLedgerReport(type) {

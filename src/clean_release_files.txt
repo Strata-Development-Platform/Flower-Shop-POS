@@ -46,6 +46,8 @@ app/static/app.css
 app/static/app.js
 app/static/backup.js
 app/static/credits-footer.css
+app/static/delivery-history.js
+app/static/delivery-proof.js
 app/static/delivery-log/delivery.css
 app/static/delivery-log/delivery.js
 app/static/delivery-log/icon-192.png
