@@ -194,6 +194,7 @@ def render(order, settings, *, calibration=False):
         destination = f'<address class="contact-address destination">{recipient.html()}</address>'
         recipient_block = f'<h3>Recipient</h3><address class="contact-address">{recipient.html(include_channels=True)}</address>'
     instructions = field(order.get("delivery_instructions"))
+    design_notes = field(str(order.get("design_notes") or "").strip())
     message = field(order.get("card_message"))
     ack = field(acknowledgment_lines(order.get(ACK_FIELD)))
     return_address = shop_branding.imprint({key: value for key, value in settings.items()
@@ -254,6 +255,7 @@ def render(order, settings, *, calibration=False):
       {f'<p class="charges">{charges}</p>' if charges and not cancelled else ''}
       {f'<p class="totals">{totals}</p>' if not cancelled else ''}
       <div class="shop-notes">
+        {f'<div><h3>Design notes</h3><div class="lines">{design_notes}</div></div>' if design_notes else ''}
         {f'<div><h3>Customer card message</h3><div class="lines" data-shop-message>{message}</div><div data-shop-message-reference hidden>See enclosure card for the full message.</div></div>' if message else ''}
         {f'<div><h3>{instructions_heading}</h3><div class="lines">{instructions}</div></div>' if instructions else ''}
       </div>

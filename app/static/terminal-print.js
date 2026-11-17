@@ -11,6 +11,7 @@ const terminalPrint = (() => {
   let current = {mode: "standard"};
   let pendingStatus;
   let dispatching = false;
+  const printerOptions = new WeakMap();
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
   async function refresh() {
@@ -33,15 +34,21 @@ const terminalPrint = (() => {
     return {state: "uncertain"};
   }
 
-  function notice(result, openBrowser) {
-    if (result.state === "sent") {
-      toast("Sent to the Windows print queue.");
-      return;
-    }
+  function notice(result, openBrowser, feedback) {
+    const sent = result.state === "sent";
     const unclear = result.state === "uncertain";
-    const message = result.reason || (unclear ? "The POS could not confirm printing. Check the printer before trying again."
+    const message = sent ? "Sent to the Windows print queue." : result.reason ||
+      (unclear ? "The POS could not confirm printing. Check the printer before trying again."
       : result.state === "standard" ? "No direct printer is assigned to this document."
       : "The printer did not accept the job.");
+    if (feedback?.isConnected) {
+      feedback.textContent = message;
+      feedback.classList.toggle("err", !sent);
+    }
+    if (sent) {
+      if (!feedback?.isConnected) toast(message);
+      return;
+    }
     if (!openBrowser) {
       toast(message, false);
       return;
@@ -56,14 +63,18 @@ const terminalPrint = (() => {
     dialog.showModal();
   }
 
-  async function dispatch(details, openBrowser) {
+  async function dispatch(details, openBrowser, feedback) {
     if (dispatching) return;
     dispatching = true;
+    if (feedback?.isConnected) {
+      feedback.textContent = "Sending to printer…";
+      feedback.classList.remove("err");
+    }
     try {
       let result;
       try { result = await submit(details); }
       catch (_) { result = {state: "uncertain"}; }
-      notice(result, openBrowser);
+      notice(result, openBrowser, feedback);
     } finally { dispatching = false; }
   }
 
@@ -80,12 +91,12 @@ const terminalPrint = (() => {
   }
 
   function addOptions(anchor, url, kind) {
-    if (anchor.dataset.printOptions || !current.printers?.[kind] || current.mode !== "configured") return;
-    anchor.dataset.printOptions = "true";
+    if (printerOptions.has(anchor)) return;
+    const target = document.getElementById(anchor.dataset.printOptionsTarget || "");
     const button = document.createElement("button");
     button.type = "button";
     button.className = "mini secondary terminal-print-options";
-    button.textContent = "Print options";
+    button.textContent = target ? "Choose ticket printer" : "Print options";
     button.setAttribute("aria-label", "Print options for " + labels[kind].toLowerCase());
     button.onclick = () => {
       const dialog = document.createElement("dialog");
@@ -99,7 +110,7 @@ const terminalPrint = (() => {
         event.preventDefault();
         const options = {path: url.pathname + url.search, printer: select.value, copies: Number(form.elements.copies.value)};
         dialog.close();
-        dispatch(options, browserPrint);
+        dispatch(options, browserPrint, document.getElementById(anchor.dataset.printFeedback || ""));
       };
       dialog.querySelector("[data-browser]").onclick = () => { browserPrint(); dialog.close(); };
       dialog.querySelector("[data-close]").onclick = () => dialog.close();
@@ -107,16 +118,22 @@ const terminalPrint = (() => {
       document.body.append(dialog);
       dialog.showModal();
     };
-    anchor.after(button);
+    if (target) {
+      target.append(button);
+      target.hidden = false;
+    } else anchor.after(button);
+    printerOptions.set(anchor, button);
   }
 
   function updateOptions() {
-    for (const anchor of document.querySelectorAll("#view a[href^='/print/'],#view a[href^='/api/timeclock/print?']")) {
+    for (const anchor of document.querySelectorAll("#view a[href^='/print/']:not([data-browser-print]),#view a[href^='/api/timeclock/print?']")) {
       const url = new URL(anchor.href, location.href), kind = classify(url);
       if (kind && current.mode === "configured" && current.printers?.[kind]) addOptions(anchor, url, kind);
-      else if (anchor.dataset.printOptions) {
-        delete anchor.dataset.printOptions;
-        if (anchor.nextElementSibling?.matches(".terminal-print-options")) anchor.nextElementSibling.remove();
+      else if (printerOptions.has(anchor)) {
+        printerOptions.get(anchor).remove();
+        printerOptions.delete(anchor);
+        const target = document.getElementById(anchor.dataset.printOptionsTarget || "");
+        if (target) target.hidden = true;
       }
     }
   }
@@ -137,11 +154,12 @@ const terminalPrint = (() => {
     document.addEventListener("click", event => {
       if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const anchor = event.target.closest("a[href^='/print/'],a[href^='/api/timeclock/print?']");
-      if (!anchor) return;
+      if (!anchor || anchor.hasAttribute("data-browser-print")) return;
       const url = new URL(anchor.href, location.href), kind = classify(url);
       if (kind && current.mode === "configured" && current.printers?.[kind]) {
         event.preventDefault();
-        dispatch({path: url.pathname + url.search}, () => window.open(url.href, "_blank", "noopener,noreferrer"));
+        dispatch({path: url.pathname + url.search}, () => window.open(url.href, "_blank", "noopener,noreferrer"),
+          document.getElementById(anchor.dataset.printFeedback || ""));
       }
     });
   }
