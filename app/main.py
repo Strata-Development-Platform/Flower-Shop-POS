@@ -2661,6 +2661,7 @@ async def deliveries_day(request: Request):
         con.create_function("pos_cents", 1, financials.cents, deterministic=True)
         rows = [dict(r) for r in con.execute(
             f"""SELECT entity_id, increment_id, channel_suffix, {DELIVERY_DAY_SQL} AS delivery_date,
+                      pickup_time, orders.delivery_date AS scheduled_delivery,
                       customer_name, customer_email, shipping_name, recipient_text, recipient_lines, recipient_email,
                       shipping_addr_raw, shipping_information, coalesce(fulfillment_location_id,1) AS fulfillment_location_id,
                       coalesce(selling_location_id,1) AS selling_location_id, delivery_instructions,

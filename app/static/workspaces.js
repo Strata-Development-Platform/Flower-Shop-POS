@@ -2,38 +2,38 @@
 "use strict";
 
 const WORKSPACES = {
-  today: ["garden", "Garden Desk", "Today"],
-  orders: ["garden", "Garden Desk", "Orders"],
-  standing: ["garden", "Garden Desk", "Standing orders"],
-  customers: ["garden", "Garden Desk", "Customers"],
-  catalog: ["garden", "Garden Desk", "Catalog"],
-  settings: ["garden", "Garden Desk", "Settings"],
+  today: ["garden", "Daily work", "Today"],
+  orders: ["garden", "Daily work", "Orders"],
+  standing: ["garden", "Daily work", "Standing orders"],
+  customers: ["garden", "Shop", "Customers"],
+  catalog: ["garden", "Shop", "Catalog"],
+  settings: ["garden", "Administration", "Settings"],
   new: ["counter", "Counter", "Take Order"],
-  deliveries: ["dispatch", "Dispatch", "Delivery board"],
-  pipeline: ["events", "Event Studio", "Pipeline"],
-  proposals: ["events", "Event Studio", "Proposals"],
-  "event-galleries": ["events", "Event Studio", "Galleries"],
-  "event-calendar": ["events", "Event Studio", "Calendar"],
-  ledger: ["ledger", "Ledger", "Daily review"],
-  reports: ["ledger", "Ledger", "Reports"],
-  "ledger-tax": ["ledger", "Ledger", "Sales tax"],
-  "ledger-house": ["ledger", "Ledger", "House-account activity"],
-  "ledger-receivables": ["ledger", "Ledger", "Accounts receivable"],
-  "ledger-review": ["ledger", "Ledger", "Flagged for Review"],
-  "ledger-gifts": ["ledger", "Ledger", "Gift cards"],
-  billing: ["ledger", "Ledger", "Vendor billing"],
-  search: ["garden", "Garden Desk", "Search results"],
-  "delivery-log-admin": ["dispatch", "Dispatch", "Delivery Log"],
+  deliveries: ["dispatch", "Deliveries", "Delivery board"],
+  pipeline: ["events", "Events", "Pipeline"],
+  proposals: ["events", "Events", "Proposals"],
+  "event-galleries": ["events", "Events", "Galleries"],
+  "event-calendar": ["events", "Events", "Calendar"],
+  ledger: ["ledger", "Accounting", "Daily review"],
+  reports: ["ledger", "Accounting", "Reports"],
+  "ledger-tax": ["ledger", "Accounting", "Sales tax"],
+  "ledger-house": ["ledger", "Accounting", "House-account activity"],
+  "ledger-receivables": ["ledger", "Accounting", "House accounts due"],
+  "ledger-review": ["ledger", "Accounting", "Flagged for Review"],
+  "ledger-gifts": ["ledger", "Accounting", "Gift cards"],
+  billing: ["ledger", "Accounting", "Vendor billing"],
+  search: ["garden", "Shop", "Search results"],
+  "delivery-log-admin": ["dispatch", "Deliveries", "Delivery Log"],
   "staff-admin": ["garden", "Administration", "Staff & locations"],
   "branch-settings": ["garden", "Administration", "Location settings"],
   profile: ["garden", "Staff", "My account"],
-  production: ["garden", "Garden Desk", "Production"],
-  "driver-stops": ["dispatch", "Dispatch", "My delivery stops"],
-  collections: ["counter", "Counter", "Collect account payment"],
-  "branch-closeout": ["ledger", "Ledger", "Branch collections"],
-  payroll: ["timeclock", "Time & Payroll", "Payroll"],
-  "timeclock-dashboard": ["timeclock", "Time & Payroll", "Timeclock Dashboard"],
-  "timeclock-mine": ["timeclock", "Time & Payroll", "My Timeclock"],
+  production: ["garden", "Orders", "Production"],
+  "driver-stops": ["dispatch", "Deliveries", "My delivery stops"],
+  collections: ["ledger", "Accounting", "Collect account payment"],
+  "branch-closeout": ["ledger", "Accounting", "Branch collections"],
+  payroll: ["timeclock", "Administration", "Payroll"],
+  "timeclock-dashboard": ["timeclock", "Administration", "Timeclock Dashboard"],
+  "timeclock-mine": ["timeclock", "Staff", "My Timeclock"],
 };
 const WORKSPACE_MENUS = {
   counter: [["new", "Take Order"], ["orders", "Orders"], ["customers", "Customers"]],
@@ -47,6 +47,40 @@ function setMenu(open) {
   $("#sidebar").classList.toggle("is-open", open);
   $("#menu-toggle").setAttribute("aria-expanded", String(open));
   $("#menu-scrim").hidden = !open;
+  $(".workspace").inert = open;
+  if (open) $("#shop-brand-home").focus();
+}
+
+function setAdminExpanded(open) {
+  const toggle = $("#admin-toggle");
+  toggle.setAttribute("aria-expanded", String(open));
+  if (!open && toggle.classList.contains("active")) toggle.setAttribute("aria-current", "true");
+  else toggle.removeAttribute("aria-current");
+  $("#admin-options").hidden = !open;
+}
+
+function adminTab(tab) {
+  return [...$$("#admin-options [data-tab]")].some(button => button.dataset.tab === tab);
+}
+
+function bindAdminNavigation() {
+  const options = $$("#admin-options [data-tab]:not([hidden])");
+  $("#nav-admin").hidden = !options.length;
+  if (!options.length) return;
+  const preference = `flower-pos:admin-expanded:${activeStaff.staff_id}`;
+  const toggle = $("#admin-toggle");
+  try { setAdminExpanded(localStorage.getItem(preference) === "true"); }
+  catch { setAdminExpanded(false); }
+  toggle.onclick = () => {
+    const open = toggle.getAttribute("aria-expanded") !== "true";
+    setAdminExpanded(open);
+    try { localStorage.setItem(preference, String(open)); }
+    catch { /* Navigation still works without browser storage. */ }
+  };
+  window.addEventListener("hashchange", () => {
+    const tab = location.hash.slice(1);
+    if (adminTab(tab) && mayOpen(tab)) show(tab);
+  });
 }
 
 function setWorkspace(tab, page = tab) {
@@ -56,13 +90,24 @@ function setWorkspace(tab, page = tab) {
   $("#workspace-name").textContent = title;
   $("#page-name").textContent = label;
   $("#filters").hidden = page !== "orders";
-  const sidebarTab = workspace === "events" ? "proposals" : workspace === "ledger" ? "ledger" : tab;
-  for (const button of $$("#tabs [data-tab]")) {
+  const sidebarButtons = [...$$("#tabs [data-tab]")];
+  const sidebarTab = sidebarButtons.some(button => button.dataset.tab === tab) ? tab :
+    workspace === "events" ? "proposals" : workspace === "ledger" ? "ledger" : tab;
+  for (const button of sidebarButtons) {
     const active = button.dataset.tab === sidebarTab;
     button.classList.toggle("active", active);
     if (active) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
+  const inAdmin = adminTab(tab);
+  $("#admin-toggle").classList.toggle("active", inAdmin);
+  if (inAdmin) {
+    setAdminExpanded(true);
+    if (location.hash !== `#${tab}`) history.replaceState(null, "", `#${tab}`);
+  } else if (adminTab(location.hash.slice(1))) {
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  if (!inAdmin) $("#admin-toggle").removeAttribute("aria-current");
   const menu = $("#workspace-tabs");
   const entries = (WORKSPACE_MENUS[workspace] || []).filter(([key]) => mayOpen(key));
   menu.hidden = !entries.length;
@@ -90,8 +135,8 @@ async function loadWorkspaceBrand() {
   }
 }
 
-function businessDay() {
-  const parts = new Intl.DateTimeFormat("en-US", {timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit"})
+function businessDay(timeZone = "America/New_York") {
+  const parts = new Intl.DateTimeFormat("en-US", {timeZone, year: "numeric", month: "2-digit", day: "2-digit"})
     .formatToParts(new Date());
   const values = Object.fromEntries(parts.map(({type, value}) => [type, value]));
   return `${values.year}-${values.month}-${values.day}`;
@@ -169,84 +214,121 @@ function metric(label, value, tone = "", filter) {
   return filter ? actionButton(content, `data-today-filter="${filter}"`, style) : `<article class="${style}">${content}</article>`;
 }
 
-async function renderToday(initial = "orders") {
-  const day = businessDay();
-  $("#view").innerHTML = `${pageHeading("Today at the shop", dateLabel(day), actionButton("Print work list", 'id="print-work-list" disabled'))}
-    <div id="today-content" aria-live="polite"><p class="loading">Loading today’s orders…</p></div>`;
+function fulfillmentTime(order) {
+  const pickupTime = fulfillmentMode(order) === "Pickup" && order.pickup_time;
+  // Archived orders sometimes store a wall-clock time in the date field.
+  // An archived midnight is also used for a date-only order.
+  const archivedTime = order.scheduled_delivery?.match(/^\d{4}-\d{2}-\d{2}[T ](\d{2}:\d{2})/)?.[1];
+  const clock = pickupTime || (archivedTime !== "00:00" && archivedTime);
+  return String(clock || "").match(/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?$/)?.[0].slice(0, 5) || "";
+}
+
+const fulfillmentClock = new Intl.DateTimeFormat("en-US", {timeStyle: "short", timeZone: "UTC"});
+function fulfillmentTimeLabel(clock) {
+  if (!clock) return "Time not set";
+  const [hour, minute] = clock.split(":").map(Number);
+  return fulfillmentClock.format(new Date(Date.UTC(2000, 0, 1, hour, minute)));
+}
+
+async function renderToday(initial = "orders", returnTo = null) {
+  const day = businessDay(appTimeZone(activeStaff.location));
+  $("#view").innerHTML = `${pageHeading("Today", dateLabel(day), actionButton("Print work list", 'id="print-work-list" disabled'))}
+    <div id="today-content"><p class="loading" role="status">Loading today’s orders…</p></div>`;
   const target = $("#today-content");
   $("#print-work-list").onclick = () => terminalPrint.report($("#view"), "Today’s work list");
   try {
     const data = await jget(`/api/deliveries?date=${day}&all=1&scope=sales`);
     if (!target.isConnected) return;
-    const orders = data.rows.filter(row => !row.is_draft && !/cancel|void/i.test(row.detail_status || ""));
+    const orders = data.rows.filter(row => !row.is_draft && !/cancel|void/i.test(row.detail_status || ""))
+      .map(row => ({...row, scheduledTime: fulfillmentTime(row)}))
+      .sort((a, b) => (a.scheduledTime || "24:00").localeCompare(b.scheduledTime || "24:00"));
     const deliveries = orders.filter(row => fulfillmentMode(row) === "Delivery");
     const pickups = orders.filter(row => fulfillmentMode(row) === "Pickup");
     const pending = orders.filter(row => !/taken|delivered|complete/i.test(row.detail_status || ""));
     const needsAddress = row => fulfillmentMode(row) === "Delivery" && !row.directions_destination?.trim();
-    const needsDesigner = row => !row.designer?.trim();
+    const needsPickupTime = row => fulfillmentMode(row) === "Pickup" && !row.scheduledTime;
     const groups = {
-      orders: ["Order queue", orders],
+      orders: ["Orders due", orders],
       deliveries: ["Deliveries", deliveries],
       pickups: ["Pickups", pickups],
-      attention: ["Orders needing attention", pending.filter(row => needsDesigner(row) || needsAddress(row))],
+      attention: ["Orders needing attention", pending.filter(row => needsAddress(row) || needsPickupTime(row))],
       addresses: ["Deliveries needing an address", pending.filter(needsAddress)],
-      designers: ["Orders needing a designer", pending.filter(needsDesigner)],
+      pickupTimes: ["Pickups needing a time", pending.filter(needsPickupTime)],
       ready: ["Deliveries ready for the driver", deliveries.filter(row => /ready/i.test(row.detail_status || ""))],
       enRoute: ["Orders out for delivery", deliveries.filter(row => /out for delivery/i.test(row.detail_status || ""))],
     };
     const countButton = (key, label) => actionButton(
       `<strong>${groups[key][1].length}</strong> ${label}`, `data-today-filter="${key}"`, "text-button"
     );
-    target.innerHTML = `<div class="metric-grid">
+    target.innerHTML = `<div class="metric-grid today-metrics" role="group" aria-label="Filter today’s orders">
       ${metric("Orders due", orders.length, "", "orders")}${metric("Deliveries", deliveries.length, "", "deliveries")}
       ${metric("Pickups", pickups.length, "", "pickups")}
       ${metric("Need attention", groups.attention[1].length, groups.attention[1].length ? "warn" : "", "attention")}
       </div>
       <div class="today-layout">
-        <section id="today-work-list" class="panel">
-          <div class="panel-heading"><h2 tabindex="-1"></h2>${actionButton("All orders ›", 'data-tab="orders"', "text-button")}</div>
+        <section id="today-work-list" class="panel" aria-labelledby="today-queue-title">
+          <div class="panel-heading"><div><h2 id="today-queue-title" tabindex="-1"></h2><p class="today-queue-count sub" role="status"></p></div>
+            ${actionButton("Order history", 'data-tab="orders"', "text-button")}</div>
           <div class="today-order-list"></div>
         </section>
         <div class="side-stack">
           <section class="panel delivery-summary"><h2>Delivery run</h2>
             <div class="bar">${countButton("ready", "ready")} ${countButton("enRoute", "out for delivery")}</div>
-            ${actionButton("Open deliveries ›", 'data-tab="deliveries"', "text-button")}
+            ${mayOpen("deliveries") ? actionButton("Open delivery board", 'data-tab="deliveries"', "text-button") : ""}
           </section>
           <section class="panel"><h2>Needs attention</h2>
             <ul class="attention-list"><li>${countButton("addresses", "missing an address")}</li>
-              <li>${countButton("designers", "missing a designer")}</li></ul>
+              <li>${countButton("pickupTimes", "missing a pickup time")}</li></ul>
           </section>
         </div>
       </div>`;
-    const title = target.querySelector("#today-work-list h2");
+    const title = target.querySelector("#today-queue-title");
     const list = target.querySelector(".today-order-list");
-    function openItem(id, key) {
+    const filterButtons = target.querySelectorAll("[data-today-filter]");
+    function openItem(button, key) {
+      const id = button.dataset.todayOrder;
+      const position = {id, top: window.scrollY, left: list.querySelector(".table-scroll").scrollLeft};
       return openOrder(id, () => {
         setWorkspace("today");
-        return renderToday(key);
+        return renderToday(key, position);
       }).catch(error => toast(error.message, false));
     }
     function showGroup(key, follow = false) {
       const [label, rows] = groups[key];
-      if (follow && rows.length === 1) return openItem(rows[0].entity_id, key);
       title.textContent = label;
-      list.innerHTML = rows.length ? `<div class="table-scroll"><table class="grid">
-        <thead><tr><th>Order</th><th>Customer</th><th>Method</th><th>Status</th></tr></thead>
+      target.querySelector(".today-queue-count").textContent = `${rows.length} ${rows.length === 1 ? "order" : "orders"}`;
+      for (const button of filterButtons) {
+        button.setAttribute("aria-pressed", String(button.dataset.todayFilter === key));
+        button.setAttribute("aria-controls", "today-work-list");
+      }
+      list.innerHTML = rows.length ? `<div class="table-scroll" tabindex="0" role="region" aria-labelledby="today-queue-title"><table class="grid">
+        <thead><tr><th scope="col">Order</th><th scope="col">Recipient / pickup name</th>
+          <th scope="col">Fulfillment</th><th scope="col">Time</th><th scope="col">Status</th></tr></thead>
         <tbody>${rows.map(row => `<tr><td>${actionButton(esc(row.increment_id), `data-today-order="${esc(row.entity_id)}"`, "text-button")}</td>
-          <td>${esc(row.customer_name || "—")}</td><td>${esc(fulfillmentMode(row))}</td><td>${statusBadge(row.detail_status)}</td></tr>`).join("")}</tbody></table></div>`
+          <td>${esc(fulfillmentMode(row) === "Delivery" ? row.recipient_name || row.shipping_name || "—" : row.customer_name || "—")}</td>
+          <td>${esc(fulfillmentMode(row))}</td><td class="today-time">${esc(fulfillmentTimeLabel(row.scheduledTime))}</td>
+          <td>${statusBadge(row.detail_status)}</td></tr>`).join("")}</tbody></table></div>`
         : '<p class="empty-state">No orders in this group today.</p>';
       for (const button of list.querySelectorAll("[data-today-order]")) {
-        button.onclick = () => openItem(button.dataset.todayOrder, key);
+        button.onclick = () => openItem(button, key);
       }
       $("#print-work-list").disabled = !rows.length;
       if (follow) title.focus();
     }
-    for (const button of target.querySelectorAll("[data-today-filter]")) {
+    for (const button of filterButtons) {
       button.onclick = () => showGroup(button.dataset.todayFilter, true);
     }
     showGroup(initial);
+    if (returnTo) {
+      const orderButton = [...list.querySelectorAll("[data-today-order]")]
+        .find(button => button.dataset.todayOrder === returnTo.id);
+      (orderButton || title).focus({preventScroll: true});
+      const scrollable = list.querySelector(".table-scroll");
+      if (scrollable) scrollable.scrollLeft = returnTo.left;
+      window.scrollTo(0, returnTo.top);
+    }
   } catch {
-    if (target.isConnected) target.innerHTML = '<p class="err">Today’s orders could not be loaded. <button data-tab="today">Retry</button></p>';
+    if (target.isConnected) target.innerHTML = '<p class="err" role="alert">Today’s orders could not be loaded. <button type="button" data-tab="today">Retry</button></p>';
   }
 }
 

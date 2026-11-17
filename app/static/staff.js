@@ -150,12 +150,20 @@ async function startStaffWorkspace() {
   $("#current-staff").textContent = activeStaff.name;
   if (typeof bindTimeclockTerminal === "function") bindTimeclockTerminal();
   for (const button of $$("[data-tab]")) button.hidden = !mayOpen(button.dataset.tab);
+  for (const group of $$("#tabs > .nav-group:not(#nav-admin)")) {
+    group.hidden = !group.querySelector("[data-tab]:not([hidden])");
+  }
+  bindAdminNavigation();
+  matchMedia("(max-width: 760px)").addEventListener("change", event => {
+    if (!event.matches) setMenu(false);
+  });
   $("#global-search").hidden = !mayOpen("search");
   $("#shop-brand-home").dataset.tab = Object.keys(tabPermissions).find(mayOpen) || "profile";
   $("#shop-brand-home").hidden = false;
   if (mayOpen("orders")) loadFilters().catch(error => toast(error.message, false));
   loadWorkspaceBrand();
-  await show(Object.keys(tabPermissions).find(mayOpen) || "profile");
+  const tab = location.hash.slice(1);
+  await show(adminTab(tab) && mayOpen(tab) ? tab : $("#shop-brand-home").dataset.tab);
 }
 
 async function renderStaffAdmin() {

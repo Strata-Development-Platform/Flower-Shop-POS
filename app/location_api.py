@@ -55,7 +55,7 @@ def install(pos):
         permissions = sorted(permission for permission in set().union(*staff.ROLE_PERMISSIONS.values(), staff.EXTRA_PERMISSIONS)
                              if u.allows(permission) or permission in staff.PAYROLL_PERMISSIONS
                              and any(permission in grants for grants in u.grants.values()))
-        return {"name": u.name, "admin": u.admin, "owner": u.company_role == "owner", "location": u.location,
+        return {"staff_id": u.id, "name": u.name, "admin": u.admin, "owner": u.company_role == "owner", "location": u.location,
                 "locations": locations, "register": u.register, "registers": registers, "permissions": permissions, "company_reports": u.admin or u.company_role == "bookkeeper",
                 "display": display, "time_zone": time_zone}
 
