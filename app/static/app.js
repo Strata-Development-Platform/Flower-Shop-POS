@@ -2966,144 +2966,236 @@ async function renderBilling() {
 async function renderCatalog() {
   const canManage = activeStaff.admin;
   $("#view").innerHTML = `${pageHeading("Catalog", "", canManage ? actionButton("Add product", 'id="cat-add"', "primary") : "")}
-    <section>
-      <div class="bar"><label>Search <input id="catsearch" type="search" placeholder="Name, SKU, or category"></label>
-        <label>Category <select id="cat-filter"><option value="">All categories</option></select></label></div>
-      ${canManage ? '<div class="bar"><button type="button" id="cat-delete" class="danger" disabled>Delete selected</button><button type="button" id="cat-clear" class="secondary" disabled>Clear selection</button><span id="cat-selection" class="sub" role="status"></span></div>' : ""}
+    <section class="panel catalog-workspace" aria-labelledby="catalog-results-title">
+      <form class="bar catalog-search" id="catalog-search">
+        <label for="catsearch">Find a product</label>
+        <input id="catsearch" type="search" maxlength="200" placeholder="Name, SKU or category">
+        <label for="cat-filter">Category</label>
+        <select id="cat-filter"><option value="">All categories</option></select>
+        <button type="submit" class="secondary">Search</button>
+        <button type="button" id="cat-clear-filters" class="text-button" hidden>Clear filters</button>
+      </form>
+      <div class="panel-heading"><h2 id="catalog-results-title" tabindex="-1">Products</h2>
+        <p id="catalog-result-count" class="sub" role="status"></p></div>
+      ${canManage ? `<div class="bar catalog-selection">
+        <span id="cat-selection" class="sub" role="status">0 selected</span>
+        <button type="button" id="cat-delete" class="secondary" disabled>Review selected for deletion</button>
+        <button type="button" id="cat-clear" class="text-button" disabled>Clear selection</button>
+      </div>` : ""}
       <div id="cat-body"></div>
     </section>
     ${canManage ? `<dialog id="cat-editor" aria-labelledby="cat-editor-title">
       <form id="cat-product-form">
         <h2 id="cat-editor-title"></h2>
         <p id="cat-error" class="err" role="alert"></p>
-        <div class="bar"><label>Product name <input name="name" maxlength="240" required></label>
-          <label>SKU <input name="sku" maxlength="120" required></label></div>
-        <div class="bar"><label>Category <input name="category" maxlength="120" list="cat-category-list"></label>
-          <datalist id="cat-category-list"></datalist></div>
-        <div class="bar"><label>Price ($) <input name="price" type="number" min="0" step="0.01" required></label>
-          <label>Cost ($) <input name="cost" type="number" min="0" step="0.01"></label></div>
+        <div class="catalog-editor-fields">
+          <label>Product name <input name="name" maxlength="240" required autofocus></label>
+          <label>SKU <input name="sku" maxlength="120" required></label>
+          <label>Category <input name="category" maxlength="120" list="cat-category-list"></label>
+          <datalist id="cat-category-list"></datalist>
+          <label>Price ($) <input name="price" type="number" min="0" step="0.01" required></label>
+          <label>Cost ($) <input name="cost" type="number" min="0" step="0.01"></label>
+        </div>
         <div class="bar"><button type="submit" class="primary">Save product</button>
           <button type="button" id="cat-cancel" class="secondary">Cancel</button></div>
-      </form></dialog>` : ""}`;
+      </form></dialog>
+      <dialog id="cat-delete-review" aria-labelledby="cat-delete-title">
+        <h2 id="cat-delete-title" tabindex="-1" autofocus></h2>
+        <p id="cat-delete-scope"></p>
+        <div id="cat-delete-list"></div>
+        <p id="cat-delete-error" class="err" role="alert"></p>
+        <div class="bar"><button type="button" id="cat-delete-confirm" class="secondary"></button>
+          <button type="button" id="cat-delete-cancel" class="secondary">Cancel</button></div>
+      </dialog>` : ""}`;
   const search = $("#catsearch"), filter = $("#cat-filter"), target = $("#cat-body");
+  const heading = $("#catalog-results-title"), count = $("#catalog-result-count"), clearFilters = $("#cat-clear-filters");
   const selected = new Map();
-  let page = 1, requestId = 0, deleting = false;
-  let rows = [];
+  let page = 1, requestId = 0, categoryRevision = 0, searchTimer;
+  let rows = null;
   const reloadCategories = async () => {
+    const revision = ++categoryRevision;
     const {rows: categories} = await jget("/api/categories");
-    if (!filter.isConnected) return;
+    if (!filter.isConnected || revision !== categoryRevision) return;
     const current = filter.value;
-    filter.replaceChildren(new Option("All categories", ""), ...categories.map(category =>
-      new Option(`${category.category} (${category.products})`, category.category)));
-    filter.value = categories.some(category => category.category === current) ? current : "";
+    const options = categories.map(category => new Option(`${category.category} (${category.products})`, category.category));
+    if (current && !categories.some(category => category.category === current)) options.push(new Option(current + " (0)", current));
+    filter.replaceChildren(new Option("All categories", ""), ...options);
+    filter.value = current;
     if (canManage) $("#cat-category-list").replaceChildren(...categories.filter(category => category.category !== "(none)")
       .map(category => new Option(category.category)));
   };
   const updateSelection = () => {
     if (!canManage || !target.isConnected) return;
-    $("#cat-selection").textContent = selected.size ? `${selected.size} selected across pages` : "";
-    $("#cat-delete").disabled = deleting || !selected.size;
-    $("#cat-clear").disabled = deleting || !selected.size;
+    const visible = rows?.filter(product => selected.has(product.id)).length;
+    $("#cat-selection").textContent = selected.size
+      ? `${formatCount(selected.size)} selected${rows ? ` · ${formatCount(visible)} on this page · ${formatCount(selected.size - visible)} off this page` : ""}`
+      : "0 selected";
+    $("#cat-delete").disabled = !selected.size || !rows;
+    $("#cat-clear").disabled = !selected.size;
     const all = target.querySelector("#cat-page-select");
     if (all) {
-      all.checked = rows.every(product => selected.has(product.id));
-      all.indeterminate = !all.checked && rows.some(product => selected.has(product.id));
+      all.checked = visible === rows.length;
+      all.indeterminate = visible > 0 && !all.checked;
       target.querySelectorAll("[data-cat-select]").forEach(box => { box.checked = selected.has(Number(box.dataset.catSelect)); });
     }
   };
-  const refresh = async (next = 1) => {
+
+  function startLoad() {
+    target.replaceChildren();
+    count.textContent = "Loading products…";
+    clearFilters.hidden = !search.value && !filter.value;
+    rows = null;
+    updateSelection();
+  }
+
+  const refresh = async (next = 1, restore = null) => {
+    clearTimeout(searchTimer);
     const id = ++requestId;
-    target.textContent = "Loading catalog…";
+    startLoad();
     try {
-      const result = await jget("/api/catalog?" + new URLSearchParams({q: search.value, category: filter.value, page: next}));
+      const result = await jget("/api/catalog?" + new URLSearchParams({q: search.value.trim(), category: filter.value, page: next}));
       if (id !== requestId || !target.isConnected) return;
       page = result.page;
       rows = result.rows;
-      target.innerHTML = `<div class="table-scroll"><table class="grid"><thead><tr>
-        ${canManage ? (rows.length ? '<th scope="col"><input type="checkbox" id="cat-page-select" aria-label="Select all products on this page"></th>' : "<th></th>") : ""}
-        <th scope="col">Product</th><th scope="col">Category</th><th scope="col">SKU</th><th scope="col">Price</th>
+      const from = (page - 1) * result.pageSize + 1, to = Math.min(result.total, page * result.pageSize);
+      count.textContent = result.total
+        ? `Showing ${formatCount(from)}–${formatCount(to)} of ${formatCount(result.total)} ${result.total === 1 ? "product" : "products"}`
+        : "0 products";
+      target.innerHTML = rows.length ? `<div class="table-scroll catalog-table" tabindex="0" role="region" aria-label="Catalog products">
+        <table class="grid"><thead><tr>
+        ${canManage ? '<th scope="col"><input type="checkbox" id="cat-page-select" aria-label="Select all products on this page"></th>' : ""}
+        <th scope="col">Product</th><th scope="col">SKU</th><th scope="col">Category</th><th scope="col">Price</th>
         ${canManage ? '<th scope="col">Cost</th><th scope="col">Actions</th>' : ""}</tr></thead><tbody>
-        ${rows.map(product => `<tr>
-          ${canManage ? `<td><input type="checkbox" data-cat-select="${product.id}" aria-label="Select ${esc(product.name || product.sku || "product")}"></td>` : ""}
-          <td>${esc(product.name)}</td><td>${esc(product.category)}</td><td>${esc(product.sku)}</td><td class="num">${money(product.price)}</td>
-          ${canManage ? `<td class="num">${money(product.cost)}</td><td><div class="bar">
-            <button type="button" class="secondary" data-cat-edit="${product.id}">Edit</button>
-            <button type="button" class="text-button" data-cat-delete="${product.id}">Delete</button></div></td>` : ""}</tr>`).join("")
-          || `<tr><td colspan="${canManage ? 7 : 4}">No products found.</td></tr>`}
-        </tbody></table></div>${financePager(result)}`;
-      bindFinance(target, {changePage: refresh});
+        ${rows.map(product => {
+          const name = esc(product.name || product.sku || "product");
+          return `<tr>${canManage ? `<td><input type="checkbox" data-cat-select="${product.id}" aria-label="Select ${name}"></td>` : ""}
+            <td>${name}</td><td>${esc(product.sku || "—")}</td><td>${esc(product.category || "—")}</td>
+            <td class="num">${money(product.price) || "—"}</td>
+            ${canManage ? `<td class="num">${money(product.cost) || "—"}</td><td><div class="catalog-row-actions">
+              <button type="button" class="secondary" data-cat-edit="${product.id}" aria-label="Edit ${name}">Edit</button>
+              <button type="button" class="text-button" data-cat-delete="${product.id}" aria-label="Delete ${name}">Delete</button></div></td>` : ""}</tr>`;
+        }).join("")}</tbody></table></div>${financePager(result)}` : '<p class="empty-state">No products match these filters.</p>';
+      bindFinance(target, {changePage: nextPage => refresh(nextPage, {page: true})});
       if (canManage) {
         const byId = new Map(rows.map(product => [product.id, product]));
         const select = (product, checked) => checked ? selected.set(product.id, product) : selected.delete(product.id);
         const all = target.querySelector("#cat-page-select");
         if (all) all.onchange = () => { rows.forEach(product => select(product, all.checked)); updateSelection(); };
-        target.querySelectorAll("[data-cat-select]").forEach(box => box.onchange = () => {
+        for (const box of target.querySelectorAll("[data-cat-select]")) box.onchange = () => {
           select(byId.get(Number(box.dataset.catSelect)), box.checked);
           updateSelection();
-        });
-        target.querySelectorAll("[data-cat-edit]").forEach(button => button.onclick = () =>
-          edit(byId.get(Number(button.dataset.catEdit))));
-        target.querySelectorAll("[data-cat-delete]").forEach(button => button.onclick = () =>
-          remove([byId.get(Number(button.dataset.catDelete))]));
+        };
+        for (const button of target.querySelectorAll("[data-cat-edit]")) button.onclick = () =>
+          edit(byId.get(Number(button.dataset.catEdit)), button);
+        for (const button of target.querySelectorAll("[data-cat-delete]")) button.onclick = () =>
+          reviewDelete([byId.get(Number(button.dataset.catDelete))]);
         updateSelection();
       }
+      if (restore?.page) (target.querySelector("[data-cat-select]") || heading).focus();
+      if (restore?.edited != null) {
+        const button = target.querySelector(`[data-cat-edit="${restore.edited}"]`);
+        (button || heading).focus({preventScroll: true});
+        window.scrollTo(0, restore.top);
+        const rect = (button || heading).getBoundingClientRect();
+        if (rect.top < 0 || rect.bottom > innerHeight) (button || heading).scrollIntoView({block: "nearest"});
+        const table = target.querySelector(".catalog-table");
+        if (table && button) table.scrollLeft = restore.left;
+      }
+      if (restore?.focus) (restore.focus.isConnected && !restore.focus.disabled ? restore.focus : heading).focus();
     } catch (error) {
-      if (id === requestId && target.isConnected) target.textContent = error.message;
+      if (id !== requestId || !target.isConnected) return;
+      count.textContent = "Products could not load.";
+      target.innerHTML = `<p class="err">${esc(error.message)}</p><button type="button" class="secondary">Retry</button>`;
+      target.querySelector("button").onclick = () => refresh(next, restore);
+      updateSelection();
     }
   };
-  const refreshAfterChange = async () => {
+  const refreshAfterChange = async restore => {
     if (!target.isConnected) return;
-    await reloadCategories().catch(error => toast(error.message, false));
-    if (target.isConnected) await refresh(page);
+    const categories = reloadCategories().catch(error => toast(error.message, false));
+    await Promise.all([categories, refresh(page, restore)]);
   };
-  const remove = async products => {
-    if (deleting || !products.length) return;
-    const description = products.length === 1 ? `${products[0].name || products[0].sku || "this product"}` : `${products.length} products`;
-    if (!confirm(`Delete ${description} from the catalog? Past orders and proposals keep their recorded items.`)) return;
-    deleting = true;
-    updateSelection();
-    try {
-      const result = await jpost("/api/catalog/delete", {products: products.map(({id, sku, fn_id}) => ({id, sku, fn_id}))});
-      if (!result.ok) throw new Error("Sign in again to delete products.");
-      products.forEach(product => selected.delete(product.id));
-      toast(`${result.deleted} product${result.deleted === 1 ? "" : "s"} deleted`);
-      await refreshAfterChange();
-    } catch (error) { toast(error.message, false); }
-    finally { deleting = false; updateSelection(); }
+  const reviewDelete = products => {
+    if (!rows || !products.length) return;
+    const dialog = $("#cat-delete-review"), confirm = $("#cat-delete-confirm"), cancel = $("#cat-delete-cancel");
+    const error = $("#cat-delete-error");
+    const visibleIds = new Set(rows.map(product => product.id));
+    const visible = products.filter(product => visibleIds.has(product.id)).length;
+    const label = products.length === 1 ? "product" : "products";
+    const amount = formatCount(products.length);
+    $("#cat-delete-title").textContent = `Delete ${amount} ${label}?`;
+    $("#cat-delete-scope").textContent = `${formatCount(visible)} on this page · ${formatCount(products.length - visible)} off this page`;
+    $("#cat-delete-list").innerHTML = financeTable(products, [["name", "Product"], ["sku", "SKU"], ["category", "Category"]], "Products to delete");
+    confirm.textContent = `Delete ${amount} ${label}`;
+    error.textContent = "";
+    cancel.onclick = () => dialog.close();
+    dialog.oncancel = event => { if (confirm.disabled) event.preventDefault(); };
+    confirm.onclick = async () => {
+      if (confirm.disabled) return;
+      confirm.disabled = cancel.disabled = true;
+      error.textContent = "";
+      try {
+        const result = await jpost("/api/catalog/delete", {products: products.map(({id, sku, fn_id}) => ({id, sku, fn_id}))});
+        if (!result.ok) throw new Error("Sign in again to delete products.");
+        if (!dialog.isConnected) return;
+        products.forEach(product => selected.delete(product.id));
+        dialog.close();
+        toast(`${result.deleted} ${result.deleted === 1 ? "product" : "products"} deleted`);
+        await refreshAfterChange({focus: heading});
+      } catch (failure) {
+        if (dialog.isConnected) error.textContent = failure.message;
+      } finally { confirm.disabled = cancel.disabled = false; }
+    };
+    dialog.showModal();
   };
-  const edit = product => {
+  const edit = (product, button) => {
     const dialog = $("#cat-editor"), form = $("#cat-product-form"), error = $("#cat-error");
+    const submit = form.querySelector('[type="submit"]'), cancel = $("#cat-cancel");
+    const restore = product ? {edited: product.id, top: window.scrollY, left: button.closest(".table-scroll").scrollLeft} : {focus: button};
     $("#cat-editor-title").textContent = product ? "Edit product" : "Add product";
     error.textContent = "";
     for (const field of ["name", "sku", "category", "price", "cost"]) form.elements.namedItem(field).value = product?.[field] ?? "";
+    dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
     form.onsubmit = async event => {
       event.preventDefault();
-      const button = form.querySelector('[type="submit"]');
+      if (submit.disabled) return;
       const values = Object.fromEntries(new FormData(form));
       if (product) Object.assign(values, {original_sku: product.sku, original_fn_id: product.fn_id});
-      button.disabled = true;
+      submit.disabled = cancel.disabled = true;
       error.textContent = "";
       try {
         const result = await jpost(product ? `/api/catalog/products/${product.id}` : "/api/catalog", values, product ? "PUT" : "POST");
         if (!result.ok) throw new Error("Sign in again to save the product.");
-        if (product) selected.delete(product.id);
+        if (!dialog.isConnected) return;
+        if (product && selected.has(product.id)) selected.set(product.id, {...result.product, id: product.id});
         dialog.close();
         toast(product ? "Product updated" : "Product added");
-        await refreshAfterChange();
-      } catch (err) { error.textContent = err.message; }
-      finally { button.disabled = false; }
+        await refreshAfterChange(restore);
+      } catch (failure) {
+        if (dialog.isConnected) error.textContent = failure.message;
+      } finally { submit.disabled = cancel.disabled = false; }
     };
     dialog.showModal();
   };
   if (canManage) {
-    $("#cat-add").onclick = () => edit(null);
+    $("#cat-add").onclick = event => edit(null, event.currentTarget);
     $("#cat-cancel").onclick = () => $("#cat-editor").close();
-    $("#cat-delete").onclick = () => remove([...selected.values()]);
-    $("#cat-clear").onclick = () => { selected.clear(); updateSelection(); };
+    $("#cat-delete").onclick = () => reviewDelete([...selected.values()]);
+    $("#cat-clear").onclick = () => { selected.clear(); updateSelection(); heading.focus(); };
   }
-  const searchChanged = debounce(() => refresh(), 250);
-  search.oninput = () => { ++requestId; searchChanged(); };
+  $("#catalog-search").onsubmit = event => { event.preventDefault(); refresh(); };
+  search.oninput = () => {
+    clearTimeout(searchTimer);
+    ++requestId;
+    startLoad();
+    searchTimer = setTimeout(() => { if (target.isConnected) refresh(); }, 250);
+  };
   filter.onchange = () => refresh();
+  clearFilters.onclick = () => {
+    search.value = filter.value = "";
+    search.focus();
+    refresh();
+  };
   await Promise.all([reloadCategories().catch(error => toast(error.message, false)), refresh()]);
 }
 
