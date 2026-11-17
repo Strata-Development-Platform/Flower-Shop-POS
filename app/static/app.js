@@ -962,6 +962,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   const [o, pi] = await Promise.all([
     jget("/api/order/" + eid), jget(`/api/order/${eid}/prints`)]);
   if (tab !== state.tab) return;
+  const entering = document.body.dataset.page !== "order-detail";
   setWorkspace(tab, "order-detail");
   $("#page-name").textContent = o.increment_id ? `Order ${o.increment_id}` : "Order";
   if (o.error) { $("#view").innerHTML = `<p class="err">${esc(o.error)}</p>`; return; }
@@ -997,16 +998,15 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     <div class="bar"><label for="order-customer-search">Find the customer profile</label>
       <input id="order-customer-search" type="search"></div><div id="order-customer-results"></div>
     </details></section>` : "";
-  const printBtns = [["invoice", "Print invoice"], ["workorder", "Print work order"], ["ticket", "Print ticket"]]
-    .filter(([view]) => !cancelled || view === "ticket")
+  const printBtns = (cancelled ? [] : [["invoice", "Print invoice"], ["workorder", "Print work order"]])
     .map(([view, label]) =>
-      `<a class="btn" target="_blank" rel="noopener" href="/print/${eid}/${view}${view === "ticket" ? "?format=current" : ""}">${label}</a>`).join(" ");
+      `<a class="btn secondary" target="_blank" rel="noopener" data-print-feedback="order-print-feedback" href="/print/${eid}/${view}">${label}</a>`).join(" ");
   const originalPrints = [["invoice", "Original invoice"], ["workorder", "Original work order"], ["ticket", "Original ticket"]]
     .filter(([view]) => pi[view] && (view === "invoice" || !o.fulfillment_location_id || o.fulfillment_location_id === 1))
     .map(([view, label]) => `<a class="btn secondary" target="_blank" rel="noopener" href="/print/${eid}/${view}?format=original">${label}</a>`).join(" ");
   const canPrintReceipt = financial?.included && ["Invoice", "Credit", "Account payment"].includes(financial.kind);
   const browserReceipt = canPrintReceipt
-    ? `<a class="btn secondary" target="_blank" rel="noopener" href="/print/${eid}/receipt">Receipt / PDF</a>` : "";
+    ? `<a class="btn secondary" target="_blank" rel="noopener" data-print-feedback="order-print-feedback" href="/print/${eid}/receipt">Receipt / PDF</a>` : "";
   const receiptBtns = canPrintReceipt && (pi.receipt_enabled || terminalPrint.hasReceipt()) ? `
     ${pi.receipt_status === "pending" ? '<button data-receipt-kind="checkout">Send initial receipt</button>' : ""}
     <button data-receipt-kind="copy">${terminalPrint.hasReceipt() ? "Print receipt copy" : "Print thermal receipt copy"}</button>` : "";
@@ -1014,37 +1014,65 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     ? "Initial receipt status is unconfirmed. Check the printer before printing a copy." : "");
   const statusOpts = STATUSES.map(s =>
     `<option ${s === o.detail_status ? "selected" : ""}>${s}</option>`).join("");
+  const orderTitle = o.increment_id ? `Order ${esc(o.increment_id)}` : "Order";
+  const schedule = o.pickup_schedule || dateLabel(o.delivery_date, "short", "Unscheduled");
+  const due = cancelled ? "" : money(financial?.due);
+  const canEditDesign = !o.removed && permissions("production") &&
+    (o.fulfillment_location_id === activeStaff.location || activeStaff.admin);
   $("#view").innerHTML = `
-    <div class="bar"><button id="back">‹ orders</button>
-      <h2>${esc(o.increment_id)}</h2>
-      <span class="pill" data-s="${esc(o.detail_status)}">${esc(o.detail_status)}</span>
-      <span class="sub">${esc(o.order_type || "")}</span>
-      ${printBtns} ${originalPrints}${browserReceipt}${receiptBtns}
-      ${o.directions_destination ? '<button id="order-directions" type="button">Delivery directions ↗</button>' : ""}</div>
-    ${receiptStatus ? `<div class="bar ${receiptFeedback?.ok ? "sub" : "err"}" role="status">${esc(receiptStatus)}</div>` : ""}
-    <div class="bar actions">
-      <label>status <select id="set-status">${statusOpts}</select></label>
-      <span class="sub">employee: ${esc(o.employee || "—")} · designer: ${esc(o.designer || "—")} · FSN: ${esc(o.fsn_number || "—")}</span>
+    <div class="order-detail-header">
+      <button id="back" type="button" class="text-button">‹ Back</button>
+      <div class="page-heading">
+        <div>
+          <h1 id="order-detail-title" tabindex="-1">${orderTitle}</h1>
+          <p>${esc(o.pickup_schedule ? "In-Store Pickup" : o.order_type || "Fulfillment")} · ${esc(schedule)}</p>
+          <div class="bar order-detail-status">
+            ${statusBadge(o.detail_status)}
+            ${due ? `<span>${financial.balance_verified ? "Verified amount due" : "Amount due"} <strong>${due}</strong></span>` : ""}
+          </div>
+        </div>
+        <div class="heading-actions order-detail-actions">
+          <a class="btn primary" target="_blank" rel="noopener" data-print-feedback="order-print-feedback"
+            data-print-options-target="order-ticket-printer-options" href="/print/${eid}/ticket?format=current">Print ticket</a>
+          ${!o.pickup_schedule && o.directions_destination ? '<button id="order-directions" class="secondary" type="button">Directions ↗</button>' : ""}
+          <details class="order-action-menu" name="order-actions">
+            <summary>Print options</summary>
+            <div class="order-menu-panel">
+              <div id="order-ticket-printer-options" hidden></div>
+              <a class="btn secondary" target="_blank" rel="noopener" data-browser-print href="/print/${eid}/ticket?format=current">Open ticket preview</a>
+              ${printBtns} ${browserReceipt} ${receiptBtns} ${originalPrints}
+            </div>
+          </details>
+          ${!o.removed ? `<details class="order-action-menu" name="order-actions">
+            <summary>More actions</summary>
+            <div class="order-menu-panel">
+              <button id="btn-email-rcpt" class="secondary" title="queue the receipt; follow up manually">Queue receipt email${o.email_receipt_queued ? " ✓" : ""}</button>
+              <button id="btn-credit-memo" class="secondary" title="record a credit memo (apply manually if needed)">Record credit memo</button>
+              <button id="btn-validate" class="secondary" title="Check the order’s postal address fields">Validate address${o.address_validated ? " ✓" : ""}</button>
+              <button id="btn-draft" class="secondary">${o.is_draft ? "Publish draft" : "Mark as draft"}</button>
+              <button id="btn-issue-refund" type="button" class="secondary">Issue refund…</button>
+              ${activeStaff.admin ? `<button id="btn-delete-order" type="button" class="secondary" ${o.can_delete ? "" :
+                'disabled title="Refund all recorded payments before deleting."'}>Delete order…</button>` : ""}
+            </div>
+          </details>` : ""}
+        </div>
+      </div>
+      <p class="order-print-feedback sub" id="order-print-feedback" role="status"></p>
+      ${receiptStatus ? `<p class="${receiptFeedback?.ok ? "sub" : "err"}" role="status">${esc(receiptStatus)}</p>` : ""}
+      ${o.removed ? '<p><strong>Removed after refund · retained in Accounting</strong></p>' : ""}
+    </div>
+    <section class="bar actions" id="order-controls" aria-label="Order information">
+      <label>Status <select id="set-status">${statusOpts}</select></label>
+      <span class="sub">Taken by ${esc(o.employee || "—")} · Designer ${esc(o.designer || "—")} ${o.fsn_number ? `· FSN ${esc(o.fsn_number)}` : ""}</span>
       <div><span class="sub">Occasion</span>${orderText(o.occasion, "occasion", "Not specified")}</div>
-    </div>
-    <div class="bar actions depth">
-      <button id="btn-email-rcpt" class="mini" title="queue the receipt; follow up manually">✉ email receipt${o.email_receipt_queued ? " ✓" : ""}</button>
-      <button id="btn-credit-memo" class="mini" title="record a credit memo (apply manually if needed)">＋ credit memo</button>
-      <button id="btn-design-notes" class="mini">✎ design notes</button>
-      <button id="btn-validate" class="mini" title="Check the order’s postal address fields">Validate address${o.address_validated ? " ✓" : ""}</button>
-      <button id="btn-draft" class="mini">${o.is_draft ? "publish draft" : "mark draft"}</button>
-      ${!o.removed ? '<button id="btn-issue-refund" type="button" class="mini">Issue refund…</button>' : ""}
-      ${activeStaff.admin && !o.removed ? `<button id="btn-delete-order" type="button" class="mini" ${o.can_delete ? "" :
-        'disabled title="Refund all recorded payments before deleting."'}>Delete order…</button>` : ""}
-      ${o.removed ? '<strong>Removed after refund · retained in Accounting</strong>' : ""}
-      <span class="sub" id="depth-state">${[o.credit_memo_note ? "memo: " + o.credit_memo_note : "", o.design_notes ? "design: " + o.design_notes : ""].filter(Boolean).join(" · ")}</span>
-    </div>
+      ${o.credit_memo_note ? `<span class="sub">Credit memo · ${esc(o.credit_memo_note)}</span>` : ""}
+    </section>
     <div class="cols">
       <section><h3>Sender</h3>${orderText(o.contact_display?.sender ?? o.sender_text, "sender_text", "Sender details unavailable")}</section>
       ${o.pickup_schedule ? "" : `<section><h3>Recipient</h3>${orderText(o.contact_display?.recipient ?? o.recipient_text, "recipient_text", "Recipient details unavailable")}
         ${o.shipping_information ? `<p class="sub">${esc(o.shipping_information)}</p>` : ""}</section>`}
       <section><h3>${o.pickup_schedule ? "In-Store Pickup" : "Fulfillment"}</h3>
-        <div class="big">${esc(o.pickup_schedule || dateLabel(o.delivery_date, "short", "Unscheduled"))}</div>
+        <div class="big">${esc(schedule)}</div>
         ${o.pickup_schedule && permissions("approvals") ? `<form id="reschedule-pickup" class="bar">
           <label>Pickup date <input type="date" name="date" value="${esc((o.delivery_date || "").slice(0,10))}" required></label>
           <label>Pickup time <input type="time" name="time" value="${esc(o.pickup_time || "")}" required></label>
@@ -1065,7 +1093,13 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     <section><h3>Items (${(o.items || []).length})</h3>
       <div class="table-scroll"><table class="grid"><thead><tr><th>Product</th><th>Category</th><th>Qty</th><th>Unit price</th><th>Discount</th><th>Line total</th><th aria-label="Actions"></th></tr></thead>
       <tbody>${items || "<tr><td colspan=7>No items recorded.</td></tr>"}</tbody></table></div>
-      <table class="totals">${totalsRows}</table></section>
+      <table class="totals">${totalsRows}</table>
+      ${canEditDesign ? `<form id="order-design-notes">
+        <label for="order-design-text">Design notes</label>
+        <textarea id="order-design-text" rows="3">${esc(o.design_notes)}</textarea>
+        <div class="bar"><button type="submit" class="secondary">Save design notes</button><p class="sub" role="status"></p></div>
+      </form>` : o.design_notes ? `<div><h3>Design notes</h3><pre>${esc(o.design_notes)}</pre></div>` : ""}
+    </section>
     ${paymentSummary}
     ${permissions("balance_review") && financial?.house && financial.included && financial.kind === "Invoice" && financial.invoice_total > 0
       ? '<section><details id="receivable-review"><summary>Verify accounts receivable balance</summary><div id="receivable-review-body"></div></details></section>' : ""}
@@ -1085,6 +1119,14 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       <div id="audit" class="sub">Loading audit history…</div></section>
     <section class="sub">Created ${esc(dateTimeLabel(o.created_at, o.source === "clone", o.selling_location_id ?? 1))}</section>`;
   $("#back").onclick = goBack;
+  for (const menu of $$(".order-action-menu")) {
+    menu.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !menu.open) return;
+      menu.open = false;
+      menu.querySelector("summary").focus();
+    });
+  }
+  if (entering) $("#order-detail-title").focus();
   if (o.removed) {
     for (const control of $("#view").querySelectorAll("button:not(#back), input, select, textarea")) {
       control.disabled = true;
@@ -1103,9 +1145,8 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     for (const button of $$(".void, #btn-credit-memo, #btn-validate, #btn-draft, [data-card-field]")) button.hidden = true;
     for (const option of $("#set-status").options) if (/cancel|void/i.test(option.value)) option.disabled = true;
   }
-  if (!permissions("production") || o.fulfillment_location_id !== activeStaff.location && !activeStaff.admin) $("#btn-design-notes").hidden = true;
   $("#btn-email-rcpt").hidden = !permissions("sell");
-  if (o.fulfillment_location_id === activeStaff.location) bindFulfillmentTransfer($("#view > .bar.actions"), o, goBack);
+  if (o.fulfillment_location_id === activeStaff.location) bindFulfillmentTransfer($("#order-controls"), o, goBack);
   const receivable = $("#receivable-review");
   if (receivable) receivable.ontoggle = () => {
     if (receivable.open && !receivable.dataset.loaded) loadReceivableReview(eid, receivable);
@@ -1173,12 +1214,12 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   $("#set-status").onchange = async e => {
     try { await jpost(`/api/order/${eid}/status`, {status: e.target.value}); toast("status saved"); }
     catch (err) { toast(err.message, false); }
-    openOrder(eid);
+    openOrder(eid, goBack);
   };
   $("#save-note").onclick = async () => {
     const t = $("#new-note").value.trim();
     if (!t) return;
-    try { await jpost(`/api/order/${eid}/note`, {text: t}); toast("note saved"); openOrder(eid); }
+    try { await jpost(`/api/order/${eid}/note`, {text: t}); toast("note saved"); openOrder(eid, goBack); }
     catch (err) { toast(err.message, false); }
   };
   $("#btn-email-rcpt").onclick = async () => {
@@ -1186,20 +1227,33 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     try {
       await jpost(`/api/order/${eid}/email-receipt`, {note});
       toast("email receipt queued — follow up manually");
-      openOrder(eid);
+      openOrder(eid, goBack);
     } catch (err) { toast(err.message, false); }
   };
   $("#btn-credit-memo").onclick = async () => {
     const note = prompt("credit memo note (apply manually if needed):");
     if (!note) return;
-    try { await jpost(`/api/order/${eid}/credit-memo`, {note}); toast("credit memo recorded"); openOrder(eid); }
+    try { await jpost(`/api/order/${eid}/credit-memo`, {note}); toast("credit memo recorded"); openOrder(eid, goBack); }
     catch (err) { toast(err.message, false); }
   };
-  $("#btn-design-notes").onclick = async () => {
-    const notes = prompt("designer work notes:", o.design_notes || "");
-    if (notes === null) return;
-    try { await jpost(`/api/order/${eid}/design-notes`, {notes}); toast("design notes saved"); openOrder(eid); }
-    catch (err) { toast(err.message, false); }
+  const designForm = $("#order-design-notes");
+  if (designForm) designForm.onsubmit = async event => {
+    event.preventDefault();
+    const input = $("#order-design-text");
+    const button = designForm.querySelector("button");
+    const message = designForm.querySelector("[role=status]");
+    button.disabled = input.disabled = true;
+    message.textContent = "Saving notes…";
+    message.classList.remove("err");
+    try {
+      await jpost(`/api/order/${eid}/design-notes`, {notes: input.value});
+      message.textContent = "Design notes saved.";
+    } catch (error) {
+      message.textContent = error.message;
+      message.classList.add("err");
+    } finally {
+      button.disabled = input.disabled = false;
+    }
   };
   $("#btn-validate").onclick = async event => {
     const button = event.currentTarget;
@@ -1215,7 +1269,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     try {
       await jpost(`/api/order/${eid}/draft`, {is_draft: !o.is_draft});
       toast(o.is_draft ? "order published" : "marked as draft");
-      openOrder(eid);
+      openOrder(eid, goBack);
     } catch (err) { toast(err.message, false); }
   };
   $("#view").querySelectorAll("[data-edit-order-text]").forEach(button => {
@@ -1227,7 +1281,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   $("#view").querySelectorAll(".void").forEach(b => b.onclick = async e => {
     e.stopPropagation();
     if (!confirm("Void this line? (kept, struck through)")) return;
-    try { await jpost(`/api/order/${eid}/void_item`, {line_no: Number(b.dataset.line)}); openOrder(eid); }
+    try { await jpost(`/api/order/${eid}/void_item`, {line_no: Number(b.dataset.line)}); openOrder(eid, goBack); }
     catch (err) { toast(err.message, false); }
   });
   const auditPanel = $("#audit");
@@ -1387,10 +1441,16 @@ async function renderNewOrder() {
   $("#view").innerHTML = `
     ${pageHeading("Take Order")}
     <div class="counter-intake">
-    <section class="panel" aria-label="Order setup">
+    <div class="counter-fields">
+    <section class="panel" aria-labelledby="intake-fulfillment-title">
+      <h2 id="intake-fulfillment-title">Fulfillment</h2>
       <div class="intake-fields">
-        <label>Request type <select id="f-request"><option value="Phone">Phone</option><option value="Walk-In">Walk-in</option></select></label>
-        <label>Fulfillment <select id="f-fulfillment"><option selected>Delivery</option><option value="Pickup">In-Store Pickup</option><option value="Taken">Taken (in store)</option><option>Wire Out</option></select></label>
+        <label>Order source <select id="f-request"><option value="Phone">Phone</option><option value="Walk-In">Walk-in</option></select></label>
+        <label>Fulfillment method <select id="f-fulfillment"><option selected>Delivery</option><option value="Pickup">In-Store Pickup</option><option value="Taken">Taken (in store)</option><option>Wire Out</option></select></label>
+        <label id="intake-date"><span id="intake-date-label">Delivery date</span><input id="f-ddate" type="date"></label>
+        <label id="intake-pickup-time" hidden>Pickup time <input id="f-pickup-time" type="time" disabled></label>
+        <label id="intake-wire" hidden>Wire service reference <input id="f-fsn"></label>
+        <label id="intake-wire-charge" hidden>Wire-out fee <input id="f-wireoutfee" type="number" step="0.01"></label>
         ${takers ? `<label>Order taken by <select id="intake-employee" required aria-describedby="intake-employee-status">
           <option value="" disabled ${takers.selected_id ? "" : "selected"}>Choose employee</option>${takers.employees.map(({id, name}) =>
             `<option value="${id}" ${id === takers.selected_id ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
@@ -1400,8 +1460,7 @@ async function renderNewOrder() {
         <label>Reference suffix <select id="f-suffix"><option value="">None</option><option>PU</option><option>HA</option><option>FSN-Web</option><option>FSN-In</option><option>Wire Out</option><option>Wire Out-HA</option><option>Web-HA</option><option>PU-HA</option></select></label>
       </details>
     </section>
-    <div class="intake-contacts">
-    <section class="panel" id="counter-customer"><h2>Customer and sender</h2>
+    <section class="panel" id="counter-customer"><h2>Sender</h2>
       <div class="bar"><label for="cust-search">Find buyer account</label>
         <input id="cust-search" type="search" placeholder="Name, email or phone" autocomplete="off"></div>
       <div id="cust-results"></div>
@@ -1444,24 +1503,10 @@ async function renderNewOrder() {
         <p id="delivery-route-warning" class="err" role="status" hidden></p>
         <div id="delivery-route-confirm" hidden><label><input type="checkbox" id="delivery-route-override"> Approve delivery override</label></div>
       </div>
+      <div class="intake-fields" id="intake-delivery-charge">
+        <label>Delivery charge <input id="f-delivery" type="number" step="0.01"></label>
       </div>
-    </section>
-    </div>
-    <section class="panel"><h2>Card message and fulfillment</h2>
-      <div class="intake-fields">
-        <label>Occasion <input id="f-occasion" list="intake-occasions" autocomplete="off"></label>
-        <datalist id="intake-occasions"></datalist>
-        <label id="intake-date"><span id="intake-date-label">Delivery date</span><input id="f-ddate" type="date"></label>
-        <label id="intake-pickup-time" hidden>Pickup time <input id="f-pickup-time" type="time" disabled></label>
-        <label>Designer <select id="intake-designer">${designerOptions(designers, designers.default_id, "Unassigned")}</select></label>
-        <label id="intake-wire" hidden>Wire service reference <input id="f-fsn"></label>
-        <label class="intake-wide" id="intake-instructions"><span id="intake-instructions-label">Delivery instructions</span><input id="f-instructions"></label>
-        <label class="intake-wide" for="f-card">Customer card message (right)<textarea id="f-card" rows="3"></textarea></label>
       </div>
-      <details id="intake-acknowledgment"><summary>Sympathy acknowledgment (center)</summary>
-        <label for="f-ack">Acknowledgment text</label>
-        <textarea id="f-ack" rows="4" maxlength="1200"></textarea>
-      </details>
     </section>
     <section class="panel" aria-labelledby="intake-items-title">
       <div class="panel-heading"><h2 id="intake-items-title">Order items</h2><span class="pill" id="counter-count">0 items</span></div>
@@ -1477,34 +1522,49 @@ async function renderNewOrder() {
       </div>
       <p class="sub" id="common-item-status" aria-live="polite"></p>
       <p id="counter-empty" class="empty-state">Add an item to start the order.</p>
-      <div class="table-scroll" id="counter-lines"><table class="grid" id="item-table">
+      <div class="table-scroll" id="counter-lines" role="region" aria-label="Order items" tabindex="0"><table class="grid" id="item-table">
         <thead><tr><th>Item or description</th><th>Qty</th><th>Price</th><th>Discount</th><th>Total</th><th aria-label="Remove"></th></tr></thead>
         <tbody id="item-rows"></tbody></table></div>
     </section>
-    <section class="panel" aria-labelledby="intake-summary-title">
-      <h2 id="intake-summary-title">Order summary and payment</h2>
+    <section class="panel"><h2>Card message and instructions</h2>
       <div class="intake-fields">
-        <label id="intake-delivery-charge">Delivery charge <input id="f-delivery" type="number" step="0.01"></label>
-        <label id="intake-wire-charge" hidden>Wire-out fee <input id="f-wireoutfee" type="number" step="0.01"></label>
-        <label>Tip <input id="f-tip" type="number" step="0.01"></label>
+        <label>Occasion <input id="f-occasion" list="intake-occasions" autocomplete="off"></label>
+        <datalist id="intake-occasions"></datalist>
+        <label>Designer <select id="intake-designer">${designerOptions(designers, designers.default_id, "Unassigned")}</select></label>
+        <label class="intake-wide" id="intake-instructions"><span id="intake-instructions-label">Delivery instructions</span><input id="f-instructions"></label>
+        <label class="intake-wide" for="f-card">Customer card message<textarea id="f-card" rows="3"></textarea></label>
       </div>
-      <dl class="counter-amounts" id="counter-amounts"></dl>
-      <div class="counter-total"><span>Total</span><strong id="counter-total">—</strong></div>
-      <output id="tax-preview" class="sub counter-status" aria-live="polite"></output>
-      <div class="counter-actions"><button type="button" id="review-payment" class="primary">Take payment / bill account</button></div>
-      <details id="counter-payment" class="counter-payment"><summary>Payment and billing details</summary><div class="bar">
-        <label>Payment type <select id="p-method">${paymentOptions(types, true)}</select></label>
-        <label id="p-amount-field"><span id="p-amount-label">Payment amount</span>
-          <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
-        <button id="use-full-balance" type="button" disabled>Use full balance</button>
-      </div>
-      <p id="credit-offline-help" class="sub" hidden>Run the card on your terminal, then record the approved amount here.</p>
-      <p id="house-charge-help" class="sub" hidden>The full order total will be billed to the buyer’s account and is due in 30 days.</p>
+      <details id="intake-acknowledgment"><summary>Sympathy acknowledgment</summary>
+        <label for="f-ack">Acknowledgment text</label>
+        <textarea id="f-ack" rows="4" maxlength="1200"></textarea>
       </details>
-      <div class="counter-actions"><button id="save-order" class="secondary" disabled>Complete order</button>
-        ${(["network", "cups"].includes(shopSettings.receipt_mode) || terminalPrint.hasReceipt()) ? '<button id="save-print-receipt" class="secondary" disabled>Complete &amp; print receipt</button>' : ""}
-        <span id="save-msg" class="sub"></span></div>
-    </section></div>`;
+    </section>
+    </div>
+    <section id="counter-checkout" class="panel counter-checkout" aria-labelledby="intake-summary-title">
+      <h2 id="intake-summary-title">Order summary</h2>
+      <div class="intake-fields"><label>Tip <input id="f-tip" type="number" step="0.01"></label></div>
+      <dl class="counter-amounts" id="counter-amounts"></dl>
+      <div class="counter-total" aria-live="polite"><span>Total</span><strong id="counter-total">—</strong></div>
+      <output id="tax-preview" class="sub counter-status" aria-live="polite"></output>
+      <div class="counter-payment">
+        <h3>Payment</h3>
+        <label>Payment method <select id="p-method">${paymentOptions(types, true)}</select></label>
+        <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
+          <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
+        <button id="use-full-balance" class="text-button" type="button" disabled>Use full balance</button>
+        <p id="credit-offline-help" class="sub" hidden>Run the card on your terminal, then record the approved amount here.</p>
+        <p id="house-charge-help" class="sub" hidden>The full total goes on the buyer’s house account and is due in 30 days.</p>
+      </div>
+      <div class="counter-actions">
+        <p id="checkout-blocker" class="sub" role="status" hidden></p>
+        <button id="save-order" class="primary" type="button" aria-describedby="checkout-blocker" disabled>Complete order</button>
+        ${(["network", "cups"].includes(shopSettings.receipt_mode) || terminalPrint.hasReceipt()) ? '<button id="save-print-receipt" class="secondary" type="button" disabled>Complete &amp; print receipt</button>' : ""}
+        <p id="save-msg" class="sub" role="status"></p>
+      </div>
+    </section>
+    <div class="counter-mobile-bar"><span>Total <strong id="counter-mobile-total">—</strong></span>
+      <button id="jump-to-payment" class="primary" type="button">Checkout</button></div>
+    </div>`;
   $("#f-delivery").value = shopSettings.delivery_default || "";
   $("#f-wireoutfee").value = "";
   const employee = $("#intake-employee");
@@ -1528,8 +1588,7 @@ async function renderNewOrder() {
       }
     };
   }
-  $("#review-payment").onclick = () => {
-    $("#counter-payment").open = true;
+  $("#jump-to-payment").onclick = () => {
     $("#p-method").focus();
   };
   const fulfillment = $("#f-fulfillment");
@@ -1625,11 +1684,11 @@ async function renderNewOrder() {
     $("#use-full-balance").hidden = charge;
     $("#house-charge-help").hidden = !charge;
     $("#credit-offline-help").hidden = types.credit_mode !== "offline" || $("#p-method").value !== "credit_card";
-    $("#save-order").textContent = charge ? "Complete & charge account" : "Complete order";
+    $("#save-order").textContent = charge ? "Charge to house account" : "Complete order";
     const printReceipt = $("#save-print-receipt");
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
     $("#p-amount-label").textContent = $("#p-method").value === "credit_card"
-      ? "Credit payment before fee" : "Payment amount";
+      ? "Credit payment before fee" : "Payment amount (optional)";
     taxPreview();
   });
   $("#use-full-balance").onclick = () => {
@@ -2171,19 +2230,38 @@ function setOrderSaveDisabled(disabled) {
   const employee = $("#intake-employee");
   const pickupIncomplete = $("#f-fulfillment").value === "Pickup" &&
     (!$("#f-ddate").validity.valid || !$("#f-pickup-time").validity.valid);
-  disabled = disabled || !deliveryApproved() || houseChargeNeedsBuyer() || pickupIncomplete ||
-    Boolean(employee && (!employee.value || employee.disabled));
-  $("#save-order").disabled = disabled;
+  let message = "";
+  if (!savingOrder) {
+    if (employee && !employee.value && !employee.disabled) message = "Choose who took the order.";
+    else if (pickupIncomplete) message = "Enter both a pickup date and a pickup time.";
+    else if (houseChargeNeedsBuyer()) message = "Select a buyer account or enter a new buyer’s name.";
+    else if (!deliveryApproved()) {
+      message = deliveryPending ? "Calculating delivery mileage…"
+        : deliveryRoute?.requires_override ? "Approve the delivery override to continue."
+        : "Complete the delivery address and check the mileage.";
+    }
+  }
+  const blocker = $("#checkout-blocker");
+  if (blocker.textContent !== message) blocker.textContent = message;
+  blocker.hidden = !message;
+  const blocked = disabled || Boolean(message) || Boolean(employee?.disabled);
+  $("#save-order").disabled = blocked;
   const printReceipt = $("#save-print-receipt");
-  if (printReceipt) printReceipt.disabled = disabled;
+  if (printReceipt) printReceipt.disabled = blocked;
 }
+
+function showCounterTotal(total) {
+  $("#counter-total").textContent = total;
+  $("#counter-mobile-total").textContent = total;
+}
+
 function taxPreview() {
   const el = $("#tax-preview");
   if (!el) return;
   clearTimeout(quoteTimer);
   const revision = ++quoteRevision;
   orderQuote = null;
-  $("#counter-total").textContent = "—";
+  showCounterTotal("—");
   $("#counter-amounts").replaceChildren();
   setOrderSaveDisabled(true);
   $("#use-full-balance").disabled = true;
@@ -2204,19 +2282,17 @@ function taxPreview() {
       if (!el.isConnected || revision !== quoteRevision) return;
       if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
       orderQuote = q;
-      $("#counter-total").textContent = money(q.grand_total);
+      showCounterTotal(money(q.grand_total));
       const breakdown = [["Subtotal", q.subtotal], ["Discount", q.discount ? -q.discount : 0],
         ["Delivery", Number(inputs.delivery_charge)], ["Wire-out fee", Number(inputs.wire_out_fee)],
         ["Tip", Number(inputs.tips)], ["Tax", q.tax], ["Credit-card fee", q.credit_card_fee]];
-      $("#counter-amounts").innerHTML = breakdown.filter(([label, amount]) => label === "Subtotal" || amount)
-        .map(([label, amount]) => `<div><dt>${label}</dt><dd>${money(amount)}</dd></div>`).join("");
-      const parts = [`Tax (${q.tax_rate}%) ${money(q.tax)}`];
+      $("#counter-amounts").innerHTML = breakdown.filter(([label, amount]) => label === "Subtotal" || label === "Tax" || amount)
+        .map(([label, amount]) => `<div><dt>${label === "Tax" ? `Tax (${esc(q.tax_rate)}%)` : label}</dt><dd>${money(amount)}</dd></div>`).join("");
+      const parts = [];
       if (q.delivery_tax) parts.push(`Delivery tax ${money(q.delivery_tax)} included`);
       if (q.credit_card_fee) parts.push(`Credit-card fee (${q.credit_card_fee_rate}%) ${money(q.credit_card_fee)}`);
-      parts.push(`Total ${money(q.grand_total)}`);
       if (inputs.charge_to_house_account) {
-        parts.push(houseChargeNeedsBuyer() ? "Select a buyer or enter a new buyer’s name to charge the account"
-          : `Charge to House Account ${money(q.house_account_charge)}`);
+        if (!houseChargeNeedsBuyer()) parts.push(`House account charge ${money(q.house_account_charge)}`);
       }
       if (inputs.payment?.method === "credit_card") parts.push(`Collect on terminal ${money(q.payment_total)}`);
       el.textContent = parts.join(" · ");
@@ -2303,6 +2379,8 @@ async function saveOrder(printReceipt) {
   if (pendingCheckout?.fingerprint !== fingerprint) pendingCheckout = {fingerprint, key: uniquePaymentKey()};
   body.request_key = pendingCheckout.key;
   savingOrder = true;
+  status.textContent = "Saving order…";
+  status.classList.remove("err");
   setOrderSaveDisabled(true);
   $("#use-full-balance").disabled = true;
   try {
@@ -2322,12 +2400,17 @@ async function saveOrder(printReceipt) {
     if (status.isConnected) {
       state.page = 1;
       await show("orders");
-      await openOrder(r.entity_id, undefined, receiptFeedback);
+      if (state.tab === "orders") await openOrder(r.entity_id, undefined, receiptFeedback);
     }
   } catch (err) {
-    toast(err.message, false);
-    if (err.message === "Calculate the delivery route again before saving this order.") refreshDeliveryRoute();
-    taxPreview();
+    if (status.isConnected) {
+      status.textContent = err.message;
+      status.classList.add("err");
+      if (err.message === "Calculate the delivery route again before saving this order.") refreshDeliveryRoute();
+      taxPreview();
+    } else {
+      toast(err.message, false);
+    }
   } finally {
     savingOrder = false;
   }
