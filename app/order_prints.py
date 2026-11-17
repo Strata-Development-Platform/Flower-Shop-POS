@@ -99,7 +99,7 @@ def invoice_totals(order):
     return f'<dl class="invoice-totals" aria-label="Invoice totals">{rows}</dl>'
 
 
-def render(order, settings, view, *, show_sender=False):
+def render(order, settings, view, *, show_sender=False, paid_on=None, email_copy=False):
     invoice = view == "invoice"
     cancelled = order["financial"].get("kind") == "Cancelled"
     title = "Canceled ticket" if cancelled else "Invoice" if invoice else "Work order"
@@ -118,6 +118,8 @@ def render(order, settings, view, *, show_sender=False):
             due_date = order["financial"].get("house_account_due_date")
             metadata += details((("Billing", "House account"), ("Terms", "Net 30" if due_date else None),
                                  ("Due date", due_date)))
+        if email_copy:
+            metadata += details((("Paid on", paid_on),)) if paid_on else details((("Payment", "Paid · date unavailable"),))
         body = invoice_totals(order) + text_block("Card message", order.get("card_message"))
     else:
         primary = recipient
@@ -136,16 +138,18 @@ def render(order, settings, view, *, show_sender=False):
     <div class="contacts">{primary}{secondary}</div>
     {item_table(order["items"], invoice and not cancelled)}
     <div class="document-body">{body}</div>"""
-    return document(title, view, content, reference=reference)
+    return document(title, view, content, reference=reference, printable=not email_copy)
 
 
-def document(title, kind, content, *, reference="", hint=""):
+def document(title, kind, content, *, reference="", hint="", printable=True):
     page_title = f"{title} {reference}".strip()
+    toolbar = (f'<div class="print-toolbar">{hint}<button type="button" onclick="window.print()">'
+               'Print / Save as PDF</button></div>') if printable else ""
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{page_title}</title><style>{STYLE}</style></head>
 <body class="{kind}">
-<div class="print-toolbar">{hint}<button type="button" onclick="window.print()">Print / Save as PDF</button></div>
+{toolbar}
 <main class="print-sheet">{content}</main>
 </body></html>"""
 

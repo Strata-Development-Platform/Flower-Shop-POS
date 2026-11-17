@@ -1,0 +1,144 @@
+"""Customer-facing ledger and paid invoice evidence from the recorded account activity."""
+
+from collections import defaultdict
+from datetime import datetime, timezone
+import json
+from zoneinfo import ZoneInfo
+
+if __package__:
+    from . import financials, imported_payments as imports, order_prints, payment_types, staff
+    from .receipt_printing import money
+else:
+    import financials
+    import imported_payments as imports
+    import order_prints
+    import payment_types
+    import staff
+    from receipt_printing import money
+
+
+def dollars(cents):
+    return money(cents / 100) if cents is not None else "Unverified"
+
+
+class AccountDocuments:
+    def __init__(self, report, key, entity_ids=None):
+        self.report = report
+        self.key = key
+        self.profile = report.accounts.profiles[key]
+        self.entries = {entry["entity_id"]: entry for entry in report.accounts.orders.get(key, ())
+                        if entry["included"] and entry["kind"] in {"Invoice", "Account payment", "Credit", "Balance forward"}
+                        and (entity_ids is None or entry["entity_id"] in entity_ids)}
+        self.invoices = {eid: invoice for eid in self.entries if (invoice := report.invoice(eid))}
+        self.activity = defaultdict(list)
+        self.imported = defaultdict(list)
+        self.zones = {}
+        db = report.db
+        if not self.entries:
+            return
+        selected = json.dumps(list(self.entries))
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE name IN ('invoice_collections','invoice_adjustments','checkout_refunds')")}
+        queries = {
+            "invoice_collections": """SELECT entity_id,location_id,collected_at AS stamp,method,cents,'Payment' AS kind
+                FROM invoice_collections WHERE entity_id IN (SELECT value FROM json_each(?))""",
+            "invoice_adjustments": """SELECT entity_id,location_id,posted_at AS stamp,'' AS method,-cents AS cents,
+                CASE kind WHEN 'refund' THEN 'Refund' ELSE 'Write-off' END AS kind
+                FROM invoice_adjustments WHERE entity_id IN (SELECT value FROM json_each(?))""",
+            "checkout_refunds": """SELECT p.entity_id,r.location_id,r.posted_at AS stamp,p.method,-r.cents AS cents,'Refund' AS kind
+                FROM checkout_refunds r JOIN payments p ON p.id=r.payment_id
+                WHERE p.entity_id IN (SELECT value FROM json_each(?))""",
+        }
+        for table, query in queries.items():
+            if table not in tables:
+                continue
+            for row in db.execute(query, (selected,)):
+                method = payment_types.label(db, row["method"]) if row["method"] else ""
+                day = self.local_day(row["stamp"], row["location_id"])
+                self.activity[row["entity_id"]].append((day, row["kind"], method, row["cents"]))
+        for event in imports.account_events(db, list(self.entries)):
+            if not event["review"]:
+                self.imported[event["entity_id"]].append(event)
+
+    def local_day(self, stamp, location):
+        if location not in self.zones:
+            self.zones[location] = ZoneInfo(staff.location_time_zone(self.report.db, location))
+        try:
+            parsed = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(self.zones[location]).date().isoformat()
+
+    def payment_rows(self, entry):
+        eid = entry["entity_id"]
+        order = self.report.raw_orders[eid]
+        imported = self.imported.get(eid, ())
+        rows = [(event["business_date"], event["kind"], event["method"], financials.cents(event["amount"]))
+                for event in imported]
+        paid = entry["paid"]
+        if (entry["kind"] == "Invoice" and paid and not financials.house_tender(order)
+                and not any(event.get("payment_record_url") for event in imported)):
+            checkout = entry["source"] == "clone" and paid == entry["tender_paid"]
+            day = self.local_day(order["created_at"], entry["selling_location_id"]) if checkout else None
+            method = order.get("payment_method_print") or order.get("payment_method")
+            rows.append((day, "Payment", method, paid))
+        recorded_refunds = (*rows, *self.activity.get(eid, ()))
+        if entry["refund"] and not any(kind == "Refund" or amount < 0 and "payment" in kind.casefold()
+                                     for _, kind, _, amount in recorded_refunds):
+            rows.append((None, "Refund", "", -entry["refund"]))
+        return [*rows, *self.activity.get(eid, ())]
+
+    def paid_invoice(self, eid):
+        entry = self.entries.get(eid)
+        if not entry or entry["kind"] != "Invoice" or entry["invoice_total"] <= 0:
+            return None
+        invoice = self.invoices.get(eid)
+        due = invoice["open_balance"] if invoice else entry["due"]
+        if due != 0 or entry["refund"] or (invoice and invoice["written_off"]):
+            return None
+        rows = self.payment_rows(entry)
+        if any(kind in {"Refund", "Write-off", "House Account Credit"} or amount < 0 for _, kind, _, amount in rows):
+            return None
+        payments = [(day, amount) for day, kind, _, amount in rows if kind in {"Payment", "House Account Payment"}]
+        if sum(amount for _, amount in payments) != entry["invoice_total"]:
+            return None
+        # A paid balance can be proven without a payment timestamp. A "Paid on" date needs
+        # enough fully dated payments to settle the invoice and no gaps in the evidence.
+        dates = [day for day, amount in payments if amount > 0]
+        paid_on = max(dates) if dates and all(dates) else None
+        return {"invoice_reference": entry["increment_id"] or str(eid), "paid_on": paid_on}
+
+    def ledger_lines(self):
+        all_rows = []
+        for eid, entry in self.entries.items():
+            reference = entry["increment_id"] or str(eid)
+            invoice = self.invoices.get(eid)
+            due = invoice["open_balance"] if invoice else entry["due"]
+            if entry["kind"] == "Invoice":
+                line = f"Invoice {reference} | Total {dollars(entry['invoice_total'])} | Current amount due {dollars(due)}"
+            else:
+                line = f"{entry['kind']} {reference} | {dollars(entry['invoice_total'])}"
+            day = entry["business_date"] or ""
+            all_rows.append((day, 0, line))
+            for day, kind, method, amount in self.payment_rows(entry):
+                description = kind + (f" ({method})" if method else "")
+                all_rows.append((day or "", 1, f"{description} | Invoice {reference} | {dollars(amount)}"))
+        for entry in self.report.late_fees.get(self.key, ()):
+            all_rows.append((entry["business_date"] or "", 0, f"Late fee | Current amount due {dollars(entry['open_balance'])}"))
+        all_rows.sort(key=lambda row: (not row[0], *row))
+        return [f"{day or 'Date unavailable'} | {line}" for day, _, line in all_rows]
+
+    def invoice_html(self, pos, eid, paid):
+        entry = self.entries[eid]
+        invoice = self.invoices.get(eid)
+        finance = financials.public_money(invoice or entry)
+        finance["due"] = 0
+        if invoice:
+            finance["collections"] = finance["collected"]
+        order = {**self.report.raw_orders[eid], "items": self.report.ledger.lines[eid], "financial": finance,
+                 "billing_company": self.profile.get("company")}
+        settings = pos.read_settings(self.report.db, branding=True, location=entry["selling_location_id"])
+        return order_prints.render(order, {**settings, "has_shop_logo": False}, "invoice",
+                                  paid_on=paid["paid_on"], email_copy=True)
