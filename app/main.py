@@ -783,10 +783,12 @@ async def api_orders(request: Request):
         page, size = 1, 50
     con = get_db()
     try:
+        con.execute("BEGIN")
         con.create_function("pos_cents", 1, financials.cents, deterministic=True)
         total = con.execute("SELECT COUNT(*) FROM orders WHERE 1=1" + sql[sql.index("WHERE 1=1") + len("WHERE 1=1"):], args).fetchone()[0]
-        rows = [dict(r) for r in con.execute(
-            sql + f" ORDER BY {sort} {direction} NULLS LAST LIMIT {size} OFFSET {(page-1)*size}", args)]
+        offset = (page - 1) * size
+        rows = [] if offset >= total else [dict(r) for r in con.execute(
+            sql + f" ORDER BY {sort} {direction} NULLS LAST, entity_id DESC LIMIT ? OFFSET ?", (*args, size, offset))]
     finally:
         con.close()
     return {"total": total, "page": page, "pageSize": size, "rows": rows}

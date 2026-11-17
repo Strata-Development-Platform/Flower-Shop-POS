@@ -161,7 +161,6 @@ async function startStaffWorkspace() {
   $("#global-search").hidden = !mayOpen("search");
   $("#shop-brand-home").dataset.tab = Object.keys(tabPermissions).find(mayOpen) || "profile";
   $("#shop-brand-home").hidden = false;
-  if (mayOpen("orders")) loadFilters().catch(error => toast(error.message, false));
   loadWorkspaceBrand();
   const tab = location.hash.slice(1);
   await show(adminTab(tab) && mayOpen(tab) ? tab : $("#shop-brand-home").dataset.tab);
