@@ -124,7 +124,7 @@ button,.btn { display:inline-block; background:var(--acc); color:var(--accent-in
 #cat-editor { width:min(36rem,calc(100% - 2rem)); padding:1.3rem; border:1px solid var(--line);
   border-radius:12px; background:var(--panel); color:var(--fg); }
 #statement-email-dialog { width:min(54rem,calc(100% - 2rem)); padding:1.2rem; border:1px solid var(--line);
-  border-radius:12px; background:var(--panel); color:var(--fg); }
+  max-height:calc(100% - 2rem); border-radius:12px; background:var(--panel); color:var(--fg); }
 #statement-email-dialog::backdrop { background:#14291f69; }
 #delivery-history-dialog { width:min(46rem,calc(100% - 2rem)); max-height:calc(100% - 2rem); padding:1.2rem;
   border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--fg); }
@@ -307,6 +307,27 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 .finance-stat strong { font-size:1.21rem; font-variant-numeric:tabular-nums; }
 .finance-empty { padding:.5rem 0; }
 .finance-note { border-left:3px solid #bb7c4e; padding:.55rem .75rem; color:var(--warn-ink); background:var(--warn); }
+.receivable-views { border-bottom:1px solid var(--line); margin-bottom:.55rem; }
+.receivable-metrics { margin:.6rem 0 1rem; }
+.receivable-exceptions { gap:1.1rem; }
+.statement-batch,.collection-entry { margin:.75rem 0 1rem; padding:.75rem .9rem;
+  border:1px solid var(--line); border-radius:10px; background:var(--soft); }
+.statement-batch h3,.statement-batch p,.collection-balance { margin:0; }
+.statement-batch select { width:min(100%,21rem); }
+.statement-batch select,.statement-batch #email-review,#ar-accounts-filter input,#ar-accounts-filter button { min-height:44px; }
+.statement-selection-actions { margin-top:.35rem; }
+.statement-selection-actions input,.finance-table input[data-email-select] { width:1.12rem; height:1.12rem; vertical-align:middle; }
+.statement-row-actions { display:flex; flex-wrap:wrap; gap:.28rem; }
+.statement-row-actions > * { font-size:.83rem; }
+#statement-email-reviewed-scope { font-weight:700; }
+.collection-balance strong { font-size:1.2rem; margin-inline-start:.25rem; }
+.collection-entry .bar label { display:grid; gap:.3rem; }
+.collection-entry .bar { align-items:end; }
+.collection-entry button { min-height:44px; }
+#account-payment-review:not(:empty) { border-top:1px solid var(--line); padding-top:.55rem; margin-top:.45rem; }
+#account-payment-review dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:.25rem .75rem; }
+#account-payment-review dd { margin:0; }
+.payment-result { border-inline-start:4px solid var(--acc); }
 
 @media (max-width:1440px) {
   .global-search kbd { display:none; }

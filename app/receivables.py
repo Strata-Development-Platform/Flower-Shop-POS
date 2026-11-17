@@ -282,12 +282,13 @@ class Receivables:
         pending = [row for row in review if row["entity_id"] not in resolved_ids]
         view = params.get("view")
         rows = {"review": pending, "current": current, "archive": archive, "archive_resolved": resolved}.get(view)
+        query = (params.get("q") or "").strip().casefold()
+        matching_accounts = {key for key, _ in self.accounts.search(query)} if query else set()
         if rows is None:
-            rows = accounts
+            rows = accounts if not query else [row for row in accounts if row["account_key"] in matching_accounts
+                                               or query in (row["name"] or "").casefold()]
         else:
             start, end = financials.date_bounds(params)
-            query = (params.get("q") or "").strip().casefold()
-            matching_accounts = {key for key, _ in self.accounts.search(query)} if query else set()
             rows = sorted((row for row in rows if financials.within(row["business_date"], start, end)
                            and (row["account_key"] in matching_accounts
                                 or any(query in str(row.get(field) or "").casefold()
