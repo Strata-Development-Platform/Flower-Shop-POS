@@ -40,7 +40,8 @@ const WORKSPACE_MENUS = {
   counter: [["new", "Take Order"], ["orders", "Orders"], ["customers", "Customers"]],
   events: [["pipeline", "Pipeline"], ["proposals", "Proposals"], ["event-galleries", "Galleries"], ["event-calendar", "Calendar"]],
   ledger: [["ledger", "Daily review"], ["reports", "Reports"], ["ledger-tax", "Sales tax"],
-    ["ledger-receivables", "House accounts due"], ["ledger-house", "House-account activity"], ["ledger-review", "Flagged for Review"],
+    ["ledger-receivables", "House accounts due"], ["collections", "Collect account payment"], ["branch-closeout", "Branch collections"],
+    ["ledger-house", "House-account activity"], ["ledger-review", "Flagged for Review"],
     ["ledger-gifts", "Gift cards"], ["billing", "Vendor billing"]],
 };
 

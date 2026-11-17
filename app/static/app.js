@@ -2447,7 +2447,7 @@ const integerFormat = new Intl.NumberFormat("en-US");
 const formatCount = value => integerFormat.format(value);
 const mileageFormat = new Intl.NumberFormat("en-US", {maximumFractionDigits: 2});
 
-function financeTable(rows, columns) {
+function financeTable(rows, columns, label) {
   if (!rows.length) return '<p class="sub finance-empty">No matching records.</p>';
   const heading = columns.map(([, label]) => `<th scope="col">${esc(label)}</th>`).join("");
   const body = rows.map(row => `<tr>${columns.map(([key, , kind]) => {
@@ -2465,18 +2465,24 @@ function financeTable(rows, columns) {
     if (kind === "account" && row.account_key) {
       content = `<button class="mini" data-finance-account="${esc(row.account_key)}">${esc(value || "Open account")}</button>`;
     }
-    if (kind === "statement-email") {
-      content = row.statement_email_issue ? `<span class="sub">${esc(row.statement_email_issue)}</span>` :
+    if (kind === "statement-selection") {
+      content = row.statement_email_issue ? '<span aria-hidden="true">—</span>' :
         `<input type="checkbox" data-email-select="${esc(row.account_key)}"
-        aria-label="Select ${esc(row.name)} for email" ${selectedStatements.has(row.account_key) ? "checked" : ""}>
-        <button type="button" class="mini" data-email-account="${esc(row.account_key)}" ${row.statement_email_available ? "" : "disabled"}>Email statement</button>`;
+        aria-label="Select ${esc(row.name)} for statement email">`;
     }
     if (kind === "receivable-payment" && row.account_key) {
-      content = `<button type="button" class="mini" data-pay-account="${esc(row.account_key)}">Apply payment</button>`;
+      content = row.open_invoices > 0
+        ? `<button type="button" class="secondary" data-pay-account="${esc(row.account_key)}">Apply payment</button>`
+        : '<span class="sub">No payable invoices</span>';
     }
     if (kind === "receivable-statement") {
-      content = `<a class="btn secondary" href="/print/accounts/${encodeURIComponent(row.account_key)}/receivables"
-        target="_blank" rel="noopener">Print statement</a>`;
+      content = `<div class="statement-row-actions">
+        <a class="btn secondary" href="/print/accounts/${encodeURIComponent(row.account_key)}/receivables" target="_blank"
+          rel="noopener" aria-label="Print statement for ${esc(row.name)}">Print</a>
+        ${row.statement_email_available && !row.statement_email_issue
+          ? `<button type="button" class="secondary" data-email-account="${esc(row.account_key)}"
+            aria-label="Email statement for ${esc(row.name)}">Email</button>` : ""}
+        </div>${row.statement_email_issue ? `<span class="sub">${esc(row.statement_email_issue)}</span>` : ""}`;
     }
     if (kind === "invoice-date" && /^\d{4}-\d{2}-\d{2}$/.test(value || "")) {
       content = `<button class="mini" data-invoice-date="${esc(value)}">${content}</button>`;
@@ -2488,7 +2494,8 @@ function financeTable(rows, columns) {
     }
     return `<td class="${["money", "num", "house-due", "miles"].includes(kind) ? "num" : ""}">${content}</td>`;
   }).join("")}</tr>`).join("");
-  return `<div class="finance-table"><table class="grid"><thead><tr>${heading}</tr></thead><tbody>${body}</tbody></table></div>`;
+  return `<div class="finance-table"${label ? ` tabindex="0" role="region" aria-label="${esc(label)}"` : ""}>
+    <table class="grid"><thead><tr>${heading}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function financePager(result) {
@@ -2806,7 +2813,7 @@ const REPORT_TYPES = [
   ["occasion-reminders", "Occasion reminders"], ["mileage", "Mileage"],
 ];
 const selectedStatements = new Set();
-const reportState = {type: "summary", from: "", to: "", page: 1, receivableView: "open", arQuery: "", arFrom: "", arTo: "",
+const reportState = {type: "summary", from: "", to: "", page: 1, receivableView: "open", arAccountQuery: "", arQuery: "", arFrom: "", arTo: "",
   issueStatus: "pending", issueQuery: "", paymentReview: "pending"};
 const COMPANY_REPORTS = new Set(["accounts-receivable", "flagged-for-review", "imported-payments"]);
 
@@ -2846,20 +2853,27 @@ const REPORT_COLUMNS = {
 };
 
 async function renderReports() {
+  const houseAccounts = state.tab === "ledger-receivables";
   $("#view").innerHTML = `${pageHeading(WORKSPACES[state.tab]?.[2] || "Reports", "", actionButton("Print current report page", 'id="print-current-report"'))}
     <section class="finance-controls">
-      <nav class="bar" aria-label="Report sections">${REPORT_TYPES.filter(([key]) => !COMPANY_REPORTS.has(key) || activeStaff.company_reports).map(([key, label]) =>
+      ${houseAccounts ? "" : `<nav class="bar" aria-label="Report sections">${REPORT_TYPES.filter(([key]) => !COMPANY_REPORTS.has(key) || activeStaff.company_reports).map(([key, label]) =>
         `<button class="tab ${reportState.type === key ? "active" : ""}" data-rt="${key}"
-          aria-pressed="${reportState.type === key}">${label}</button>`).join("")}</nav>
-      ${reportState.type === "accounts-receivable" ? `<div class="bar" aria-label="Receivable views">
+          aria-pressed="${reportState.type === key}">${label}</button>`).join("")}</nav>`}
+      ${reportState.type === "accounts-receivable" ? `<nav class="bar receivable-views" aria-label="Receivable views">
         ${[["open", "Open balances"], ["current", "Current billing exceptions"], ["archive", "Archive review"],
           ["archive_resolved", "Resolved archive review"]].map(([id, label]) =>
-          `<button class="tab" data-ar-view="${id}" aria-pressed="${reportState.receivableView === id}">${label}</button>`).join("")}
-      </div>${reportState.receivableView !== "open" ? `<form class="bar" id="ar-filters">
-        <label>Search account, ticket, or reason <input type="search" name="query" value="${esc(reportState.arQuery)}"></label>
+          `<button type="button" class="tab${reportState.receivableView === id ? " active" : ""}" data-ar-view="${id}"
+            aria-current="${reportState.receivableView === id ? "page" : "false"}">${label}</button>`).join("")}
+      </nav>${reportState.receivableView === "open" ? `<form class="bar" id="ar-accounts-filter">
+        <label>Find an open account <input type="search" name="query" maxlength="120"
+          placeholder="Name, email or phone" value="${esc(reportState.arAccountQuery)}"></label>
+        <button type="submit" class="secondary">Search accounts</button>
+        ${reportState.arAccountQuery ? '<button type="button" class="text-button" id="ar-clear-search">Clear search</button>' : ""}</form>`
+        : `<form class="bar" id="ar-filters">
+        <label>Search account, ticket, or reason <input type="search" name="query" maxlength="120" value="${esc(reportState.arQuery)}"></label>
         <label>From <input name="from" type="date" value="${esc(reportState.arFrom)}"></label>
         <label>Through <input name="to" type="date" value="${esc(reportState.arTo)}"></label>
-        <button type="submit">Apply filters</button></form>` : ""}` : reportState.type === "payment-types" ? "" : `<form class="bar" id="report-dates">
+        <button type="submit">Apply filters</button></form>`}` : reportState.type === "payment-types" ? "" : `<form class="bar" id="report-dates">
         <label>From <input id="report-from" type="date" value="${esc(reportState.from)}"></label>
         <label>Through <input id="report-to" type="date" value="${esc(reportState.to)}"></label>
         <button type="submit">Apply dates</button><button type="button" id="clear-report-dates">All dates</button>
@@ -2871,7 +2885,10 @@ async function renderReports() {
     </section><div id="report-body" aria-live="polite"><section class="sub">Loading report…</section></div>`;
   $("#print-current-report").onclick = () => terminalPrint.report($("#report-body"), REPORT_TYPES.find(([key]) => key === reportState.type)?.[1] || "Report");
   $("#view").querySelectorAll("[data-rt]").forEach(button => {
-    button.onclick = () => { reportState.type = button.dataset.rt; reportState.page = 1; renderReports(); };
+    button.onclick = () => {
+      if (button.dataset.rt === "accounts-receivable") return show("ledger-receivables");
+      reportState.type = button.dataset.rt; reportState.page = 1; renderReports();
+    };
   });
   $$("[data-ar-view]").forEach(button => button.onclick = () => {
     reportState.receivableView = button.dataset.arView; reportState.page = 1; renderReports();
@@ -2879,6 +2896,14 @@ async function renderReports() {
   $$("[data-payment-review]").forEach(button => button.onclick = () => {
     reportState.paymentReview = button.dataset.paymentReview; reportState.page = 1; renderReports();
   });
+  if ($("#ar-accounts-filter")) {
+    const search = query => {
+      Object.assign(reportState, {arAccountQuery: query.trim(), page: 1});
+      return renderReports().then(() => $("#ar-accounts-filter input")?.focus());
+    };
+    $("#ar-accounts-filter").onsubmit = event => { event.preventDefault(); search(event.currentTarget.elements.query.value); };
+    if ($("#ar-clear-search")) $("#ar-clear-search").onclick = () => search("");
+  }
   if ($("#ar-filters")) $("#ar-filters").onsubmit = event => {
     event.preventDefault();
     const fields = event.currentTarget.elements;
@@ -2898,10 +2923,13 @@ async function renderReports() {
   const target = $("#report-body");
   const type = reportState.type;
   if (type === "payment-types") return renderPaymentTypeReport(target);
-  const query = new URLSearchParams({page: reportState.page, pageSize: 100});
+  const openBalances = type === "accounts-receivable" && reportState.receivableView === "open";
+  const query = new URLSearchParams({page: reportState.page, pageSize: openBalances ? 25 : 100});
   if (type === "accounts-receivable") {
     query.set("view", reportState.receivableView);
-    if (reportState.receivableView !== "open") {
+    if (openBalances) {
+      query.set("q", reportState.arAccountQuery);
+    } else {
       query.set("q", reportState.arQuery);
       query.set("from", reportState.arFrom);
       query.set("to", reportState.arTo);
@@ -2917,17 +2945,30 @@ async function renderReports() {
     const data = await jget(`/api/reports/${type}?${query}`);
     if (!target.isConnected) return;
     if (data.error) { target.innerHTML = `<section>${esc(data.error)}</section>`; return; }
+    if (openBalances && data.page > 1 && !data.rows.length) {
+      reportState.page = Math.max(1, Math.ceil(data.total / data.pageSize));
+      return renderReports();
+    }
     target.innerHTML = reportBody(type, data);
     if (type === "reconciliation") bindReconciliation(target, data);
     target.querySelectorAll("[data-ar-jump]").forEach(button => button.onclick = () => {
       Object.assign(reportState, {receivableView: button.dataset.arJump, page: 1, arQuery: "", arFrom: "", arTo: ""});
       renderReports();
     });
-    if (type === "accounts-receivable" && reportState.receivableView === "open") {
-      bindStatementEmail(target, data.statement_email_available);
+    if (openBalances) {
+      bindStatementEmail(target, data);
       target.querySelectorAll("[data-pay-account]").forEach(button => button.onclick = () => {
-        pendingCollectionAccount = button.dataset.payAccount.startsWith("customer:")
-          ? Number(button.dataset.payAccount.slice("customer:".length)) : button.dataset.payAccount;
+        const origin = state.tab, key = button.dataset.payAccount;
+        pendingCollection = {
+          account: key.startsWith("customer:") ? Number(key.slice("customer:".length)) : key,
+          goBack: async () => {
+            state.tab = origin;
+            setWorkspace(origin);
+            await renderReports();
+            const rowAction = [...$("#view").querySelectorAll("[data-pay-account]")].find(item => item.dataset.payAccount === key);
+            (rowAction || $("#ar-accounts-filter input"))?.focus();
+          },
+        };
         show("collections");
       });
     }
@@ -2944,18 +2985,22 @@ async function renderReports() {
   }
 }
 
-function bindStatementEmail(target, emailAvailable) {
+function bindStatementEmail(target, data) {
   const dialog = target.querySelector("#statement-email-dialog");
   if (!dialog) return;
   const preview = dialog.querySelector("#statement-email-preview");
   const status = dialog.querySelector("#statement-email-status");
   const send = dialog.querySelector("#statement-email-send");
   const close = dialog.querySelector("#statement-email-close");
+  const scopePicker = target.querySelector("#email-scope");
+  const scopeLabel = dialog.querySelector("#statement-email-reviewed-scope");
+  const scopeHint = target.querySelector("#email-scope-hint");
+  const reviewButton = target.querySelector("#email-review");
   const page = target.querySelector("#email-select-page");
-  const selected = target.querySelector("#email-selected");
   const clear = target.querySelector("#email-clear");
-  const selectAll = target.querySelector("#email-select-all");
   const boxes = [...target.querySelectorAll("[data-email-select]")];
+  const visibleSelected = () => boxes.filter(box => selectedStatements.has(box.dataset.emailSelect)).length;
+  const pageKeys = data.rows.map(row => row.account_key);
   let sending = false;
   let revision = 0;
 
@@ -2963,17 +3008,29 @@ function bindStatementEmail(target, emailAvailable) {
     for (const box of boxes) box.checked = selectedStatements.has(box.dataset.emailSelect);
     page.checked = boxes.length > 0 && boxes.every(box => box.checked);
     page.indeterminate = !page.checked && boxes.some(box => box.checked);
-    selected.disabled = !emailAvailable || selectedStatements.size === 0;
+    page.disabled = !boxes.length;
     clear.disabled = selectedStatements.size === 0;
-    selected.textContent = selectedStatements.size ? `Email selected (${selectedStatements.size})` : "Email selected";
+    scopePicker.options[0].textContent = `Selected accounts (${formatCount(selectedStatements.size)})`;
+    const hints = {
+      selected: selectedStatements.size
+        ? `${formatCount(visibleSelected())} of ${formatCount(selectedStatements.size)} selected on this page.`
+        : "Select account rows to build a batch.",
+      page: `Review the ${formatCount(pageKeys.length)} accounts shown on page ${data.page}.`,
+      all: "Includes every open house account, across all pages and searches.",
+    };
+    scopeHint.textContent = hints[scopePicker.value];
+    reviewButton.disabled = scopePicker.value === "selected" ? selectedStatements.size === 0 :
+      scopePicker.value === "page" ? pageKeys.length === 0 : data.open_accounts === 0;
   }
 
-  async function review(accountKeys) {
+  async function review(label, scope) {
     const current = ++revision;
-    const scope = accountKeys ? {account_keys: accountKeys} : {all_open: true};
+    scopeLabel.textContent = label;
     preview.replaceChildren();
     status.textContent = "Preparing statement emails…";
     send.disabled = true;
+    send.textContent = "Send statements";
+    close.textContent = "Cancel";
     send.onclick = null;
     dialog.showModal();
     try {
@@ -2981,9 +3038,12 @@ function bindStatementEmail(target, emailAvailable) {
       if (!dialog.open || current !== revision) return;
       const ready = rows.filter(row => !row.reason).length;
       preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: row.reason || "Ready to send"})),
-        [["name", "Account"], ["email", "Email"], ["open_balance", "Balance due", "money"], ["email_status", "Status"]]);
-      status.textContent = `${ready} ready to email · ${rows.length - ready} skipped`;
+        [["name", "Account"], ["email", "Email"], ["open_balance", "Balance due", "money"], ["email_status", "Status"]], "Statement recipients");
+      status.textContent = `${formatCount(ready)} ready to send · ${formatCount(rows.length - ready)} skipped`;
+      const missing = (scope.account_keys?.length ?? rows.length) - rows.length;
+      if (missing > 0) status.textContent += ` · ${formatCount(missing)} no longer have an open balance`;
       send.disabled = ready === 0;
+      if (ready) send.textContent = `Send ${formatCount(ready)} ${ready === 1 ? "statement" : "statements"}`;
       const request_key = uniquePaymentKey();
       send.onclick = async () => {
         sending = true;
@@ -2993,6 +3053,8 @@ function bindStatementEmail(target, emailAvailable) {
           const result = await jpost("/api/receivables/email/send", {...scope, digest, request_key});
           for (const key of result.sent) selectedStatements.delete(key);
           updateSelection();
+          close.textContent = "Done";
+          send.textContent = "Batch complete";
           status.textContent = `${result.sent.length} accepted by relay · ${result.failed.length} failed · ${result.skipped.length} skipped · ${result.uncertain.length} unconfirmed · ${result.not_attempted.length} not attempted`;
           if (result.issue) status.textContent += `. ${result.issue}`;
           const outcomes = Object.fromEntries([
@@ -3002,9 +3064,10 @@ function bindStatementEmail(target, emailAvailable) {
             ...result.not_attempted.map(key => [key, "Not attempted"]),
           ]);
           preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: outcomes[row.account_key] || row.reason})),
-            [["name", "Account"], ["email", "Email"], ["open_balance", "Balance due", "money"], ["email_status", "Outcome"]]);
+            [["name", "Account"], ["email", "Email"], ["open_balance", "Balance due", "money"], ["email_status", "Outcome"]], "Statement outcomes");
         } catch (error) {
           status.textContent = error.message;
+          send.textContent = "Retry this batch";
           send.disabled = false;
         } finally {
           sending = false;
@@ -3028,23 +3091,15 @@ function bindStatementEmail(target, emailAvailable) {
     }
     updateSelection();
   };
-  selectAll.onclick = async () => {
-    selectAll.disabled = true;
-    try {
-      const {rows} = await jpost("/api/receivables/email/preview", {all_open: true});
-      for (const row of rows) if (!row.reason) selectedStatements.add(row.account_key);
-      updateSelection();
-    } catch (error) {
-      toast(error.message, false);
-    } finally {
-      selectAll.disabled = false;
-    }
-  };
   clear.onclick = () => { selectedStatements.clear(); updateSelection(); };
-  selected.onclick = () => review([...selectedStatements]);
-  target.querySelector("#email-all").onclick = () => review();
+  scopePicker.onchange = updateSelection;
+  reviewButton.onclick = () => {
+    if (scopePicker.value === "all") return review("All open house accounts", {all_open: true});
+    if (scopePicker.value === "page") return review(`Current page · page ${data.page}`, {account_keys: pageKeys});
+    return review("Selected accounts", {account_keys: [...selectedStatements]});
+  };
   for (const button of target.querySelectorAll("[data-email-account]")) {
-    button.onclick = () => review([button.dataset.emailAccount]);
+    button.onclick = () => review(button.getAttribute("aria-label"), {account_keys: [button.dataset.emailAccount]});
   }
   close.onclick = () => dialog.close();
   dialog.addEventListener("cancel", event => { if (sending) event.preventDefault(); });
@@ -3124,38 +3179,51 @@ function reportBody(type, data) {
       ...(!archive ? [["review_kind", "Activity"], ["review_amount", "Activity amount", "money"]] : []),
       ["review_reason", archiveResolved ? "Original flag" : "What to verify"],
       ...(archiveResolved ? [["resolution_note", "Resolution"]] : [])]
-      : [["name", "Account", "account"], ["open_invoices", "Open invoices", "num"],
+      : [...(data.statement_email_available ? [["select", "Select", "statement-selection"]] : []),
+        ["name", "Account", "account"], ["open_invoices", "Open invoices", "num"],
         ["late_fees", "Late fees included", "money"], ["open_balance", "Open balance", "money"],
-        ["statement", "Statement", "receivable-statement"],
         ...(permissions("collect") && activeStaff.location != null ? [["payment", "Payment", "receivable-payment"]] : []),
-        ["email", "Email", "statement-email"]];
-    return `<section><h3>${heading}</h3>
+        ["statement", "Statement", "receivable-statement"]];
+    const totals = review ? "" : `<div class="metric-grid receivable-metrics" aria-label="All open house accounts">
+      ${metric("Total due", financeMoney(data.open_balance))}
+      ${metric("Open accounts", formatCount(data.open_accounts))}
+      ${metric("Open invoices", formatCount(data.open_invoices))}
+    </div>`;
+    return `${totals}<section class="panel" aria-labelledby="ar-result-heading">
+      <div class="panel-heading"><h2 id="ar-result-heading">${heading}</h2></div>
       ${review ? `<p class="sub">${reviewDescription}</p>` : `
-        <p>${financeMoney(data.open_balance)} due across ${formatCount(data.open_accounts)} accounts · ${formatCount(data.open_invoices)} open tickets</p>
-        <div class="bar">
-          ${data.current_review_count ? `<button type="button" class="secondary" data-ar-jump="current">Current billing exceptions · ${formatCount(data.current_review_count)}</button>` : ""}
-          ${data.archive_review_count ? `<button type="button" class="secondary" data-ar-jump="archive">Archive review · ${formatCount(data.archive_review_count)} tickets</button>` : ""}
-        </div>
+        ${data.current_review_count || data.archive_review_count ? `<div class="bar receivable-exceptions">
+          ${data.current_review_count ? `<button type="button" class="text-button" data-ar-jump="current">${formatCount(data.current_review_count)} current billing exceptions</button>` : ""}
+          ${data.archive_review_count ? `<button type="button" class="text-button" data-ar-jump="archive">${formatCount(data.archive_review_count)} tickets in archive review</button>` : ""}
+        </div>` : ""}
         ${data.late_fees && data.late_fee_as_of ? `<p class="sub">Includes ${financeMoney(data.late_fees)} in late fees imported as of ${esc(dateLabel(data.late_fee_as_of, "short"))}.</p>` : ""}`}
       ${data.archived_balances_missing ? '<p class="finance-note">Verified balances for archived house accounts are missing. Import the verified account statements before using this list for billing.</p>' : ""}
-      ${!review && data.open_accounts ? `<div class="bar">
-        <label><input id="email-select-page" type="checkbox"> Select this page</label>
-        <button type="button" id="email-select-all" class="secondary" ${data.statement_email_available ? "" : "disabled"}>Select all eligible accounts</button>
-        <button type="button" id="email-selected">Email selected</button>
-        <button type="button" id="email-all" class="secondary" ${data.statement_email_available ? "" : "disabled"}>Email all statements</button>
-        <button type="button" id="email-clear" class="secondary">Clear selection</button>
+      ${!review && data.open_accounts && data.statement_email_available ? `<div class="statement-batch" aria-labelledby="statement-batch-title">
+        <h3 id="statement-batch-title">Email statements</h3>
+        <div class="bar">
+          <label>Recipients <select id="email-scope" aria-describedby="email-scope-hint">
+            <option value="selected">Selected accounts</option>
+            <option value="page">Current page (${formatCount(data.rows.length)})</option>
+            <option value="all">All open accounts (${formatCount(data.open_accounts)})</option>
+          </select></label>
+          <button type="button" id="email-review">Review email batch</button>
+        </div>
+        <p class="sub" id="email-scope-hint" role="status"></p>
+        <div class="bar statement-selection-actions">
+          <label><input id="email-select-page" type="checkbox"> Select eligible accounts on this page</label>
+          <button type="button" id="email-clear" class="text-button">Clear selected accounts</button>
+        </div>
       </div>
-      <p class="sub">${data.statement_email_available ? "Only open accounts with an eligible customer email are sent a statement."
-        : "To email statements, configure SMTP in Settings → Network &amp; email."}</p>
       <dialog id="statement-email-dialog" aria-labelledby="statement-email-title">
-        <h2 id="statement-email-title">Review statement emails</h2>
+        <h2 id="statement-email-title" tabindex="-1" autofocus>Review statement emails</h2>
+        <p id="statement-email-reviewed-scope"></p>
         <div id="statement-email-preview"></div>
         <p id="statement-email-status" role="status"></p>
         <div class="bar"><button id="statement-email-send" type="button" disabled>Send statements</button>
-          <button id="statement-email-close" type="button" class="secondary">Close</button></div>
-      </dialog>` : !review && !data.statement_email_available
+          <button id="statement-email-close" type="button" class="secondary">Cancel</button></div>
+      </dialog>` : !review && data.open_accounts && !data.statement_email_available
         ? '<p class="sub">To email statements, configure SMTP in Settings → Network &amp; email.</p>' : ""}
-      ${financeTable(data.rows, columns)}${financePager(data)}</section>`;
+      ${financeTable(data.rows, columns, heading)}${financePager(data)}</section>`;
   }
   if (type === "summary") {
     return `<section><h3>Order invoices and recorded payments</h3>${financeSummary(data.totals)}

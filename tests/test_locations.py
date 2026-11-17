@@ -745,6 +745,9 @@ class LocationTest(unittest.TestCase):
         accounts = {row["name"]:row for row in self.get(self.owner, report)["rows"]}
         self.assertIsNone(accounts["First Buyer"]["statement_email_issue"])
         self.assertIn("Missing", accounts["Imported Fake Email"]["statement_email_issue"])
+        filtered = self.get(self.owner, report + "?view=open&q=FIRST%40EXAMPLE.TEST")
+        self.assertEqual([row["name"] for row in filtered["rows"]], ["First Buyer"])
+        self.assertEqual((filtered["total"], filtered["open_accounts"]), (1, 5))
         # An imported value written after startup is still ineligible immediately.
         fake = "  fixture@Placeholder.Example.Invalid "
         with sqlite3.connect(self.main.DB) as db:

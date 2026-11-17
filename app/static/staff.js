@@ -418,49 +418,65 @@ function uniquePaymentKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("");
 }
 
-let pendingCollectionAccount = null;
+let pendingCollection = null;
 
 async function renderCollection() {
+  const shortcut = pendingCollection;
+  pendingCollection = null;
   const types = await jget("/api/payment-types");
   if (state.tab !== "collections") return;
   const options = paymentOptions(types);
-  $("#view").innerHTML = `${pageHeading("House-account payments")}
-    <section class="panel">
-      <h2>Find a customer account</h2>
+  const returnAction = shortcut?.goBack ? actionButton("Back to House accounts due", 'id="collection-back"') : "";
+  $("#view").innerHTML = `${pageHeading("Collect account payment", "", returnAction)}
+    <div id="collection-result" class="panel payment-result" aria-live="polite" tabindex="-1" hidden></div>
+    <section class="panel" id="collection-invoices" aria-live="polite" hidden></section>
+    <details class="panel" ${shortcut ? "" : "open"}>
+      <summary>${shortcut ? "Find a different customer account" : "Find a customer account"}</summary>
       <label for="collection-customer">Name, company, email or phone</label>
       <input id="collection-customer" type="search" maxlength="120" autocomplete="off">
       <div id="collection-customers" class="bar" aria-live="polite"></div>
-      <div id="collection-invoices" aria-live="polite"></div>
-    </section>
-    <div id="collection-result" aria-live="polite"></div>
-    <form id="collection-lookup" class="panel"><label>Invoice number <input name="invoice" maxlength="100" required></label><button>Find invoice</button></form>
+    </details>
+    <details class="panel">
+      <summary>Find an invoice by number</summary>
+      <form id="collection-lookup" class="bar"><label>Invoice number <input name="invoice" maxlength="100" required></label><button>Find invoice</button></form>
+    </details>
     <div id="collection-details"></div>`;
   const account = $("#collection-invoices"), details = $("#collection-details");
   const receipt = $("#collection-result");
+  if (shortcut?.goBack) $("#collection-back").onclick = () => {
+    if (!paymentInProgress) shortcut.goBack();
+  };
   let selectedCustomer = null;
   let accountRevision = 0;
   let invoiceRevision = 0, paymentInProgress = false;
 
   async function loadAccount(customerId) {
     const revision = ++accountRevision;
+    if (account.hidden) {
+      account.hidden = false;
+      account.textContent = "Loading open invoices…";
+    }
     try {
       const {name, rows, open_balance, payable_balance, late_fees} = await jget(`/api/collections/accounts/${encodeURIComponent(customerId)}`);
       if (!account.isConnected || revision !== accountRevision) return;
       const canAdjust = permissions("refund_collection") || permissions("write_off");
-      account.innerHTML = `<h3>${esc(name || "Customer account")}</h3><p><strong>Total due ${money(open_balance)}</strong></p>
+      account.innerHTML = `<div class="panel-heading"><h2>${esc(name || "Customer account")}</h2>
+        <p class="collection-balance">Total due <strong>${money(open_balance)}</strong></p></div>
         ${late_fees ? `<p class="sub">Includes ${money(late_fees)} in imported late fees. ${money(payable_balance)} can be applied to verified invoices here.</p>` : ""}
+        ${payable_balance > 0 && permissions("collect") ? `<div class="collection-entry">
+          <form id="account-payment" class="bar">
+            <label>Payment type <select name="method">${options}</select></label>
+            <label>Amount paid toward invoices <input name="amount" type="number" inputmode="decimal" min=".01" max="${payable_balance}" step=".01" required></label>
+            <button type="button" data-pay-full class="secondary">Use full invoice balance</button><button type="submit">Review payment</button>
+          </form><div id="account-payment-review" aria-live="polite"></div></div>` : ""}
+        <h3>Open invoices</h3>
         ${rows.length
-        ? `<div class="table-scroll"><table class="grid"><thead><tr><th>Invoice</th><th>Order date</th><th>Due date</th>
+        ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Open invoices"><table class="grid"><thead><tr><th>Invoice</th><th>Order date</th><th>Due date</th>
           <th class="num">Amount due</th>${canAdjust ? '<th scope="col"><span class="visually-hidden">Invoice actions</span></th>' : ""}</tr></thead>
           <tbody>${rows.map(row => `<tr><td>${esc(row.increment_id)}</td><td>${esc(dateLabel(row.business_date, "short"))}</td>
             <td>${esc(dateLabel(row.house_account_due_date, "short"))}</td><td class="num">${money(row.open_balance)}</td>
             ${canAdjust ? `<td><button type="button" class="mini" data-invoice="${row.entity_id}" aria-label="Review invoice ${esc(row.increment_id)}">Review</button></td>` : ""}</tr>`).join("")}</tbody></table></div>`
-        : '<p class="sub">This account has no confirmed open invoices.</p>'}
-        ${payable_balance > 0 && permissions("collect") ? `<form id="account-payment" class="bar">
-          <label>Payment type <select name="method">${options}</select></label>
-          <label>Amount paid toward invoices <input name="amount" type="number" inputmode="decimal" min=".01" max="${payable_balance}" step=".01" required></label>
-          <button type="button" data-pay-full class="secondary">Pay invoice balance</button><button type="submit">Review payment</button>
-        </form><div id="account-payment-review" aria-live="polite"></div>` : ""}`;
+        : '<p class="sub">This account has no confirmed open invoices.</p>'}`;
       for (const button of account.querySelectorAll("[data-invoice]")) {
         button.onclick = () => loadInvoice(`/api/collections/${button.dataset.invoice}`, () => {
           if (selectedCustomer === customerId) loadAccount(customerId);
@@ -473,11 +489,13 @@ async function renderCollection() {
     }
   }
 
-  function showPayment(result, target = receipt) {
-    target.innerHTML = `<p><strong>Payment recorded.</strong>${result.cents == null ? "" :
+  function showPayment(result) {
+    receipt.innerHTML = `<p><strong>Payment recorded.</strong>${result.cents == null ? "" :
       ` ${money(result.cents / 100)} applied · ${money(result.balance_cents / 100)} total due`}</p>
       <button type="button" class="secondary">Print payment receipt</button>`;
-    const print = target.querySelector("button");
+    receipt.hidden = false;
+    receipt.focus();
+    const print = receipt.querySelector("button");
     print.onclick = async () => {
       print.disabled = true;
       try {
@@ -508,7 +526,8 @@ async function renderCollection() {
       try {
         const quote = await jpost(endpoint + "/quote", payment);
         if (!review.isConnected || current !== revision) return;
-        review.innerHTML = `<dl><dt>Applied to invoices</dt><dd>${money(quote.cents / 100)}</dd>
+        review.innerHTML = `<h3 tabindex="-1">Review payment for ${esc(quote.name)}</h3>
+          <dl><dt>Applied to invoices</dt><dd>${money(quote.cents / 100)}</dd>
           ${quote.fee_cents ? `<dt>Credit-card fee</dt><dd>${money(quote.fee_cents / 100)}</dd>` : ""}
           ${quote.fee_tax_cents ? `<dt>Tax on card fee</dt><dd>${money(quote.fee_tax_cents / 100)}</dd>` : ""}
           <dt>Total to collect</dt><dd><strong>${money(quote.total_cents / 100)}</strong></dd>
@@ -518,6 +537,7 @@ async function renderCollection() {
           ${payment.method === "credit_card" && types.credit_mode === "offline"
             ? '<p class="sub">Process the total on the card terminal before recording the payment.</p>' : ""}
           <button type="button">Record payment</button><p data-payment-error role="alert"></p>`;
+        review.querySelector("h3").focus();
         const button = review.querySelector("button");
         const fingerprint = JSON.stringify([payment.method, payment.amount, quote.quote_hash]);
         if (pendingPayment?.fingerprint !== fingerprint) pendingPayment = {fingerprint, key: uniquePaymentKey()};
@@ -568,7 +588,7 @@ async function renderCollection() {
       }
       if (invoice.customer_id && permissions("collect") && selectedCustomer !== invoice.customer_id) {
         selectedCustomer = invoice.customer_id;
-        receipt.replaceChildren();
+        receipt.hidden = true;
         account.textContent = "Loading open invoices…";
         const customerId = selectedCustomer;
         loadAccount(customerId);
@@ -593,19 +613,12 @@ async function renderCollection() {
     }
   }
 
-  if (pendingCollectionAccount != null) {
-    selectedCustomer = pendingCollectionAccount;
-    pendingCollectionAccount = null;
-    account.textContent = "Loading open invoices…";
-    await loadAccount(selectedCustomer);
-  }
-
   bindAccountLookup($("#collection-customer"), $("#collection-customers"), profile => {
     if (paymentInProgress) return;
     selectedCustomer = profile.customer_id;
     ++invoiceRevision;
     details.replaceChildren();
-    receipt.replaceChildren();
+    receipt.hidden = true;
     account.textContent = "Loading open invoices…";
     loadAccount(selectedCustomer);
   }, null, true, async q => (await jget("/api/collections/accounts?" + new URLSearchParams({q}))).rows);
@@ -618,6 +631,11 @@ async function renderCollection() {
       if (selectedCustomer != null) loadAccount(selectedCustomer);
     });
   };
+  if (shortcut) {
+    selectedCustomer = shortcut.account;
+    await loadAccount(selectedCustomer);
+    if (account.isConnected && selectedCustomer === shortcut.account) account.querySelector('[name="amount"]')?.focus();
+  }
 }
 
 async function bindAccountAdjustment(panel, invoice, refreshAccount) {
