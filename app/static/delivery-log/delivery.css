@@ -31,7 +31,7 @@ button, .link { display: inline-flex; align-items: center; justify-content: cent
 :focus-visible { outline: 3px solid #a96824; outline-offset: 2px; }
 button:disabled { opacity: .6; cursor: wait; }
 label { display: block; margin: .7rem 0 .28rem; font-weight: 600; }
-input, textarea { display: block; width: 100%; min-height: 44px; padding: .45rem .55rem; border: 1px solid #a7bbad;
+input, textarea, select { display: block; width: 100%; min-height: 44px; padding: .45rem .55rem; border: 1px solid #a7bbad;
   border-radius: 7px; font: inherit; color: inherit; background: #fff; }
 #sign-in button { margin-top: .8rem; width: 100%; }
 #sign-out { margin-bottom: 1rem; }
@@ -43,3 +43,4 @@ dialog::backdrop { background: #14291f8c; }
 #signature { display: block; width: 100%; aspect-ratio: 750 / 270; border: 1px solid #a7bbad; border-radius: 7px; background: #fff; touch-action: none; margin: .5rem 0; }
 #photo-preview { display: block; width: auto; max-width: 100%; max-height: 160px; margin-top: .5rem; border-radius: 7px; }
 #remove-photo { margin-top: .5rem; }
+#log-paper { margin-top: .65rem; }

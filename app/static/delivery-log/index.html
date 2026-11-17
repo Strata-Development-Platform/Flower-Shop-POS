@@ -8,6 +8,7 @@
   <link rel="manifest" href="/delivery-log/manifest.webmanifest">
   <link rel="apple-touch-icon" href="/static/delivery-log/icon-192.png">
   <link rel="stylesheet" href="/static/delivery-log/delivery.css">
+  <script src="/static/delivery-proof.js" defer></script>
   <script src="/static/delivery-log/delivery.js" defer></script>
   <link rel="stylesheet" href="/static/credits-footer.css">
 </head>
@@ -39,6 +40,7 @@
           <button id="refresh" type="button" class="secondary">Refresh</button>
         </div>
         <p id="day-label" class="muted" role="status"></p>
+        <button id="log-paper" type="button">Log paper-ticket delivery</button>
       </section>
       <div id="stops">
         <section class="stop-group" aria-labelledby="pending-title">
@@ -60,16 +62,34 @@
   <dialog id="proof" aria-labelledby="proof-title">
     <form id="complete">
       <h2 id="proof-title">Mark delivered</h2><p id="proof-stop" class="muted"></p>
-      <label for="proof-name">Received by <span>(optional)</span></label>
-      <input id="proof-name" maxlength="120" autocomplete="off">
-      <label for="proof-photo">Delivery photo <span>(optional)</span></label>
-      <input id="proof-photo" type="file" accept="image/*" capture="environment">
-      <img id="photo-preview" alt="Selected delivery photo" hidden>
-      <button id="remove-photo" type="button" class="secondary" hidden>Remove photo</button>
-      <label for="proof-note">Delivery note <span>(optional)</span></label>
-      <textarea id="proof-note" rows="2" maxlength="500"></textarea>
-      <label for="proof-miles">Actual miles for this delivery <span>(optional)</span></label>
-      <input id="proof-miles" type="number" inputmode="decimal" min="0" step="0.01">
+      <div id="paper-fields" hidden>
+        <label for="paper-location">Fulfillment location</label>
+        <select id="paper-location"></select>
+        <label for="paper-date">Delivery date</label>
+        <input id="paper-date" type="date">
+        <label for="paper-time">Delivery time <span>(optional)</span></label>
+        <input id="paper-time" type="time">
+        <label for="paper-destination">Recipient or destination</label>
+        <input id="paper-destination" maxlength="120" autocomplete="off">
+        <label for="paper-address">Delivery address <span>(optional)</span></label>
+        <textarea id="paper-address" rows="2" maxlength="400" autocomplete="off"></textarea>
+        <label for="paper-reference">Paper ticket number or reference <span>(optional)</span></label>
+        <input id="paper-reference" maxlength="80" autocomplete="off">
+      </div>
+      <div id="proof-details">
+        <label for="proof-name">Received by <span>(optional)</span></label>
+        <input id="proof-name" maxlength="120" autocomplete="off">
+        <label for="proof-note">Delivery note <span>(optional)</span></label>
+        <textarea id="proof-note" rows="2" maxlength="500"></textarea>
+        <label for="proof-miles">Actual miles for this delivery <span>(optional)</span></label>
+        <input id="proof-miles" type="number" inputmode="decimal" min="0" step="0.01">
+      </div>
+      <div id="proof-photo-fields">
+        <label for="proof-photo">Delivery photo <span>(optional)</span></label>
+        <input id="proof-photo" type="file" accept="image/*" capture="environment">
+        <img id="photo-preview" alt="Selected delivery photo" hidden>
+        <button id="remove-photo" type="button" class="secondary" hidden>Remove photo</button>
+      </div>
       <details id="signature-box">
         <summary>Add a signature (optional)</summary>
         <canvas id="signature" width="750" height="270" aria-label="Signature drawing pad"></canvas>

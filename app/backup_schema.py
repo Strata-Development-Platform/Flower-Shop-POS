@@ -65,12 +65,15 @@ OPTIONAL = {
 }
 
 if __package__:
+    from .delivery_log import PAPER_SCHEMA
     from .order_refunds import REMOVAL_SCHEMA
     from .payroll import SCHEMA as PAYROLL_SCHEMA
 else:
+    from delivery_log import PAPER_SCHEMA
     from order_refunds import REMOVAL_SCHEMA
     from payroll import SCHEMA as PAYROLL_SCHEMA
 
 OPTIONAL.update(PAYROLL_SCHEMA)
 
 OPTIONAL["refunded_order_removals"] = REMOVAL_SCHEMA
+OPTIONAL["delivery_log_paper"] = PAPER_SCHEMA

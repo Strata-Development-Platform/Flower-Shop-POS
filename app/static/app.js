@@ -101,7 +101,8 @@ function show(tab) {
               "ledger-review": () => showLedgerReport("flagged-for-review"),
               "ledger-gifts": () => renderWorkspacePanel("Gift cards", "gc-panel", renderGiftCardsPanel),
               settings: renderSettings, "staff-admin": renderStaffAdmin, "branch-settings": renderBranchSettings,
-              production: renderProduction, "driver-stops": renderDriverStops, "delivery-log-admin": renderDeliveryLogAdmin, profile: renderStaffProfile,
+              production: renderProduction, "driver-stops": renderDriverStops, "delivery-log-admin": renderDeliveryLogAdmin,
+              "delivery-history": renderDeliveryHistory, profile: renderStaffProfile,
               collections: renderCollection, "branch-closeout": renderBranchCloseout,
               payroll: () => renderPayroll(), "timeclock-dashboard": () => renderTimeclockDashboard(), "timeclock-mine": () => renderMyTimeclock()}[tab];
   return Promise.resolve(fn?.()).catch(error => {
@@ -1088,6 +1089,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     ${completion ? `<section aria-labelledby="order-delivery-proof-title">
       <h3 id="order-delivery-proof-title">Delivery completion</h3>
       <p><strong>${esc(completion.driver)}</strong> · ${esc(completion.delivered_local)}</p>
+      ${completion.ticket_reference ? `<p>Paper ticket ${esc(completion.ticket_reference)}</p>` : ""}
       ${completion.recipient ? `<p>Received by ${esc(completion.recipient)}</p>` : ""}
       ${completion.actual_miles != null ? `<p>${esc(completion.actual_miles)} mi reported</p>` : ""}
       ${completion.note ? `<p class="contact-lines">${esc(completion.note)}</p>` : ""}

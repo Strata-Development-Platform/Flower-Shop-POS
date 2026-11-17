@@ -33,6 +33,15 @@ CODE_PATTERN = re.compile(r"[A-Za-z0-9]{8,32}")
 MAX_BODY = 7 * 1024 * 1024
 MAX_IMAGE = 4 * 1024 * 1024
 
+PAPER_SCHEMA = """CREATE TABLE IF NOT EXISTS delivery_log_paper (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, entity_id INTEGER UNIQUE REFERENCES orders(entity_id) ON DELETE SET NULL,
+    location_id INTEGER NOT NULL REFERENCES locations(id), driver_id INTEGER NOT NULL REFERENCES staff_accounts(id),
+    created_by INTEGER NOT NULL REFERENCES staff_accounts(id), request_key TEXT NOT NULL UNIQUE,
+    delivery_day TEXT NOT NULL, delivery_time TEXT, recorded_at TEXT NOT NULL,
+    ticket_reference TEXT, destination TEXT NOT NULL, address TEXT, recipient TEXT, note TEXT,
+    actual_miles REAL CHECK(actual_miles>=0), photo BLOB, signature BLOB)"""
+PAPER_LINK = "EXISTS (SELECT 1 FROM delivery_log_paper paper WHERE paper.entity_id=orders.entity_id)"
+
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS delivery_log_codes (
         driver_id INTEGER PRIMARY KEY REFERENCES staff_accounts(id), code_digest TEXT NOT NULL UNIQUE)""",
@@ -47,13 +56,15 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS delivery_log_proof (
         entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id), driver_id INTEGER NOT NULL REFERENCES staff_accounts(id),
         delivered_at TEXT NOT NULL, recipient TEXT, note TEXT, photo BLOB, signature BLOB)""",
+    PAPER_SCHEMA,
+    "CREATE INDEX IF NOT EXISTS idx_delivery_log_paper_day ON delivery_log_paper(delivery_day,location_id)",
 )
 
 ACTIVE_DRIVER = """a.active = 1 AND EXISTS (
     SELECT 1 FROM staff_locations g JOIN locations l ON l.id=g.location_id
     WHERE g.staff_id=a.id AND g.grant_name='driver' AND l.active=1)"""
 
-COMPLETED = """(p.entity_id IS NOT NULL OR d.outcome='delivered'
+COMPLETED = """(p.entity_id IS NOT NULL OR paper.entity_id IS NOT NULL OR d.outcome='delivered'
     OR lower(trim({status})) IN ('taken/delivered','delivered','completed'))"""
 SCHEDULE_DAY = "coalesce(delivery_local_day(o.delivery_date,l.id),delivery_local_day(o.delivery_date_disp,l.id))"
 
@@ -132,10 +143,19 @@ def parse_day(value):
         raise ValueError("Choose a valid delivery date.") from None
 
 
+def paper_time_label(day, clock):
+    stamp = datetime.fromisoformat(f"{day}T{clock}" if clock else day)
+    return stamp.strftime("%b %d, %Y %I:%M %p" if clock else "%b %d, %Y")
+
+
+def driver_locations(con, driver_id):
+    return [dict(row) for row in con.execute("""
+        SELECT l.id,l.name FROM locations l JOIN staff_locations g ON g.location_id=l.id
+        WHERE l.active=1 AND g.staff_id=? AND g.grant_name='driver' ORDER BY l.name,l.id""", (driver_id,))]
+
+
 def driver_stops(con, pos, driver_id, *, day=None, eid=None):
-    zones = {row[0]: staff.location_time_zone(con, row[0]) for row in con.execute("""
-        SELECT l.id FROM locations l JOIN staff_locations g ON g.location_id=l.id
-        WHERE l.active=1 AND g.staff_id=? AND g.grant_name='driver'""", (driver_id,))}
+    zones = {row["id"]: staff.location_time_zone(con, row["id"]) for row in driver_locations(con, driver_id)}
     con.create_function("delivery_local_day", 2,
                         lambda raw, location: scheduled_delivery(raw, zones.get(location, local_time.DEFAULT_ZONE))[0],
                         deterministic=True)
@@ -146,9 +166,15 @@ def driver_stops(con, pos, driver_id, *, day=None, eid=None):
         o.shipping_name,o.shipping_addr_raw,o.recipient_text,o.recipient_lines,o.recipient_email,
         o.delivery_instructions,l.id AS location_id,l.name AS location_name,
         CASE WHEN {completed} THEN 'delivered' ELSE coalesce(d.outcome,'pending') END AS outcome,
-        CASE WHEN {completed} THEN coalesce(p.note,CASE WHEN d.outcome='delivered' THEN d.note END) END AS note,
-        CASE WHEN d.outcome='delivered' THEN d.actual_miles END AS actual_miles,
+        CASE WHEN paper.id IS NOT NULL THEN paper.note
+             WHEN {completed} THEN coalesce(p.note,CASE WHEN d.outcome='delivered' THEN d.note END) END AS note,
+        CASE WHEN paper.id IS NOT NULL THEN paper.actual_miles WHEN d.outcome='delivered' THEN d.actual_miles END AS actual_miles,
         CASE WHEN {completed} THEN coalesce(p.delivered_at,CASE WHEN d.outcome='delivered' THEN d.updated_at END) END AS delivered_at,
+        paper.delivery_day AS paper_day,paper.delivery_time AS paper_time,
+        coalesce(paper.driver_id,p.driver_id,CASE WHEN d.outcome='delivered' THEN d.driver_id END) AS proof_driver,
+        paper.id AS paper_id,paper.ticket_reference,
+        CASE WHEN paper.id IS NOT NULL THEN paper.photo ELSE p.photo END IS NOT NULL AS has_photo,
+        CASE WHEN paper.id IS NOT NULL THEN paper.signature ELSE p.signature END IS NOT NULL AS has_signature,
         CASE WHEN {completed} THEN a.name END AS delivered_by,
         d.outcome AS assignment_outcome
         FROM orders o
@@ -156,7 +182,8 @@ def driver_stops(con, pos, driver_id, *, day=None, eid=None):
         JOIN staff_locations g ON g.staff_id=? AND g.location_id=l.id AND g.grant_name='driver'
         LEFT JOIN delivery_assignments d ON d.entity_id=o.entity_id
         LEFT JOIN delivery_log_proof p ON p.entity_id=o.entity_id
-        LEFT JOIN staff_accounts a ON a.id=coalesce(p.driver_id,CASE WHEN d.outcome='delivered' THEN d.driver_id END)
+        LEFT JOIN delivery_log_paper paper ON paper.entity_id=o.entity_id
+        LEFT JOIN staff_accounts a ON a.id=coalesce(paper.driver_id,p.driver_id,CASE WHEN d.outcome='delivered' THEN d.driver_id END)
         WHERE {condition} AND {pos.DELIVERY_TYPES_SQL} AND NOT o.is_draft
         AND lower(trim({pos.DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')
         AND NOT EXISTS (SELECT 1 FROM refunded_order_removals r WHERE r.entity_id=o.entity_id)""",
@@ -164,14 +191,17 @@ def driver_stops(con, pos, driver_id, *, day=None, eid=None):
     return rows, zones
 
 
-def stop_view(row, zone):
+def stop_view(row, zone, driver_id):
     row = dict(row)
     row["recipient"] = "\n".join(print_contacts.identity_lines(row, "recipient")) or None
     row["address"] = "\n".join(print_contacts.postal_lines(row.pop("shipping_addr_raw"))) or None
     _, clock = scheduled_delivery(row.pop("schedule"), zone)
     display_day, display_clock = scheduled_delivery(row.pop("schedule_display"), zone)
     row["scheduled_time"] = clock or (display_clock if display_day == row["delivery_date"] else None)
-    row["delivered_local"] = local_time.timestamp_label(row["delivered_at"], zone)
+    paper_day, paper_time = row.pop("paper_day"), row.pop("paper_time")
+    row["delivered_local"] = (paper_time_label(paper_day, paper_time) if paper_day else
+                              local_time.timestamp_label(row["delivered_at"], zone))
+    row["can_add_proof"] = row.pop("proof_driver") == driver_id and not (row["has_photo"] and row["has_signature"])
     for key in ("shipping_name", "recipient_text", "recipient_lines", "recipient_email", "assignment_outcome"):
         row.pop(key, None)
     return row
@@ -262,6 +292,14 @@ def save_delivery(pos, digest, eid, data):
 
 
 def delivery_record(con, eid):
+    paper = con.execute("""SELECT p.delivery_day,p.delivery_time,p.recipient,p.note,a.name AS driver,
+        p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature,p.actual_miles,p.location_id,
+        p.ticket_reference FROM delivery_log_paper p JOIN staff_accounts a ON a.id=p.driver_id
+        WHERE p.entity_id=?""", (eid,)).fetchone()
+    if paper is not None:
+        result = dict(paper)
+        result["delivered_local"] = paper_time_label(paper["delivery_day"], paper["delivery_time"])
+        return result
     record = con.execute("""SELECT coalesce(p.delivered_at,d.updated_at) AS delivered_at,
         p.recipient,coalesce(p.note,d.note) AS note,a.name AS driver,
         p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature,
@@ -285,11 +323,352 @@ def proof_file(pos, eid, kind, *, include_removed=True):
     with closing(pos.get_db()) as con:
         if not include_removed and order_refunds.removed(con, eid):
             return error("Delivery proof was not found.", 404)
-        row = con.execute(f"SELECT {kind} FROM delivery_log_proof WHERE entity_id=?", (eid,)).fetchone()
+        row = con.execute(f"""SELECT {kind} FROM delivery_log_paper WHERE entity_id=?
+            UNION ALL SELECT {kind} FROM delivery_log_proof WHERE entity_id=?""", (eid, eid)).fetchone()
+    return proof_response(row, kind)
+
+
+def proof_response(row, kind):
     if not row or row[0] is None:
         return error("Delivery proof was not found.", 404)
     return Response(row[0], media_type="image/jpeg" if kind == "photo" else "image/png",
                     headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'"})
+
+
+def delivery_text(data, key, label, limit):
+    value = data.get(key, "")
+    if not isinstance(value, str) or len(value) > limit:
+        raise ValueError(f"Use up to {limit} characters for {label}.")
+    return value.strip() or None
+
+
+def completion_fields(data):
+    return {
+        "recipient": delivery_text(data, "recipient", "the name of the person who received it", 120),
+        "note": delivery_text(data, "note", "the delivery note", 500),
+        "actual_miles": delivery_routing.reported_miles(data.get("actual_miles")),
+    }
+
+
+def paper_fields(data):
+    day = parse_day(data.get("date"))
+    clock = data.get("time") or None
+    if clock is not None and (not isinstance(clock, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock)):
+        raise ValueError("Enter a valid delivery time.")
+    destination = delivery_text(data, "destination", "the recipient or destination", 120)
+    if not destination:
+        raise ValueError("Enter the recipient or destination on the paper ticket.")
+    return {"delivery_day": day, "delivery_time": clock, "destination": destination,
+            "address": delivery_text(data, "address", "the delivery address", 400),
+            "ticket_reference": delivery_text(data, "ticket_reference", "the paper ticket reference", 80),
+            **completion_fields(data)}
+
+
+def proof_changes(data):
+    return {kind: proof_image(data[kind], signature=(kind == "signature"))
+            for kind in ("photo", "signature") if kind in data}
+
+
+def create_paper(pos, data, *, digest=None):
+    if digest is not None and not authenticated_driver(pos, digest):
+        return error("Enter your delivery code again.", 401)
+    try:
+        location = data.get("location_id")
+        if type(location) is not int:
+            raise ValueError("Choose the location that handled the delivery.")
+        key = data.get("request_key")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-f0-9]{32}", key):
+            raise ValueError("Reopen the delivery form and try again.")
+        fields = paper_fields(data) | proof_changes(data)
+    except ValueError as exc:
+        return error(str(exc))
+    with closing(pos.get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        if digest is not None:
+            driver = driver_session(con, digest)
+            if not driver:
+                return error("Enter your delivery code again.", 401)
+            creator = driver_id = driver["id"]
+            if location not in {row["id"] for row in driver_locations(con, driver_id)}:
+                return error("Choose a location where you drive.", 403)
+            actor = f"staff:{creator}:delivery-log"
+        else:
+            creator = staff.CURRENT.get().id
+            driver_id = data.get("driver_id", creator)
+            if not valid_driver(con, driver_id):
+                return error("Choose the driver who delivered the order.")
+            actor = staff.actor()
+        existing = con.execute("SELECT id,created_by FROM delivery_log_paper WHERE request_key=?", (key,)).fetchone()
+        if existing:
+            if existing["created_by"] != creator:
+                return error("Reopen the delivery form and try again.", 409)
+            return {"ok": True, "id": existing["id"]}
+        if not con.execute("SELECT 1 FROM locations WHERE id=? AND active=1", (location,)).fetchone():
+            return error("Choose an active location.")
+        today = datetime.now(ZoneInfo(staff.location_time_zone(con, location)))
+        if fields["delivery_day"] > today.date().isoformat():
+            return error("Choose today or an earlier delivery date.")
+        if not fields["delivery_time"] and fields["delivery_day"] == today.date().isoformat():
+            fields["delivery_time"] = today.strftime("%H:%M")
+        fields.update(location_id=location, driver_id=driver_id, created_by=creator, request_key=key, recorded_at=pos.now_iso())
+        cursor = con.execute(f"INSERT INTO delivery_log_paper({','.join(fields)}) VALUES ({','.join('?' for _ in fields)})",
+                             tuple(fields.values()))
+        pos.audit(con, "delivery_log_paper", cursor.lastrowid, "create", None, fields["delivery_day"], actor=actor)
+    return {"ok": True, "id": cursor.lastrowid}
+
+
+def valid_driver(con, driver_id):
+    return type(driver_id) is int and con.execute("SELECT 1 FROM staff_accounts WHERE id=?", (driver_id,)).fetchone()
+
+
+def authenticated_driver(pos, digest):
+    with closing(pos.get_db()) as con:
+        return driver_session(con, digest) is not None
+
+
+def add_driver_proof(pos, digest, source, record_id, data):
+    if source not in {"paper", "order"}:
+        return error("Delivery record unavailable.", 404)
+    if not authenticated_driver(pos, digest):
+        return error("Enter your delivery code again.", 401)
+    try:
+        images = {kind: value for kind, value in proof_changes(data).items() if value is not None}
+    except ValueError as exc:
+        return error(str(exc))
+    if not images:
+        return error("Add a photo or signature to continue.")
+    with closing(pos.get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        driver = driver_session(con, digest)
+        if not driver:
+            return error("Enter your delivery code again.", 401)
+        driver_id = driver["id"]
+        if source == "paper":
+            row = con.execute("SELECT driver_id,location_id FROM delivery_log_paper WHERE id=?", (record_id,)).fetchone()
+            if not row or row["driver_id"] != driver_id or row["location_id"] not in {
+                location["id"] for location in driver_locations(con, driver_id)
+            }:
+                return error("Delivery record unavailable.", 404)
+            table, key = "delivery_log_paper", "id"
+        else:
+            stops, _ = driver_stops(con, pos, driver_id, eid=record_id)
+            if not stops or stops[0]["proof_driver"] != driver_id or stops[0]["paper_id"] is not None:
+                return error("Delivery record unavailable.", 404)
+            con.execute("""INSERT OR IGNORE INTO delivery_log_proof(entity_id,driver_id,delivered_at,note)
+                SELECT entity_id,driver_id,updated_at,note FROM delivery_assignments
+                WHERE entity_id=? AND outcome='delivered'""", (record_id,))
+            table, key = "delivery_log_proof", "entity_id"
+        for kind, image in images.items():
+            updated = con.execute(f"UPDATE {table} SET {kind}=? WHERE {key}=? AND {kind} IS NULL", (image, record_id))
+            if updated.rowcount:
+                pos.audit(con, table, record_id, kind, None, "added", actor=f"staff:{driver_id}:delivery-log")
+    return {"ok": True}
+
+
+def paper_driver_stops(con, driver_id, day, scheduled_ids, locations):
+    if not locations:
+        return []
+    slots = ",".join("?" for _ in locations)
+    rows = con.execute(f"""SELECT p.id AS paper_id,p.entity_id,p.ticket_reference,p.destination AS recipient,p.address,
+        p.location_id,l.name AS location_name,a.name AS delivered_by,p.driver_id,p.delivery_day AS delivery_date,
+        p.delivery_time,p.note,p.actual_miles,p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature,
+        o.increment_id FROM delivery_log_paper p JOIN locations l ON l.id=p.location_id
+        JOIN staff_accounts a ON a.id=p.driver_id LEFT JOIN orders o USING(entity_id)
+        WHERE p.delivery_day=? AND p.location_id IN ({slots}) ORDER BY p.delivery_time,p.id""", (day, *locations))
+    results = []
+    for row in rows:
+        if row["entity_id"] in scheduled_ids:
+            continue
+        item = dict(row)
+        item["outcome"] = "delivered"
+        item["delivered_local"] = paper_time_label(day, item.pop("delivery_time"))
+        item["can_add_proof"] = item.pop("driver_id") == driver_id and not (item["has_photo"] and item["has_signature"])
+        results.append(item)
+    return results
+
+
+HISTORY_SQL = """WITH records AS (
+    SELECT 'paper' AS source,p.id AS record_id,p.entity_id,p.location_id,p.driver_id,p.delivery_day,p.delivery_time,
+        p.recorded_at,NULL AS delivered_at,p.ticket_reference,p.destination,p.address,p.recipient,p.note,p.actual_miles,
+        p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature
+    FROM delivery_log_paper p
+    UNION ALL
+    SELECT 'order',o.entity_id,o.entity_id,coalesce(o.fulfillment_location_id,1),coalesce(p.driver_id,d.driver_id),
+        NULL,NULL,coalesce(p.delivered_at,d.updated_at),coalesce(p.delivered_at,d.updated_at),NULL,
+        o.shipping_name,o.shipping_addr_raw,p.recipient,coalesce(p.note,d.note),d.actual_miles,
+        p.photo IS NOT NULL,p.signature IS NOT NULL
+    FROM orders o LEFT JOIN delivery_log_proof p USING(entity_id)
+    LEFT JOIN delivery_assignments d ON d.entity_id=o.entity_id AND d.outcome='delivered'
+    WHERE (p.entity_id IS NOT NULL OR d.entity_id IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM delivery_log_paper paper WHERE paper.entity_id=o.entity_id)
+)
+SELECT r.*,a.name AS driver,l.name AS location_name,o.increment_id,
+    coalesce(r.delivery_day,log_local_day(r.delivered_at,r.location_id)) AS log_day,
+    coalesce(r.delivery_time,log_local_clock(r.delivered_at,r.location_id)) AS log_clock
+FROM records r JOIN locations l ON l.id=r.location_id JOIN staff_accounts a ON a.id=r.driver_id
+LEFT JOIN orders o ON o.entity_id=r.entity_id"""
+
+
+def delivery_history(pos, requested_day, unlinked, query, page):
+    with closing(pos.get_db()) as con:
+        zones = {row[0]: staff.location_time_zone(con, row[0]) for row in con.execute("SELECT id FROM locations")}
+        zone = zones.get(staff.CURRENT.get().location, zones[1])
+        today = datetime.now(ZoneInfo(zone)).date().isoformat()
+        try:
+            day = today if requested_day is None else parse_day(requested_day)
+        except ValueError as exc:
+            return error(str(exc))
+        con.create_function("log_local_day", 2, lambda value, location: scheduled_delivery(value, zones[location])[0],
+                            deterministic=True)
+        con.create_function("log_local_clock", 2, lambda value, location: scheduled_delivery(value, zones[location])[1],
+                            deterministic=True)
+        conditions = ["r.source='paper' AND r.entity_id IS NULL" if unlinked else
+                      "coalesce(r.delivery_day,log_local_day(r.delivered_at,r.location_id))=?"]
+        params = [] if unlinked else [day]
+        if query:
+            conditions.append("""instr(lower(coalesce(r.ticket_reference,'') || ' ' || coalesce(r.destination,'') || ' ' ||
+                coalesce(r.address,'') || ' ' || coalesce(r.recipient,'') || ' ' ||
+                coalesce(o.increment_id,'') || ' ' || a.name),lower(?))>0""")
+            params.append(query)
+        rows = con.execute(HISTORY_SQL + " WHERE " + " AND ".join(conditions) + """
+            ORDER BY log_day DESC, coalesce(r.delivery_time,log_local_clock(r.delivered_at,r.location_id),'') DESC,
+            r.recorded_at DESC,r.record_id DESC LIMIT 51 OFFSET ?""", (*params, (page - 1) * 50)).fetchall()
+        result = []
+        for row in rows[:50]:
+            item = dict(row)
+            item["delivered_local"] = (paper_time_label(row["delivery_day"], row["delivery_time"]) if row["source"] == "paper"
+                                       else local_time.timestamp_label(row["delivered_at"], zones[row["location_id"]]))
+            result.append(item)
+    return {"rows": result, "date": day, "today": today, "has_more": len(rows) > 50}
+
+
+def history_proof(pos, source, record_id, kind):
+    if kind not in {"photo", "signature"}:
+        return error("Delivery proof was not found.", 404)
+    if source == "order":
+        return proof_file(pos, record_id, kind)
+    if source != "paper":
+        return error("Delivery proof was not found.", 404)
+    with closing(pos.get_db()) as con:
+        row = con.execute(f"SELECT {kind} FROM delivery_log_paper WHERE id=?", (record_id,)).fetchone()
+    return proof_response(row, kind)
+
+
+def matching_orders(pos, record_id, query):
+    with closing(pos.get_db()) as con:
+        paper = con.execute("SELECT location_id,ticket_reference FROM delivery_log_paper WHERE id=?", (record_id,)).fetchone()
+        if not paper:
+            return error("Paper delivery was not found.", 404)
+        term = (query if query is not None else paper["ticket_reference"] or "").strip()
+        if not term:
+            return {"rows": []}
+        rows = con.execute(f"""SELECT entity_id,increment_id,shipping_name,shipping_addr_raw,delivery_date,
+            EXISTS (SELECT 1 FROM delivery_log_proof p WHERE p.entity_id=orders.entity_id) AS has_recorded_proof
+            FROM orders
+            WHERE coalesce(fulfillment_location_id,1)=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft
+            AND lower(trim({pos.DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')
+            AND NOT EXISTS (SELECT 1 FROM refunded_order_removals r WHERE r.entity_id=orders.entity_id)
+            AND (instr(lower(increment_id),lower(?))>0 OR instr(lower(shipping_name),lower(?))>0
+                OR instr(lower(recipient_text),lower(?))>0)
+            ORDER BY (increment_id=? COLLATE NOCASE) DESC,entity_id DESC LIMIT 20""",
+            (paper["location_id"], term, term, term, term)).fetchall()
+        return {"rows": [dict(row) for row in rows]}
+
+
+def link_paper(pos, record_id, eid, *, use_paper_proof=False):
+    if eid is not None and type(eid) is not int:
+        return error("Choose an order to link.")
+    with closing(pos.get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        paper = con.execute("SELECT entity_id,location_id FROM delivery_log_paper WHERE id=?", (record_id,)).fetchone()
+        if not paper:
+            return error("Paper delivery was not found.", 404)
+        if eid == paper["entity_id"]:
+            return {"ok": True}
+        if eid is not None:
+            order = con.execute(f"""SELECT 1 FROM orders WHERE entity_id=? AND coalesce(fulfillment_location_id,1)=?
+                AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft
+                AND lower(trim({pos.DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')""",
+                (eid, paper["location_id"])).fetchone()
+            if not order or order_refunds.removed(con, eid):
+                return error("Choose a delivery order at this fulfillment location.", 409)
+            if con.execute("SELECT 1 FROM delivery_log_paper WHERE entity_id=?", (eid,)).fetchone():
+                return error("This order is already linked to a different paper delivery.", 409)
+            if not use_paper_proof and con.execute("SELECT 1 FROM delivery_log_proof WHERE entity_id=?", (eid,)).fetchone():
+                return error("This order already has a delivery record. Confirm which proof to show.", 409)
+        con.execute("UPDATE delivery_log_paper SET entity_id=? WHERE id=?", (eid, record_id))
+        pos.audit(con, "delivery_log_paper", record_id, "entity_id", paper["entity_id"], eid)
+    return {"ok": True}
+
+
+def edit_history(pos, source, record_id, data):
+    if source not in {"paper", "order"}:
+        return error("Delivery record unavailable.", 404)
+    remove = data.get("remove") is True
+    try:
+        fields = {} if remove else (paper_fields(data) if source == "paper" else completion_fields(data)) | proof_changes(data)
+        driver = data.get("driver_id")
+    except ValueError as exc:
+        return error(str(exc))
+    with closing(pos.get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        if not remove and not valid_driver(con, driver):
+            return error("Choose the driver who delivered the order.")
+        if source == "paper":
+            table, key = "delivery_log_paper", "id"
+            row = con.execute("SELECT entity_id,location_id FROM delivery_log_paper WHERE id=?", (record_id,)).fetchone()
+            if not row:
+                return error("Paper delivery was not found.", 404)
+            if remove:
+                con.execute("DELETE FROM delivery_log_paper WHERE id=?", (record_id,))
+                pos.audit(con, table, record_id, "remove", row["entity_id"], None)
+                return {"ok": True}
+            location = data.get("location_id")
+            if type(location) is not int or not con.execute("SELECT 1 FROM locations WHERE id=?", (location,)).fetchone():
+                return error("Choose a fulfillment location.")
+            if row["entity_id"] is not None and location != row["location_id"]:
+                return error("Unlink this delivery before changing its location.", 409)
+            today = datetime.now(ZoneInfo(staff.location_time_zone(con, location))).date().isoformat()
+            if fields["delivery_day"] > today:
+                return error("Choose today or an earlier delivery date.")
+            fields["location_id"] = location
+        else:
+            table, key = "delivery_log_proof", "entity_id"
+            order = con.execute(f"""SELECT coalesce(fulfillment_location_id,1) AS location_id FROM orders
+                WHERE entity_id=? AND NOT ({PAPER_LINK})
+                AND (EXISTS (SELECT 1 FROM delivery_log_proof WHERE entity_id=orders.entity_id)
+                  OR EXISTS (SELECT 1 FROM delivery_assignments WHERE entity_id=orders.entity_id AND outcome='delivered'))""",
+                (record_id,)).fetchone()
+            if not order:
+                return error("Order delivery was not found.", 404)
+            if remove:
+                con.execute("UPDATE delivery_log_proof SET photo=NULL,signature=NULL WHERE entity_id=?", (record_id,))
+                pos.audit(con, table, record_id, "proof", "recorded", "removed")
+                return {"ok": True}
+            if "date" in data or "time" in data:
+                try:
+                    day = parse_day(data.get("date"))
+                    clock = data.get("time")
+                    if not isinstance(clock, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", clock):
+                        raise ValueError("Enter a valid delivery time.")
+                    zone = ZoneInfo(staff.location_time_zone(con, order["location_id"]))
+                    stamp = datetime.fromisoformat(f"{day}T{clock}").replace(tzinfo=zone)
+                    if stamp > datetime.now(zone):
+                        raise ValueError("Choose a delivery time in the past.")
+                    fields["delivered_at"] = stamp.astimezone(timezone.utc).isoformat(timespec="seconds")
+                except ValueError as exc:
+                    return error(str(exc))
+            con.execute("""INSERT OR IGNORE INTO delivery_log_proof(entity_id,driver_id,delivered_at,note)
+                SELECT entity_id,driver_id,updated_at,note FROM delivery_assignments
+                WHERE entity_id=? AND outcome='delivered'""", (record_id,))
+            con.execute("""UPDATE delivery_assignments SET driver_id=?,note=?,actual_miles=?,updated_at=coalesce(?,updated_at)
+                WHERE entity_id=? AND outcome='delivered'""",
+                (driver, fields["note"], fields.pop("actual_miles"), fields.get("delivered_at"), record_id))
+        fields["driver_id"] = driver
+        con.execute(f"UPDATE {table} SET {','.join(f'{name}=?' for name in fields)} WHERE {key}=?",
+                    (*fields.values(), record_id))
+        pos.audit(con, table, record_id, "edit", None, ", ".join(fields))
+    return {"ok": True}
 
 
 def location_update(pos, digest, data):
@@ -403,9 +782,11 @@ def install(pos):
             except ValueError as exc:
                 return error(str(exc))
             stops, zones = driver_stops(con, pos, driver["id"], day=day)
-            rows = [stop_view(row, zones[row["location_id"]]) for row in stops]
+            rows = [stop_view(row, zones[row["location_id"]], driver["id"]) for row in stops]
+            locations = driver_locations(con, driver["id"])
+            paper = paper_driver_stops(con, driver["id"], day, {stop["entity_id"] for stop in rows}, zones)
         rows.sort(key=lambda row: (row["outcome"] == "delivered", row["scheduled_time"] or "24:00", row["entity_id"]))
-        return {"name": driver["name"], "date": day, "today": today, "rows": rows}
+        return {"name": driver["name"], "date": day, "today": today, "rows": rows + paper, "locations": locations}
 
     @app.post(ROOT + "/api/stops/{eid}/delivered")
     async def delivery_log_delivered(eid: int, request: Request):
@@ -413,6 +794,41 @@ def install(pos):
         if not digest:
             return error("Enter your delivery code again.", 401)
         return await run_in_threadpool(save_delivery, pos, digest, eid, await json_object(request, MAX_BODY))
+
+    @app.post(ROOT + "/api/paper")
+    async def delivery_log_paper(request: Request):
+        digest = session_digest(request)
+        if not digest:
+            return error("Enter your delivery code again.", 401)
+        return await run_in_threadpool(create_paper, pos, await json_object(request, MAX_BODY), digest=digest)
+
+    @app.post(ROOT + "/api/proof/{source}/{record_id}")
+    async def delivery_log_add_proof(source: str, record_id: int, request: Request):
+        digest = session_digest(request)
+        if not digest:
+            return error("Enter your delivery code again.", 401)
+        return await run_in_threadpool(add_driver_proof, pos, digest, source, record_id, await json_object(request, MAX_BODY))
+
+    @app.get(ROOT + "/api/proof/{source}/{record_id}/{kind}")
+    def delivery_log_view_proof(source: str, record_id: int, kind: str, request: Request):
+        if kind not in {"photo", "signature"}:
+            return error("Delivery proof was not found.", 404)
+        with closing(pos.get_db()) as con:
+            con.execute("BEGIN")
+            driver = driver_session(con, session_digest(request))
+            if not driver:
+                return error("Enter your delivery code again.", 401)
+            if source == "paper":
+                row = con.execute(f"""SELECT p.{kind} FROM delivery_log_paper p
+                    JOIN staff_locations g ON g.staff_id=? AND g.location_id=p.location_id AND g.grant_name='driver'
+                    JOIN locations l ON l.id=p.location_id AND l.active=1 WHERE p.id=?""", (driver["id"], record_id)).fetchone()
+            elif source == "order":
+                stops, _ = driver_stops(con, pos, driver["id"], eid=record_id)
+                row = con.execute(f"SELECT {kind} FROM delivery_log_proof WHERE entity_id=?", (record_id,)).fetchone() if (
+                    stops and stops[0]["paper_id"] is None) else None
+            else:
+                row = None
+            return proof_response(row, kind)
 
     @app.post(ROOT + "/api/location")
     async def delivery_log_location(request: Request):
@@ -429,6 +845,55 @@ def install(pos):
         response = JSONResponse({"ok": True})
         response.delete_cookie(COOKIE, path=ROOT, secure=True, httponly=True, samesite="strict")
         return response
+
+    @app.get("/api/delivery-history")
+    async def delivery_history_list(request: Request, date: str | None = None, unlinked: bool = False,
+                                    q: str = "", page: int = 1):
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(delivery_history, pos, date, unlinked, q.strip()[:120], min(max(page, 1), 100000))
+
+    @app.get("/api/delivery-history/proof/{source}/{record_id}/{kind}")
+    async def delivery_history_proof(source: str, record_id: int, kind: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(history_proof, pos, source, record_id, kind)
+
+    @app.get("/api/admin/delivery-history/options")
+    async def delivery_history_options(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        with closing(pos.get_db()) as con:
+            return {"locations": [dict(row) for row in con.execute("SELECT id,name,active FROM locations ORDER BY name,id")],
+                    "staff": [dict(row) for row in con.execute("SELECT id,name,active FROM staff_accounts ORDER BY name,id")]}
+
+    @app.post("/api/admin/delivery-history/paper")
+    async def delivery_history_create(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(create_paper, pos, await json_object(request, MAX_BODY))
+
+    @app.get("/api/admin/delivery-history/paper/{record_id}/orders")
+    async def delivery_history_matches(record_id: int, request: Request, q: str | None = None):
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(matching_orders, pos, record_id, q[:120] if q is not None else None)
+
+    @app.put("/api/admin/delivery-history/paper/{record_id}/order")
+    async def delivery_history_link(record_id: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        data = await json_object(request)
+        if "entity_id" not in data:
+            return error("Choose an order to link or unlink this delivery.")
+        return await run_in_threadpool(link_paper, pos, record_id, data["entity_id"],
+                                       use_paper_proof=data.get("use_paper_proof") is True)
+
+    @app.put("/api/admin/delivery-history/{source}/{record_id}")
+    async def delivery_history_edit(source: str, record_id: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(edit_history, pos, source, record_id, await json_object(request, MAX_BODY))
 
     @app.get("/api/admin/delivery-log")
     async def delivery_log_admin(request: Request):

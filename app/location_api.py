@@ -392,8 +392,9 @@ def install(pos):
                 WHERE a.active AND g.staff_id=? AND g.location_id=? AND g.grant_name='driver'""", (driver, order["location"])).fetchone():
                 return error("Choose an active driver at the fulfillment location.")
             old = con.execute("SELECT driver_id,outcome FROM delivery_assignments WHERE entity_id=?", (eid,)).fetchone()
-            if (old and old["outcome"] == "delivered") or con.execute(
-                    "SELECT 1 FROM delivery_log_proof WHERE entity_id=?", (eid,)).fetchone():
+            if (old and old["outcome"] == "delivered") or con.execute(f"""SELECT 1 FROM orders
+                    WHERE entity_id=? AND ({pos.delivery_log.PAPER_LINK} OR EXISTS (
+                        SELECT 1 FROM delivery_log_proof WHERE entity_id=orders.entity_id))""", (eid,)).fetchone():
                 return error("This stop has already been delivered.", 409)
             con.execute("""INSERT INTO delivery_assignments(entity_id,driver_id,updated_at) VALUES(?,?,?)
                 ON CONFLICT(entity_id) DO UPDATE SET driver_id=excluded.driver_id, outcome='assigned',note=NULL,
@@ -411,7 +412,7 @@ def install(pos):
             return error("Enter up to 1,000 characters of delivery instructions.")
         with closing(pos.get_rw()) as con, con:
             con.execute("BEGIN IMMEDIATE")
-            row = con.execute(f"""SELECT delivery_instructions FROM orders WHERE entity_id=?
+            row = con.execute(f"""SELECT delivery_instructions FROM orders WHERE entity_id=? AND NOT {pos.delivery_log.PAPER_LINK}
                 AND coalesce(fulfillment_location_id,1)=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft
                 AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided','taken/delivered')""",
                 (eid, user().location)).fetchone()
@@ -431,6 +432,7 @@ def install(pos):
                 o.shipping_name,o.shipping_addr_raw,o.delivery_instructions,o.recipient_text,o.recipient_lines,d.outcome,d.note,d.actual_miles,
                 coalesce(o.fulfillment_location_id,1) location FROM delivery_assignments d JOIN orders o USING(entity_id)
                 WHERE d.driver_id=? AND coalesce(o.fulfillment_location_id,1)=? AND NOT o.is_draft
+                AND NOT EXISTS (SELECT 1 FROM delivery_log_paper p WHERE p.entity_id=o.entity_id)
                 AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided')
                 AND (d.outcome<>'delivered' OR date(d.updated_at)=date('now')) ORDER BY o.delivery_date,o.entity_id""",
                 (user().id, pos.branch_id()))]
@@ -457,13 +459,14 @@ def install(pos):
             return error(str(exc))
         with closing(pos.get_rw()) as con, con:
             con.execute("BEGIN IMMEDIATE")
-            row = con.execute(f"""SELECT d.outcome FROM delivery_assignments d JOIN orders o USING(entity_id)
+            row = con.execute(f"""SELECT d.outcome,EXISTS (SELECT 1 FROM delivery_log_paper p WHERE p.entity_id=o.entity_id) AS linked
+                FROM delivery_assignments d JOIN orders o USING(entity_id)
                 WHERE o.entity_id=? AND d.driver_id=? AND coalesce(o.fulfillment_location_id,1)=?
                 AND NOT o.is_draft AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided')""",
                 (eid, user().id, pos.branch_id())).fetchone()
             if not row:
                 return error("Assigned stop not found.", 404)
-            if row["outcome"] == "delivered":
+            if row["outcome"] == "delivered" or row["linked"]:
                 return {"ok": True} if outcome == "delivered" else error("This stop has been delivered.", 409)
             con.execute("UPDATE delivery_assignments SET outcome=?,note=?,updated_at=?,actual_miles=? WHERE entity_id=?",
                         (outcome, note.strip(), pos.now_iso(), actual_miles, eid))
@@ -485,11 +488,12 @@ def register_transfer(app, pos, data, user, audit):
             raise ValueError("Choose a different location you can manage.")
         if not con.execute("SELECT 1 FROM locations WHERE id=? AND active=1", (target,)).fetchone():
             raise ValueError("Choose an active fulfillment location.")
-        order = con.execute("""SELECT coalesce(fulfillment_location_id,1) fulfillment, shipping_addr_raw,
-            delivery_charge,order_type,channel_suffix,detail_status,status FROM orders WHERE entity_id=?""", (eid,)).fetchone()
+        order = con.execute(f"""SELECT coalesce(fulfillment_location_id,1) fulfillment, shipping_addr_raw,
+            delivery_charge,order_type,channel_suffix,detail_status,status,{pos.delivery_log.PAPER_LINK} AS linked
+            FROM orders WHERE entity_id=?""", (eid,)).fetchone()
         if not order or u.location is None or order["fulfillment"] != u.location or not u.allows("approvals", order["fulfillment"]):
             raise ValueError("Select the current fulfillment location first.")
-        if any((order[key] or "").lower() in financials.CANCELLED | {"taken/delivered", "out for delivery"}
+        if order["linked"] or any((order[key] or "").lower() in financials.CANCELLED | {"taken/delivered", "out for delivery"}
                for key in ("detail_status", "status")):
             raise ValueError("An order in transit or closed cannot be transferred.")
         return order, pos.read_settings(con, location=target)

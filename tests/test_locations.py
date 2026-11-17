@@ -1020,6 +1020,98 @@ class LocationTest(unittest.TestCase):
         with self.main.get_db() as con:
             self.assertEqual(con.execute("SELECT count(*) FROM delivery_log_proof WHERE entity_id=2").fetchone()[0], 1)
 
+    def test_paper_delivery_can_be_recorded_before_order_and_linked_without_losing_proof(self):
+        import base64
+        from io import BytesIO
+        from uuid import uuid4
+        from PIL import Image
+
+        root, history, admin = "/delivery-log/api", "/api/delivery-history", "/api/admin/delivery-history"
+        day = "2020-02-28"
+        desk, _, _ = self.add_staff("clock-desk", [(self.branch, "timeclock_only")])
+        phones = []
+        for name, location, code in (("paper-driver", 1, "PaperCode1"), ("other-driver", self.branch, "PaperCode2")):
+            _, driver, _ = self.add_staff(name, [(location, "driver")])
+            self.assertEqual(self.owner.put(f"/api/admin/delivery-log/codes/{driver}", json={"code": code}).status_code, 200)
+            phone = self.client()
+            self.post(phone, root + "/session", {"code": code})
+            phones.append((phone, driver))
+        (phone, driver), (other, _) = phones
+        image = BytesIO()
+        Image.new("RGB", (20, 12), "blue").save(image, format="PNG")
+        proof = base64.b64encode(image.getvalue()).decode()
+        entry = {"date": day, "time": "14:30", "location_id": 1, "destination": "Taylor Example",
+                 "address": "12 Paper Street", "ticket_reference": "PT-42", "recipient": "Alex",
+                 "actual_miles": 4, "request_key": uuid4().hex, "photo": proof}
+
+        self.get(desk, history + "?date=" + day)
+        self.assertEqual(other.get(history).status_code, 303)
+        self.post(other, root + "/paper", entry, 403)
+        created = self.post(phone, root + "/paper", entry)
+        self.assertEqual(self.post(phone, root + "/paper", {**entry, "destination": "Duplicate"}), created)
+        record_id = created["id"]
+        paper_endpoint = f"{admin}/paper/{record_id}"
+        proof_path = f"{history}/proof/paper/{record_id}"
+        mobile_proof = f"{root}/proof/paper/{record_id}"
+        self.assertEqual(other.get(mobile_proof + "/photo").status_code, 404)
+        self.post(other, mobile_proof, {"signature": proof}, 404)
+        self.post(phone, mobile_proof, {"signature": proof})
+        self.assertEqual(phone.get(mobile_proof + "/signature").headers["content-type"], "image/png")
+        original_photo = desk.get(proof_path + "/photo")
+        self.assertEqual(original_photo.headers["content-type"], "image/jpeg")
+        z = self.get(desk, history + "?unlinked=true&q=PT-42")["rows"]
+        self.assertEqual([(row["record_id"], row["destination"], row["has_signature"]) for row in z],
+                         [(record_id, "Taylor Example", 1)])
+        self.assertEqual(self.owner.put(paper_endpoint + "/order", json={"entity_id": 99}).status_code, 409)
+        self.assertEqual(desk.put(paper_endpoint + "/order", json={"entity_id": 99}).status_code, 403)
+        self.assertEqual(phone.get(history).status_code, 303)
+
+        with self.main.get_rw() as con:
+            con.executemany("""INSERT INTO orders(entity_id,increment_id,delivery_date,order_type,detail_status,
+                fulfillment_location_id,shipping_name,shipping_addr_raw) VALUES (?,?,?,?,?,?,?,?)""", [
+                (2, "PT-42", day, "Phone / Delivery", "Ready for Delivery", 1, "Taylor Example", "12 Paper Street"),
+                (3, "PT-42-W", day, "Phone / Delivery", "In Progress", self.branch, "Taylor Example", "15 West Street"),
+            ])
+        self.assertEqual([row["entity_id"] for row in self.get(self.owner, paper_endpoint + "/orders")["rows"]], [2])
+        self.assertEqual(self.owner.put(paper_endpoint + "/order", json={"entity_id": 3}).status_code, 409)
+        self.assertEqual(self.owner.put(paper_endpoint + "/order", json={"entity_id": 2}).status_code, 200)
+        self.assertEqual(self.get(desk, history + "?unlinked=true")["rows"], [])
+        order = self.get(self.owner, "/api/order/2")
+        self.assertEqual(order["detail_status"], "Taken/Delivered")
+        delivered = self.get(self.owner, "/api/orders?status=Taken%2FDelivered")["rows"]
+        self.assertIn(2, {row["entity_id"] for row in delivered})
+        self.assertEqual(order["delivery_completion"]["ticket_reference"], "PT-42")
+        self.assertEqual(self.owner.get("/api/order/2/delivery-proof/photo").content, original_photo.content)
+        self.assertEqual(self.owner.get("/api/order/2/delivery-proof/signature").headers["content-type"], "image/png")
+        self.assertTrue(self.post(phone, root + "/stops/2/delivered", {"date": day})["already_delivered"])
+        stops = self.get(phone, root + "/stops?date=" + day)["rows"]
+        self.assertEqual([(stop["entity_id"], stop["outcome"]) for stop in stops], [(2, "delivered")])
+        self.assertEqual(self.owner.put(paper_endpoint + "/order", json={"entity_id": None}).status_code, 200)
+        self.assertEqual(self.get(self.owner, "/api/order/2")["detail_status"], "Ready for Delivery")
+        self.assertEqual(desk.get(proof_path + "/photo").content, original_photo.content)
+
+        self.post(phone, f"{root}/stops/2/delivered", {"date": day, "signature": proof})
+        original_signature = self.owner.get("/api/order/2/delivery-proof/signature").content
+        self.assertEqual(self.owner.put(paper_endpoint + "/order", json={"entity_id": 2}).status_code, 409)
+        self.assertEqual(self.owner.put(paper_endpoint + "/order", json={"entity_id": 2, "use_paper_proof": True}).status_code, 200)
+        self.assertEqual(self.owner.get("/api/order/2/delivery-proof/photo").content, original_photo.content)
+        self.assertEqual(self.owner.put(paper_endpoint + "/order", json={"entity_id": None}).status_code, 200)
+        self.assertEqual(self.owner.get("/api/order/2/delivery-proof/photo").status_code, 404)
+        self.assertEqual(self.owner.get("/api/order/2/delivery-proof/signature").content, original_signature)
+
+        edited = {**entry, "driver_id": driver, "ticket_reference": "PT-42 edited", "signature": None}
+        self.assertEqual(self.owner.put(paper_endpoint, json=edited).status_code, 200)
+        self.assertEqual(desk.get(proof_path + "/signature").status_code, 404)
+        self.assertEqual(self.owner.put(paper_endpoint + "/order", json={"entity_id": 2, "use_paper_proof": True}).status_code, 200)
+        with self.main.get_rw() as con:
+            con.execute("DELETE FROM delivery_log_proof WHERE entity_id=2")
+            con.execute("DELETE FROM delivery_assignments WHERE entity_id=2")
+            con.execute("DELETE FROM order_versions WHERE entity_id=2")
+            con.execute("DELETE FROM orders WHERE entity_id=2")
+        self.assertEqual(self.get(desk, history + "?unlinked=true")["rows"][0]["ticket_reference"], "PT-42 edited")
+        self.assertEqual(self.owner.put(paper_endpoint, json={"remove": True}).status_code, 200)
+        self.assertEqual(desk.get(proof_path + "/photo").status_code, 404)
+
     def test_mobile_delivery_code_rate_limit_and_https(self):
         root = "/delivery-log/api"
         phone = self.client()

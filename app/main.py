@@ -735,7 +735,7 @@ async def api_orders(request: Request):
     if redir:
         return redir
     p = request.query_params
-    sql = ("SELECT entity_id, increment_id, channel_suffix, detail_status, created_at, "
+    sql = (f"SELECT entity_id, increment_id, channel_suffix, {DISPLAY_ORDER_STATUS_SQL} AS detail_status, created_at, "
            "delivery_date, customer_name, customer_email, order_type, employee, designer, "
            "CASE WHEN source = 'clone' THEN COALESCE(pos_cents(grand_total),pos_cents(base_grand_total)) "
            "ELSE COALESCE(pos_cents(base_grand_total),pos_cents(grand_total)) END / 100.0 AS grand_total, "
@@ -746,7 +746,7 @@ async def api_orders(request: Request):
         sql += " AND coalesce(selling_location_id,1)=?"
         args.append(branch_id())
     if p.get("status"):
-        sql += " AND detail_status = ?"
+        sql += f" AND {DISPLAY_ORDER_STATUS_SQL} = ?"
         args.append(p["status"])
     if p.get("type"):
         sql += " AND order_type = ?"
@@ -800,7 +800,7 @@ async def api_filters(request: Request):
     con = get_db()
     try:
         one = lambda sql: [r[0] for r in con.execute(sql) if r[0] is not None]
-        return {"statuses": one("SELECT DISTINCT detail_status FROM orders ORDER BY 1"),
+        return {"statuses": one(f"SELECT DISTINCT {DISPLAY_ORDER_STATUS_SQL} FROM orders ORDER BY 1"),
                 "types": one("SELECT DISTINCT order_type FROM orders ORDER BY 1"),
                 "employees": one("SELECT DISTINCT employee FROM orders WHERE employee IS NOT NULL ORDER BY 1"),
                 "designers": one("SELECT DISTINCT designer FROM orders WHERE designer IS NOT NULL ORDER BY 1"),
@@ -829,6 +829,10 @@ def order_detail(eid):
         out = dict(o)
         out[order_ticket.ACK_FIELD] = order_ticket.saved_acknowledgment(con, eid)
         out["delivery_completion"] = delivery_log.delivery_record(con, eid)
+        if out["delivery_completion"] and "delivery_day" in out["delivery_completion"] and not removed and not any(
+            (out[key] or "").strip().lower() in financials.CANCELLED for key in ("status", "detail_status")
+        ):
+            out["detail_status"] = "Taken/Delivered"
         ledger = financials.OrderLedger(con, entity_id=eid)
         entry = ledger.entries[eid]
         out["financial"] = financials.public_money(financials.ledger_record(entry))
@@ -2608,6 +2612,10 @@ DELIVERY_STATUS_SQL = (
     "CASE WHEN lower(trim(status)) IN ('canceled','cancelled','void','voided') THEN status "
     "ELSE coalesce(nullif(detail_status, ''), status, '') END"
 )
+DISPLAY_ORDER_STATUS_SQL = (
+    f"CASE WHEN {delivery_log.PAPER_LINK} AND lower(trim({DELIVERY_STATUS_SQL})) "
+    "NOT IN ('cancelled','canceled','void','voided') THEN 'Taken/Delivered' ELSE detail_status END"
+)
 
 
 @app.get("/api/reports/mileage")
@@ -2624,10 +2632,12 @@ async def report_mileage(request: Request):
         con.create_function("pos_date", 1, financials.date_text, deterministic=True)
         rows = [dict(row) for row in con.execute(f"""SELECT o.entity_id, o.increment_id,
             {DELIVERY_DAY_SQL} AS delivery_date, o.estimated_round_trip_miles,
-            CASE WHEN d.outcome='delivered' THEN d.actual_miles END AS actual_miles,
-            CASE WHEN d.outcome='delivered' AND d.actual_miles IS NOT NULL THEN a.name END AS reported_by
+            CASE WHEN p.id IS NOT NULL THEN p.actual_miles WHEN d.outcome='delivered' THEN d.actual_miles END AS actual_miles,
+            CASE WHEN p.actual_miles IS NOT NULL OR p.id IS NULL AND d.outcome='delivered' AND d.actual_miles IS NOT NULL
+                THEN a.name END AS reported_by
             FROM orders o LEFT JOIN delivery_assignments d USING (entity_id)
-            LEFT JOIN staff_accounts a ON a.id=d.driver_id
+            LEFT JOIN delivery_log_paper p USING (entity_id)
+            LEFT JOIN staff_accounts a ON a.id=coalesce(p.driver_id,d.driver_id)
             WHERE {DELIVERY_TYPES_SQL} AND NOT o.is_draft
             AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN ('canceled','cancelled','void','voided')
             AND (? IS NULL OR coalesce(o.fulfillment_location_id,1)=?)
@@ -2666,8 +2676,12 @@ async def deliveries_day(request: Request):
                       customer_name, customer_email, shipping_name, recipient_text, recipient_lines, recipient_email,
                       shipping_addr_raw, shipping_information, coalesce(fulfillment_location_id,1) AS fulfillment_location_id,
                       coalesce(selling_location_id,1) AS selling_location_id, delivery_instructions,
-                      (SELECT driver_id FROM delivery_assignments d WHERE d.entity_id=orders.entity_id) AS driver_id,
-                      delivery_status, {DELIVERY_STATUS_SQL} AS detail_status, employee, designer,
+                      coalesce((SELECT driver_id FROM delivery_log_paper p WHERE p.entity_id=orders.entity_id),
+                          (SELECT driver_id FROM delivery_assignments d WHERE d.entity_id=orders.entity_id)) AS driver_id,
+                      delivery_status,
+                      CASE WHEN {delivery_log.PAPER_LINK}
+                          AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')
+                          THEN 'Taken/Delivered' ELSE {DELIVERY_STATUS_SQL} END AS detail_status, employee, designer,
                       order_type, {DELIVERY_TOTAL_SQL} AS total_cents, payment_method_print, total_paid,
                       card_message, source, {delivery_draft_column(con)} AS is_draft
                FROM orders
