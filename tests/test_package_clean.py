@@ -8,6 +8,29 @@ from src.package_clean import MANIFEST, REQUIRED, build
 
 
 class CleanPackageTest(unittest.TestCase):
+    def test_package_requires_scripts_referenced_by_html(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "source"
+            page = "app/static/index.html"
+            script = "app/static/workspace.js"
+            for name in (*REQUIRED, page, script):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture")
+            (root / page).write_text('<script src="/static/workspace.js?v=2" defer></script>')
+            manifest = root / MANIFEST
+            manifest.write_text("\n".join(sorted(REQUIRED | {page})))
+            archive_path = Path(temp) / "release.zip"
+
+            with self.assertRaisesRegex(ValueError, "app/static/index.html.*app/static/workspace.js"):
+                build(root, archive_path)
+            self.assertFalse(archive_path.exists())
+
+            manifest.write_text("\n".join(sorted(REQUIRED | {page, script})))
+            build(root, archive_path)
+            with ZipFile(archive_path) as archive:
+                self.assertIn(script, archive.namelist())
+
     def test_only_explicit_files_ship_and_private_content_blocks_release(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "source"

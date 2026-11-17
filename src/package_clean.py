@@ -1,8 +1,10 @@
 """Package the reviewed deployable source without shop records or Git history."""
 import argparse
+from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 import re
 from tempfile import NamedTemporaryFile
+from urllib.parse import urlsplit
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from app.stage_print_connector import FILENAME, validate
@@ -17,9 +19,22 @@ PRIVATE_CONTENT = re.compile(
 )
 
 
+class StaticScriptReferences(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.paths = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            src = dict(attrs).get("src")
+            if src and src.startswith("/static/"):
+                self.paths.add("app" + urlsplit(src).path)
+
+
 def release_paths(root):
     paths = (root / MANIFEST).read_text().splitlines()
-    if len(set(paths)) != len(paths) or not REQUIRED.issubset(paths):
+    included = set(paths)
+    if len(included) != len(paths) or not REQUIRED.issubset(included):
         raise ValueError("Clean release file list is incomplete or contains duplicates.")
     for name in paths:
         path = PurePosixPath(name)
@@ -31,6 +46,13 @@ def release_paths(root):
         if path.suffix.lower() not in {".py", ".js", ".css", ".txt", ".sql", ".html", ".cs",
                                        ".csproj", ".cmd", ".sh", ".webmanifest", ".md", ".png", ".webp"}:
             raise ValueError(f"File format is outside the source package: {name}")
+    for name in paths:
+        if name.endswith(".html"):
+            parser = StaticScriptReferences()
+            parser.feed((root / name).read_text(encoding="utf-8"))
+            missing = parser.paths - included
+            if missing:
+                raise ValueError(f"Package HTML {name} references missing scripts: {', '.join(sorted(missing))}")
     return sorted(paths)
 
 
