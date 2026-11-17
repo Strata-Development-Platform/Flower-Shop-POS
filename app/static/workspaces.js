@@ -91,7 +91,6 @@ function setWorkspace(tab, page = tab) {
   document.body.dataset.page = page;
   $("#workspace-name").textContent = title;
   $("#page-name").textContent = label;
-  $("#filters").hidden = page !== "orders";
   const sidebarButtons = [...$$("#tabs [data-tab]")];
   const sidebarTab = sidebarButtons.some(button => button.dataset.tab === tab) ? tab :
     workspace === "events" ? "proposals" : workspace === "ledger" ? "ledger" : tab;

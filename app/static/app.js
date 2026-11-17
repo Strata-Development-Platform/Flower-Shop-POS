@@ -17,9 +17,10 @@ function money(value) {
   const amount = moneyAmount(value);
   return amount === null ? "" : financeMoney(amount);
 }
-const state = { tab: "today", sort: "order", dir: "DESC", page: 1, pageSize: 50, q: "", total: 0, filters: {} };
-const SORT_LABELS = [["order","Order"],["created","Order date"],["delivery","Fulfillment date"],["customer","Customer"],
-  ["status","Status"],["type","Order type"],["total","Total"],["employee","Taken by"],["designer","Designer"]];
+const state = { tab: "today", sort: "order", dir: "DESC", page: 1, pageSize: 50, q: "", filters: {} };
+const SORT_LABELS = [["order","Order"],["customer","Customer"],["status","Status"],["delivery","Fulfillment date"],
+  ["created","Order date"],["type","Order type"],["total","Total"],["employee","Taken by"],["designer","Designer"]];
+let orderDetailRequest = 0;
 const STATUSES = ["Order Received","In Progress","Ready for Delivery","Out for Delivery","Taken/Delivered","Cancelled"];
 
 /* ---------- helpers ---------- */
@@ -85,12 +86,13 @@ $("#menu-scrim").onclick = () => { setMenu(false); $("#menu-toggle").focus(); };
 
 function show(tab) {
   if (!mayOpen(tab)) return;
+  orderDetailRequest++;
   state.tab = tab;
   setWorkspace(tab);
   setMenu(false);
   $("#view").innerHTML = "";
   $("#view").focus();
-  const fn = {today: renderToday, orders: loadOrders, deliveries: renderDeliveries, standing: renderStandingOrders,
+  const fn = {today: renderToday, orders: renderOrders, deliveries: renderDeliveries, standing: renderStandingOrders,
               new: renderNewOrder, customers: renderCustomers, billing: renderBilling,
               catalog: renderCatalog, reports: renderReports, proposals: renderProposals,
               pipeline: renderEventOverview, "event-calendar": () => renderEventOverview(true),
@@ -771,79 +773,240 @@ async function drawRouteSheet() {
   });
 }
 
-/* ---------- orders grid ---------- */
-async function loadFilters() {
-  const filters = await jget("/api/filters");
-  for (const [id, key] of [["#f-status", "statuses"], ["#f-type", "types"], ["#f-channel", "channels"],
-      ["#f-employee", "employees"], ["#f-designer", "designers"]]) {
-    for (const value of filters[key] || []) {
-      $(id).add(new Option(value, value));
+/* ---------- orders workspace ---------- */
+const ORDER_FILTERS = {
+  status: ["Status", "All statuses", "statuses"],
+  type: ["Order type", "All types", "types"],
+  channel: ["Channel", "All channels", "channels"],
+  employee: ["Taken by", "All employees", "employees"],
+  designer: ["Designer", "All designers", "designers"],
+  date_from: ["Order date from"],
+  date_to: ["Order date through"],
+};
+
+async function renderOrders(returnTo) {
+  const view = $("#view");
+  const select = key => {
+    const [label, placeholder] = ORDER_FILTERS[key], saved = state.filters[key];
+    return `<div class="order-field"><label for="order-filter-${key}">${label}</label>
+      <select id="order-filter-${key}" name="${key}" data-filter-options><option value="">${placeholder}</option>
+      ${saved ? `<option value="${esc(saved)}" selected>${esc(saved)}</option>` : ""}</select></div>`;
+  };
+  view.innerHTML = `${pageHeading("Orders")}
+    <form id="order-filters" class="panel order-filters" aria-label="Filter orders">
+      <div class="order-filter-fields">
+        <label class="order-search-field">Find orders <input type="search" name="q" maxlength="200" value="${esc(state.q)}"
+          placeholder="Order number, customer or card message"></label>
+        ${select("status")}${select("type")}
+        <label>Order date from <input type="date" name="date_from" value="${esc(state.filters.date_from)}"></label>
+        <label>Order date through <input type="date" name="date_to" value="${esc(state.filters.date_to)}"></label>
+      </div>
+      <details class="order-filters-more"${state.filters.channel || state.filters.employee || state.filters.designer ? " open" : ""}>
+        <summary>More filters</summary><div class="order-filter-fields">
+          ${select("channel")}${select("employee")}${select("designer")}
+        </div>
+      </details>
+      <p id="order-filter-feedback" class="err" role="alert" hidden></p>
+      <div class="heading-actions">
+        <button type="submit">Apply filters</button>
+        <button type="button" class="secondary" id="order-clear-filters">Clear filters</button>
+      </div>
+    </form>
+    <section class="panel order-results" aria-labelledby="order-results-title">
+      <div class="panel-heading">
+        <div><h2 id="order-results-title" tabindex="-1">Order results</h2><p id="order-result-count" class="sub" role="status"></p></div>
+        <div class="bar order-sort-controls">
+          <div class="order-field"><label for="order-sort">Sort by</label><select id="order-sort">${SORT_LABELS.map(([key, label]) =>
+            `<option value="${key}"${key === state.sort ? " selected" : ""}>${label}</option>`).join("")}</select></div>
+          <div class="order-field"><label for="order-direction">Direction</label><select id="order-direction">
+            <option value="DESC"${state.dir === "DESC" ? " selected" : ""}>Descending</option>
+            <option value="ASC"${state.dir === "ASC" ? " selected" : ""}>Ascending</option>
+          </select></div>
+        </div>
+      </div>
+      <div id="order-active-filters" class="order-active-filters" role="group" aria-label="Active filters"></div>
+      <div id="order-result-table"></div>
+    </section>`;
+  const form = $("#order-filters"), fields = form.elements, feedback = $("#order-filter-feedback");
+  const heading = $("#order-results-title"), count = $("#order-result-count"), results = $("#order-result-table");
+  const activeFilters = $("#order-active-filters"), clear = $("#order-clear-filters");
+  const sort = $("#order-sort"), direction = $("#order-direction");
+  let request = 0;
+
+  function applyFilters() {
+    const filters = Object.fromEntries(Object.keys(ORDER_FILTERS).map(key => [key, fields[key].value]));
+    const invalidDates = filters.date_from && filters.date_to && filters.date_from > filters.date_to;
+    fields.date_to.setCustomValidity(invalidDates ? "The through date must be on or after the from date." : "");
+    if (!form.reportValidity()) return;
+    Object.assign(state, {q: fields.q.value.trim(), filters, page: 1});
+    loadOrders();
+  }
+
+  form.onsubmit = event => { event.preventDefault(); applyFilters(); };
+  fields.date_from.oninput = fields.date_to.oninput = () => fields.date_to.setCustomValidity("");
+  clear.onclick = () => {
+    for (const key of ["q", ...Object.keys(ORDER_FILTERS)]) fields[key].value = "";
+    fields.date_to.setCustomValidity("");
+    Object.assign(state, {q: "", filters: {}, page: 1});
+    fields.q.focus();
+    loadOrders();
+  };
+  for (const control of [sort, direction]) control.onchange = () => {
+    Object.assign(state, {sort: sort.value, dir: direction.value, page: 1});
+    loadOrders();
+  };
+  function updateClearButton() {
+    clear.disabled = !state.q && !Object.values(state.filters).some(Boolean) &&
+      !["q", ...Object.keys(ORDER_FILTERS)].some(key => fields[key].value);
+  }
+  form.oninput = updateClearButton;
+
+  const options = jget("/api/filters").then(data => {
+    if (!form.isConnected) return;
+    for (const field of form.querySelectorAll("[data-filter-options]")) {
+      const value = field.value, [, placeholder, key] = ORDER_FILTERS[field.name];
+      const choices = new Set((data[key] || []).filter(Boolean));
+      if (value) choices.add(value);
+      field.replaceChildren(new Option(placeholder, ""), ...[...choices].map(label => new Option(label, label)));
+      field.value = value;
+    }
+  }).catch(error => {
+    if (!form.isConnected) return;
+    feedback.textContent = error.message;
+    feedback.hidden = false;
+  });
+
+  async function loadOrders(restore) {
+    const current = ++request;
+    orderDetailRequest++;
+    const active = [["q", state.q], ...Object.entries(state.filters)].filter(([, value]) => value);
+    updateClearButton();
+    activeFilters.hidden = !active.length;
+    activeFilters.innerHTML = active.map(([key, value]) => {
+      const label = key === "q" ? "Search" : ORDER_FILTERS[key][0];
+      const display = fields[key].type === "date" ? dateLabel(value, "short") : value;
+      return `<button type="button" class="secondary" data-remove-order-filter="${key}"
+        aria-label="Remove ${label} filter ${esc(display)}">${label} · ${esc(display)} <span aria-hidden="true">×</span></button>`;
+    }).join("");
+    for (const button of activeFilters.querySelectorAll("button")) button.onclick = () => {
+      const key = button.dataset.removeOrderFilter;
+      fields[key].value = "";
+      if (key === "q") state.q = "";
+      else delete state.filters[key];
+      state.page = 1;
+      fields.date_to.setCustomValidity("");
+      const more = fields[key].closest("details");
+      if (more) more.open = true;
+      fields[key].focus();
+      loadOrders();
+    };
+    count.textContent = "Loading orders…";
+    results.replaceChildren();
+    try {
+      const query = filterParams();
+      const r = await jget("/api/orders?" + query);
+      if (!results.isConnected || current !== request) return;
+      const pages = Math.max(1, Math.ceil(r.total / r.pageSize));
+      if (r.page > pages) {
+        state.page = pages;
+        return loadOrders(restore);
+      }
+      const from = (r.page - 1) * r.pageSize + 1;
+      const to = Math.min(r.total, r.page * r.pageSize);
+      const label = r.total === 1 ? "order" : "orders";
+      count.textContent = r.total ? `Showing ${formatCount(from)}–${formatCount(to)} of ${formatCount(r.total)} ${label}` : "0 orders";
+      results.innerHTML = r.rows.length ? orderResultTable(r.rows) + `<div class="pager order-pager">
+        <button type="button" class="secondary" data-order-page="${r.page - 1}"${r.page <= 1 ? " disabled" : ""}>Previous</button>
+        <span>Page ${formatCount(r.page)} of ${formatCount(pages)}</span>
+        <button type="button" class="secondary" data-order-page="${r.page + 1}"${r.page >= pages ? " disabled" : ""}>Next</button>
+      </div>` : '<p class="empty-state">No orders match these filters.</p>';
+
+      for (const button of results.querySelectorAll("[data-sort]")) button.onclick = () => {
+        const key = button.dataset.sort;
+        state.dir = state.sort === key && state.dir === "DESC" ? "ASC" : "DESC";
+        state.sort = sort.value = key;
+        direction.value = state.dir;
+        state.page = 1;
+        loadOrders({sort: key});
+      };
+      for (const button of results.querySelectorAll("[data-order-page]")) button.onclick = () => {
+        state.page = Number(button.dataset.orderPage);
+        loadOrders({page: true});
+      };
+      const table = results.querySelector(".order-table-scroll");
+      let opening = false;
+      for (const row of results.querySelectorAll("tr[data-eid]")) row.onclick = async () => {
+        if (opening) return;
+        opening = true;
+        const position = {id: row.dataset.eid, top: window.scrollY, left: table.scrollLeft};
+        const choices = {page: state.page, sort: state.sort, dir: state.dir, q: state.q, filters: {...state.filters}};
+        try {
+          await openOrder(position.id, () => {
+            Object.assign(state, choices);
+            setWorkspace("orders");
+            return renderOrders(position);
+          });
+        } catch (error) {
+          if (results.isConnected) toast(error.message, false);
+        } finally {
+          opening = false;
+        }
+      };
+      if (restore?.id) {
+        const order = [...results.querySelectorAll("[data-open-order]")].find(button => button.dataset.openOrder === restore.id);
+        if (!order) count.textContent += ". The order you opened is no longer on this page.";
+        (order || heading).focus({preventScroll: true});
+        window.scrollTo(0, restore.top);
+        const rect = (order || heading).getBoundingClientRect();
+        if (rect.top < 0 || rect.bottom > innerHeight) (order || heading).scrollIntoView({block: "nearest"});
+        if (table) table.scrollLeft = restore.left;
+      } else if (restore?.sort) {
+        results.querySelector(`[data-sort="${restore.sort}"]`)?.focus();
+      } else if (restore?.page) {
+        (results.querySelector("[data-open-order]") || heading).focus();
+      }
+    } catch (error) {
+      if (!results.isConnected || current !== request) return;
+      count.textContent = "Orders could not load.";
+      results.innerHTML = `<p class="err">${esc(error.message)}</p><button type="button" class="secondary">Retry</button>`;
+      results.querySelector("button").onclick = () => loadOrders(restore);
     }
   }
+
+  await Promise.all([options, loadOrders(returnTo)]);
 }
 
-async function loadOrders() {
-  $("#meta").textContent = "loading…";
-  const query = filterParams().toString();
-  const r = await jget("/api/orders?" + query);
-  if (document.body.dataset.page !== "orders" || query !== filterParams().toString()) return;
-  state.total = r.total;
-  const from = r.total === 0 ? 0 : (r.page - 1) * r.pageSize + 1;
-  const to = Math.min(r.total, r.page * r.pageSize);
-  $("#meta").textContent = `${formatCount(from)}–${formatCount(to)} of ${formatCount(r.total)}`;
-  let html = `<div class="table-scroll"><table class="grid"><thead><tr>`;
-  for (const [key, label] of SORT_LABELS) {
+function orderResultTable(rows) {
+  const headings = SORT_LABELS.map(([key, label]) => {
     const active = state.sort === key;
-    html += `<th scope="col"${active ? ` aria-sort="${state.dir === "DESC" ? "descending" : "ascending"}" class="active"` : ""}>
+    return `<th scope="col"${active ? ` aria-sort="${state.dir === "DESC" ? "descending" : "ascending"}" class="active"` : ""}>
       <button type="button" class="text-button" data-sort="${key}">${label}${active ? ` <span aria-hidden="true">${state.dir === "DESC" ? "▼" : "▲"}</span>` : ""}</button></th>`;
-  }
-  html += "<th scope=\"col\">Archived prints</th></tr></thead><tbody>";
-  for (const row of r.rows) {
-    const prints = ["invoice", "workorder", "ticket"].filter(v => row["has_" + v]);
-    html += `<tr data-eid="${row.entity_id}">
-      <td><button type="button" class="text-button">${esc(row.increment_id)}</button></td>
-      <td>${esc(dateTimeLabel(row.created_at, row.source === "clone", row.selling_location_id ?? 1))}</td>
-      <td>${esc(dateLabel(row.delivery_date, "short"))}</td>
-      <td>${esc(row.customer_name)}${row.customer_email ? `<div class="sub">${esc(row.customer_email)}</div>` : ""}</td>
+  }).join("");
+  const body = rows.map(row => {
+    const prints = Object.entries({invoice: "Invoice", workorder: "Work order", ticket: "Ticket"})
+      .filter(([key]) => row["has_" + key]).map(([, label]) => `<span class="print">${label}</span>`).join("");
+    const reference = row.increment_id || row.entity_id;
+    return `<tr data-eid="${row.entity_id}">
+      <td><button type="button" class="text-button" data-open-order="${row.entity_id}" aria-label="Open order ${esc(reference)}">${esc(reference)}</button></td>
+      <td>${esc(row.customer_name || "—")}${row.customer_email ? `<div class="sub">${esc(row.customer_email)}</div>` : ""}</td>
       <td>${statusBadge(row.detail_status)}</td>
-      <td>${esc(row.order_type)}</td>
+      <td>${esc(dateLabel(row.delivery_date, "short"))}</td>
+      <td>${esc(dateTimeLabel(row.created_at, row.source === "clone", row.selling_location_id ?? 1))}</td>
+      <td>${esc(row.order_type || "—")}</td>
       <td class="num">${money(row.grand_total) || "—"}</td>
-      <td>${esc(row.employee)}</td>
-      <td>${esc(row.designer)}</td>
-      <td class="num">${prints.map(p => `<span class="print">${{invoice: "Invoice", workorder: "Work order", ticket: "Ticket"}[p]}</span>`).join("")}</td></tr>`;
-  }
-  if (!r.rows.length) html += `<tr><td colspan="${SORT_LABELS.length + 1}">No matching orders.</td></tr>`;
-  html += "</tbody></table></div>";
-  const pages = Math.max(1, Math.ceil(r.total / r.pageSize));
-  html += `<div class="pager"><button id="prev" ${r.page <= 1 ? "disabled" : ""}>Previous</button>
-    <span>Page ${r.page} of ${pages}</span>
-    <button id="next" ${r.page >= pages ? "disabled" : ""}>Next</button></div>`;
-  $("#view").innerHTML = pageHeading("Orders") + `<section class="panel">${html}</section>`;
-  $("#view").querySelectorAll("button[data-sort]").forEach(button => button.onclick = () => {
-    const k = button.dataset.sort;
-    if (state.sort === k) state.dir = state.dir === "DESC" ? "ASC" : "DESC";
-    else { state.sort = k; state.dir = "DESC"; }
-    state.page = 1;
-    loadOrders().then(() => $("#view").querySelector(`button[data-sort="${k}"]`)?.focus())
-      .catch(error => toast(error.message, false));
-  });
-  $("#view").querySelectorAll("tr[data-eid]").forEach(tr => tr.onclick = () => openOrder(tr.dataset.eid));
-  const prev = $("#prev"), next = $("#next");
-  if (prev) prev.onclick = () => { state.page--; loadOrders(); };
-  if (next) next.onclick = () => { state.page++; loadOrders(); };
+      <td>${esc(row.employee || "—")}</td>
+      <td>${esc(row.designer || "—")}</td>
+      <td>${prints || "—"}</td></tr>`;
+  }).join("");
+  return `<div class="table-scroll order-table-scroll" tabindex="0" role="region" aria-label="Orders table">
+    <table class="grid"><thead><tr>${headings}<th scope="col">Archived prints</th></tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function filterParams() {
-  const p = new URLSearchParams();
-  p.set("sort", state.sort); p.set("dir", state.dir);
-  p.set("page", state.page); p.set("pageSize", state.pageSize);
-  if (state.q) p.set("q", state.q);
-  const f = state.filters;
-  for (const k of ["status", "type", "channel", "employee", "designer"])
-    if (f[k]) p.set(k, f[k]);
-  if (f.date_from) p.set("date_from", f.date_from);
-  if (f.date_to) p.set("date_to", f.date_to);
-  return p;
+  const params = new URLSearchParams({sort: state.sort, dir: state.dir, page: state.page, pageSize: state.pageSize});
+  if (state.q) params.set("q", state.q);
+  for (const [key, value] of Object.entries(state.filters)) if (value) params.set(key, value);
+  return params;
 }
 
 /* report join is authoritative (detail-page totals.Tax unreliable 2022-2024) */
@@ -959,10 +1122,10 @@ function issueOrderRefund(order, onRecorded) {
 }
 
 async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = null) {
-  const tab = state.tab;
+  const tab = state.tab, page = document.body.dataset.page, request = ++orderDetailRequest;
   const [o, pi] = await Promise.all([
     jget("/api/order/" + eid), jget(`/api/order/${eid}/prints`)]);
-  if (tab !== state.tab) return;
+  if (request !== orderDetailRequest || tab !== state.tab || page !== document.body.dataset.page) return;
   const entering = document.body.dataset.page !== "order-detail";
   setWorkspace(tab, "order-detail");
   $("#page-name").textContent = o.increment_id ? `Order ${o.increment_id}` : "Order";
@@ -4129,12 +4292,6 @@ $("#global-search").addEventListener("submit", event => {
   const query = $("#q").value.trim();
   if (query.length >= 2) renderGlobalSearch(query);
 });
-$("#q").addEventListener("input", debounce(event => {
-  if (document.body.dataset.page !== "orders") return;
-  state.q = event.target.value;
-  state.page = 1;
-  loadOrders();
-}, 350));
 async function renderGlobalSearch(q) {
   state.tab = "search";
   setWorkspace("search");
@@ -4177,18 +4334,6 @@ document.addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); $("#q").focus(); }
   if (e.key === "Escape" && $("#sidebar").classList.contains("is-open")) { setMenu(false); $("#menu-toggle").focus(); }
 });
-for (const [id, key] of [["#f-status", "status"], ["#f-type", "type"], ["#f-channel", "channel"],
-    ["#f-employee", "employee"], ["#f-designer", "designer"], ["#f-from", "date_from"], ["#f-to", "date_to"]]) {
-  $(id).addEventListener("change", e => {
-    state.filters[key] = e.target.value; state.page = 1; loadOrders();
-  });
-}
-$("#f-clear").onclick = () => {
-  state.filters = {}; state.q = ""; $("#q").value = "";
-  for (const id of ["#f-status", "#f-type", "#f-channel", "#f-employee", "#f-designer", "#f-from", "#f-to"])
-    $(id).value = "";
-  state.page = 1; loadOrders();
-};
 startStaffWorkspace().catch(error => {
   $("#view").textContent = error.message;
 });

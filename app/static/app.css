@@ -107,8 +107,24 @@ button.workspace-metric:hover { background:var(--soft); }
 .attention-list li { margin-bottom:.33rem; }
 .attention-list li::marker { color:var(--warn-ink); }
 .bar { display:flex; gap:.55rem; padding:.42rem 0; flex-wrap:wrap; align-items:center; min-width:0; }
-.order-filters { margin:.95rem clamp(1rem,2.5vw,2.6rem) 0; background:var(--panel); padding:.75rem; border:1px solid var(--line); border-radius:10px; }
-#meta { margin-left:auto; color:var(--dim); font-size:.8rem; }
+.order-filter-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,10.5rem),1fr)); gap:.65rem .85rem; }
+.order-filter-fields > label,.order-field { display:grid; gap:.26rem; min-width:0; }
+.order-search-field { grid-column:1/-1; max-width:36rem; }
+.order-filters :is(input,select,button),.order-sort-controls select,.order-pager button { min-height:44px; }
+.order-filters .heading-actions { margin-top:.75rem; }
+.order-filters-more { margin-top:.72rem; }
+.order-filters-more .order-filter-fields { margin:.55rem 0; }
+.order-results h2,.order-results .panel-heading p { margin:0; }
+.order-results .panel-heading p { margin-top:.24rem; }
+.order-sort-controls { padding:0; align-items:end; }
+.order-active-filters { display:flex; flex-wrap:wrap; gap:.4rem; margin:.25rem 0 .65rem; }
+.order-active-filters button { max-width:100%; text-align:start; overflow-wrap:anywhere; }
+.order-table-scroll { padding:.24rem; }
+.order-table-scroll .grid { min-width:53rem; }
+.order-table-scroll .grid th,.order-table-scroll .pill { white-space:normal; }
+.order-table-scroll .text-button { min-height:36px; }
+.order-table-scroll tbody tr:focus-within { background:var(--hover); }
+.order-pager { flex-wrap:wrap; text-align:center; }
 input,select,textarea { min-width:0; max-width:100%; border:1px solid var(--control-line); border-radius:7px; background:var(--panel); color:var(--fg); padding:.43rem .55rem; font-size:1rem; }
 textarea { resize:vertical; }
 input::placeholder,textarea::placeholder { color:var(--dim); opacity:.85; }
@@ -363,8 +379,6 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
   .event-hero img { max-height:155px; min-height:0; }
   .metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .dispatch-lanes { grid-template-columns:repeat(auto-fit,minmax(min(100%,147px),1fr)); }
-  .order-filters { margin:.65rem .75rem 0; }
-  .order-filters input,.order-filters select { max-width:100%; }
 }
 @media screen {
   :root[data-text-size="115"] { font-size:115%; --text-scale:1.15; }
