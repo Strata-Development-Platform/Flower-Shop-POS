@@ -179,6 +179,26 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; font:inherit; }
 .account-contact { display:grid; gap:.65rem; margin:.35rem 0; }
 .account-contact dt { color:var(--dim); font-size:.82rem; }
 .account-contact dd { margin:0; overflow-wrap:anywhere; }
+.customer-search { align-items:center; margin-bottom:.8rem; }
+.customer-search input { flex:1 1 14rem; min-height:44px; max-width:26rem; }
+.customer-search button,.customer-balance-panel .heading-actions > * { min-height:44px; }
+.customer-list .panel-heading p,.customer-list .panel-heading h2 { margin:0; }
+.customer-list .finance-table,.customer-history .finance-table { padding:.24rem; }
+.customer-list .grid th,.customer-history .grid th { white-space:normal; }
+.customer-list .grid { min-width:39rem; }
+.customer-list .grid tbody tr:focus-within,.customer-history .grid tbody tr:focus-within { background:var(--hover); }
+.customer-overview { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr)); gap:.8rem; margin-bottom:.8rem; }
+.customer-balance-value { font-size:1.75rem; font-weight:700; font-variant-numeric:tabular-nums; margin:.35rem 0; }
+.customer-balance-panel .finance-note p { margin:.15rem 0; }
+.customer-balance-panel .heading-actions { margin:.8rem 0 .2rem; }
+.workspace main .customer-history { margin-bottom:.8rem; }
+.customer-history details { margin-top:.6rem; }
+body[data-page="customer-detail"] .breadcrumbs strong { min-width:0; max-width:14rem; overflow-wrap:anywhere; }
+@media (min-width:761px) and (max-width:1560px) {
+  body[data-page="customer-detail"] .workspace-header { grid-template-columns:minmax(0,auto) minmax(9rem,1fr) auto; }
+  body[data-page="customer-detail"] .workspace-controls { grid-column:1 / -1; grid-row:2; }
+  body[data-page="customer-detail"] #display-settings { grid-column:3; }
+}
 .note { border-top:1px solid var(--line); padding:.48rem 0; }
 .note .who { color:var(--dim); font-size:.78rem; display:block; }
 .big { font-weight:700; }

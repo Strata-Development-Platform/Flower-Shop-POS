@@ -1110,6 +1110,11 @@ def customer_history(params, *, key=None, cid=None):
                 return JSONResponse({"error": "Customer account not found."}, 404)
             summary, invoices = report.customer_summary(key)
             detail["house_account"] = summary
+            user = staff.CURRENT.get()
+            if summary["open_balance"] and user and staff.authorized(user, "company_receivables"):
+                detail["statement_email_available"] = statement_email.available(sys.modules[__name__], read_settings(con))
+                if detail["statement_email_available"]:
+                    _, detail["statement_email_issue"] = statement_email.recipient(accounts, key, statement_email.email_counts(accounts))
             for row in detail["history"]["rows"]:
                 invoice = invoices.get(row["entity_id"])
                 if invoice is not None:
@@ -1120,9 +1125,11 @@ def customer_history(params, *, key=None, cid=None):
         page["rows"] = [accounts.list_row(row["key"], row["profile"]) for row in page["rows"]]
         for row in page["rows"]:
             account_key = row["account_key"]
-            totals = report.account_totals(account_key, report.open_invoices(account_key))
+            invoices = list(report.account_invoices(account_key))
+            totals = report.account_totals(account_key, [invoice for invoice in invoices if invoice["open_balance"]])
             balance = financials.public_money(totals)["open_balance"]
-            row.update(known_due=balance, house_account_due=balance)
+            row.update(known_due=balance, house_account_due=balance,
+                       unverified_house_invoices=sum(invoice["open_balance"] is None for invoice in invoices))
         return page
 
 

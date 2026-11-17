@@ -2621,8 +2621,16 @@ function financeTable(rows, columns, label) {
     if (kind === "date" || kind === "invoice-date") content = esc(dateLabel(value, "short"));
     if (kind === "timestamp") content = esc(dateTimeLabel(value, true, row.location_id ?? row.selling_location_id));
     if (kind === "money") content = esc(financeMoney(value, row.currency || "USD"));
-    if (kind === "house-due") content = value === null ? "Unknown" : esc(financeMoney(value));
-    if (kind === "order" && row.entity_id != null) {
+    if (kind === "house-due") content = value === null ? '<span class="pill" data-tone="alert">Unverified</span>' : esc(financeMoney(value));
+    if (kind === "customer-balance") {
+      content = `<strong>${esc(financeMoney(value))}</strong>${row.unverified_house_invoices
+        ? `<div class="sub">${formatCount(row.unverified_house_invoices)} unverified</div>` : ""}`;
+    }
+    if (kind === "customer-contact") {
+      content = [row.phone, row.email].filter(Boolean).map(text => `<div>${esc(text)}</div>`).join("") || "—";
+    }
+    if ((kind === "order" || (kind === "customer-order" && permissions("orders") &&
+      (activeStaff.location == null ? activeStaff.admin : activeStaff.location === row.selling_location_id))) && row.entity_id != null) {
       content = `<button class="mini" data-finance-order="${esc(row.entity_id)}">${esc(value || row.entity_id)}</button>`;
     }
     if (kind === "account" && row.account_key) {
@@ -2655,7 +2663,7 @@ function financeTable(rows, columns, label) {
     if (kind === "payment-record" && value) {
       content = `<a href="${esc(value)}" target="_blank" rel="noopener">Print payment record</a>`;
     }
-    return `<td class="${["money", "num", "house-due", "miles"].includes(kind) ? "num" : ""}">${content}</td>`;
+    return `<td class="${["money", "num", "house-due", "customer-balance", "miles"].includes(kind) ? "num" : ""}">${content}</td>`;
   }).join("")}</tr>`).join("");
   return `<div class="finance-table"${label ? ` tabindex="0" role="region" aria-label="${esc(label)}"` : ""}>
     <table class="grid"><thead><tr>${heading}</tr></thead><tbody>${body}</tbody></table></div>`;
@@ -2699,76 +2707,210 @@ function financeSummary(totals, dueLabel = "Known invoice balances") {
     <p class="sub">${totals.invoices} invoices · ${totals.missing_payment} with payments to verify</p>`;
 }
 
-async function renderCustomers() {
-  $("#view").innerHTML = `<section><h2>Customer accounts</h2>
-    <div class="bar"><label for="csearch">Search by name, email or phone</label>
-      <input id="csearch" type="search" value="${esc(custQuery)}"></div>
-    <div id="customer-results" aria-live="polite"><p class="sub">Loading accounts…</p></div></section>`;
-  const target = $("#customer-results");
-  let revision = 0;
-  async function load() {
-    const current = ++revision;
-    const query = new URLSearchParams({page: custPage, pageSize: 50, q: custQuery});
-    const r = await jget("/api/customers?" + query);
-    if (!target.isConnected || current !== revision) return;
-    if (r.error) { target.textContent = r.error; return; }
-    target.innerHTML = financeTable(r.rows, [
-      ["name", "Account", "account"], ["email", "Email"], ["phone", "Phone"], ["city", "City"],
-      ["order_count", "Invoices", "num"], ["net_invoiced", "Invoiced less credits", "money"],
-      ["payments", "Recorded payments", "money"], ["known_due", "Known due", "money"], ["last_order_at", "Last order", "date"],
-    ]) + financePager(r);
-    bindFinance(target, {goBack: renderCustomers, changePage: page => { custPage = page; load(); }});
-  }
-  const update = debounce(load, 250);
-  $("#csearch").oninput = event => { custQuery = event.target.value; custPage = 1; update(); };
-  await load();
+let customerDetailRequest = 0;
+
+function customerPosition(button, key) {
+  return {key, top: window.scrollY, left: button.closest(".finance-table,.table-scroll")?.scrollLeft ?? 0};
 }
 
-async function renderCustomerDetail(id, page = 1, goBack = renderCustomers) {
-  const key = String(id).includes(":") ? id : "customer:" + id;
-  const c = await jget("/api/customer-account?" + new URLSearchParams({key, page, pageSize: 100}));
-  if (c.error) { toast(c.error, false); return; }
+function restoreCustomerPosition(button, fallback, position) {
+  const target = button || fallback;
+  target.focus({preventScroll: true});
+  if (position) window.scrollTo(0, position.top);
+  const rect = target.getBoundingClientRect();
+  if (!position || rect.top < 0 || rect.bottom > innerHeight) target.scrollIntoView({block: "nearest"});
+  const table = button?.closest(".finance-table,.table-scroll");
+  if (table && position) table.scrollLeft = position.left;
+}
+
+async function renderCustomers(restore) {
+  $("#view").innerHTML = `${pageHeading("Customers")}
+    <section class="panel customer-list" aria-labelledby="customer-result-title">
+      <form id="customer-search" class="bar customer-search">
+        <label for="csearch">Find a customer</label>
+        <input id="csearch" type="search" maxlength="200" placeholder="Name, company, phone or email" value="${esc(custQuery)}">
+        <button type="submit" class="secondary">Search</button>
+        <button type="button" class="text-button" id="customer-clear">Clear search</button>
+      </form>
+      <div class="panel-heading"><h2 id="customer-result-title" tabindex="-1">Customer accounts</h2>
+        <p id="customer-result-count" class="sub" role="status"></p></div>
+      <div id="customer-results"></div>
+    </section>`;
+  const target = $("#customer-results"), count = $("#customer-result-count"), heading = $("#customer-result-title");
+  const search = $("#csearch"), clear = $("#customer-clear");
+  let revision = 0, timer;
+  async function load(position, focusPage = false) {
+    const current = ++revision;
+    customerDetailRequest++;
+    clear.hidden = !search.value;
+    target.replaceChildren();
+    count.textContent = "Loading accounts…";
+    const query = new URLSearchParams({page: custPage, pageSize: 50, q: custQuery});
+    try {
+      const r = await jget("/api/customers?" + query);
+      if (!target.isConnected || current !== revision) return;
+      const pages = Math.max(1, Math.ceil(r.total / r.pageSize));
+      if (r.page > pages) {
+        custPage = pages;
+        return load(position, focusPage);
+      }
+      const from = (r.page - 1) * r.pageSize + 1, to = Math.min(r.total, r.page * r.pageSize);
+      const label = r.total === 1 ? "account" : "accounts";
+      count.textContent = r.total ? `Showing ${formatCount(from)}–${formatCount(to)} of ${formatCount(r.total)} ${label}` : "0 accounts";
+      target.innerHTML = r.rows.length ? financeTable(r.rows, [
+        ["name", "Account", "account"], ["contact", "Contact", "customer-contact"], ["city", "City"],
+        ["last_order_at", "Last order", "date"], ["order_count", "Invoices", "num"], ["known_due", "Known house due", "customer-balance"],
+      ], "Customer accounts table") + financePager(r) : '<p class="empty-state">No customer accounts match this search.</p>';
+
+      const buttons = [...target.querySelectorAll("[data-finance-account]")];
+      const savedQuery = custQuery, savedPage = r.page;
+      for (const button of buttons) button.onclick = () => {
+        const position = customerPosition(button, button.dataset.financeAccount);
+        return renderCustomerDetail(position.key, 1, () => {
+          custQuery = savedQuery;
+          custPage = savedPage;
+          setWorkspace("customers");
+          return renderCustomers(position);
+        });
+      };
+      for (const button of target.querySelectorAll("[data-finance-page]")) button.onclick = () => {
+        custPage = Number(button.dataset.financePage);
+        load(null, true);
+      };
+      if (position) restoreCustomerPosition(buttons.find(b => b.dataset.financeAccount === position.key), heading, position);
+      else if (focusPage) restoreCustomerPosition(buttons[0], heading);
+    } catch (error) {
+      if (!target.isConnected || current !== revision) return;
+      count.textContent = "Accounts could not load.";
+      target.innerHTML = `<p class="err">${esc(error.message)}</p><button type="button" class="secondary">Retry</button>`;
+      target.querySelector("button").onclick = () => load(position, focusPage);
+    }
+  }
+
+  function searchAccounts(debounceMs = 0) {
+    clearTimeout(timer);
+    custQuery = search.value.trim();
+    custPage = 1;
+    if (!debounceMs) return load();
+    ++revision;
+    customerDetailRequest++;
+    clear.hidden = !search.value;
+    target.replaceChildren();
+    count.textContent = "Loading accounts…";
+    timer = setTimeout(() => { if (target.isConnected) load(); }, debounceMs);
+  }
+
+  $("#customer-search").onsubmit = event => { event.preventDefault(); searchAccounts(); };
+  search.oninput = () => searchAccounts(250);
+  clear.onclick = () => { search.value = ""; search.focus(); searchAccounts(); };
+  await load(restore);
+}
+
+async function renderCustomerDetail(id, page = 1, goBack = () => show("customers"), restoreHistory = null) {
+  const key = String(id).includes(":") ? String(id) : "customer:" + id;
+  const view = $("#view"), previousView = view.firstElementChild, tab = state.tab;
+  const request = ++customerDetailRequest;
+  const current = () => request === customerDetailRequest && state.tab === tab && view.firstElementChild === previousView;
+  let c;
+  try {
+    c = await jget("/api/customer-account?" + new URLSearchParams({key, page, pageSize: 100}));
+  } catch (error) {
+    if (current()) toast(error.message, false);
+    return;
+  }
+  if (!current()) return;
+  const pages = Math.max(1, Math.ceil(c.history.total / c.history.pageSize));
+  if (page > pages) return renderCustomerDetail(c.account_key, pages, goBack, restoreHistory);
+  const name = c.name || "Customer account";
   const billing = c.history.rows.map(row => ({...row, kind: row.included ? row.kind : row.kind + " · Review"}));
+  const sellingByOrder = new Map(billing.map(row => [row.entity_id, row.selling_location_id]));
   const house = c.house_account;
-  const columns = INVOICE_COLUMNS.map(column => column[0] === "due" ? ["due", "Order ledger due", "money"] : column);
+  const columns = INVOICE_COLUMNS.map(column => {
+    if (column[0] === "due") return ["due", "Order ledger due", "money"];
+    if (column[0] === "increment_id") return ["increment_id", "Order / invoice", "customer-order"];
+    return column;
+  });
   if (billing.some(row => "house_account_due" in row)) columns.push(["house_account_due", "House account due", "house-due"]);
   if (billing.some(row => row.house_account_due_date)) columns.push(["house_account_due_date", "House account due date", "date"]);
-  $("#view").innerHTML = `
-    <div class="bar"><button id="back">‹ Back</button><h2>${esc(c.name || "Customer account")}</h2></div>
-    ${house ? `<section><h3>Verified house account due</h3><p class="big">${financeMoney(house.open_balance)}</p>
-      <p>${formatCount(house.open_invoices)} open tickets${house.late_fees ? ` · ${financeMoney(house.late_fees)} in imported late fees` : ""}</p>
-      ${house.current_review_count ? `<p class="finance-note">${formatCount(house.current_review_count)} current billing exceptions need review for this account.</p>` : ""}
-      ${house.open_balance ? `<a class="btn secondary" target="_blank" rel="noopener"
-        href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables">Print statement</a>` : ""}</section>` : ""}
-    <section><h3>Account details</h3><dl class="account-contact">
-      ${c.company && c.company !== c.name ? `<div><dt>Company</dt><dd>${esc(c.company)}</dd></div>` : ""}
-      <div><dt>Mailing address</dt><dd class="contact-lines">${esc([c.street, [[c.city, c.state].filter(Boolean).join(", "), c.zip]
-        .filter(Boolean).join(" ")].filter(Boolean).join("\n") || c.billing_raw || "Address unavailable")}</dd></div>
-      <div><dt>Email</dt><dd>${esc(c.email || "—")}</dd></div>
-      <div><dt>Phone</dt><dd>${esc(c.phone || "—")}</dd></div>
-    </dl>
-    ${c.ambiguous_email ? '<p class="finance-note">This email belongs to multiple profiles. Review the buyer before linking the records.</p>' : ""}
-    ${c.linked_profiles > 1 ? `<p class="sub">${c.linked_profiles} linked profiles</p>` : ""}
-    ${c.customer_id != null && activeStaff.admin ? `<details><summary>Link a duplicate profile</summary>
-      <div class="bar"><label for="duplicate-search">Find the other customer profile</label>
-        <input id="duplicate-search" type="search"></div><div id="duplicate-results"></div>
-    </details>` : ""}</section>
-    <section><h3>Order billing history</h3>${financeSummary(c, "Order ledger due")}
-      ${financeTable(billing, columns)}${financePager(c.history)}
+  const address = [c.street, [[c.city, c.state].filter(Boolean).join(", "), c.zip].filter(Boolean).join(" ")]
+    .filter(Boolean).join("\n") || c.billing_raw || "Address unavailable";
+  const canPay = house?.open_invoices > 0 && permissions("collect") && mayOpen("collections");
+  const canEmail = c.statement_email_available && !c.statement_email_issue;
+
+  setWorkspace(tab, "customer-detail");
+  $("#page-name").textContent = name;
+  view.innerHTML = `
+    ${pageHeading(esc(name), c.company && c.company !== c.name ? esc(c.company) : "",
+      actionButton("‹ Back", 'id="back"', "text-button"))}
+    <div class="customer-overview">
+      <section class="panel" aria-labelledby="customer-contact-title"><h2 id="customer-contact-title">Contact details</h2>
+        <dl class="account-contact">
+          <div><dt>Phone</dt><dd>${esc(c.phone || "—")}</dd></div>
+          <div><dt>Email</dt><dd>${esc(c.email || "—")}</dd></div>
+          <div><dt>Mailing address</dt><dd class="contact-lines">${esc(address)}</dd></div>
+        </dl>
+        ${c.ambiguous_email ? '<p class="finance-note">This email belongs to multiple profiles. Review the buyer before linking the records.</p>' : ""}
+        ${c.linked_profiles > 1 ? `<p class="sub">${formatCount(c.linked_profiles)} linked profiles</p>` : ""}
+        ${c.customer_id != null && activeStaff.admin ? `<details><summary>Link a duplicate profile</summary>
+          <div class="bar"><label for="duplicate-search">Find the other customer profile</label>
+            <input id="duplicate-search" type="search"></div><div id="duplicate-results"></div>
+        </details>` : ""}
+      </section>
+      ${house ? `<section class="panel customer-balance-panel" aria-labelledby="customer-balance-title">
+        <h2 id="customer-balance-title">Known house-account balance</h2>
+        <p class="customer-balance-value">${financeMoney(house.open_balance)}</p>
+        <p class="sub">${formatCount(house.open_invoices)} open ${house.open_invoices === 1 ? "invoice" : "invoices"}
+          ${house.late_fees ? ` · Includes ${financeMoney(house.late_fees)} in imported late fees` : ""}</p>
+        ${house.current_review_count || house.archive_review_count ? `<div class="finance-note">
+          ${house.current_review_count ? `<p>${formatCount(house.current_review_count)} current billing ${house.current_review_count === 1 ? "exception needs" : "exceptions need"} review.</p>` : ""}
+          ${house.archive_review_count ? `<p>${formatCount(house.archive_review_count)} archived ${house.archive_review_count === 1 ? "invoice needs" : "invoices need"} balance verification.</p>` : ""}
+        </div>` : ""}
+        ${house.open_balance > 0 ? `<div class="heading-actions">
+          ${canPay ? actionButton("Apply payment", 'id="customer-apply-payment"', "primary") : ""}
+          <a class="btn secondary" target="_blank" rel="noopener"
+            href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables">Print statement</a>
+          ${canEmail ? actionButton("Email statement", 'id="customer-email-statement"') : ""}
+        </div>` : ""}
+        ${c.statement_email_issue ? `<p class="sub">${esc(c.statement_email_issue)}</p>` : ""}
+      </section>` : ""}
+    </div>
+    <section class="panel customer-history" aria-labelledby="customer-history-title"><h2 id="customer-history-title" tabindex="-1">Order history</h2>
+      ${financeTable(billing, columns, "Customer order history")}${financePager(c.history)}
+      <details><summary>Billing totals</summary>${financeSummary(c, "Order ledger due")}</details>
     </section>
-    ${c.collections?.rows.length ? `<section><h3>House-account collections</h3>
+    ${c.collections?.rows.length ? `<section class="panel customer-history"><h2>House-account collections</h2>
       ${financeTable(c.collections.rows.map(row => ({...row, branch: activeStaff.locations.find(loc => loc.id === row.location_id)?.name || row.location_id})),
         [["collected_at", "Recorded at", "timestamp"], ["increment_id", "Invoice"], ["branch", "Collecting location"],
-         ["method", "Method"], ["paid", "Amount", "money"]])}</section>` : ""}
-    ${c.imported_activity?.length ? `<section><h3>Imported payment activity for these invoices</h3>
-      ${financeTable(c.imported_activity, [["business_date", "Posted date", "date"], ["kind", "Activity"],
-        ["increment_id", "Invoice", "order"], ["method", "Method"], ["amount", "Amount", "money"],
-        ["review", "Review"], ["payment_record_url", "Print", "payment-record"]])}</section>` : ""}`;
+         ["method", "Method"], ["paid", "Amount", "money"]], "House-account collections")}</section>` : ""}
+    ${c.imported_activity?.length ? `<section class="panel customer-history"><h2>Imported payment activity</h2>
+      ${financeTable(c.imported_activity.map(row => ({...row, selling_location_id: sellingByOrder.get(row.entity_id)})),
+        [["business_date", "Posted date", "date"], ["kind", "Activity"], ["increment_id", "Invoice", "customer-order"],
+         ["method", "Method"], ["amount", "Amount", "money"], ["review", "Review"],
+         ["payment_record_url", "Print", "payment-record"]], "Imported payment activity")}</section>` : ""}
+    ${canEmail ? statementReviewDialog() : ""}`;
   $("#back").onclick = goBack;
-  bindFinance($("#view"), {
-    goBack: () => renderCustomerDetail(c.account_key, page, goBack),
-    changePage: next => renderCustomerDetail(c.account_key, next, goBack),
-  });
+  const title = view.querySelector("h1"), historyTitle = $("#customer-history-title");
+  title.tabIndex = -1;
+  if (canPay) $("#customer-apply-payment").onclick = () => openAccountCollection(c.account_key, async () => {
+    state.tab = tab;
+    await renderCustomerDetail(c.account_key, page, goBack);
+    $("#customer-apply-payment")?.focus();
+  }, "Back to customer account");
+  if (canEmail) {
+    const review = bindStatementReview($("#statement-email-dialog"));
+    $("#customer-email-statement").onclick = () => review("Statement for " + name, {account_keys: [c.account_key]});
+  }
+  const orderButtons = [...view.querySelectorAll("[data-finance-order]")];
+  for (const button of orderButtons) button.onclick = () => {
+    const position = customerPosition(button, button.dataset.financeOrder);
+    openOrder(position.key, () => renderCustomerDetail(c.account_key, page, goBack, position)).catch(error => toast(error.message, false));
+  };
+  for (const button of view.querySelectorAll("[data-finance-page]")) button.onclick = () => {
+    renderCustomerDetail(c.account_key, Number(button.dataset.financePage), goBack, true);
+  };
+  if (restoreHistory === true) restoreCustomerPosition(null, historyTitle);
+  else if (restoreHistory) restoreCustomerPosition(orderButtons.find(b => b.dataset.financeOrder === restoreHistory.key), historyTitle, restoreHistory);
+  else title.focus();
   if (c.customer_id != null && activeStaff.admin) bindDuplicateProfiles(c, goBack);
 }
 
@@ -3122,17 +3264,13 @@ async function renderReports() {
       bindStatementEmail(target, data);
       target.querySelectorAll("[data-pay-account]").forEach(button => button.onclick = () => {
         const origin = state.tab, key = button.dataset.payAccount;
-        pendingCollection = {
-          account: key.startsWith("customer:") ? Number(key.slice("customer:".length)) : key,
-          goBack: async () => {
-            state.tab = origin;
-            setWorkspace(origin);
-            await renderReports();
-            const rowAction = [...$("#view").querySelectorAll("[data-pay-account]")].find(item => item.dataset.payAccount === key);
-            (rowAction || $("#ar-accounts-filter input"))?.focus();
-          },
-        };
-        show("collections");
+        return openAccountCollection(key, async () => {
+          state.tab = origin;
+          setWorkspace(origin);
+          await renderReports();
+          const rowAction = [...$("#view").querySelectorAll("[data-pay-account]")].find(item => item.dataset.payAccount === key);
+          (rowAction || $("#ar-accounts-filter input"))?.focus();
+        }, "Back to House accounts due");
       });
     }
     bindFinance(target, {goBack: () => { setWorkspace(state.tab); return renderReports(); },
@@ -3148,43 +3286,24 @@ async function renderReports() {
   }
 }
 
-function bindStatementEmail(target, data) {
-  const dialog = target.querySelector("#statement-email-dialog");
-  if (!dialog) return;
+function statementReviewDialog() {
+  return `<dialog id="statement-email-dialog" aria-labelledby="statement-email-title">
+  <h2 id="statement-email-title" tabindex="-1" autofocus>Review statement emails</h2>
+  <p id="statement-email-reviewed-scope"></p>
+  <div id="statement-email-preview"></div>
+  <p id="statement-email-status" role="status"></p>
+  <div class="bar"><button id="statement-email-send" type="button" disabled>Send statements</button>
+    <button id="statement-email-close" type="button" class="secondary">Cancel</button></div>
+</dialog>`;
+}
+
+function bindStatementReview(dialog, onSent) {
   const preview = dialog.querySelector("#statement-email-preview");
+  const scopeLabel = dialog.querySelector("#statement-email-reviewed-scope");
   const status = dialog.querySelector("#statement-email-status");
   const send = dialog.querySelector("#statement-email-send");
   const close = dialog.querySelector("#statement-email-close");
-  const scopePicker = target.querySelector("#email-scope");
-  const scopeLabel = dialog.querySelector("#statement-email-reviewed-scope");
-  const scopeHint = target.querySelector("#email-scope-hint");
-  const reviewButton = target.querySelector("#email-review");
-  const page = target.querySelector("#email-select-page");
-  const clear = target.querySelector("#email-clear");
-  const boxes = [...target.querySelectorAll("[data-email-select]")];
-  const visibleSelected = () => boxes.filter(box => selectedStatements.has(box.dataset.emailSelect)).length;
-  const pageKeys = data.rows.map(row => row.account_key);
-  let sending = false;
-  let revision = 0;
-
-  function updateSelection() {
-    for (const box of boxes) box.checked = selectedStatements.has(box.dataset.emailSelect);
-    page.checked = boxes.length > 0 && boxes.every(box => box.checked);
-    page.indeterminate = !page.checked && boxes.some(box => box.checked);
-    page.disabled = !boxes.length;
-    clear.disabled = selectedStatements.size === 0;
-    scopePicker.options[0].textContent = `Selected accounts (${formatCount(selectedStatements.size)})`;
-    const hints = {
-      selected: selectedStatements.size
-        ? `${formatCount(visibleSelected())} of ${formatCount(selectedStatements.size)} selected on this page.`
-        : "Select account rows to build a batch.",
-      page: `Review the ${formatCount(pageKeys.length)} accounts shown on page ${data.page}.`,
-      all: "Includes every open house account, across all pages and searches.",
-    };
-    scopeHint.textContent = hints[scopePicker.value];
-    reviewButton.disabled = scopePicker.value === "selected" ? selectedStatements.size === 0 :
-      scopePicker.value === "page" ? pageKeys.length === 0 : data.open_accounts === 0;
-  }
+  let sending = false, revision = 0;
 
   async function review(label, scope) {
     const current = ++revision;
@@ -3215,7 +3334,7 @@ function bindStatementEmail(target, data) {
         try {
           const result = await jpost("/api/receivables/email/send", {...scope, digest, request_key});
           for (const key of result.sent) selectedStatements.delete(key);
-          updateSelection();
+          onSent?.();
           close.textContent = "Done";
           send.textContent = "Batch complete";
           status.textContent = `${result.sent.length} accepted by relay · ${result.failed.length} failed · ${result.skipped.length} skipped · ${result.uncertain.length} unconfirmed · ${result.not_attempted.length} not attempted`;
@@ -3242,6 +3361,43 @@ function bindStatementEmail(target, data) {
     }
   }
 
+  close.onclick = () => dialog.close();
+  dialog.addEventListener("cancel", event => { if (sending) event.preventDefault(); });
+  return review;
+}
+
+function bindStatementEmail(target, data) {
+  const dialog = target.querySelector("#statement-email-dialog");
+  if (!dialog) return;
+  const scopePicker = target.querySelector("#email-scope");
+  const scopeHint = target.querySelector("#email-scope-hint");
+  const reviewButton = target.querySelector("#email-review");
+  const page = target.querySelector("#email-select-page");
+  const clear = target.querySelector("#email-clear");
+  const boxes = [...target.querySelectorAll("[data-email-select]")];
+  const visibleSelected = () => boxes.filter(box => selectedStatements.has(box.dataset.emailSelect)).length;
+  const pageKeys = data.rows.map(row => row.account_key);
+  const review = bindStatementReview(dialog, updateSelection);
+
+  function updateSelection() {
+    for (const box of boxes) box.checked = selectedStatements.has(box.dataset.emailSelect);
+    page.checked = boxes.length > 0 && boxes.every(box => box.checked);
+    page.indeterminate = !page.checked && boxes.some(box => box.checked);
+    page.disabled = !boxes.length;
+    clear.disabled = selectedStatements.size === 0;
+    scopePicker.options[0].textContent = `Selected accounts (${formatCount(selectedStatements.size)})`;
+    const hints = {
+      selected: selectedStatements.size
+        ? `${formatCount(visibleSelected())} of ${formatCount(selectedStatements.size)} selected on this page.`
+        : "Select account rows to build a batch.",
+      page: `Review the ${formatCount(pageKeys.length)} accounts shown on page ${data.page}.`,
+      all: "Includes every open house account, across all pages and searches.",
+    };
+    scopeHint.textContent = hints[scopePicker.value];
+    reviewButton.disabled = scopePicker.value === "selected" ? selectedStatements.size === 0 :
+      scopePicker.value === "page" ? pageKeys.length === 0 : data.open_accounts === 0;
+  }
+
   for (const box of boxes) box.onchange = () => {
     if (box.checked) selectedStatements.add(box.dataset.emailSelect);
     else selectedStatements.delete(box.dataset.emailSelect);
@@ -3264,8 +3420,6 @@ function bindStatementEmail(target, data) {
   for (const button of target.querySelectorAll("[data-email-account]")) {
     button.onclick = () => review(button.getAttribute("aria-label"), {account_keys: [button.dataset.emailAccount]});
   }
-  close.onclick = () => dialog.close();
-  dialog.addEventListener("cancel", event => { if (sending) event.preventDefault(); });
   updateSelection();
 }
 
@@ -3377,14 +3531,7 @@ function reportBody(type, data) {
           <button type="button" id="email-clear" class="text-button">Clear selected accounts</button>
         </div>
       </div>
-      <dialog id="statement-email-dialog" aria-labelledby="statement-email-title">
-        <h2 id="statement-email-title" tabindex="-1" autofocus>Review statement emails</h2>
-        <p id="statement-email-reviewed-scope"></p>
-        <div id="statement-email-preview"></div>
-        <p id="statement-email-status" role="status"></p>
-        <div class="bar"><button id="statement-email-send" type="button" disabled>Send statements</button>
-          <button id="statement-email-close" type="button" class="secondary">Cancel</button></div>
-      </dialog>` : !review && data.open_accounts && !data.statement_email_available
+      ${statementReviewDialog()}` : !review && data.open_accounts && !data.statement_email_available
         ? '<p class="sub">To email statements, configure SMTP in Settings → Network &amp; email.</p>' : ""}
       ${financeTable(data.rows, columns, heading)}${financePager(data)}</section>`;
   }
@@ -4292,7 +4439,7 @@ $("#global-search").addEventListener("submit", event => {
   const query = $("#q").value.trim();
   if (query.length >= 2) renderGlobalSearch(query);
 });
-async function renderGlobalSearch(q) {
+async function renderGlobalSearch(q, returnTo) {
   state.tab = "search";
   setWorkspace("search");
   $("#view").innerHTML = '<p class="loading">Searching…</p>';
@@ -4310,8 +4457,10 @@ async function renderGlobalSearch(q) {
       <td class="num">${esc(o.increment_id)}</td><td>${esc(o.detail_status)}</td>
       <td>${esc(dateTimeLabel(o.created_at, o.source === "clone", o.selling_location_id ?? 1))}</td><td class="num">${financeMoney(o.grand_total)}</td>
       <td class="sub">${esc(o.snippet || "")}</td></tr>`).join("");
-  const custRows = d.customers.map(c => `<tr data-cid="${c.customer_id}">
-      <td>${esc(c.name)}</td><td>${esc(c.email || "")}</td><td>${esc(c.phone || "")}</td></tr>`).join("");
+  const canOpenCustomers = mayOpen("customers");
+  const custRows = d.customers.map(c => `<tr${canOpenCustomers ? ` data-cid="${c.customer_id}"` : ""}>
+      <td>${canOpenCustomers ? `<button type="button" class="text-button">${esc(c.name || "Customer account")}</button>` : esc(c.name)}</td>
+      <td>${esc(c.email || "")}</td><td>${esc(c.phone || "")}</td></tr>`).join("");
   const prodRows = d.products.map(p => `<tr>
       <td>${esc(p.name)}</td><td>${esc(p.sku || "")}</td><td>${esc(p.category || "")}</td>
       <td class="num">${money(p.price)}</td></tr>`).join("");
@@ -4324,7 +4473,16 @@ async function renderGlobalSearch(q) {
     <section><h3>Catalog (${d.products.length})</h3>
       ${prodRows ? searchTable(["Product", "SKU", "Category", "Price"], prodRows) : '<p class="sub">No matching products.</p>'}</section>`;
   $("#view").querySelectorAll("tr[data-eid]").forEach(tr => tr.onclick = () => openOrder(tr.dataset.eid));
-  $("#view").querySelectorAll("tr[data-cid]").forEach(tr => tr.onclick = () => renderCustomerDetail(tr.dataset.cid));
+  const customerRows = [...$("#view").querySelectorAll("tr[data-cid]")];
+  for (const row of customerRows) row.onclick = () => {
+    const position = customerPosition(row.querySelector("button"), row.dataset.cid);
+    return renderCustomerDetail(position.key, 1, () => renderGlobalSearch(q, position));
+  };
+  if (returnTo) {
+    const fallback = $("#view h1");
+    fallback.tabIndex = -1;
+    restoreCustomerPosition(customerRows.find(row => row.dataset.cid === returnTo.key)?.querySelector("button"), fallback, returnTo);
+  }
 }
 function searchTable(columns, rows) {
   return `<div class="table-scroll"><table class="grid"><thead><tr>${columns.map(label =>

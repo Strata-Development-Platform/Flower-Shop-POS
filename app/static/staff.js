@@ -419,13 +419,19 @@ function uniquePaymentKey() {
 
 let pendingCollection = null;
 
+function openAccountCollection(key, goBack, backLabel) {
+  if (!mayOpen("collections")) return;
+  pendingCollection = {account: key.startsWith("customer:") ? Number(key.slice("customer:".length)) : key, goBack, backLabel};
+  return show("collections");
+}
+
 async function renderCollection() {
   const shortcut = pendingCollection;
   pendingCollection = null;
   const types = await jget("/api/payment-types");
   if (state.tab !== "collections") return;
   const options = paymentOptions(types);
-  const returnAction = shortcut?.goBack ? actionButton("Back to House accounts due", 'id="collection-back"') : "";
+  const returnAction = shortcut?.goBack ? actionButton(esc(shortcut.backLabel), 'id="collection-back"') : "";
   $("#view").innerHTML = `${pageHeading("Collect account payment", "", returnAction)}
     <div id="collection-result" class="panel payment-result" aria-live="polite" tabindex="-1" hidden></div>
     <section class="panel" id="collection-invoices" aria-live="polite" hidden></section>
