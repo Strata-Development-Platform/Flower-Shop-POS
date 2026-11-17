@@ -23,7 +23,8 @@
           <button class="tab" data-tab="orders"><span aria-hidden="true">▤</span> Orders</button>
           <button class="tab nav-child" data-tab="production">Production</button>
           <button class="tab" data-tab="deliveries"><span aria-hidden="true">➝</span> Deliveries</button>
-          <button class="tab nav-child" data-tab="delivery-log-admin">Delivery Log</button>
+          <button class="tab" data-tab="delivery-history">Delivery Log</button>
+          <a class="tab nav-child" id="driver-delivery-log" href="/delivery-log" hidden>Shared Delivery Log</a>
           <button class="tab" data-tab="driver-stops">My delivery stops</button>
           <button class="tab" data-tab="standing"><span aria-hidden="true">▣</span> Standing orders</button>
         </div>
@@ -43,6 +44,7 @@
           <div id="admin-options" class="nav-group" hidden>
             <button class="tab nav-child" data-tab="settings">Settings</button>
             <button class="tab nav-child" data-tab="staff-admin">Staff &amp; locations</button>
+            <button class="tab nav-child" data-tab="delivery-log-admin">Driver access &amp; locations</button>
             <button class="tab nav-child" data-tab="branch-settings">Location settings</button>
             <button class="tab nav-child" data-tab="timeclock-dashboard">Timeclock Dashboard</button>
             <button class="tab nav-child" data-tab="payroll">Payroll</button>
@@ -122,6 +124,8 @@
     <button id="close-timeclock" type="button" class="secondary">Close</button>
   </dialog>
   <script src="/static/staff.js"></script>
+  <script src="/static/delivery-proof.js"></script>
+  <script src="/static/delivery-history.js"></script>
   <script src="/static/timeclock.js"></script>
   <script src="/static/payroll.js"></script>
   <script src="/static/terminal-print.js"></script>

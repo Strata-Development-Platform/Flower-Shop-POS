@@ -126,6 +126,14 @@ button,.btn { display:inline-block; background:var(--acc); color:var(--accent-in
 #statement-email-dialog { width:min(54rem,calc(100% - 2rem)); padding:1.2rem; border:1px solid var(--line);
   border-radius:12px; background:var(--panel); color:var(--fg); }
 #statement-email-dialog::backdrop { background:#14291f69; }
+#delivery-history-dialog { width:min(46rem,calc(100% - 2rem)); max-height:calc(100% - 2rem); padding:1.2rem;
+  border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--fg); }
+#delivery-history-dialog::backdrop { background:#14291f69; }
+.delivery-history-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:.7rem; }
+.delivery-history-fields label { display:grid; gap:.22rem; align-content:start; min-width:0; }
+.delivery-history-fields :is(input,select,textarea):not([type="checkbox"]) { width:100%; min-width:0; }
+.delivery-history-fields .delivery-history-check { display:flex; align-items:center; }
+.delivery-history-fields .heading-actions { grid-column:1/-1; }
 #cat-editor::backdrop { background:#14291f69; }
 .text-button { background:none; color:var(--acc2); padding:.2rem 0; text-align:left; font-weight:670; }
 .text-button:hover { text-decoration:underline; }

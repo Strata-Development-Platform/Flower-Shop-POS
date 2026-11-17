@@ -4,9 +4,11 @@ const byId = id => document.getElementById(id);
 const form = byId("sign-in");
 const view = byId("driver-view");
 const dialog = byId("proof");
+const dayInput = byId("delivery-day");
 const signature = byId("signature");
 const ink = signature.getContext("2d");
-let activeStop, drawing, signed = false, previewURL, stopRequest = 0;
+let activeStop, proofMode, paperRequest, drawing, signed = false, previewURL, stopRequest = 0;
+let displayedDay = "", displayedStops = "", today = "", driverLocations = [];
 let locationEnabled = false, watch, shareKey, latestPosition, heartbeat, locationVersion = 0, sendingLocation = false;
 const positionOptions = {enableHighAccuracy: true, maximumAge: 0, timeout: 12000};
 
@@ -44,24 +46,47 @@ function mapLink(address) {
   return link;
 }
 
+const dayLabel = new Intl.DateTimeFormat("en-US", {dateStyle: "full", timeZone: "UTC"});
+const clockLabel = new Intl.DateTimeFormat("en-US", {timeStyle: "short", timeZone: "UTC"});
+
 function stopCard(stop) {
   const card = node("article", "", "panel stop");
   const delivered = stop.outcome === "delivered";
-  const date = stop.delivery_date && new Intl.DateTimeFormat("en-US", {dateStyle:"medium",timeZone:"UTC"})
-    .format(new Date(stop.delivery_date + "T12:00:00Z"));
-  card.append(node("p", "Order #" + stop.increment_id + (date ? " · " + date : ""), "muted"),
+  const clock = stop.scheduled_time && clockLabel.format(new Date("2000-01-01T" + stop.scheduled_time + ":00Z"));
+  const order = stop.increment_id ? "Order #" + stop.increment_id : "";
+  const ticket = stop.ticket_reference ? "Paper ticket " + stop.ticket_reference : "Paper ticket";
+  const orderLabel = [order, stop.paper_id ? ticket : "", clock, stop.location_name].filter(Boolean).join(" · ");
+  const status = delivered ? ["Delivered", stop.delivered_by, stop.delivered_local].filter(Boolean).join(" · ")
+    : stop.outcome === "attempted" ? "Delivery attempted" : "Pending delivery";
+  card.append(node("p", orderLabel, "muted"),
     node("h3", stop.recipient || "Recipient unavailable"),
     node("address", stop.address || "Address unavailable"),
-    node("p", delivered ? "Delivered" : stop.outcome === "attempted" ? "Delivery attempted" : "Assigned", "status"));
+    node("p", status, "status"));
   if (stop.delivery_instructions) card.append(node("p", stop.delivery_instructions, "instructions"));
   if (delivered && stop.note) card.append(node("p", stop.note, "instructions"));
   if (delivered && stop.actual_miles != null) card.append(node("p", `${stop.actual_miles} mi reported`));
   const actions = node("div", "", "toolbar");
   if (stop.address) actions.append(mapLink(stop.address));
+  if (delivered) {
+    const source = stop.paper_id ? "paper/" + stop.paper_id : "order/" + stop.entity_id;
+    for (const kind of ["photo", "signature"]) {
+      if (!stop["has_" + kind]) continue;
+      const link = node("a", kind === "photo" ? "Photo" : "Signature", "link secondary");
+      link.href = "/delivery-log/api/proof/" + source + "/" + kind;
+      link.target = "_blank";
+      link.rel = "noopener";
+      actions.append(link);
+    }
+  }
   if (!delivered) {
     const button = node("button", "Mark delivered");
     button.type = "button";
     button.onclick = () => openProof(stop);
+    actions.append(button);
+  } else if (stop.can_add_proof) {
+    const button = node("button", "Add proof", "secondary");
+    button.type = "button";
+    button.onclick = () => openProof(stop, "add");
     actions.append(button);
   }
   card.append(actions);
@@ -73,23 +98,48 @@ function loggedOut() {
   locationEnabled = false;
   pauseLocation("Location sharing is off.");
   dialog.close();
-  byId("stops").replaceChildren();
+  byId("pending-stops").replaceChildren();
+  byId("delivered-stops").replaceChildren();
+  byId("day-label").textContent = "";
+  dayInput.value = displayedDay = "";
+  displayedStops = "";
   byId("driver-name").textContent = "";
   view.hidden = true;
   form.hidden = false;
 }
 
-async function refreshStops() {
+function renderStops(id, stops, empty) {
+  byId(id).replaceChildren(...(stops.length ? stops.map(stopCard) : [node("p", empty, "panel muted")]));
+}
+
+async function refreshStops({keepMessage = false} = {}) {
   const request = ++stopRequest;
+  const day = dayInput.value;
+  if (day !== displayedDay) {
+    byId("stops").hidden = true;
+    byId("day-label").textContent = "";
+    message("Loading deliveries…");
+  }
   try {
-    const data = await api("stops");
+    const data = await api("stops" + (day ? "?date=" + encodeURIComponent(day) : ""));
     if (request !== stopRequest) return;
     form.hidden = true;
     view.hidden = false;
     byId("driver-name").textContent = data.name;
-    byId("stops").replaceChildren(...(data.rows.length ? data.rows.map(stopCard) :
-      [node("p", "No stops assigned.", "panel muted")]));
-    message();
+    today = data.today;
+    driverLocations = data.locations;
+    displayedDay = dayInput.value = data.date;
+    const label = dayLabel.format(new Date(data.date + "T12:00:00Z"));
+    const heading = data.date === data.today ? "Today · " + label : label;
+    if (byId("day-label").textContent !== heading) byId("day-label").textContent = heading;
+    const rows = JSON.stringify(data.rows);
+    if (rows !== displayedStops) {
+      displayedStops = rows;
+      renderStops("pending-stops", data.rows.filter(stop => stop.outcome !== "delivered"), "No pending deliveries for this date.");
+      renderStops("delivered-stops", data.rows.filter(stop => stop.outcome === "delivered"), "No completed deliveries for this date.");
+    }
+    byId("stops").hidden = false;
+    if (!keepMessage || day !== data.date) message();
   } catch (error) {
     if (request !== stopRequest) return;
     if (error.status === 401) {
@@ -113,7 +163,23 @@ form.onsubmit = async event => {
     submit.disabled = false;
   }
 };
-byId("refresh").onclick = refreshStops;
+function moveDay(delta) {
+  const date = dayInput.valueAsDate;
+  if (date) {
+    date.setUTCDate(date.getUTCDate() + delta);
+    dayInput.valueAsDate = date;
+  }
+  refreshStops();
+}
+
+dayInput.onchange = () => refreshStops();
+byId("previous-day").onclick = () => moveDay(-1);
+byId("next-day").onclick = () => moveDay(1);
+byId("today").onclick = () => {
+  dayInput.value = "";
+  refreshStops();
+};
+byId("refresh").onclick = () => refreshStops();
 byId("sign-out").onclick = async () => {
   locationEnabled = false;
   pauseLocation("Location sharing is off.");
@@ -159,22 +225,40 @@ signature.onpointerup = signature.onpointercancel = signature.onlostpointercaptu
 };
 byId("clear-signature").onclick = clearSignature;
 
-function openProof(stop) {
+function openProof(stop, mode = "order") {
   activeStop = stop;
+  proofMode = mode;
   byId("complete").reset();
-  byId("proof-stop").textContent = "Order #" + stop.increment_id + " · " + (stop.recipient || "Recipient unavailable");
+  const paper = mode === "paper";
+  const add = mode === "add";
+  byId("paper-fields").hidden = !paper;
+  byId("paper-date").required = byId("paper-destination").required = paper;
+  byId("proof-details").hidden = add;
+  byId("proof-photo-fields").hidden = add && stop.has_photo;
+  byId("signature-box").hidden = add && stop.has_signature;
+  byId("proof-title").textContent = paper ? "Log paper-ticket delivery" : add ? "Add delivery proof" : "Mark delivered";
+  byId("save-proof").textContent = paper ? "Save delivery" : add ? "Save proof" : "Mark delivered";
+  byId("proof-stop").textContent = stop ?
+    [stop.increment_id && "Order #" + stop.increment_id, stop.recipient].filter(Boolean).join(" · ") : "";
+  if (paper) {
+    byId("paper-location").replaceChildren(...driverLocations.map(location => new Option(location.name, location.id)));
+    byId("paper-date").value = displayedDay <= today ? displayedDay : today;
+    paperRequest = deliveryRequestKey();
+  }
   byId("proof-error").textContent = "";
   byId("signature-box").open = false;
   byId("photo-preview").hidden = true;
   clearSignature();
   dialog.showModal();
 }
+byId("log-paper").onclick = () => openProof(null, "paper");
 
 function clearPreview() {
   if (previewURL) URL.revokeObjectURL(previewURL);
   previewURL = null;
   byId("photo-preview").removeAttribute("src");
   byId("photo-preview").hidden = true;
+  byId("remove-photo").hidden = true;
 }
 
 byId("proof-photo").onchange = () => {
@@ -184,37 +268,22 @@ byId("proof-photo").onchange = () => {
     previewURL = URL.createObjectURL(file);
     byId("photo-preview").src = previewURL;
     byId("photo-preview").hidden = false;
+    byId("remove-photo").hidden = false;
   }
 };
 byId("photo-preview").onerror = () => { byId("photo-preview").hidden = true; };
-dialog.addEventListener("close", clearPreview);
+byId("remove-photo").onclick = () => {
+  byId("proof-photo").value = "";
+  clearPreview();
+};
+dialog.addEventListener("close", () => {
+  clearPreview();
+  if (!view.hidden) refreshStops({keepMessage: true});
+});
 dialog.addEventListener("cancel", event => {
   if (byId("save-proof").disabled) event.preventDefault();
 });
 byId("cancel-proof").onclick = () => dialog.close();
-
-async function photoData(file) {
-  if (!file) return null;
-  if (file.size > 24 * 1024 * 1024) throw new Error("Choose a photo under 24 MB.");
-  const url = URL.createObjectURL(file);
-  try {
-    const image = new Image();
-    await new Promise((resolve, reject) => {
-      image.onload = resolve;
-      image.onerror = () => reject(new Error("This phone could not read the photo. Try a JPEG or PNG."));
-      image.src = url;
-    });
-    const scale = Math.min(1, 1600 / Math.max(image.width, image.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(image.width * scale));
-    canvas.height = Math.max(1, Math.round(image.height * scale));
-    const context = canvas.getContext("2d");
-    context.fillStyle = "#fff";
-    context.fillRect(0, 0, canvas.width, canvas.height);
-    context.drawImage(image, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL("image/jpeg", .82).split(",")[1];
-  } finally { URL.revokeObjectURL(url); }
-}
 
 byId("complete").onsubmit = async event => {
   event.preventDefault();
@@ -222,14 +291,27 @@ byId("complete").onsubmit = async event => {
   submit.disabled = cancel.disabled = true;
   byId("proof-error").textContent = "";
   try {
-    const photo = await photoData(byId("proof-photo").files[0]);
-    const data = {recipient: byId("proof-name").value.trim(), note: byId("proof-note").value.trim(), photo,
+    const photo = await encodeDeliveryImage(byId("proof-photo").files[0]);
+    const data = {date: activeStop?.delivery_date, recipient: byId("proof-name").value.trim(), note: byId("proof-note").value.trim(), photo,
       actual_miles: byId("proof-miles").value,
       signature: signed ? signature.toDataURL("image/png").split(",")[1] : null};
-    await api("stops/" + activeStop.entity_id + "/delivered", data);
+    let endpoint;
+    if (proofMode === "paper") {
+      Object.assign(data, {request_key: paperRequest, date: byId("paper-date").value,
+        location_id: Number(byId("paper-location").value), destination: byId("paper-destination").value.trim(),
+        time: byId("paper-time").value, address: byId("paper-address").value.trim(),
+        ticket_reference: byId("paper-reference").value.trim()});
+      endpoint = "paper";
+    } else if (proofMode === "add") {
+      endpoint = "proof/" + (activeStop.paper_id ? "paper/" + activeStop.paper_id : "order/" + activeStop.entity_id);
+    } else {
+      endpoint = "stops/" + activeStop.entity_id + "/delivered";
+    }
+    const result = await api(endpoint, data);
+    if (proofMode === "paper") dayInput.value = data.date;
     dialog.close();
-    await refreshStops();
-    message("Delivery recorded.");
+    message(result.already_delivered ? "This stop was already marked delivered." :
+      proofMode === "add" ? "Delivery proof saved." : "Delivery recorded.");
   } catch (error) {
     byId("proof-error").textContent = error.message;
   } finally {
@@ -315,12 +397,14 @@ byId("share").onclick = () => {
   else pauseLocation("Location sharing is off.");
 };
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !view.hidden && !dialog.open) refreshStops({keepMessage: true});
   if (!locationEnabled) return;
   if (document.hidden) pauseLocation("Location sharing paused while the app is in the background.");
   else startLocation();
 });
 window.addEventListener("pagehide", () => pauseLocation("Location sharing paused."));
 window.addEventListener("pageshow", event => {
+  if (event.persisted && !view.hidden && !dialog.open) refreshStops({keepMessage: true});
   if (event.persisted && locationEnabled && !document.hidden) startLocation();
 });
 
@@ -340,4 +424,7 @@ window.addEventListener("appinstalled", () => {
   byId("install").hidden = byId("install-help").hidden = true;
 });
 if (window.matchMedia("(display-mode: standalone)").matches || navigator.standalone) byId("install-help").hidden = true;
+setInterval(() => {
+  if (!document.hidden && !view.hidden && !dialog.open) refreshStops({keepMessage: true});
+}, 30000);
 refreshStops();

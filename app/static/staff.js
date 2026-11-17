@@ -20,7 +20,7 @@ const tabPermissions = {
   "ledger-tax": "reports", "ledger-house": "reports", "ledger-receivables": "companyReports",
   "ledger-review": "companyReports", "ledger-gifts": "admin", billing: "admin",
   "event-galleries": "admin", search: "orders", settings: "admin", "staff-admin": "admin", "delivery-log-admin": "admin",
-  "branch-settings": "branch_settings", production: "production", "driver-stops": "drive",
+  "branch-settings": "branch_settings", production: "production", "driver-stops": "drive", "delivery-history": "any",
   collections: "accountActions", "branch-closeout": "reports", "timeclock-dashboard": "time_approve",
   "timeclock-mine": "time_self", payroll: "payroll_view", profile: "any",
 };
@@ -150,6 +150,7 @@ async function startStaffWorkspace() {
   $("#current-staff").textContent = activeStaff.name;
   if (typeof bindTimeclockTerminal === "function") bindTimeclockTerminal();
   for (const button of $$("[data-tab]")) button.hidden = !mayOpen(button.dataset.tab);
+  $("#driver-delivery-log").hidden = !permissions("drive");
   for (const group of $$("#tabs > .nav-group:not(#nav-admin)")) {
     group.hidden = !group.querySelector("[data-tab]:not([hidden])");
   }
@@ -334,7 +335,7 @@ async function renderProduction() {
 async function renderDriverStops() {
   const {rows} = await jget("/api/driver/stops");
   if (state.tab !== "driver-stops") return;
-  $("#view").innerHTML = `${pageHeading("My delivery stops")}${rows.map(row => `<section class="panel" data-driver-stop="${row.entity_id}">
+  $("#view").innerHTML = `${pageHeading("My delivery stops", "", '<a class="btn primary" href="/delivery-log">Open shared Delivery Log</a>')}${rows.map(row => `<section class="panel" data-driver-stop="${row.entity_id}">
     <h2 class="contact-lines">${esc(row.recipient_name || row.shipping_name || row.increment_id)}</h2>
     <p>${esc(dateLabel(row.delivery_date, "short"))} · ${statusBadge({delivered:"Delivered", attempted:"Attempted", assigned:"Assigned"}[row.outcome] || row.outcome)}</p>
     <address class="contact-lines">${esc(row.display_address || row.shipping_addr_raw || "Address needed")}</address>${row.phone ? `<p><a href="tel:${esc(row.phone.replace(/[^+0-9]/g, ""))}">${esc(row.phone)}</a></p>` : ""}
@@ -682,7 +683,7 @@ async function renderBranchCloseout() {
 
 async function renderDeliveryLogAdmin() {
   $("#view").innerHTML = `
-    ${pageHeading("Delivery Log", "", '<a class="btn secondary" href="/delivery-log" target="_blank" rel="noopener">Open driver screen</a>')}
+    ${pageHeading("Driver access & locations", "", '<a class="btn secondary" href="/delivery-log" target="_blank" rel="noopener">Open driver screen</a>')}
     <section class="panel"><h2>Driver access</h2>
       <p class="sub">Assign a unique code to each driver. Replacing or revoking a code signs the driver out.</p>
       <form id="delivery-code-form" class="bar">
@@ -696,8 +697,8 @@ async function renderDeliveryLogAdmin() {
       <p class="sub">Locations refresh every 15 seconds while this screen is open.</p>
       <div id="delivery-locations"><p class="loading">Loading drivers…</p></div>
     </section>
-    <section class="panel"><h2>Recent delivery proof</h2><div id="delivery-proofs"><p class="loading">Loading deliveries…</p></div></section>`;
-  const form = $("#delivery-code-form"), picker = form.elements.driver, locations = $("#delivery-locations"), proofs = $("#delivery-proofs");
+    `;
+  const form = $("#delivery-code-form"), picker = form.elements.driver, locations = $("#delivery-locations");
   const revoke = $("#delivery-code-revoke");
   let loading = false, drivers = [];
   const driverOption = () => drivers.find(driver => String(driver.id) === picker.value);
@@ -726,22 +727,8 @@ async function renderDeliveryLogAdmin() {
               ${driver.accuracy != null ? `<div class="sub">Accuracy ±${Math.round(driver.accuracy)} m</div>` : ""}</td>
             <td>${map ? `<a href="${esc(map)}" target="_blank" rel="noopener noreferrer">Open in Google Maps</a>` : "—"}</td></tr>`;
         }).join("")}</tbody></table></div>` : '<p class="empty-state">Give a staff member the Delivery driver role to get started.</p>';
-      proofs.innerHTML = data.deliveries.length ? `<div class="table-scroll"><table class="grid">
-        <thead><tr><th>Order</th><th>Driver</th><th>Delivered</th><th>Received by</th><th>Proof</th><th>Note</th></tr></thead>
-        <tbody>${data.deliveries.map(row => {
-          const base = "/api/admin/delivery-log/proof/" + row.entity_id;
-          const links = [["photo", row.has_photo], ["signature", row.has_signature]].filter(([, exists]) => exists)
-            .map(([kind]) => `<a href="${base}/${kind}" target="_blank" rel="noopener">${kind === "photo" ? "Photo" : "Signature"}</a>`);
-          return `<tr><td>${esc(row.increment_id)}</td><td>${esc(row.driver)}</td>
-            <td>${esc(dateTimeLabel(row.delivered_at, true, row.location_id))}</td>
-            <td>${esc(row.recipient || row.shipping_name || "—")}</td><td>${links.join(" · ") || "—"}</td>
-            <td>${esc(row.note || "—")}</td></tr>`;
-        }).join("")}</tbody></table></div>` : '<p class="empty-state">No deliveries recorded through the Delivery Log yet.</p>';
     } catch (error) {
-      if (locations.isConnected) {
-        locations.textContent = error.message;
-        proofs.textContent = "Delivery proof could not be loaded.";
-      }
+      if (locations.isConnected) locations.textContent = error.message;
     } finally { loading = false; }
   };
   const changeCode = async code => {
