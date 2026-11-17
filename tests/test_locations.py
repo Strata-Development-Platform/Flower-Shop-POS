@@ -1566,19 +1566,22 @@ class LocationTest(unittest.TestCase):
                          "Updated recipient\n22 New Road")
 
     def test_fsn_connection_test_uses_server_token_and_admin_access(self):
-        import json
+        from urllib.parse import parse_qs
         from app import fsn
 
         cashier, _, _ = self.add_staff("fsn-counter", [(1,"sales")])
         self.get(cashier, "/api/settings/fsn", 403)
-        self.post(cashier, "/api/settings", {"fsn_enabled":True}, 403)
+        self.post(cashier, "/api/settings", {"fsn_enabled": True, "fsn_environment": "production"}, 403)
         self.post(cashier, "/api/settings/fsn/test", {}, 403)
-        with patch.dict(os.environ, {"POS_FSN_API_TOKEN":"", "POS_FSN_ENVIRONMENT":"development"}):
+        with patch.dict(os.environ, {"POS_FSN_API_TOKEN": "", "POS_FSN_ENVIRONMENT": "development",
+                                     "POS_FSN_DEVELOPMENT_API_TOKEN": ""}):
             self.assertFalse(self.get(self.owner, "/api/settings/fsn")["configured"])
             self.post(self.owner, "/api/settings/fsn/test", {}, 409)
-        with patch.dict(os.environ, {"POS_FSN_API_TOKEN":"fixture-token", "POS_FSN_ENVIRONMENT":"development"}):
+        with patch.dict(os.environ, {"POS_FSN_API_TOKEN": "fixture-token", "POS_FSN_ENVIRONMENT": "development",
+                                     "POS_FSN_DEVELOPMENT_API_TOKEN": "", "POS_FSN_PRODUCTION_API_TOKEN": ""}):
             settings = self.get(self.owner, "/api/settings/fsn")
-            self.assertEqual(settings, {"enabled":False,"configured":True,"environment":"development"})
+            self.assertEqual(settings, {"enabled": False, "configured": True, "environment": "development",
+                                        "environment_override": ""})
             client = fsn.Client.from_environment(self.main.get_db)
             with patch.object(fsn, "HTTPSConnection") as connector:
                 self.assertIn("disabled", self.post(self.owner, "/api/settings/fsn/test", {}, 409)["error"])
@@ -1589,12 +1592,19 @@ class LocationTest(unittest.TestCase):
                 connection = connector.return_value
                 response = connection.getresponse.return_value
                 response.status = 200
-                response.read.return_value = b'{"valid":true}'
+                response.read.return_value = b'{"active":true}'
                 self.assertTrue(self.post(self.owner, "/api/settings/fsn/test", {})["ok"])
                 connector.assert_called_once_with("dev-api.flowershopnetwork.com", timeout=10)
                 args, kwargs = connection.request.call_args
-                self.assertEqual(args, ("POST","/api/API/Token.apiCheck"))
-                self.assertEqual(json.loads(kwargs["body"]), {"__token":"fixture-token"})
+                self.assertEqual(args, ("POST", "/api/API/Token.apiCheck"))
+                self.assertEqual(kwargs["headers"]["Content-Type"], "application/x-www-form-urlencoded; charset=UTF-8")
+                self.assertEqual(parse_qs(kwargs["body"]), {b"__token": [b"fixture-token"]})
+                client.request("RelayOrder.apiGetOrder", {"orderId": "A & B", "notes[0]": "Café"})
+                _, kwargs = connection.request.call_args
+                self.assertEqual(kwargs["body"], b"orderId=A+%26+B&notes%5B0%5D=Caf%C3%A9&__token=fixture-token")
+                for invalid in (b'{"valid":true}', b'{"active":false}', b'{"active":1}'):
+                    response.read.return_value = invalid
+                    self.post(self.owner, "/api/settings/fsn/test", {}, 502)
                 response.read.return_value = b'{"exception":{"message":"do not show fixture-token"}}'
                 failure = self.post(self.owner, "/api/settings/fsn/test", {}, 502)
                 self.assertNotIn("fixture-token", failure["error"])
@@ -1607,6 +1617,35 @@ class LocationTest(unittest.TestCase):
                 with self.assertRaisesRegex(fsn.ConfigurationError, "disabled"):
                     client.request("RelayOrder.apiSendOrder", {"recipient": "fixture"})
                 connector.assert_not_called()
+
+    def test_fsn_environment_selection_keeps_development_and_production_tokens_separate(self):
+        from app import fsn
+
+        configured = {"POS_FSN_API_TOKEN": "legacy-development", "POS_FSN_ENVIRONMENT": "development",
+                      "POS_FSN_DEVELOPMENT_API_TOKEN": "", "POS_FSN_PRODUCTION_API_TOKEN": ""}
+        with patch.dict(os.environ, configured), patch.object(fsn, "HTTPSConnection") as connector:
+            self.post(self.owner, "/api/settings", {"fsn_environment": "invalid"}, 400)
+            self.post(self.owner, "/api/settings", {"fsn_enabled": True, "fsn_environment": "production"})
+            settings = self.get(self.owner, "/api/settings/fsn")
+            self.assertEqual(settings["environment"], "production")
+            self.assertEqual(settings["environment_override"], "production")
+            self.assertFalse(settings["configured"])
+            self.post(self.owner, "/api/settings/fsn/test", {}, 409)
+            connector.assert_not_called()
+
+            with patch.dict(os.environ, {"POS_FSN_PRODUCTION_API_TOKEN": "production+fixture"}):
+                response = connector.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = b'{"active":true}'
+                self.assertTrue(self.get(self.owner, "/api/settings/fsn")["configured"])
+                self.assertEqual(self.post(self.owner, "/api/settings/fsn/test", {})["environment"], "production")
+                connector.assert_called_once_with("api.flowershopnetwork.com", timeout=10)
+                self.assertEqual(connector.return_value.request.call_args.kwargs["body"],
+                                 b"__token=production%2Bfixture")
+
+            self.post(self.owner, "/api/settings", {"fsn_environment": ""})
+            self.assertEqual(self.get(self.owner, "/api/settings/fsn")["environment"], "development")
+            self.assertEqual(fsn.Client.from_environment(self.main.get_db).token, "legacy-development")
 
     def test_guest_receivable_accepts_account_payment_and_retry(self):
         from app import customer_accounts, financials

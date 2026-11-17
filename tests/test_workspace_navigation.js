@@ -5,14 +5,17 @@ const test = require("node:test");
 const vm = require("node:vm");
 
 const source = readFileSync(path.join(__dirname, "../app/static/app.js"), "utf8");
+const shell = readFileSync(path.join(__dirname, "../app/static/index.html"), "utf8");
 
 function loadApp() {
-  const view = {innerHTML: "", focus() {}};
+  const view = {innerHTML: "", focus() {}, querySelectorAll: () => []};
   const control = {addEventListener() {}};
+  const fsnControls = new Map(["settings", "enabled", "environment", "save", "status", "test"].map(key =>
+    [`#fsn-${key}`, {isConnected: true}]));
   const context = vm.createContext({
     document: {
       addEventListener() {},
-      querySelector: selector => selector === "#view" ? view : control,
+      querySelector: selector => selector === "#view" ? view : fsnControls.get(selector) || control,
     },
     startStaffWorkspace: async () => {},
     terminalPrint: {start() {}},
@@ -24,7 +27,7 @@ function loadApp() {
   vm.runInContext(source, context, {filename: "app.js"});
   context.renderToday = () => { view.innerHTML = "Today dashboard"; };
   context.renderNewOrder = () => { view.innerHTML = "Take Order"; };
-  return {context, view};
+  return {context, view, fsnControls};
 }
 
 test("a missing delivery history script only affects Delivery Log", async () => {
@@ -58,4 +61,27 @@ test("workspace navigation handles synchronous and asynchronous renderer errors"
 
   await context.show("today");
   assert.equal(view.innerHTML, "Today dashboard");
+});
+
+test("FSN settings appear under Administration → Wire Services", async () => {
+  const {context, view, fsnControls} = loadApp();
+  context.jget = async url => url === "/api/settings/fsn"
+    ? {enabled: true, configured: true, environment: "development", environment_override: ""} : [];
+  context.pageHeading = title => `<h1>${title}</h1>`;
+
+  assert.match(shell, /id="admin-options"[^>]*>[\s\S]*?data-tab="wire-services">Wire Services<\/button>/);
+  await context.show("settings");
+  assert.match(view.innerHTML, /<h1>Settings<\/h1>/);
+  assert.doesNotMatch(view.innerHTML, /id="fsn-settings"/);
+
+  await context.show("wire-services");
+
+  assert.match(view.innerHTML, /<h1>Wire Services<\/h1>/);
+  assert.match(view.innerHTML, /<summary>FSN<\/summary>\s*<form id="fsn-settings">/);
+  const testButton = fsnControls.get("#fsn-test");
+  const environment = fsnControls.get("#fsn-environment");
+  assert.equal(testButton.disabled, false);
+  environment.value = "production";
+  environment.onchange();
+  assert.equal(testButton.disabled, true);
 });

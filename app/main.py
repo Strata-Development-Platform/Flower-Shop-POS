@@ -149,7 +149,8 @@ CHECKOUT_SETTINGS = {
 SETTING_DEFAULTS = {**CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ticket.SETTINGS,
                     **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS,
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
-                    fsn.SETTING: ("0", "Enable Flower Shop Network", "bool")}
+                    fsn.SETTING: ("0", "Enable Flower Shop Network", "bool"),
+                    fsn.ENVIRONMENT_SETTING: ("", "Flower Shop Network environment", "text")}
 
 _PRINT_VIEWS = ("invoice", "workorder", "ticket")
 _CSS_INLINE = None
@@ -2196,6 +2197,8 @@ async def api_settings_set(request: Request):
         for key in ("tax_delivery", "credit_card_fee_enabled", "receipt_cut", "smtp_enabled", "delivery_distance_enabled", fsn.SETTING):
             if key in body:
                 body[key] = order_pricing.checkbox(body[key])
+        if fsn.ENVIRONMENT_SETTING in body:
+            body[fsn.ENVIRONMENT_SETTING] = fsn.validate_environment(body[fsn.ENVIRONMENT_SETTING])
         if "tax_rate" in body:
             body["tax_rate"] = format(order_pricing.rate(body["tax_rate"], "Shop sales tax rate"), "f")
         if "credit_card_fee_rate" in body:

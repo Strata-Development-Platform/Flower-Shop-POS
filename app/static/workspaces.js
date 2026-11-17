@@ -8,6 +8,7 @@ const WORKSPACES = {
   customers: ["garden", "Shop", "Customers"],
   catalog: ["garden", "Shop", "Catalog"],
   settings: ["garden", "Administration", "Settings"],
+  "wire-services": ["garden", "Administration", "Wire Services"],
   new: ["counter", "Counter", "Take Order"],
   deliveries: ["dispatch", "Deliveries", "Delivery board"],
   pipeline: ["events", "Events", "Pipeline"],
