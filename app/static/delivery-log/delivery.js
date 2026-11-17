@@ -4,9 +4,11 @@ const byId = id => document.getElementById(id);
 const form = byId("sign-in");
 const view = byId("driver-view");
 const dialog = byId("proof");
+const dayInput = byId("delivery-day");
 const signature = byId("signature");
 const ink = signature.getContext("2d");
 let activeStop, drawing, signed = false, previewURL, stopRequest = 0;
+let displayedDay = "", displayedStops = "";
 let locationEnabled = false, watch, shareKey, latestPosition, heartbeat, locationVersion = 0, sendingLocation = false;
 const positionOptions = {enableHighAccuracy: true, maximumAge: 0, timeout: 12000};
 
@@ -44,15 +46,20 @@ function mapLink(address) {
   return link;
 }
 
+const dayLabel = new Intl.DateTimeFormat("en-US", {dateStyle: "full", timeZone: "UTC"});
+const clockLabel = new Intl.DateTimeFormat("en-US", {timeStyle: "short", timeZone: "UTC"});
+
 function stopCard(stop) {
   const card = node("article", "", "panel stop");
   const delivered = stop.outcome === "delivered";
-  const date = stop.delivery_date && new Intl.DateTimeFormat("en-US", {dateStyle:"medium",timeZone:"UTC"})
-    .format(new Date(stop.delivery_date + "T12:00:00Z"));
-  card.append(node("p", "Order #" + stop.increment_id + (date ? " · " + date : ""), "muted"),
+  const clock = stop.scheduled_time && clockLabel.format(new Date("2000-01-01T" + stop.scheduled_time + ":00Z"));
+  const orderLabel = ["Order #" + stop.increment_id, clock, stop.location_name].filter(Boolean).join(" · ");
+  const status = delivered ? ["Delivered", stop.delivered_by, stop.delivered_local].filter(Boolean).join(" · ")
+    : stop.outcome === "attempted" ? "Delivery attempted" : "Pending delivery";
+  card.append(node("p", orderLabel, "muted"),
     node("h3", stop.recipient || "Recipient unavailable"),
     node("address", stop.address || "Address unavailable"),
-    node("p", delivered ? "Delivered" : stop.outcome === "attempted" ? "Delivery attempted" : "Assigned", "status"));
+    node("p", status, "status"));
   if (stop.delivery_instructions) card.append(node("p", stop.delivery_instructions, "instructions"));
   if (delivered && stop.note) card.append(node("p", stop.note, "instructions"));
   if (delivered && stop.actual_miles != null) card.append(node("p", `${stop.actual_miles} mi reported`));
@@ -73,23 +80,46 @@ function loggedOut() {
   locationEnabled = false;
   pauseLocation("Location sharing is off.");
   dialog.close();
-  byId("stops").replaceChildren();
+  byId("pending-stops").replaceChildren();
+  byId("delivered-stops").replaceChildren();
+  byId("day-label").textContent = "";
+  dayInput.value = displayedDay = "";
+  displayedStops = "";
   byId("driver-name").textContent = "";
   view.hidden = true;
   form.hidden = false;
 }
 
-async function refreshStops() {
+function renderStops(id, stops, empty) {
+  byId(id).replaceChildren(...(stops.length ? stops.map(stopCard) : [node("p", empty, "panel muted")]));
+}
+
+async function refreshStops({keepMessage = false} = {}) {
   const request = ++stopRequest;
+  const day = dayInput.value;
+  if (day !== displayedDay) {
+    byId("stops").hidden = true;
+    byId("day-label").textContent = "";
+    message("Loading deliveries…");
+  }
   try {
-    const data = await api("stops");
+    const data = await api("stops" + (day ? "?date=" + encodeURIComponent(day) : ""));
     if (request !== stopRequest) return;
     form.hidden = true;
     view.hidden = false;
     byId("driver-name").textContent = data.name;
-    byId("stops").replaceChildren(...(data.rows.length ? data.rows.map(stopCard) :
-      [node("p", "No stops assigned.", "panel muted")]));
-    message();
+    displayedDay = dayInput.value = data.date;
+    const label = dayLabel.format(new Date(data.date + "T12:00:00Z"));
+    const heading = data.date === data.today ? "Today · " + label : label;
+    if (byId("day-label").textContent !== heading) byId("day-label").textContent = heading;
+    const rows = JSON.stringify(data.rows);
+    if (rows !== displayedStops) {
+      displayedStops = rows;
+      renderStops("pending-stops", data.rows.filter(stop => stop.outcome !== "delivered"), "No pending deliveries for this date.");
+      renderStops("delivered-stops", data.rows.filter(stop => stop.outcome === "delivered"), "No completed deliveries for this date.");
+    }
+    byId("stops").hidden = false;
+    if (!keepMessage || day !== data.date) message();
   } catch (error) {
     if (request !== stopRequest) return;
     if (error.status === 401) {
@@ -113,7 +143,23 @@ form.onsubmit = async event => {
     submit.disabled = false;
   }
 };
-byId("refresh").onclick = refreshStops;
+function moveDay(delta) {
+  const date = dayInput.valueAsDate;
+  if (date) {
+    date.setUTCDate(date.getUTCDate() + delta);
+    dayInput.valueAsDate = date;
+  }
+  refreshStops();
+}
+
+dayInput.onchange = () => refreshStops();
+byId("previous-day").onclick = () => moveDay(-1);
+byId("next-day").onclick = () => moveDay(1);
+byId("today").onclick = () => {
+  dayInput.value = "";
+  refreshStops();
+};
+byId("refresh").onclick = () => refreshStops();
 byId("sign-out").onclick = async () => {
   locationEnabled = false;
   pauseLocation("Location sharing is off.");
@@ -175,6 +221,7 @@ function clearPreview() {
   previewURL = null;
   byId("photo-preview").removeAttribute("src");
   byId("photo-preview").hidden = true;
+  byId("remove-photo").hidden = true;
 }
 
 byId("proof-photo").onchange = () => {
@@ -184,10 +231,18 @@ byId("proof-photo").onchange = () => {
     previewURL = URL.createObjectURL(file);
     byId("photo-preview").src = previewURL;
     byId("photo-preview").hidden = false;
+    byId("remove-photo").hidden = false;
   }
 };
 byId("photo-preview").onerror = () => { byId("photo-preview").hidden = true; };
-dialog.addEventListener("close", clearPreview);
+byId("remove-photo").onclick = () => {
+  byId("proof-photo").value = "";
+  clearPreview();
+};
+dialog.addEventListener("close", () => {
+  clearPreview();
+  if (!view.hidden) refreshStops({keepMessage: true});
+});
 dialog.addEventListener("cancel", event => {
   if (byId("save-proof").disabled) event.preventDefault();
 });
@@ -223,13 +278,12 @@ byId("complete").onsubmit = async event => {
   byId("proof-error").textContent = "";
   try {
     const photo = await photoData(byId("proof-photo").files[0]);
-    const data = {recipient: byId("proof-name").value.trim(), note: byId("proof-note").value.trim(), photo,
+    const data = {date: activeStop.delivery_date, recipient: byId("proof-name").value.trim(), note: byId("proof-note").value.trim(), photo,
       actual_miles: byId("proof-miles").value,
       signature: signed ? signature.toDataURL("image/png").split(",")[1] : null};
-    await api("stops/" + activeStop.entity_id + "/delivered", data);
+    const result = await api("stops/" + activeStop.entity_id + "/delivered", data);
     dialog.close();
-    await refreshStops();
-    message("Delivery recorded.");
+    message(result.already_delivered ? "This stop was already marked delivered." : "Delivery recorded.");
   } catch (error) {
     byId("proof-error").textContent = error.message;
   } finally {
@@ -315,12 +369,14 @@ byId("share").onclick = () => {
   else pauseLocation("Location sharing is off.");
 };
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && !view.hidden && !dialog.open) refreshStops({keepMessage: true});
   if (!locationEnabled) return;
   if (document.hidden) pauseLocation("Location sharing paused while the app is in the background.");
   else startLocation();
 });
 window.addEventListener("pagehide", () => pauseLocation("Location sharing paused."));
 window.addEventListener("pageshow", event => {
+  if (event.persisted && !view.hidden && !dialog.open) refreshStops({keepMessage: true});
   if (event.persisted && locationEnabled && !document.hidden) startLocation();
 });
 
@@ -340,4 +396,7 @@ window.addEventListener("appinstalled", () => {
   byId("install").hidden = byId("install-help").hidden = true;
 });
 if (window.matchMedia("(display-mode: standalone)").matches || navigator.standalone) byId("install-help").hidden = true;
+setInterval(() => {
+  if (!document.hidden && !view.hidden && !dialog.open) refreshStops({keepMessage: true});
+}, 30000);
 refreshStops();

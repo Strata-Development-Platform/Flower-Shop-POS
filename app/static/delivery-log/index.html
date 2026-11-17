@@ -20,7 +20,7 @@
       <h2>Driver sign-in</h2>
       <label for="code">Your delivery code</label>
       <input id="code" name="code" type="password" maxlength="32" required autocomplete="off" autocapitalize="none" spellcheck="false">
-      <button type="submit">Open my stops</button>
+      <button type="submit">Open Delivery Log</button>
     </form>
     <div id="driver-view" hidden>
       <section class="panel location">
@@ -28,8 +28,26 @@
         <button id="share" type="button" class="secondary">Share location</button>
         <p class="muted">Keep this screen open to send location updates to the shop.</p>
       </section>
-      <div class="toolbar"><h2>Assigned stops</h2><button id="refresh" type="button" class="secondary">Refresh</button></div>
-      <div id="stops"></div>
+      <section class="panel" aria-labelledby="schedule-title">
+        <h2 id="schedule-title">Delivery schedule</h2>
+        <label for="delivery-day">Delivery date</label>
+        <input id="delivery-day" type="date">
+        <div class="toolbar schedule-actions">
+          <button id="previous-day" type="button" class="secondary">Previous day</button>
+          <button id="today" type="button" class="secondary">Today</button>
+          <button id="next-day" type="button" class="secondary">Next day</button>
+          <button id="refresh" type="button" class="secondary">Refresh</button>
+        </div>
+        <p id="day-label" class="muted" role="status"></p>
+      </section>
+      <div id="stops">
+        <section class="stop-group" aria-labelledby="pending-title">
+          <h2 id="pending-title">To deliver</h2><div id="pending-stops"></div>
+        </section>
+        <section class="stop-group" aria-labelledby="delivered-title">
+          <h2 id="delivered-title">Delivered</h2><div id="delivered-stops"></div>
+        </section>
+      </div>
       <button id="sign-out" type="button" class="secondary">Sign out</button>
     </div>
     <details id="install-help" class="panel">
@@ -39,14 +57,15 @@
     </details>
   </main>
   <!-- site-credits -->
-  <dialog id="proof">
+  <dialog id="proof" aria-labelledby="proof-title">
     <form id="complete">
-      <h2>Mark delivered</h2><p id="proof-stop" class="muted"></p>
+      <h2 id="proof-title">Mark delivered</h2><p id="proof-stop" class="muted"></p>
       <label for="proof-name">Received by <span>(optional)</span></label>
       <input id="proof-name" maxlength="120" autocomplete="off">
       <label for="proof-photo">Delivery photo <span>(optional)</span></label>
       <input id="proof-photo" type="file" accept="image/*" capture="environment">
       <img id="photo-preview" alt="Selected delivery photo" hidden>
+      <button id="remove-photo" type="button" class="secondary" hidden>Remove photo</button>
       <label for="proof-note">Delivery note <span>(optional)</span></label>
       <textarea id="proof-note" rows="2" maxlength="500"></textarea>
       <label for="proof-miles">Actual miles for this delivery <span>(optional)</span></label>
@@ -59,7 +78,7 @@
       <p id="proof-error" role="alert"></p>
       <div class="toolbar">
         <button id="cancel-proof" type="button" class="secondary">Cancel</button>
-        <button id="save-proof" type="submit">Save delivery</button>
+        <button id="save-proof" type="submit">Mark delivered</button>
       </div>
     </form>
   </dialog>

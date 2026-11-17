@@ -886,7 +886,8 @@ class LocationTest(unittest.TestCase):
         self.assertIn("Secure", response.headers["set-cookie"])
         self.assertIn("Path=/delivery-log", response.headers["set-cookie"])
         self.assertEqual(phone.get("/api/orders").status_code, 303)
-        stops = self.get(phone, root + "/stops")["rows"]
+        schedule = root + "/stops?date=2026-11-13"
+        stops = self.get(phone, schedule)["rows"]
         self.assertEqual([row["entity_id"] for row in stops], [1])
         self.assertEqual(stops[0]["address"], "55 Venue Avenue\nExample, SC 29115")
         self.assertNotIn("customer_email", stops[0])
@@ -894,7 +895,7 @@ class LocationTest(unittest.TestCase):
         self.post(phone, root + "/stops/1/delivered", {"photo": "invalid"}, 400)
         for invalid in (-1, "NaN", "1.001", True):
             self.post(phone, root + "/stops/1/delivered", {"actual_miles": invalid}, 400)
-        self.assertEqual(self.get(phone, root + "/stops")["rows"][0]["outcome"], "assigned")
+        self.assertEqual(self.get(phone, schedule)["rows"][0]["outcome"], "assigned")
         image = BytesIO()
         Image.new("RGB", (20, 16), "red").save(image, format="PNG")
         encoded = base64.b64encode(image.getvalue()).decode()
@@ -903,7 +904,7 @@ class LocationTest(unittest.TestCase):
         self.post(phone, root + "/stops/1/delivered", proof)
         self.assertTrue(self.post(phone, root + "/stops/1/delivered", {**proof, "actual_miles": "15"})["already_delivered"])
         self.assertEqual(self.get(self.owner, "/api/order/1")["detail_status"], "Taken/Delivered")
-        stop = self.get(phone, root + "/stops")["rows"][0]
+        stop = self.get(phone, schedule)["rows"][0]
         self.assertEqual((stop["outcome"], stop["actual_miles"]), ("delivered", 13.75))
         report = self.get(self.owner, "/api/reports/mileage?from=2026-11-13&to=2026-11-13")["rows"]
         self.assertEqual([(row["entity_id"], row["estimated_round_trip_miles"], row["actual_miles"], row["reported_by"])
@@ -934,6 +935,90 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(self.owner.put(code_route, json={"code": None}).status_code, 200)
         self.get(phone, root + "/stops", 401)
         self.assertEqual(len(self.get(self.owner, admin)["deliveries"]), 1)
+
+    def test_shared_delivery_schedule_respects_location_and_posts_only_first_completion(self):
+        import base64
+        from concurrent.futures import ThreadPoolExecutor
+        from datetime import datetime, timezone
+        from io import BytesIO
+        from PIL import Image
+
+        class ShopClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                instant = datetime(2026, 11, 14, 1, 30, tzinfo=timezone.utc)
+                return instant.astimezone(tz)
+
+        root, admin, day = "/delivery-log/api", "/api/admin/delivery-log", "2026-11-13"
+        sessions = []
+        for name, code in (("shared-driver-a", "ShareCode1"), ("shared-driver-b", "ShareCode2")):
+            _, driver_id, _ = self.add_staff(name, [(1, "driver")])
+            self.assertEqual(self.owner.put(f"{admin}/codes/{driver_id}", json={"code": code}).status_code, 200)
+            phone = self.client()
+            self.post(phone, root + "/session", {"code": code})
+            sessions.append((phone, driver_id, name))
+
+        with self.main.get_rw() as con:
+            con.execute("""UPDATE orders SET delivery_date='2026-11-14T01:30:00Z',
+                order_type='Phone / Delivery',detail_status='Ready for Delivery',shipping_name='Taylor Example',
+                shipping_addr_raw='55 Venue Avenue,Example,SC,29115' WHERE entity_id=1""")
+            con.executemany("""INSERT INTO orders(entity_id,increment_id,delivery_date,order_type,
+                detail_status,is_draft,fulfillment_location_id) VALUES (?,?,?,?,?,?,?)""", [
+                (2, "502", day, "Phone / Delivery", "In Progress", 0, 1),
+                (3, "503", day, "Phone / Delivery", "Ready for Delivery", 0, self.branch),
+                (4, "504", day, "In-Store Pickup", "In Progress", 0, 1),
+                (5, "505", day, "Phone / Delivery", "Canceled", 0, 1),
+                (6, "506", day, "Phone / Delivery", "In Progress", 1, 1),
+                (7, "507", "2026-11-14", "Phone / Delivery", "In Progress", 0, 1),
+                (8, "508", day, "Phone / Delivery", "Taken/Delivered", 0, 1),
+            ])
+            con.execute("INSERT INTO delivery_assignments(entity_id,driver_id,updated_at) VALUES (1,?,?)",
+                        (sessions[1][1], self.main.now_iso()))
+
+        for phone, _, _ in sessions:
+            with patch("app.delivery_log.datetime", ShopClock):
+                default = self.get(phone, root + "/stops")
+            self.assertEqual((default["date"], default["today"]), (day, day))
+            self.assertEqual([row["entity_id"] for row in default["rows"]], [1, 2, 8])
+            self.assertEqual(default["rows"][0]["scheduled_time"], "20:30")
+            self.assertEqual(default["rows"][1]["outcome"], "pending")
+            self.assertEqual(default["rows"][2]["outcome"], "delivered")
+            self.assertEqual([row["entity_id"] for row in self.get(phone, root + "/stops?date=2026-11-14")["rows"]], [7])
+            self.get(phone, root + "/stops?date=2026-11-31", 400)
+            for blocked in (3, 4, 5, 6):
+                self.post(phone, f"{root}/stops/{blocked}/delivered", {"date": day}, 404)
+        phone_a, phone_b = (session[0] for session in sessions)
+        self.post(phone_a, root + "/stops/7/delivered", {"date": day}, 409)
+        self.post(phone_a, root + "/stops/1/delivered", {"date": day, "note": "Delivered by another authorized driver."})
+        self.assertEqual(self.get(self.owner, "/api/order/1")["delivery_completion"]["driver"], sessions[0][2])
+
+        image = BytesIO()
+        Image.new("RGB", (20, 16), "red").save(image, format="PNG")
+        photo = base64.b64encode(image.getvalue()).decode()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            submissions = [pool.submit(self.post, phone, root + "/stops/2/delivered",
+                                       {"date": day, "recipient": name, "actual_miles": 6, "photo": photo})
+                           for phone, _, name in sessions]
+            results = [future.result() for future in submissions]
+        self.assertEqual(sum(result.get("already_delivered", False) for result in results), 1)
+        winner = next(session for session, result in zip(sessions, results) if not result.get("already_delivered"))
+        retry = self.post(phone_b, root + "/stops/2/delivered", {"date": day, "recipient": "Replacement", "actual_miles": 9})
+        self.assertTrue(retry["already_delivered"])
+        for phone, _, _ in sessions:
+            stop = next(row for row in self.get(phone, root + "/stops?date=" + day)["rows"] if row["entity_id"] == 2)
+            self.assertEqual((stop["outcome"], stop["delivered_by"], stop["actual_miles"]), ("delivered", winner[2], 6))
+            self.assertTrue(stop["delivered_local"])
+        delivery = self.get(self.owner, "/api/order/2")["delivery_completion"]
+        self.assertEqual((delivery["driver"], delivery["recipient"], delivery["has_photo"], delivery["has_signature"]),
+                         (winner[2], winner[2], 1, 0))
+        office, _, _ = self.add_staff("delivery-office", [(1, "sales")])
+        other_office, _, _ = self.add_staff("delivery-west-office", [(self.branch, "sales")])
+        self.assertEqual(office.get("/api/order/2/delivery-proof/photo").headers["content-type"], "image/jpeg")
+        self.assertEqual(office.get("/api/order/2/delivery-proof/signature").status_code, 404)
+        self.assertEqual(other_office.get("/api/order/2/delivery-proof/photo").status_code, 403)
+        self.assertEqual(phone_a.get("/api/order/2/delivery-proof/photo").status_code, 303)
+        with self.main.get_db() as con:
+            self.assertEqual(con.execute("SELECT count(*) FROM delivery_log_proof WHERE entity_id=2").fetchone()[0], 1)
 
     def test_mobile_delivery_code_rate_limit_and_https(self):
         root = "/delivery-log/api"

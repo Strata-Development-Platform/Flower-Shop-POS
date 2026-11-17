@@ -1019,6 +1019,11 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   const due = cancelled ? "" : money(financial?.due);
   const canEditDesign = !o.removed && permissions("production") &&
     (o.fulfillment_location_id === activeStaff.location || activeStaff.admin);
+  const completion = o.delivery_completion;
+  const proof = completion ? [["photo", "Delivery photo"], ["signature", "Signature"]]
+    .filter(([kind]) => completion["has_" + kind])
+    .map(([kind, label]) => `<a class="btn secondary" target="_blank" rel="noopener"
+      href="/api/order/${encodeURIComponent(eid)}/delivery-proof/${kind}">${label}</a>`).join("") : "";
   $("#view").innerHTML = `
     <div class="order-detail-header">
       <button id="back" type="button" class="text-button">‹ Back</button>
@@ -1080,6 +1085,14 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
         </form>` : ""}
         ${orderText(o.delivery_instructions, "delivery_instructions", "No instructions recorded")}</section>
     </div>
+    ${completion ? `<section aria-labelledby="order-delivery-proof-title">
+      <h3 id="order-delivery-proof-title">Delivery completion</h3>
+      <p><strong>${esc(completion.driver)}</strong> · ${esc(completion.delivered_local)}</p>
+      ${completion.recipient ? `<p>Received by ${esc(completion.recipient)}</p>` : ""}
+      ${completion.actual_miles != null ? `<p>${esc(completion.actual_miles)} mi reported</p>` : ""}
+      ${completion.note ? `<p class="contact-lines">${esc(completion.note)}</p>` : ""}
+      ${proof ? `<div class="bar">${proof}</div>` : '<p class="sub">No photo or signature attached.</p>'}
+    </section>` : ""}
     <section><h3>Order ticket cards</h3>
       <div class="cols">
         <div><label for="edit-ack">Center · Sympathy acknowledgment</label>

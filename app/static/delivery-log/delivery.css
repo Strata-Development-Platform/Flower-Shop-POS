@@ -17,6 +17,10 @@ main { width: 100%; max-width: 720px; margin: 0 auto; padding: .9rem 1rem max(1r
 .stop address, .stop h3, .stop .instructions { white-space: pre-line; overflow-wrap: anywhere; }
 .stop address { font-style: normal; margin: .35rem 0; }
 .stop p { margin: .35rem 0; }
+.stop-group { margin-bottom: 1rem; }
+.stop-group h2 { margin-bottom: .55rem; }
+.schedule-actions { justify-content: start; }
+.schedule-actions button { flex: 1 1 auto; }
 .status { color: #21583e; font-weight: 650; }
 .toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .55rem; margin: .55rem 0; }
 .location { display: grid; grid-template-columns: 1fr auto; align-items: start; gap: .65rem; }
@@ -38,3 +42,4 @@ dialog::backdrop { background: #14291f8c; }
 #signature-box { margin: .75rem 0; }
 #signature { display: block; width: 100%; aspect-ratio: 750 / 270; border: 1px solid #a7bbad; border-radius: 7px; background: #fff; touch-action: none; margin: .5rem 0; }
 #photo-preview { display: block; width: auto; max-width: 100%; max-height: 160px; margin-top: .5rem; border-radius: 7px; }
+#remove-photo { margin-top: .5rem; }

@@ -150,6 +150,7 @@ async function startStaffWorkspace() {
   $("#current-staff").textContent = activeStaff.name;
   if (typeof bindTimeclockTerminal === "function") bindTimeclockTerminal();
   for (const button of $$("[data-tab]")) button.hidden = !mayOpen(button.dataset.tab);
+  $("#driver-delivery-log").hidden = !permissions("drive");
   for (const group of $$("#tabs > .nav-group:not(#nav-admin)")) {
     group.hidden = !group.querySelector("[data-tab]:not([hidden])");
   }
@@ -334,7 +335,7 @@ async function renderProduction() {
 async function renderDriverStops() {
   const {rows} = await jget("/api/driver/stops");
   if (state.tab !== "driver-stops") return;
-  $("#view").innerHTML = `${pageHeading("My delivery stops")}${rows.map(row => `<section class="panel" data-driver-stop="${row.entity_id}">
+  $("#view").innerHTML = `${pageHeading("My delivery stops", "", '<a class="btn primary" href="/delivery-log">Open shared Delivery Log</a>')}${rows.map(row => `<section class="panel" data-driver-stop="${row.entity_id}">
     <h2 class="contact-lines">${esc(row.recipient_name || row.shipping_name || row.increment_id)}</h2>
     <p>${esc(dateLabel(row.delivery_date, "short"))} · ${statusBadge({delivered:"Delivered", attempted:"Attempted", assigned:"Assigned"}[row.outcome] || row.outcome)}</p>
     <address class="contact-lines">${esc(row.display_address || row.shipping_addr_raw || "Address needed")}</address>${row.phone ? `<p><a href="tel:${esc(row.phone.replace(/[^+0-9]/g, ""))}">${esc(row.phone)}</a></p>` : ""}

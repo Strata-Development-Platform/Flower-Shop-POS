@@ -6,7 +6,7 @@ SESSION_TTL = 30 * 60
 
 READ_PATHS = re.compile(
     r"/(?:|login|api/(?:staff/session|settings|orders|filters|search|catalog|categories|"
-    r"catalog/by-category|order/-?\d+(?:/prints|/audit)?|customers|customer/-?\d+|customer-account|"
+    r"catalog/by-category|order/-?\d+(?:/prints|/audit|/delivery-proof/(?:photo|signature))?|customers|customer/-?\d+|customer-account|"
     r"deliveries(?:/summary)?|dispatch/drivers|production|collections|reports/[a-z-]+|"
     r"proposals|proposal/-?\d+(?:/sections|/payments)?|standing-orders(?:/due)?)|"
     r"print/(?:-?\d+/(?:invoice|workorder|ticket|receipt)|accounts/[^/]+/receivables|"

@@ -391,7 +391,10 @@ def install(pos):
             if not con.execute("""SELECT 1 FROM staff_locations g JOIN staff_accounts a ON a.id=g.staff_id
                 WHERE a.active AND g.staff_id=? AND g.location_id=? AND g.grant_name='driver'""", (driver, order["location"])).fetchone():
                 return error("Choose an active driver at the fulfillment location.")
-            old = con.execute("SELECT driver_id FROM delivery_assignments WHERE entity_id=?", (eid,)).fetchone()
+            old = con.execute("SELECT driver_id,outcome FROM delivery_assignments WHERE entity_id=?", (eid,)).fetchone()
+            if (old and old["outcome"] == "delivered") or con.execute(
+                    "SELECT 1 FROM delivery_log_proof WHERE entity_id=?", (eid,)).fetchone():
+                return error("This stop has already been delivered.", 409)
             con.execute("""INSERT INTO delivery_assignments(entity_id,driver_id,updated_at) VALUES(?,?,?)
                 ON CONFLICT(entity_id) DO UPDATE SET driver_id=excluded.driver_id, outcome='assigned',note=NULL,
                 actual_miles=NULL,updated_at=excluded.updated_at""",

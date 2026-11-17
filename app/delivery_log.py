@@ -3,13 +3,14 @@
 import base64
 import binascii
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import hmac
 from io import BytesIO
 import math
 import re
 import secrets
 import time
+from zoneinfo import ZoneInfo
 
 from fastapi import Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -17,10 +18,10 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import delivery_routing, financials, print_contacts, staff
+    from . import delivery_routing, financials, local_time, order_refunds, print_contacts, staff
     from .request_payloads import json_object
 else:
-    import delivery_routing, financials, print_contacts, staff
+    import delivery_routing, financials, local_time, order_refunds, print_contacts, staff
     from request_payloads import json_object
 
 
@@ -52,13 +53,9 @@ ACTIVE_DRIVER = """a.active = 1 AND EXISTS (
     SELECT 1 FROM staff_locations g JOIN locations l ON l.id=g.location_id
     WHERE g.staff_id=a.id AND g.grant_name='driver' AND l.active=1)"""
 
-DRIVER_STOPS = """FROM delivery_assignments d
-    JOIN orders o ON o.entity_id=d.entity_id
-    JOIN staff_locations g ON g.staff_id=d.driver_id AND g.location_id=coalesce(o.fulfillment_location_id,1)
-        AND g.grant_name='driver'
-    JOIN locations l ON l.id=g.location_id AND l.active=1
-    WHERE d.driver_id=? AND NOT o.is_draft AND lower({status}) NOT IN ('cancelled','canceled','void','voided')
-      AND (d.outcome='delivered' OR lower({status}) NOT IN ('taken/delivered','delivered','completed'))"""
+COMPLETED = """(p.entity_id IS NOT NULL OR d.outcome='delivered'
+    OR lower(trim({status})) IN ('taken/delivered','delivered','completed'))"""
+SCHEDULE_DAY = "coalesce(delivery_local_day(o.delivery_date,l.id),delivery_local_day(o.delivery_date_disp,l.id))"
 
 
 def migrate(con):
@@ -107,12 +104,75 @@ def proof_image(value, *, signature=False):
         raise ValueError(f"Upload a valid {label} image.") from None
 
 
-def stop_view(row):
+def scheduled_delivery(raw, zone):
+    value = str(raw or "").strip()
+    try:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        for pattern in ("%m/%d/%Y %H:%M:%S", "%m/%d/%Y %I:%M %p"):
+            try:
+                stamp = datetime.strptime(value, pattern)
+                break
+            except ValueError:
+                continue
+        else:
+            return financials.date_text(value), None
+    if stamp.tzinfo is not None:
+        stamp = stamp.astimezone(ZoneInfo(zone))
+    clock = stamp.strftime("%H:%M")
+    return stamp.date().isoformat(), clock if clock != "00:00" or stamp.tzinfo is not None else None
+
+
+def parse_day(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        raise ValueError("Choose a valid delivery date.")
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise ValueError("Choose a valid delivery date.") from None
+
+
+def driver_stops(con, pos, driver_id, *, day=None, eid=None):
+    zones = {row[0]: staff.location_time_zone(con, row[0]) for row in con.execute("""
+        SELECT l.id FROM locations l JOIN staff_locations g ON g.location_id=l.id
+        WHERE l.active=1 AND g.staff_id=? AND g.grant_name='driver'""", (driver_id,))}
+    con.create_function("delivery_local_day", 2,
+                        lambda raw, location: scheduled_delivery(raw, zones.get(location, local_time.DEFAULT_ZONE))[0],
+                        deterministic=True)
+    completed = COMPLETED.format(status=pos.DELIVERY_STATUS_SQL)
+    condition = "o.entity_id=?" if eid is not None else f"{SCHEDULE_DAY}=?"
+    rows = con.execute(f"""SELECT o.entity_id,o.increment_id,{SCHEDULE_DAY} AS delivery_date,
+        o.delivery_date AS schedule,o.delivery_date_disp AS schedule_display,
+        o.shipping_name,o.shipping_addr_raw,o.recipient_text,o.recipient_lines,o.recipient_email,
+        o.delivery_instructions,l.id AS location_id,l.name AS location_name,
+        CASE WHEN {completed} THEN 'delivered' ELSE coalesce(d.outcome,'pending') END AS outcome,
+        CASE WHEN {completed} THEN coalesce(p.note,CASE WHEN d.outcome='delivered' THEN d.note END) END AS note,
+        CASE WHEN d.outcome='delivered' THEN d.actual_miles END AS actual_miles,
+        CASE WHEN {completed} THEN coalesce(p.delivered_at,CASE WHEN d.outcome='delivered' THEN d.updated_at END) END AS delivered_at,
+        CASE WHEN {completed} THEN a.name END AS delivered_by,
+        d.outcome AS assignment_outcome
+        FROM orders o
+        JOIN locations l ON l.id=coalesce(o.fulfillment_location_id,1) AND l.active=1
+        JOIN staff_locations g ON g.staff_id=? AND g.location_id=l.id AND g.grant_name='driver'
+        LEFT JOIN delivery_assignments d ON d.entity_id=o.entity_id
+        LEFT JOIN delivery_log_proof p ON p.entity_id=o.entity_id
+        LEFT JOIN staff_accounts a ON a.id=coalesce(p.driver_id,CASE WHEN d.outcome='delivered' THEN d.driver_id END)
+        WHERE {condition} AND {pos.DELIVERY_TYPES_SQL} AND NOT o.is_draft
+        AND lower(trim({pos.DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')
+        AND NOT EXISTS (SELECT 1 FROM refunded_order_removals r WHERE r.entity_id=o.entity_id)""",
+        (driver_id, eid if eid is not None else day)).fetchall()
+    return rows, zones
+
+
+def stop_view(row, zone):
     row = dict(row)
     row["recipient"] = "\n".join(print_contacts.identity_lines(row, "recipient")) or None
     row["address"] = "\n".join(print_contacts.postal_lines(row.pop("shipping_addr_raw"))) or None
-    row["delivery_date"] = financials.date_text(row["delivery_date"])
-    for key in ("shipping_name", "recipient_text", "recipient_lines", "recipient_email"):
+    _, clock = scheduled_delivery(row.pop("schedule"), zone)
+    display_day, display_clock = scheduled_delivery(row.pop("schedule_display"), zone)
+    row["scheduled_time"] = clock or (display_clock if display_day == row["delivery_date"] else None)
+    row["delivered_local"] = local_time.timestamp_label(row["delivered_at"], zone)
+    for key in ("shipping_name", "recipient_text", "recipient_lines", "recipient_email", "assignment_outcome"):
         row.pop(key, None)
     return row
 
@@ -143,15 +203,31 @@ def sign_in(pos, code, client):
     return response
 
 
+def completion_stop(con, pos, digest, eid, expected_day):
+    driver = driver_session(con, digest)
+    if not driver:
+        return error("Enter your delivery code again.", 401)
+    stops, _ = driver_stops(con, pos, driver["id"], eid=eid)
+    if not stops or not stops[0]["delivery_date"]:
+        return error("This delivery is unavailable.", 404)
+    stop = stops[0]
+    if stop["outcome"] == "delivered":
+        return {"ok": True, "already_delivered": True}
+    if expected_day and stop["delivery_date"] != expected_day:
+        return error("This delivery date changed. Close the form and refresh the list.", 409)
+    return stop, driver["id"]
+
+
 def save_delivery(pos, digest, eid, data):
-    # Decode outside the write transaction, then check the session and assignment again before posting.
+    try:
+        day = parse_day(data["date"]) if "date" in data else None
+    except ValueError as exc:
+        return error(str(exc))
+    # Decode outside the write transaction, then recheck access and outcome inside it.
     with closing(pos.get_db()) as con:
-        driver = driver_session(con, digest)
-        if not driver:
-            return error("Enter your delivery code again.", 401)
-        if not con.execute("SELECT 1 " + DRIVER_STOPS.format(status=pos.DELIVERY_STATUS_SQL) + " AND o.entity_id=?",
-                           (driver["id"], eid)).fetchone():
-            return error("This stop is no longer assigned to you.", 404)
+        check = completion_stop(con, pos, digest, eid, day)
+        if not isinstance(check, tuple):
+            return check
     name, note = data.get("recipient", ""), data.get("note", "")
     if not isinstance(name, str) or len(name) > 120 or not isinstance(note, str) or len(note) > 500:
         return error("Use up to 120 characters for the recipient name and 500 for the note.")
@@ -163,32 +239,57 @@ def save_delivery(pos, digest, eid, data):
         return error(str(exc))
     with closing(pos.get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
-        driver = driver_session(con, digest)
-        if not driver:
-            return error("Enter your delivery code again.", 401)
-        stop = con.execute("SELECT d.outcome " + DRIVER_STOPS.format(status=pos.DELIVERY_STATUS_SQL) + " AND o.entity_id=?",
-                           (driver["id"], eid)).fetchone()
-        if not stop:
-            return error("This stop is no longer assigned to you.", 404)
-        if stop["outcome"] == "delivered":
-            proof = con.execute("SELECT driver_id FROM delivery_log_proof WHERE entity_id=?", (eid,)).fetchone()
-            if proof and proof[0] == driver["id"]:
-                return {"ok": True, "already_delivered": True}
-            return error("This stop was already marked delivered.", 409)
+        check = completion_stop(con, pos, digest, eid, day)
+        if not isinstance(check, tuple):
+            return check
+        stop, driver_id = check
         stamp = pos.now_iso()
-        if con.execute("SELECT 1 FROM delivery_log_proof WHERE entity_id=?", (eid,)).fetchone():
-            return error("Delivery proof already exists for this order.", 409)
+        note = note.strip() or None
         con.execute("INSERT INTO delivery_log_proof VALUES (?,?,?,?,?,?,?)",
-                    (eid, driver["id"], stamp, name.strip() or None, note.strip() or None, photo, signature))
-        con.execute("UPDATE delivery_assignments SET outcome='delivered',note=?,updated_at=?,actual_miles=? WHERE entity_id=?",
-                    (note.strip() or None, stamp, actual_miles, eid))
+                    (eid, driver_id, stamp, name.strip() or None, note, photo, signature))
+        con.execute("""INSERT INTO delivery_assignments(entity_id,driver_id,outcome,note,updated_at,actual_miles)
+            VALUES (?,?,'delivered',?,?,?) ON CONFLICT(entity_id) DO UPDATE SET
+            driver_id=excluded.driver_id,outcome='delivered',note=excluded.note,
+            updated_at=excluded.updated_at,actual_miles=excluded.actual_miles""",
+                    (eid, driver_id, note, stamp, actual_miles))
         con.execute("UPDATE orders SET detail_status='Taken/Delivered',updated_at=? WHERE entity_id=?", (stamp, eid))
-        actor = f"staff:{driver['id']}:delivery-log"
-        pos.audit(con, "delivery_assignments", eid, "outcome", stop["outcome"], "delivered", actor=actor)
+        actor = f"staff:{driver_id}:delivery-log"
+        pos.audit(con, "delivery_assignments", eid, "outcome", stop["assignment_outcome"], "delivered", actor=actor)
         if actual_miles is not None:
             pos.audit(con, "delivery_assignments", eid, "actual_miles", None, actual_miles, actor=actor)
         pos.save_version(con, eid, actor, "delivery")
     return {"ok": True}
+
+
+def delivery_record(con, eid):
+    record = con.execute("""SELECT coalesce(p.delivered_at,d.updated_at) AS delivered_at,
+        p.recipient,coalesce(p.note,d.note) AS note,a.name AS driver,
+        p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature,
+        CASE WHEN d.outcome='delivered' THEN d.actual_miles END AS actual_miles,
+        coalesce(o.fulfillment_location_id,1) AS location_id
+        FROM orders o LEFT JOIN delivery_log_proof p USING(entity_id)
+        LEFT JOIN delivery_assignments d ON d.entity_id=o.entity_id AND d.outcome='delivered'
+        JOIN staff_accounts a ON a.id=coalesce(p.driver_id,d.driver_id)
+        WHERE o.entity_id=?""", (eid,)).fetchone()
+    if record is None:
+        return None
+    result = dict(record)
+    zone = staff.location_time_zone(con, record["location_id"])
+    result["delivered_local"] = local_time.timestamp_label(record["delivered_at"], zone)
+    return result
+
+
+def proof_file(pos, eid, kind, *, include_removed=True):
+    if kind not in ("photo", "signature"):
+        return error("Delivery proof was not found.", 404)
+    with closing(pos.get_db()) as con:
+        if not include_removed and order_refunds.removed(con, eid):
+            return error("Delivery proof was not found.", 404)
+        row = con.execute(f"SELECT {kind} FROM delivery_log_proof WHERE entity_id=?", (eid,)).fetchone()
+    if not row or row[0] is None:
+        return error("Delivery proof was not found.", 404)
+    return Response(row[0], media_type="image/jpeg" if kind == "photo" else "image/png",
+                    headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'"})
 
 
 def location_update(pos, digest, data):
@@ -291,19 +392,20 @@ def install(pos):
         return await run_in_threadpool(sign_in, pos, data.get("code"), client)
 
     @app.get(ROOT + "/api/stops")
-    def delivery_log_stops(request: Request):
+    def delivery_log_stops(request: Request, date: str | None = None):
         with closing(pos.get_db()) as con:
             driver = driver_session(con, session_digest(request))
             if not driver:
-                return error("Enter your delivery code to view assigned stops.", 401)
-            stops = con.execute("""SELECT o.entity_id,o.increment_id,
-                coalesce(nullif(o.delivery_date,''),o.delivery_date_disp) AS delivery_date,o.shipping_name,o.shipping_addr_raw,
-                o.recipient_text,o.recipient_lines,o.recipient_email,o.delivery_instructions,d.outcome,d.note,d.actual_miles """
-                + DRIVER_STOPS.format(status=pos.DELIVERY_STATUS_SQL) +
-                """ AND (d.outcome<>'delivered' OR d.updated_at>=?)
-                ORDER BY d.outcome='delivered', o.delivery_date, o.entity_id""",
-                (driver["id"], (datetime.now(timezone.utc) - timedelta(days=1)).isoformat(timespec="seconds")))
-            return {"name": driver["name"], "rows": [stop_view(row) for row in stops]}
+                return error("Enter your delivery code to view deliveries.", 401)
+            today = datetime.now(ZoneInfo(staff.location_time_zone(con, 1))).date().isoformat()
+            try:
+                day = today if date is None else parse_day(date)
+            except ValueError as exc:
+                return error(str(exc))
+            stops, zones = driver_stops(con, pos, driver["id"], day=day)
+            rows = [stop_view(row, zones[row["location_id"]]) for row in stops]
+        rows.sort(key=lambda row: (row["outcome"] == "delivered", row["scheduled_time"] or "24:00", row["entity_id"]))
+        return {"name": driver["name"], "date": day, "today": today, "rows": rows}
 
     @app.post(ROOT + "/api/stops/{eid}/delivered")
     async def delivery_log_delivered(eid: int, request: Request):
@@ -347,11 +449,10 @@ def install(pos):
     async def delivery_log_admin_proof(order_id: int, kind: str, request: Request):
         if denied := await pos.guard(request):
             return denied
-        if kind not in ("photo", "signature"):
-            return error("Delivery proof was not found.", 404)
-        with closing(pos.get_db()) as con:
-            row = con.execute(f"SELECT {kind} FROM delivery_log_proof WHERE entity_id=?", (order_id,)).fetchone()
-        if not row or row[0] is None:
-            return error("Delivery proof was not found.", 404)
-        return Response(row[0], media_type="image/jpeg" if kind == "photo" else "image/png",
-                        headers={"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'"})
+        return await run_in_threadpool(proof_file, pos, order_id, kind)
+
+    @app.get("/api/order/{eid}/delivery-proof/{kind}")
+    async def order_delivery_proof(eid: int, kind: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(proof_file, pos, eid, kind, include_removed=staff.CURRENT.get().admin)

@@ -324,7 +324,8 @@ def location_time_zone(con, location):
 ROUTES = {
     "index": "authenticated", "api_settings_get": "authenticated", "get_shop_logo": "authenticated",
     "global_search": "orders", "api_orders": "orders", "api_filters": "orders", "api_order": "orders",
-    "order_audit": "approvals", "api_catalog": "catalog", "categories_list": "catalog", "catalog_by_category": "catalog",
+    "order_audit": "approvals", "order_delivery_proof": "orders",
+    "api_catalog": "catalog", "categories_list": "catalog", "catalog_by_category": "catalog",
     "customer_search": "customer_lookup", "api_commonly_ordered": "sell",
     "api_customers": "account_history", "api_customer": "account_history", "api_customer_account": "account_history",
     "print_view": "order_print", "print_receipt": "sell", "print_index": "orders",

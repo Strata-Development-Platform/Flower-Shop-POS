@@ -828,6 +828,7 @@ def order_detail(eid):
             return JSONResponse({"error": "Order not found."}, 404)
         out = dict(o)
         out[order_ticket.ACK_FIELD] = order_ticket.saved_acknowledgment(con, eid)
+        out["delivery_completion"] = delivery_log.delivery_record(con, eid)
         ledger = financials.OrderLedger(con, entity_id=eid)
         entry = ledger.entries[eid]
         out["financial"] = financials.public_money(financials.ledger_record(entry))
