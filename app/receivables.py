@@ -266,12 +266,12 @@ class Receivables:
         return current, archive
 
     def customer_summary(self, key):
-        invoices = [invoice for row in self.accounts.orders.get(key, ())
-                    if (invoice := self.invoice(row["entity_id"])) is not None]
-        current, _ = self.review_queues(row for row in invoices if row["review_reason"])
+        invoices = list(self.account_invoices(key))
+        current, archive = self.review_queues(row for row in invoices if row["review_reason"])
         summary = self.account_totals(key, [row for row in invoices if row["open_balance"]])
         summary["current_review_count"] = sum(row["account_key"] == key or
             self.accounts.order_accounts.get(row["entity_id"]) == key for row in current)
+        summary["archive_review_count"] = len(archive)
         return financials.public_money(summary), {row["entity_id"]: row for row in invoices}
 
     def report(self, params):
@@ -305,9 +305,14 @@ class Receivables:
                 "archived_balances_missing": bool(review and not self.reviews and not self.late_fee_as_of
                                                   and any(row["source"] != "clone" for row in review))}
 
+    def account_invoices(self, key):
+        for row in self.accounts.orders.get(key, ()):
+            invoice = self.invoice(row["entity_id"])
+            if invoice is not None:
+                yield invoice
+
     def open_invoices(self, key):
-        invoices = (self.invoice(row["entity_id"]) for row in self.accounts.orders.get(key, ()))
-        return sorted((row for row in invoices if row and row["open_balance"]),
+        return sorted((row for row in self.account_invoices(key) if row["open_balance"]),
                       key=lambda row: (row["business_date"] or "", row["entity_id"]))
 
     def statement(self, key):

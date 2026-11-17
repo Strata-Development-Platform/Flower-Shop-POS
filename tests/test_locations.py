@@ -1846,7 +1846,11 @@ class LocationTest(unittest.TestCase):
         before = self.get(self.owner, "/api/reports/accounts-receivable")
         self.assertTrue(before["archived_balances_missing"])
         self.assertIsNone(self.get(self.owner, "/api/order/1")["financial"]["due"])
-        self.assertEqual(self.get(self.owner, "/api/customers?q=Fixture")["rows"][0]["known_due"], 0)
+        pending = self.get(self.owner, "/api/customers?q=Fixture")["rows"][0]
+        self.assertEqual((pending["known_due"], pending["unverified_house_invoices"]), (0, 1))
+        review = self.get(self.owner, "/api/customer-account?key=customer:10")
+        self.assertEqual(review["house_account"]["archive_review_count"], 1)
+        self.assertIsNone(review["history"]["rows"][0]["house_account_due"])
 
         with self.main.get_rw() as db:
             invoice = receivables.Receivables(db, financials.OrderLedger(db)).invoice(1)
@@ -1856,6 +1860,7 @@ class LocationTest(unittest.TestCase):
         self.assertEqual((after["open_accounts"], after["open_balance"]), (1, 7.50))
         account = self.get(self.owner, "/api/customer-account?key=customer:10")
         self.assertEqual(account["house_account"]["open_balance"], 7.50)
+        self.assertEqual(account["house_account"]["archive_review_count"], 0)
         self.assertEqual(account["history"]["rows"][0]["house_account_due"], 7.50)
         listed = self.get(self.owner, "/api/customers?q=Fixture")["rows"][0]
         self.assertEqual((listed["known_due"], listed["house_account_due"]), (7.50, 7.50))
