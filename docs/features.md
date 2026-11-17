@@ -115,6 +115,12 @@ Use **Staff & locations** to create or disable staff, set a temporary password, 
 
 SMTP is used for account statement email. Configure credentials privately and use the connection test before sending. Places and Routes keys are separate. The Flower Shop Network setting supports connectivity checks and reference workflows. Live network order exchange is outside the current release. The app does not charge cards online, run marketing mailouts, or make payroll payments.
 
+### Flower Shop Network connection
+
+Open **Administration → Wire Services → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. The POS shows whether the selected environment has a configured token.
+
+Set `POS_FSN_DEVELOPMENT_API_TOKEN` for Development or `POS_FSN_PRODUCTION_API_TOKEN` for Production on the POS server. Existing deployments can continue to use `POS_FSN_API_TOKEN` for the environment set by `POS_FSN_ENVIRONMENT`, which defaults to Development. The server uses that credential only for its configured environment. Select **Use server default** to follow `POS_FSN_ENVIRONMENT`.
+
 ## Timeclock
 
 Workers can open **Timeclock** at an eligible POS terminal, verify their credentials, select an approved job as required, and clock in or out. Feature configuration governs paid and unpaid breaks. **My Timeclock** shows time entries and allows correction requests for eligible records.

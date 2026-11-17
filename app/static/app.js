@@ -105,6 +105,7 @@ const WORKSPACE_RENDERERS = {
   "ledger-review": () => showLedgerReport("flagged-for-review"),
   "ledger-gifts": () => renderWorkspacePanel("Gift cards", "gc-panel", renderGiftCardsPanel),
   settings: () => renderSettings(),
+  "wire-services": () => renderWireServices(),
   "staff-admin": () => renderStaffAdmin(),
   "branch-settings": () => renderBranchSettings(),
   production: () => renderProduction(),
@@ -4073,7 +4074,7 @@ async function renderSettings() {
   const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
   const sectionKeys = new Set([...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
-    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "fsn_enabled"]);
+    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "fsn_enabled", "fsn_environment"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
   const hasSmtpPassword = byKey.smtp_password_configured?.value === "1";
@@ -4168,17 +4169,7 @@ async function renderSettings() {
       <div class="bar"><label>SMTP password <input id="smtp-password" type="password" autocomplete="new-password"></label>
         <button id="smtp-password-save">Save password</button><button id="smtp-password-remove" ${hasSmtpPassword ? "" : "disabled"}>Remove password</button>
         <span class="sub" id="smtp-password-status">${hasSmtpPassword ? "Password saved" : "No password saved"}</span></div>
-      <p class="sub">The test checks the saved relay settings without sending mail.</p></section>
-    <section id="fsn-connection"><h3>Flower Shop Network</h3>
-      <form id="fsn-settings">
-        <div class="bar">
-          <label><input id="fsn-enabled" type="checkbox" disabled> Enable Flower Shop Network</label>
-          <button id="fsn-save" type="submit" disabled>Save FSN setting</button>
-          <button id="fsn-test" type="button" disabled>Test FSN connection</button>
-        </div>
-        <p id="fsn-status" class="sub" role="status">Checking configuration…</p>
-      </form>
-    </section></div>
+      <p class="sub">The test checks the saved relay settings without sending mail.</p></section></div>
     <div id="settings-proposals" data-settings-panel="proposals" hidden>
       <section id="proposal-template-settings"><h3>Event contract templates</h3></section></div>
     <div id="settings-backup" data-settings-panel="backup" hidden><section><p role="status">Loading backup options…</p></section></div>
@@ -4195,7 +4186,6 @@ async function renderSettings() {
       bindAddressShortcutSettings($("#address-shortcut-settings"));
       renderImportedDeliveryRates($("#settings-delivery-rates"));
     },
-    connections: bindFsnConnection,
     proposals: renderProposalTemplateSettings,
     backup: () => bindBackupSettings($("#settings-backup")),
     reference: () => renderSettingsReference($("#ref-data"), rows.filter(row => row.key.startsWith("live_"))),
@@ -4292,17 +4282,44 @@ async function renderSettings() {
   };
 }
 
+async function renderWireServices() {
+  $("#view").innerHTML = `${pageHeading("Wire Services")}
+  <section id="fsn-connection"><details open>
+    <summary>FSN</summary>
+    <form id="fsn-settings">
+      <div class="bar">
+        <label><input id="fsn-enabled" type="checkbox" disabled> Enable Flower Shop Network</label>
+        <label>Environment <select id="fsn-environment" disabled>
+          <option value="">Use server default</option>
+          <option value="development">Development</option>
+          <option value="production">Production</option>
+        </select></label>
+        <button id="fsn-save" type="submit" disabled>Save FSN settings</button>
+        <button id="fsn-test" type="button" disabled>Test FSN connection</button>
+      </div>
+      <p id="fsn-status" class="sub" role="status">Checking configuration…</p>
+    </form>
+  </details></section>`;
+  await bindFsnConnection();
+}
+
 async function bindFsnConnection() {
-  const form = $("#fsn-settings"), enabled = $("#fsn-enabled"), save = $("#fsn-save");
-  const status = $("#fsn-status"), test = $("#fsn-test");
+  const form = $("#fsn-settings"), enabled = $("#fsn-enabled"), environment = $("#fsn-environment");
+  const save = $("#fsn-save"), status = $("#fsn-status"), test = $("#fsn-test");
   let settings;
+
+  function updateTestButton() {
+    test.disabled = !settings.enabled || !settings.configured
+      || enabled.checked !== settings.enabled || environment.value !== settings.environment_override;
+  }
 
   function update() {
     enabled.checked = settings.enabled;
-    enabled.disabled = save.disabled = false;
-    test.disabled = !settings.enabled || !settings.configured;
-    status.textContent = !settings.enabled ? "Flower Shop Network is off."
-      : settings.configured ? `FSN ${settings.environment} token configured` : settings.message;
+    environment.value = settings.environment_override;
+    enabled.disabled = environment.disabled = save.disabled = false;
+    updateTestButton();
+    const credentialStatus = settings.configured ? `FSN ${settings.environment} token configured.` : settings.message;
+    status.textContent = settings.enabled ? credentialStatus : `Flower Shop Network is off. ${credentialStatus}`;
   }
 
   try {
@@ -4314,22 +4331,28 @@ async function bindFsnConnection() {
     return;
   }
 
+  enabled.onchange = environment.onchange = updateTestButton;
   form.onsubmit = async event => {
     event.preventDefault();
-    const selected = enabled.checked;
-    enabled.disabled = save.disabled = test.disabled = true;
+    const changes = {fsn_enabled: enabled.checked ? "1" : "0", fsn_environment: environment.value};
+    enabled.disabled = environment.disabled = save.disabled = test.disabled = true;
     try {
-      await jpost("/api/settings", {fsn_enabled: selected ? "1" : "0"});
-      settings.enabled = selected;
-      update();
+      await jpost("/api/settings", changes);
     } catch (err) {
       update();
       status.textContent = err.message;
+      return;
+    }
+    try {
+      settings = await jget("/api/settings/fsn");
+      update();
+    } catch {
+      status.textContent = "Settings saved. Reopen Wire Services to refresh the FSN connection status.";
     }
   };
 
   test.onclick = async () => {
-    enabled.disabled = save.disabled = test.disabled = true;
+    enabled.disabled = environment.disabled = save.disabled = test.disabled = true;
     status.textContent = "Testing the FSN connection…";
     try {
       const result = await jpost("/api/settings/fsn/test", {});
@@ -4337,7 +4360,8 @@ async function bindFsnConnection() {
     } catch (err) {
       status.textContent = err.message;
     } finally {
-      enabled.disabled = save.disabled = test.disabled = false;
+      enabled.disabled = environment.disabled = save.disabled = false;
+      updateTestButton();
     }
   };
 }
