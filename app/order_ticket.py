@@ -195,7 +195,9 @@ def render(order, settings, *, calibration=False):
         recipient_block = f'<h3>Recipient</h3><address class="contact-address">{recipient.html(include_channels=True)}</address>'
     instructions = field(order.get("delivery_instructions"))
     design_notes = field(str(order.get("design_notes") or "").strip())
-    message = field(order.get("card_message"))
+    # Print intentional line breaks even when whitespace is collapsed by the renderer.
+    message = field(order.get("card_message")).replace("\r\n", "\n").replace("\r", "\n")
+    message = message.strip("\n").replace("\n", "<br>")
     ack = field(acknowledgment_lines(order.get(ACK_FIELD)))
     return_address = shop_branding.imprint({key: value for key, value in settings.items()
                                             if key not in {"shop_phone", "shop_email", "shop_website"}})
@@ -242,7 +244,7 @@ def render(order, settings, *, calibration=False):
     <section class="panel acknowledgment" aria-label="Sympathy acknowledgment card" data-fit="sympathy acknowledgment" data-min-size="10">
       {f'<div class="card-content lines">{ack}</div>' if ack else ''}
     </section>
-    <section class="panel enclosure" aria-label="Enclosure card" data-fit="customer message" data-min-size="8"><div class="card-content lines">{message.strip()}</div></section>
+    <section class="panel enclosure" aria-label="Enclosure card" data-fit="customer message" data-min-size="8"><div class="card-content lines">{message}</div></section>
     <section class="panel store" data-fit="shop copy" data-min-size="10">
       <h2>Shop copy · {reference} · {shop_branding.shop_name(settings)}</h2><p>{order_details}</p>
       {f'<p>{staff}</p>' if staff else ''}

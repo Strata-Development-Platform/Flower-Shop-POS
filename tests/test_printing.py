@@ -114,7 +114,7 @@ class PrintingTest(unittest.TestCase):
         self.assertIn("$53.50", html)
         enclosure = html.split('aria-label="Enclosure card"', 1)[1].split("</section>", 1)[0]
         driver = html.split('class="panel driver"', 1)[1].split("</section>", 1)[0]
-        self.assertIn("Hello &lt;friend&gt;\nSee you soon!", enclosure)
+        self.assertIn("Hello &lt;friend&gt;<br>See you soon!", enclosure)
         self.assertIn("100 Example Lane", driver)
         self.assertIn("Ring once.", driver)
         self.assertNotIn("$", enclosure + driver)
@@ -191,7 +191,7 @@ class PrintingTest(unittest.TestCase):
     def test_configured_brand_and_each_card_are_printed_in_their_own_panel(self):
         order = {**self.order, "order_date_disp": "2026-11-10", "payment_method_print": "Cash",
                  "sympathy_acknowledgment": "Acknowledge <sender>\n42 Example Lane",
-                 "card_message": "\n\nHello <friend>\nSee you soon!\n",
+                 "card_message": "\n\nHello <friend>\r\n\r\nWith love,\r  Sam & Jo <br>\n",
                  "items": [{"qty": 2, "name": "Lilies", "category": "Sympathy", "price": 25,
                             "tax": 3.50, "row_total": 53.50}]}
         html = order_ticket.render(order, {**self.settings, "shop_website": "shop.example.test", "has_shop_logo": True,
@@ -215,7 +215,9 @@ class PrintingTest(unittest.TestCase):
         self.assertIn("Acknowledge &lt;sender&gt;\n42 Example Lane", ack)
         self.assertNotIn("Hello", ack)
         self.assertNotIn("Example Lane", message)
-        self.assertIn('<div class="card-content lines">Hello &lt;friend&gt;\nSee you soon!</div>', message)
+        formatted = "Hello &lt;friend&gt;<br><br>With love,<br>  Sam &amp; Jo &lt;br&gt;"
+        self.assertIn(f'<div class="card-content lines">{formatted}</div>', message)
+        self.assertIn(f'<div class="lines" data-shop-message>{formatted}</div>', store)
         self.assertIn("<td>2</td><td>Lilies</td><td>Sympathy</td><td>$25.00</td><td>$3.50</td><td>$53.50</td>", store)
         self.assertIn("Ordered</b> 2026-11-10", store)
         self.assertIn("Delivery / pickup</b> 2026-11-15", store)
