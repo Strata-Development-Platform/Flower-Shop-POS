@@ -41,11 +41,12 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import backup_api, backup_restore
+    from . import backup_api, backup_restore, build_revision
 else:
     import auth_throttle
     import backup_api
     import backup_restore
+    import build_revision
     import db_schema
     import demo
     import order_refunds
@@ -87,6 +88,7 @@ else:
     from request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
 
 APP = Path(__file__).resolve().parent
+BUILD_REVISION = build_revision.packaged(APP) or build_revision.normalize(os.environ.get("POS_BUILD_REVISION"))
 CREDITS_FOOTER = (APP / "templates" / "credits-footer.html").read_text(encoding="utf-8")
 DB = os.environ.get("POS_DB", str(APP.parent / "pos.sqlite"))
 DEMO_MODE = os.environ.get("POS_DEMO") == "1"
@@ -2184,6 +2186,7 @@ async def api_settings_get(request: Request):
     }
     for key, enabled in capabilities.items():
         rows[key] = {"key": key, "value": "1" if enabled else "0", "kind": "status"}
+    rows["build_revision"] = {"key": "build_revision", "value": BUILD_REVISION, "kind": "status"}
     return list(rows.values())
 
 

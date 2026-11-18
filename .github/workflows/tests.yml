@@ -33,12 +33,14 @@ jobs:
       - name: Build clean distribution with the Windows print connector
         run: |
           python -m src.package_clean . "$RUNNER_TEMP/flower-shop-pos.zip" \
+            --build-revision "$GITHUB_SHA" \
             --print-connector "$RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip"
           python -m zipfile -t "$RUNNER_TEMP/flower-shop-pos.zip"
           unzip -q "$RUNNER_TEMP/flower-shop-pos.zip" -d "$RUNNER_TEMP/unpacked"
           "$RUNNER_TEMP/unpacked/install.sh" "$RUNNER_TEMP/practice" --mode sample
           test -x "$RUNNER_TEMP/practice/run-pos"
           test -x "$RUNNER_TEMP/practice/app/install.sh"
+          test "$(cat "$RUNNER_TEMP/practice/app/app/build-revision.txt")" = "$GITHUB_SHA"
           cmp "$RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip" \
             "$RUNNER_TEMP/practice/app/app/downloads/Flower-Shop-POS-Print-Connector.zip"
       - uses: actions/upload-artifact@v4

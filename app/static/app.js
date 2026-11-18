@@ -4332,6 +4332,7 @@ async function renderSettings() {
   const smtpPresets = byKey.smtp_host?.presets || {};
   const invoiceLinksAllowed = byKey.invoice_payment_links_allowed?.value === "1";
   $("#view").innerHTML = `${pageHeading("Settings")}
+    <p class="sub">Running build <code>${esc(byKey.build_revision?.value || "Unavailable")}</code></p>
     <nav class="bar settings-nav" aria-label="Settings panels">${SETTINGS_PANELS.map(([key, label]) =>
       `<button type="button" class="tab" data-settings-tab="${key}" aria-controls="settings-${key}">${esc(label)}</button>`).join("")}</nav>
     <div id="settings-designers" data-settings-panel="designers" hidden>
