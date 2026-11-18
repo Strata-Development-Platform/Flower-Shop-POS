@@ -1,7 +1,10 @@
 import json
 import os
 from pathlib import Path
+import smtplib
+import socket
 import sqlite3
+import ssl
 import stat
 import tempfile
 import unittest
@@ -61,6 +64,48 @@ class AdminSettingsTest(unittest.TestCase):
             self.assertEqual(context.verify_mode, smtp_relay.ssl.CERT_REQUIRED)
             plain.assert_not_called()
             self.assertEqual(relay.method_calls, [call.ehlo(), call.login("shop", "fixture password")])
+
+    def test_smtp_distinguishes_connection_failures_without_exposing_relay_details(self):
+        settings = {"smtp_host": "smtp.example.test", "smtp_from_address": "sales@example.test",
+                    "smtp_username": "shop", "smtp_security": "tls"}
+        detail = "private diagnostic detail"
+        failures = [
+            (socket.gaierror(detail), "could not resolve the SMTP hostname"),
+            (TimeoutError(detail), r"timed out while opening the connection on port 465"),
+            (ConnectionRefusedError(detail), "connection was refused on port 465"),
+            (ssl.SSLCertVerificationError(detail), "certificate could not be verified"),
+            (ssl.SSLError(detail), "TLS handshake failed"),
+            (smtplib.SMTPConnectError(421, detail.encode()), r"opening the connection \(SMTP 421\)"),
+        ]
+        for error, expected in failures:
+            with self.subTest(error=type(error).__name__):
+                with patch.object(smtplib, "SMTP_SSL", side_effect=error), patch.object(smtplib, "SMTP") as plain:
+                    with self.assertRaisesRegex(smtp_relay.RelayError, expected) as caught:
+                        smtp_relay.test_connection(settings, "fixture password")
+                    plain.assert_not_called()
+                self.assertNotIn(detail, str(caught.exception))
+
+    def test_smtp_reports_the_failing_session_step_without_exposing_credentials(self):
+        settings = {"smtp_host": "smtp.example.test", "smtp_from_address": "sales@example.test",
+                    "smtp_username": "shop"}
+        detail = "fixture password"
+        failures = [
+            ("starttls", smtplib.SMTPNotSupportedError(detail), "did not offer STARTTLS"),
+            ("ehlo", smtplib.SMTPServerDisconnected(detail), "closed the connection while checking SMTP capabilities"),
+            ("login", smtplib.SMTPNotSupportedError(detail), "did not offer password authentication"),
+            ("login", smtplib.SMTPAuthenticationError(535, detail.encode()), "rejected authentication"),
+        ]
+        for step, error, expected in failures:
+            with self.subTest(step=step, error=type(error).__name__), patch.object(smtplib, "SMTP") as connect:
+                relay = connect.return_value.__enter__.return_value
+                relay.ehlo.return_value = (250, b"fixture")
+                getattr(relay, step).side_effect = error
+                with self.assertRaisesRegex(smtp_relay.RelayError, expected) as caught:
+                    smtp_relay.test_connection(settings, detail)
+                self.assertNotIn(detail, str(caught.exception))
+                if step != "login":
+                    relay.login.assert_not_called()
+                relay.send_message.assert_not_called()
 
 
 class ProposalContractTest(unittest.TestCase):

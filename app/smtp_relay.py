@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import re
 import smtplib
+import socket
 import ssl
 import tempfile
 import os
@@ -194,6 +195,7 @@ def connected(settings, password):
     if relay.username and not password:
         raise ValueError("Save the SMTP password before connecting.")
     context = ssl.create_default_context()
+    phase = "opening the connection"
     try:
         if relay.security == "tls":
             connection = smtplib.SMTP_SSL(relay.host, relay.port, timeout=5, context=context)
@@ -201,18 +203,45 @@ def connected(settings, password):
             connection = smtplib.SMTP(relay.host, relay.port, timeout=5)
         with connection as client:
             if relay.security == "starttls":
+                phase = "starting TLS"
                 client.starttls(context=context)
+            phase = "checking SMTP capabilities"
             code, message = client.ehlo()
             if code != 250:
                 raise smtplib.SMTPHeloError(code, message)
             if relay.username:
+                phase = "authenticating"
                 client.login(relay.username, password)
+            phase = "using the session"
             yield client
+            phase = "closing the session"
     except smtplib.SMTPAuthenticationError as exc:
-        raise RelayError("The SMTP relay rejected authentication.") from exc
+        raise RelayError("The SMTP relay rejected authentication. Verify the username and saved password. "
+                         "Use an app password if the provider requires one.") from exc
+    except socket.gaierror as exc:
+        raise RelayError("The POS server could not resolve the SMTP hostname. Check the hostname and server DNS.") from exc
+    except ConnectionRefusedError as exc:
+        raise RelayError(f"The SMTP connection was refused on port {relay.port}. Check the port and the POS server's outbound access.") from exc
     except ssl.SSLCertVerificationError as exc:
         raise RelayError("The SMTP relay certificate could not be verified.") from exc
+    except ssl.SSLError as exc:
+        raise RelayError("The SMTP TLS handshake failed. Verify that the port matches the relay's encryption mode.") from exc
+    except smtplib.SMTPNotSupportedError as exc:
+        if phase == "starting TLS":
+            raise RelayError("The SMTP relay did not offer STARTTLS. Verify the provider's port and encryption mode.") from exc
+        if phase == "authenticating":
+            raise RelayError("The SMTP relay did not offer password authentication on this connection.") from exc
+        raise RelayError(f"The SMTP relay did not support the request while {phase}.") from exc
+    except smtplib.SMTPResponseException as exc:
+        status = f" (SMTP {exc.smtp_code})" if 100 <= exc.smtp_code <= 599 else ""
+        raise RelayError(f"The SMTP relay returned an unexpected response while {phase}{status}.") from exc
+    except (TimeoutError, smtplib.SMTPServerDisconnected) as exc:
+        if isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError):
+            raise RelayError(f"The SMTP connection timed out while {phase} on port {relay.port}. "
+                             "Check outbound access from the POS server.") from exc
+        raise RelayError(f"The SMTP relay closed the connection while {phase} on port {relay.port}.") from exc
     except UnicodeError as exc:
         raise RelayError("The SMTP relay's authentication method requires supported credential characters.") from exc
-    except (OSError, smtplib.SMTPException) as exc:
-        raise RelayError("Could not establish the SMTP session. Check the host, port and encryption setting.") from exc
+    except OSError as exc:
+        raise RelayError(f"The POS server encountered an SMTP connection error while {phase} on port {relay.port}. "
+                         "Check the relay settings and outbound access from the POS server.") from exc
