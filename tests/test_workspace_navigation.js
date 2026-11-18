@@ -140,3 +140,31 @@ test("payment review selects matching copies and confirms the full date range", 
     body: {...range, review_digest: "preview-digest", reason: "Reviewed the source export."},
   });
 });
+
+test("SMTP presets apply connection defaults and retain custom ports", () => {
+  const {context} = loadApp();
+  const provider = {}, help = {};
+  const host = {value: "smtp.gmail.com"}, port = {value: "587"}, security = {value: "starttls"};
+  const controls = {"#smtp-provider": provider, "#smtp-provider-help": help,
+    '[data-key="smtp_host"]': host, '[data-key="smtp_port"]': port, '[data-key="smtp_security"]': security};
+  const presets = {
+    gmail: {host: "smtp.gmail.com", security: "starttls", help: "Use a Google app password."},
+    aol: {host: "smtp.aol.com", security: "tls", help: "Use an AOL app password."},
+  };
+  context.bindSmtpPresets({querySelector: selector => controls[selector]}, presets, {tls: "465", starttls: "587"});
+  assert.equal(provider.value, "gmail");
+  provider.value = "aol";
+  provider.onchange();
+  assert.deepEqual([host.value, port.value, security.value, help.textContent],
+    ["smtp.aol.com", "465", "tls", "Use an AOL app password."]);
+  security.value = "starttls";
+  security.onchange();
+  assert.equal(port.value, "587");
+  port.value = "2525";
+  security.value = "tls";
+  security.onchange();
+  assert.equal(port.value, "2525");
+  host.value = "relay.example.test";
+  host.oninput();
+  assert.equal(provider.value, "");
+});

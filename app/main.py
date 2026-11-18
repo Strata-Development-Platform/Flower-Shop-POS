@@ -2172,11 +2172,14 @@ async def api_settings_get(request: Request):
             rows[key].update(order_ticket.setting_controls(key))
     mode = request.state.access_mode
     rows[network_access.KEY].update(value=mode, options=network_access.OPTIONS)
-    rows["smtp_security"].update(options=smtp_relay.SECURITY)
+    rows["smtp_security"].update(options=smtp_relay.SECURITY, standard_ports=smtp_relay.STANDARD_PORTS,
+                                 value=smtp_relay.encryption_mode(rows["smtp_security"]["value"]))
+    rows["smtp_host"]["presets"] = smtp_relay.PROVIDERS
     rows["smtp_port"].update(min=1, max=65535)
+    smtp_settings = {key: rows[key]["value"] for key in smtp_relay.SETTINGS}
     capabilities = {
         "shop_logo_configured": has_logo,
-        "smtp_password_configured": SMTP_PASSWORD_FILE.is_file(),
+        "smtp_password_configured": smtp_relay.password_configured(SMTP_PASSWORD_FILE, smtp_settings),
         "delivery_routing_configured": google_keys.source(GOOGLE_KEYS_DIR, "routes") != "missing",
         "invoice_payment_links_allowed": network_access.invoice_payment_links_allowed(mode, request.url.scheme),
     }
@@ -2216,7 +2219,8 @@ async def api_settings_set(request: Request):
         receipt_keys = receipt_printing.SETTINGS.keys() & body.keys()
         for key in receipt_keys:
             body[key] = str(body[key]).strip()
-        settings = {**read_settings(con), **body}
+        before = read_settings(con)
+        settings = {**before, **body}
         try:
             if receipt_keys:
                 receipt_printing.configuration(settings)
@@ -2229,6 +2233,13 @@ async def api_settings_set(request: Request):
                 delivery_routing.shop_address(settings)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
+        if body.keys() & {"smtp_host", "smtp_username"} and (
+            smtp_relay.password_identity(before) != smtp_relay.password_identity({**before, **body})
+        ):
+            try:
+                smtp_relay.bind_legacy_password(SMTP_PASSWORD_FILE, before)
+            except (OSError, ValueError):
+                return JSONResponse({"error": "The POS could not preserve the saved SMTP password."}, 500)
         for k, v in body.items():
             old = con.execute("SELECT value FROM settings WHERE key=?", (k,)).fetchone()
             if old is not None and old["value"] != str(v):
@@ -2324,9 +2335,18 @@ async def store_smtp_password(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request)
     try:
-        smtp_relay.save_password(SMTP_PASSWORD_FILE, body.get("password") if isinstance(body, dict) else None)
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            settings = read_settings(con)
+            identity = smtp_relay.password_identity(settings)
+            if not all(identity):
+                return JSONResponse({"error": "Save the SMTP host and username before saving a password."}, 400)
+            expected = body.get("identity")
+            if expected is not None and expected != identity:
+                return JSONResponse({"error": "The SMTP account changed. Reload settings and verify the account."}, 409)
+            smtp_relay.save_password(SMTP_PASSWORD_FILE, body.get("password"), settings)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
     except OSError:
@@ -2350,7 +2370,7 @@ def check_smtp_relay():
     try:
         with closing(get_db()) as con:
             settings = read_settings(con)
-        smtp_relay.test_connection(settings, smtp_relay.read_password(SMTP_PASSWORD_FILE))
+        smtp_relay.test_connection(settings, smtp_relay.read_password(SMTP_PASSWORD_FILE, settings))
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
     except smtp_relay.RelayError as exc:

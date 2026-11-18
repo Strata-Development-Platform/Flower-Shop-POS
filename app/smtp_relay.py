@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 from ipaddress import ip_address
+import json
 from pathlib import Path
 import re
 import smtplib
@@ -29,7 +30,20 @@ SETTINGS = {
     "smtp_from_name": ("", "From name", "text"),
     "smtp_reply_to": ("", "Reply-to email address", "text"),
 }
-SECURITY = [("starttls", "STARTTLS"), ("tls", "Implicit TLS"), ("plain", "Plain (private LAN relay)")]
+SECURITY = [("starttls", "TLS (STARTTLS)"), ("tls", "SSL/TLS (implicit)"),
+            ("plain", "Plain (private LAN relay)")]
+STANDARD_PORTS = {"starttls": "587", "tls": "465"}
+PROVIDERS = {
+    "gmail": {"label": "Gmail / Google Workspace", "host": "smtp.gmail.com", "security": "starttls",
+              "help": "Enter your full email address and a Google app password. App passwords require 2-Step Verification when available for your account."},
+    "yahoo": {"label": "Yahoo Mail", "host": "smtp.mail.yahoo.com", "security": "tls",
+              "help": "Enter your full Yahoo Mail address and a Yahoo app password."},
+    "aol": {"label": "AOL Mail", "host": "smtp.aol.com", "security": "tls",
+            "help": "Enter your full AOL Mail address and an AOL app password."},
+    "icloud": {"label": "iCloud Mail", "host": "smtp.mail.me.com", "security": "starttls",
+               "help": "Enter your full iCloud Mail address and an Apple app-specific password."},
+}
+PASSWORD_FILE_PREFIX = "\0smtp-password-v1\n"
 PASSWORD_MAX_BYTES = 1024
 
 
@@ -50,8 +64,16 @@ def validate_address(value, label):
         raise ValueError(f"Enter a valid {label.lower()}.") from None
 
 
+def encryption_mode(value):
+    mode = str(value).strip().lower()
+    return "tls" if mode == "ssl" else mode
+
+
 def validated_settings(settings, *, test=False):
     values = {key: str(settings.get(key, default)).strip() for key, (default, _, _) in SETTINGS.items()}
+    security = values["smtp_security"] = encryption_mode(values["smtp_security"])
+    if "smtp_port" not in settings and security in STANDARD_PORTS:
+        values["smtp_port"] = STANDARD_PORTS[security]
     host = values["smtp_host"]
     if host:
         try:
@@ -87,19 +109,56 @@ def validated_settings(settings, *, test=False):
     return values
 
 
-def read_password(path):
+def password_identity(settings):
+    host = str(settings.get("smtp_host") or "").strip().rstrip(".").casefold()
+    return [host, str(settings.get("smtp_username") or "").strip()]
+
+
+def password_entry(path):
     try:
-        return path.read_text(encoding="utf-8")
+        content = path.read_text(encoding="utf-8")
     except FileNotFoundError:
+        return None, ""
+    if not content.startswith(PASSWORD_FILE_PREFIX):
+        return None, content
+    try:
+        identity, password = json.loads(content[len(PASSWORD_FILE_PREFIX):])
+        if (not isinstance(identity, list) or len(identity) != 2
+                or not all(isinstance(part, str) for part in identity) or not isinstance(password, str)):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise ValueError("The saved SMTP password could not be read. Save the password again.") from None
+    return identity, password
+
+
+def read_password(path, settings=None):
+    identity, password = password_entry(path)
+    if identity is not None and (settings is None or identity != password_identity(settings)):
         return ""
+    return password
 
 
-def save_password(path, password):
+def password_configured(path, settings):
+    try:
+        return bool(password_identity(settings)[1] and read_password(path, settings))
+    except (OSError, ValueError):
+        return False
+
+
+def bind_legacy_password(path, settings):
+    identity, password = password_entry(path)
+    if identity is None and password:
+        save_password(path, password, settings)
+
+
+def save_password(path, password, settings=None):
     if not isinstance(password, str) or not password.strip() or "\0" in password:
         raise ValueError("Enter the SMTP password.")
     encoded = password.encode("utf-8")
     if len(encoded) > PASSWORD_MAX_BYTES:
         raise ValueError("The SMTP password is too long.")
+    if settings is not None:
+        encoded = (PASSWORD_FILE_PREFIX + json.dumps([password_identity(settings), password])).encode("utf-8")
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".smtp-", delete=False) as file:
         temporary = Path(file.name)
         try:

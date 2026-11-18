@@ -718,6 +718,50 @@ class LocationTest(unittest.TestCase):
 
         self.assertEqual(self.get(collector, endpoint)["rows"], [])
 
+    def test_relay_provider_presets_and_credentials_follow_the_saved_account(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            secret = Path(directory) / "smtp-password"
+            with patch.object(self.main, "SMTP_PASSWORD_FILE", secret):
+                gmail = {"smtp_enabled": "1", "smtp_host": "smtp.gmail.com", "smtp_port": 587,
+                         "smtp_security": "starttls", "smtp_username": "shop@example.test",
+                         "smtp_from_address": "shop@example.test"}
+                self.post(self.owner, "/api/settings", gmail)
+                secret.write_text("existing app password")
+                self.assertTrue(self.get(self.owner, "/api/settings"))
+                yahoo = {"smtp_host": "smtp.mail.yahoo.com", "smtp_port": 465,
+                         "smtp_security": "SSL", "smtp_username": "shop@yahoo.example",
+                         "smtp_from_address": "shop@yahoo.example"}
+                self.post(self.owner, "/api/settings", yahoo)
+                rows = {row["key"]: row for row in self.get(self.owner, "/api/settings")}
+                self.assertEqual(rows["smtp_security"]["value"], "tls")
+                self.assertEqual(rows["smtp_security"]["standard_ports"], {"starttls": "587", "tls": "465"})
+                self.assertEqual({key: value["host"] for key, value in rows["smtp_host"]["presets"].items()}, {
+                    "gmail": "smtp.gmail.com", "yahoo": "smtp.mail.yahoo.com",
+                    "aol": "smtp.aol.com", "icloud": "smtp.mail.me.com"})
+                self.assertEqual(rows["smtp_password_configured"]["value"], "0")
+                with patch.object(self.main.smtp_relay.smtplib, "SMTP_SSL") as connect:
+                    self.post(self.owner, "/api/settings/smtp-test", {}, 400)
+                    connect.assert_not_called()
+                self.post(self.owner, "/api/settings/smtp-password",
+                          {"identity": ["smtp.gmail.com", gmail["smtp_username"]], "password": "wrong account"}, 409)
+                self.post(self.owner, "/api/settings", gmail)
+                with patch.object(self.main.smtp_relay, "test_connection") as test_connection:
+                    self.post(self.owner, "/api/settings/smtp-test", {})
+                    self.assertEqual(test_connection.call_args.args[1], "existing app password")
+
+                self.post(self.owner, "/api/settings", yahoo)
+                self.post(self.owner, "/api/settings/smtp-password", {
+                    "identity": [yahoo["smtp_host"], yahoo["smtp_username"]], "password": "new app password"})
+                with patch.object(self.main.smtp_relay, "test_connection") as test_connection:
+                    self.post(self.owner, "/api/settings/smtp-test", {})
+                    settings, password = test_connection.call_args.args
+                    self.assertEqual((settings["smtp_host"], settings["smtp_security"], password),
+                                     ("smtp.mail.yahoo.com", "tls", "new app password"))
+                self.post(self.owner, "/api/settings", gmail)
+                self.post(self.owner, "/api/settings/smtp-test", {}, 400)
+
     def test_statement_email_previews_verified_balances_and_sends_each_account_once(self):
         from contextlib import nullcontext
         import smtplib
