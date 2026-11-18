@@ -4180,6 +4180,43 @@ async function bindGoogleKeys(panel) {
   }
 }
 
+function bindSmtpPresets(section, presets, standardPorts) {
+  const provider = section.querySelector("#smtp-provider");
+  const hint = section.querySelector("#smtp-provider-help");
+  const host = section.querySelector('[data-key="smtp_host"]');
+  const port = section.querySelector('[data-key="smtp_port"]');
+  const security = section.querySelector('[data-key="smtp_security"]');
+  let lastSecurity = security.value;
+
+  function updateHelp() {
+    hint.textContent = presets[provider.value]?.help || "Enter the server and encryption settings supplied by your email provider.";
+  }
+
+  host.oninput = () => {
+    const current = host.value.trim().toLowerCase().replace(/\.$/, "");
+    provider.value = Object.keys(presets).find(key => presets[key].host === current) || "";
+    updateHelp();
+  };
+
+  provider.onchange = () => {
+    const preset = presets[provider.value];
+    if (preset) {
+      host.value = preset.host;
+      port.value = standardPorts[preset.security];
+      security.value = lastSecurity = preset.security;
+    }
+    updateHelp();
+  };
+
+  security.onchange = () => {
+    const standard = standardPorts[security.value];
+    if (standard && (!port.value || port.value === standardPorts[lastSecurity])) port.value = standard;
+    lastSecurity = security.value;
+  };
+
+  host.oninput();
+}
+
 async function renderSettings() {
   const rows = await jget("/api/settings");
   if (state.tab !== "settings") return;
@@ -4190,6 +4227,7 @@ async function renderSettings() {
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
   const hasSmtpPassword = byKey.smtp_password_configured?.value === "1";
+  const smtpPresets = byKey.smtp_host?.presets || {};
   const invoiceLinksAllowed = byKey.invoice_payment_links_allowed?.value === "1";
   $("#view").innerHTML = `${pageHeading("Settings")}
     <nav class="bar settings-nav" aria-label="Settings panels">${SETTINGS_PANELS.map(([key, label]) =>
@@ -4276,12 +4314,19 @@ async function renderSettings() {
       <p class="sub" id="invoice-links-policy">Future invoice payment links ${invoiceLinksAllowed ? "require this HTTPS mode" : "are blocked in local-network mode"}.</p>
       <p class="sub">Use local network mode for a private LAN installation. To switch back, sign in over HTTPS first.</p>
       <div class="bar"><button data-save-settings id="save-access-mode">Save network access</button></div></section>
-    <section><h3>SMTP email relay</h3>${fields(smtpSettingKeys)}
-      <div class="bar"><button data-save-settings>Save SMTP settings</button><button id="smtp-test">Test connection</button></div>
-      <div class="bar"><label>SMTP password <input id="smtp-password" type="password" autocomplete="new-password"></label>
+    <section id="smtp-relay"><h3>SMTP email relay</h3>
+      <div class="bar"><label>Email provider <select id="smtp-provider">
+        ${settingOptions([["", "Custom SMTP"], ...Object.entries(smtpPresets).map(([id, preset]) => [id, preset.label])], "")}
+      </select></label></div>
+      <p class="sub" id="smtp-provider-help" aria-live="polite"></p>
+      ${fields(smtpSettingKeys)}
+      <p class="sub">TLS (STARTTLS) typically uses port 587. Implicit SSL/TLS typically uses port 465.</p>
+      <div class="bar"><button id="smtp-save-settings" data-save-settings>Save SMTP settings</button>
+        <button id="smtp-test">Test connection</button></div>
+      <div class="bar"><label>SMTP password or app password <input id="smtp-password" type="password" autocomplete="new-password"></label>
         <button id="smtp-password-save">Save password</button><button id="smtp-password-remove" ${hasSmtpPassword ? "" : "disabled"}>Remove password</button>
-        <span class="sub" id="smtp-password-status">${hasSmtpPassword ? "Password saved" : "No password saved"}</span></div>
-      <p class="sub">The test checks the saved relay settings without sending mail.</p></section></div>
+        <span class="sub" id="smtp-password-status" role="status">${hasSmtpPassword ? "Password saved for this account" : "No password saved for this account"}</span></div>
+      <p class="sub">Save the SMTP settings and password, then test the connection. The test checks sign-in without sending mail.</p></section></div>
     <div id="settings-proposals" data-settings-panel="proposals" hidden>
       <section id="proposal-template-settings"><h3>Event contract templates</h3></section></div>
     <div id="settings-backup" data-settings-panel="backup" hidden><section><p role="status">Loading backup options…</p></section></div>
@@ -4332,7 +4377,7 @@ async function renderSettings() {
         if (!result.ok) throw new Error("Sign in again to save settings.");
         toast("settings saved");
         if ("shop_name" in body) loadWorkspaceBrand();
-        if (button.id === "save-access-mode") await renderSettings();
+        if (["save-access-mode", "smtp-save-settings"].includes(button.id)) await renderSettings();
       }
       catch (err) { toast(err.message, false); }
       finally { button.disabled = false; }
@@ -4366,23 +4411,33 @@ async function renderSettings() {
       finally { logoUpload.disabled = false; logoRemove.disabled = logo.hidden; }
     };
   }
+  const smtpSection = $("#smtp-relay");
+  if (byKey.smtp_host) bindSmtpPresets(smtpSection, smtpPresets, byKey.smtp_security.standard_ports);
+  const value = key => smtpSection.querySelector(`[data-key="${key}"]`).value.trim();
+  const smtpAccountMatches = () => ["smtp_host", "smtp_username"].every(key => value(key) === byKey[key].value.trim());
+  const smtpSaved = () => smtpAccountMatches() &&
+    ["smtp_port", "smtp_security", "smtp_from_address"].every(key => value(key) === byKey[key].value.trim());
   const smtpPassword = $("#smtp-password"), passwordStatus = $("#smtp-password-status");
   const passwordSave = $("#smtp-password-save"), passwordRemove = $("#smtp-password-remove");
   let passwordConfigured = hasSmtpPassword;
   for (const [button, method] of [[passwordSave, "POST"], [passwordRemove, "DELETE"]]) {
     button.onclick = async () => {
+      if (!smtpAccountMatches()) return toast("Save the SMTP settings for this account first.", false);
       passwordSave.disabled = passwordRemove.disabled = true;
       try {
-        const result = await jpost("/api/settings/smtp-password", method === "POST" ? {password: smtpPassword.value} : {}, method);
+        const identity = [value("smtp_host").toLowerCase().replace(/\.$/, ""), value("smtp_username")];
+        const body = method === "POST" ? {password: smtpPassword.value, identity} : {};
+        const result = await jpost("/api/settings/smtp-password", body, method);
         if (!result.ok) throw new Error("Sign in again to update the SMTP password.");
         smtpPassword.value = "";
         passwordConfigured = method === "POST";
-        passwordStatus.textContent = passwordConfigured ? "Password saved" : "No password saved";
+        passwordStatus.textContent = passwordConfigured ? "Password saved for this account" : "No password saved for this account";
       } catch (err) { toast(err.message, false); }
       finally { passwordSave.disabled = false; passwordRemove.disabled = !passwordConfigured; }
     };
   }
   $("#smtp-test").onclick = async event => {
+    if (!smtpSaved()) return toast("Save the SMTP settings before testing the connection.", false);
     const button = event.currentTarget;
     button.disabled = true;
     try {

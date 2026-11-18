@@ -48,6 +48,21 @@ class AdminSettingsTest(unittest.TestCase):
         self.assertEqual(lan["smtp_host"], "10.0.0.5")
 
 
+    def test_smtp_opening_tls_supports_ssl_alias_and_validates_certificates(self):
+        settings = {"smtp_host": "smtp.example.test", "smtp_from_address": "sales@example.test",
+                    "smtp_username": "shop", "smtp_security": "ssl"}
+        with patch.object(smtp_relay.smtplib, "SMTP_SSL") as implicit, patch.object(smtp_relay.smtplib, "SMTP") as plain:
+            relay = implicit.return_value.__enter__.return_value
+            relay.ehlo.return_value = (250, b"fixture")
+            smtp_relay.test_connection(settings, "fixture password")
+            self.assertEqual(implicit.call_args.args, ("smtp.example.test", 465))
+            context = implicit.call_args.kwargs["context"]
+            self.assertTrue(context.check_hostname)
+            self.assertEqual(context.verify_mode, smtp_relay.ssl.CERT_REQUIRED)
+            plain.assert_not_called()
+            self.assertEqual(relay.method_calls, [call.ehlo(), call.login("shop", "fixture password")])
+
+
 class ProposalContractTest(unittest.TestCase):
     def test_terms_and_fee_are_optional_and_use_integer_cents(self):
         with self.assertRaises(ValueError):
