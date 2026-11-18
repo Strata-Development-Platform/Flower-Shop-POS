@@ -24,10 +24,11 @@ else:
 SETTING = "fsn_enabled"
 ENVIRONMENT_SETTING = "fsn_environment"
 ALERT_SOUND_SETTING = "fsn_alert_sound"
-ALERT_SOUNDS = {"chime": "Chime", "bell": "Bell", "urgent": "Urgent", "silent": "Silent"}
+ALERT_SOUNDS = {"chime": "Chime", "bell": "Bell", "urgent": "Urgent",
+                "shop-bell": "Busy shop bell (long)", "shop-alarm": "Busy shop alarm (long)", "silent": "Silent"}
 DEFAULT_ALERT_SOUND = "chime"
 ALERT_VOLUME_SETTING = "fsn_alert_volume"
-ALERT_VOLUMES = {"standard": "Standard", "loud": "Loud (2× signal)"}
+ALERT_VOLUMES = {"standard": "Standard", "loud": "Loud", "maximum": "Maximum (busy shop)"}
 DEFAULT_ALERT_VOLUME = "loud"
 HOSTS = {"development": "dev-api.flowershopnetwork.com", "production": "api.flowershopnetwork.com"}
 TOKEN_CHECK = "API/Token.apiCheck"

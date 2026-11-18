@@ -46,7 +46,7 @@ class PhoneNotificationsTest(unittest.TestCase):
 
     def order(self, key="phone-order-reference"):
         return self.pos.post(self.owner, "/api/orders", {"request_key": key,
-            "items": [{"name": "Roses", "qty": "1", "price": "25.00"}], "delivery_charge": 0})
+            "payment_method": "cash", "items": [{"name": "Roses", "qty": "1", "price": "25.00"}], "delivery_charge": 0})
 
     def test_subscription_validation_permissions_and_persistent_keys(self):
         first = self.pos.get(self.owner, "/api/phone-notifications")

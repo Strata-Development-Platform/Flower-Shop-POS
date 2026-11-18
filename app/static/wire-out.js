@@ -195,8 +195,9 @@ function bindWireOutOrder(order, reload) {
       <ul>${preview.products.map(item => `<li>${esc(item.description)} · ${moneyValue(item.price_cents)}</li>`).join("")}</ul>
       ${preview.card_message ? `<p class="fsn-multiline"><strong>Card message</strong><br>${esc(preview.card_message)}</p>` : ""}
       ${preview.instructions ? `<p class="fsn-multiline"><strong>Delivery instructions</strong><br>${esc(preview.instructions)}</p>` : ""}
-      <p>Customer total ${moneyValue(preview.customer_cents)} · Wire-out fee ${moneyValue(preview.wire_fee_cents)}
-        · Fill value ${moneyValue(preview.fill_cents)}</p>
+      <p>Product total ${moneyValue(preview.merchandise_cents)} + Delivery ${moneyValue(preview.delivery_cents)}
+        + Tax ${moneyValue(preview.tax_cents)} = <strong>Amount sent to FSN ${moneyValue(preview.fill_cents)}</strong></p>
+      <p>Wire service fee ${moneyValue(preview.wire_fee_cents)} · Customer total ${moneyValue(preview.customer_cents)}</p>
       <p class="sub">The provider charge appears after FSN confirms the relay.</p>
       <button type="button" data-wire-send ${order.wire_out.send_enabled ? "" : "disabled"}>
         ${preview.environment === "development" ? "Send test relay" : "Send via Flower Shop Network"}</button></section>`;

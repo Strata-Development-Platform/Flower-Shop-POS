@@ -24,15 +24,16 @@ class WireOutTest(unittest.TestCase):
     def settings(self, **values):
         return self.pos.post(self.owner, "/api/settings", values)
 
-    def checkout(self, routing="auto"):
+    def checkout(self, routing="auto", **charges):
         draft = {"provider": "fsn", "routing": routing, "address": self.address, "phone": "803-555-0100"}
         if routing == "florist":
             draft.update(florist_id="221", florist_name="Rose Shop")
-        body = {"order_type": "Phone / Wire Out", "channel_suffix": "Wire Out", "recipient_name": "Test Recipient",
+        body = {"payment_method": "cash", "order_type": "Phone / Wire Out", "channel_suffix": "Wire Out", "recipient_name": "Test Recipient",
                 "shipping_address": "10 Main Street\nColumbia, SC 29201", "delivery_date": self.delivery,
                 "card_message": "Happy birthday!\nFrom the team", "delivery_charge": 0, "wire_out_fee": "12.00",
                 "items": [{"name": "Roses", "qty": "2", "price": "28.00", "discount": "6.00"}],
                 "request_key": "wire-out-checkout-key", "wire_out": draft}
+        body.update(charges)
         result = self.pos.post(self.owner, "/api/orders", body)
         self.assertEqual(self.pos.post(self.owner, "/api/orders", body), result)
         return result
@@ -40,9 +41,9 @@ class WireOutTest(unittest.TestCase):
     def action(self, eid, path, body=None, status=200):
         return self.pos.post(self.owner, f"/api/order/{eid}/wire-out" + path, body or {}, status)
 
-    def fsn_order(self, status="Processing"):
+    def fsn_order(self, status="Processing", amount="54.34"):
         return {"id": "4200", "status": status, "charge": "43.75", "currency": "USD",
-                "orderValue": "50.00", "dateDelivery": self.delivery,
+                "orderValue": amount, "dateDelivery": self.delivery,
                 "recipient": {"firstName": "Test", "lastName": "Recipient", "address": "10 Main Street", "zip": "29201"},
                 **({"dateCompleted": self.delivery} if status == "Complete" else {})}
 
@@ -54,7 +55,7 @@ class WireOutTest(unittest.TestCase):
             draft = self.pos.get(self.owner, f"/api/order/{eid}")["wire_out"]
             self.assertEqual(draft["state"], "ready")
             review = self.action(eid, "/review")
-            self.assertEqual((review["fill_cents"], review["wire_fee_cents"]), (5000, 1200))
+            self.assertEqual((review["fill_cents"], review["wire_fee_cents"]), (5434, 1200))
             self.assertEqual(review["customer_cents"], round(order["grand_total"] * 100))
             vendor.assert_not_called()
             vendor.return_value = {"id": "4200", "order": self.fsn_order()}
@@ -128,3 +129,46 @@ class WireOutTest(unittest.TestCase):
         self.settings(fsn_alert_sound="bell", fsn_alert_volume="standard")
         alert = self.pos.get(self.owner, "/api/fsn/inbox?alerts=1")
         self.assertEqual((alert["alert_sound"], alert["alert_volume"]), ("bell", "standard"))
+
+    def test_wire_out_sends_product_plus_delivery_plus_tax_and_keeps_service_fee_separate(self):
+        order = self.checkout(delivery_charge="15.00", wire_out_fee="9.00", tips="2.00")
+        eid = order["entity_id"]
+        details = self.pos.get(self.owner, f"/api/order/{eid}")
+        self.assertEqual((details["delivery_charge"], details["wire_out_fee"], details["tax"], details["grand_total"]),
+                         (15, 9, 4.13, 80.13))
+        preview = self.action(eid, "/review")
+        self.assertEqual((preview["merchandise_cents"], preview["delivery_cents"], preview["tax_cents"],
+                          preview["fill_cents"], preview["wire_fee_cents"]), (5000, 1500, 413, 6913, 900))
+        with patch.object(fsn, "call_fsn", return_value={"id": "4200", "order": self.fsn_order(amount="69.13")}) as vendor:
+            self.action(eid, "/send", {"digest": preview["digest"]})
+        payload = vendor.call_args.args[2]
+        self.assertEqual(payload["totalOrderValue"], "69.13")
+        self.assertEqual(payload["products[0][price]"], payload["totalOrderValue"])
+        self.assertIn("Delivery 15.00; Tax 4.13", payload["products[0][description]"])
+        self.assertFalse(any(key.startswith("taxes[") for key in payload))
+        self.assertEqual(self.pos.get(self.owner, f"/api/order/{eid}")["wire_out"]["fill_cents"], 6913)
+
+    def test_combined_value_preserves_multiple_items_and_discounts_and_rejects_unknown_tax(self):
+        eid = self.checkout(delivery_charge="15.00", wire_out_fee="9.00", discount_total="5.00", items=[
+            {"name": "Roses", "qty": 1, "price": "50.00"}, {"name": "Vase", "qty": 1, "price": "10.00"}])["entity_id"]
+        review = self.action(eid, "/review")
+        self.assertEqual((review["merchandise_cents"], review["tax_cents"], review["fill_cents"]), (5500, 483, 7483))
+        with closing(self.main.get_db()) as db:
+            _, payload = wire_out.prepare(db, wire_out.row_for(db, eid))
+        self.assertEqual(payload["products[0][price]"], "74.83")
+        self.assertNotIn("products[1][price]", payload)
+        self.assertIn("Roses", payload["products[0][description]"])
+        self.assertIn("Vase", payload["products[0][description]"])
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET tax=NULL WHERE entity_id=?", (eid,))
+        self.action(eid, "/review", status=409)
+
+    def test_wire_out_charge_validation_and_zero_delivery_and_tax(self):
+        body = {"payment_method": "cash", "order_type": "Phone / Wire Out", "channel_suffix": "Wire Out",
+                "items": [{"name": "Flowers", "price": 20}]}
+        for fields in ({"delivery_charge": "-1"}, {"wire_out_fee": "-1"}, {"wire_out_fee": "NaN"}):
+            self.pos.post(self.owner, "/api/orders/quote", {**body, **fields}, 400)
+        self.settings(tax_rate="0")
+        eid = self.checkout(delivery_charge="0", wire_out_fee="0")["entity_id"]
+        review = self.action(eid, "/review")
+        self.assertEqual((review["delivery_cents"], review["tax_cents"], review["fill_cents"]), (0, 0, 5000))

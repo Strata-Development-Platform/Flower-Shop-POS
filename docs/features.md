@@ -119,7 +119,7 @@ SMTP is used for account statement email. Configure credentials privately and us
 
 ### Flower Shop Network connection
 
-Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Choose Chime, Bell, Urgent, or Silent for notifications. **Notification volume** offers **Standard** and **Loud (2× signal)**. Loud is the default. Use **Play preview** to hear the selected tone and volume before saving.
+Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Choose Chime, Bell, Urgent, a long Busy shop bell or alarm, or Silent for notifications. **Notification volume** offers **Standard**, **Loud** and **Maximum (busy shop)**. Loud is the default. Use **Play preview** to hear the selected tone and volume before saving.
 
 Set `POS_FSN_DEVELOPMENT_API_TOKEN` for Development or `POS_FSN_PRODUCTION_API_TOKEN` for Production on the POS server. Existing deployments can continue to use `POS_FSN_API_TOKEN` for the environment set by `POS_FSN_ENVIRONMENT`, which defaults to Development. The server uses that credential only for its configured environment. Select **Use server default** to follow `POS_FSN_ENVIRONMENT`.
 
@@ -156,3 +156,15 @@ Use **Add to Home Screen** in the signed-in POS header. Android browsers show th
 Expand **Phone notifications** and tap **Enable notifications**, then allow the phone’s permission request. **Send test notification** checks delivery through the browser push service. **Disable notifications** removes the device subscription. New saved POS orders notify sales staff with access to that location. New or revised incoming FSN orders notify staff who can review the FSN inbox. Existing orders are not replayed when a phone subscribes. A notification opens the appropriate order or FSN inbox and requires a valid login.
 
 Notifications can arrive while the app is in the background. Signing out, session expiry, disabling the staff account, or removing access stops further sends. Existing opt-in is reused after the same browser signs in again. Lock-screen messages contain no customer names, addresses, messages or prices. Phone sound, Focus, battery and browser settings control presentation and may delay or silence alerts. The POS flashing banner and configured in-app sounds remain available.
+
+## Required checkout payment type and ticket corrections
+
+Every manually completed order requires an explicit payment type: Cash, Credit, Check, House Account, or an enabled custom type. Checkout starts with **Select payment type**. The selected type is saved even when the optional received amount is blank. Previewing totals does not require a payment choice. Automatically generated standing-order drafts require a payment type before publication.
+
+Open a POS ticket and choose **Correct payment type** beside its current type. Select the correct type, enter a reason and save. The ticket, current prints and payment-type reports show the corrected classification. Existing payment IDs, amounts, dates, registers, tax and fees are preserved. Choosing a type does not create a payment or mark an unpaid ticket paid. For an unpaid ticket linked to a customer, House Account assigns Net 30 billing. The correction records the staff member, reason, previous type and new type in the audit history.
+
+Refunded tickets, split or imported payments, legacy house-account references, account collections and provider-paid FSN tickets retain their Accounting or Wire Service review paths. A concurrent ticket change requires reloading before a correction can be saved.
+
+Wire-Out checkout shows editable **Wire-Out delivery charge** and **Wire service fee** beside the order total. FSN receives one combined **Product total + Delivery + Tax** amount. The product total reflects discounts. Wire service fees, tips and card fees remain separate customer charges. The relay review shows every component before sending, and the FSN product description preserves the arrangement details and included delivery/tax breakdown. The combined FSN product price equals its total order value.
+
+For stronger in-app alerts, choose **Administration → Wire Services → FSN → Busy shop alarm (long)** and **Maximum (busy shop)** volume, then preview it. The existing Loud setting is stronger, and the original sounds and Standard setting remain available. Busy-shop alarms use six longer pulses. Phone push notification sound remains controlled by the phone’s operating system.

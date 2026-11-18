@@ -626,7 +626,7 @@ class LocationTest(unittest.TestCase):
             "name":"Account Buyer", "company":"Magnolia Hall", "email":"buyer@example.test", "phone":"(803) 555-0123"}})
         customer_id = self.get(self.owner, f"/api/order/{first['entity_id']}")["customer_id"]
         second = self.post(self.owner, "/api/orders", {**body, "customer_id":customer_id})
-        self.post(self.owner, "/api/orders", {**body, "customer_id":customer_id, "charge_to_house_account":False})
+        self.post(self.owner, "/api/orders", {**body, "customer_id":customer_id, "charge_to_house_account":False,"payment_method":"cash"})
         other = self.post(self.owner, "/api/orders", {**body, "new_customer":{"name":"Unrelated Buyer"}})
         self.assertNotEqual(other["entity_id"], first["entity_id"])
         self.get(sales, root + "?q=Magnolia", 403)
@@ -821,7 +821,7 @@ class LocationTest(unittest.TestCase):
                               ("Missing Email",""), ("Shared Mailbox","shared@example.test"),
                               ("Imported Fake Email","fixture@placeholder.example.invalid")):
             self.post(self.owner, "/api/orders", {**body,"new_customer":{"name":name,"email":address}})
-        self.post(self.owner, "/api/orders", {**body,"charge_to_house_account":False,
+        self.post(self.owner, "/api/orders", {**body,"charge_to_house_account":False,"payment_method":"cash",
                   "new_customer":{"name":"Other Profile","email":"shared@example.test"}})
         accounts = {row["name"]:row for row in self.get(self.owner, report)["rows"]}
         self.assertIsNone(accounts["First Buyer"]["statement_email_issue"])
@@ -1535,6 +1535,7 @@ class LocationTest(unittest.TestCase):
         self.assertIn("Sympathy and Funeral", shortcuts["occasions"])
         self.assertNotIn("Not chosen", shortcuts["occasions"])
         order = self.post(cashier, "/api/orders", {
+            "payment_method": "cash",
             "items": [{"name": "Arrangement", "qty": 1, "price": "30.00"}],
             "order_type": "Walk-In / Taken",
             "employee": "Forged employee name",
@@ -1566,7 +1567,7 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(self.get(another_terminal, route)["selected_id"], employee)
         self.assertIsNone(self.get(admin, route)["selected_id"])
 
-        payload = {"items": [{"name": "Pickup bouquet", "price": "25"}], "order_type": "Phone / Pickup",
+        payload = {"payment_method": "cash", "items": [{"name": "Pickup bouquet", "price": "25"}], "order_type": "Phone / Pickup",
                    "channel_suffix": "PU", "employee_id": employee, "delivery_date": "2026-11-16",
                    "new_customer": {"name": "Pickup buyer"}, "recipient_name": "Hidden Recipient",
                    "recipient_text": "Hidden Recipient", "recipient_lines": ["Hidden Recipient"],
@@ -2244,7 +2245,7 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(finance["flags"], [])
         self.assertEqual(finance["payment_source"], "Billed to house account")
         self.assertEqual(detail["payments"], [])
-        self.assertIsNone(detail["payment_method"])
+        self.assertEqual(detail["payment_method"], "house_account")
         self.assertIsNone(detail["register_id"])
         key = f"customer:{detail['customer_id']}"
         account_url = f"/api/customer-account?key={key}"
@@ -2579,7 +2580,7 @@ class LocationTest(unittest.TestCase):
         manager, _, _ = self.add_staff("manager", [(1,"manager"),(self.branch,"manager")])
         driver, driver_id, _ = self.add_staff("driver", [(self.branch,"driver")])
         designer, _, _ = self.add_staff("designer", [(self.branch,"designer")])
-        payload = {"request_key":"fixture-checkout-main","items":[{"name":"Fixture flowers","price":"30.00"}],"delivery_charge":"0","channel_suffix":"HA",
+        payload = {"charge_to_house_account": True, "request_key":"fixture-checkout-main","items":[{"name":"Fixture flowers","price":"30.00"}],"delivery_charge":"0","channel_suffix":"HA",
                    "new_customer":{"name":"Fixture Buyer","email":"buyer@example.test"},"order_type":"Phone / Delivery",
                    "shipping_address":"30 Delivery Street, Example, SC 29115","recipient_name":"Fixture Recipient",
                    "delivery_date":"2026-11-12"}
@@ -2807,7 +2808,7 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(self.owner.put(endpoint + "/default", json={"designer_id": first}).json()["default_id"],
                          first)
         self.assertEqual(self.get(seller, "/api/order-designers")["default_id"], first)
-        payload = {"items": [{"name": "Flowers", "price": 20}]}
+        payload = {"payment_method": "cash", "items": [{"name": "Flowers", "price": 20}]}
 
         def saved_designer(**designer):
             order = self.post(seller, "/api/orders", {**payload, **designer})
@@ -2848,7 +2849,7 @@ class LocationTest(unittest.TestCase):
             "destination": ["Magnolia Chapel, 20 Recipient Street, Suite 4, Example, SC 29115"],
             "travelmode": ["driving"],
         })
-        body = {"items": [{"name": "Flowers", "price": "20"}], "order_type": "Phone / Delivery",
+        body = {"payment_method": "cash", "items": [{"name": "Flowers", "price": "20"}], "order_type": "Phone / Delivery",
                 "delivery_date": "2026-11-14", "delivery_charge": "6.50", "shipping_address": destination,
                 "delivery_route_quote": quote["token"], "sender_name": "Example Sender",
                 "sender_company": "Sender Company", "sender_address": "18 Sender Lane\nExample, SC 29115"}
@@ -2879,7 +2880,7 @@ class LocationTest(unittest.TestCase):
             self.assertIn("24 West Main St",route.call_args.args[1])
         self.assertEqual((quote["mileage_basis"], quote["charge"]), ("round_trip", 12))
         self.post(manager,"/api/staff/location",{"location_id":1})
-        payload = {"items":[{"name":"Fixture bouquet","price":35}],"order_type":"Phone / Delivery",
+        payload = {"payment_method": "cash", "items":[{"name":"Fixture bouquet","price":35}],"order_type":"Phone / Delivery",
                    "shipping_address":destination,"delivery_route_quote":quote["token"]}
         self.post(manager,"/api/orders",payload,400)
         with patch.object(self.main.delivery_routing,"driving_distances",return_value=(1000,1100)):

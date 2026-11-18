@@ -178,6 +178,7 @@ def prepare(db, row):
                      or not re.fullmatch(r"(?:[0-9]{5}(?:-[0-9]{4})?|[A-Z][0-9][A-Z] ?[0-9][A-Z][0-9])", postal)):
         raise ValueError("Use a two-letter state or province and a valid ZIP or postal code.")
     amount = 0
+    gross_products = 0
     products = []
     for item in db.execute("""SELECT name,variant,qty,subtotal,discount FROM order_items
         WHERE entity_id=? AND NOT voided ORDER BY line_no,id""", (row["entity_id"],)):
@@ -189,8 +190,27 @@ def prepare(db, row):
         description = " · ".join(filter(None, (f"{quantity:f} × {item['name']}" if quantity != 1 else item["name"], item["variant"])))
         products.append({"name": item["name"], "description": description, "price_cents": price})
         amount += price
+        gross_products += subtotal
     if not products or not 0 < amount <= 99_999_999_999:
         raise ValueError("Enter a positive Wire-Out merchandise amount.")
+    subtotal = financials.cents(order["subtotal"])
+    discount = financials.cents(order["pos_discount"]) or 0
+    merchandise = subtotal + discount if subtotal is not None else -1
+    delivery, tax = financials.cents(order["delivery_charge"]), financials.cents(order["tax"])
+    if subtotal != gross_products or not 0 < merchandise <= amount or discount > 0:
+        raise ValueError("Review the Wire-Out product totals and discounts before sending.")
+    if delivery is None or tax is None or delivery < 0 or tax < 0:
+        raise ValueError("Enter known, nonnegative delivery and tax amounts before sending this Wire-Out.")
+    amount = merchandise + delivery + tax
+    customer = financials.cents(order["grand_total"])
+    retained = sum(financials.cents(order[key]) or 0 for key in ("wire_out_fee", "tips", "cc_fee"))
+    if customer != amount + retained:
+        raise ValueError("Review the Wire-Out totals before sending. Product, delivery, tax and fees must match the customer total.")
+    if amount > 99_999_999_999:
+        raise ValueError("The combined Wire-Out amount exceeds the supported limit.")
+    description = "\n".join([*(item["description"] for item in products),
+        f"Product total {price_string(merchandise)}; Delivery {price_string(delivery)}; Tax {price_string(tax)}.",
+        "Combined order amount includes delivery and tax."])
     params = {"sendingFloristContact": order["employee"] or "Florist",
               "deliveryDate": delivered, "recipientFirstName": names[0], "recipientLastName": names[1],
               "deliveryAddress1": " ".join(filter(None, (address["street"], address["unit"]))),
@@ -203,14 +223,16 @@ def prepare(db, row):
         params["deliveryCountry"] = address["country"]
     if row["routing"] == "florist":
         params["receivingFloristId"] = row["florist_id"]
-    for index, item in enumerate(products):
-        for key, value in (("name", item["name"]), ("description", item["description"]), ("price", price_string(item["price_cents"]))):
-            params[f"products[{index}][{key}]"] = value
+    # FSN requires product prices to equal totalOrderValue. Send one inclusive
+    # order price and retain the item/charge breakdown in its description.
+    params.update({"products[0][name]": products[0]["name"] if len(products) == 1 else "Floral order",
+                   "products[0][description]": description, "products[0][price]": price_string(amount)})
     preview = {"provider": row["provider"], "environment": row["environment"], "routing": row["routing"],
                "florist_name": row["florist_name"], "florist_id": row["florist_id"], "recipient": order["shipping_name"],
                "address": order["shipping_addr_raw"], "delivery_date": delivered, "phone": phone,
                "instructions": params["deliverySpecialInstruction"], "card_message": params["cardMessage"],
-               "fill_cents": amount, "currency": order["currency"] or "USD",
+               "fill_cents": amount, "merchandise_cents": merchandise, "delivery_cents": delivery, "tax_cents": tax,
+               "currency": order["currency"] or "USD",
                "customer_cents": financials.cents(order["grand_total"]), "wire_fee_cents": financials.cents(order["wire_out_fee"]),
                "products": products}
     digest = sha256(json.dumps([row["id"], params, preview], sort_keys=True).encode()).hexdigest()

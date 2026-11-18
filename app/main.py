@@ -41,7 +41,7 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out
+    from . import backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_payment_type
 else:
     import auth_throttle
     import backup_api
@@ -90,6 +90,7 @@ else:
     import wire_ledger
     import wire_out
     import phone_notifications
+    import order_payment_type
     from request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
 
 APP = Path(__file__).resolve().parent
@@ -1557,7 +1558,7 @@ async def index(request: Request):
 # =====================================================================
 # Phase 3 — write model (audit-logged, additive; archived rows preserved)
 # =====================================================================
-def checkout_price(body, settings, con):
+def checkout_price(body, settings, con, *, require_payment_type=False):
     if not isinstance(body, dict) or not isinstance(body.get("items"), list):
         raise ValueError("Order items must be a list.")
     charge = body.get("charge_to_house_account", False)
@@ -1566,9 +1567,8 @@ def checkout_price(body, settings, con):
     payment = body.get("payment")
     if charge and payment is not None:
         raise ValueError("Remove the payment before charging this order to a house account.")
+    method = payment_types.checkout_method(con, body, required=require_payment_type)
     if isinstance(payment, dict):
-        method = payment_types.tender_code(payment.get("method") or body.get("payment_method"), default="recorded")
-        payment_types.validate_tender(con, method)
         payment = {**payment, "method": method}
     p = order_pricing
     tax_rate = p.rate(settings.get("tax_rate", CHECKOUT_SETTINGS["tax_rate"][0]), "Shop sales tax rate")
@@ -1768,11 +1768,11 @@ async def create_order(request: Request):
         return result
 
 
-def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None):
+def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, require_payment_type=True):
     st = read_settings(con, location=branch_id())
     pickup = order_intake.is_pickup(body)
     try:
-        priced = checkout_price(body, st, con)
+        priced = checkout_price(body, st, con, require_payment_type=require_payment_type)
         user = staff.CURRENT.get()
         if pickup:
             order_intake.validate_pickup(body.get("delivery_date"), body.get("pickup_time"))
@@ -1791,11 +1791,8 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None):
         return JSONResponse({"error": str(exc)}, 400)
     charge = body.get("charge_to_house_account", False)
     payment = body.get("payment") or {}
-    payment_method = None
-    payment_label = None
-    if not charge:
-        payment_method = payment_types.tender_code(payment.get("method") or body.get("payment_method"), default="recorded")
-        payment_label = body.get("payment_method_print") or payment_types.label(con, payment_method)
+    payment_method = payment_types.checkout_method(con, body, required=require_payment_type)
+    payment_label = payment_types.label(con, payment_method)
     recorded_payment = float(priced.payment_total) if priced.payment_total is not None else None
     total_paid = recorded_payment
     if recorded_payment and not staff.CURRENT.get().register:
@@ -2605,6 +2602,14 @@ async def set_draft(eid: int, request: Request):
             return JSONResponse({"error": "Orders with recorded financial activity cannot become drafts."}, 409)
         cur = con.execute("SELECT is_draft FROM orders WHERE entity_id=?", (eid,)).fetchone()
         old = cur["is_draft"] if cur else 0
+        if old and not flag:
+            row = con.execute("SELECT source,payment_method,house_account_due_date FROM orders WHERE entity_id=?", (eid,)).fetchone()
+            if row["source"] == "clone" and row["payment_method"] != "fsn-provider":
+                try:
+                    payment_types.checkout_method(con, {"payment_method": row["payment_method"],
+                        "charge_to_house_account": bool(row["house_account_due_date"])}, required=True)
+                except ValueError as exc:
+                    return JSONResponse({"error": str(exc)}, 400)
         con.execute("UPDATE orders SET is_draft=? WHERE entity_id=?", (flag, eid))
         audit(con, "orders", eid, "is_draft", old, flag)
         save_version(con, eid, staff.actor(), "draft")
@@ -3650,7 +3655,7 @@ async def standing_orders_generate(sid: int, request: Request):
             "customer_id": schedule["customer_id"], "customer_name": schedule["customer_name"],
             "order_type": "Subscription / Standing Order", "delivery_date": schedule["next_date"][:10],
             "items": [{"name": schedule["description"], "qty": 1, "price": schedule["price"]}],
-        })
+        }, require_payment_type=False)
         if isinstance(order, Response):
             return order
         eid = order["entity_id"]
@@ -4541,6 +4546,7 @@ fsn_workspace.install(sys.modules[__name__])
 wire_ledger.install(sys.modules[__name__])
 wire_out.install(sys.modules[__name__])
 phone_notifications.install(sys.modules[__name__])
+order_payment_type.install(sys.modules[__name__])
 
 statement_email.install(sys.modules[__name__])
 reconciliation.install(sys.modules[__name__])

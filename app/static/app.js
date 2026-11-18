@@ -1178,7 +1178,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     .filter(([, v]) => o.financial?.kind !== "Cancelled" && moneyAmount(v) !== null).map(([k, v]) =>
       `<tr class="${k === "Grand Total" ? "grand" : ""}"><td>${k}</td><td class="num">${money(v)}</td></tr>`).join("");
   const notes = (o.notes || []).map(n => `<div class="note"><span class="who">${esc(n.kind)} · ${esc(dateTimeLabel(n.ts, (n.source ?? o.source) === "clone", o.selling_location_id ?? 1))}${n.actor && n.actor !== "archive" ? ` · ${esc(n.actor)}` : ""}</span> ${esc(n.text)}</div>`).join("");
-  const pays = (o.payments || []).map(p => `<div class="note contact-lines">${esc(p.raw || p.method_label || p.method || "Method unavailable")}${moneyAmount(p.amount) !== null ? ` · <b>${money(p.amount)}</b>` : ""}</div>`).join("");
+  const pays = (o.payments || []).map(p => `<div class="note contact-lines">${esc(p.method_label || p.method || "Method unavailable")}${moneyAmount(p.amount) !== null ? ` · <b>${money(p.amount)}</b>` : ""}${p.raw ? `<div class="sub">Original payment note: ${esc(p.raw)}</div>` : ""}</div>`).join("");
   const financial = o.financial;
   const cancelled = financial?.kind === "Cancelled";
   const resolvedFlags = financial?.resolved_flags || [];
@@ -1318,6 +1318,9 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       </form>` : o.design_notes ? `<div><h3>Design notes</h3><pre>${esc(o.design_notes)}</pre></div>` : ""}
     </section>
     ${paymentSummary}
+    ${permissions("sell") && !cancelled && !o.removed ? `<section id="ticket-payment-type"><div class="bar">
+      <span>Payment type: <strong>${esc(financial?.house_account_due_date ? "House Account" : !o.payment_method || o.payment_method === "recorded" ? "Not selected" : o.payment_method_print || o.payment_method)}</strong></span>
+      <button id="correct-payment-type" type="button" class="secondary">Correct payment type</button></div></section>` : ""}
     ${permissions("balance_review") && financial?.house && financial.included && financial.kind === "Invoice" && financial.invoice_total > 0
       ? '<section><details id="receivable-review"><summary>Verify accounts receivable balance</summary><div id="receivable-review-body"></div></details></section>' : ""}
     ${accountLink}
@@ -1376,6 +1379,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     for (const option of $("#set-status").options) if (/cancel|void/i.test(option.value)) option.disabled = true;
   }
   $("#btn-email-rcpt").hidden = !permissions("sell");
+  if ($("#correct-payment-type")) $("#correct-payment-type").onclick = () => openPaymentTypeCorrection(eid, () => openOrder(eid, goBack));
   if (o.wire_out) bindWireOutOrder(o, () => openOrder(eid, goBack));
   if (o.fulfillment_location_id === activeStaff.location) bindFulfillmentTransfer($("#order-controls"), o, goBack);
   const receivable = $("#receivable-review");
@@ -1633,6 +1637,68 @@ function paymentOptions(types, includeHouse = false) {
   }).join("");
 }
 
+async function openPaymentTypeCorrection(eid, onSaved) {
+  if (document.getElementById("payment-type-dialog")) return;
+  const dialog = document.createElement("dialog");
+  dialog.id = "payment-type-dialog";
+  dialog.setAttribute("aria-labelledby", "payment-type-title");
+  dialog.innerHTML = `<h2 id="payment-type-title">Correct payment type</h2><p role="status">Loading payment details…</p>
+    <button type="button" data-close class="secondary">Close</button>`;
+  document.body.append(dialog);
+  let saving = false;
+  dialog.addEventListener("close", () => dialog.remove());
+  dialog.addEventListener("cancel", event => { if (saving) event.preventDefault(); });
+  dialog.querySelector("[data-close]").onclick = () => dialog.close();
+  dialog.showModal();
+  try {
+    const data = await jget(`/api/order/${eid}/payment-type`);
+    if (!dialog.isConnected) return;
+    if (data.blocked) {
+      dialog.querySelector('[role="status"]').textContent = data.blocked;
+      return;
+    }
+    dialog.innerHTML = `<h2 id="payment-type-title">Correct payment type</h2>
+      <form><label>Payment type <select name="method" required><option value="">Select payment type</option>
+        ${paymentOptions(data.types, true)}</select></label>
+        <p class="sub">Recorded amounts, tax, fees and payment dates are preserved.</p>
+        ${data.has_payment ? "" : '<p class="notice">No payment has been recorded. Selecting a type does not mark this ticket paid.</p>'}
+        <p class="sub" data-house-help hidden>House Account bills the unpaid total to the linked customer, due 30 days from the ticket date.</p>
+        <label>Correction reason <textarea name="reason" maxlength="500" required></textarea></label>
+        <p role="status" class="err"></p><div class="bar"><button type="submit">Save payment type</button>
+          <button type="button" data-close class="secondary">Cancel</button></div></form>`;
+    const form = dialog.querySelector("form"), picker = form.elements.method;
+    picker.value = data.types.rows.some(row => row.code === data.method) ? data.method : "";
+    picker.onchange = () => { dialog.querySelector("[data-house-help]").hidden = picker.value !== "house_account"; };
+    picker.onchange();
+    dialog.querySelector("[data-close]").onclick = () => dialog.close();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (saving || !form.reportValidity()) return;
+      saving = true;
+      const controls = [...form.querySelectorAll("button,input,select,textarea")];
+      controls.forEach(control => { control.disabled = true; });
+      const status = form.querySelector('[role="status"]');
+      status.textContent = "Saving payment type…";
+      try {
+        await jpost(`/api/order/${eid}/payment-type`, {method: picker.value,
+          reason: form.elements.reason.value, digest: data.digest});
+        dialog.close();
+        toast("Payment type corrected");
+        await onSaved();
+      } catch (error) {
+        if (dialog.isConnected) status.textContent = error.message;
+        else toast(error.message, false);
+      } finally {
+        saving = false;
+        controls.forEach(control => { control.disabled = false; });
+      }
+    };
+    picker.focus();
+  } catch (error) {
+    if (dialog.isConnected) dialog.querySelector('[role="status"]').textContent = error.message;
+  }
+}
+
 /* ---------- new order ---------- */
 const formItems = [];
 let shopSettings = {};
@@ -1693,7 +1759,6 @@ async function renderNewOrder() {
         <label id="intake-date"><span id="intake-date-label">Delivery date</span><input id="f-ddate" type="date"></label>
         <label id="intake-pickup-time" hidden>Pickup time <input id="f-pickup-time" type="time" disabled></label>
         <label id="intake-wire" hidden>Wire service reference <input id="f-fsn"></label>
-        <label id="intake-wire-charge" hidden>Wire-out fee <input id="f-wireoutfee" type="number" step="0.01"></label>
         ${takers ? `<label>Order taken by <select id="intake-employee" required aria-describedby="intake-employee-status">
           <option value="" disabled ${takers.selected_id ? "" : "selected"}>Choose employee</option>${takers.employees.map(({id, name}) =>
             `<option value="${id}" ${id === takers.selected_id ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
@@ -1749,9 +1814,6 @@ async function renderNewOrder() {
         <div id="wire-out-suggestion" class="notice" hidden><p id="wire-out-message" role="status"></p>
           <button type="button" id="switch-wire-out">Switch to Wire Out</button></div>
       </div>
-      <div class="intake-fields" id="intake-delivery-charge">
-        <label>Delivery charge <input id="f-delivery" type="number" step="0.01"></label>
-      </div>
       </div>
     </section>
     <section class="panel" aria-labelledby="intake-items-title">
@@ -1788,13 +1850,20 @@ async function renderNewOrder() {
     </div>
     <section id="counter-checkout" class="panel counter-checkout" aria-labelledby="intake-summary-title">
       <h2 id="intake-summary-title">Order summary</h2>
+      <div class="intake-fields">
+        <label id="intake-delivery-charge"><span id="delivery-charge-label">Delivery charge</span>
+          <input id="f-delivery" type="number" min="0" step="0.01"></label>
+        <label id="intake-wire-charge" hidden>Wire service fee
+          <input id="f-wireoutfee" type="number" min="0" step="0.01"></label>
+      </div>
+      <p id="wire-charge-help" class="sub" hidden>FSN receives Product total + Delivery + Tax. The wire service fee is a separate customer charge.</p>
       <div class="intake-fields"><label>Tip <input id="f-tip" type="number" step="0.01"></label></div>
       <dl class="counter-amounts" id="counter-amounts"></dl>
       <div class="counter-total" aria-live="polite"><span>Total</span><strong id="counter-total">—</strong></div>
       <output id="tax-preview" class="sub counter-status" aria-live="polite"></output>
       <div class="counter-payment">
         <h3>Payment</h3>
-        <label>Payment method <select id="p-method">${paymentOptions(types, true)}</select></label>
+        <label>Payment type <select id="p-method" required><option value="" selected disabled>Select payment type</option>${paymentOptions(types, true)}</select></label>
         <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
         <button id="use-full-balance" class="text-button" type="button" disabled>Use full balance</button>
@@ -1843,7 +1912,7 @@ async function renderNewOrder() {
   if (wireServices.rows.length) {
     wireOutIntake = bindWireRouting(wirePanel, () => intakeAddressValues("f-address"),
       () => $("#f-recipient-phone").value.trim(),
-      () => Object.values(orderQuote?.line_totals || {}).reduce((sum, value) => sum + value, 0),
+      () => wireOutRelayAmount(),
       () => {
         $("#intake-wire").hidden = fulfillment.value === "Wire Out"
           ? Boolean(wireOutIntake?.hasProvider()) : !suffix.value.startsWith("FSN-");
@@ -1870,8 +1939,7 @@ async function renderNewOrder() {
     $("#intake-instructions-label").textContent = pickup ? "Pickup instructions" : "Delivery instructions";
     $("#intake-wire").hidden = wire ? Boolean(wireOutIntake?.hasProvider()) : !suffix.value.startsWith("FSN-");
     wirePanel.hidden = !wire || !wireOutIntake;
-    $("#intake-wire-charge").hidden = !wire;
-    $("#intake-delivery-charge").hidden = mode !== "Delivery";
+    syncFulfillmentCharges(mode);
   };
   fulfillment.onchange = () => {
     const billingSuffix = suffix.value.endsWith("HA") ? "HA" : "";
@@ -1959,11 +2027,15 @@ async function renderNewOrder() {
     $("#p-amount").value = orderQuote.before_credit_fee.toFixed(2);
     taxPreview();
   };
+  let wireFeeInitialized = false;
   $("#f-suffix").addEventListener("change", () => {
     const v = $("#f-suffix").value || "";
     const isWire = v.indexOf("Wire Out") >= 0;
     const fee = parseFloat(shopSettings.live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount) || 0;
-    $("#f-wireoutfee").value = isWire && fee ? fee : "";
+    if (isWire && !wireFeeInitialized) {
+      $("#f-wireoutfee").value = fee ? String(fee) : "0";
+      wireFeeInitialized = true;
+    }
     taxPreview();
   });
   $("#intake-destination").addEventListener("input", event => {
@@ -2373,6 +2445,19 @@ function bindVenueShortcuts(addresses, selectVenue) {
     if (!matches.length) results.textContent = "No matching venue shortcuts.";
   });
 }
+function syncFulfillmentCharges(mode) {
+  const wire = mode === "Wire Out";
+  $("#intake-wire-charge").hidden = !wire;
+  $("#intake-delivery-charge").hidden = mode !== "Delivery" && !wire;
+  $("#delivery-charge-label").textContent = wire ? "Wire-Out delivery charge" : "Delivery charge";
+  $("#wire-charge-help").hidden = !wire;
+  if (mode !== "Delivery") $("#f-delivery").readOnly = false;
+  if (!wire && mode !== "Delivery") $("#f-delivery").value = "0";
+}
+function wireOutRelayAmount() {
+  if (!orderQuote) return 0;
+  return orderQuote.subtotal - orderQuote.discount + Number($("#f-delivery").value || 0) + orderQuote.tax;
+}
 function isLocalDelivery() {
   return $("#f-fulfillment").value === "Delivery";
 }
@@ -2494,8 +2579,9 @@ function orderPriceInputs() {
     items: formItems,
     channel_suffix: $("#f-suffix").value,
     delivery_charge: $("#f-delivery").value,
-    wire_out_fee: $("#f-wireoutfee").value,
+    wire_out_fee: $("#f-fulfillment").value === "Wire Out" ? $("#f-wireoutfee").value : "0",
     tips: $("#f-tip").value,
+    payment_method: $("#p-method").value,
     payment: !charge && amount ? {method: $("#p-method").value, amount} : null,
     ...(charge ? {charge_to_house_account: true} : {}),
   };
@@ -2508,6 +2594,7 @@ function setOrderSaveDisabled(disabled) {
   if (!savingOrder) {
     if (employee && !employee.value && !employee.disabled) message = "Choose who took the order.";
     else if (pickupIncomplete) message = "Enter both a pickup date and a pickup time.";
+    else if (!$("#p-method").value) message = "Select a payment type before completing the order.";
     else if (houseChargeNeedsBuyer()) message = "Select a buyer account or enter a new buyer’s name.";
     else if ($("#f-fulfillment").value === "Wire Out" && wireOutIntake?.issue()) message = wireOutIntake.issue();
     else if (!deliveryApproved()) {
@@ -2559,7 +2646,7 @@ function taxPreview() {
       orderQuote = q;
       showCounterTotal(money(q.grand_total));
       const breakdown = [["Subtotal", q.subtotal], ["Discount", q.discount ? -q.discount : 0],
-        ["Delivery", Number(inputs.delivery_charge)], ["Wire-out fee", Number(inputs.wire_out_fee)],
+        ["Delivery", Number(inputs.delivery_charge)], ["Wire service fee", Number(inputs.wire_out_fee)],
         ["Tip", Number(inputs.tips)], ["Tax", q.tax], ["Credit-card fee", q.credit_card_fee]];
       $("#counter-amounts").innerHTML = breakdown.filter(([label, amount]) => label === "Subtotal" || label === "Tax" || amount)
         .map(([label, amount]) => `<div><dt>${label === "Tax" ? `Tax (${esc(q.tax_rate)}%)` : label}</dt><dd>${money(amount)}</dd></div>`).join("");
