@@ -1565,6 +1565,62 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(self.get(self.owner, "/api/order/1")["contact_display"]["recipient"],
                          "Updated recipient\n22 New Road")
 
+    def test_fsn_onboarding_verifies_and_saves_token_and_previews_development_orders(self):
+        from pathlib import Path
+        from stat import S_IMODE
+        from urllib.parse import parse_qs
+        from app import fsn
+
+        token_url = "/api/settings/fsn/token"
+        inbox_url = "/api/settings/fsn/test-inbox"
+        credentials = {"environment": "development", "username": "test-florist", "password": "fixture + password"}
+        cashier, _, _ = self.add_staff("fsn-onboarding-counter", [(1, "sales")])
+        self.post(cashier, token_url, credentials, 403)
+        self.post(cashier, inbox_url, {}, 403)
+        environment = {"POS_FSN_ENVIRONMENT": "development", "POS_FSN_API_TOKEN": "",
+                       "POS_FSN_PRODUCTION_API_TOKEN": "", "POS_FSN_DEVELOPMENT_API_TOKEN": ""}
+        with patch.dict(os.environ, environment), patch.object(fsn, "HTTPSConnection") as connector:
+            self.post(self.owner, token_url, credentials, 409)
+            self.post(self.owner, "/api/settings", {"fsn_enabled": True, "fsn_environment": "development"})
+            self.post(self.owner, token_url, {**credentials, "environment": "production"}, 409)
+            connector.assert_not_called()
+            self.post(self.owner, token_url, {**credentials, "password": ""}, 400)
+            response = connector.return_value.getresponse.return_value
+            response.status = 200
+            response.read.side_effect = [b'{"token":"fixture+token"}', b'{"active":true}']
+            success = self.post(self.owner, token_url, credentials)
+            self.assertEqual(success, {"ok": True, "environment": "development"})
+            calls = connector.return_value.request.call_args_list
+            self.assertEqual(calls[0].args, ("POST", "/api/API/ForeignSystem.apiGetPosToken"))
+            self.assertEqual(parse_qs(calls[0].kwargs["body"].decode()),
+                             {"username": ["test-florist"], "password": ["fixture + password"]})
+            self.assertEqual(calls[1].args, ("POST", "/api/API/Token.apiCheck"))
+            self.assertEqual(parse_qs(calls[1].kwargs["body"].decode()), {"__token": ["fixture+token"]})
+            self.assertTrue(all(call.args == ("dev-api.flowershopnetwork.com",) for call in connector.call_args_list))
+            path = Path(os.environ["POS_SECRET"]).with_name(".fsn-development-token")
+            self.assertEqual(path.read_text(), "fixture+token")
+            self.assertEqual(S_IMODE(path.stat().st_mode), 0o600)
+            self.assertTrue(self.get(self.owner, "/api/settings/fsn")["configured"])
+            response.read.side_effect = [b'{"token":"unverified-replacement"}', b'{"active":false}']
+            self.post(self.owner, token_url, credentials, 502)
+            self.assertEqual(path.read_text(), "fixture+token")
+
+            response.read.side_effect = [b'{"orders":[{"id":"12345","status":"Pending","dateDelivery":"2026-11-30",'
+                                         b'"recipient":{"name":"fixture"},"creditCard":{"ccNumber":"sensitive-field"}}]}',
+                                         b'{"orders":[]}']
+            self.assertEqual(self.post(self.owner, inbox_url, {}), {"orders": [
+                {"id": "12345", "status": "Pending", "delivery_date": "2026-11-30"}]})
+            self.assertEqual(connector.return_value.request.call_args.args, ("POST", "/api/RelayOrder.apiReceiveOrders"))
+            self.assertEqual(parse_qs(connector.return_value.request.call_args.kwargs["body"].decode()),
+                             {"__token": ["fixture+token"]})
+            self.assertEqual(self.post(self.owner, inbox_url, {}), {"orders": []})
+
+            self.post(self.owner, "/api/settings", {"fsn_environment": "production"})
+            self.assertFalse(self.get(self.owner, "/api/settings/fsn")["configured"])
+            connector.reset_mock()
+            self.post(self.owner, inbox_url, {}, 409)
+            connector.assert_not_called()
+
     def test_fsn_connection_test_uses_server_token_and_admin_access(self):
         from urllib.parse import parse_qs
         from app import fsn

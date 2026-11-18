@@ -4299,6 +4299,21 @@ async function renderWireServices() {
       </div>
       <p id="fsn-status" class="sub" role="status">Checking configuration…</p>
     </form>
+    <form id="fsn-token-form" autocomplete="off">
+      <h3>Get API token</h3>
+      <p class="sub">Enable FSN and save the environment before entering the credentials FSN provided.</p>
+      <div class="bar">
+        <label>FSN username <input id="fsn-username" maxlength="254" required disabled></label>
+        <label>FSN password <input id="fsn-password" type="password" autocomplete="new-password" maxlength="1024" required disabled></label>
+        <button id="fsn-get-token" type="submit" disabled>Get and save token</button>
+      </div>
+    </form>
+    <div id="fsn-inbox" hidden>
+      <h3>Development test orders</h3>
+      <p class="sub">After the Development connection succeeds, ask FSN to send a test order. Check here for its order number.</p>
+      <button id="fsn-check-inbox" type="button" disabled>Check test inbox</button>
+      <div id="fsn-orders" aria-live="polite"></div>
+    </div>
   </details></section>`;
   await bindFsnConnection();
 }
@@ -4306,64 +4321,94 @@ async function renderWireServices() {
 async function bindFsnConnection() {
   const form = $("#fsn-settings"), enabled = $("#fsn-enabled"), environment = $("#fsn-environment");
   const save = $("#fsn-save"), status = $("#fsn-status"), test = $("#fsn-test");
-  let settings;
+  const tokenForm = $("#fsn-token-form"), username = $("#fsn-username"), password = $("#fsn-password");
+  const getToken = $("#fsn-get-token"), inbox = $("#fsn-inbox"), check = $("#fsn-check-inbox"), orders = $("#fsn-orders");
+  const names = {development: "Development", production: "Production"};
+  let settings, busy = false;
 
-  function updateTestButton() {
-    test.disabled = !settings.enabled || !settings.configured
-      || enabled.checked !== settings.enabled || environment.value !== settings.environment_override;
+  function updateControls() {
+    const unchanged = enabled.checked === settings.enabled && environment.value === settings.environment_override;
+    const ready = settings.enabled && unchanged && !!settings.environment;
+    enabled.disabled = environment.disabled = save.disabled = busy;
+    username.disabled = password.disabled = getToken.disabled = busy || !ready;
+    test.disabled = busy || !ready || !settings.configured;
+    inbox.hidden = settings.environment !== "development";
+    check.disabled = test.disabled || inbox.hidden;
   }
 
-  function update() {
+  function displaySettings() {
     enabled.checked = settings.enabled;
     environment.value = settings.environment_override;
-    enabled.disabled = environment.disabled = save.disabled = false;
-    updateTestButton();
-    const credentialStatus = settings.configured ? `FSN ${settings.environment} token configured.` : settings.message;
-    status.textContent = settings.enabled ? credentialStatus : `Flower Shop Network is off. ${credentialStatus}`;
+    const connection = settings.configured ? `FSN ${names[settings.environment]} token configured.` : settings.message;
+    status.textContent = settings.enabled ? connection : `Flower Shop Network is off. ${connection}`;
+    updateControls();
+  }
+
+  async function run(label, operation) {
+    if (busy) return;
+    busy = true;
+    updateControls();
+    status.textContent = label;
+    try { await operation(); }
+    catch (err) { status.textContent = err.message; }
+    finally {
+      busy = false;
+      updateControls();
+    }
   }
 
   try {
     settings = await jget("/api/settings/fsn");
     if (!form.isConnected) return;
-    update();
+    displaySettings();
   } catch (err) {
     status.textContent = err.message;
     return;
   }
 
-  enabled.onchange = environment.onchange = updateTestButton;
-  form.onsubmit = async event => {
+  enabled.onchange = environment.onchange = () => {
+    orders.replaceChildren();
+    updateControls();
+  };
+  form.onsubmit = event => {
     event.preventDefault();
-    const changes = {fsn_enabled: enabled.checked ? "1" : "0", fsn_environment: environment.value};
-    enabled.disabled = environment.disabled = save.disabled = test.disabled = true;
-    try {
+    return run("Saving FSN settings…", async () => {
+      const changes = {fsn_enabled: enabled.checked ? "1" : "0", fsn_environment: environment.value};
       await jpost("/api/settings", changes);
-    } catch (err) {
-      update();
-      status.textContent = err.message;
-      return;
-    }
-    try {
+      orders.replaceChildren();
       settings = await jget("/api/settings/fsn");
-      update();
-    } catch {
-      status.textContent = "Settings saved. Reopen Wire Services to refresh the FSN connection status.";
-    }
+      displaySettings();
+    });
   };
-
-  test.onclick = async () => {
-    enabled.disabled = environment.disabled = save.disabled = test.disabled = true;
-    status.textContent = "Testing the FSN connection…";
-    try {
-      const result = await jpost("/api/settings/fsn/test", {});
-      status.textContent = `FSN ${result.environment} connection succeeded.`;
-    } catch (err) {
-      status.textContent = err.message;
-    } finally {
-      enabled.disabled = environment.disabled = save.disabled = false;
-      updateTestButton();
-    }
+  tokenForm.onsubmit = event => {
+    event.preventDefault();
+    if (getToken.disabled) return;
+    const credentials = {environment: settings.environment, username: username.value, password: password.value};
+    password.value = "";
+    return run("Requesting and verifying the FSN token…", async () => {
+      const result = await jpost("/api/settings/fsn/token", credentials);
+      username.value = "";
+      settings.configured = true;
+      status.textContent = result.environment === "development"
+        ? "Development token verified and saved. You’re ready to ask FSN to send a test order."
+        : "Production token verified and saved.";
+    });
   };
+  test.onclick = () => run("Testing the FSN connection…", async () => {
+    const result = await jpost("/api/settings/fsn/test", {});
+    status.textContent = `FSN ${names[result.environment]} connection succeeded.`;
+  });
+  check.onclick = () => run("Checking the FSN Development inbox…", async () => {
+    orders.replaceChildren();
+    const result = await jpost("/api/settings/fsn/test-inbox", {});
+    status.textContent = result.orders.length
+      ? `${formatCount(result.orders.length)} ${result.orders.length === 1 ? "order" : "orders"} in the Development inbox.`
+      : "The Development inbox is empty.";
+    if (result.orders.length) {
+      orders.innerHTML = financeTable(result.orders,
+        [["id", "FSN order"], ["status", "Status"], ["delivery_date", "Delivery date", "date"]], "FSN test orders");
+    }
+  });
 }
 
 function bindAddressShortcutSettings(section) {
