@@ -111,7 +111,7 @@ Thermal receipts support 58 mm or 80 mm ESC/POS, network or configured CUPS dest
 | Bookkeeper | Company reporting and account history. Posting actions depend on separate grants. |
 | Timeclock Only | Time entry with access limited to Timeclock for the assigned worker |
 
-Use **Staff & locations** to create or disable staff, set a temporary password, grant location roles, and add registers. Individual staff can change their password and display preferences. In Settings, configure shop name, logo and contacts, locations and register-specific defaults, printing, designers, checkout taxes and fees, preferences, document templates, mailing, and address services.
+Use **Staff & locations** to create or disable staff, set a temporary password, grant location roles, and add registers. Staff can sign in with their username or their optional login email and the same password. Set the address in **Staff & locations** or in **My account → Login email**. Individual staff can also change their password and display preferences. In Settings, configure shop name, logo and contacts, locations and register-specific defaults, printing, designers, checkout taxes and fees, preferences, document templates, mailing, and address services.
 
 SMTP is used for account statement email. Configure credentials privately and use the connection test before sending. Places and Routes keys are separate. The Flower Shop Network setting supports connectivity checks and reference workflows. Live network order exchange is outside the current release. The app does not charge cards online, run marketing mailouts, or make payroll payments.
 

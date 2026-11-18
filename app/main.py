@@ -371,7 +371,7 @@ input{width:100%;min-width:0;background:#15171c;color:inherit;border:1px solid #
 button{background:#3d7a5f;color:#fff;border:0;border-radius:8px;padding:.6rem;font-size:1rem;cursor:pointer}
 .err{color:#ff8080;font-size:.85rem;min-height:1em}</style></head><body><main class="auth-main">
 <form method="post" action="/login"><h1>Flower Shop POS</h1>
-<label>Username <input name="username" autocomplete="username" autofocus required></label>
+<label>Username or email <input name="username" autocomplete="username" autocapitalize="none" maxlength="254" autofocus required></label>
 <label>Password <input type="password" name="password" autocomplete="current-password" required></label><div class="err">%%ERR%%</div>
 <button>Sign in</button></form></main><!-- site-credits --></body></html>"""
 
@@ -603,9 +603,9 @@ async def login_form(request: Request):
     return account_page(LOGIN_PAGE)
 
 
-def verify_staff_credentials(username, password):
+def verify_staff_credentials(identifier, password):
     with closing(get_db()) as con:
-        return staff.authenticate(con, username, password)
+        return staff.authenticate(con, identifier, password)
 
 
 def reserve_auth_attempt(client):
@@ -615,16 +615,16 @@ def reserve_auth_attempt(client):
 
 
 def login_staff(form):
-    account = verify_staff_credentials(form.get("username"), form.get("password"))
+    identifier = form.get("username")
+    account = verify_staff_credentials(identifier, form.get("password"))
     if not account:
         return None
-    ttl = staff.TEMPORARY_SESSION_TTL if account["must_change_password"] else SESSION_TTL
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
-        current = con.execute("SELECT password_hash FROM staff_accounts WHERE id=? AND active=1",
-                              (account["id"],)).fetchone()
-        if not current or current["password_hash"] != account["password_hash"]:
+        current = staff.login_account(con, identifier)
+        if not current or current["id"] != account["id"] or current["password_hash"] != account["password_hash"]:
             return None
+        ttl = staff.TEMPORARY_SESSION_TTL if current["must_change_password"] else SESSION_TTL
         return staff.new_session(con, account["id"], ttl), ttl
 
 

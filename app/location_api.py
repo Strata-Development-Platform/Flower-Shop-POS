@@ -51,11 +51,13 @@ def install(pos):
                          for loc in staff.available_locations(con, u.id, u.company_role)]
             time_zone = staff.location_time_zone(con, u.location)
             display = staff.display_preferences(con, u.id)
+            email = con.execute("SELECT email FROM staff_accounts WHERE id=?", (u.id,)).fetchone()[0]
             registers = [dict(row) for row in con.execute("SELECT id,name FROM registers WHERE location_id=? AND active=1 ORDER BY id", (u.location,))]
         permissions = sorted(permission for permission in set().union(*staff.ROLE_PERMISSIONS.values(), staff.EXTRA_PERMISSIONS)
                              if u.allows(permission) or permission in staff.PAYROLL_PERMISSIONS
                              and any(permission in grants for grants in u.grants.values()))
-        return {"staff_id": u.id, "name": u.name, "admin": u.admin, "owner": u.company_role == "owner", "location": u.location,
+        return {"staff_id": u.id, "name": u.name, "email": email,
+                "admin": u.admin, "owner": u.company_role == "owner", "location": u.location,
                 "locations": locations, "register": u.register, "registers": registers, "permissions": permissions, "company_reports": u.admin or u.company_role == "bookkeeper",
                 "display": display, "time_zone": time_zone}
 
@@ -117,12 +119,42 @@ def install(pos):
             return error(str(exc))
         return pos.set_session_cookie(JSONResponse({"ok": True}), request, token)
 
+    @app.post("/api/staff/login-email")
+    async def change_staff_login_email(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await data(request)
+        if "email" not in body:
+            return error("Enter a login email or clear the field to remove it.")
+        try:
+            email = staff.validate_login_email(body["email"])
+        except ValueError as exc:
+            return error(str(exc))
+        if not await run_in_threadpool(pos.reserve_auth_attempt, request.client.host if request.client else None):
+            return error("Too many attempts. Try again later.", 429)
+        actor = user()
+        account = await run_in_threadpool(pos.verify_staff_credentials, actor.username, body.get("current_password"))
+        if not account or account["id"] != actor.id or account["must_change_password"]:
+            return error("Current password is incorrect.", 401)
+        with closing(pos.get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            current = staff.login_account(con, actor.username)
+            if (not current or current["id"] != actor.id or current["must_change_password"]
+                    or current["password_hash"] != account["password_hash"]):
+                return error("Your sign-in details changed. Try again.", 409)
+            if email and staff.login_identifier_taken(con, email, actor.id):
+                return error("That email address is already used to sign in.", 409)
+            if con.execute("UPDATE staff_accounts SET email=? WHERE id=? AND email IS NOT ?",
+                           (email, actor.id, email)).rowcount:
+                audit(con, "staff_accounts", actor.id, "login_email_changed", None, True)
+        return {"email": email}
+
     @app.get("/api/admin/staff")
     async def list_staff(request: Request):
         if denied := await pos.guard(request):
             return denied
         with closing(pos.get_db()) as con:
-            rows = [dict(row) for row in con.execute("SELECT id,username,name,active,company_role FROM staff_accounts ORDER BY name")]
+            rows = [dict(row) for row in con.execute("SELECT id,username,name,email,active,company_role FROM staff_accounts ORDER BY name")]
             for row in rows:
                 row["grants"] = [dict(grant) for grant in con.execute(
                     "SELECT location_id,grant_name FROM staff_locations WHERE staff_id=? ORDER BY location_id,grant_name", (row["id"],))]
@@ -164,6 +196,7 @@ def install(pos):
             if not target and password is None:
                 raise ValueError("Enter an initial password.")
             username, name = staff.validate_identity(body.get("username"), body.get("name"), password)
+            email = staff.validate_login_email(body.get("email"))
             encoded = await run_in_threadpool(staff.PASSWORDS.hash, password) if password is not None else None
             with closing(pos.get_rw()) as con, con:
                 con.execute("BEGIN IMMEDIATE")
@@ -183,17 +216,25 @@ def install(pos):
                 available = {row[0] for row in con.execute("SELECT id FROM locations WHERE active=1")}
                 if any(location not in available for location, _ in validated):
                     raise ValueError("Choose an active location.")
+                if existing and "email" not in body:
+                    email = existing["email"]
+                if staff.login_identifier_taken(con, username, target):
+                    return error("That username is already in use.", 409)
+                if email and staff.login_identifier_taken(con, email, target):
+                    return error("That email address is already used to sign in.", 409)
                 if target:
-                    con.execute("""UPDATE staff_accounts SET username=?,name=?,active=?,company_role=?,
+                    con.execute("""UPDATE staff_accounts SET username=?,name=?,email=?,active=?,company_role=?,
                         password_hash=coalesce(?,password_hash),
                         must_change_password=CASE WHEN ? IS NOT NULL THEN 1 ELSE must_change_password END
-                        WHERE id=?""", (username, name, active, company, encoded, encoded, target))
+                        WHERE id=?""", (username, name, email, active, company, encoded, encoded, target))
                     if encoded or not active:
                         con.execute("DELETE FROM staff_sessions WHERE staff_id=?", (target,))
                 else:
-                    target = con.execute("""INSERT INTO staff_accounts(username,name,active,company_role,password_hash,must_change_password)
-                                         VALUES(?,?,?,?,?,1)""",
-                                         (username, name, active, company, encoded)).lastrowid
+                    target = con.execute("""INSERT INTO staff_accounts(username,name,email,active,company_role,password_hash,must_change_password)
+                                         VALUES(?,?,?,?,?,?,1)""",
+                                         (username, name, email, active, company, encoded)).lastrowid
+                if email != (existing["email"] if existing else None):
+                    audit(con, "staff_accounts", target, "login_email_changed", None, True)
                 con.execute("DELETE FROM staff_locations WHERE staff_id=?", (target,))
                 con.executemany("INSERT INTO staff_locations VALUES(?,?,?)",
                                 [(target, location, role) for location, role in sorted(validated)])

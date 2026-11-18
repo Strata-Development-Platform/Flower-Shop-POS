@@ -1075,7 +1075,7 @@ function issueOrderRefund(order, onRecorded) {
       <p data-refund-total></p>
       <label>Reason <textarea name="reason" maxlength="500" required></textarea></label>
       ${activeStaff.admin ? "" : `<fieldset><legend>Administrator approval</legend>
-        <label>Administrator username <input name="admin_username" autocomplete="off" maxlength="100" required></label>
+        <label>Administrator username or email <input name="admin_username" autocomplete="off" autocapitalize="none" maxlength="254" required></label>
         <label>Administrator password <input name="admin_password" type="password" autocomplete="off" maxlength="256" required></label>
       </fieldset>`}
       <label><input name="returned" type="checkbox" required> Confirm the refund has been returned to the customer.</label>

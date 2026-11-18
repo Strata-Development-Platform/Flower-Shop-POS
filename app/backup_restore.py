@@ -297,6 +297,8 @@ def restore_accounts(db, archive, details):
     for old_id, username, name in rows_from(archive, "staff_accounts", details):
         username, name = staff.validate_identity(username, name)
         existing = db.execute("SELECT id FROM staff_accounts WHERE username=?", (username,)).fetchone()
+        if existing is None and staff.login_identifier_taken(db, username, None):
+            raise BackupError("A username in the backup is already used as a login email on this POS.")
         local_id = existing[0] if existing else db.execute(
             "INSERT INTO staff_accounts(username,name,password_hash,active,must_change_password) VALUES (?,?,'disabled',0,1)",
             (username, name)).lastrowid

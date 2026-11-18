@@ -243,7 +243,9 @@ class LocationTest(unittest.TestCase):
         from app import timeclock_api
         owner = self.owner
         cashier, cashier_id, _ = self.add_staff("clock-cashier", [(1, "sales")])
-        worker_client, worker, _ = self.add_staff("clock-worker", [(1, "timeclock_only")])
+        worker_client, worker, worker_profile = self.add_staff("clock-worker", [(1, "timeclock_only")])
+        self.post(owner, "/api/admin/staff", {**worker_profile, "id": worker, "password": None,
+                  "email": "clock@example.test"})
         manager, _, _ = self.add_staff("clock-approver", [(1, "time_approve")])
         base = "/api/timeclock/"
         schedule = self.post(owner, base + "schedule", {
@@ -255,7 +257,7 @@ class LocationTest(unittest.TestCase):
         })
         before = self.get(cashier, "/api/staff/session")
         cookie = cashier.cookies.get(self.main.COOKIE)
-        verification = {"username": "clock-worker", "password": "staff permanent password"}
+        verification = {"username": "CLOCK@example.test", "password": "staff permanent password"}
         self.post(cashier, base + "verify", {**verification, "password": "wrong"}, 401)
         self.get(worker_client, "/api/orders", 403)
         self.get(cashier, base + "dashboard", 403)
@@ -1329,6 +1331,55 @@ class LocationTest(unittest.TestCase):
         self.get(sales, "/api/orders", 403)
         self.change_temporary_password(sales, "reset password only", "permanent after reset")
         self.get(sales, "/api/orders")
+
+    def test_staff_can_sign_in_with_username_or_unique_email(self):
+        login_email = "/api/staff/login-email"
+        staff_admin = "/api/admin/staff"
+        anonymous = self.client()
+        self.assertIn("Username or email", anonymous.get("/login").text)
+        self.assertEqual(anonymous.post(login_email, json={"email": "owner@example.test"}).status_code, 303)
+        owner_email = {"email": " Owner@Example.Test ", "current_password": "owner password long"}
+        self.post(self.owner, login_email, {**owner_email, "current_password": "wrong"}, 401)
+        self.assertEqual(self.post(self.owner, login_email, owner_email), {"email": "owner@example.test"})
+        login = self.client()
+        response = login.post("/login", data={"username": " OWNER@EXAMPLE.TEST ", "password": "owner password long"})
+        self.assertEqual(response.headers["location"], "/")
+        self.assertTrue(self.get(login, "/api/staff/session")["owner"])
+
+        admin_profile = {"username": "local-admin", "name": "Local Administrator",
+                         "password": "initial admin password", "company_role": "admin", "email": "admin@example.test"}
+        admin_id = self.post(self.owner, staff_admin, admin_profile)["id"]
+        admin = self.client()
+        self.sign_in_temporary(admin, "ADMIN@example.test", "initial admin password")
+        self.post(admin, login_email, {"email": "another@example.test"}, 403)
+        self.change_temporary_password(admin, "initial admin password", "permanent admin password")
+        admin_session = self.get(admin, "/api/staff/session")
+        self.assertTrue(admin_session["admin"])
+        self.assertEqual(admin_session["staff_id"], admin_id)
+        for identifier in ("local-admin", "Admin@example.test"):
+            client = self.client()
+            result = client.post("/login", data={"username": identifier, "password": "permanent admin password"})
+            self.assertEqual(result.headers["location"], "/")
+            self.assertEqual(self.get(client, "/api/staff/session")["staff_id"], admin_id)
+
+        sales, sales_id, sales_profile = self.add_staff("counter@example.test", [(1, "sales")])
+        self.post(self.owner, staff_admin, {**sales_profile, "id": sales_id, "password": None,
+                  "email": "COUNTER-LOGIN@example.test"})
+        self.post(self.owner, staff_admin, {**sales_profile, "id": sales_id, "password": None})
+        self.assertEqual(self.get(sales, "/api/staff/session")["email"], "counter-login@example.test")
+        employee = self.client()
+        result = employee.post("/login", data={"username": "COUNTER-LOGIN@example.test",
+                                               "password": "staff permanent password"})
+        self.assertEqual(result.headers["location"], "/")
+        self.assertEqual(self.get(employee, "/api/staff/session")["staff_id"], sales_id)
+        self.post(employee, login_email, {"email": "Admin@example.test", "current_password": "staff permanent password"}, 409)
+        self.post(self.owner, staff_admin, {**admin_profile, "id": admin_id, "password": None,
+                  "email": "Counter@Example.Test"}, 409)
+        self.post(self.owner, staff_admin, {**admin_profile, "id": admin_id, "password": None,
+                  "username": "Owner@Example.Test"}, 409)
+        self.post(employee, login_email, {"email": "", "current_password": "staff permanent password"})
+        self.assertIsNone(self.main.verify_staff_credentials("counter-login@example.test", "staff permanent password"))
+        self.assertEqual(self.main.verify_staff_credentials("counter@example.test", "staff permanent password")["id"], sales_id)
 
     def test_role_and_location_revocation(self):
         sales, uid, profile = self.add_staff("counter", [(self.branch,"sales")])

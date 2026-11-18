@@ -52,8 +52,8 @@
           <span><strong>Shop network only</strong><small>Allows HTTP on the shop network and disables invoice payment links. HTTP sends passwords and POS traffic without encryption.</small>
             <small class="unavailable">Connect from the shop network to choose this mode.</small></span>
         </label>
-        <label for="username">Administrator username</label>
-        <input id="username" name="username" autocomplete="username" value="admin" required>
+        <label for="username">Administrator username or email</label>
+        <input id="username" name="username" autocomplete="username" autocapitalize="none" maxlength="254" value="admin" required>
         <label for="password">Administrator password</label>
         <input id="password" type="password" name="password" autocomplete="current-password" required>
         <button type="submit">Save network mode</button>
