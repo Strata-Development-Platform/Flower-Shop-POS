@@ -1,0 +1,532 @@
+"""Poll for FSN orders and persist staff decisions and delivery confirmations."""
+import asyncio
+from contextlib import closing
+from datetime import date, datetime, timezone
+import json
+import re
+import secrets
+import sqlite3
+import time
+from zoneinfo import ZoneInfo
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+
+if __package__:
+    from . import customer_email, financials, fsn, order_numbers, staff
+    from .request_payloads import json_object
+else:
+    import customer_email, financials, fsn, order_numbers, staff
+    from request_payloads import json_object
+
+POLL_SECONDS = 30
+TICK_SECONDS = 5
+LEASE_SECONDS = 120
+GET_ORDER = "RelayOrder.apiGetOrder"
+ACCEPT = "RelayOrder.apiAcceptOrder"
+REJECT = "RelayOrder.apiRefuseOrder"
+DELIVER = "RelayOrder.apiConfirmDelivery"
+DELIVERED = {"taken/delivered", "delivered", "completed"}
+ID_PATTERN = re.compile(r"[0-9]{1,24}")
+ORDER_SCHEMA = """CREATE TABLE IF NOT EXISTS fsn_orders (
+    environment TEXT NOT NULL CHECK(environment IN ('development','production')),
+    order_id TEXT NOT NULL, details TEXT NOT NULL, received_at TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'pending'
+        CHECK(state IN ('pending','accepting','rejecting','accepted','rejected','unavailable','review')),
+    revision INTEGER NOT NULL DEFAULT 1, acknowledged_at TEXT, in_inbox INTEGER NOT NULL DEFAULT 1,
+    decision_name TEXT, decision_actor TEXT, location_id INTEGER REFERENCES locations(id), reason TEXT,
+    entity_id INTEGER UNIQUE REFERENCES orders(entity_id) ON DELETE SET NULL,
+    attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, error TEXT,
+    delivered_day TEXT, delivered_time TEXT, confirmed_at TEXT,
+    PRIMARY KEY(environment,order_id)
+)"""
+RECEIPT_SCHEMA = """CREATE TABLE IF NOT EXISTS fsn_settlements (
+    request_key TEXT PRIMARY KEY, environment TEXT NOT NULL, order_id TEXT NOT NULL,
+    cents INTEGER NOT NULL CHECK(cents>0), received_on TEXT NOT NULL,
+    reference TEXT NOT NULL, recorded_by INTEGER NOT NULL REFERENCES staff_accounts(id),
+    recorded_at TEXT NOT NULL,
+    FOREIGN KEY(environment,order_id) REFERENCES fsn_orders(environment,order_id)
+)"""
+
+
+def migrate(db):
+    db.execute(ORDER_SCHEMA)
+    db.execute(RECEIPT_SCHEMA)
+    db.execute("""CREATE TABLE IF NOT EXISTS fsn_worker (
+        environment TEXT PRIMARY KEY, lease TEXT, expires INTEGER NOT NULL DEFAULT 0,
+        next_poll INTEGER NOT NULL DEFAULT 0, last_check TEXT, error TEXT
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS fsn_settlements_order ON fsn_settlements(environment,order_id)")
+
+
+def error(message, status=400):
+    return JSONResponse({"error": message}, status)
+
+
+def plain(value, limit=500):
+    return value.strip()[:limit] if isinstance(value, str) else ""
+
+
+def day(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        return None
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
+
+
+def api_id(value):
+    return str(value) if type(value) in (str, int) and ID_PATTERN.fullmatch(str(value)) else None
+
+
+def cents(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,2})?", value):
+        return None
+    return financials.cents(value)
+
+
+def contact(value):
+    value = value if isinstance(value, dict) else {}
+    name = " ".join(filter(None, (plain(value.get("firstName"), 100), plain(value.get("lastName"), 100))))
+    return {
+        "name": plain(value.get("name"), 200) or name, "attention": plain(value.get("attention"), 200),
+        "address": plain(value.get("address")), "city": plain(value.get("city"), 100),
+        "state": plain(value.get("state"), 50), "zip": plain(value.get("zip"), 25),
+        "phone": plain(value.get("phone") or value.get("phoneNumber"), 50),
+        "email": customer_email.without_placeholder(plain(value.get("email"), 254)) or "",
+    }
+
+
+def order_details(order):
+    """Keep documented values used by the POS. FSN may include raw card data."""
+    products = order.get("products")
+    items = []
+    if isinstance(products, list):
+        for item in products[:100]:
+            if not isinstance(item, dict):
+                continue
+            name = plain(item.get("name"), 150)
+            description = plain(item.get("description"), 4000)
+            if name or description:
+                items.append({"name": name, "description": description, "price_cents": cents(item.get("price"))})
+    currency = plain(order.get("currency"), 3).upper()
+    tax_list = order.get("taxes")
+    taxes = [{"label": plain(tax.get("label"), 80), "cents": cents(tax.get("amount"))}
+             for tax in tax_list[:20] if isinstance(tax, dict)] if isinstance(tax_list, list) else []
+    discount = order.get("discount")
+    card = order.get("cardMessage")
+    return {
+        "type": plain(order.get("type"), 1), "status": plain(order.get("status"), 25),
+        "sender": contact(order.get("consumer") or order.get("sender")), "recipient": contact(order.get("recipient")),
+        "delivery_date": day(order.get("dateDelivery")), "placed_on": day(order.get("datePlaced")),
+        "occasion": plain(order.get("occasion"), 100), "card": card[:4000] if isinstance(card, str) else "",
+        "instructions": plain(order.get("addInfo"), 4000), "resend": plain(order.get("resendMessage"), 1000),
+        "contact_message": plain(order.get("contactMessage"), 1000),
+        "fill_cents": cents(order.get("orderValue")), "payout_cents": cents(order.get("payOut")),
+        "delivery_cents": cents(order.get("deliveryCharge")), "taxes": taxes,
+        "discount_cents": cents(discount.get("amount")) if isinstance(discount, dict) else None,
+        "currency": currency if re.fullmatch(r"[A-Z]{3}", currency) else None,
+        "items": items, "requires_external_payment": isinstance(order.get("creditCard"), dict),
+    }
+
+
+def blockers(details):
+    if details["requires_external_payment"]:
+        return "Handle the payment and acceptance in FSN for this order."
+    if not details["recipient"]["address"] or not details["recipient"]["name"] or not details["delivery_date"]:
+        return "This order needs a recipient, delivery address, and delivery date before it can be accepted in the POS."
+    if not details["items"]:
+        return "This order needs at least one product before it can be accepted in the POS."
+    return None
+
+
+def read_inbox(client):
+    result = client.request(fsn.INCOMING_ORDERS)
+    orders = result.get("orders") if isinstance(result, dict) else None
+    if not isinstance(orders, list):
+        raise fsn.ResponseError("FSN did not return an incoming order list.")
+    incoming = {}
+    for order in orders:
+        key = api_id(order.get("id")) if isinstance(order, dict) else None
+        if key:
+            incoming[key] = json.dumps(order_details(order), sort_keys=True)
+    return incoming, len(incoming) == len(orders)
+
+
+def reopen(db, environment, key, details, stamp):
+    db.execute("""UPDATE fsn_orders SET state='pending', details=?, received_at=?, revision=revision+1,
+        acknowledged_at=NULL, in_inbox=1, decision_name=NULL, decision_actor=NULL, location_id=NULL, reason=NULL,
+        attempts=0,retry_at=0,error=NULL WHERE environment=? AND order_id=?""",
+               (details, stamp, environment, key))
+
+
+def sync_inbox(pos, client, lease):
+    incoming, complete = read_inbox(client)
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if not owns(db, client.environment, lease):
+            return
+        for key, details in incoming.items():
+            saved = db.execute("SELECT state,details,attempts,in_inbox FROM fsn_orders WHERE environment=? AND order_id=?",
+                               (client.environment, key)).fetchone()
+            if not saved:
+                db.execute("INSERT INTO fsn_orders(environment,order_id,details,received_at) VALUES (?,?,?,?)",
+                           (client.environment, key, details, pos.now_iso()))
+            elif (saved["state"] == "unavailable" or saved["state"] in ("rejected", "review")
+                  and (not saved["in_inbox"] or saved["details"] != details)
+                  or saved["state"] in ("pending", "accepting", "rejecting") and not saved["attempts"]
+                  and saved["details"] != details):
+                reopen(db, client.environment, key, details, pos.now_iso())
+        if complete:
+            db.execute("""UPDATE fsn_orders SET in_inbox=0 WHERE environment=? AND in_inbox=1
+                AND order_id NOT IN (SELECT value FROM json_each(?))""",
+                       (client.environment, json.dumps(list(incoming))))
+            db.execute("""UPDATE fsn_orders SET state='unavailable',error='FSN removed this order from its inbox.'
+                WHERE environment=? AND order_id NOT IN (SELECT value FROM json_each(?))
+                AND (state='pending' OR (state IN ('accepting','rejecting') AND attempts=0))""",
+                       (client.environment, json.dumps(list(incoming))))
+        db.execute("UPDATE fsn_worker SET next_poll=?, last_check=?, error=? WHERE environment=?",
+                   (int(time.time()) + POLL_SECONDS, pos.now_iso(),
+                    None if complete else "FSN returned an order without a usable reference.",
+                    client.environment))
+
+
+def full_address(person):
+    locality = " ".join(filter(None, (", ".join(filter(None, (person["city"], person["state"]))), person["zip"])))
+    return "\n".join(filter(None, (person["address"], locality)))
+
+
+def person_text(person):
+    return "\n".join(filter(None, (person["name"], person["attention"], full_address(person), person["phone"])))
+
+
+def create_pos_order(pos, db, row):
+    details = json.loads(row["details"])
+    sender, recipient = details["sender"], details["recipient"]
+    numbers = order_numbers.advance_sequences(db)
+    eid = numbers["entity_id"]
+    testing = row["environment"] == "development"
+    suffix = "FSN-Test" if testing else ("FSN-Web" if details["type"] == "W" else "FSN-In")
+    reference = f"{numbers['increment_id']}-{suffix}"
+    now = pos.now_iso()
+    email = sender["email"] or None
+    values = {
+        "entity_id": eid, "increment_id": reference, "channel_suffix": suffix,
+        "status": "processing", "detail_status": "Order Received",
+        "created_at": now, "updated_at": now, "order_date_disp": details["placed_on"],
+        "delivery_date": details["delivery_date"], "delivery_date_disp": details["delivery_date"],
+        "order_type": "FSN Test / Delivery" if testing else "FSN / Delivery", "currency": details["currency"] or "USD",
+        "customer_name": sender["name"] or None, "customer_email": email, "guest_email_key": pos.norm_email(email),
+        "billing_name": sender["name"], "billing_addr_raw": full_address(sender),
+        "shipping_name": recipient["name"], "shipping_addr_raw": full_address(recipient),
+        "sender_text": person_text(sender), "sender_email": email,
+        "recipient_text": person_text(recipient), "recipient_email": recipient["email"] or None,
+        "occasion": details["occasion"], "card_message": details["card"], "delivery_instructions": details["instructions"],
+        "payment_method": "fsn-provider", "payment_method_print": "FSN settlement",
+        "fsn_type": details["type"], "fsn_id": row["order_id"], "fsn_number": row["order_id"], "fsn_status": "Accepted",
+        "source": "clone", "employee": row["decision_name"], "ticket_printed": "No", "printed_on": "No",
+        "selling_location_id": row["location_id"], "fulfillment_location_id": row["location_id"],
+    }
+    db.execute(pos.INSERT_ORDER_SQL, [values.get(key) for key in pos.ORDER_COLS])
+    db.executemany("""INSERT INTO order_items(entity_id,line_no,name,variant,qty,source)
+        VALUES (?,?,?,?,1,'clone')""",
+        ((eid, index, item["name"] or item["description"], item["description"] if item["name"] else None)
+         for index, item in enumerate(details["items"], start=1)))
+    pos.audit(db, "orders", eid, "fsn_id", None, row["order_id"], actor=row["decision_actor"])
+    pos.save_version(db, eid, row["decision_actor"], "fsn-accept")
+    db.execute("UPDATE seq SET next=next+1 WHERE name IN ('entity_id','increment_id')")
+    return eid
+
+
+def remote_status(client, key):
+    result = client.request(GET_ORDER, {"orderId": key})
+    order = result.get("order") if isinstance(result, dict) else None
+    if not isinstance(order, dict) or api_id(order.get("id")) != key:
+        raise fsn.ResponseError("FSN did not confirm the order reference.")
+    return order.get("status")
+
+
+def owns(db, environment, lease):
+    return db.execute("SELECT 1 FROM fsn_worker WHERE environment=? AND lease=?",
+                      (environment, lease)).fetchone() is not None
+
+
+def retry_order(pos, client, row, lease, message, *, review=False):
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if not owns(db, client.environment, lease):
+            return
+        db.execute("""UPDATE fsn_orders SET error=?, retry_at=?, state=CASE WHEN ? THEN 'review' ELSE state END,
+            in_inbox=CASE WHEN ? THEN 0 ELSE in_inbox END
+            WHERE environment=? AND order_id=?""",
+                   (message, int(time.time()) + min(300, 15 * row["attempts"]), int(review), int(review),
+                    client.environment, row["order_id"]))
+
+
+def still_delivered(db, eid):
+    order = db.execute("""SELECT status,detail_status,
+        (EXISTS (SELECT 1 FROM delivery_log_paper WHERE entity_id=o.entity_id)
+         OR EXISTS (SELECT 1 FROM delivery_log_proof WHERE entity_id=o.entity_id)
+         OR EXISTS (SELECT 1 FROM delivery_assignments WHERE entity_id=o.entity_id AND outcome='delivered')) AS proof
+        FROM orders o WHERE entity_id=? AND NOT is_draft
+        AND NOT EXISTS (SELECT 1 FROM refunded_order_removals WHERE entity_id=o.entity_id)""", (eid,)).fetchone()
+    return order and not financials.is_cancelled(order["status"], order["detail_status"]) and (
+        order["proof"] or (order["detail_status"] or "").strip().casefold() in DELIVERED)
+
+
+def send_decision(pos, client, row, lease):
+    """Recheck the live offer, including when a prior response may have been lost."""
+    key = row["order_id"]
+    incoming, complete = read_inbox(client)
+    offer = incoming.get(key)
+    if not offer:
+        if not complete:
+            raise fsn.ResponseError("FSN returned an incomplete inbox.")
+        if row["attempts"] > 1 and row["state"] == "accepting" and remote_status(client, key) in ("Processing", "Complete"):
+            return True
+        retry_order(pos, client, row, lease, "This offer is no longer in the inbox. Verify the decision in FSN.", review=True)
+        return False
+    if offer != row["details"]:
+        with closing(pos.get_rw()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if owns(db, client.environment, lease):
+                reopen(db, client.environment, key, offer, pos.now_iso())
+        return False
+    if row["state"] == "accepting":
+        result = client.request(ACCEPT, {"orderId": key, "acceptName": row["decision_name"]})
+    else:
+        result = client.request(REJECT, {"orderId": key, "refuseName": row["decision_name"], "refuseReason": row["reason"]})
+    if not isinstance(result, dict) or api_id(result.get("orderId")) != key:
+        raise fsn.ResponseError("FSN did not confirm the order decision.")
+    return True
+
+
+def process_order(pos, client, lease):
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if not owns(db, client.environment, lease):
+            return
+        job = db.execute("""SELECT * FROM fsn_orders WHERE environment=? AND retry_at<=?
+            AND (state IN ('accepting','rejecting') OR
+                (state='accepted' AND delivered_day IS NOT NULL AND confirmed_at IS NULL))
+            ORDER BY retry_at, received_at LIMIT 1""", (client.environment, int(time.time()))).fetchone()
+        if not job:
+            return
+        row = dict(job)
+        if row["state"] == "accepted" and not still_delivered(db, row["entity_id"]):
+            db.execute("""UPDATE fsn_orders SET delivered_day=NULL,delivered_time=NULL,error=NULL,attempts=0,retry_at=0
+                WHERE environment=? AND order_id=?""", (client.environment, row["order_id"]))
+            return
+        row["attempts"] += 1
+        db.execute("UPDATE fsn_orders SET attempts=? WHERE environment=? AND order_id=?",
+                   (row["attempts"], client.environment, row["order_id"]))
+    key = row["order_id"]
+    status = row["state"]
+    try:
+        if status == "accepted":
+            remote = remote_status(client, key) if row["attempts"] > 1 else None
+            if remote != "Complete":
+                params = {"orderId": key, "send_email": "0", "deliveryDate": row["delivered_day"].replace("-", "")}
+                if row["delivered_time"]:
+                    params["startTime"] = row["delivered_time"].replace(":", "")
+                if client.request(DELIVER, params) != ["Deliver Confirmed"]:
+                    raise fsn.ResponseError("FSN did not confirm delivery.")
+        elif not send_decision(pos, client, row, lease):
+            return
+    except (fsn.ConfigurationError, fsn.ResponseError):
+        retry_order(pos, client, row, lease, "FSN did not confirm the update. The POS will retry.")
+        return
+
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if not owns(db, client.environment, lease):
+            return
+        current = db.execute("""SELECT state, revision, attempts FROM fsn_orders
+            WHERE environment=? AND order_id=?""", (client.environment, key)).fetchone()
+        if not current or tuple(current) != (status, row["revision"], row["attempts"]):
+            return
+        if status == "accepted":
+            db.execute("""UPDATE fsn_orders SET confirmed_at=?,error=NULL WHERE environment=? AND order_id=?""",
+                       (pos.now_iso(), client.environment, key))
+            db.execute("UPDATE orders SET fsn_status='Delivered' WHERE entity_id=?", (row["entity_id"],))
+            pos.audit(db, "fsn_orders", key, "delivery_confirmed", None, client.environment, actor="fsn")
+        else:
+            eid = create_pos_order(pos, db, row) if status == "accepting" else None
+            db.execute("""UPDATE fsn_orders SET state=?,entity_id=?, error=NULL, attempts=0,retry_at=0
+                WHERE environment=? AND order_id=?""",
+                       ("accepted" if eid else "rejected", eid, client.environment, key))
+            pos.audit(db, "fsn_orders", key, "decision_confirmed", None, f"{client.environment}:{status}",
+                      actor=row["decision_actor"])
+
+
+def tick(pos):
+    if pos.DEMO_MODE:
+        return
+    try:
+        if not fsn.enabled(pos.get_db):
+            return
+        client = fsn.Client.from_environment(pos.get_db)
+    except (fsn.ConfigurationError, sqlite3.OperationalError):
+        return
+    environment = client.environment
+    now = int(time.time())
+    lease = secrets.token_hex(16)
+    with closing(pos.get_db()) as db:
+        migrated = db.execute("SELECT 1 FROM sqlite_master WHERE name='fsn_worker'").fetchone()
+    if not migrated:
+        with pos._migration_lock:
+            pos.initialize_locations(pos.DB)
+    with closing(pos.get_db()) as db:
+        state = db.execute("SELECT expires,next_poll FROM fsn_worker WHERE environment=?", (environment,)).fetchone()
+        if state and state["expires"] > now:
+            return
+        poll = not state or state["next_poll"] <= now
+        if not poll and not db.execute("""SELECT 1 FROM fsn_orders WHERE environment=? AND retry_at<=?
+            AND (state IN ('accepting','rejecting') OR
+                (state='accepted' AND delivered_day IS NOT NULL AND confirmed_at IS NULL)) LIMIT 1""", (environment, now)).fetchone():
+            return
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        acquired = db.execute("""INSERT INTO fsn_worker(environment,lease,expires) VALUES (?,?,?)
+            ON CONFLICT(environment) DO UPDATE SET lease=excluded.lease, expires=excluded.expires
+            WHERE expires<=? RETURNING next_poll""", (environment, lease, now + LEASE_SECONDS, now)).fetchone()
+        if not acquired:
+            return
+    try:
+        if acquired["next_poll"] <= now:
+            try:
+                sync_inbox(pos, client, lease)
+            except (fsn.ResponseError, fsn.ConfigurationError):
+                with closing(pos.get_rw()) as db, db:
+                    db.execute("""UPDATE fsn_worker SET next_poll=?,error='The POS could not check the FSN inbox.'
+                        WHERE environment=? AND lease=?""", (now + POLL_SECONDS, environment, lease))
+        process_order(pos, client, lease)
+    finally:
+        with closing(pos.get_rw()) as db, db:
+            db.execute("UPDATE fsn_worker SET lease=NULL,expires=0 WHERE environment=? AND lease=?", (environment, lease))
+
+
+async def run(pos):
+    while True:
+        try:
+            await run_in_threadpool(tick, pos)
+        except (sqlite3.Error, OSError, ValueError):
+            pos.LOGGER.exception("The FSN background check could not finish.")
+        await asyncio.sleep(TICK_SECONDS)
+
+
+def queue_delivery(db, eid, stamp=None, *, delivery_day=None, delivery_time=None):
+    if not db.execute("SELECT 1 FROM fsn_orders WHERE entity_id=? AND state='accepted' AND confirmed_at IS NULL",
+                      (eid,)).fetchone():
+        return
+    if stamp is not None:
+        location = db.execute("SELECT coalesce(fulfillment_location_id,1) FROM orders WHERE entity_id=?", (eid,)).fetchone()[0]
+        local = datetime.fromisoformat(stamp)
+        if local.tzinfo is None:
+            local = local.replace(tzinfo=timezone.utc)
+        local = local.astimezone(ZoneInfo(staff.location_time_zone(db, location)))
+        delivery_day, delivery_time = local.date().isoformat(), local.strftime("%H:%M")
+    db.execute("""UPDATE fsn_orders SET delivered_day=?, delivered_time=?, retry_at=0
+        WHERE entity_id=? AND state='accepted' AND confirmed_at IS NULL AND attempts=0""",
+               (delivery_day, delivery_time, eid))
+
+
+def connection(pos):
+    try:
+        return fsn.active_environment(pos.get_db), fsn.enabled(pos.get_db) and not pos.DEMO_MODE
+    except fsn.ConfigurationError:
+        return None, False
+
+
+def install(pos):
+    @pos.app.get("/api/fsn/inbox")
+    async def fsn_inbox(request: Request, alerts: bool = False):
+        if denied := await pos.guard(request):
+            return denied
+        environment, enabled = connection(pos)
+        response = {"environment": environment, "enabled": enabled, "alerts": [], "rows": []}
+        if not enabled:
+            return response
+        with closing(pos.get_db()) as db:
+            response["alert_sound"] = fsn.alert_sound(db)
+            summary = db.execute("SELECT last_check,error FROM fsn_worker WHERE environment=?", (environment,)).fetchone()
+            response["last_check"] = summary["last_check"] if summary else None
+            response["error"] = summary["error"] if summary else None
+            try:
+                fsn.token_for_environment(environment)
+            except fsn.ConfigurationError as exc:
+                response["error"] = str(exc)
+            response["alerts"] = [dict(row) for row in db.execute("""SELECT order_id,revision FROM fsn_orders
+                WHERE environment=? AND state='pending' AND acknowledged_at IS NULL ORDER BY received_at LIMIT 100""",
+                (environment,))]
+            if not alerts:
+                user = staff.CURRENT.get()
+                rows = db.execute("""SELECT f.*,o.increment_id AS reference FROM fsn_orders f
+                    LEFT JOIN orders o USING(entity_id) WHERE environment=?
+                    AND (location_id IS NULL OR ? IS NULL OR location_id=?)
+                    ORDER BY state NOT IN ('pending','accepting','rejecting','review'), received_at DESC LIMIT 150""",
+                                  (environment, user.location, user.location))
+                for row in rows:
+                    details = json.loads(row["details"])
+                    response["rows"].append({
+                        **{key: row[key] for key in ("order_id", "state", "revision", "received_at", "acknowledged_at",
+                                                     "entity_id", "reference", "error", "delivered_day", "confirmed_at")},
+                        "details": details, "accept_blocked": blockers(details),
+                    })
+        return response
+
+    @pos.app.post("/api/fsn/acknowledge")
+    async def fsn_acknowledge(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await json_object(request, 16384)
+        environment, enabled = connection(pos)
+        if not enabled or body.get("environment") != environment:
+            return error("The FSN connection changed. Reload the inbox.", 409)
+        alerts = body.get("alerts")
+        if not isinstance(alerts, list) or not 1 <= len(alerts) <= 100 or any(
+                not isinstance(item, dict) or not api_id(item.get("order_id")) or type(item.get("revision")) is not int
+                or not 1 <= item["revision"] <= 2**63 - 1 for item in alerts):
+            return error("Choose valid FSN alerts.")
+        with closing(pos.get_rw()) as db, db:
+            db.executemany("""UPDATE fsn_orders SET acknowledged_at=? WHERE environment=? AND order_id=?
+                AND revision=? AND state='pending' AND acknowledged_at IS NULL""",
+                           ((pos.now_iso(), environment, item["order_id"], item["revision"]) for item in alerts))
+        return {"ok": True}
+
+    @pos.app.post("/api/fsn/inbox/{order_id}/decision")
+    async def fsn_decision(order_id: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await json_object(request)
+        action, reason, revision = body.get("action"), body.get("reason"), body.get("revision")
+        if not api_id(order_id) or action not in ("accept", "reject") or type(revision) is not int:
+            return error("Choose Accept or Reject for this order.")
+        if action == "reject" and (not isinstance(reason, str) or not reason.strip() or len(reason.strip()) > 500):
+            return error("Enter a reason up to 500 characters.")
+        environment, enabled = connection(pos)
+        if not enabled or body.get("environment") != environment:
+            return error("The FSN connection changed. Reload the inbox.", 409)
+        try:
+            fsn.token_for_environment(environment)
+        except fsn.ConfigurationError as exc:
+            return error(str(exc), 409)
+        user = staff.CURRENT.get()
+        if action == "accept" and user.location is None:
+            return error("Select the location that will fill this order.", 409)
+        with closing(pos.get_rw()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM fsn_orders WHERE environment=? AND order_id=?", (environment, order_id)).fetchone()
+            if not row or row["state"] != "pending" or row["revision"] != revision:
+                return error("This order changed. Reload the inbox before making a decision.", 409)
+            if action == "accept" and (message := blockers(json.loads(row["details"]))):
+                return error(message, 409)
+            db.execute("""UPDATE fsn_orders SET state=?, acknowledged_at=coalesce(acknowledged_at,?),
+                decision_name=?,decision_actor=?,location_id=?,reason=?,retry_at=0,error=NULL
+                WHERE environment=? AND order_id=?""",
+                       ("accepting" if action == "accept" else "rejecting", pos.now_iso(), user.name, staff.actor(),
+                        user.location, reason.strip() if action == "reject" else None, environment, order_id))
+            pos.audit(db, "fsn_orders", order_id, "decision", None, f"{environment}:{action}")
+        return {"ok": True}

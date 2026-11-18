@@ -15,6 +15,8 @@ app/delivery_routing.py
 app/demo.py
 app/financials.py
 app/fsn.py
+app/fsn_orders.py
+app/fsn_workspace.py
 app/google_keys.py
 app/historical_review.py
 app/imported_payments.py
@@ -58,6 +60,7 @@ app/static/delivery-log/index.html
 app/static/delivery-log/manifest.webmanifest
 app/static/flowers/counter.webp
 app/static/flowers/events.webp
+app/static/fsn-orders.js
 app/static/index.html
 app/static/order-print.css
 app/static/order-ticket.css
@@ -73,6 +76,7 @@ app/templates/network-setup.html
 app/terminal_print_api.py
 app/terminal_print_profiles.py
 app/terminal_print_queue.py
+app/wire_ledger.py
 app/timeclock.py
 app/timeclock_api.py
 app/timeclock_sheet.py

@@ -11,11 +11,11 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import local_time, order_refunds
+    from . import fsn_orders, local_time, order_refunds
     from .request_payloads import STANDARD_JSON_LIMIT, json_object
     from . import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
 else:
-    import local_time
+    import fsn_orders, local_time
     from request_payloads import STANDARD_JSON_LIMIT, json_object
     import order_refunds
     import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
@@ -505,10 +505,12 @@ def install(pos):
                 return error("Assigned stop not found.", 404)
             if row["outcome"] == "delivered" or row["linked"]:
                 return {"ok": True} if outcome == "delivered" else error("This stop has been delivered.", 409)
+            stamp = pos.now_iso()
             con.execute("UPDATE delivery_assignments SET outcome=?,note=?,updated_at=?,actual_miles=? WHERE entity_id=?",
-                        (outcome, note.strip(), pos.now_iso(), actual_miles, eid))
+                        (outcome, note.strip(), stamp, actual_miles, eid))
             if outcome == "delivered":
                 con.execute("UPDATE orders SET detail_status='Taken/Delivered' WHERE entity_id=?", (eid,))
+                fsn_orders.queue_delivery(con, eid, stamp)
                 pos.save_version(con, eid, staff.actor(), "delivery")
             audit(con, "delivery_assignments", eid, "outcome", row["outcome"], outcome)
             if actual_miles is not None:

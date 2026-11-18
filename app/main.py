@@ -41,7 +41,7 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import backup_api, backup_restore, build_revision
+    from . import backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, wire_ledger
 else:
     import auth_throttle
     import backup_api
@@ -59,6 +59,8 @@ else:
     import financials
     import imported_payments
     import fsn
+    import fsn_orders
+    import fsn_workspace
     import google_keys
     import network_access
     import order_designers
@@ -85,6 +87,7 @@ else:
     import location_api
     import timeclock
     import timeclock_api
+    import wire_ledger
     from request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
 
 APP = Path(__file__).resolve().parent
@@ -152,6 +155,7 @@ SETTING_DEFAULTS = {**CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ti
                     **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS,
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
                     fsn.SETTING: ("0", "Enable Flower Shop Network", "bool"),
+                    fsn.ALERT_SOUND_SETTING: (fsn.DEFAULT_ALERT_SOUND, "FSN notification sound", "text"),
                     fsn.ENVIRONMENT_SETTING: ("", "Flower Shop Network environment", "text")}
 
 _PRINT_VIEWS = ("invoice", "workorder", "ticket")
@@ -405,12 +409,16 @@ async def app_lifespan(_app):
             await asyncio.sleep(30)
 
     cleanup = asyncio.create_task(printer_cleanup())
+    wire_orders = asyncio.create_task(fsn_orders.run(sys.modules[__name__]))
     try:
         yield
     finally:
         cleanup.cancel()
+        wire_orders.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
+        with suppress(asyncio.CancelledError):
+            await wire_orders
         await run_in_threadpool(CUSTOMER_DIRECTORY.close)
         await run_in_threadpool(CUSTOMER_CONTACTS.close)
 
@@ -839,6 +847,10 @@ def order_detail(eid):
         if o is None or removed and not (user and user.admin):
             return JSONResponse({"error": "Order not found."}, 404)
         out = dict(o)
+        if out["payment_method"] == "fsn-provider":
+            delivery_sync = con.execute("SELECT delivered_day,confirmed_at FROM fsn_orders WHERE entity_id=?", (eid,)).fetchone()
+            out["fsn_delivery_status"] = ("Confirmed in FSN" if delivery_sync and delivery_sync["confirmed_at"] else
+                                          "Waiting for FSN confirmation" if delivery_sync and delivery_sync["delivered_day"] else None)
         out[order_ticket.ACK_FIELD] = order_ticket.saved_acknowledgment(con, eid)
         out["delivery_completion"] = delivery_log.delivery_record(con, eid)
         if out["delivery_completion"] and "delivery_day" in out["delivery_completion"] and not removed and not any(
@@ -2029,6 +2041,8 @@ async def set_status(eid: int, request: Request):
         if (row["detail_status"] or "").casefold() in financials.CANCELLED and not staff.CURRENT.get().allows("approvals"):
             return JSONResponse({"error": "A manager must approve reopening the order."}, 403)
         con.execute("UPDATE orders SET detail_status=? WHERE entity_id=?", (new, eid))
+        if new.casefold() in fsn_orders.DELIVERED and (row["detail_status"] or "").casefold() not in fsn_orders.DELIVERED:
+            fsn_orders.queue_delivery(con, eid, now_iso())
         audit(con, "orders", eid, "detail_status", row["detail_status"], new)
         save_version(con, eid, staff.actor(), "status")
         con.commit()
@@ -2202,6 +2216,9 @@ async def api_settings_set(request: Request):
                 body[key] = order_pricing.checkbox(body[key])
         if fsn.ENVIRONMENT_SETTING in body:
             body[fsn.ENVIRONMENT_SETTING] = fsn.validate_environment(body[fsn.ENVIRONMENT_SETTING])
+        if fsn.ALERT_SOUND_SETTING in body and (not isinstance(body[fsn.ALERT_SOUND_SETTING], str)
+                                                  or body[fsn.ALERT_SOUND_SETTING] not in fsn.ALERT_SOUNDS):
+            raise ValueError("Choose an available FSN notification sound.")
         if "tax_rate" in body:
             body["tax_rate"] = format(order_pricing.rate(body["tax_rate"], "Shop sales tax rate"), "f")
         if "credit_card_fee_rate" in body:
@@ -4457,6 +4474,9 @@ delivery_log.install(sys.modules[__name__])
 timeclock_api.install(sys.modules[__name__])
 
 fsn.install(sys.modules[__name__])
+fsn_orders.install(sys.modules[__name__])
+fsn_workspace.install(sys.modules[__name__])
+wire_ledger.install(sys.modules[__name__])
 
 statement_email.install(sys.modules[__name__])
 reconciliation.install(sys.modules[__name__])

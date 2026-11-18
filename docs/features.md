@@ -113,13 +113,21 @@ Thermal receipts support 58 mm or 80 mm ESC/POS, network or configured CUPS dest
 
 Use **Staff & locations** to create or disable staff, set a temporary password, grant location roles, and add registers. Staff can sign in with their username or their optional login email and the same password. Set the address in **Staff & locations** or in **My account → Login email**. Individual staff can also change their password and display preferences. In Settings, configure shop name, logo and contacts, locations and register-specific defaults, printing, designers, checkout taxes and fees, preferences, document templates, mailing, and address services.
 
-SMTP is used for account statement email. Configure credentials privately and use the connection test before sending. Places and Routes keys are separate. The Flower Shop Network setting supports connectivity checks and reference workflows. Live network order exchange is outside the current release. The app does not charge cards online, run marketing mailouts, or make payroll payments.
+SMTP is used for account statement email. Configure credentials privately and use the connection test before sending. Places and Routes keys are separate. Flower Shop Network supports incoming orders and delivery confirmation.
 
 ### Flower Shop Network connection
 
-Open **Administration → Wire Services → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. The POS shows whether the selected environment has a configured token.
+Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Choose Chime, Bell, Urgent, or Silent for notifications. Use **Play preview** to hear the selected sound before saving it.
 
 Set `POS_FSN_DEVELOPMENT_API_TOKEN` for Development or `POS_FSN_PRODUCTION_API_TOKEN` for Production on the POS server. Existing deployments can continue to use `POS_FSN_API_TOKEN` for the environment set by `POS_FSN_ENVIRONMENT`, which defaults to Development. The server uses that credential only for its configured environment. Select **Use server default** to follow `POS_FSN_ENVIRONMENT`.
+
+When FSN is enabled, authorized staff can open **Wire Services → Flower Shop Network**. **Find florists** searches the connected FSN directory by city and state or postal code, with an optional order amount. **Order history** searches POS records by FSN number, POS ticket, sender, or recipient. Production history includes older FSN tickets saved in the POS. Development history shows test inbox records.
+
+With a configured token, the server checks the inbox every 30 seconds. The POS shows a flashing banner for orders awaiting approval. Select **Enable alert sound** once per open terminal tab to allow the browser to play the alert. Acknowledging the banner silences the current alerts and leaves the orders available in the provider’s **Inbox**.
+
+Review the order and select **Accept at** the location that will fulfill it, or select **Reject** and enter a reason. FSN must confirm acceptance before the order appears in POS production and delivery. Record delivery through the regular POS delivery workflow. The server retries outstanding confirmations and the inbox displays when FSN confirms delivery.
+
+Open **Accounting → Wire Service ledger** for FSN orders, fill values, expected payouts, receipts, and outstanding amounts. An administrator can record each deposit allocation with its received date and reference. These deposits are recorded in the provider ledger. Use a separate POS test database in Development to keep test fulfillment records out of live operations.
 
 ## Timeclock
 

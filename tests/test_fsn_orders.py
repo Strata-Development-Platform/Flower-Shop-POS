@@ -1,0 +1,239 @@
+"""FSN inbox, fulfillment, and provider settlement integration using vendor API fixtures."""
+from contextlib import closing
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+import test_locations
+from app import fsn, fsn_orders, fsn_workspace, financials
+
+
+def incoming(order_id, **fields):
+    return {
+        "id": order_id, "type": "R", "status": "Pending", "currency": "USD",
+        "orderValue": "100.00", "payOut": "80.00", "deliveryCharge": "10.00",
+        "taxes": [{"label": "Sales tax", "amount": "5.00"}],
+        "sender": {"name": "Sample Florist", "phoneNumber": "8035550100"},
+        "recipient": {"firstName": "Sample", "lastName": "Recipient", "attention": "Reception",
+                      "address": "12 Main Street", "city": "Sample City", "state": "SC", "zip": "29115"},
+        "products": [{"name": "Flowers", "description": "One dozen roses", "price": "90.00"}],
+        "dateDelivery": "2026-11-18", "datePlaced": "2026-11-17",
+        "cardMessage": "Thinking of you\nFrom our family",
+        **fields,
+    }
+
+
+class FsnOrdersTest(unittest.TestCase):
+    def setUp(self):
+        self.pos = test_locations.LocationTest("runTest")
+        self.pos.setUp()
+        self.addCleanup(self.pos.doCleanups)
+        self.main, self.owner = self.pos.main, self.pos.owner
+        self.enterContext(patch.dict(os.environ, {"POS_FSN_PRODUCTION_API_TOKEN": "fixture-production-token",
+                                                  "POS_FSN_DEVELOPMENT_API_TOKEN": "fixture-dev-token"}))
+        self.queue, self.remote, self.calls = {}, {}, []
+        self.fail_accept, self.fail_delivery = False, False
+        self.enterContext(patch.object(fsn, "call_fsn", side_effect=self.vendor))
+        self.pos.post(self.owner, "/api/settings", {"fsn_enabled": True, "fsn_environment": "production"})
+
+    def vendor(self, environment, operation, parameters, **kwargs):
+        self.calls.append((environment, operation, {key: value for key, value in parameters.items() if key != "__token"}))
+        key = parameters.get("orderId")
+        if operation == fsn.INCOMING_ORDERS:
+            return {"orders": list(self.queue.values())}
+        if operation == fsn_orders.GET_ORDER:
+            return {"order": {"id": key, "status": self.remote[key]}}
+        if operation in (fsn_orders.ACCEPT, fsn_orders.REJECT):
+            self.queue.pop(key)
+            self.remote[key] = "Processing" if operation == fsn_orders.ACCEPT else "Problem"
+            if self.fail_accept:
+                raise fsn.ResponseError("The vendor response was lost.")
+            return {"orderId": key}
+        if operation == fsn_orders.DELIVER:
+            self.remote[key] = "Complete"
+            if self.fail_delivery:
+                raise fsn.ResponseError("The vendor response was lost.")
+            return ["Deliver Confirmed"]
+        self.fail(f"Unexpected FSN operation {operation}")
+
+    def discover(self):
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE fsn_worker SET next_poll=0")
+        fsn_orders.tick(self.main)
+
+    def retry(self):
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE fsn_orders SET retry_at=0")
+        fsn_orders.tick(self.main)
+
+    def inbox(self):
+        return self.pos.get(self.owner, "/api/fsn/inbox")
+
+    def decide(self, key, action="accept", status=200, **fields):
+        row = next(row for row in self.inbox()["rows"] if row["order_id"] == key)
+        return self.pos.post(self.owner, f"/api/fsn/inbox/{key}/decision",
+                             {"environment": "production", "revision": row["revision"], "action": action, **fields}, status)
+
+    def test_directory_search_uses_the_configured_fsn_network(self):
+        route = "/api/fsn/florists/search"
+        self.pos.post(self.owner, route, {"city": "Orangeburg"}, 400)
+        self.pos.post(self.owner, route, {"postal": "not a postal code"}, 400)
+        self.assertEqual(self.calls, [])
+        florist = {"id": 123, "name": "Sample Florist", "city": "Halifax", "state": "NS", "zip": "B3H 2Y9",
+                   "contact": "Operations", "phoneNumber": "9025550100", "blocked": False,
+                   "preferred": True, "other": "not shown"}
+        with patch.object(fsn, "call_fsn", return_value={"searchResult": [florist, {"name": "invalid result"}]}) as request:
+            result = self.pos.post(self.owner, route, {"postal": "b3h 2y9", "amount": "75.5"})
+        request.assert_called_once_with("production", fsn_workspace.FIND_FLORISTS,
+                                        {"zip": "B3H", "orderAmount": "75.50", "__token": "fixture-production-token"})
+        self.assertEqual(result["rows"], [{"id": "123", "name": "Sample Florist", "city": "Halifax", "state": "NS",
+                                           "zip": "B3H 2Y9", "contact": "Operations", "phoneNumber": "9025550100",
+                                           "address": "", "blocked": False, "preferred": True}])
+        self.pos.post(self.owner, "/api/settings", {"fsn_enabled": False})
+        self.pos.post(self.owner, route, {"city": "Orangeburg", "state": "SC"}, 409)
+
+    def test_provider_history_searches_local_and_archived_orders_in_scope(self):
+        self.queue["4400"] = incoming("4400")
+        self.discover()
+        self.decide("4400")
+        fsn_orders.tick(self.main)
+        with closing(self.main.get_rw()) as db, db:
+            db.executemany("""INSERT INTO orders(entity_id,increment_id,channel_suffix,fsn_number,
+                shipping_name,created_at,selling_location_id,source) VALUES (?,?,?,?,?,?,?,'archive')""", (
+                (101, "100001-FSN-Web", "FSN-Web", "200001", "Émilie Sample", "2025-01-01", 1),
+                (102, "100002-FSN-In", "FSN-In", "200002", "Other location", "2025-01-01", self.pos.branch),
+                (103, "100003", None, None, "Ordinary customer", "2025-01-01", 1),
+            ))
+        entry = "/api/fsn/history"
+        rows = self.pos.get(self.owner, entry)["rows"]
+        self.assertEqual([row["order_id"] for row in rows], ["4400", "200001"])
+        self.assertEqual(self.pos.get(self.owner, entry + "?q=sample+recipient")["rows"][0]["order_id"], "4400")
+        self.assertEqual(self.pos.get(self.owner, entry + "?q=%C3%A9MILIE")["rows"][0]["reference"], "100001-FSN-Web")
+        self.assertEqual(self.pos.get(self.owner, entry + "?q=200002")["rows"], [])
+        self.pos.post(self.owner, "/api/settings", {"fsn_environment": "development"})
+        self.assertEqual(self.pos.get(self.owner, entry)["rows"], [])
+
+    def test_saved_notification_sound_is_applied_to_the_inbox(self):
+        route = "/api/settings/fsn"
+        self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "chime")
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": "unknown"}, 400)
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": ["urgent"]}, 400)
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": "urgent"})
+        self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "urgent")
+        self.assertEqual(self.pos.get(self.owner, "/api/fsn/inbox?alerts=1")["alert_sound"], "urgent")
+
+    def test_approval_alerts_create_one_order_and_delivery_sync_survives_lost_response(self):
+        self.queue["4100"] = incoming("4100")
+        self.discover()
+        alerts = self.inbox()["alerts"]
+        self.assertEqual(alerts, [{"order_id": "4100", "revision": 1}])
+        self.pos.post(self.owner, "/api/fsn/acknowledge", {"environment": "production", "alerts": alerts})
+        self.discover()
+        self.assertEqual(self.inbox()["alerts"], [])
+        self.assertEqual(self.inbox()["rows"][0]["state"], "pending")
+
+        self.fail_accept = True
+        self.decide("4100")
+        self.decide("4100", status=409)
+        fsn_orders.tick(self.main)
+        self.assertEqual(self.inbox()["rows"][0]["state"], "accepting")
+        self.assertIsNone(self.inbox()["rows"][0]["entity_id"])
+        self.retry()
+        row = self.inbox()["rows"][0]
+        self.assertEqual(row["state"], "accepted")
+        eid = row["entity_id"]
+        order = self.pos.get(self.owner, f"/api/order/{eid}")
+        self.assertEqual(order["card_message"], "Thinking of you\nFrom our family")
+        self.assertEqual(order["financial"]["kind"], financials.WIRE_ORDER)
+        self.assertEqual(order["fsn_id"], "4100")
+        self.assertEqual(order["shipping_name"], "Sample Recipient")
+        self.assertEqual(order["items"][0]["name"], "Flowers")
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM orders WHERE fsn_id='4100'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (eid,)).fetchone()[0], 0)
+        self.assertEqual([call[1] for call in self.calls].count(fsn_orders.ACCEPT), 1)
+
+        self.fail_delivery = True
+        with patch.object(self.main, "now_iso", return_value="2026-11-18T20:35:00+00:00"):
+            self.pos.post(self.owner, f"/api/order/{eid}/status", {"status": "Taken/Delivered"})
+        self.assertEqual(self.pos.get(self.owner, f"/api/order/{eid}")["fsn_delivery_status"], "Waiting for FSN confirmation")
+        fsn_orders.tick(self.main)
+        self.retry()
+        fsn_orders.tick(self.main)
+        confirms = [call for call in self.calls if call[1] == fsn_orders.DELIVER]
+        self.assertEqual(confirms, [("production", fsn_orders.DELIVER,
+                                     {"orderId": "4100", "send_email": "0", "deliveryDate": "20261118", "startTime": "1535"})])
+        self.assertEqual(self.pos.get(self.owner, f"/api/order/{eid}")["fsn_delivery_status"], "Confirmed in FSN")
+
+    def test_rejection_resend_and_card_details_are_never_persisted(self):
+        order = incoming("4200", creditCard={"ccNumber": "fixture-sensitive", "vCode": "fixture-cvv"})
+        self.queue["4200"] = order
+        self.discover()
+        self.assertNotIn("fixture-sensitive", json.dumps(self.inbox()))
+        with closing(self.main.get_db()) as db:
+            self.assertNotIn("fixture-cvv", db.execute("SELECT details FROM fsn_orders").fetchone()[0])
+        self.decide("4200", status=409)
+        self.decide("4200", action="reject", reason="Outside the delivery area")
+        fsn_orders.tick(self.main)
+        self.assertEqual(self.inbox()["rows"][0]["state"], "rejected")
+        _, _, params = next(call for call in self.calls if call[1] == fsn_orders.REJECT)
+        self.assertEqual(params["refuseReason"], "Outside the delivery area")
+        self.assertTrue(params["refuseName"])
+        self.discover()
+        self.queue["4200"] = order
+        self.discover()
+        self.assertEqual(self.inbox()["alerts"], [{"order_id": "4200", "revision": 2}])
+
+    def test_changed_offer_requires_review_and_mobile_delivery_uses_only_delivery_fields(self):
+        self.queue["4250"] = incoming("4250")
+        self.discover()
+        self.decide("4250")
+        self.queue["4250"]["orderValue"] = "120.00"
+        fsn_orders.tick(self.main)
+        self.assertFalse(any(operation == fsn_orders.ACCEPT for _, operation, _ in self.calls))
+        self.assertEqual(self.inbox()["alerts"], [{"order_id": "4250", "revision": 2}])
+        self.decide("4250")
+        fsn_orders.tick(self.main)
+        eid = self.inbox()["rows"][0]["entity_id"]
+        _, driver_id, _ = self.pos.add_staff("wire-driver", [(1, "driver")])
+        code_route = f"/api/admin/delivery-log/codes/{driver_id}"
+        self.assertEqual(self.owner.put(code_route, json={"code": "WireDriver1"}).status_code, 200)
+        phone = self.pos.client()
+        root = "/delivery-log/api"
+        self.pos.post(phone, root + "/session", {"code": "WireDriver1"})
+        endpoint = f"{root}/stops/{eid}/delivered"
+        delivery = {"date": "2026-11-18", "recipient": "Recipient name for local proof", "note": "Internal note"}
+        self.pos.post(phone, endpoint, delivery)
+        self.assertTrue(self.pos.post(phone, endpoint, delivery)["already_delivered"])
+        fsn_orders.tick(self.main)
+        _, _, request = next(call for call in self.calls if call[1] == fsn_orders.DELIVER)
+        self.assertEqual(set(request), {"orderId", "send_email", "deliveryDate", "startTime"})
+        self.assertEqual(self.inbox()["rows"][0]["state"], "accepted")
+        self.assertTrue(self.inbox()["rows"][0]["confirmed_at"])
+
+    def test_settlements_are_idempotent_and_kept_out_of_customer_payments(self):
+        self.queue["4300"] = incoming("4300")
+        self.discover()
+        self.decide("4300")
+        fsn_orders.tick(self.main)
+        base = "/api/accounting/wire-ledger"
+        data = {"provider": "fsn", "environment": "production", "order_id": "4300",
+                "amount": "35.00", "received_on": "2024-11-01", "reference": "FSN deposit 101", "request_key": "a" * 32}
+        self.pos.post(self.owner, base + "/settlement", data)
+        self.pos.post(self.owner, base + "/settlement", data)
+        self.pos.post(self.owner, base + "/settlement", dict(data, amount="30.00"), 409)
+        ledger = self.pos.get(self.owner, base)
+        row, = ledger["rows"]
+        self.assertEqual(ledger["balances"], [{"currency": "USD", "payout_cents": 8000, "received_cents": 3500,
+                                               "remaining_known_cents": 4500, "unknown_payouts": 0}])
+        self.assertEqual((row["fill_cents"], row["payout_cents"], row["received_cents"], row["remaining_cents"]),
+                         (10000, 8000, 3500, 4500))
+        self.assertEqual(row["payments"], [{"cents": 3500, "received_on": "2024-11-01", "reference": "FSN deposit 101"}])
+        self.assertEqual(self.pos.get(self.owner, base + "?environment=development")["rows"], [])
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (row["entity_id"],)).fetchone()[0], 0)
+        cashier, _, _ = self.pos.add_staff("fsn-cashier", [(1, "sales")])
+        self.pos.get(cashier, base, 403)
+        self.pos.post(cashier, base + "/settlement", data, 403)
+        self.assertEqual(self.pos.get(cashier, "/api/fsn/inbox")["rows"][0]["state"], "accepted")

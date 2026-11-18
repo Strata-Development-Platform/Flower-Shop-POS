@@ -18,10 +18,10 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import delivery_routing, financials, local_time, order_refunds, print_contacts, staff
+    from . import delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
     from .request_payloads import json_object
 else:
-    import delivery_routing, financials, local_time, order_refunds, print_contacts, staff
+    import delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
     from request_payloads import json_object
 
 
@@ -283,6 +283,7 @@ def save_delivery(pos, digest, eid, data):
             updated_at=excluded.updated_at,actual_miles=excluded.actual_miles""",
                     (eid, driver_id, note, stamp, actual_miles))
         con.execute("UPDATE orders SET detail_status='Taken/Delivered',updated_at=? WHERE entity_id=?", (stamp, eid))
+        fsn_orders.queue_delivery(con, eid, stamp)
         actor = f"staff:{driver_id}:delivery-log"
         pos.audit(con, "delivery_assignments", eid, "outcome", stop["assignment_outcome"], "delivered", actor=actor)
         if actual_miles is not None:
@@ -580,7 +581,8 @@ def link_paper(pos, record_id, eid, *, use_paper_proof=False):
         return error("Choose an order to link.")
     with closing(pos.get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
-        paper = con.execute("SELECT entity_id,location_id FROM delivery_log_paper WHERE id=?", (record_id,)).fetchone()
+        paper = con.execute("SELECT entity_id,location_id,delivery_day,delivery_time FROM delivery_log_paper WHERE id=?",
+                            (record_id,)).fetchone()
         if not paper:
             return error("Paper delivery was not found.", 404)
         if eid == paper["entity_id"]:
@@ -597,6 +599,8 @@ def link_paper(pos, record_id, eid, *, use_paper_proof=False):
             if not use_paper_proof and con.execute("SELECT 1 FROM delivery_log_proof WHERE entity_id=?", (eid,)).fetchone():
                 return error("This order already has a delivery record. Confirm which proof to show.", 409)
         con.execute("UPDATE delivery_log_paper SET entity_id=? WHERE id=?", (eid, record_id))
+        if eid is not None:
+            fsn_orders.queue_delivery(con, eid, delivery_day=paper["delivery_day"], delivery_time=paper["delivery_time"])
         pos.audit(con, "delivery_log_paper", record_id, "entity_id", paper["entity_id"], eid)
     return {"ok": True}
 

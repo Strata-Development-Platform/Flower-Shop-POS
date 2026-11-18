@@ -6,12 +6,13 @@ const vm = require("node:vm");
 
 const source = readFileSync(path.join(__dirname, "../app/static/app.js"), "utf8");
 const shell = readFileSync(path.join(__dirname, "../app/static/index.html"), "utf8");
+const wireSource = readFileSync(path.join(__dirname, "../app/static/fsn-orders.js"), "utf8");
 
 function loadApp() {
   const view = {innerHTML: "", focus() {}, querySelectorAll: () => []};
   const control = {addEventListener() {}};
   const fsnControls = new Map(["settings", "enabled", "environment", "save", "status", "test",
-    "token-form", "username", "password", "get-token", "inbox", "check-inbox", "orders"].map(key =>
+    "token-form", "username", "password", "get-token", "inbox", "check-inbox", "orders", "sound", "sound-preview"].map(key =>
     [`#fsn-${key}`, {isConnected: true, replaceChildren() {}}]));
   const context = vm.createContext({
     document: {
@@ -21,6 +22,7 @@ function loadApp() {
     startStaffWorkspace: async () => {},
     terminalPrint: {start() {}, editor: () => ""},
     businessDay: () => "2026-11-17",
+    Option: function (label, value) { this.label = label; this.value = value; },
     mayOpen: () => true,
     setWorkspace() {},
     setMenu() {},
@@ -106,31 +108,63 @@ test("workspace navigation handles synchronous and asynchronous renderer errors"
   assert.equal(view.innerHTML, "Today dashboard");
 });
 
-test("FSN settings appear under Administration → Wire Services", async () => {
+test("FSN settings offer a sound preview and save the selected sound", async () => {
   const {context, view, fsnControls} = loadApp();
   context.jget = async url => url === "/api/settings/fsn"
-    ? {enabled: true, configured: true, environment: "development", environment_override: ""} : [];
+    ? {enabled: true, configured: true, environment: "development", environment_override: "",
+      alert_sound: "chime", alert_sounds: {chime: "Chime", bell: "Bell", silent: "Silent"}} : [];
   context.pageHeading = title => `<h1>${title}</h1>`;
+  let played, saved;
+  context.previewFsnSound = sound => { played = sound; };
+  context.jpost = async (url, body) => { saved = {url, body}; };
 
-  assert.match(shell, /id="admin-options"[^>]*>[\s\S]*?data-tab="wire-services">Wire Services<\/button>/);
+  assert.match(shell, /id="admin-options"[^>]*>[\s\S]*?data-tab="wire-services">Wire Service settings<\/button>/);
   await context.show("settings");
   assert.match(view.innerHTML, /<h1>Settings<\/h1>/);
   assert.doesNotMatch(view.innerHTML, /id="fsn-settings"/);
 
   await context.show("wire-services");
 
-  assert.match(view.innerHTML, /<h1>Wire Services<\/h1>/);
+  assert.match(view.innerHTML, /<h1>Wire Service settings<\/h1>/);
   assert.match(view.innerHTML, /<summary>FSN<\/summary>\s*<form id="fsn-settings">/);
   const testButton = fsnControls.get("#fsn-test");
   const environment = fsnControls.get("#fsn-environment");
+  const sound = fsnControls.get("#fsn-sound"), preview = fsnControls.get("#fsn-sound-preview");
   assert.equal(testButton.disabled, false);
   assert.equal(fsnControls.get("#fsn-get-token").disabled, false);
   assert.equal(fsnControls.get("#fsn-check-inbox").disabled, false);
+  assert.equal(sound.value, "chime");
+  sound.value = "silent";
+  sound.onchange();
+  assert.equal(preview.disabled, true);
+  sound.value = "bell";
+  sound.onchange();
+  assert.equal(preview.disabled, false);
+  preview.onclick();
+  assert.equal(played, "bell");
+  await fsnControls.get("#fsn-settings").onsubmit({preventDefault() {}});
+  assert.equal(saved.url, "/api/settings");
+  assert.equal(saved.body.fsn_alert_sound, "bell");
   environment.value = "production";
   environment.onchange();
   assert.equal(testButton.disabled, true);
   assert.equal(fsnControls.get("#fsn-get-token").disabled, true);
   assert.equal(fsnControls.get("#fsn-check-inbox").disabled, true);
+});
+
+test("the Wire Services menu tracks enabled providers", () => {
+  assert.match(shell, /id="nav-wire-services"[^>]*hidden>[\s\S]*?Wire Services[\s\S]*?data-wire-provider="fsn"[^>]*>Flower Shop Network/);
+  const provider = {};
+  const menu = {open: true, querySelector: selector => selector.includes(":not") && provider.hidden ? null : provider};
+  const nodes = {"#nav-wire-services": menu, "#fsn-order-alert": {}, "#fsn-order-alert-message": {}};
+  const context = vm.createContext({$: selector => nodes[selector], $$: () => []});
+  vm.runInContext(wireSource, context, {filename: "fsn-orders.js"});
+  context.displayFsnAlerts({enabled: true, environment: "production", alerts: [], alert_sound: "bell"});
+  assert.equal(provider.hidden, false);
+  assert.equal(menu.hidden, false);
+  context.displayFsnAlerts({enabled: false, environment: "production", alerts: []});
+  assert.equal(menu.hidden, true);
+  assert.equal(menu.open, false);
 });
 
 test("payment review selects matching copies and confirms the full date range", async () => {

@@ -34,16 +34,21 @@
           <button class="tab" data-tab="catalog"><span aria-hidden="true">▧</span> Catalog</button>
           <button class="tab" data-tab="proposals"><span aria-hidden="true">◇</span> Events</button>
           <button class="tab" data-tab="ledger"><span aria-hidden="true">▥</span> Accounting</button>
+          <button class="tab nav-child" data-tab="wire-ledger" hidden>Wire Service ledger</button>
           <button class="tab nav-child" data-tab="collections">Collect account payment</button>
           <button class="tab nav-child" data-tab="branch-closeout">Branch collections</button>
         </div>
+        <details id="nav-wire-services" class="nav-group" hidden>
+          <summary class="tab nav-disclosure">Wire Services<i aria-hidden="true"></i></summary>
+          <button class="tab nav-child" data-wire-provider="fsn" data-tab="fsn-orders" hidden>Flower Shop Network</button>
+        </details>
         <div id="nav-admin" class="nav-group" hidden>
           <button id="admin-toggle" class="tab nav-disclosure" type="button" aria-expanded="false" aria-controls="admin-options">
             Administration<i aria-hidden="true"></i>
           </button>
           <div id="admin-options" class="nav-group" hidden>
             <button class="tab nav-child" data-tab="settings">Settings</button>
-            <button class="tab nav-child" data-tab="wire-services">Wire Services</button>
+            <button class="tab nav-child" data-tab="wire-services">Wire Service settings</button>
             <button class="tab nav-child" data-tab="staff-admin">Staff &amp; locations</button>
             <button class="tab nav-child" data-tab="delivery-log-admin">Driver access &amp; locations</button>
             <button class="tab nav-child" data-tab="branch-settings">Location settings</button>
@@ -96,6 +101,12 @@
           </form>
         </details>
       </header>
+      <section id="fsn-order-alert" class="fsn-order-alert" aria-label="Incoming FSN orders" hidden>
+        <strong id="fsn-order-alert-message" role="alert"></strong>
+        <div class="bar"><button type="button" data-tab="fsn-orders">Review orders</button>
+          <button type="button" id="fsn-acknowledge" class="secondary">Acknowledge</button>
+          <button type="button" id="fsn-enable-sound" class="secondary">Enable alert sound</button></div>
+      </section>
       <nav id="workspace-tabs" class="workspace-tabs" aria-label="Workspace sections" hidden></nav>
       <main id="view" tabindex="-1"></main>
       <!-- site-credits -->
@@ -120,6 +131,7 @@
   <script src="/static/payroll.js"></script>
   <script src="/static/terminal-print.js"></script>
   <script src="/static/backup.js"></script>
+  <script src="/static/fsn-orders.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

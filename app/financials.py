@@ -15,6 +15,7 @@ else:
 SHOP_TIME = ZoneInfo("America/New_York")
 ARCHIVE_EXPORTS = ("report_daily_sales", "report_sales", "report_sales_tax")
 CANCELLED = {"canceled", "cancelled", "void", "voided"}
+WIRE_ORDER = "Wire service order"
 LEGACY_CAPTURE = re.compile(r"\bcaptured\s+amount\s+of\s+(-?\$?[\d,.]+)", re.I)
 CAPTURE = re.compile(r"\bcaptured\s+amount\s+of\s+(-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?!\d|[.,]\d)", re.I)
 CAPTURED_MONEY = r"\$(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?!\d)"
@@ -183,6 +184,8 @@ def order_kind(order, lines, gross):
         return "Cancelled"
     if order.get("is_draft"):
         return "Draft"
+    if order["source"] == "clone" and order.get("payment_method") == "fsn-provider":
+        return WIRE_ORDER
     if lines and all(line["voided"] for line in lines):
         return "Voided"
     if any(line["voided"] for line in lines):
@@ -263,7 +266,7 @@ def summarize(entries):
         if kind in {"Invoice", "Credit"}:
             totals["tax"] += entry["tax"] or 0
             totals["missing_tax"] += entry["tax"] is None
-        if kind not in {"Draft", "Balance forward"}:
+        if kind not in {"Draft", "Balance forward", WIRE_ORDER}:
             totals["payments"] += entry["paid"] or 0
             totals["refunds"] += entry["refund"] or 0
     totals["net_invoiced"] = totals["billed"] - totals["credits"]
