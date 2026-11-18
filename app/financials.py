@@ -271,23 +271,67 @@ def summarize(entries):
     return totals
 
 
-class OrderLedger:
-    def __init__(self, db, entity_id=None, *, capture_pattern=CAPTURE):
-        self.db = db
+class OrderReferenceIndex:
+    def __init__(self, orders):
+        self.by_id = {}
         self.by_reference = defaultdict(list)
         self.by_number = defaultdict(set)
-        target = ""
-        for order in db.execute("SELECT entity_id,increment_id FROM orders"):
-            ref = order_reference(order["increment_id"])
-            if order["entity_id"] == entity_id:
-                target = ref
+        self.tax_rows = None
+        for eid, increment_id in orders:
+            ref = order_reference(increment_id)
+            self.by_id[eid] = ref
             if ref:
-                self.by_reference[ref].append(order["entity_id"])
+                self.by_reference[ref].append(eid)
                 self.by_number[ref.split("-", 1)[0]].add(ref)
+
+    @classmethod
+    def from_database(cls, db):
+        return cls(db.execute("SELECT entity_id,increment_id FROM orders"))
+
+    def export_reference(self, row):
+        ref = order_reference(row.get("Order #"))
+        if ref.isdecimal():
+            channels = self.by_number.get(ref, ())
+            if len(channels) > 1:
+                # A bare archived reference does not identify a channel when several match.
+                return ""
+            if len(channels) == 1 and ref not in self.by_reference:
+                return next(iter(channels))
+        return ref
+
+    def read_tax(self, db, references=None):
+        references = self.by_reference if references is None else references
+        rows = defaultdict(list)
+        for (data,) in db.execute("SELECT data FROM report_sales_tax"):
+            row = json_object(data)
+            ref = self.export_reference(row)
+            if ref and ref in references:
+                rows[ref].append(row)
+        return rows
+
+
+class OrderLedger:
+    def __init__(self, db, entity_id=None, *, entity_ids=None, capture_pattern=CAPTURE, reference_index=None):
+        self.db = db
+        self.entity_ids = tuple(entity_ids) if entity_ids is not None else None
         scope, args = "", ()
+        selected = set((entity_id,) if entity_id is not None else self.entity_ids or ())
+        if reference_index is None:
+            reference_index = (OrderReferenceIndex.from_database(db) if selected or self.entity_ids is None
+                               else OrderReferenceIndex(()))
+        self.reference_index = reference_index
+        self.by_reference = reference_index.by_reference
+        if entity_id is not None or self.entity_ids is not None:
+            # A page can contain only one buyer from a conflicting duplicate invoice.
+            references = {reference_index.by_id.get(eid) for eid in selected}
+            for ref in references:
+                selected.update(self.by_reference.get(ref, ()))
         if entity_id is not None:
-            args = tuple(self.by_reference.get(target) or [entity_id])
+            args = tuple(sorted(selected))
             scope = " WHERE entity_id IN (" + ",".join("?" for _ in args) + ")"
+        elif self.entity_ids is not None:
+            args = (json.dumps(sorted(selected)),)
+            scope = " WHERE entity_id IN (SELECT value FROM json_each(?))"
         self.raw_orders = [dict(row) for row in db.execute("SELECT * FROM orders" + scope + " ORDER BY entity_id", args)]
         self.lines = defaultdict(list)
         for row in db.execute("SELECT * FROM order_items" + scope + " ORDER BY entity_id,line_no,id", args):
@@ -295,12 +339,10 @@ class OrderLedger:
         tenders = defaultdict(list)
         for row in db.execute("SELECT entity_id,method,amount,raw,source FROM payments" + scope + (" AND" if scope else " WHERE") + " source<>'pos-collection' ORDER BY id", args):
             tenders[row["entity_id"]].append(dict(row))
-        references = {order_reference(order["increment_id"]) for order in self.raw_orders}
-        tax_rows = defaultdict(list)
-        for row in self.export_rows("report_sales_tax"):
-            ref = self.export_reference(row)
-            if ref and ref in references:
-                tax_rows[ref].append(row)
+        tax_rows = reference_index.tax_rows
+        if tax_rows is None:
+            references = {reference_index.by_id[order["entity_id"]] for order in self.raw_orders}
+            tax_rows = reference_index.read_tax(db, references) if references else {}
         tax_reviews = {}
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_tax_reviews'").fetchone():
             tax_reviews = {row["entity_id"]: dict(row) for row in db.execute(
@@ -308,7 +350,7 @@ class OrderLedger:
                 " FROM invoice_tax_reviews" + scope, args)}
         fsn_web_orders = {order["entity_id"] for order in self.raw_orders if order["source"] != "clone"
                           and cents(order["tax"]) in (None, 0)
-                          and order_reference(order["increment_id"]).endswith("-fsn-web")}
+                          and reference_index.by_id[order["entity_id"]].endswith("-fsn-web")}
         totals_notes = defaultdict(list)
         if fsn_web_orders:
             for row in db.execute("""SELECT entity_id,text FROM notes
@@ -322,7 +364,7 @@ class OrderLedger:
             eid = order["entity_id"]
             self.buyers[eid] = order["customer_id"] or buyer_email(order["guest_email_key"]) or buyer_email(order["customer_email"])
             self.entries[eid] = self.build_entry(order, self.lines[eid], tenders[eid],
-                                                tax_rows[order_reference(order["increment_id"])],
+                                                tax_rows.get(reference_index.by_id[eid], ()),
                                                 tax_reviews.get(eid), capture_pattern, totals_notes.get(eid))
         self.mark_duplicate_orders()
 
@@ -330,13 +372,7 @@ class OrderLedger:
         return (json_object(row[0]) for row in self.db.execute(f"SELECT data FROM {table}"))
 
     def export_reference(self, row):
-        ref = order_reference(row.get("Order #"))
-        if ref.isdecimal() and ref not in self.by_reference and len(self.by_number[ref]) == 1:
-            return next(iter(self.by_number[ref]))
-        if ref.isdecimal() and len(self.by_number[ref]) > 1:
-            # A bare archived reference does not identify a channel when several match.
-            return ""
-        return ref
+        return self.reference_index.export_reference(row)
 
     def build_entry(self, order, lines, tenders, tax_rows, tax_review=None, capture_pattern=CAPTURE, totals_notes=None):
         eid = order["entity_id"]

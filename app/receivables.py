@@ -34,7 +34,9 @@ class CustomerDirectory:
 
     def _reset(self, version=None):
         self._version = version
-        self._profiles = self._report = None
+        self._profiles = self._directory = self._recent_report = self._reference_index = None
+        self._order_ids = defaultdict(list)
+        self._list_rows = {}
 
     def close(self):
         with self._lock:
@@ -65,22 +67,60 @@ class CustomerDirectory:
                 yield db
 
     def profiles(self, db):
-        if self._report is not None:
-            return self._report.accounts
         if self._profiles is None:
             self._profiles = customer_accounts.Accounts(db)
         return self._profiles
 
-    def report(self, db):
-        if self._report is None:
-            report = Receivables(db, financials.OrderLedger(db))
-            for entries in report.accounts.orders.values():
-                for i, entry in enumerate(entries):
-                    if entry["house_account_due_date"] and (invoice := report.invoice(entry["entity_id"])):
-                        entries[i] = {**entry, "due": invoice["open_balance"]}
-            self._report = report
-            self._profiles = None
-        return self._report
+    def directory(self, db):
+        if self._directory is None:
+            self._directory = customer_accounts.Accounts(db, order_rows=db.execute(
+                "SELECT entity_id,customer_id,customer_name,customer_email,guest_email_key"
+                " FROM orders ORDER BY entity_id DESC"))
+            for entity_id, key in self._directory.order_accounts.items():
+                self._order_ids[key].append(entity_id)
+        return self._directory
+
+    def account_report(self, db, key):
+        if key not in self.directory(db).profiles:
+            return None
+        return self._report_for(db, {key})
+
+    def _report_for(self, db, keys):
+        if self._recent_report is not None and keys <= self._recent_report[0]:
+            return self._recent_report[1]
+        entity_ids = [eid for key in keys for eid in self._order_ids.get(key, ())]
+        if entity_ids and self._reference_index is None:
+            references = financials.OrderReferenceIndex.from_database(db)
+            references.tax_rows = references.read_tax(db)
+            self._reference_index = references
+        ledger = financials.OrderLedger(db, entity_ids=entity_ids, reference_index=self._reference_index)
+        report = Receivables(db, ledger, accounts=self._directory.with_ledger(ledger))
+        for entries in report.accounts.orders.values():
+            for i, entry in enumerate(entries):
+                if entry["house_account_due_date"] and (invoice := report.invoice(entry["entity_id"])):
+                    entries[i] = {**entry, "due": invoice["open_balance"]}
+        self._recent_report = keys, report
+        return report
+
+    def list_page(self, db, params):
+        accounts = self.directory(db)
+        matches = accounts.search(params.get("q") or "")
+        page = financials.page_rows([{"key": key, "profile": profile} for key, profile in matches], params)
+        missing = [row for row in page["rows"] if row["key"] not in self._list_rows]
+        if missing:
+            report = self._report_for(db, {row["key"] for row in missing})
+            for row in missing:
+                key = row["key"]
+                invoices = list(report.account_invoices(key))
+                totals = report.account_totals(key, [invoice for invoice in invoices if invoice["open_balance"]])
+                balance = financials.public_money(totals)["open_balance"]
+                self._list_rows[key] = {
+                    **report.accounts.list_row(key, row["profile"]),
+                    "known_due": balance, "house_account_due": balance,
+                    "unverified_house_invoices": sum(invoice["open_balance"] is None for invoice in invoices),
+                }
+        page["rows"] = [self._list_rows[row["key"]] for row in page["rows"]]
+        return page
 
 
 def verified_amount(value, invoice_total):
@@ -156,12 +196,12 @@ def statement_cutoff(db):
 
 
 class Receivables:
-    def __init__(self, db, ledger, *, allow_legacy_evidence=True):
+    def __init__(self, db, ledger, *, allow_legacy_evidence=True, accounts=None):
         self.db = db
         self.allow_legacy_evidence = allow_legacy_evidence
         self.legacy_receivables = None
         self.ledger = ledger
-        self.accounts = customer_accounts.Accounts(db, ledger)
+        self.accounts = customer_accounts.Accounts(db, ledger) if accounts is None else accounts
         self.raw_orders = {row["entity_id"]: row for row in ledger.raw_orders}
         self.collections = {}
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_collections'").fetchone():
@@ -212,8 +252,12 @@ class Receivables:
             # Existing statement verifications may have been stored before the
             # payment parser stopped including sentence punctuation in amounts.
             if self.legacy_receivables is None:
-                legacy = financials.OrderLedger(self.db, capture_pattern=financials.LEGACY_CAPTURE)
-                self.legacy_receivables = Receivables(self.db, legacy, allow_legacy_evidence=False)
+                legacy = financials.OrderLedger(self.db, entity_ids=self.ledger.entity_ids,
+                                                capture_pattern=financials.LEGACY_CAPTURE,
+                                                reference_index=self.ledger.reference_index if self.ledger.entity_ids is not None else None)
+                self.legacy_receivables = Receivables(self.db, legacy, allow_legacy_evidence=False,
+                                                     accounts=self.accounts.with_ledger(legacy)
+                                                     if self.ledger.entity_ids is not None else None)
             previous = self.legacy_receivables.invoice(entity_id)
             verified = bool(previous and previous["verified_at"])
         if not linked:

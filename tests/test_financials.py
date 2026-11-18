@@ -198,6 +198,32 @@ class FinanceTest(unittest.TestCase):
         self.db.execute("UPDATE orders SET total_paid=50 WHERE entity_id=1")
         self.assertIsNone(current_invoice()["open_balance"])
 
+    def test_customer_directory_pages_include_linked_orders_and_exclude_conflicting_duplicates(self):
+        self.order(1, increment_id="1001-HA", source="clone", total_paid=25)
+        self.order(2, increment_id="1002-HA", source="clone", total_paid=50, customer_id=3)
+        self.order(3, increment_id="shared-ref", total_paid=100)
+        self.order(4, increment_id="shared-ref", total_paid=100, customer_id=2)
+        self.order(5, customer_id=None, guest_email_key="guest@example.test", customer_name="Guest Buyer",
+                   total_paid=100)
+        self.order(6, customer_id=None, guest_email_key="sample@example.test", total_paid=100)
+        customer_accounts.merge(self.db, 1, 3)
+        directory = receivables.CustomerDirectory()
+
+        page = directory.list_page(self.db, {"q": "Sample", "pageSize": 1})
+        self.assertEqual(page["total"], 2)
+        row = page["rows"][0]
+        self.assertEqual((row["account_key"], row["order_count"], row["known_due"]), ("customer:1", 3, 125))
+        self.assertEqual(directory.list_page(self.db, {"q": "Sample", "pageSize": 1, "page": 2})["rows"][0]["order_count"], 0)
+        guest = directory.list_page(self.db, {"q": "Guest"})["rows"][0]
+        self.assertEqual((guest["name"], guest["order_count"]), ("Guest Buyer", 1))
+
+        key = row["account_key"]
+        scoped = directory.account_report(self.db, key)
+        full = receivables.Receivables(self.db, financials.OrderLedger(self.db))
+        self.assertEqual(set(scoped.ledger.entries), {1, 2, 3, 4, 6})
+        self.assertEqual(scoped.accounts.detail(key, {}), full.accounts.detail(key, {}))
+        self.assertEqual(scoped.customer_summary(key), full.customer_summary(key))
+
     def test_excludes_drafts_cancelled_voided_and_conflicting_order_numbers(self):
         self.order(1, detail_status="Cancelled", total_paid=20, total_refunded=20)
         self.order(2, is_draft=1, source="clone")

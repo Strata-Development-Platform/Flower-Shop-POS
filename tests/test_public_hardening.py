@@ -1,5 +1,6 @@
 import gzip
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -79,6 +80,28 @@ class PublicHardeningTest(unittest.TestCase):
     def test_gallery_rejects_html_disguised_as_image(self):
         response = self.fixture.owner.post("/api/galleries/99/images", files={"file": ("image.jpg", b"<script>alert(1)</script>", "image/jpeg")})
         self.assertEqual(response.status_code, 400)
+
+    def test_gallery_enforces_the_total_multipart_limit_before_processing_images(self):
+        owner = self.fixture.owner
+        main = self.fixture.main
+        path = "/api/galleries/99/images"
+        headers = {"content-type": "multipart/form-data; boundary=test"}
+        prefix = b'--test\r\nContent-Disposition: form-data; name="file"; filename="image.jpg"\r\n\r\n'
+        data = prefix + b"x" * 128 + b"\r\n--test--\r\n"
+        with patch.object(main, "GALLERY_UPLOAD_LIMIT", 128), patch.object(main.proposal_images, "clean_image") as clean:
+            self.assertEqual(owner.post(path, content=data, headers=headers).status_code, 413)
+            self.assertEqual(owner.post(path, content=iter([prefix, data[len(prefix):]]), headers=headers).status_code, 413)
+            clean.assert_not_called()
+
+        with sqlite3.connect(main.DB) as db:
+            db.executescript(Path("src/schema_reference.sql").read_text())
+            db.execute("INSERT INTO galleries(id,name) VALUES (99,'Test')")
+        image = (main.APP / "static" / "flowers" / "counter.webp").read_bytes()
+        with tempfile.TemporaryDirectory() as temp, patch.object(main, "GALLERY_FILES", temp):
+            response = owner.post(path, files=[("file", ("one.webp", image, "image/webp")),
+                                               ("file", ("two.webp", image, "image/webp"))])
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual([row["name"] for row in response.json()["saved"]], ["one.webp", "two.webp"])
 
     def test_login_throttle_applies_before_verifying_and_ignores_raw_forwarding_headers(self):
         from app import auth_throttle

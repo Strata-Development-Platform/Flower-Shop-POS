@@ -40,7 +40,7 @@ from starlette.concurrency import run_in_threadpool
 if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
-    from .request_payloads import STANDARD_JSON_LIMIT, credential_form, json_object
+    from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
     from . import backup_api, backup_restore
 else:
     import auth_throttle
@@ -84,7 +84,7 @@ else:
     import location_api
     import timeclock
     import timeclock_api
-    from request_payloads import STANDARD_JSON_LIMIT, credential_form, json_object
+    from request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
 
 APP = Path(__file__).resolve().parent
 CREDITS_FOOTER = (APP / "templates" / "credits-footer.html").read_text(encoding="utf-8")
@@ -155,6 +155,9 @@ SETTING_DEFAULTS = {**CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ti
 _PRINT_VIEWS = ("invoice", "workorder", "ticket")
 _CSS_INLINE = None
 CUSTOMER_DIRECTORY = receivables.CustomerDirectory()
+GALLERY_MAX_FILES = 20
+# Allow a full batch of maximum-sized images plus multipart headers and boundaries.
+GALLERY_UPLOAD_LIMIT = GALLERY_MAX_FILES * proposal_images.MAX_IMAGE_BYTES + 1024 * 1024
 CUSTOMER_CONTACTS = receivables.CustomerDirectory()
 
 
@@ -1101,56 +1104,46 @@ def customer_contacts(term):
 
 def customer_history(params, *, key=None, cid=None):
     with CUSTOMER_DIRECTORY.read(DB) as con:
-        report = CUSTOMER_DIRECTORY.report(con)
-        accounts = report.accounts
+        if key is None and cid is None:
+            return CUSTOMER_DIRECTORY.list_page(con, params)
+        directory = CUSTOMER_DIRECTORY.directory(con)
         if key and key.startswith("customer:") and key.removeprefix("customer:").isdecimal():
             cid = int(key.removeprefix("customer:"))
         if cid is not None:
-            key = customer_accounts.account_key(accounts.aliases.get(cid, cid))
-        if key is not None:
-            detail = accounts.detail(key, params)
-            if detail is None:
-                return JSONResponse({"error": "Customer account not found."}, 404)
-            summary, invoices = report.customer_summary(key)
-            detail["house_account"] = summary
-            user = staff.CURRENT.get()
-            if user and staff.authorized(user, "company_receivables"):
-                available = statement_email.available(sys.modules[__name__], read_settings(con))
-                detail["account_email_available"] = available
-                detail["statement_email_available"] = bool(summary["open_balance"] and available)
-                if available:
-                    _, issue = statement_email.recipient(accounts, key, statement_email.email_counts(accounts))
-                    detail["statement_email_issue"] = (
-                        "Email is shared by multiple customer accounts" if detail["ambiguous_email"] else issue
-                    )
-                    if not detail["ambiguous_email"]:
-                        statement_email.document_options(report, key, detail["history"]["rows"])
-            for row in detail["history"]["rows"]:
-                invoice = invoices.get(row["entity_id"])
-                if invoice is not None:
-                    row["house_account_due"] = financials.public_money(invoice)["open_balance"]
-            return detail
-        rows = accounts.search(params.get("q") or "")
-        page = financials.page_rows([{"key": key, "profile": profile} for key, profile in rows], params)
-        page["rows"] = [accounts.list_row(row["key"], row["profile"]) for row in page["rows"]]
-        for row in page["rows"]:
-            account_key = row["account_key"]
-            invoices = list(report.account_invoices(account_key))
-            totals = report.account_totals(account_key, [invoice for invoice in invoices if invoice["open_balance"]])
-            balance = financials.public_money(totals)["open_balance"]
-            row.update(known_due=balance, house_account_due=balance,
-                       unverified_house_invoices=sum(invoice["open_balance"] is None for invoice in invoices))
-        return page
+            key = customer_accounts.account_key(directory.aliases.get(cid, cid))
+        report = CUSTOMER_DIRECTORY.account_report(con, key)
+        if report is None:
+            return JSONResponse({"error": "Customer account not found."}, 404)
+        detail = report.accounts.detail(key, params)
+        summary, invoices = report.customer_summary(key)
+        detail["house_account"] = summary
+        user = staff.CURRENT.get()
+        if user and staff.authorized(user, "company_receivables"):
+            available = statement_email.available(sys.modules[__name__], read_settings(con))
+            detail["account_email_available"] = available
+            detail["statement_email_available"] = bool(summary["open_balance"] and available)
+            if available:
+                _, issue = statement_email.recipient(directory, key, statement_email.email_counts(directory))
+                detail["statement_email_issue"] = (
+                    "Email is shared by multiple customer accounts" if detail["ambiguous_email"] else issue
+                )
+                if not detail["ambiguous_email"]:
+                    statement_email.document_options(report, key, detail["history"]["rows"])
+        for row in detail["history"]["rows"]:
+            invoice = invoices.get(row["entity_id"])
+            if invoice is not None:
+                row["house_account_due"] = financials.public_money(invoice)["open_balance"]
+        return detail
 
 
 def commonly_ordered_items(cid):
     with CUSTOMER_DIRECTORY.read(DB) as con:
-        report = CUSTOMER_DIRECTORY.report(con)
-        accounts = report.accounts
-        key = customer_accounts.account_key(accounts.aliases.get(cid, cid))
-        if key not in accounts.profiles:
+        directory = CUSTOMER_DIRECTORY.directory(con)
+        key = customer_accounts.account_key(directory.aliases.get(cid, cid))
+        report = CUSTOMER_DIRECTORY.account_report(con, key)
+        if report is None:
             return JSONResponse({"error": "Customer account not found."}, 404)
-        return {"rows": accounts.commonly_ordered(key, report.ledger)}
+        return {"rows": report.accounts.commonly_ordered(key, report.ledger)}
 
 
 @app.get("/api/customers/{cid}/commonly-ordered")
@@ -3970,7 +3963,7 @@ async def gallery_images_upload(gid: int, request: Request):
     if redir:
         return redir
     cleaned = []
-    async with request.form(max_files=20, max_fields=0) as form:
+    async with bounded_multipart(request, GALLERY_UPLOAD_LIMIT, max_files=GALLERY_MAX_FILES) as form:
         uploads = form.getlist("file")
         if not uploads:
             return JSONResponse({"error": "file required"}, 400)
