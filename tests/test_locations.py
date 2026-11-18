@@ -152,6 +152,7 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(connector.post(endpoint + "/device/result", headers=second_auth, json=result).status_code, 404)
         self.assertEqual(connector.post(endpoint + "/device/result", headers=first_auth, json=result).status_code, 200)
         self.assertEqual(self.get(cashier, status)["state"], "sent")
+        self.assertFalse(self.get(cashier, "/api/order/1")["ticket_is_printed"])
 
         self.post(cashier, job_path, {"path": "/print/1/invoice?format=original", "key": str(uuid4())}, 400)
         self.post(cashier, job_path, {"test": "invoice", "key": str(uuid4())}, 403)
@@ -166,6 +167,13 @@ class LocationTest(unittest.TestCase):
         with sqlite3.connect(self.main.DB) as db:
             db.execute("UPDATE terminal_print_jobs SET expires=0 WHERE id=?", (ticket["id"],))
         self.assertEqual(self.get(cashier, job_path + "/" + ticket["id"])["state"], "uncertain")
+        self.assertFalse(self.get(cashier, "/api/order/1")["ticket_is_printed"])
+        confirmed_ticket = self.post(cashier, job_path, {"path": "/print/1/ticket?format=current", "key": str(uuid4())})
+        self.assertEqual(poll(first_auth)["id"], confirmed_ticket["id"])
+        self.assertFalse(self.get(cashier, "/api/order/1")["ticket_is_printed"])
+        self.assertEqual(connector.post(endpoint + "/device/result", headers=first_auth,
+                                        json={"id": confirmed_ticket["id"], "state": "sent"}).status_code, 200)
+        self.assertTrue(self.get(cashier, "/api/order/1")["ticket_is_printed"])
 
         # The two output paths share the original receipt reservation. A queued job
         # that was never claimed can be retried, while a claimed job is never replayed.
@@ -194,6 +202,26 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(connector.post(endpoint + "/device/poll", headers=first_auth, json={"printers": []}).status_code, 401)
         with self.main.get_db() as db:
             self.assertEqual(self.main.receipt_printing.status(db, 1), "uncertain")
+
+    def test_browser_ticket_preview_requires_confirmation_to_mark_printed(self):
+        worker, _, _ = self.add_staff("ticket-cashier", [(1, "sales")])
+        other_branch, _, _ = self.add_staff("ticket-other", [(self.branch, "sales")])
+        endpoint = "/api/order/1/ticket-printed"
+        preview = worker.get("/print/1/ticket?format=current")
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn('id="ticket-print-confirmation" data-order="1"', preview.text)
+        self.assertIn("Skip future confirmations on this browser", preview.text)
+        self.assertFalse(self.get(worker, "/api/orders")["rows"][0]["ticket_is_printed"])
+        self.post(other_branch, endpoint, {"printed": True}, 403)
+        self.post(worker, endpoint, {"printed": False}, 400)
+        self.assertFalse(self.get(worker, "/api/order/1")["ticket_is_printed"])
+        self.assertTrue(self.post(worker, endpoint, {"printed": True})["ticket_is_printed"])
+        self.assertTrue(self.get(worker, "/api/orders")["rows"][0]["ticket_is_printed"])
+        before = self.get(worker, "/api/order/1")["printed_on"]
+        self.assertTrue(before)
+        self.post(worker, endpoint, {"printed": True})
+        self.assertEqual(self.get(worker, "/api/order/1")["printed_on"], before)
+        self.assertNotIn('id="confirm-ticket-printed"', worker.get("/print/1/ticket?format=current").text)
 
     def test_location_time_zone_applies_to_manual_time_and_printed_timecards(self):
         from app import timeclock_api as clock

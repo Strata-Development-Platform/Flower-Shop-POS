@@ -205,6 +205,12 @@ function statusTone(status) {
   return "neutral";
 }
 
+function ticketPrintBadge(order) {
+  const printed = order.ticket_is_printed;
+  return `<span class="pill" data-ticket-printed="${esc(order.entity_id)}" data-tone="${printed ? "good" : "unprinted"}">
+    ${printed ? "Ticket printed" : "Ticket not printed"}</span>`;
+}
+
 function statusBadge(status) {
   return `<span class="pill" data-tone="${statusTone(status || "")}">${esc(status || "Unassigned")}</span>`;
 }
@@ -317,7 +323,7 @@ async function renderToday(initial = "orders", returnTo = null) {
         <tbody>${rows.map(row => `<tr><td>${actionButton(esc(row.increment_id), `data-today-order="${esc(row.entity_id)}"`, "text-button")}</td>
           <td>${esc(fulfillmentMode(row) === "Delivery" ? row.recipient_name || row.shipping_name || "—" : row.customer_name || "—")}</td>
           <td>${esc(fulfillmentMode(row))}</td><td class="today-time">${esc(fulfillmentTimeLabel(row.scheduledTime))}</td>
-          <td>${statusBadge(row.detail_status)}</td></tr>`).join("")}</tbody></table></div>`
+          <td>${statusBadge(row.detail_status)} ${ticketPrintBadge(row)}</td></tr>`).join("")}</tbody></table></div>`
         : '<p class="empty-state">No orders in this group today.</p>';
       for (const button of list.querySelectorAll("[data-today-order]")) {
         button.onclick = () => openItem(button, key);

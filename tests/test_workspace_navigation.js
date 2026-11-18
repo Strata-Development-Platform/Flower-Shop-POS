@@ -244,3 +244,73 @@ test("SMTP presets apply connection defaults and retain custom ports", () => {
   host.oninput();
   assert.equal(provider.value, "");
 });
+
+
+test("browser ticket confirmation can be disabled there and restored from a preview", async () => {
+  const ticketScript = readFileSync(path.join(__dirname, "../app/static/order-ticket.js"), "utf8");
+  const storage = new Map();
+  const recorded = [];
+  function preview(eid) {
+    const elements = new Map();
+    const events = new Map();
+    const dialog = {
+      dataset: {order: eid}, open: false, addEventListener() {},
+      showModal() { this.open = true; },
+      close() { this.open = false; },
+    };
+    elements.set("ticket-print-confirmation", dialog);
+    const get = id => {
+      if (!elements.has(id)) elements.set(id, {hidden: true, textContent: ""});
+      return elements.get(id);
+    };
+    const context = vm.createContext({
+      document: {
+        getElementById: get, querySelector: () => null, querySelectorAll: () => [],
+        body: {classList: {remove() {}, toggle() {}}},
+      },
+      window: {addEventListener(event, listener) {
+        const listeners = events.get(event) || [];
+        listeners.push(listener);
+        events.set(event, listeners);
+      }},
+      localStorage: {
+        getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
+        removeItem: key => storage.delete(key),
+      },
+      fetch: async (url, options) => {
+        assert.equal(url, "/api/order/" + eid + "/ticket-printed");
+        assert.equal(options.method, "POST");
+        assert.equal(JSON.parse(options.body).printed, true);
+        recorded.push(eid);
+        return {ok: true, json: async () => ({ticket_is_printed: true})};
+      },
+    });
+    vm.runInContext(ticketScript, context, {filename: "order-ticket.js"});
+    return {dialog, get, afterPrint: () => Promise.all(events.get("afterprint").map(handler => handler()))};
+  }
+  const first = preview("101");
+  assert.deepEqual(recorded, []);
+  await first.afterPrint();
+  assert.equal(first.dialog.open, true);
+  assert.deepEqual(recorded, []);
+  first.get("skip-ticket-print-confirmation").checked = true;
+  await first.get("confirm-ticket-printed").onclick();
+  assert.equal(first.dialog.open, false);
+  assert.deepEqual(recorded, ["101"]);
+
+  const second = preview("102");
+  await second.afterPrint();
+  assert.equal(second.dialog.open, false);
+  assert.deepEqual(recorded, ["101", "102"]);
+  const restore = second.get("restore-ticket-print-confirmation");
+  assert.equal(restore.hidden, false);
+  restore.onclick();
+  assert.equal(restore.hidden, true);
+
+  const third = preview("103");
+  await third.afterPrint();
+  assert.equal(third.dialog.open, true);
+  third.get("leave-ticket-unprinted").onclick();
+  assert.equal(third.dialog.open, false);
+  assert.deepEqual(recorded, ["101", "102"]);
+});

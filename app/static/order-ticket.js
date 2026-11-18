@@ -49,3 +49,86 @@ printButton.onclick = () => {
 window.addEventListener("load", fitTicket);
 window.addEventListener("beforeprint", fitTicket);
 window.addEventListener("afterprint", fitTicket);
+
+const restoreConfirmation = document.getElementById("restore-ticket-print-confirmation");
+if (restoreConfirmation) {
+  const preference = "pos-skip-ticket-print-confirmation";
+  const dialog = document.getElementById("ticket-print-confirmation");
+  const status = document.getElementById("ticket-print-status");
+  const retry = document.getElementById("retry-ticket-print-record");
+  const skip = document.getElementById("skip-ticket-print-confirmation");
+  const confirmPrinted = document.getElementById("confirm-ticket-printed");
+  const leaveUnprinted = document.getElementById("leave-ticket-unprinted");
+  let saving = false, printed = !dialog;
+
+  function skipConfirmation() {
+    try { return localStorage.getItem(preference) === "1"; }
+    catch { return false; }
+  }
+
+  function updatePreference(useDefault) {
+    try {
+      if (useDefault) localStorage.removeItem(preference);
+      else localStorage.setItem(preference, "1");
+    } catch {
+      status.textContent = "This browser could not save the print preference.";
+    }
+    restoreConfirmation.hidden = !skipConfirmation();
+  }
+
+  async function recordPrinted() {
+    if (printed || saving) return;
+    saving = true;
+    retry.hidden = true;
+    confirmPrinted.disabled = leaveUnprinted.disabled = true;
+    const eid = dialog.dataset.order;
+    const result = dialog.open ? document.getElementById("ticket-print-confirmation-status") : status;
+    result.textContent = "Saving print status…";
+    try {
+      const response = await fetch(`/api/order/${eid}/ticket-printed`, {method: "POST",
+        headers: {"Content-Type": "application/json"}, body: JSON.stringify({printed: true})});
+      if (!response.ok || response.redirected || !(await response.json()).ticket_is_printed) {
+        throw new Error("Could not save print status.");
+      }
+      printed = true;
+      if (dialog.open) dialog.close();
+      status.textContent = "Ticket marked printed.";
+      if (typeof BroadcastChannel === "function") {
+        const channel = new BroadcastChannel("pos-ticket-printed");
+        channel.postMessage(eid);
+        channel.close();
+      }
+    } catch {
+      result.textContent = "Could not save the print status. Sign in again or retry.";
+      retry.hidden = dialog.open;
+    } finally {
+      saving = false;
+      confirmPrinted.disabled = leaveUnprinted.disabled = false;
+    }
+  }
+
+  restoreConfirmation.hidden = !skipConfirmation();
+  restoreConfirmation.onclick = () => updatePreference(true);
+  if (dialog) {
+    window.addEventListener("afterprint", () => {
+      restoreConfirmation.hidden = !skipConfirmation();
+      if (printed || saving || dialog.open) return;
+      if (skipConfirmation()) return recordPrinted();
+      else {
+        skip.checked = false;
+        document.getElementById("ticket-print-confirmation-status").textContent = "";
+        dialog.showModal();
+      }
+    });
+    confirmPrinted.onclick = () => {
+      if (skip.checked) updatePreference(false);
+      return recordPrinted();
+    };
+    leaveUnprinted.onclick = () => {
+      if (skip.checked) updatePreference(false);
+      dialog.close();
+    };
+    dialog.addEventListener("cancel", event => { if (saving) event.preventDefault(); });
+    retry.onclick = recordPrinted;
+  }
+}

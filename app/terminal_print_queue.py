@@ -1,4 +1,5 @@
 """Credentials and short-lived spool for Windows printing."""
+from datetime import datetime, timezone
 from hashlib import sha256
 
 import json
@@ -6,8 +7,10 @@ import secrets
 import time
 
 if __package__:
+    from . import order_ticket
     from . import terminal_print_profiles as profiles
 else:
+    import order_ticket
     import terminal_print_profiles as profiles
 
 PAIR_TTL = 600
@@ -36,6 +39,8 @@ def migrate(db):
     profiles.initialize(db)
     for statement in SCHEMA:
         db.execute(statement)
+    if not any(row[1] == "order_ticket" for row in db.execute("PRAGMA table_info(terminal_print_jobs)")):
+        db.execute("ALTER TABLE terminal_print_jobs ADD COLUMN order_ticket INTEGER")
 
 
 def digest(value):
@@ -109,6 +114,8 @@ def finish(db, job, state):
     if job["collection_receipt"] is not None:
         db.execute("UPDATE collection_receipts SET status=? WHERE collection_id=? AND status='sending'",
                    (receipt_state, job["collection_receipt"]))
+    if state == "sent" and job["order_ticket"] is not None:
+        order_ticket.mark_printed(db, job["order_ticket"], datetime.fromtimestamp(now, timezone.utc).isoformat())
 
 
 def sweep(db):
@@ -131,7 +138,7 @@ def previous(db, terminal, staff_id, key):
                       (terminal, staff_id, key)).fetchone()
 
 
-def enqueue(db, terminal, staff_id, key, document, *, order_receipt=None, collection_receipt=None):
+def enqueue(db, terminal, staff_id, key, document, *, order_receipt=None, collection_receipt=None, ticket=None):
     payload = json.dumps(document, ensure_ascii=True)
     if len(payload.encode()) > MAX_JOB_BYTES:
         raise ValueError("This document is too large for direct printing. Use browser printing.")
@@ -141,9 +148,9 @@ def enqueue(db, terminal, staff_id, key, document, *, order_receipt=None, collec
         raise ValueError("This terminal has several pending jobs. Try again shortly.")
     job = secrets.token_hex(16)
     now = int(time.time())
-    db.execute("""INSERT INTO terminal_print_jobs(id,terminal_id,staff_id,request_key,state,created,expires,body,order_receipt,collection_receipt)
-                  VALUES(?,?,?,?,'queued',?,?,?,?,?)""",
-               (job, terminal, staff_id, key, now, now + QUEUE_TTL, payload, order_receipt, collection_receipt))
+    db.execute("""INSERT INTO terminal_print_jobs(id,terminal_id,staff_id,request_key,state,created,expires,body,
+                  order_receipt,collection_receipt,order_ticket) VALUES(?,?,?,?,'queued',?,?,?,?,?,?)""",
+               (job, terminal, staff_id, key, now, now + QUEUE_TTL, payload, order_receipt, collection_receipt, ticket))
     return {"id": job, "state": "queued"}
 
 

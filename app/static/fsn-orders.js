@@ -354,7 +354,9 @@ async function renderFsnHistory() {
           return `<tr><td>${esc(row.order_id || "—")}</td><td>${row.entity_id && row.reference
             ? `<button type="button" class="text-button" data-fsn-history-order="${row.entity_id}">${esc(row.reference)}</button>` : "—"}</td>
             <td>${esc(row.sender || "—")}</td><td>${esc(row.recipient || "—")}</td>
-            <td>${esc(row.delivery_date || "—")}</td><td>${esc(status || "—")}</td></tr>`;
+            <td>${esc(row.delivery_date || "—")}</td>${row.state === "rejected" ? `<td class="fsn-rejected-status"><strong>Rejected</strong>
+              ${row.rejected_by ? `<div>Rejected by ${esc(row.rejected_by)}</div>` : ""}
+              ${row.reason ? `<div class="fsn-multiline">${esc(row.reason)}</div>` : ""}</td>` : `<td>${esc(status || "—")}</td>`}</tr>`;
         }).join(""));
         for (const link of results.querySelectorAll("[data-fsn-history-order]")) {
           link.onclick = () => openOrder(Number(link.dataset.fsnHistoryOrder));
