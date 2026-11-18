@@ -718,6 +718,50 @@ class LocationTest(unittest.TestCase):
 
         self.assertEqual(self.get(collector, endpoint)["rows"], [])
 
+    def test_relay_provider_presets_and_credentials_follow_the_saved_account(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            secret = Path(directory) / "smtp-password"
+            with patch.object(self.main, "SMTP_PASSWORD_FILE", secret):
+                gmail = {"smtp_enabled": "1", "smtp_host": "smtp.gmail.com", "smtp_port": 587,
+                         "smtp_security": "starttls", "smtp_username": "shop@example.test",
+                         "smtp_from_address": "shop@example.test"}
+                self.post(self.owner, "/api/settings", gmail)
+                secret.write_text("existing app password")
+                self.assertTrue(self.get(self.owner, "/api/settings"))
+                yahoo = {"smtp_host": "smtp.mail.yahoo.com", "smtp_port": 465,
+                         "smtp_security": "SSL", "smtp_username": "shop@yahoo.example",
+                         "smtp_from_address": "shop@yahoo.example"}
+                self.post(self.owner, "/api/settings", yahoo)
+                rows = {row["key"]: row for row in self.get(self.owner, "/api/settings")}
+                self.assertEqual(rows["smtp_security"]["value"], "tls")
+                self.assertEqual(rows["smtp_security"]["standard_ports"], {"starttls": "587", "tls": "465"})
+                self.assertEqual({key: value["host"] for key, value in rows["smtp_host"]["presets"].items()}, {
+                    "gmail": "smtp.gmail.com", "yahoo": "smtp.mail.yahoo.com",
+                    "aol": "smtp.aol.com", "icloud": "smtp.mail.me.com"})
+                self.assertEqual(rows["smtp_password_configured"]["value"], "0")
+                with patch.object(self.main.smtp_relay.smtplib, "SMTP_SSL") as connect:
+                    self.post(self.owner, "/api/settings/smtp-test", {}, 400)
+                    connect.assert_not_called()
+                self.post(self.owner, "/api/settings/smtp-password",
+                          {"identity": ["smtp.gmail.com", gmail["smtp_username"]], "password": "wrong account"}, 409)
+                self.post(self.owner, "/api/settings", gmail)
+                with patch.object(self.main.smtp_relay, "test_connection") as test_connection:
+                    self.post(self.owner, "/api/settings/smtp-test", {})
+                    self.assertEqual(test_connection.call_args.args[1], "existing app password")
+
+                self.post(self.owner, "/api/settings", yahoo)
+                self.post(self.owner, "/api/settings/smtp-password", {
+                    "identity": [yahoo["smtp_host"], yahoo["smtp_username"]], "password": "new app password"})
+                with patch.object(self.main.smtp_relay, "test_connection") as test_connection:
+                    self.post(self.owner, "/api/settings/smtp-test", {})
+                    settings, password = test_connection.call_args.args
+                    self.assertEqual((settings["smtp_host"], settings["smtp_security"], password),
+                                     ("smtp.mail.yahoo.com", "tls", "new app password"))
+                self.post(self.owner, "/api/settings", gmail)
+                self.post(self.owner, "/api/settings/smtp-test", {}, 400)
+
     def test_statement_email_previews_verified_balances_and_sends_each_account_once(self):
         from contextlib import nullcontext
         import smtplib
@@ -1655,6 +1699,62 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(self.get(self.owner, "/api/order/1")["contact_display"]["recipient"],
                          "Updated recipient\n22 New Road")
 
+    def test_fsn_onboarding_verifies_and_saves_token_and_previews_development_orders(self):
+        from pathlib import Path
+        from stat import S_IMODE
+        from urllib.parse import parse_qs
+        from app import fsn
+
+        token_url = "/api/settings/fsn/token"
+        inbox_url = "/api/settings/fsn/test-inbox"
+        credentials = {"environment": "development", "username": "test-florist", "password": "fixture + password"}
+        cashier, _, _ = self.add_staff("fsn-onboarding-counter", [(1, "sales")])
+        self.post(cashier, token_url, credentials, 403)
+        self.post(cashier, inbox_url, {}, 403)
+        environment = {"POS_FSN_ENVIRONMENT": "development", "POS_FSN_API_TOKEN": "",
+                       "POS_FSN_PRODUCTION_API_TOKEN": "", "POS_FSN_DEVELOPMENT_API_TOKEN": ""}
+        with patch.dict(os.environ, environment), patch.object(fsn, "HTTPSConnection") as connector:
+            self.post(self.owner, token_url, credentials, 409)
+            self.post(self.owner, "/api/settings", {"fsn_enabled": True, "fsn_environment": "development"})
+            self.post(self.owner, token_url, {**credentials, "environment": "production"}, 409)
+            connector.assert_not_called()
+            self.post(self.owner, token_url, {**credentials, "password": ""}, 400)
+            response = connector.return_value.getresponse.return_value
+            response.status = 200
+            response.read.side_effect = [b'{"token":"fixture+token"}', b'{"active":true}']
+            success = self.post(self.owner, token_url, credentials)
+            self.assertEqual(success, {"ok": True, "environment": "development"})
+            calls = connector.return_value.request.call_args_list
+            self.assertEqual(calls[0].args, ("POST", "/api/API/ForeignSystem.apiGetPosToken"))
+            self.assertEqual(parse_qs(calls[0].kwargs["body"].decode()),
+                             {"username": ["test-florist"], "password": ["fixture + password"]})
+            self.assertEqual(calls[1].args, ("POST", "/api/API/Token.apiCheck"))
+            self.assertEqual(parse_qs(calls[1].kwargs["body"].decode()), {"__token": ["fixture+token"]})
+            self.assertTrue(all(call.args == ("dev-api.flowershopnetwork.com",) for call in connector.call_args_list))
+            path = Path(os.environ["POS_SECRET"]).with_name(".fsn-development-token")
+            self.assertEqual(path.read_text(), "fixture+token")
+            self.assertEqual(S_IMODE(path.stat().st_mode), 0o600)
+            self.assertTrue(self.get(self.owner, "/api/settings/fsn")["configured"])
+            response.read.side_effect = [b'{"token":"unverified-replacement"}', b'{"active":false}']
+            self.post(self.owner, token_url, credentials, 502)
+            self.assertEqual(path.read_text(), "fixture+token")
+
+            response.read.side_effect = [b'{"orders":[{"id":"12345","status":"Pending","dateDelivery":"2026-11-30",'
+                                         b'"recipient":{"name":"fixture"},"creditCard":{"ccNumber":"sensitive-field"}}]}',
+                                         b'{"orders":[]}']
+            self.assertEqual(self.post(self.owner, inbox_url, {}), {"orders": [
+                {"id": "12345", "status": "Pending", "delivery_date": "2026-11-30"}]})
+            self.assertEqual(connector.return_value.request.call_args.args, ("POST", "/api/RelayOrder.apiReceiveOrders"))
+            self.assertEqual(parse_qs(connector.return_value.request.call_args.kwargs["body"].decode()),
+                             {"__token": ["fixture+token"]})
+            self.assertEqual(self.post(self.owner, inbox_url, {}), {"orders": []})
+
+            self.post(self.owner, "/api/settings", {"fsn_environment": "production"})
+            self.assertFalse(self.get(self.owner, "/api/settings/fsn")["configured"])
+            connector.reset_mock()
+            self.post(self.owner, inbox_url, {}, 409)
+            connector.assert_not_called()
+
     def test_fsn_connection_test_uses_server_token_and_admin_access(self):
         from urllib.parse import parse_qs
         from app import fsn
@@ -2063,6 +2163,69 @@ class LocationTest(unittest.TestCase):
         with self.main.get_db() as db:
             self.assertEqual(db.execute("SELECT total_refunded FROM orders WHERE entity_id=?", (eid,)).fetchone()[0], 32.10)
             self.assertEqual(db.execute("SELECT amount FROM payments WHERE entity_id=?", (eid,)).fetchone()[0], 32.10)
+
+    def test_imported_payment_review_bulk_resolution_preserves_activity_and_rechecks_evidence(self):
+        from app import financials, imported_payments
+
+        report = "/api/reports/flagged-for-review"
+        resolve = report + "/resolve"
+        march = {"from": "2024-03-01", "to": "2024-03-31"}
+        march_url = report + "?from=2024-03-01&to=2024-03-31"
+        first = {"Order #": "unlinked-1", "Order Date": "2024-03-12", "Transaction Type": "House Account Payment",
+                 "Grand Total": "10", "Payment Method": "Cash", "Sender": "First Buyer"}
+        duplicate = {**first, "Order #": "unlinked-2", "Order Date": "2024-03-10", "Grand Total": "20"}
+        other_month = {**first, "Order #": "unlinked-3", "Order Date": "2024-04-06"}
+        rows = [first, duplicate, duplicate, other_month]
+        with self.main.get_rw() as db:
+            imported_payments.save_snapshot(db, financials.OrderLedger(db), rows,
+                                             "2024-03-01", "2024-04-30", "fixture-1")
+
+        cashier, _, _ = self.add_staff("payment-review-cashier", [(1, "sales")])
+        bookkeeper, _, _ = self.add_staff("payment-review-bookkeeper", [], company="bookkeeper")
+        before = self.get(self.owner, "/api/reports/imported-payments")
+        balances = self.get(self.owner, "/api/reports/accounts-receivable")
+        initial = self.get(bookkeeper, march_url + "&pageSize=1")
+        selected_key = initial["rows"][0]["review_key"]
+        self.assertEqual(initial["total"], 3)
+        self.assertEqual(initial["rows"][0]["source_reference"], "unlinked-1")
+        decision = {**march, "review_keys": [selected_key], "reason": "Reviewed the source export."}
+        self.post(cashier, resolve, decision, 403)
+        self.post(bookkeeper, resolve, {**decision, "reason": " "}, 400)
+        self.post(bookkeeper, resolve, {**decision, "review_digest": initial["review_digest"]}, 400)
+        self.post(bookkeeper, resolve, {**decision, "review_keys": [selected_key, "0" * 64]}, 409)
+        self.assertEqual(self.get(bookkeeper, march_url)["total"], 3)
+        self.assertEqual(self.post(bookkeeper, resolve, decision), {"resolved": 1})
+
+        bulk = {**march, "review_digest": initial["review_digest"], "reason": "Identical rows confirmed."}
+        self.post(bookkeeper, resolve, bulk, 409)
+        pending = self.get(bookkeeper, march_url + "&pageSize=1")
+        self.assertEqual((pending["total"], pending["rows"][0]["review_row_count"]), (2, 2))
+        self.assertEqual(self.post(bookkeeper, resolve, {**bulk, "review_digest": pending["review_digest"]}),
+                         {"resolved": 2})
+        self.assertEqual(self.get(bookkeeper, march_url)["total"], 0)
+        self.assertEqual(self.get(bookkeeper, report)["total"], 1)
+
+        done = self.get(bookkeeper, march_url + "&review_status=resolved")
+        self.assertEqual(done["total"], 3)
+        self.assertEqual(done["rows"][0]["resolution_note"], decision["reason"])
+        self.assertEqual(done["rows"][1]["resolution_note"], bulk["reason"])
+        self.assertIn("payment-review-bookkeeper", done["rows"][1]["reviewed_by"])
+        self.assertTrue(done["rows"][1]["reviewed_at"])
+        self.assertIn("Identical export rows", done["rows"][1]["review_flags"])
+        self.assertEqual(self.get(self.owner, "/api/reports/imported-payments")["net_activity"], before["net_activity"])
+        self.assertEqual(self.get(self.owner, "/api/reports/accounts-receivable"), balances)
+        with self.main.get_rw() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE tbl='imported_payment_review'").fetchone()[0], 2)
+            ledger = financials.OrderLedger(db)
+            imported_payments.save_snapshot(db, ledger, list(reversed(rows)),
+                                             "2024-03-01", "2024-04-30", "fixture-2")
+        self.assertEqual(self.get(bookkeeper, march_url)["total"], 0)
+        with self.main.get_rw() as db:
+            imported_payments.save_snapshot(db, financials.OrderLedger(db), rows + [duplicate],
+                                             "2024-03-01", "2024-04-30", "fixture-3")
+        reopened = self.get(bookkeeper, march_url)
+        self.assertEqual(reopened["total"], 3)
+        self.assertTrue(all(row["source_reference"] == "unlinked-2" for row in reopened["rows"]))
 
     def test_reconciliation_decisions_are_scoped_audited_and_reopen_on_changed_evidence(self):
         from app import financials, imported_payments

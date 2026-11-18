@@ -2667,6 +2667,10 @@ function financeTable(rows, columns, label) {
     if (kind === "account" && row.account_key) {
       content = `<button class="mini" data-finance-account="${esc(row.account_key)}">${esc(value || "Open account")}</button>`;
     }
+    if (kind === "payment-review-selection") {
+      content = `<input type="checkbox" data-payment-review-key="${esc(value)}"
+        aria-label="Select review flag for ${esc(row.source_reference || row.kind)}">`;
+    }
     if (kind === "paid-invoice-email") {
       content = value ? `<button type="button" class="secondary" data-email-paid-invoice="${esc(row.entity_id)}"
         aria-label="Email paid invoice ${esc(value.invoice_reference)}">Email paid invoice</button>
@@ -3393,12 +3397,13 @@ async function renderReports() {
     const data = await jget(`/api/reports/${type}?${query}`);
     if (!target.isConnected) return;
     if (data.error) { target.innerHTML = `<section>${esc(data.error)}</section>`; return; }
-    if (openBalances && data.page > 1 && !data.rows.length) {
+    if ((openBalances || type === "flagged-for-review") && data.page > 1 && !data.rows.length) {
       reportState.page = Math.max(1, Math.ceil(data.total / data.pageSize));
       return renderReports();
     }
     target.innerHTML = reportBody(type, data);
     if (type === "reconciliation") bindReconciliation(target, data);
+    if (type === "flagged-for-review") bindPaymentReview(target, data, {from: query.get("from"), to: query.get("to")});
     target.querySelectorAll("[data-ar-jump]").forEach(button => button.onclick = () => {
       Object.assign(reportState, {receivableView: button.dataset.arJump, page: 1, arQuery: "", arFrom: "", arTo: ""});
       renderReports();
@@ -3700,15 +3705,36 @@ function reportBody(type, data) {
     const rows = data.rows.map(row => ({...row, linked_order: row.entity_id ? row.increment_id : null}));
     const resolved = reportState.paymentReview === "resolved";
     const heading = resolved ? "Resolved historical payments and credits" : "Historical imported payments and credits";
+    const canResolve = !resolved && rows.length && data.review_digest;
     return `<section><h3>${heading}</h3>
       ${resolved ? '<p class="sub">Each entry shows the original flag and the reason the review was closed.</p>' : `
         <p class="sub">Review these entries against the original receipts or account statements. Use
           <button type="button" class="text-button" data-tab="ledger-receivables">Accounts receivable</button> for verified open balances.</p>`}
+      ${canResolve ? `<div class="bar" role="group" aria-label="Bulk resolutions">
+        <label><input type="checkbox" id="review-select-page"> Select this page</label>
+        <button type="button" id="resolve-selected-reviews" disabled>Resolve selected</button>
+        <button type="button" class="secondary" id="resolve-all-reviews">Resolve all pending in date range</button>
+      </div>
+      <dialog id="resolve-payment-reviews" aria-labelledby="resolve-payment-reviews-title">
+        <h2 id="resolve-payment-reviews-title">Resolve review flags</h2>
+        <p data-review-confirmation></p>
+        <form>
+          <label>Resolution reason <textarea name="reason" rows="3" maxlength="500" required></textarea></label>
+          <p class="sub" role="status"></p>
+          <div class="bar">
+            <button type="submit">Confirm resolution</button>
+            <button type="button" class="secondary" data-review-close>Cancel</button>
+            <button type="button" class="secondary" data-review-refresh hidden>Refresh report</button>
+          </div>
+        </form>
+      </dialog>` : ""}
       ${rows.length ? financeTable(rows, [
+        ...(canResolve ? [["review_key", "Select", "payment-review-selection"]] : []),
         ["business_date", "Posted date", "date"], ["sender", "Source customer"], ["kind", "Activity"],
         ["source_reference", "Source reference"], ["linked_order", "Linked invoice", "order"],
         ["method", "Method"], ["amount", "Amount", "money"], ["review_flags", "Original flag", "flags"],
-        ...(resolved ? [["resolution_note", "Resolution"]] : []),
+        ...(resolved ? [["resolution_note", "Resolution"], ["reviewed_by", "Resolved by"],
+          ["reviewed_at", "Resolved at", "timestamp"]] : []),
       ]) + financePager(data) : `<p class="sub finance-empty">No ${resolved ? "resolved" : "pending"} entries in this date range.</p>`}</section>`;
   }
   if (type === "imported-payments") {
@@ -3741,6 +3767,92 @@ function reportBody(type, data) {
     ${context ? `<p class="sub">${esc(context)}</p>` : ""}
     ${data.totals ? financeSummary(data.totals) : ""}${accounts}${table}
     ${data.pageSize ? financePager(data) : ""}</section>`;
+}
+
+function bindPaymentReview(target, data, range) {
+  const dialog = target.querySelector("#resolve-payment-reviews");
+  if (!dialog) return;
+  const form = dialog.querySelector("form"), reason = form.elements.reason;
+  const notice = dialog.querySelector("[data-review-confirmation]"), status = dialog.querySelector("[role=status]");
+  const confirm = dialog.querySelector("[type=submit]"), close = dialog.querySelector("[data-review-close]");
+  const refresh = dialog.querySelector("[data-review-refresh]");
+  const checkboxes = [...target.querySelectorAll("[data-payment-review-key]")];
+  const selectPage = target.querySelector("#review-select-page");
+  const resolveSelected = target.querySelector("#resolve-selected-reviews");
+  const resolveAll = target.querySelector("#resolve-all-reviews");
+  const rowCounts = new Map(data.rows.map(row => [row.review_key, row.review_row_count]));
+  const selected = new Set();
+  let scope, busy = false;
+
+  function updateSelection() {
+    for (const input of checkboxes) input.checked = selected.has(input.dataset.paymentReviewKey);
+    const count = [...selected].reduce((total, key) => total + rowCounts.get(key), 0);
+    selectPage.checked = checkboxes.every(input => input.checked);
+    selectPage.indeterminate = count > 0 && !selectPage.checked;
+    resolveSelected.disabled = count === 0;
+    resolveSelected.textContent = count ? `Resolve selected (${formatCount(count)})` : "Resolve selected";
+    return count;
+  }
+
+  for (const input of checkboxes) {
+    input.onchange = () => {
+      const key = input.dataset.paymentReviewKey;
+      if (input.checked) selected.add(key);
+      else selected.delete(key);
+      updateSelection();
+    };
+  }
+  selectPage.onchange = () => {
+    selected.clear();
+    if (selectPage.checked) for (const key of rowCounts.keys()) selected.add(key);
+    updateSelection();
+  };
+
+  function prepare(selection, description) {
+    scope = selection;
+    notice.textContent = description;
+    reason.value = "";
+    status.textContent = "";
+    refresh.hidden = true;
+    confirm.disabled = false;
+    dialog.showModal();
+    reason.focus();
+  }
+  resolveSelected.onclick = () => {
+    const count = updateSelection();
+    const rows = count === 1 ? "flag" : "flags";
+    prepare({review_keys: [...selected]}, `Resolve ${formatCount(count)} selected ${rows}. Identical rows from the same import are resolved together.`);
+  };
+  resolveAll.onclick = () => prepare({review_digest: data.review_digest},
+    `Resolve all ${formatCount(data.total)} pending flags in this date range, including results on other pages.`);
+  close.onclick = () => dialog.close();
+  refresh.onclick = () => { dialog.close(); return renderReports(); };
+  dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (busy || !reason.value.trim()) {
+      if (!busy) status.textContent = "Enter a resolution reason.";
+      return;
+    }
+    busy = true;
+    confirm.disabled = close.disabled = refresh.disabled = true;
+    status.textContent = "Saving resolutions…";
+    try {
+      const result = await jpost("/api/reports/flagged-for-review/resolve", {...range, ...scope, reason: reason.value});
+      if (!target.isConnected) return;
+      dialog.close();
+      toast(`${formatCount(result.resolved)} ${result.resolved === 1 ? "flag" : "flags"} moved to Resolved review.`);
+      reportState.page = 1;
+      await renderReports();
+      $("[data-payment-review='pending']")?.focus();
+    } catch (err) {
+      status.textContent = err.message;
+      refresh.hidden = false;
+    } finally {
+      busy = false;
+      confirm.disabled = close.disabled = refresh.disabled = false;
+    }
+  };
 }
 
 function renderReconciliation(data) {
@@ -4098,6 +4210,43 @@ async function bindGoogleKeys(panel) {
   }
 }
 
+function bindSmtpPresets(section, presets, standardPorts) {
+  const provider = section.querySelector("#smtp-provider");
+  const hint = section.querySelector("#smtp-provider-help");
+  const host = section.querySelector('[data-key="smtp_host"]');
+  const port = section.querySelector('[data-key="smtp_port"]');
+  const security = section.querySelector('[data-key="smtp_security"]');
+  let lastSecurity = security.value;
+
+  function updateHelp() {
+    hint.textContent = presets[provider.value]?.help || "Enter the server and encryption settings supplied by your email provider.";
+  }
+
+  host.oninput = () => {
+    const current = host.value.trim().toLowerCase().replace(/\.$/, "");
+    provider.value = Object.keys(presets).find(key => presets[key].host === current) || "";
+    updateHelp();
+  };
+
+  provider.onchange = () => {
+    const preset = presets[provider.value];
+    if (preset) {
+      host.value = preset.host;
+      port.value = standardPorts[preset.security];
+      security.value = lastSecurity = preset.security;
+    }
+    updateHelp();
+  };
+
+  security.onchange = () => {
+    const standard = standardPorts[security.value];
+    if (standard && (!port.value || port.value === standardPorts[lastSecurity])) port.value = standard;
+    lastSecurity = security.value;
+  };
+
+  host.oninput();
+}
+
 async function renderSettings() {
   const rows = await jget("/api/settings");
   if (state.tab !== "settings") return;
@@ -4108,6 +4257,7 @@ async function renderSettings() {
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
   const hasSmtpPassword = byKey.smtp_password_configured?.value === "1";
+  const smtpPresets = byKey.smtp_host?.presets || {};
   const invoiceLinksAllowed = byKey.invoice_payment_links_allowed?.value === "1";
   $("#view").innerHTML = `${pageHeading("Settings")}
     <nav class="bar settings-nav" aria-label="Settings panels">${SETTINGS_PANELS.map(([key, label]) =>
@@ -4194,12 +4344,19 @@ async function renderSettings() {
       <p class="sub" id="invoice-links-policy">Future invoice payment links ${invoiceLinksAllowed ? "require this HTTPS mode" : "are blocked in local-network mode"}.</p>
       <p class="sub">Use local network mode for a private LAN installation. To switch back, sign in over HTTPS first.</p>
       <div class="bar"><button data-save-settings id="save-access-mode">Save network access</button></div></section>
-    <section><h3>SMTP email relay</h3>${fields(smtpSettingKeys)}
-      <div class="bar"><button data-save-settings>Save SMTP settings</button><button id="smtp-test">Test connection</button></div>
-      <div class="bar"><label>SMTP password <input id="smtp-password" type="password" autocomplete="new-password"></label>
+    <section id="smtp-relay"><h3>SMTP email relay</h3>
+      <div class="bar"><label>Email provider <select id="smtp-provider">
+        ${settingOptions([["", "Custom SMTP"], ...Object.entries(smtpPresets).map(([id, preset]) => [id, preset.label])], "")}
+      </select></label></div>
+      <p class="sub" id="smtp-provider-help" aria-live="polite"></p>
+      ${fields(smtpSettingKeys)}
+      <p class="sub">TLS (STARTTLS) typically uses port 587. Implicit SSL/TLS typically uses port 465.</p>
+      <div class="bar"><button id="smtp-save-settings" data-save-settings>Save SMTP settings</button>
+        <button id="smtp-test">Test connection</button></div>
+      <div class="bar"><label>SMTP password or app password <input id="smtp-password" type="password" autocomplete="new-password"></label>
         <button id="smtp-password-save">Save password</button><button id="smtp-password-remove" ${hasSmtpPassword ? "" : "disabled"}>Remove password</button>
-        <span class="sub" id="smtp-password-status">${hasSmtpPassword ? "Password saved" : "No password saved"}</span></div>
-      <p class="sub">The test checks the saved relay settings without sending mail.</p></section></div>
+        <span class="sub" id="smtp-password-status" role="status">${hasSmtpPassword ? "Password saved for this account" : "No password saved for this account"}</span></div>
+      <p class="sub">Save the SMTP settings and password, then test the connection. The test checks sign-in without sending mail.</p></section></div>
     <div id="settings-proposals" data-settings-panel="proposals" hidden>
       <section id="proposal-template-settings"><h3>Event contract templates</h3></section></div>
     <div id="settings-backup" data-settings-panel="backup" hidden><section><p role="status">Loading backup options…</p></section></div>
@@ -4250,7 +4407,7 @@ async function renderSettings() {
         if (!result.ok) throw new Error("Sign in again to save settings.");
         toast("settings saved");
         if ("shop_name" in body) loadWorkspaceBrand();
-        if (button.id === "save-access-mode") await renderSettings();
+        if (["save-access-mode", "smtp-save-settings"].includes(button.id)) await renderSettings();
       }
       catch (err) { toast(err.message, false); }
       finally { button.disabled = false; }
@@ -4284,23 +4441,33 @@ async function renderSettings() {
       finally { logoUpload.disabled = false; logoRemove.disabled = logo.hidden; }
     };
   }
+  const smtpSection = $("#smtp-relay");
+  if (byKey.smtp_host) bindSmtpPresets(smtpSection, smtpPresets, byKey.smtp_security.standard_ports);
+  const value = key => smtpSection.querySelector(`[data-key="${key}"]`).value.trim();
+  const smtpAccountMatches = () => ["smtp_host", "smtp_username"].every(key => value(key) === byKey[key].value.trim());
+  const smtpSaved = () => smtpAccountMatches() &&
+    ["smtp_port", "smtp_security", "smtp_from_address"].every(key => value(key) === byKey[key].value.trim());
   const smtpPassword = $("#smtp-password"), passwordStatus = $("#smtp-password-status");
   const passwordSave = $("#smtp-password-save"), passwordRemove = $("#smtp-password-remove");
   let passwordConfigured = hasSmtpPassword;
   for (const [button, method] of [[passwordSave, "POST"], [passwordRemove, "DELETE"]]) {
     button.onclick = async () => {
+      if (!smtpAccountMatches()) return toast("Save the SMTP settings for this account first.", false);
       passwordSave.disabled = passwordRemove.disabled = true;
       try {
-        const result = await jpost("/api/settings/smtp-password", method === "POST" ? {password: smtpPassword.value} : {}, method);
+        const identity = [value("smtp_host").toLowerCase().replace(/\.$/, ""), value("smtp_username")];
+        const body = method === "POST" ? {password: smtpPassword.value, identity} : {};
+        const result = await jpost("/api/settings/smtp-password", body, method);
         if (!result.ok) throw new Error("Sign in again to update the SMTP password.");
         smtpPassword.value = "";
         passwordConfigured = method === "POST";
-        passwordStatus.textContent = passwordConfigured ? "Password saved" : "No password saved";
+        passwordStatus.textContent = passwordConfigured ? "Password saved for this account" : "No password saved for this account";
       } catch (err) { toast(err.message, false); }
       finally { passwordSave.disabled = false; passwordRemove.disabled = !passwordConfigured; }
     };
   }
   $("#smtp-test").onclick = async event => {
+    if (!smtpSaved()) return toast("Save the SMTP settings before testing the connection.", false);
     const button = event.currentTarget;
     button.disabled = true;
     try {
@@ -4329,6 +4496,21 @@ async function renderWireServices() {
       </div>
       <p id="fsn-status" class="sub" role="status">Checking configuration…</p>
     </form>
+    <form id="fsn-token-form" autocomplete="off">
+      <h3>Get API token</h3>
+      <p class="sub">Enable FSN and save the environment before entering the credentials FSN provided.</p>
+      <div class="bar">
+        <label>FSN username <input id="fsn-username" maxlength="254" required disabled></label>
+        <label>FSN password <input id="fsn-password" type="password" autocomplete="new-password" maxlength="1024" required disabled></label>
+        <button id="fsn-get-token" type="submit" disabled>Get and save token</button>
+      </div>
+    </form>
+    <div id="fsn-inbox" hidden>
+      <h3>Development test orders</h3>
+      <p class="sub">After the Development connection succeeds, ask FSN to send a test order. Check here for its order number.</p>
+      <button id="fsn-check-inbox" type="button" disabled>Check test inbox</button>
+      <div id="fsn-orders" aria-live="polite"></div>
+    </div>
   </details></section>`;
   await bindFsnConnection();
 }
@@ -4336,64 +4518,94 @@ async function renderWireServices() {
 async function bindFsnConnection() {
   const form = $("#fsn-settings"), enabled = $("#fsn-enabled"), environment = $("#fsn-environment");
   const save = $("#fsn-save"), status = $("#fsn-status"), test = $("#fsn-test");
-  let settings;
+  const tokenForm = $("#fsn-token-form"), username = $("#fsn-username"), password = $("#fsn-password");
+  const getToken = $("#fsn-get-token"), inbox = $("#fsn-inbox"), check = $("#fsn-check-inbox"), orders = $("#fsn-orders");
+  const names = {development: "Development", production: "Production"};
+  let settings, busy = false;
 
-  function updateTestButton() {
-    test.disabled = !settings.enabled || !settings.configured
-      || enabled.checked !== settings.enabled || environment.value !== settings.environment_override;
+  function updateControls() {
+    const unchanged = enabled.checked === settings.enabled && environment.value === settings.environment_override;
+    const ready = settings.enabled && unchanged && !!settings.environment;
+    enabled.disabled = environment.disabled = save.disabled = busy;
+    username.disabled = password.disabled = getToken.disabled = busy || !ready;
+    test.disabled = busy || !ready || !settings.configured;
+    inbox.hidden = settings.environment !== "development";
+    check.disabled = test.disabled || inbox.hidden;
   }
 
-  function update() {
+  function displaySettings() {
     enabled.checked = settings.enabled;
     environment.value = settings.environment_override;
-    enabled.disabled = environment.disabled = save.disabled = false;
-    updateTestButton();
-    const credentialStatus = settings.configured ? `FSN ${settings.environment} token configured.` : settings.message;
-    status.textContent = settings.enabled ? credentialStatus : `Flower Shop Network is off. ${credentialStatus}`;
+    const connection = settings.configured ? `FSN ${names[settings.environment]} token configured.` : settings.message;
+    status.textContent = settings.enabled ? connection : `Flower Shop Network is off. ${connection}`;
+    updateControls();
+  }
+
+  async function run(label, operation) {
+    if (busy) return;
+    busy = true;
+    updateControls();
+    status.textContent = label;
+    try { await operation(); }
+    catch (err) { status.textContent = err.message; }
+    finally {
+      busy = false;
+      updateControls();
+    }
   }
 
   try {
     settings = await jget("/api/settings/fsn");
     if (!form.isConnected) return;
-    update();
+    displaySettings();
   } catch (err) {
     status.textContent = err.message;
     return;
   }
 
-  enabled.onchange = environment.onchange = updateTestButton;
-  form.onsubmit = async event => {
+  enabled.onchange = environment.onchange = () => {
+    orders.replaceChildren();
+    updateControls();
+  };
+  form.onsubmit = event => {
     event.preventDefault();
-    const changes = {fsn_enabled: enabled.checked ? "1" : "0", fsn_environment: environment.value};
-    enabled.disabled = environment.disabled = save.disabled = test.disabled = true;
-    try {
+    return run("Saving FSN settings…", async () => {
+      const changes = {fsn_enabled: enabled.checked ? "1" : "0", fsn_environment: environment.value};
       await jpost("/api/settings", changes);
-    } catch (err) {
-      update();
-      status.textContent = err.message;
-      return;
-    }
-    try {
+      orders.replaceChildren();
       settings = await jget("/api/settings/fsn");
-      update();
-    } catch {
-      status.textContent = "Settings saved. Reopen Wire Services to refresh the FSN connection status.";
-    }
+      displaySettings();
+    });
   };
-
-  test.onclick = async () => {
-    enabled.disabled = environment.disabled = save.disabled = test.disabled = true;
-    status.textContent = "Testing the FSN connection…";
-    try {
-      const result = await jpost("/api/settings/fsn/test", {});
-      status.textContent = `FSN ${result.environment} connection succeeded.`;
-    } catch (err) {
-      status.textContent = err.message;
-    } finally {
-      enabled.disabled = environment.disabled = save.disabled = false;
-      updateTestButton();
-    }
+  tokenForm.onsubmit = event => {
+    event.preventDefault();
+    if (getToken.disabled) return;
+    const credentials = {environment: settings.environment, username: username.value, password: password.value};
+    password.value = "";
+    return run("Requesting and verifying the FSN token…", async () => {
+      const result = await jpost("/api/settings/fsn/token", credentials);
+      username.value = "";
+      settings.configured = true;
+      status.textContent = result.environment === "development"
+        ? "Development token verified and saved. You’re ready to ask FSN to send a test order."
+        : "Production token verified and saved.";
+    });
   };
+  test.onclick = () => run("Testing the FSN connection…", async () => {
+    const result = await jpost("/api/settings/fsn/test", {});
+    status.textContent = `FSN ${names[result.environment]} connection succeeded.`;
+  });
+  check.onclick = () => run("Checking the FSN Development inbox…", async () => {
+    orders.replaceChildren();
+    const result = await jpost("/api/settings/fsn/test-inbox", {});
+    status.textContent = result.orders.length
+      ? `${formatCount(result.orders.length)} ${result.orders.length === 1 ? "order" : "orders"} in the Development inbox.`
+      : "The Development inbox is empty.";
+    if (result.orders.length) {
+      orders.innerHTML = financeTable(result.orders,
+        [["id", "FSN order"], ["status", "Status"], ["delivery_date", "Delivery date", "date"]], "FSN test orders");
+    }
+  });
 }
 
 function bindAddressShortcutSettings(section) {

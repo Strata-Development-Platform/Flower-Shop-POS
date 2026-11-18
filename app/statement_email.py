@@ -24,7 +24,7 @@ else:
 
 
 def configuration(pos, settings):
-    password = smtp_relay.read_password(pos.SMTP_PASSWORD_FILE) if settings.get("smtp_username") else ""
+    password = smtp_relay.read_password(pos.SMTP_PASSWORD_FILE, settings) if settings.get("smtp_username") else ""
     return smtp_relay.delivery_settings(settings, password), password
 
 

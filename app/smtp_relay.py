@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 from ipaddress import ip_address
+import json
 from pathlib import Path
 import re
 import smtplib
+import socket
 import ssl
 import tempfile
 import os
@@ -29,7 +31,20 @@ SETTINGS = {
     "smtp_from_name": ("", "From name", "text"),
     "smtp_reply_to": ("", "Reply-to email address", "text"),
 }
-SECURITY = [("starttls", "STARTTLS"), ("tls", "Implicit TLS"), ("plain", "Plain (private LAN relay)")]
+SECURITY = [("starttls", "TLS (STARTTLS)"), ("tls", "SSL/TLS (implicit)"),
+            ("plain", "Plain (private LAN relay)")]
+STANDARD_PORTS = {"starttls": "587", "tls": "465"}
+PROVIDERS = {
+    "gmail": {"label": "Gmail / Google Workspace", "host": "smtp.gmail.com", "security": "starttls",
+              "help": "Enter your full email address and a Google app password. App passwords require 2-Step Verification when available for your account."},
+    "yahoo": {"label": "Yahoo Mail", "host": "smtp.mail.yahoo.com", "security": "tls",
+              "help": "Enter your full Yahoo Mail address and a Yahoo app password."},
+    "aol": {"label": "AOL Mail", "host": "smtp.aol.com", "security": "tls",
+            "help": "Enter your full AOL Mail address and an AOL app password."},
+    "icloud": {"label": "iCloud Mail", "host": "smtp.mail.me.com", "security": "starttls",
+               "help": "Enter your full iCloud Mail address and an Apple app-specific password."},
+}
+PASSWORD_FILE_PREFIX = "\0smtp-password-v1\n"
 PASSWORD_MAX_BYTES = 1024
 
 
@@ -50,8 +65,16 @@ def validate_address(value, label):
         raise ValueError(f"Enter a valid {label.lower()}.") from None
 
 
+def encryption_mode(value):
+    mode = str(value).strip().lower()
+    return "tls" if mode == "ssl" else mode
+
+
 def validated_settings(settings, *, test=False):
     values = {key: str(settings.get(key, default)).strip() for key, (default, _, _) in SETTINGS.items()}
+    security = values["smtp_security"] = encryption_mode(values["smtp_security"])
+    if "smtp_port" not in settings and security in STANDARD_PORTS:
+        values["smtp_port"] = STANDARD_PORTS[security]
     host = values["smtp_host"]
     if host:
         try:
@@ -87,19 +110,56 @@ def validated_settings(settings, *, test=False):
     return values
 
 
-def read_password(path):
+def password_identity(settings):
+    host = str(settings.get("smtp_host") or "").strip().rstrip(".").casefold()
+    return [host, str(settings.get("smtp_username") or "").strip()]
+
+
+def password_entry(path):
     try:
-        return path.read_text(encoding="utf-8")
+        content = path.read_text(encoding="utf-8")
     except FileNotFoundError:
+        return None, ""
+    if not content.startswith(PASSWORD_FILE_PREFIX):
+        return None, content
+    try:
+        identity, password = json.loads(content[len(PASSWORD_FILE_PREFIX):])
+        if (not isinstance(identity, list) or len(identity) != 2
+                or not all(isinstance(part, str) for part in identity) or not isinstance(password, str)):
+            raise ValueError
+    except (ValueError, TypeError):
+        raise ValueError("The saved SMTP password could not be read. Save the password again.") from None
+    return identity, password
+
+
+def read_password(path, settings=None):
+    identity, password = password_entry(path)
+    if identity is not None and (settings is None or identity != password_identity(settings)):
         return ""
+    return password
 
 
-def save_password(path, password):
+def password_configured(path, settings):
+    try:
+        return bool(password_identity(settings)[1] and read_password(path, settings))
+    except (OSError, ValueError):
+        return False
+
+
+def bind_legacy_password(path, settings):
+    identity, password = password_entry(path)
+    if identity is None and password:
+        save_password(path, password, settings)
+
+
+def save_password(path, password, settings=None):
     if not isinstance(password, str) or not password.strip() or "\0" in password:
         raise ValueError("Enter the SMTP password.")
     encoded = password.encode("utf-8")
     if len(encoded) > PASSWORD_MAX_BYTES:
         raise ValueError("The SMTP password is too long.")
+    if settings is not None:
+        encoded = (PASSWORD_FILE_PREFIX + json.dumps([password_identity(settings), password])).encode("utf-8")
     with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".smtp-", delete=False) as file:
         temporary = Path(file.name)
         try:
@@ -135,6 +195,7 @@ def connected(settings, password):
     if relay.username and not password:
         raise ValueError("Save the SMTP password before connecting.")
     context = ssl.create_default_context()
+    phase = "opening the connection"
     try:
         if relay.security == "tls":
             connection = smtplib.SMTP_SSL(relay.host, relay.port, timeout=5, context=context)
@@ -142,18 +203,45 @@ def connected(settings, password):
             connection = smtplib.SMTP(relay.host, relay.port, timeout=5)
         with connection as client:
             if relay.security == "starttls":
+                phase = "starting TLS"
                 client.starttls(context=context)
+            phase = "checking SMTP capabilities"
             code, message = client.ehlo()
             if code != 250:
                 raise smtplib.SMTPHeloError(code, message)
             if relay.username:
+                phase = "authenticating"
                 client.login(relay.username, password)
+            phase = "using the session"
             yield client
+            phase = "closing the session"
     except smtplib.SMTPAuthenticationError as exc:
-        raise RelayError("The SMTP relay rejected authentication.") from exc
+        raise RelayError("The SMTP relay rejected authentication. Verify the username and saved password. "
+                         "Use an app password if the provider requires one.") from exc
+    except socket.gaierror as exc:
+        raise RelayError("The POS server could not resolve the SMTP hostname. Check the hostname and server DNS.") from exc
+    except ConnectionRefusedError as exc:
+        raise RelayError(f"The SMTP connection was refused on port {relay.port}. Check the port and the POS server's outbound access.") from exc
     except ssl.SSLCertVerificationError as exc:
         raise RelayError("The SMTP relay certificate could not be verified.") from exc
+    except ssl.SSLError as exc:
+        raise RelayError("The SMTP TLS handshake failed. Verify that the port matches the relay's encryption mode.") from exc
+    except smtplib.SMTPNotSupportedError as exc:
+        if phase == "starting TLS":
+            raise RelayError("The SMTP relay did not offer STARTTLS. Verify the provider's port and encryption mode.") from exc
+        if phase == "authenticating":
+            raise RelayError("The SMTP relay did not offer password authentication on this connection.") from exc
+        raise RelayError(f"The SMTP relay did not support the request while {phase}.") from exc
+    except smtplib.SMTPResponseException as exc:
+        status = f" (SMTP {exc.smtp_code})" if 100 <= exc.smtp_code <= 599 else ""
+        raise RelayError(f"The SMTP relay returned an unexpected response while {phase}{status}.") from exc
+    except (TimeoutError, smtplib.SMTPServerDisconnected) as exc:
+        if isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError):
+            raise RelayError(f"The SMTP connection timed out while {phase} on port {relay.port}. "
+                             "Check outbound access from the POS server.") from exc
+        raise RelayError(f"The SMTP relay closed the connection while {phase} on port {relay.port}.") from exc
     except UnicodeError as exc:
         raise RelayError("The SMTP relay's authentication method requires supported credential characters.") from exc
-    except (OSError, smtplib.SMTPException) as exc:
-        raise RelayError("Could not establish the SMTP session. Check the host, port and encryption setting.") from exc
+    except OSError as exc:
+        raise RelayError(f"The POS server encountered an SMTP connection error while {phase} on port {relay.port}. "
+                         "Check the relay settings and outbound access from the POS server.") from exc
