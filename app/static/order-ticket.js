@@ -8,6 +8,14 @@ const shopMessage = document.querySelector("[data-shop-message]");
 const shopReference = document.querySelector("[data-shop-message-reference]");
 
 function overflows(panel) {
+  const content = panel.querySelector(":scope > .card-content");
+  if (content) {
+    const style = getComputedStyle(panel), box = content.getBoundingClientRect();
+    const height = panel.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+    const width = panel.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    // Centered overflow extends above and left of the panel, which scrollHeight misses.
+    return box.height > height + 1 || content.scrollHeight > height + 1 || content.scrollWidth > width + 1;
+  }
   return panel.scrollHeight > panel.clientHeight + 1 || panel.scrollWidth > panel.clientWidth + 1;
 }
 
@@ -46,7 +54,10 @@ printButton.onclick = () => {
   fitTicket();
   if (!printButton.disabled) window.print();
 };
-window.addEventListener("load", fitTicket);
+window.addEventListener("load", async () => {
+  if (document.fonts) await document.fonts.ready;
+  fitTicket();
+});
 window.addEventListener("beforeprint", fitTicket);
 window.addEventListener("afterprint", fitTicket);
 

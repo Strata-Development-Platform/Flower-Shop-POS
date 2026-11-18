@@ -974,7 +974,7 @@ def collection_activity(con, location):
         FROM invoice_collections c JOIN orders o USING(entity_id) WHERE (? IS NULL OR c.location_id=?)
         UNION ALL
         SELECT NULL,p.entity_id,o.increment_id,coalesce(p.collection_location_id,1),
-            CAST(round(p.amount*100) AS INTEGER),p.method,o.created_at,p.register_id,0,0,'Checkout payment'
+            CAST(round(p.amount*100) AS INTEGER),p.method,coalesce(p.paid_at,o.created_at),p.register_id,0,0,'Checkout payment'
         FROM payments p JOIN orders o USING(entity_id)
         WHERE p.source='clone' AND p.amount>0 AND o.source='clone'
           AND (? IS NULL OR coalesce(p.collection_location_id,1)=?)

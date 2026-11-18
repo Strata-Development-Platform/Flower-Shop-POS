@@ -881,6 +881,9 @@ def order_detail(eid):
         if entry["house"] and entry["included"] and entry["kind"] == "Invoice" and entry["invoice_total"] > 0:
             invoice = receivables.Receivables(con, financials.OrderLedger(con)).invoice(eid)
             if invoice:
+                out["billing_account_key"] = invoice["account_key"]
+                out["billing_account_name"] = invoice["name"]
+                out["billing_review_reason"] = invoice["review_reason"]
                 amounts = {"due": invoice["open_balance"], "collections": invoice["collected"],
                            "written_off": invoice["written_off"]}
                 out["financial"].update({key: value / 100 if value is not None else None for key, value in amounts.items()})

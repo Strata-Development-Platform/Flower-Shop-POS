@@ -8,10 +8,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_accounts, financials, order_refunds, payment_types, staff
+    from . import customer_accounts, financials, order_refunds, payment_types, receivables, staff
     from .request_payloads import json_object
 else:
-    import customer_accounts, financials, order_refunds, payment_types, staff
+    import customer_accounts, financials, order_refunds, payment_types, receivables, staff
     from request_payloads import json_object
 
 
@@ -41,15 +41,23 @@ def snapshot(db, eid):
         blocked = "This ticket has refunds. Review its payment and refund history in Accounting."
     elif (financials.cents(order["total_refunded"]) or 0) != 0:
         blocked = "This ticket has refunds. Review its payment and refund history in Accounting."
-    digest = hashlib.sha256(json.dumps({"order": dict(order), "payments": payments}, sort_keys=True).encode()).hexdigest()
     linked = customer_accounts.order_links(db).get(eid, order["customer_id"])
     buyer = customer_accounts.links(db).get(linked, linked)
+    digest = hashlib.sha256(json.dumps({"order": dict(order), "payments": payments, "buyer": buyer}, sort_keys=True).encode()).hexdigest()
     has_buyer = bool(buyer is not None and db.execute("SELECT 1 FROM customers WHERE customer_id=?", (buyer,)).fetchone())
     positive_payment = any((financials.cents(row["amount"]) or 0) > 0 for row in payments)
     header_paid = financials.cents(order["total_paid"])
-    allow_house = has_buyer and not positive_payment and header_paid in (None, 0) and (
+    allow_house = not order["is_draft"] and has_buyer and not positive_payment and header_paid in (None, 0) and (
         (financials.cents(order["grand_total"]) or 0) > 0)
+    buyer_row = db.execute("SELECT name FROM customers WHERE customer_id=?", (buyer,)).fetchone() if has_buyer else None
+    ledger = financials.OrderLedger(db, entity_id=eid)
+    entry = ledger.entries[eid]
+    payable = (not blocked and not order["is_draft"] and not entry["house"] and entry["kind"] == "Invoice" and entry["included"]
+               and not entry["flags"] and entry["due"] is not None and entry["due"] > 0)
     return order, payments, {"digest": digest, "blocked": blocked,
+        "can_mark_paid": bool(payable), "due_cents": entry["due"],
+        "buyer_name": buyer_row["name"] if buyer_row else None,
+        "account_key": customer_accounts.account_key(buyer) if has_buyer else None,
         "method": payment_types.HOUSE if order["house_account_due_date"] else order["payment_method"],
         "label": payment_types.label(db, order["payment_method"]), "allow_house": allow_house,
         "has_payment": positive_payment or header_paid not in (None, 0), "buyer_id": buyer}
@@ -59,6 +67,9 @@ def correct(pos, eid, body):
     reason = body.get("reason")
     if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
         return JSONResponse({"error": "Enter a correction reason of up to 500 characters."}, 400)
+    mark_paid = body.get("mark_paid", False)
+    if type(mark_paid) is not bool:
+        return JSONResponse({"error": "Choose whether payment has been received."}, 400)
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         order, payments, view = snapshot(db, eid)
@@ -75,6 +86,12 @@ def correct(pos, eid, body):
                 method = payment_types.checkout_method(db, {"payment_method": method}, required=True)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
+        if mark_paid:
+            if method == payment_types.HOUSE or not view["can_mark_paid"]:
+                return JSONResponse({"error": "Only a confirmed unpaid sale can be marked paid. Collect house-account payments through Collect Account Payment."}, 409)
+            if not db.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active=1",
+                              (staff.CURRENT.get().register, staff.CURRENT.get().location)).fetchone():
+                return JSONResponse({"error": "Select an active register before recording payment."}, 400)
         label = payment_types.label(db, method)
         due = order["house_account_due_date"]
         if method == payment_types.HOUSE:
@@ -84,8 +101,7 @@ def correct(pos, eid, body):
             due = due or financials.net_30_due_date(day)
         else:
             due = None
-        if (order["payment_method"], order["payment_method_print"], order["house_account_due_date"]) == (method, label, due):
-            return {"ok": True, "unchanged": True}
+        unchanged = (order["payment_method"], order["payment_method_print"], order["house_account_due_date"]) == (method, label, due)
         before = {"method": order["payment_method"], "label": order["payment_method_print"],
                   "house_account_due_date": order["house_account_due_date"]}
         # Preserve payment IDs, amounts, original evidence and collection dates/registers.
@@ -98,12 +114,33 @@ def correct(pos, eid, body):
         if method == payment_types.HOUSE and order["customer_id"] != view["buyer_id"]:
             db.execute("UPDATE orders SET customer_id=? WHERE entity_id=?", (view["buyer_id"], eid))
             pos.audit(db, "orders", eid, "customer_id", order["customer_id"], view["buyer_id"])
+        if mark_paid:
+            entry = financials.OrderLedger(db, entity_id=eid).entries[eid]
+            amount = view["due_cents"]
+            paid_at = pos.now_iso()
+            payment_id = db.execute("""INSERT INTO payments(entity_id,method,amount,note,source,collection_location_id,register_id,paid_at)
+                VALUES (?,?,?,?,'clone',?,?,?)""", (eid, method, amount / 100, reason.strip(),
+                    staff.CURRENT.get().location, staff.CURRENT.get().register, paid_at)).lastrowid
+            db.execute("UPDATE orders SET total_paid=? WHERE entity_id=?", ((entry["paid"] + amount) / 100, eid))
+            pos.audit(db, "payments", payment_id, "ticket_payment_received", None,
+                      json.dumps({"entity_id": eid, "cents": amount, "method": method, "paid_at": paid_at, "reason": reason.strip()}))
+        if method == payment_types.HOUSE:
+            # Prove the invoice is billable on the actual account before committing any correction.
+            report = receivables.Receivables(db, financials.OrderLedger(db, entity_id=eid))
+            invoice = report.invoice(eid)
+            if not invoice or invoice["account_key"] != view["account_key"] or invoice["open_balance"] != view["due_cents"]:
+                db.rollback()
+                return JSONResponse({"error": "This ticket cannot be added to the customer’s statement. Review its buyer and balance in Accounting."}, 409)
+        if unchanged and not mark_paid:
+            return {"ok": True, "unchanged": True, "account_key": view["account_key"], "buyer_name": view["buyer_name"],
+                    "house_charged": method == payment_types.HOUSE}
         after = {"method": method, "label": label, "house_account_due_date": due, "reason": reason.strip()}
         pos.audit(db, "orders", eid, "payment_type_correction", json.dumps(before), json.dumps(after))
         db.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,'clone')",
                    (eid, pos.now_iso(), "Payment type correction", f"{label}: {reason.strip()}", staff.actor()))
         pos.save_version(db, eid, staff.actor(), "payment_type_correction")
-    return {"ok": True}
+    return {"ok": True, "marked_paid": mark_paid, "house_charged": method == payment_types.HOUSE,
+            "buyer_name": view["buyer_name"], "account_key": view["account_key"]}
 
 
 def install(pos):

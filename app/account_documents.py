@@ -93,9 +93,13 @@ class AccountDocuments:
         if (entry["kind"] == "Invoice" and paid and not financials.house_tender(order)
                 and not any(event.get("payment_record_url") for event in imported)):
             checkout = entry["source"] == "clone" and paid == entry["tender_paid"]
-            day = self.local_day(order["created_at"], entry["selling_location_id"]) if checkout else None
             method = order.get("payment_method_print") or order.get("payment_method")
-            rows.append((day, "Payment", method, paid))
+            if checkout:
+                for payment in self.report.db.execute("SELECT method,amount,paid_at FROM payments WHERE entity_id=? AND source='clone' ORDER BY id", (eid,)):
+                    day = self.local_day(payment["paid_at"] or order["created_at"], entry["selling_location_id"])
+                    rows.append((day, "Payment", payment_types.label(self.report.db, payment["method"]), financials.cents(payment["amount"])))
+            else:
+                rows.append((None, "Payment", method, paid))
         recorded_refunds = (*rows, *self.activity.get(eid, ()))
         if entry["refund"] and not any(kind == "Refund" or amount < 0 and "payment" in kind.casefold()
                                      for _, kind, _, amount in recorded_refunds):

@@ -132,6 +132,8 @@ def migrate(con):
     con.execute("INSERT OR IGNORE INTO locations(id,code,name) VALUES(1,'MAIN',?)",
                 ((name[0] or "Main shop") if name else "Main shop",))
     con.execute("INSERT OR IGNORE INTO registers(id,location_id,name) VALUES(1,1,'Main counter')")
+    if "paid_at" not in {row[1] for row in con.execute("PRAGMA table_info(payments)")}:
+        con.execute("ALTER TABLE payments ADD COLUMN paid_at TEXT")
     for table, columns in {
         "orders": ("selling_location_id", "fulfillment_location_id"),
         "payments": ("collection_location_id",),

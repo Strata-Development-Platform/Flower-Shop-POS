@@ -232,3 +232,32 @@ class PrintingTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TicketCenteringTest(unittest.TestCase):
+    def test_rendered_card_centers_match_each_card_with_and_without_printer_shift(self):
+        from pathlib import Path
+        from weasyprint import HTML
+
+        def boxes(box):
+            yield box
+            for child in box.all_children():
+                yield from boxes(child)
+
+        for shift in ("0", "3"):
+            with self.subTest(shift=shift):
+                source = order_ticket.calibration_ticket({"ticket_offset_x_mm": shift, "ticket_offset_y_mm": shift})
+                source = source.replace('<link rel="stylesheet" href="/static/order-ticket.css">',
+                    "<style>" + Path("app/static/order-ticket.css").read_text() + "</style>")
+                rendered = HTML(string=source).render()
+                self.assertEqual(len(rendered.pages), 1)
+                panels = [box for box in boxes(rendered.pages[0]._page_box) if box.element is not None
+                          and box.element.get("class") in {"panel address", "panel acknowledgment", "panel enclosure"}]
+                self.assertEqual(len(panels), 3)
+                for panel in panels:
+                    child = panel.all_children()[0]
+                    matrix = child.transformation_matrix
+                    center_x = child.position_x + child.width / 2 + matrix[2][0]
+                    center_y = child.position_y + child.height / 2 + matrix[2][1]
+                    self.assertAlmostEqual(center_x, panel.position_x + panel.border_width() / 2, places=2)
+                    self.assertAlmostEqual(center_y, panel.position_y + panel.border_height() / 2, places=2)

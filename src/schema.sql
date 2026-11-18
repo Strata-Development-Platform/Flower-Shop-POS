@@ -88,6 +88,7 @@ CREATE TABLE payments (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   entity_id INTEGER NOT NULL REFERENCES orders(entity_id),
   method TEXT,                 -- 'online', 'cash', 'recorded' (Phase 3)
+  paid_at TEXT,                -- UTC receipt time; old checkout rows use the order date
   amount REAL, raw TEXT,       -- raw keeps e.g. 'Captured amount of $74.89 online'
   note TEXT,
   source TEXT NOT NULL DEFAULT 'archive'
