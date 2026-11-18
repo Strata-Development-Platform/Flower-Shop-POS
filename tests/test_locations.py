@@ -826,6 +826,96 @@ class LocationTest(unittest.TestCase):
             self.assertIn("due ", sent.get_content())
             self.assertNotIn("Second Buyer", sent.get_content())
 
+    def test_customer_documents_email_ledger_and_only_confirmed_paid_invoices(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+
+        preview_path = "/api/receivables/email/preview"
+        send_path = "/api/receivables/email/send"
+        self.post(self.owner, "/api/settings", {"smtp_enabled": "1", "smtp_host": "smtp.example.test",
+                  "smtp_from_address": "shop@example.test"})
+        cashier, _, _ = self.add_staff("document-cashier", [(1, "sales")])
+        order = {"items": [{"name": "Flowers <with vase>", "price": "20"}], "delivery_charge": "0",
+                 "order_type": "Walk-In / Taken", "charge_to_house_account": True}
+        first = self.post(self.owner, "/api/orders", {**order,
+                          "new_customer": {"name": "Ledger Buyer", "email": "buyer@example.test"}})
+        eid = first["entity_id"]
+        cid = self.get(self.owner, f"/api/order/{eid}")["customer_id"]
+        key = f"customer:{cid}"
+        detail_url = "/api/customer-account?key=" + key
+        ledger = {"document": "ledger", "account_key": key}
+        paid = {"document": "paid_invoice", "account_key": key, "invoice_id": eid}
+        self.post(cashier, preview_path, ledger, 403)
+        self.post(cashier, send_path, ledger, 403)
+        self.post(self.owner, preview_path, paid, 400)
+        initial = self.post(self.owner, preview_path, ledger)
+        self.assertEqual(initial["rows"][0]["open_balance"], 21.40)
+
+        self.post(self.owner, "/api/admin/registers", {"name": "Ledger register", "settings": {}})
+        for amount, request_key in (("10", "ledger-test-first-payment"), ("11.40", "ledger-test-final-payment")):
+            self.post(self.owner, f"/api/collections/{eid}",
+                      {"amount": amount, "method": "check", "request_key": request_key})
+        with self.main.get_rw() as db:
+            db.execute("UPDATE invoice_collections SET collected_at='2026-11-11T02:40:00+00:00' WHERE entity_id=?",
+                       (eid,))
+            db.execute("UPDATE invoice_collections SET collected_at='2026-11-09T02:40:00+00:00' WHERE request_key=?",
+                       ("ledger-test-first-payment",))
+        detail = self.get(self.owner, detail_url)
+        self.assertTrue(detail["account_email_available"])
+        self.assertFalse(detail["statement_email_available"])
+        self.assertEqual(detail["history"]["rows"][0]["paid_invoice"]["paid_on"], "2026-11-10")
+
+        other = self.post(self.owner, "/api/orders", {**order,
+                          "new_customer": {"name": "Other Account", "email": "other@example.test"}})
+        other_cid = self.get(self.owner, f"/api/order/{other['entity_id']}")["customer_id"]
+        self.post(self.owner, preview_path, {**paid, "account_key": f"customer:{other_cid}"}, 400)
+        relay = Mock()
+        with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)) as connect:
+            self.post(self.owner, send_path, {**ledger, "digest": initial["digest"], "request_key": "1" * 32}, 409)
+            ledger_preview = self.post(self.owner, preview_path, ledger)
+            paid_preview = self.post(self.owner, preview_path, paid)
+            self.assertEqual(ledger_preview["rows"][0]["open_balance"], 0)
+            self.assertEqual(paid_preview["rows"][0]["paid_on"], "2026-11-10")
+            connect.assert_not_called()
+            ledger_send = {**ledger, "digest": ledger_preview["digest"], "request_key": "2" * 32}
+            result = self.post(self.owner, send_path, ledger_send)
+            self.assertEqual(result["sent"], [key])
+            self.assertEqual(self.post(self.owner, send_path, ledger_send), result)
+            self.assertEqual(self.post(self.owner, send_path, {**paid, "digest": paid_preview["digest"],
+                                  "request_key": "3" * 32})["sent"], [key])
+        self.assertEqual(relay.send_message.call_count, 2)
+        ledger_mail, invoice_mail = [call.args[0] for call in relay.send_message.call_args_list]
+        self.assertEqual(str(ledger_mail["To"]), "buyer@example.test")
+        self.assertIn("Current verified house-account balance: $0.00", ledger_mail.get_content())
+        self.assertIn("2026-11-08 | Payment (Check)", ledger_mail.get_content())
+        self.assertIn("2026-11-10 | Payment (Check)", ledger_mail.get_content())
+        self.assertNotIn("Other Account", ledger_mail.get_content())
+        invoice = next(invoice_mail.iter_attachments()).get_content()
+        self.assertIn("<dt>Paid on</dt><dd>2026-11-10</dd>", invoice)
+        self.assertIn("Flowers &lt;with vase&gt;", invoice)
+        self.assertNotIn("onclick", invoice)
+
+    def test_archived_invoice_with_no_dated_payment_proof_has_no_paid_on_date(self):
+        self.post(self.owner, "/api/settings", {"smtp_enabled": "1", "smtp_host": "smtp.example.test",
+                  "smtp_from_address": "shop@example.test"})
+        order = self.post(self.owner, "/api/orders", {
+            "items": [{"name": "Flowers", "price": "20"}], "delivery_charge": "0",
+            "order_type": "Walk-In / Taken", "payment": {"method": "cash", "amount": "21.40"},
+            "new_customer": {"name": "Archive Buyer", "email": "archive@example.test"},
+        })
+        eid = order["entity_id"]
+        cid = self.get(self.owner, f"/api/order/{eid}")["customer_id"]
+        key = f"customer:{cid}"
+        current = self.get(self.owner, "/api/customer-account?key=" + key)["history"]["rows"][0]
+        self.assertIsNotNone(current["paid_invoice"]["paid_on"])
+        with self.main.get_rw() as db:
+            db.execute("UPDATE orders SET source='archive' WHERE entity_id=?", (eid,))
+            db.execute("UPDATE payments SET source='archive' WHERE entity_id=?", (eid,))
+        preview = self.post(self.owner, "/api/receivables/email/preview",
+                            {"document": "paid_invoice", "account_key": key, "invoice_id": eid})
+        self.assertIsNone(preview["rows"][0]["paid_on"])
+        self.assertEqual(preview["rows"][0]["invoice_reference"], order["increment_id"])
+
     def test_legacy_placeholder_cleanup_preserves_customer_links_and_genuine_emails(self):
         fake = "  fixture@PLACEHOLDER.EXAMPLE.INVALID "
         real = "buyer@placeholder.example.invalid.example"

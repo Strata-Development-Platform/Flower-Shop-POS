@@ -16,10 +16,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import financials, receivables, smtp_relay
+    from . import account_documents, financials, receivables, smtp_relay
     from .receipt_printing import money
 else:
-    import financials, receivables, smtp_relay
+    import account_documents, financials, receivables, smtp_relay
     from receipt_printing import money
 
 
@@ -36,14 +36,19 @@ def available(pos, settings):
         return False
 
 
-def statement_message(settings, relay, day, recipient, rows):
+def customer_message(settings, relay, recipient, subject):
     shop = " ".join((settings.get("shop_name") or "Flower Shop POS").split())
     message = EmailMessage()
     message["From"] = Address(display_name=relay["smtp_from_name"] or shop, addr_spec=relay["smtp_from_address"])
     message["To"] = recipient["email"]
-    message["Subject"] = f"{shop} house-account statement"
+    message["Subject"] = f"{shop} {subject}"
     if relay["smtp_reply_to"]:
         message["Reply-To"] = relay["smtp_reply_to"]
+    return message, shop
+
+
+def statement_message(settings, relay, day, recipient, rows):
+    message, shop = customer_message(settings, relay, recipient, "house-account statement")
     lines = [f"Hello {recipient['name']},", "", f"Here is your house-account balance as of {day}.", ""]
     for row in rows:
         reference = f"Invoice {row['increment_id']}" if row["entity_id"] is not None else "Late fee"
@@ -84,7 +89,7 @@ def recipient(accounts, key, shared):
     return None, "Missing or invalid customer email"
 
 
-def prepare(pos, db, body, settings, relay):
+def prepare_statement(pos, db, body, settings, relay):
     selected = body.get("account_keys")
     if body.get("all_open") is True and "account_keys" not in body:
         selected = None
@@ -109,8 +114,72 @@ def prepare(pos, db, body, settings, relay):
         preview.append(contact)
         if not reason:
             messages.append((contact, statement_message(settings, relay, day, contact, report.statement(key))))
+    return preview, messages, [selected is None, sorted(selected or ())]
+
+
+def document_options(report, key, rows):
+    documents = account_documents.AccountDocuments(report, key, {row["entity_id"] for row in rows})
+    for row in rows:
+        if paid := documents.paid_invoice(row["entity_id"]):
+            row["paid_invoice"] = paid
+
+
+def prepare_document(pos, db, body, settings, relay):
+    kind = body["document"]
+    key = body.get("account_key")
+    eid = body.get("invoice_id")
+    if (kind not in ("ledger", "paid_invoice") or "account_keys" in body or "all_open" in body
+            or not isinstance(key, str) or not re.fullmatch(r"(?:customer:[0-9]+|guest:[a-f0-9]{24})", key)
+            or (kind == "paid_invoice" and type(eid) is not int)
+            or (kind == "ledger" and "invoice_id" in body)):
+        raise ValueError("Choose a customer account and a document to email.")
+    report = receivables.Receivables(db, financials.OrderLedger(db))
+    if key not in report.accounts.profiles:
+        raise ValueError("Customer account not found.")
+    profile = report.accounts.profiles[key]
+    summary, _ = report.customer_summary(key)
+    email, issue = recipient(report.accounts, key, email_counts(report.accounts))
+    if profile.get("ambiguous_email"):
+        issue = "Email is shared by multiple customer accounts"
+    documents = account_documents.AccountDocuments(report, key, {eid} if kind == "paid_invoice" else None)
+    paid = documents.paid_invoice(eid) if kind == "paid_invoice" else None
+    if kind == "paid_invoice" and not paid:
+        raise ValueError("This invoice is not a confirmed paid invoice for this account.")
+    contact = {"account_key": key, "name": profile.get("name") or "Customer",
+               "email": email, "reason": issue, "open_balance": financials.cents(summary["open_balance"]),
+               **(paid or {})}
+    messages = []
+    if not issue:
+        if paid:
+            reference = paid["invoice_reference"]
+            message, shop = customer_message(settings, relay, contact, "paid invoice")
+            paid_label = f"Paid on {paid['paid_on']}." if paid["paid_on"] else "Paid. The payment date is unavailable."
+            message.set_content(f"Hello {contact['name']},\n\nAttached is your paid invoice #{reference}. "
+                                f"{paid_label}\n\n{shop}\n")
+            attachment = documents.invoice_html(pos, eid, paid)
+            message.add_attachment(attachment, subtype="html", filename=f"invoice-{eid}.html")
+            # Preview and send independently build the same message for the digest check.
+            message.set_boundary("pos-" + hashlib.sha256(attachment.encode()).hexdigest())
+        else:
+            message, shop = customer_message(settings, relay, contact, "account ledger")
+            day = datetime.now(financials.SHOP_TIME).date().isoformat()
+            lines = [f"Hello {contact['name']},", "", f"Account ledger as of {day}",
+                     f"Current verified house-account balance: {account_documents.dollars(contact['open_balance'])}"]
+            if summary["current_review_count"] or summary["archive_review_count"]:
+                lines.append("Historical amounts still under review are excluded from the verified balance.")
+            lines.extend(["", "Invoices and recorded payment activity", "", *(
+                documents.ledger_lines() or ["No recorded account activity."]
+            ), "", shop])
+            message.set_content("\n".join(lines))
+        messages.append((contact, message))
+    return [contact], messages, [kind, key, eid]
+
+
+def prepare(pos, db, body, settings, relay):
+    builder = prepare_document if "document" in body else prepare_statement
+    preview, messages, scope = builder(pos, db, body, settings, relay)
     signature = hmac.new(pos.SECRET, digestmod=hashlib.sha256)
-    signature.update(json.dumps([selected is None, sorted(selected or ()), preview], sort_keys=True).encode())
+    signature.update(json.dumps([*scope, preview], sort_keys=True).encode())
     for _, message in messages:
         signature.update(message.as_bytes())
         signature.update(b"\0")
@@ -130,7 +199,7 @@ def deliver(relay, password, messages):
                     failed.append(recipient["account_key"])
                 except (OSError, smtplib.SMTPException):
                     uncertain.append(recipient["account_key"])
-                    issue = "The SMTP relay disconnected before confirming a statement."
+                    issue = "The SMTP relay disconnected before confirming an email."
                     break
                 else:
                     sent.append(recipient["account_key"])
@@ -169,9 +238,9 @@ def process(pos, user_id, body, *, send):
         if not send:
             return {"rows": [financials.public_money(row) for row in preview], "digest": digest}
         if body.get("digest") != digest:
-            return JSONResponse({"error": "The statement balances or recipients changed. Preview the batch again."}, 409)
+            return JSONResponse({"error": "The document or recipient changed. Preview the email again."}, 409)
         if not messages:
-            return JSONResponse({"error": "No selected accounts have an eligible statement email address."}, 400)
+            return JSONResponse({"error": "No selected accounts have an eligible email address."}, 400)
         db.execute("INSERT INTO statement_email_requests(request_key,staff_id,payload) VALUES (?,?,?)",
                    (request_key, user_id, payload))
     result = deliver(relay, password, messages)

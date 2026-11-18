@@ -1112,10 +1112,17 @@ def customer_history(params, *, key=None, cid=None):
             summary, invoices = report.customer_summary(key)
             detail["house_account"] = summary
             user = staff.CURRENT.get()
-            if summary["open_balance"] and user and staff.authorized(user, "company_receivables"):
-                detail["statement_email_available"] = statement_email.available(sys.modules[__name__], read_settings(con))
-                if detail["statement_email_available"]:
-                    _, detail["statement_email_issue"] = statement_email.recipient(accounts, key, statement_email.email_counts(accounts))
+            if user and staff.authorized(user, "company_receivables"):
+                available = statement_email.available(sys.modules[__name__], read_settings(con))
+                detail["account_email_available"] = available
+                detail["statement_email_available"] = bool(summary["open_balance"] and available)
+                if available:
+                    _, issue = statement_email.recipient(accounts, key, statement_email.email_counts(accounts))
+                    detail["statement_email_issue"] = (
+                        "Email is shared by multiple customer accounts" if detail["ambiguous_email"] else issue
+                    )
+                    if not detail["statement_email_issue"]:
+                        statement_email.document_options(report, key, detail["history"]["rows"])
             for row in detail["history"]["rows"]:
                 invoice = invoices.get(row["entity_id"])
                 if invoice is not None:

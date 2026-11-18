@@ -2671,6 +2671,11 @@ function financeTable(rows, columns, label) {
       content = `<input type="checkbox" data-payment-review-key="${esc(value)}"
         aria-label="Select review flag for ${esc(row.source_reference || row.kind)}">`;
     }
+    if (kind === "paid-invoice-email") {
+      content = value ? `<button type="button" class="secondary" data-email-paid-invoice="${esc(row.entity_id)}"
+        aria-label="Email paid invoice ${esc(value.invoice_reference)}">Email paid invoice</button>
+        <div class="sub">${value.paid_on ? "Paid on " + esc(dateLabel(value.paid_on, "short")) : "Paid · date unavailable"}</div>` : "—";
+    }
     if (kind === "statement-selection") {
       content = row.statement_email_issue ? '<span aria-hidden="true">—</span>' :
         `<input type="checkbox" data-email-select="${esc(row.account_key)}"
@@ -2871,6 +2876,10 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
     .filter(Boolean).join("\n") || c.billing_raw || "Address unavailable";
   const canPay = house?.open_invoices > 0 && permissions("collect") && mayOpen("collections");
   const canEmail = c.statement_email_available && !c.statement_email_issue;
+  const canEmailLedger = c.account_email_available && !c.statement_email_issue;
+  if (canEmailLedger && billing.some(row => row.paid_invoice)) {
+    columns.push(["paid_invoice", "Paid invoice copy", "paid-invoice-email"]);
+  }
 
   setWorkspace(tab, "customer-detail");
   $("#page-name").textContent = name;
@@ -2900,11 +2909,12 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
           ${house.current_review_count ? `<p>${formatCount(house.current_review_count)} current billing ${house.current_review_count === 1 ? "exception needs" : "exceptions need"} review.</p>` : ""}
           ${house.archive_review_count ? `<p>${formatCount(house.archive_review_count)} archived ${house.archive_review_count === 1 ? "invoice needs" : "invoices need"} balance verification.</p>` : ""}
         </div>` : ""}
-        ${house.open_balance > 0 ? `<div class="heading-actions">
+        ${house.open_balance > 0 || canEmailLedger ? `<div class="heading-actions">
           ${canPay ? actionButton("Apply payment", 'id="customer-apply-payment"', "primary") : ""}
-          <a class="btn secondary" target="_blank" rel="noopener"
-            href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables">Print statement</a>
+          ${house.open_balance > 0 ? `<a class="btn secondary" target="_blank" rel="noopener"
+            href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables">Print statement</a>` : ""}
           ${canEmail ? actionButton("Email statement", 'id="customer-email-statement"') : ""}
+          ${canEmailLedger ? actionButton("Email account ledger", 'id="customer-email-ledger"') : ""}
         </div>` : ""}
         ${c.statement_email_issue ? `<p class="sub">${esc(c.statement_email_issue)}</p>` : ""}
       </section>` : ""}
@@ -2922,7 +2932,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
         [["business_date", "Posted date", "date"], ["kind", "Activity"], ["increment_id", "Invoice", "customer-order"],
          ["method", "Method"], ["amount", "Amount", "money"], ["review", "Review"],
          ["payment_record_url", "Print", "payment-record"]], "Imported payment activity")}</section>` : ""}
-    ${canEmail ? statementReviewDialog() : ""}`;
+    ${canEmail || canEmailLedger ? statementReviewDialog() : ""}`;
   $("#back").onclick = goBack;
   const title = view.querySelector("h1"), historyTitle = $("#customer-history-title");
   title.tabIndex = -1;
@@ -2931,9 +2941,19 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
     await renderCustomerDetail(c.account_key, page, goBack);
     $("#customer-apply-payment")?.focus();
   }, "Back to customer account");
-  if (canEmail) {
+  if (canEmail || canEmailLedger) {
     const review = bindStatementReview($("#statement-email-dialog"));
-    $("#customer-email-statement").onclick = () => review("Statement for " + name, {account_keys: [c.account_key]});
+    if (canEmail) $("#customer-email-statement").onclick = () => review("Statement for " + name, {account_keys: [c.account_key]});
+    if (canEmailLedger) {
+      $("#customer-email-ledger").onclick = () => review("Account ledger for " + name,
+        {document: "ledger", account_key: c.account_key});
+      for (const button of view.querySelectorAll("[data-email-paid-invoice]")) {
+        const invoice_id = Number(button.dataset.emailPaidInvoice);
+        const invoice = billing.find(row => row.entity_id === invoice_id).paid_invoice;
+        button.onclick = () => review("Paid invoice #" + invoice.invoice_reference,
+          {document: "paid_invoice", account_key: c.account_key, invoice_id});
+      }
+    }
   }
   const orderButtons = [...view.querySelectorAll("[data-finance-order]")];
   for (const button of orderButtons) button.onclick = () => {
@@ -3426,6 +3446,7 @@ function statementReviewDialog() {
 }
 
 function bindStatementReview(dialog, onSent) {
+  const title = dialog.querySelector("#statement-email-title");
   const preview = dialog.querySelector("#statement-email-preview");
   const scopeLabel = dialog.querySelector("#statement-email-reviewed-scope");
   const status = dialog.querySelector("#statement-email-status");
@@ -3435,11 +3456,20 @@ function bindStatementReview(dialog, onSent) {
 
   async function review(label, scope) {
     const current = ++revision;
+    const documentLabel = {ledger: "account ledger", paid_invoice: "paid invoice"}[scope.document];
+    const heading = documentLabel ? "Review " + documentLabel + " email" : "Review statement emails";
+    const columns = [["name", "Account"], ["email", "Email"]];
+    if (scope.document === "paid_invoice") {
+      columns.push(["invoice_reference", "Invoice"], ["paid_on", "Paid on", "date"]);
+    } else {
+      columns.push(["open_balance", "Balance due", "money"]);
+    }
+    title.textContent = heading;
     scopeLabel.textContent = label;
     preview.replaceChildren();
-    status.textContent = "Preparing statement emails…";
+    status.textContent = documentLabel ? "Preparing email…" : "Preparing statement emails…";
     send.disabled = true;
-    send.textContent = "Send statements";
+    send.textContent = documentLabel ? "Send " + documentLabel : "Send statements";
     close.textContent = "Cancel";
     send.onclick = null;
     dialog.showModal();
@@ -3448,23 +3478,23 @@ function bindStatementReview(dialog, onSent) {
       if (!dialog.open || current !== revision) return;
       const ready = rows.filter(row => !row.reason).length;
       preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: row.reason || "Ready to send"})),
-        [["name", "Account"], ["email", "Email"], ["open_balance", "Balance due", "money"], ["email_status", "Status"]], "Statement recipients");
+        [...columns, ["email_status", "Status"]], "Email recipients");
       status.textContent = `${formatCount(ready)} ready to send · ${formatCount(rows.length - ready)} skipped`;
       const missing = (scope.account_keys?.length ?? rows.length) - rows.length;
       if (missing > 0) status.textContent += ` · ${formatCount(missing)} no longer have an open balance`;
       send.disabled = ready === 0;
-      if (ready) send.textContent = `Send ${formatCount(ready)} ${ready === 1 ? "statement" : "statements"}`;
+      if (ready && !documentLabel) send.textContent = `Send ${formatCount(ready)} ${ready === 1 ? "statement" : "statements"}`;
       const request_key = uniquePaymentKey();
       send.onclick = async () => {
         sending = true;
         send.disabled = close.disabled = true;
-        status.textContent = "Sending statements…";
+        status.textContent = documentLabel ? "Sending email…" : "Sending statements…";
         try {
           const result = await jpost("/api/receivables/email/send", {...scope, digest, request_key});
-          for (const key of result.sent) selectedStatements.delete(key);
+          if (!documentLabel) for (const key of result.sent) selectedStatements.delete(key);
           onSent?.();
           close.textContent = "Done";
-          send.textContent = "Batch complete";
+          send.textContent = documentLabel ? "Email processed" : "Batch complete";
           status.textContent = `${result.sent.length} accepted by relay · ${result.failed.length} failed · ${result.skipped.length} skipped · ${result.uncertain.length} unconfirmed · ${result.not_attempted.length} not attempted`;
           if (result.issue) status.textContent += `. ${result.issue}`;
           const outcomes = Object.fromEntries([
@@ -3474,10 +3504,10 @@ function bindStatementReview(dialog, onSent) {
             ...result.not_attempted.map(key => [key, "Not attempted"]),
           ]);
           preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: outcomes[row.account_key] || row.reason})),
-            [["name", "Account"], ["email", "Email"], ["open_balance", "Balance due", "money"], ["email_status", "Outcome"]], "Statement outcomes");
+            [...columns, ["email_status", "Outcome"]], "Email outcomes");
         } catch (error) {
           status.textContent = error.message;
-          send.textContent = "Retry this batch";
+          send.textContent = documentLabel ? "Retry this email" : "Retry this batch";
           send.disabled = false;
         } finally {
           sending = false;
