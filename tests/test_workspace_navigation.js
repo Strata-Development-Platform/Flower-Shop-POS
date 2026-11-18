@@ -10,8 +10,9 @@ const shell = readFileSync(path.join(__dirname, "../app/static/index.html"), "ut
 function loadApp() {
   const view = {innerHTML: "", focus() {}, querySelectorAll: () => []};
   const control = {addEventListener() {}};
-  const fsnControls = new Map(["settings", "enabled", "environment", "save", "status", "test"].map(key =>
-    [`#fsn-${key}`, {isConnected: true}]));
+  const fsnControls = new Map(["settings", "enabled", "environment", "save", "status", "test",
+    "token-form", "username", "password", "get-token", "inbox", "check-inbox", "orders"].map(key =>
+    [`#fsn-${key}`, {isConnected: true, replaceChildren() {}}]));
   const context = vm.createContext({
     document: {
       addEventListener() {},
@@ -81,7 +82,11 @@ test("FSN settings appear under Administration → Wire Services", async () => {
   const testButton = fsnControls.get("#fsn-test");
   const environment = fsnControls.get("#fsn-environment");
   assert.equal(testButton.disabled, false);
+  assert.equal(fsnControls.get("#fsn-get-token").disabled, false);
+  assert.equal(fsnControls.get("#fsn-check-inbox").disabled, false);
   environment.value = "production";
   environment.onchange();
   assert.equal(testButton.disabled, true);
+  assert.equal(fsnControls.get("#fsn-get-token").disabled, true);
+  assert.equal(fsnControls.get("#fsn-check-inbox").disabled, true);
 });
