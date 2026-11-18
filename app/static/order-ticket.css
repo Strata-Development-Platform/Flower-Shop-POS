@@ -26,11 +26,19 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
   font-family: var(--message-font, 'Times New Roman', serif);
   font-size: var(--message-size, 20pt);
   font-weight: var(--message-weight, normal);
-  justify-content: safe center;
 }
-.address, .acknowledgment, .enclosure { display: flex; flex-direction: column; padding: .12in; text-align: center; }
-.card-content { flex: none; min-width: 0; margin-block: auto; }
-.enclosure .card-content { margin-block: 0; }
+.address, .acknowledgment, .enclosure { padding: .12in; text-align: center; }
+.card-content {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: calc(100% - .24in);
+  margin: 0;
+  min-width: 0;
+  display: flow-root;
+}
+.card-content > :last-child { margin-bottom: 0; }
 .shop-logo { display: block; height: var(--logo-height, 13mm); width: 100%; object-fit: contain; object-position: center; margin-bottom: .05in; }
 .shop-name { font-weight: bold; }
 .return-address { font-size: .9em; line-height: 1.18; }

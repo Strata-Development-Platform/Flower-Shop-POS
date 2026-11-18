@@ -87,9 +87,10 @@ test("ticket payment correction requires an explicit type and reason and refresh
   const {context} = loadApp();
   let closeHandler, posted, refreshed = false;
   const status = {}, close = {}, help = {}, picker = {value: "", focus() {}}, reason = {value: ""};
-  const form = {elements: {method: picker, reason}, reportValidity: () => Boolean(picker.value && reason.value.trim()),
+  const markPaid = {checked: false};
+  const form = {elements: {method: picker, reason, mark_paid: markPaid}, reportValidity: () => Boolean(picker.value && reason.value.trim()),
     querySelector: () => status, querySelectorAll: () => [picker, reason, close]};
-  const dialog = {isConnected: false, setAttribute() {}, showModal() {},
+  const dialog = {isConnected: false, setAttribute() {}, showModal() {}, querySelectorAll: () => [],
     querySelector(selector) { return selector === "form" ? form : selector === "[data-close]" ? close : selector === "[data-house-help]" ? help : status; },
     addEventListener(name, callback) { if (name === "close") closeHandler = callback; },
     close() { closeHandler(); }, remove() { this.isConnected = false; }};
@@ -104,13 +105,19 @@ test("ticket payment correction requires an explicit type and reason and refresh
   assert.equal(picker.value, "");
   await form.onsubmit({preventDefault() {}});
   assert.equal(posted, undefined);
+  picker.value = "house_account";
+  markPaid.checked = true;
+  picker.onchange();
+  assert.equal(markPaid.checked, false);
   picker.value = "check";
+  markPaid.checked = true;
   reason.value = "Corrected register entry";
   await form.onsubmit({preventDefault() {}});
   assert.equal(posted.url, "/api/order/72/payment-type");
   assert.equal(posted.body.method, "check");
   assert.equal(posted.body.digest, "current-ticket");
   assert.equal(posted.body.reason, reason.value);
+  assert.equal(posted.body.mark_paid, true);
   assert.equal("amount" in posted.body, false);
   assert.equal(dialog.isConnected, false);
   assert.equal(refreshed, true);

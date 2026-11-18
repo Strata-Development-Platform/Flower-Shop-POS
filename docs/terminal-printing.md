@@ -42,3 +42,5 @@ dotnet publish print-connector -c Release -r win-x64 --self-contained true -o pu
 ```
 
 For a local installer, put the published files into an `app` folder and include `print-connector/Install.cmd` beside that folder in a ZIP, then stage it using the command above. The test build is unsigned. The pairing step requires no custom key or signing certificate.
+
+All three top ticket cards center their content horizontally and vertically within their individual print areas. Text that exceeds a card shrinks to its configured minimum; if it still cannot fit, printing stops with a warning. Print the alignment test at 100% / Actual size on legal landscape paper, with browser headers and footers disabled. Use the existing horizontal and vertical shift controls to align the complete sheet with your printer.

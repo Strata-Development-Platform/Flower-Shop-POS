@@ -152,3 +152,114 @@ class OrderPaymentTypeTest(unittest.TestCase):
         self.assertIn("Accounting review", self.preview(eid)["blocked"])
         self.correct(eid, "check", status=409)
         self.assertTrue(self.detail(eid)["financial"]["house"])
+
+    def test_mark_paid_records_only_remaining_money_once_with_actual_receipt_date(self):
+        from unittest.mock import patch
+        from app import account_documents, receivables
+        eid = self.create(new_customer={"name": "Pay later buyer"}, payment={"method": "cash", "amount": "5"})
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET created_at='2026-01-01 15:00:00' WHERE entity_id=?", (eid,))
+        preview = self.preview(eid)
+        self.assertTrue(preview["can_mark_paid"])
+        body = {"method": "check", "reason": "Check received today", "digest": preview["digest"], "mark_paid": True}
+        with patch.object(self.main, "now_iso", return_value="2026-11-18T20:00:00+00:00"):
+            result = self.pos.post(self.owner, f"/api/order/{eid}/payment-type", body)
+        self.assertTrue(result["marked_paid"])
+        self.pos.post(self.owner, f"/api/order/{eid}/payment-type", body, 409)
+        detail = self.detail(eid)
+        self.assertEqual((detail["financial"]["paid"], detail["financial"]["due"]), (10.7, 0))
+        self.assertEqual([row["amount"] for row in detail["payments"]], [5, 5.7])
+        with closing(self.main.get_db()) as db:
+            payment = db.execute("SELECT * FROM payments WHERE entity_id=? ORDER BY id DESC", (eid,)).fetchone()
+            self.assertEqual(payment["paid_at"], "2026-11-18T20:00:00+00:00")
+            self.assertEqual((payment["collection_location_id"], payment["register_id"]), (1, 1))
+            report = receivables.Receivables(db, financials.OrderLedger(db))
+            documents = account_documents.AccountDocuments(report, f'customer:{detail["customer_id"]}')
+            self.assertEqual(documents.paid_invoice(eid)["paid_on"], "2026-11-18")
+        report = self.pos.get(self.owner, "/api/reports/payment-types?period=custom&from=2026-11-18&to=2026-11-18")
+        self.assertEqual(next(row["received"] for row in report["summary"] if row["code"] == "check"), 5.7)
+
+    def test_ticket_payment_can_keep_existing_type_and_unselected_ticket_can_be_paid(self):
+        for missing in (False, True):
+            eid = self.create()
+            if missing:
+                with closing(self.main.get_rw()) as db, db:
+                    db.execute("UPDATE orders SET payment_method='recorded',payment_method_print=NULL WHERE entity_id=?", (eid,))
+            self.correct(eid, "cash", mark_paid=True)
+            detail = self.detail(eid)
+            self.assertEqual(len(detail["payments"]), 1)
+            self.assertEqual((detail["financial"]["paid"], detail["financial"]["due"]), (10.7, 0))
+            self.assertFalse(self.preview(eid)["can_mark_paid"])
+            self.correct(eid, "cash", mark_paid=True, status=409)
+
+    def test_house_correction_updates_cached_customer_and_printed_statement_for_zero_payment_ticket(self):
+        eid = self.create(new_customer={"name": "Statement buyer", "email": "statement@example.test"})
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET payment_method='recorded',payment_method_print=NULL,total_paid=0 WHERE entity_id=?", (eid,))
+            db.execute("INSERT INTO payments(entity_id,method,amount,source) VALUES (?,'recorded',0,'clone')", (eid,))
+        detail = self.detail(eid)
+        key = f'customer:{detail["customer_id"]}'
+        self.pos.get(self.owner, "/api/customers?q=Statement")
+        self.assertEqual(self.owner.get(f"/print/accounts/{key}/receivables").status_code, 404)
+        result = self.correct(eid, "house_account")
+        self.assertTrue(result["house_charged"])
+        self.assertEqual(result["account_key"], key)
+        detail = self.detail(eid)
+        self.assertEqual(detail["billing_account_key"], key)
+        self.assertEqual(detail["billing_account_name"], "Statement buyer")
+        self.assertEqual(detail["financial"]["due"], 10.7)
+        printed = self.owner.get(f"/print/accounts/{key}/receivables")
+        self.assertEqual(printed.status_code, 200, printed.text)
+        for value in (detail["increment_id"], "$10.70", "Statement buyer"):
+            self.assertIn(value, printed.text)
+        self.pos.post(self.owner, "/api/settings", {"smtp_enabled": "1", "smtp_host": "smtp.example.test", "smtp_from_address": "shop@example.test"})
+        preview = self.pos.post(self.owner, "/api/receivables/email/preview", {"account_keys": [key]})
+        self.assertEqual(preview["rows"][0]["open_balance"], 10.7)
+        customer = self.pos.get(self.owner, "/api/customers?q=Statement")
+        self.assertEqual(next(row["known_due"] for row in customer["rows"] if row["account_key"] == key), 10.7)
+        self.assertFalse(self.preview(eid)["can_mark_paid"])
+        self.correct(eid, "house_account", mark_paid=True, status=409)
+        self.pos.post(self.owner, f"/api/collections/{eid}", {"method": "cash", "amount": "10.70", "request_key": "house-correct-collected"})
+        self.assertEqual(self.detail(eid)["financial"]["due"], 0)
+        self.assertEqual(self.owner.get(f"/print/accounts/{key}/receivables").status_code, 404)
+
+    def test_house_correction_rechecks_canonical_customer_identity(self):
+        from app import customer_accounts
+        eid = self.create(new_customer={"name": "Duplicate buyer"})
+        primary_order = self.create(new_customer={"name": "Primary buyer"})
+        primary_id = self.detail(primary_order)["customer_id"]
+        stale = self.preview(eid)
+        with closing(self.main.get_rw()) as db, db:
+            customer_accounts.merge(db, primary_id, self.detail(eid)["customer_id"])
+        self.pos.post(self.owner, f"/api/order/{eid}/payment-type", {"method": "house_account",
+            "reason": "Old customer tab", "digest": stale["digest"]}, 409)
+        result = self.correct(eid, "house_account")
+        self.assertEqual(result["account_key"], f"customer:{primary_id}")
+        self.assertEqual(result["buyer_name"], "Primary buyer")
+        self.assertEqual(self.owner.get(f"/print/accounts/customer:{primary_id}/receivables").status_code, 200)
+
+    def test_paid_choice_requires_real_sale_and_active_register(self):
+        from dataclasses import replace
+        from app import order_payment_type, staff
+        eid = self.create(new_customer={"name": "Guard buyer"})
+        self.correct(eid, "cash", mark_paid="true", status=400)
+        self.correct(eid, "house_account", mark_paid=True, status=409)
+        for sql in ("UPDATE orders SET is_draft=1 WHERE entity_id=?",
+                    "UPDATE order_items SET voided=1 WHERE entity_id=?"):
+            with closing(self.main.get_rw()) as db, db:
+                db.execute(sql, (eid,))
+            self.assertFalse(self.preview(eid)["can_mark_paid"])
+            self.correct(eid, "cash", mark_paid=True, status=409)
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("UPDATE orders SET is_draft=0 WHERE entity_id=?", (eid,))
+                db.execute("UPDATE order_items SET voided=0 WHERE entity_id=?", (eid,))
+        with closing(self.main.get_db()) as db:
+            user = staff.session(db, self.owner.cookies.get(self.main.COOKIE))
+        token = staff.CURRENT.set(replace(user, register=None))
+        try:
+            result = order_payment_type.correct(self.main, eid, {"method": "cash", "reason": "No register",
+                "digest": self.preview(eid)["digest"], "mark_paid": True})
+            self.assertEqual(result.status_code, 400)
+        finally:
+            staff.CURRENT.reset(token)
+        self.assertEqual(self.detail(eid)["payments"], [])

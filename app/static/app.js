@@ -1186,7 +1186,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   const accountingReview = !cancelled && mayOpen("ledger") && (orderFlags.length || resolvedFlags.length);
   const paymentSummary = cancelled ? `<section><h3>Canceled ticket</h3>
     <p class="sub">Retained in order history. Excluded from financial totals.</p></section>` : financial ? `<section><h3>Billing and payments</h3>
-    <div class="bar"><span>${esc(financial.kind)}</span><span>Invoiced <b>${money(financial.invoice_total) || "—"}</b></span>
+    <div class="bar"><span>${esc(financial.kind)}</span>${financial.invoice_total > 0 && financial.due === 0 && !financial.refund && !financial.written_off ? "<strong>Paid</strong>" : ""}<span>Invoiced <b>${money(financial.invoice_total) || "—"}</b></span>
       <span>Recorded paid <b>${money(financial.paid) || "Unknown"}</b></span>
       <span>Refunds <b>${money(financial.refund) || "—"}</b></span>
       ${financial.collections ? `<span>Account collections <b>${money(financial.collections)}</b></span>` : ""}
@@ -1320,7 +1320,13 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     ${paymentSummary}
     ${permissions("sell") && !cancelled && !o.removed ? `<section id="ticket-payment-type"><div class="bar">
       <span>Payment type: <strong>${esc(financial?.house_account_due_date ? "House Account" : !o.payment_method || o.payment_method === "recorded" ? "Not selected" : o.payment_method_print || o.payment_method)}</strong></span>
-      <button id="correct-payment-type" type="button" class="secondary">Correct payment type</button></div></section>` : ""}
+      <button id="correct-payment-type" type="button" class="secondary">Correct payment type</button>
+      ${o.source === "clone" && !o.is_draft && !financial?.house && financial?.due > 0 && !financial?.flags?.length ?
+        '<button id="record-ticket-payment" type="button">Record payment / Mark paid</button>' : ""}
+      ${financial?.house && financial?.due > 0 && o.billing_account_key && permissions("collect") ?
+        '<button id="collect-ticket-payment" type="button">Collect account payment</button>' : ""}
+      </div>${financial?.house ? `<p class="sub">Billed to ${esc(o.billing_account_name || "customer account")}
+        ${o.billing_review_reason ? ` · ${esc(o.billing_review_reason)}` : ` · Statement balance for this ticket: ${money(financial.due)}`}</p>` : ""}</section>` : ""}
     ${permissions("balance_review") && financial?.house && financial.included && financial.kind === "Invoice" && financial.invoice_total > 0
       ? '<section><details id="receivable-review"><summary>Verify accounts receivable balance</summary><div id="receivable-review-body"></div></details></section>' : ""}
     ${accountLink}
@@ -1380,6 +1386,9 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   }
   $("#btn-email-rcpt").hidden = !permissions("sell");
   if ($("#correct-payment-type")) $("#correct-payment-type").onclick = () => openPaymentTypeCorrection(eid, () => openOrder(eid, goBack));
+  if ($("#record-ticket-payment")) $("#record-ticket-payment").onclick = () => openPaymentTypeCorrection(eid, () => openOrder(eid, goBack), true);
+  if ($("#collect-ticket-payment")) $("#collect-ticket-payment").onclick = () => openAccountCollection(o.billing_account_key,
+    () => openOrder(eid, goBack), "Back to ticket");
   if (o.wire_out) bindWireOutOrder(o, () => openOrder(eid, goBack));
   if (o.fulfillment_location_id === activeStaff.location) bindFulfillmentTransfer($("#order-controls"), o, goBack);
   const receivable = $("#receivable-review");
@@ -1637,7 +1646,7 @@ function paymentOptions(types, includeHouse = false) {
   }).join("");
 }
 
-async function openPaymentTypeCorrection(eid, onSaved) {
+async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
   if (document.getElementById("payment-type-dialog")) return;
   const dialog = document.createElement("dialog");
   dialog.id = "payment-type-dialog";
@@ -1662,13 +1671,21 @@ async function openPaymentTypeCorrection(eid, onSaved) {
         ${paymentOptions(data.types, true)}</select></label>
         <p class="sub">Recorded amounts, tax, fees and payment dates are preserved.</p>
         ${data.has_payment ? "" : '<p class="notice">No payment has been recorded. Selecting a type does not mark this ticket paid.</p>'}
-        <p class="sub" data-house-help hidden>House Account bills the unpaid total to the linked customer, due 30 days from the ticket date.</p>
+        ${data.can_mark_paid ? `<label data-payment-received><input type="checkbox" name="mark_paid" ${receivePayment ? "checked" : ""}>
+          Payment received — mark paid (${money(data.due_cents / 100)})</label>
+          <p class="sub" data-payment-help>Records the remaining balance as received at this register now. Confirm that payment was received; this does not charge a card.</p>` : ""}
+        <p class="sub" data-house-help hidden>Bill ${money(data.due_cents / 100)} to ${esc(data.buyer_name || "the linked customer")}’s House Account, due 30 days from the ticket date. This remains unpaid until an account payment is collected.</p>
         <label>Correction reason <textarea name="reason" maxlength="500" required></textarea></label>
         <p role="status" class="err"></p><div class="bar"><button type="submit">Save payment type</button>
           <button type="button" data-close class="secondary">Cancel</button></div></form>`;
     const form = dialog.querySelector("form"), picker = form.elements.method;
     picker.value = data.types.rows.some(row => row.code === data.method) ? data.method : "";
-    picker.onchange = () => { dialog.querySelector("[data-house-help]").hidden = picker.value !== "house_account"; };
+    picker.onchange = () => {
+      const house = picker.value === "house_account";
+      dialog.querySelector("[data-house-help]").hidden = !house;
+      for (const element of dialog.querySelectorAll("[data-payment-received],[data-payment-help]")) element.hidden = house;
+      if (house && form.elements.mark_paid) form.elements.mark_paid.checked = false;
+    };
     picker.onchange();
     dialog.querySelector("[data-close]").onclick = () => dialog.close();
     form.onsubmit = async event => {
@@ -1680,10 +1697,11 @@ async function openPaymentTypeCorrection(eid, onSaved) {
       const status = form.querySelector('[role="status"]');
       status.textContent = "Saving payment type…";
       try {
-        await jpost(`/api/order/${eid}/payment-type`, {method: picker.value,
-          reason: form.elements.reason.value, digest: data.digest});
+        const result = await jpost(`/api/order/${eid}/payment-type`, {method: picker.value,
+          reason: form.elements.reason.value, digest: data.digest, mark_paid: Boolean(form.elements.mark_paid?.checked)});
         dialog.close();
-        toast("Payment type corrected");
+        toast(result.marked_paid ? "Payment recorded · ticket paid" : result.house_charged ?
+          `Charged to ${result.buyer_name}’s House Account statement` : "Payment type corrected");
         await onSaved();
       } catch (error) {
         if (dialog.isConnected) status.textContent = error.message;
