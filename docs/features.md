@@ -163,7 +163,7 @@ Every manually completed order requires an explicit payment type: Cash, Credit, 
 
 Open a POS ticket and choose **Correct payment type** beside its current type. Select the correct type, enter a reason and save. The ticket, current prints and payment-type reports show the corrected classification. Existing payment IDs, amounts, dates, registers, tax and fees are preserved. Choosing a type does not create a payment or mark an unpaid ticket paid. For an unpaid ticket linked to a customer, House Account assigns Net 30 billing. The correction records the staff member, reason, previous type and new type in the audit history.
 
-Refunded tickets, split or imported payments, account collections and provider-paid FSN tickets retain their Accounting or Wire Service review paths. A concurrent ticket change requires reloading before a correction can be saved.
+Refunded tickets, split or imported payments, legacy house-account references, account collections and provider-paid FSN tickets retain their Accounting or Wire Service review paths. A concurrent ticket change requires reloading before a correction can be saved.
 
 Wire-Out checkout shows editable **Wire-Out delivery charge** and **Wire service fee** beside the order total. FSN receives one combined **Product total + Delivery + Tax** amount. The product total reflects discounts. Wire service fees, tips and card fees remain separate customer charges. The relay review shows every component before sending, and the FSN product description preserves the arrangement details and included delivery/tax breakdown. The combined FSN product price equals its total order value.
 

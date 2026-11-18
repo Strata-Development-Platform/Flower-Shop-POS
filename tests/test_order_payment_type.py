@@ -76,7 +76,7 @@ class OrderPaymentTypeTest(unittest.TestCase):
         self.assertEqual(next(row["received"] for row in report["summary"] if row["code"] == "check"), 10.7)
 
     def test_unpaid_ticket_can_change_to_house_account_and_back_without_a_payment(self):
-        eid = self.create(new_customer={"name": "Account buyer"}, channel_suffix="HA")
+        eid = self.create(new_customer={"name": "Account buyer"})
         self.correct(eid, "house_account")
         billed = self.detail(eid)
         self.assertEqual(billed["payments"], [])
@@ -145,3 +145,10 @@ class OrderPaymentTypeTest(unittest.TestCase):
         self.correct(eid, "cash", status=409)
         with closing(self.main.get_db()) as db:
             self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM payments WHERE entity_id=?", (eid,))], before)
+
+    def test_legacy_house_reference_preserves_existing_billing(self):
+        eid = self.create(new_customer={"name": "Legacy account buyer"}, channel_suffix="HA")
+        self.assertTrue(self.detail(eid)["financial"]["house"])
+        self.assertIn("Accounting review", self.preview(eid)["blocked"])
+        self.correct(eid, "check", status=409)
+        self.assertTrue(self.detail(eid)["financial"]["house"])

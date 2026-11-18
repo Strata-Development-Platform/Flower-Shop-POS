@@ -158,8 +158,6 @@ def net_30_due_date(business_date):
 
 
 def is_house(order):
-    if order.get("source") == "clone" and order.get("payment_method") not in (None, "", "recorded"):
-        return bool(order.get("house_account_due_date")) or house_tender(order)
     suffix = str(order.get("channel_suffix") or "").casefold()
     order_type = str(order.get("order_type") or "").casefold()
     return (bool(order.get("house_account_due_date")) or "ha" in suffix.split("-") or order_reference(order.get("increment_id")).endswith("-ha")

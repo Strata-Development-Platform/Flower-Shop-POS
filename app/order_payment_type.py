@@ -27,6 +27,9 @@ def snapshot(db, eid):
         blocked = "FSN processes this order’s payment. Review it in the Wire Service ledger."
     elif order_refunds.removed(db, eid) or financials.is_cancelled(order["status"], order["detail_status"]):
         blocked = "Payment types cannot be changed on removed or canceled tickets."
+    elif financials.is_house({**dict(order), "payment_method": "cash", "payment_method_print": "Cash",
+                             "house_account_due_date": None}):
+        blocked = "House-account ticket references require Accounting review before changing billing."
     elif len(payments) > 1 or any(row["source"] != "clone" for row in payments):
         blocked = "This ticket has multiple or imported payments. Review the individual payments in Accounting."
     elif any(financials.cents(row["amount"]) is None or financials.cents(row["amount"]) < 0 for row in payments):
