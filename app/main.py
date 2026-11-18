@@ -154,6 +154,8 @@ SETTING_DEFAULTS = {**CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ti
 
 _PRINT_VIEWS = ("invoice", "workorder", "ticket")
 _CSS_INLINE = None
+CUSTOMER_DIRECTORY = receivables.CustomerDirectory()
+CUSTOMER_CONTACTS = receivables.CustomerDirectory()
 
 
 def get_db():
@@ -400,6 +402,8 @@ async def app_lifespan(_app):
         cleanup.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
+        await run_in_threadpool(CUSTOMER_DIRECTORY.close)
+        await run_in_threadpool(CUSTOMER_CONTACTS.close)
 
 
 app = FastAPI(title="Flower Shop POS", docs_url=None, redoc_url=None, openapi_url=None, lifespan=app_lifespan)
@@ -733,9 +737,10 @@ async def logout(request: Request):
 @app.get("/api/orders")
 async def api_orders(request: Request):
     redir = await guard(request)
-    if redir:
-        return redir
-    p = request.query_params
+    return redir or await run_in_threadpool(order_list, request.query_params)
+
+
+def order_list(p):
     sql = (f"SELECT entity_id, increment_id, channel_suffix, {DISPLAY_ORDER_STATUS_SQL} AS detail_status, created_at, "
            "delivery_date, customer_name, customer_email, order_type, employee, designer, "
            "CASE WHEN source = 'clone' THEN COALESCE(pos_cents(grand_total),pos_cents(base_grand_total)) "
@@ -798,8 +803,10 @@ async def api_orders(request: Request):
 @app.get("/api/filters")
 async def api_filters(request: Request):
     redir = await guard(request)
-    if redir:
-        return redir
+    return redir or await run_in_threadpool(order_filter_options)
+
+
+def order_filter_options():
     con = get_db()
     try:
         one = lambda sql: [r[0] for r in con.execute(sql) if r[0] is not None]
@@ -1077,9 +1084,12 @@ async def customer_search(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    term = request.query_params.get("q") or ""
-    with closing(get_db()) as con:
-        accounts = customer_accounts.Accounts(con)
+    return await run_in_threadpool(customer_contacts, request.query_params.get("q") or "")
+
+
+def customer_contacts(term):
+    with CUSTOMER_CONTACTS.read(DB) as con:
+        accounts = CUSTOMER_CONTACTS.profiles(con)
         matches = []
         for key, profile in accounts.search(term, registered_only=True)[:10]:
             billing = customer_address(profile)
@@ -1093,15 +1103,9 @@ async def customer_search(request: Request):
 
 
 def customer_history(params, *, key=None, cid=None):
-    with closing(get_db()) as con:
-        con.execute("BEGIN")
-        ledger = financials.OrderLedger(con)
-        report = receivables.Receivables(con, ledger)
+    with CUSTOMER_DIRECTORY.read(DB) as con:
+        report = CUSTOMER_DIRECTORY.report(con)
         accounts = report.accounts
-        for entries in accounts.orders.values():
-            for i, entry in enumerate(entries):
-                if entry["house_account_due_date"] and (invoice := report.invoice(entry["entity_id"])):
-                    entries[i] = {**entry, "due": invoice["open_balance"]}
         if key and key.startswith("customer:") and key.removeprefix("customer:").isdecimal():
             cid = int(key.removeprefix("customer:"))
         if cid is not None:
@@ -1143,14 +1147,13 @@ def customer_history(params, *, key=None, cid=None):
 
 
 def commonly_ordered_items(cid):
-    with closing(get_db()) as con:
-        con.execute("BEGIN")
-        ledger = financials.OrderLedger(con)
-        accounts = customer_accounts.Accounts(con, ledger)
+    with CUSTOMER_DIRECTORY.read(DB) as con:
+        report = CUSTOMER_DIRECTORY.report(con)
+        accounts = report.accounts
         key = customer_accounts.account_key(accounts.aliases.get(cid, cid))
         if key not in accounts.profiles:
             return JSONResponse({"error": "Customer account not found."}, 404)
-        return {"rows": accounts.commonly_ordered(key, ledger)}
+        return {"rows": accounts.commonly_ordered(key, report.ledger)}
 
 
 @app.get("/api/customers/{cid}/commonly-ordered")
@@ -2548,17 +2551,25 @@ async def global_search(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    q = (request.query_params.get("q") or "").strip()
+    return await run_in_threadpool(search_directory, (request.query_params.get("q") or "").strip())
+
+
+def search_directory(q):
     like = f"%{q}%"
+    location = branch_id()
+    order_args = (like, like, like)
+    location_filter = " AND coalesce(selling_location_id,1)=?" if location is not None else ""
+    if location is not None:
+        order_args += (location,)
     con = get_db()
     try:
         orders = [dict(r) for r in con.execute(
-            """SELECT entity_id, increment_id, detail_status, created_at, source, grand_total, selling_location_id,
+            f"""SELECT entity_id, increment_id, detail_status, created_at, source, grand_total, selling_location_id,
                       substr(card_message,1,80) AS snippet
                FROM orders WHERE (increment_id LIKE ? OR customer_name LIKE ? OR card_message LIKE ?)
                  AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
-                 AND (? IS NULL OR coalesce(selling_location_id,1)=?)
-               ORDER BY created_at DESC LIMIT 20""", (like, like, like, branch_id(), branch_id()))]
+                 {location_filter}
+               ORDER BY created_at DESC LIMIT 20""", order_args)]
         customers = [dict(r) for r in con.execute(
             """SELECT customer_id, name, email, phone FROM customers
                WHERE name LIKE ? OR email LIKE ? OR phone LIKE ?

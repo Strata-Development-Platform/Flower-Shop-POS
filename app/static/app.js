@@ -24,8 +24,8 @@ let orderDetailRequest = 0;
 const STATUSES = ["Order Received","In Progress","Ready for Delivery","Out for Delivery","Taken/Delivered","Cancelled"];
 
 /* ---------- helpers ---------- */
-async function jget(url) {
-  const response = await fetch(url, {headers: staffLocationHeaders()});
+async function jget(url, signal) {
+  const response = await fetch(url, {headers: staffLocationHeaders(), signal});
   if (response.redirected) throw new Error("Sign in again to continue.");
   const data = await response.json().catch(() => null);
   if (!response.ok || data === null) {
@@ -34,9 +34,9 @@ async function jget(url) {
   }
   return data;
 }
-async function jpost(url, body, method = "POST") {
+async function jpost(url, body, method = "POST", signal) {
   const r = await fetch(url, {method, headers: {"Content-Type": "application/json", ...staffLocationHeaders()},
-                              body: JSON.stringify(body)});
+                              body: JSON.stringify(body), signal});
   if (r.redirected) throw new Error("Sign in again to continue.");
   const d = await r.json().catch(() => null);
   if (!r.ok || d === null) {
@@ -1884,7 +1884,7 @@ async function renderNewOrder() {
         automaticFee = true;
         taxPreview();
       }
-    }, 400);
+    }, 200);
     const refreshFee = () => {
       clearAutomaticFee();
       lookupFee(++feeRevision, $("#f-address-postal"));
@@ -2214,7 +2214,11 @@ function bindIntakeAddressSuggestions(prefix) {
   const input = $("#" + prefix + "-street"), list = $("#" + prefix + "-suggestions");
   const status = $("#" + prefix + "-address-status");
   const group = input.closest('[role="group"]');
-  let session, revision = 0;
+  let session, pending, revision = 0;
+  function invalidate() {
+    pending?.abort();
+    return ++revision;
+  }
   function clear() {
     list.replaceChildren();
     list.hidden = true;
@@ -2226,8 +2230,9 @@ function bindIntakeAddressSuggestions(prefix) {
   }
   const refresh = debounce(async (search, current, token) => {
     if (!input.isConnected || current !== revision) return;
+    pending = new AbortController();
     try {
-      const rows = await jpost("/api/order-address/suggest", {input: search, session: token});
+      const rows = await jpost("/api/order-address/suggest", {input: search, session: token}, "POST", pending.signal);
       if (!input.isConnected || current !== revision) return;
       if (!Array.isArray(rows) || !rows.length) return;
       const buttons = rows.map(({id, label}) => {
@@ -2237,12 +2242,13 @@ function bindIntakeAddressSuggestions(prefix) {
         button.textContent = label;
         button.onclick = async () => {
           clear();
-          const selected = ++revision;
+          const selected = invalidate();
           session = null;
           input.focus();
           showStatus("Looking up the selected address…");
+          pending = new AbortController();
           try {
-            const address = await jpost("/api/order-address/resolve", {id, session: token});
+            const address = await jpost("/api/order-address/resolve", {id, session: token}, "POST", pending.signal);
             if (!input.isConnected || selected !== revision) return;
             const before = intakeAddressValues(prefix);
             fillIntakeAddress(prefix, {...address, company: before.company, unit: address.unit || before.unit});
@@ -2278,16 +2284,16 @@ function bindIntakeAddressSuggestions(prefix) {
     } catch (error) {
       if (input.isConnected && current === revision) showStatus(error.message);
     }
-  }, 350);
+  }, 200);
   group.addEventListener("focusout", event => {
     if (group.contains(event.relatedTarget)) return;
-    revision++;
+    invalidate();
     session = null;
     clear();
   });
   group.addEventListener("keydown", event => {
     if (event.key === "Escape") {
-      revision++;
+      invalidate();
       session = null;
       clear();
       input.focus();
@@ -2297,12 +2303,12 @@ function bindIntakeAddressSuggestions(prefix) {
     }
   });
   input.addEventListener("address-filled", () => {
-    revision++;
+    invalidate();
     session = null;
     clear();
   });
   group.addEventListener("input", event => {
-    const current = ++revision;
+    const current = invalidate();
     clear();
     if (event.target !== input) return;
     const {street, city, state} = intakeAddressValues(prefix);
@@ -2864,7 +2870,7 @@ async function renderCustomers(restore) {
   }
 
   $("#customer-search").onsubmit = event => { event.preventDefault(); searchAccounts(); };
-  search.oninput = () => searchAccounts(250);
+  search.oninput = () => searchAccounts(150);
   clear.onclick = () => { search.value = ""; search.focus(); searchAccounts(); };
   await load(restore);
 }
@@ -3003,12 +3009,13 @@ function bindDuplicateProfiles(account, goBack) {
 }
 
 function bindAccountLookup(search, results, select, excludeId = null, clearOnSelect = false,
-                           lookup = q => jget("/api/customers/search?" + new URLSearchParams({q}))) {
-  search.oninput = debounce(async () => {
-    const q = search.value.trim();
-    if (q.length < 2) { results.replaceChildren(); return; }
-    const candidates = await lookup(q).catch(() => null);
-    if (!results.isConnected || q !== search.value.trim()) return;
+                           lookup = (q, signal) => jget("/api/customers/search?" + new URLSearchParams({q}), signal)) {
+  let pending, revision = 0;
+  const refresh = debounce(async (current, q) => {
+    if (!results.isConnected || current !== revision || q.length < 2) return;
+    pending = new AbortController();
+    const candidates = await lookup(q, pending.signal).catch(() => null);
+    if (!results.isConnected || current !== revision || q !== search.value.trim()) return;
     results.replaceChildren();
     if (!Array.isArray(candidates)) { results.textContent = "Customer search is unavailable. Try again."; return; }
     for (const profile of candidates.filter(profile => profile.customer_id !== excludeId)) {
@@ -3023,7 +3030,12 @@ function bindAccountLookup(search, results, select, excludeId = null, clearOnSel
       results.append(button);
     }
     if (!results.childElementCount) results.textContent = "No matching customer profiles.";
-  }, 250);
+  }, 150);
+  search.oninput = () => {
+    pending?.abort();
+    results.replaceChildren();
+    refresh(++revision, search.value.trim());
+  };
 }
 
 /* ---------- vendor billing ---------- */

@@ -1,9 +1,13 @@
 """Current house-account balances, with traceable verification of ambiguous invoices."""
 
 from collections import defaultdict
+from contextlib import contextmanager
 from decimal import Decimal, DecimalException
 from hashlib import sha256
 import json
+from pathlib import Path
+import sqlite3
+from threading import Lock
 
 if __package__:
     from . import customer_accounts, financials, imported_payments, historical_review
@@ -17,6 +21,66 @@ else:
 ADJUSTMENTS = {"Account payment", "Credit", "Balance forward"}
 EVIDENCE_FIELDS = ("entity_id", "kind", "business_date", "invoice_total", "paid", "tender_paid", "due", "refund")
 STATEMENT_NOTE = "Imported statement as of "
+
+
+class CustomerDirectory:
+    """Reuse customer and ledger reads while SQLite reports the same database version."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self._db = None
+        self._identity = None
+        self._reset()
+
+    def _reset(self, version=None):
+        self._version = version
+        self._profiles = self._report = None
+
+    def close(self):
+        with self._lock:
+            if self._db is not None:
+                self._db.close()
+                self._db = self._identity = None
+                self._reset()
+
+    @contextmanager
+    def read(self, database):
+        with self._lock:
+            path = Path(database).resolve()
+            stat = path.stat()
+            identity = (path, stat.st_dev, stat.st_ino)
+            if identity != self._identity:
+                if self._db is not None:
+                    self._db.close()
+                self._db = self._identity = None
+                self._reset()
+                self._db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, check_same_thread=False)
+                self._db.row_factory = sqlite3.Row
+                self._identity = identity
+            with self._db as db:
+                db.execute("BEGIN")
+                version = db.execute("PRAGMA data_version").fetchone()[0]
+                if version != self._version:
+                    self._reset(version)
+                yield db
+
+    def profiles(self, db):
+        if self._report is not None:
+            return self._report.accounts
+        if self._profiles is None:
+            self._profiles = customer_accounts.Accounts(db)
+        return self._profiles
+
+    def report(self, db):
+        if self._report is None:
+            report = Receivables(db, financials.OrderLedger(db))
+            for entries in report.accounts.orders.values():
+                for i, entry in enumerate(entries):
+                    if entry["house_account_due_date"] and (invoice := report.invoice(entry["entity_id"])):
+                        entries[i] = {**entry, "due": invoice["open_balance"]}
+            self._report = report
+            self._profiles = None
+        return self._report
 
 
 def verified_amount(value, invoice_total):
