@@ -117,11 +117,17 @@ class FsnOrdersTest(unittest.TestCase):
     def test_saved_notification_sound_is_applied_to_the_inbox(self):
         route = "/api/settings/fsn"
         self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "chime")
+        self.assertEqual(self.pos.get(self.owner, route)["alert_volume"], "loud")
+        self.assertEqual(self.inbox()["alert_volume"], "loud")
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_volume": "extreme"}, 400)
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": "unknown"}, 400)
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": ["urgent"]}, 400)
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": "urgent"})
         self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "urgent")
         self.assertEqual(self.pos.get(self.owner, "/api/fsn/inbox?alerts=1")["alert_sound"], "urgent")
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_volume": "standard"})
+        self.assertEqual(self.pos.get(self.owner, route)["alert_volume"], "standard")
+        self.assertEqual(self.inbox()["alert_volume"], "standard")
 
     def test_approval_alerts_create_one_order_and_delivery_sync_survives_lost_response(self):
         self.queue["4100"] = incoming("4100")

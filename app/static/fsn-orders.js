@@ -12,7 +12,7 @@ function wireMoney(cents, currency) {
     : (cents / 100).toFixed(2);
 }
 
-function playFsnTone(sound) {
+function playFsnTone(sound, alertVolume = "loud") {
   if (fsnAudio?.state !== "running") return;
   const start = fsnAudio.currentTime;
   for (const [index, frequency] of (FSN_TONES[sound] ?? FSN_TONES.chime).entries()) {
@@ -21,7 +21,7 @@ function playFsnTone(sound) {
     const volume = fsnAudio.createGain();
     tone.frequency.value = frequency;
     volume.gain.setValueAtTime(.001, time);
-    volume.gain.exponentialRampToValueAtTime(.11, time + .02);
+    volume.gain.exponentialRampToValueAtTime(alertVolume === "standard" ? .11 : .22, time + .02);
     volume.gain.exponentialRampToValueAtTime(.001, time + .16);
     tone.connect(volume).connect(fsnAudio.destination);
     tone.start(time);
@@ -30,7 +30,7 @@ function playFsnTone(sound) {
 }
 
 function playFsnAlert() {
-  if (fsnAlertState?.alerts.length) playFsnTone(fsnAlertState.alert_sound);
+  if (fsnAlertState?.alerts.length) playFsnTone(fsnAlertState.alert_sound, fsnAlertState.alert_volume);
 }
 
 function updateFsnSoundButtons() {
@@ -48,9 +48,9 @@ async function enableFsnSound() {
   }
 }
 
-async function previewFsnSound(sound) {
+async function previewFsnSound(sound, volume) {
   await enableFsnSound();
-  playFsnTone(sound);
+  playFsnTone(sound, volume);
 }
 
 function displayFsnAlerts(data) {

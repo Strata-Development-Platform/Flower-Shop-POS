@@ -156,6 +156,7 @@ SETTING_DEFAULTS = {**CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ti
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
                     fsn.SETTING: ("0", "Enable Flower Shop Network", "bool"),
                     fsn.ALERT_SOUND_SETTING: (fsn.DEFAULT_ALERT_SOUND, "FSN notification sound", "text"),
+                    fsn.ALERT_VOLUME_SETTING: (fsn.DEFAULT_ALERT_VOLUME, "FSN notification volume", "text"),
                     fsn.ENVIRONMENT_SETTING: ("", "Flower Shop Network environment", "text")}
 
 _PRINT_VIEWS = ("invoice", "workorder", "ticket")
@@ -2222,9 +2223,10 @@ async def api_settings_set(request: Request):
                 body[key] = order_pricing.checkbox(body[key])
         if fsn.ENVIRONMENT_SETTING in body:
             body[fsn.ENVIRONMENT_SETTING] = fsn.validate_environment(body[fsn.ENVIRONMENT_SETTING])
-        if fsn.ALERT_SOUND_SETTING in body and (not isinstance(body[fsn.ALERT_SOUND_SETTING], str)
-                                                  or body[fsn.ALERT_SOUND_SETTING] not in fsn.ALERT_SOUNDS):
-            raise ValueError("Choose an available FSN notification sound.")
+        for key, choices, label in ((fsn.ALERT_SOUND_SETTING, fsn.ALERT_SOUNDS, "sound"),
+                                    (fsn.ALERT_VOLUME_SETTING, fsn.ALERT_VOLUMES, "volume")):
+            if key in body and (not isinstance(body[key], str) or body[key] not in choices):
+                raise ValueError(f"Choose an available FSN notification {label}.")
         if "tax_rate" in body:
             body["tax_rate"] = format(order_pricing.rate(body["tax_rate"], "Shop sales tax rate"), "f")
         if "credit_card_fee_rate" in body:
