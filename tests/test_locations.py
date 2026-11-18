@@ -873,9 +873,10 @@ class LocationTest(unittest.TestCase):
             sent = relay.send_message.call_args_list[0].args[0]
             self.assertEqual(str(sent["To"]), "first@example.test")
             self.assertEqual(str(sent["Reply-To"]), "reply@example.test")
-            self.assertIn("Total amount due: $21.40", sent.get_content())
-            self.assertIn("due ", sent.get_content())
-            self.assertNotIn("Second Buyer", sent.get_content())
+            self.assertIn("Total amount due", sent.get_body(preferencelist=("plain",)).get_content())
+            self.assertIn("$21.40", sent.get_body(preferencelist=("plain",)).get_content())
+            self.assertIn("due ", sent.get_body(preferencelist=("plain",)).get_content())
+            self.assertNotIn("Second Buyer", sent.get_body(preferencelist=("plain",)).get_content())
 
     def test_customer_documents_email_ledger_and_only_confirmed_paid_invoices(self):
         from contextlib import nullcontext
@@ -941,12 +942,16 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(str(ledger_mail["To"]), "buyer@example.test")
         self.assertEqual(str(invoice_mail["To"]), "billing@example.test")
         self.assertEqual(self.get(self.owner, detail_url)["email"], "buyer@example.test")
-        self.assertIn("Current verified house-account balance: $0.00", ledger_mail.get_content())
-        self.assertIn("2026-11-08 | Payment (Check)", ledger_mail.get_content())
-        self.assertIn("2026-11-10 | Payment (Check)", ledger_mail.get_content())
-        self.assertNotIn("Other Account", ledger_mail.get_content())
-        invoice = next(invoice_mail.iter_attachments()).get_content()
-        self.assertIn("<dt>Paid on</dt><dd>2026-11-10</dd>", invoice)
+        self.assertIn("Current verified house-account balance: $0.00", ledger_mail.get_body(preferencelist=("plain",)).get_content())
+        self.assertIn("2026-11-08 | Payment (Check)", ledger_mail.get_body(preferencelist=("plain",)).get_content())
+        self.assertIn("2026-11-10 | Payment (Check)", ledger_mail.get_body(preferencelist=("plain",)).get_content())
+        self.assertNotIn("Other Account", ledger_mail.get_body(preferencelist=("plain",)).get_content())
+        pdf = next(invoice_mail.iter_attachments())
+        self.assertEqual(pdf.get_content_type(), "application/pdf")
+        self.assertTrue(pdf.get_content().startswith(b"%PDF-"))
+        invoice = invoice_mail.get_body(preferencelist=("html",)).get_content()
+        self.assertIn("Paid on", invoice)
+        self.assertIn("2026-11-10", invoice)
         self.assertIn("Flowers &lt;with vase&gt;", invoice)
         self.assertNotIn("onclick", invoice)
 

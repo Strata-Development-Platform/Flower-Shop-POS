@@ -168,3 +168,9 @@ Refunded tickets, split or imported payments, legacy house-account references, a
 Wire-Out checkout shows editable **Wire-Out delivery charge** and **Wire service fee** beside the order total. FSN receives one combined **Product total + Delivery + Tax** amount. The product total reflects discounts. Wire service fees, tips and card fees remain separate customer charges. The relay review shows every component before sending, and the FSN product description preserves the arrangement details and included delivery/tax breakdown. The combined FSN product price equals its total order value.
 
 For stronger in-app alerts, choose **Administration → Wire Services → FSN → Busy shop alarm (long)** and **Maximum (busy shop)** volume, then preview it. The existing Loud setting is stronger, and the original sounds and Standard setting remain available. Busy-shop alarms use six longer pulses. Phone push notification sound remains controlled by the phone’s operating system.
+
+## Matching printed and emailed customer documents
+
+House-account statements, account ledgers and paid invoices use the same printable document for their formatted email body and attached PDF. The email includes the shop logo, customer mailing details, every printed invoice/charge/payment line, the current balance and paid-on dates when known. Original recipient review and editable single-customer email addresses remain available.
+
+Use **Save statement PDF**, **Save ledger PDF** or the paid invoice’s **Save PDF** link to download the matching copy. Printing and emailing share the same information and PDF renderer. PDF generation follows preview confirmation and runs outside the database write transaction. A PDF failure prevents that customer’s email from being sent. Emails keep a complete plain-text alternative and inline logo for mail clients.

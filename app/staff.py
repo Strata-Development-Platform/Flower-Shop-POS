@@ -397,7 +397,7 @@ ROUTES = {
     "api_financial_report": "reports", "get_receivable": "reports", "set_receivable": "balance_review",
     "save_reconciliation_decision": "reconcile",
     "resolve_imported_payment_reviews": "company_receivables",
-    "print_receivable_statement": "account_history",
+    "print_receivable_statement": "account_history", "print_account_document": "account_history",
     "preview_statement_email": "company_receivables", "send_statement_email": "company_receivables",
     "api_proposals": "events", "api_proposal_templates": "events", "api_create_proposal": "events",
     "api_proposal_detail": "events", "print_proposal_contract": "events",

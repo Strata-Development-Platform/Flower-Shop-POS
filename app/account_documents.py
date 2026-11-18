@@ -6,7 +6,7 @@ import json
 from zoneinfo import ZoneInfo
 
 if __package__:
-    from . import financials, imported_payments as imports, order_prints, payment_types, staff
+    from . import financials, imported_payments as imports, order_prints, payment_types, staff, print_contacts, print_documents, shop_branding
     from .receipt_printing import money
 else:
     import financials
@@ -14,11 +14,23 @@ else:
     import order_prints
     import payment_types
     import staff
+    import print_contacts
+    import print_documents
+    import shop_branding
     from receipt_printing import money
 
 
 def dollars(cents):
     return money(cents / 100) if cents is not None else "Unverified"
+
+
+def statement_html(pos, report, key, day):
+    rows = report.statement(key)
+    profile = report.accounts.profiles[key]
+    settings = pos.read_settings(report.db, branding=True)
+    source = order_prints.statement(rows, report.raw_orders, report.ledger.lines, profile,
+                                   pos.customer_address(profile), settings, day)
+    return print_documents.printable_html(report.db, source)
 
 
 class AccountDocuments:
@@ -140,5 +152,21 @@ class AccountDocuments:
         order = {**self.report.raw_orders[eid], "items": self.report.ledger.lines[eid], "financial": finance,
                  "billing_company": self.profile.get("company")}
         settings = pos.read_settings(self.report.db, branding=True, location=entry["selling_location_id"])
-        return order_prints.render(order, {**settings, "has_shop_logo": False}, "invoice",
-                                  paid_on=paid["paid_on"], email_copy=True)
+        source = order_prints.render(order, settings, "invoice", paid_on=paid["paid_on"], email_copy=True)
+        return print_documents.printable_html(self.report.db, source)
+
+    def ledger_html(self, pos, day, summary):
+        settings = pos.read_settings(self.report.db, branding=True)
+        contact = print_contacts.profile_contact(self.profile.get("name") or "Customer", self.profile.get("company"),
+                                                pos.customer_address(self.profile), company_first=True)
+        rows = "".join(f'<tr><td>{order_prints.escape(line)}</td></tr>' for line in self.ledger_lines())
+        balance = dollars(financials.cents(summary["open_balance"]))
+        review = ("<p>Historical amounts still under review are excluded from the verified balance.</p>"
+                  if summary["current_review_count"] or summary["archive_review_count"] else "")
+        content = f'''<header class="masthead"><div class="imprint">{shop_branding.imprint(settings)}</div>
+          <div class="document-heading"><h1>Account ledger</h1>{order_prints.details((("As of", day),))}</div></header>
+          {order_prints.contact_block("Customer", contact)}
+          <section class="text-block"><h2>Balance</h2><p>Current verified house-account balance: {balance}</p>{review}</section>
+          <table><thead><tr><th>Invoices and recorded payment activity</th></tr></thead>
+          <tbody>{rows or '<tr><td>No recorded account activity.</td></tr>'}</tbody></table>'''
+        return print_documents.printable_html(self.report.db, order_prints.document("Account ledger", "ledger", content))

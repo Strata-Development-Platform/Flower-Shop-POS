@@ -17,12 +17,10 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from .request_payloads import STANDARD_JSON_LIMIT, json_object
-    from . import account_documents, customer_email, financials, receivables, smtp_relay
-    from .receipt_printing import money
+    from . import account_documents, customer_email, financials, receivables, smtp_relay, print_documents
 else:
     from request_payloads import STANDARD_JSON_LIMIT, json_object
-    import account_documents, customer_email, financials, receivables, smtp_relay
-    from receipt_printing import money
+    import account_documents, customer_email, financials, receivables, smtp_relay, print_documents
 
 
 def configuration(pos, settings):
@@ -47,25 +45,6 @@ def customer_message(settings, relay, recipient, subject):
     if relay["smtp_reply_to"]:
         message["Reply-To"] = relay["smtp_reply_to"]
     return message, shop
-
-
-def statement_message(settings, relay, day, recipient, rows):
-    message, shop = customer_message(settings, relay, recipient, "house-account statement")
-    lines = [f"Hello {recipient['name']},", "", f"Here is your house-account balance as of {day}.", ""]
-    for row in rows:
-        reference = f"Invoice {row['increment_id']}" if row["entity_id"] is not None else "Late fee"
-        if row["business_date"]:
-            reference += f" ({row['business_date']})"
-        if row.get("house_account_due_date"):
-            reference += f", due {row['house_account_due_date']}"
-        lines.append(f"{reference}: {money(row['open_balance'] / 100)}")
-    lines.extend(["", f"Total amount due: {money(recipient['open_balance'] / 100)}", "",
-                  "Please contact us if you have questions about your statement.", shop])
-    for field in ("shop_phone", "shop_email"):
-        if settings.get(field):
-            lines.append(settings[field])
-    message.set_content("\n".join(lines))
-    return message
 
 
 def email_counts(accounts):
@@ -144,7 +123,10 @@ def prepare_statement(pos, db, body, settings, relay, override):
                    "open_balance": account["open_balance"]}
         preview.append(contact)
         if not contact["reason"]:
-            messages.append((contact, statement_message(settings, relay, day, contact, report.statement(key))))
+            message, _ = customer_message(settings, relay, contact, "house-account statement")
+            source = account_documents.statement_html(pos, report, key, day)
+            print_documents.set_email_document(message, source, "statement-" + key.replace(":", "-") + ".pdf")
+            messages.append((contact, message))
     return preview, messages, [selected is None, sorted(selected or ())]
 
 
@@ -180,26 +162,14 @@ def prepare_document(pos, db, body, settings, relay, override):
     messages = []
     if not contact["reason"]:
         if paid:
-            reference = paid["invoice_reference"]
             message, shop = customer_message(settings, relay, contact, "paid invoice")
-            paid_label = f"Paid on {paid['paid_on']}." if paid["paid_on"] else "Paid. The payment date is unavailable."
-            message.set_content(f"Hello {contact['name']},\n\nAttached is your paid invoice #{reference}. "
-                                f"{paid_label}\n\n{shop}\n")
-            attachment = documents.invoice_html(pos, eid, paid)
-            message.add_attachment(attachment, subtype="html", filename=f"invoice-{eid}.html")
-            # Preview and send independently build the same message for the digest check.
-            message.set_boundary("pos-" + hashlib.sha256(attachment.encode()).hexdigest())
+            source = documents.invoice_html(pos, eid, paid)
+            print_documents.set_email_document(message, source, f"invoice-{eid}.pdf")
         else:
             message, shop = customer_message(settings, relay, contact, "account ledger")
             day = datetime.now(financials.SHOP_TIME).date().isoformat()
-            lines = [f"Hello {contact['name']},", "", f"Account ledger as of {day}",
-                     f"Current verified house-account balance: {account_documents.dollars(contact['open_balance'])}"]
-            if summary["current_review_count"] or summary["archive_review_count"]:
-                lines.append("Historical amounts still under review are excluded from the verified balance.")
-            lines.extend(["", "Invoices and recorded payment activity", "", *(
-                documents.ledger_lines() or ["No recorded account activity."]
-            ), "", shop])
-            message.set_content("\n".join(lines))
+            source = documents.ledger_html(pos, day, summary)
+            print_documents.set_email_document(message, source, "ledger-" + key.replace(":", "-") + ".pdf")
         messages.append((contact, message))
     return [contact], messages, [kind, key, eid]
 
@@ -219,9 +189,20 @@ def prepare(pos, db, body, settings, relay):
 def deliver(relay, password, messages):
     sent, failed, uncertain = [], [], []
     issue = None
+    ready = []
+    for recipient, message in messages:
+        try:
+            print_documents.attach_pdf(message)
+        except ValueError:
+            failed.append(recipient["account_key"])
+            issue = "A PDF could not be created. Affected documents were not emailed."
+        else:
+            ready.append((recipient, message))
     try:
+        if not ready:
+            return {"sent": [], "failed": failed, "uncertain": [], "not_attempted": [], "issue": issue}
         with smtp_relay.connected(relay, password) as connection:
-            for recipient, message in messages:
+            for recipient, message in ready:
                 try:
                     connection.send_message(message)
                 except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused,
@@ -238,7 +219,7 @@ def deliver(relay, password, messages):
     attempted = set(sent + failed + uncertain)
     remaining = [row["account_key"] for row, _ in messages if row["account_key"] not in attempted]
     return {"sent": sent, "failed": failed, "uncertain": uncertain, "not_attempted": remaining,
-            **({"issue": issue} if issue and (uncertain or remaining) else {})}
+            **({"issue": issue} if issue and (failed or uncertain or remaining) else {})}
 
 
 def process(pos, user_id, body, *, send):
