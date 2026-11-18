@@ -361,6 +361,8 @@ def location_time_zone(con, location):
 # Unlisted handlers require company administration. The individual order routes
 # also check the record's branch inside the request's database context.
 ROUTES = {
+    "fsn_inbox": "sell", "fsn_acknowledge": "sell", "fsn_decision": "sell",
+    "wire_ledger": "company_receivables",
     "index": "authenticated", "api_settings_get": "authenticated", "get_shop_logo": "authenticated",
     "global_search": "orders", "api_orders": "orders", "api_filters": "orders", "api_order": "orders",
     "order_audit": "approvals", "order_delivery_proof": "orders",

@@ -116,6 +116,8 @@ class Client:
             raise ValueError("Unsupported FSN API operation.")
         if not enabled(self.get_db):
             raise ConfigurationError("Flower Shop Network is disabled in Settings.")
+        if active_environment(self.get_db) != self.environment:
+            raise ConfigurationError("The FSN environment changed. Reload Wire Services and try again.")
         return call_fsn(self.environment, operation, {**(parameters or {}), "__token": self.token})
 
     def check(self):

@@ -87,6 +87,7 @@ $("#menu-scrim").onclick = () => { setMenu(false); $("#menu-toggle").focus(); };
 const WORKSPACE_RENDERERS = {
   today: () => renderToday(),
   orders: () => renderOrders(),
+  "fsn-orders": () => renderFsnOrders(),
   deliveries: () => renderDeliveries(),
   standing: () => renderStandingOrders(),
   new: () => renderNewOrder(),
@@ -99,6 +100,7 @@ const WORKSPACE_RENDERERS = {
   "event-calendar": () => renderEventOverview(true),
   "event-galleries": () => renderWorkspacePanel("Event galleries", "gal-panel", renderGalleriesPanel),
   ledger: () => renderLedger(),
+  "wire-ledger": () => renderWireLedger(),
   "ledger-tax": () => showLedgerReport("sales-tax"),
   "ledger-house": () => showLedgerReport("house-account-activity"),
   "ledger-receivables": () => showLedgerReport("accounts-receivable"),
@@ -1263,7 +1265,8 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     </div>
     <section class="bar actions" id="order-controls" aria-label="Order information">
       <label>Status <select id="set-status">${statusOpts}</select></label>
-      <span class="sub">Taken by ${esc(o.employee || "—")} · Designer ${esc(o.designer || "—")} ${o.fsn_number ? `· FSN ${esc(o.fsn_number)}` : ""}</span>
+      <span class="sub">Taken by ${esc(o.employee || "—")} · Designer ${esc(o.designer || "—")} ${o.fsn_number ? `· FSN ${esc(o.fsn_number)}` : ""}
+        ${o.fsn_delivery_status ? `· ${esc(o.fsn_delivery_status)}` : ""}</span>
       <div><span class="sub">Occasion</span>${orderText(o.occasion, "occasion", "Not specified")}</div>
       ${o.credit_memo_note ? `<span class="sub">Credit memo · ${esc(o.credit_memo_note)}</span>` : ""}
     </section>
@@ -4953,7 +4956,9 @@ document.addEventListener("keydown", e => {
   if ((e.metaKey || e.ctrlKey) && e.key === "k") { e.preventDefault(); $("#q").focus(); }
   if (e.key === "Escape" && $("#sidebar").classList.contains("is-open")) { setMenu(false); $("#menu-toggle").focus(); }
 });
-startStaffWorkspace().catch(error => {
+startStaffWorkspace().then(() => {
+  if (typeof startFsnOrderAlerts === "function") startFsnOrderAlerts();
+}).catch(error => {
   $("#view").textContent = error.message;
 });
 

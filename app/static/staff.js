@@ -14,6 +14,7 @@ const staffRoles = {
   timeclock_only: "Timeclock Only", time_self: "Use Timeclock", time_approve: "Review branch timecards",
 };
 const tabPermissions = {
+  "fsn-orders": "sell", "wire-ledger": "companyReports",
   today: "orders", orders: "orders", standing: "standing", customers: "account_history",
   catalog: "catalog", new: "sell", deliveries: "dispatch", pipeline: "events",
   proposals: "events", "event-calendar": "events", ledger: "reports", reports: "reports",
@@ -151,6 +152,8 @@ async function startStaffWorkspace() {
   $("#current-staff").textContent = activeStaff.name;
   if (typeof bindTimeclockTerminal === "function") bindTimeclockTerminal();
   for (const button of $$("[data-tab]")) button.hidden = !mayOpen(button.dataset.tab);
+  const fsnNavigation = $("#fsn-order-nav");
+  if (fsnNavigation) fsnNavigation.hidden = true;
   $("#driver-delivery-log").hidden = !permissions("drive");
   for (const group of $$("#tabs > .nav-group:not(#nav-admin)")) {
     group.hidden = !group.querySelector("[data-tab]:not([hidden])");

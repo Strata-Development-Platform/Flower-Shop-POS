@@ -4,6 +4,7 @@
 const WORKSPACES = {
   today: ["garden", "Daily work", "Today"],
   orders: ["garden", "Daily work", "Orders"],
+  "fsn-orders": ["garden", "Daily work", "FSN orders"],
   standing: ["garden", "Daily work", "Standing orders"],
   customers: ["garden", "Shop", "Customers"],
   catalog: ["garden", "Shop", "Catalog"],
@@ -16,6 +17,7 @@ const WORKSPACES = {
   "event-galleries": ["events", "Events", "Galleries"],
   "event-calendar": ["events", "Events", "Calendar"],
   ledger: ["ledger", "Accounting", "Daily review"],
+  "wire-ledger": ["ledger", "Accounting", "Wire Service ledger"],
   reports: ["ledger", "Accounting", "Reports"],
   "ledger-tax": ["ledger", "Accounting", "Sales tax"],
   "ledger-house": ["ledger", "Accounting", "House-account activity"],
@@ -43,7 +45,7 @@ const WORKSPACE_MENUS = {
   ledger: [["ledger", "Daily review"], ["reports", "Reports"], ["ledger-tax", "Sales tax"],
     ["ledger-receivables", "House accounts due"], ["collections", "Collect account payment"], ["branch-closeout", "Branch collections"],
     ["ledger-house", "House-account activity"], ["ledger-review", "Flagged for Review"],
-    ["ledger-gifts", "Gift cards"], ["billing", "Vendor billing"]],
+    ["wire-ledger", "Wire Service ledger"], ["ledger-gifts", "Gift cards"], ["billing", "Vendor billing"]],
 };
 
 function setMenu(open) {

@@ -475,3 +475,24 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 #timeclock-dialog::backdrop { background: rgba(17, 31, 24, .45); }
 .backup-choice { display:flex; gap:.65rem; align-items:baseline; padding:.35rem 0; }
 .backup-choice small { display:block; color:var(--dim); }
+.fsn-order-alert {
+  margin: .55rem var(--workspace-pad, 1rem) 0;
+  padding: .7rem 1rem;
+  border: 2px solid #b77408;
+  border-radius: .65rem;
+  background: #fff1c3;
+  color: #392500;
+  animation: fsn-alert-pulse 1.8s ease-in-out infinite;
+}
+.fsn-order-alert .bar { margin: .45rem 0 0; }
+@keyframes fsn-alert-pulse {
+  50% { border-color: #e76b26; box-shadow: 0 0 0 3px #e76b2655; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fsn-order-alert { animation: none; }
+}
+.fsn-incoming-order summary { cursor: pointer; }
+.fsn-order-parties { display: flex; flex-wrap: wrap; gap: .4rem 2rem; }
+.fsn-multiline { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fsn-rejection:not([hidden]), .wire-settlement-form { display: grid; gap: .6rem; }
+.fsn-rejection textarea { display: block; width: min(100%, 36rem); }
