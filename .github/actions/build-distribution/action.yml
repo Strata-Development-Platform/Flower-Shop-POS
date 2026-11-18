@@ -1,0 +1,32 @@
+name: Build and verify the POS distribution
+description: Build the Windows connector, bundle the Linux POS, and run a sample installation.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-dotnet@v4
+      with:
+        dotnet-version: '8.0.x'
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: Build Windows connector ZIP
+      shell: bash
+      run: |
+        staging="$RUNNER_TEMP/print-connector"
+        dotnet publish print-connector/FlowerShopPrintConnector.csproj -c Release -r win-x64 \
+          --self-contained true -o "$staging/app"
+        cp print-connector/Install.cmd "$staging/Install.cmd"
+        (cd "$staging" && python -m zipfile -c "$RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip" Install.cmd app)
+    - name: Bundle connector and smoke-test the clean Linux install
+      shell: bash
+      run: |
+        connector="$RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip"
+        distribution="$RUNNER_TEMP/flower-shop-pos.zip"
+        python -m src.package_clean . "$distribution" --build-revision "$GITHUB_SHA" --print-connector "$connector"
+        python -m zipfile -t "$distribution"
+        unzip -q "$distribution" -d "$RUNNER_TEMP/unpacked"
+        "$RUNNER_TEMP/unpacked/install.sh" "$RUNNER_TEMP/practice" --mode sample
+        test -x "$RUNNER_TEMP/practice/run-pos"
+        test -x "$RUNNER_TEMP/practice/app/install.sh"
+        test "$(cat "$RUNNER_TEMP/practice/app/app/build-revision.txt")" = "$GITHUB_SHA"
+        cmp "$connector" "$RUNNER_TEMP/practice/app/app/downloads/Flower-Shop-POS-Print-Connector.zip"
