@@ -156,6 +156,7 @@ SETTING_DEFAULTS = {**CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ti
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
                     fsn.SETTING: ("0", "Enable Flower Shop Network", "bool"),
                     fsn.ALERT_SOUND_SETTING: (fsn.DEFAULT_ALERT_SOUND, "FSN notification sound", "text"),
+                    fsn.ALERT_VOLUME_SETTING: (fsn.DEFAULT_ALERT_VOLUME, "FSN notification volume", "text"),
                     fsn.ENVIRONMENT_SETTING: ("", "Flower Shop Network environment", "text")}
 
 _PRINT_VIEWS = ("invoice", "workorder", "ticket")
@@ -1387,10 +1388,16 @@ async def print_view(eid: int, view: str, request: Request):
     if isinstance(data, Response):
         return data
     location_field = "selling_location_id" if view == "invoice" else "fulfillment_location_id"
+    can_view_sale = staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1)
+    fsn_details = None
     with closing(get_db()) as con:
         settings = read_settings(con, branding=True, location=data[location_field] or 1)
+        if view == "ticket" and can_view_sale and data["payment_method"] == "fsn-provider":
+            snapshot = con.execute("SELECT details FROM fsn_orders WHERE entity_id=? AND state='accepted'", (eid,)).fetchone()
+            if snapshot:
+                fsn_details = json.loads(snapshot["details"])
     if view == "ticket":
-        if not staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1):
+        if not can_view_sale:
             for key in ("subtotal", "tax", "grand_total", "delivery_charge", "total_paid", "pos_discount",
                         "wire_out_fee", "cc_fee", "tips", "payment_method", "payment_method_print",
                         "billing_addr_raw", "billing_name", "billing_company", "customer_name", "customer_email",
@@ -1400,8 +1407,8 @@ async def print_view(eid: int, view: str, request: Request):
                 data.pop(order_ticket.ACK_FIELD, None)
             data["financial"] = {key: data["financial"][key] for key in ("business_date", "kind")}
             data["items"] = [{key: item[key] for key in ("name", "variant", "qty", "voided")} for item in data["items"]]
-        return HTMLResponse(order_ticket.render(data, settings))
-    show_sender = view == "workorder" and staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1)
+        return HTMLResponse(order_ticket.render(data, settings, fsn_details=fsn_details))
+    show_sender = view == "workorder" and can_view_sale
     return HTMLResponse(order_prints.render(data, settings, view, show_sender=show_sender),
                         headers={"Cache-Control": "private, no-store"})
 
@@ -2236,9 +2243,10 @@ async def api_settings_set(request: Request):
                 body[key] = order_pricing.checkbox(body[key])
         if fsn.ENVIRONMENT_SETTING in body:
             body[fsn.ENVIRONMENT_SETTING] = fsn.validate_environment(body[fsn.ENVIRONMENT_SETTING])
-        if fsn.ALERT_SOUND_SETTING in body and (not isinstance(body[fsn.ALERT_SOUND_SETTING], str)
-                                                  or body[fsn.ALERT_SOUND_SETTING] not in fsn.ALERT_SOUNDS):
-            raise ValueError("Choose an available FSN notification sound.")
+        for key, choices, label in ((fsn.ALERT_SOUND_SETTING, fsn.ALERT_SOUNDS, "sound"),
+                                    (fsn.ALERT_VOLUME_SETTING, fsn.ALERT_VOLUMES, "volume")):
+            if key in body and (not isinstance(body[key], str) or body[key] not in choices):
+                raise ValueError(f"Choose an available FSN notification {label}.")
         if "tax_rate" in body:
             body["tax_rate"] = format(order_pricing.rate(body["tax_rate"], "Shop sales tax rate"), "f")
         if "credit_card_fee_rate" in body:

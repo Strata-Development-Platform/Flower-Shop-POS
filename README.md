@@ -4,7 +4,7 @@ Flower Shop POS is a browser-based sales and operations application for florists
 
 ## Install
 
-Download the clean ZIP from a successful [GitHub Actions build](https://github.com/Strata-Development-Platform/Flower-Shop-POS/actions), extract it, and install on Linux with Python 3.12 or newer:
+Download `flower-shop-pos.zip` from the matching build in [GitHub Releases](https://github.com/Strata-Development-Platform/Flower-Shop-POS/releases), extract it, and install on Linux with Python 3.12 or newer:
 
 ```sh
 ./install.sh ~/flower-shop-practice --mode sample

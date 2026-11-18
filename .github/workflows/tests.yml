@@ -2,6 +2,9 @@ name: Tests
 on:
   push:
   pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -20,34 +23,14 @@ jobs:
           node --check app/static/backup.js
           node --check app/static/terminal-print.js
   clean-distribution:
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
     needs: [test, windows-connector]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - uses: actions/download-artifact@v4
-        with:
-          name: flower-shop-pos-windows-print-connector
-          path: ${{ runner.temp }}
-      - name: Build clean distribution with the Windows print connector
-        run: |
-          python -m src.package_clean . "$RUNNER_TEMP/flower-shop-pos.zip" \
-            --build-revision "$GITHUB_SHA" \
-            --print-connector "$RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip"
-          python -m zipfile -t "$RUNNER_TEMP/flower-shop-pos.zip"
-          unzip -q "$RUNNER_TEMP/flower-shop-pos.zip" -d "$RUNNER_TEMP/unpacked"
-          "$RUNNER_TEMP/unpacked/install.sh" "$RUNNER_TEMP/practice" --mode sample
-          test -x "$RUNNER_TEMP/practice/run-pos"
-          test -x "$RUNNER_TEMP/practice/app/install.sh"
-          test "$(cat "$RUNNER_TEMP/practice/app/app/build-revision.txt")" = "$GITHUB_SHA"
-          cmp "$RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip" \
-            "$RUNNER_TEMP/practice/app/app/downloads/Flower-Shop-POS-Print-Connector.zip"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: flower-shop-pos-clean
-          path: ${{ runner.temp }}/flower-shop-pos.zip
+          persist-credentials: false
+      - uses: ./.github/actions/build-distribution
   windows-connector:
     runs-on: windows-latest
     steps:
@@ -55,15 +38,50 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
-      - name: Build Windows connector installer
-        shell: pwsh
+      - name: Verify native Windows connector build
         run: |
-          $staging = Join-Path $env:RUNNER_TEMP 'print-connector'
-          dotnet publish print-connector/FlowerShopPrintConnector.csproj -c Release -r win-x64 --self-contained true -o "$staging/app"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item print-connector/Install.cmd "$staging/Install.cmd"
-          Compress-Archive -Path "$staging/*" -DestinationPath "$env:RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip"
-      - uses: actions/upload-artifact@v4
+          dotnet publish print-connector/FlowerShopPrintConnector.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/print-connector"
+  publish-release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: [test, windows-connector]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: pos-release-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: flower-shop-pos-windows-print-connector
-          path: ${{ runner.temp }}/Flower-Shop-POS-Print-Connector.zip
+          persist-credentials: false
+      - uses: ./.github/actions/build-distribution
+      - name: Publish tested ZIPs to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="build-$GITHUB_SHA"
+          connector="$RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip"
+          distribution="$RUNNER_TEMP/flower-shop-pos.zip"
+          fields=isDraft,assets,url
+          if ! release=$(gh release view "$tag" --json "$fields" 2>/dev/null); then
+            gh release create "$tag" --target "$GITHUB_SHA" --draft --prerelease --latest=false \
+              --title "POS build ${GITHUB_SHA:0:12}" \
+              --notes "Verified build from commit $GITHUB_SHA. Download the Windows connector or the clean Linux POS package, which includes the connector."
+            release=$(gh release view "$tag" --json "$fields")
+          fi
+          if jq -e '.isDraft' <<< "$release" >/dev/null; then
+            gh release upload "$tag" "$connector" "$distribution" --clobber
+            release=$(gh release view "$tag" --json "$fields")
+            jq -e --argjson connector_size "$(stat -c %s "$connector")" \
+              --argjson distribution_size "$(stat -c %s "$distribution")" '
+              any(.assets[]; .name == "Flower-Shop-POS-Print-Connector.zip" and .size == $connector_size) and
+              any(.assets[]; .name == "flower-shop-pos.zip" and .size == $distribution_size)
+            ' <<< "$release" >/dev/null
+            gh release edit "$tag" --draft=false --latest=false
+          fi
+          release=$(gh release view "$tag" --json "$fields")
+          jq -e '.isDraft == false and
+            any(.assets[]; .name == "Flower-Shop-POS-Print-Connector.zip" and .size > 0) and
+            any(.assets[]; .name == "flower-shop-pos.zip" and .size > 0)' <<< "$release" >/dev/null
+          printf 'Published [%s](%s) with both installer ZIPs.\n' "$tag" "$(jq -r '.url' <<< "$release")" >> "$GITHUB_STEP_SUMMARY"

@@ -119,7 +119,7 @@ SMTP is used for account statement email. Configure credentials privately and us
 
 ### Flower Shop Network connection
 
-Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Choose Chime, Bell, Urgent, or Silent for notifications. Use **Play preview** to hear the selected sound before saving it.
+Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Choose Chime, Bell, Urgent, or Silent for notifications. **Notification volume** offers **Standard** and **Loud (2× signal)**. Loud is the default. Use **Play preview** to hear the selected tone and volume before saving.
 
 Set `POS_FSN_DEVELOPMENT_API_TOKEN` for Development or `POS_FSN_PRODUCTION_API_TOKEN` for Production on the POS server. Existing deployments can continue to use `POS_FSN_API_TOKEN` for the environment set by `POS_FSN_ENVIRONMENT`, which defaults to Development. The server uses that credential only for its configured environment. Select **Use server default** to follow `POS_FSN_ENVIRONMENT`.
 

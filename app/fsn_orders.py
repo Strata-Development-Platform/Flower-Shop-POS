@@ -465,6 +465,7 @@ def install(pos):
             return response
         with closing(pos.get_db()) as db:
             response["alert_sound"] = fsn.alert_sound(db)
+            response["alert_volume"] = fsn.alert_volume(db)
             summary = db.execute("SELECT last_check,error FROM fsn_worker WHERE environment=?", (environment,)).fetchone()
             response["last_check"] = summary["last_check"] if summary else None
             response["error"] = summary["error"] if summary else None

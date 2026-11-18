@@ -4332,7 +4332,8 @@ async function renderSettings() {
   const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
   const sectionKeys = new Set([...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
-    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "fsn_enabled", "fsn_environment", "fsn_alert_sound"]);
+    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "fsn_enabled", "fsn_environment",
+    "fsn_alert_sound", "fsn_alert_volume"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
   const hasSmtpPassword = byKey.smtp_password_configured?.value === "1";
@@ -4572,6 +4573,7 @@ async function renderWireServices() {
           <option value="production">Production</option>
         </select></label>
         <label>Notification sound <select id="fsn-sound" disabled></select></label>
+        <label>Notification volume <select id="fsn-volume" disabled></select></label>
         <button id="fsn-sound-preview" type="button" class="secondary" disabled>Play preview</button>
         <button id="fsn-save" type="submit" disabled>Save FSN settings</button>
         <button id="fsn-test" type="button" disabled>Test FSN connection</button>
@@ -4600,6 +4602,7 @@ async function renderWireServices() {
 async function bindFsnConnection() {
   const form = $("#fsn-settings"), enabled = $("#fsn-enabled"), environment = $("#fsn-environment");
   const sound = $("#fsn-sound"), preview = $("#fsn-sound-preview");
+  const alertVolume = $("#fsn-volume");
   const save = $("#fsn-save"), status = $("#fsn-status"), test = $("#fsn-test");
   const tokenForm = $("#fsn-token-form"), username = $("#fsn-username"), password = $("#fsn-password");
   const getToken = $("#fsn-get-token"), inbox = $("#fsn-inbox"), check = $("#fsn-check-inbox"), orders = $("#fsn-orders");
@@ -4609,7 +4612,7 @@ async function bindFsnConnection() {
   function updateControls() {
     const unchanged = enabled.checked === settings.enabled && environment.value === settings.environment_override;
     const ready = settings.enabled && unchanged && !!settings.environment;
-    enabled.disabled = environment.disabled = sound.disabled = save.disabled = busy;
+    enabled.disabled = environment.disabled = sound.disabled = alertVolume.disabled = save.disabled = busy;
     preview.disabled = busy || sound.value === "silent" || typeof previewFsnSound !== "function";
     username.disabled = password.disabled = getToken.disabled = busy || !ready;
     test.disabled = busy || !ready || !settings.configured;
@@ -4622,6 +4625,8 @@ async function bindFsnConnection() {
     environment.value = settings.environment_override;
     sound.replaceChildren(...Object.entries(settings.alert_sounds).map(([value, name]) => new Option(name, value)));
     sound.value = settings.alert_sound;
+    alertVolume.replaceChildren(...Object.entries(settings.alert_volumes).map(([value, name]) => new Option(name, value)));
+    alertVolume.value = settings.alert_volume;
     const connection = settings.configured ? `FSN ${names[settings.environment]} token configured.` : settings.message;
     status.textContent = settings.enabled ? connection : `Flower Shop Network is off. ${connection}`;
     updateControls();
@@ -4654,11 +4659,12 @@ async function bindFsnConnection() {
     updateControls();
   };
   sound.onchange = updateControls;
-  preview.onclick = () => previewFsnSound(sound.value);
+  preview.onclick = () => previewFsnSound(sound.value, alertVolume.value);
   form.onsubmit = event => {
     event.preventDefault();
     return run("Saving FSN settings…", async () => {
-      const changes = {fsn_enabled: enabled.checked ? "1" : "0", fsn_environment: environment.value, fsn_alert_sound: sound.value};
+      const changes = {fsn_enabled: enabled.checked ? "1" : "0", fsn_environment: environment.value,
+        fsn_alert_sound: sound.value, fsn_alert_volume: alertVolume.value};
       await jpost("/api/settings", changes);
       orders.replaceChildren();
       settings = await jget("/api/settings/fsn");

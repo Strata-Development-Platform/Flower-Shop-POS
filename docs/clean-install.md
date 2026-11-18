@@ -14,7 +14,7 @@ Use Linux with Python 3.12 or newer, the Python `venv` module, and an unprivileg
 
 ### Install and start
 
-Download and extract the clean ZIP from a successful repository build. From the extracted directory, run:
+Download and extract `flower-shop-pos.zip` from the matching [GitHub Release](https://github.com/Strata-Development-Platform/Flower-Shop-POS/releases). From the extracted directory, run:
 
 ```sh
 ./install.sh /srv/flower-pos/practice --mode sample
@@ -23,7 +23,7 @@ Download and extract the clean ZIP from a successful repository build. From the 
 
 If your ZIP extractor drops executable permissions, run `sh ./install.sh /srv/flower-pos/practice --mode sample`.
 
-The installation destination must be new and its parent must exist. The installer creates a virtual environment, installs the pinned dependencies, initializes SQLite, and creates a private session key. For offline installation, pass `--wheelhouse /path/to/wheels` with the matching dependencies for your server. The GitHub Actions distribution includes the Windows installer for **Settings → Printing**. To add it to a source-only install or supply a specific build, pass `--print-connector /path/to/Flower-Shop-POS-Print-Connector.zip`. For a repeatable restart, run the same `run-pos` command against the same volume.
+The installation destination must be new and its parent must exist. The installer creates a virtual environment, installs the pinned dependencies, initializes SQLite, and creates a private session key. For offline installation, pass `--wheelhouse /path/to/wheels` with the matching dependencies for your server. The release ZIP includes the Windows installer for **Settings → Printing**. To add it to a source-only install or supply a specific build, pass `--print-connector /path/to/Flower-Shop-POS-Print-Connector.zip`. For a repeatable restart, run the same `run-pos` command against the same volume.
 
 In clean or sample mode, open `/setup/network`. Use `admin` and the temporary password in `data/initial-password`. Choose the network mode, sign in, and set your permanent password. The app removes the temporary password file after rotation. Use HTTP only on the intended local network during private testing.
 
@@ -57,4 +57,4 @@ After the upgrade, open **Administration → Settings** and compare **Running bu
 
 ## Clean package and printing
 
-From a reviewed checkout, run `python3 -m src.package_clean . /tmp/flower-shop-pos.zip`. The explicit source list omits private archives, runtime databases and credentials. GitHub Actions scans the source and bundles the Windows installer from the same build. See [Windows terminal printing](terminal-printing.md) to build and stage the optional Windows installer.
+From a reviewed checkout, run `python3 -m src.package_clean . /tmp/flower-shop-pos.zip`. The explicit source list omits private archives, runtime databases and credentials. After a successful test run and sample install on `main`, GitHub Actions publishes both ZIPs in a build prerelease tagged with the full commit SHA. Run the **Tests** workflow on `main` to retry publishing a build. See [Windows terminal printing](terminal-printing.md) to build and stage the optional Windows installer.
