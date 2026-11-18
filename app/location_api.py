@@ -6,15 +6,17 @@ import json
 import re
 import sqlite3
 
-from fastapi import HTTPException, Request
+from fastapi import Request
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from . import local_time, order_refunds
+    from .request_payloads import STANDARD_JSON_LIMIT, json_object
     from . import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
 else:
     import local_time
+    from request_payloads import STANDARD_JSON_LIMIT, json_object
     import order_refunds
     import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
 
@@ -33,13 +35,7 @@ def install(pos):
         return staff.CURRENT.get()
 
     async def data(request):
-        try:
-            body = await request.json()
-        except ValueError:
-            raise HTTPException(400, "Send a valid JSON object.") from None
-        if not isinstance(body, dict):
-            raise HTTPException(400, "Send an object.")
-        return body
+        return await json_object(request, STANDARD_JSON_LIMIT)
 
     @app.get("/api/staff/session")
     async def staff_session_info(request: Request):

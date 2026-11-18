@@ -10,8 +10,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from .request_payloads import STANDARD_JSON_LIMIT, json_object
     from . import customer_accounts, financials, imported_payments, historical_review, staff
 else:
+    from request_payloads import STANDARD_JSON_LIMIT, json_object
     import customer_accounts, financials, imported_payments, historical_review, staff
 
 
@@ -125,10 +127,5 @@ def install(pos):
     async def save_reconciliation_decision(eid: int, request: Request):
         if denied := await pos.guard(request):
             return denied
-        try:
-            body = await request.json()
-        except ValueError:
-            body = None
-        if not isinstance(body, dict):
-            return JSONResponse({"error": "Enter a reconciliation decision."}, 400)
+        body = await json_object(request, STANDARD_JSON_LIMIT)
         return await run_in_threadpool(save_decision, pos, eid, body)

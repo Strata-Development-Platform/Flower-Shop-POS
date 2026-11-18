@@ -92,7 +92,7 @@ def initialize(con):
         "is_draft": "INTEGER NOT NULL DEFAULT 0", "design_notes": "TEXT", "photo_refs": "TEXT",
         "house_account_due_date": "TEXT", "estimated_round_trip_miles": "REAL",
         "address_validated": "INTEGER NOT NULL DEFAULT 0", "pickup_time": "TEXT",
-        "email_receipt_queued": "INTEGER NOT NULL DEFAULT 0",
+        "email_receipt_queued": "INTEGER NOT NULL DEFAULT 0", "credit_memo_note": "TEXT",
     }.items():
         if column not in columns:
             con.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
@@ -104,6 +104,7 @@ def initialize(con):
     con.execute("""CREATE INDEX IF NOT EXISTS idx_orders_reference_sort ON orders(
         CAST(substr(increment_id,1,11) AS INTEGER) DESC, entity_id DESC)""")
     con.execute("CREATE INDEX IF NOT EXISTS idx_orders_reference_lookup ON orders(increment_id)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_catalog_name_sku ON catalog(name COLLATE NOCASE, sku)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_invoice_collections_order ON invoice_collections(entity_id)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_invoice_adjustments_order ON invoice_adjustments(entity_id)")
     order_refunds.migrate(con)
