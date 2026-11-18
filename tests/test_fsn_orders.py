@@ -128,6 +128,8 @@ class FsnOrdersTest(unittest.TestCase):
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_volume": "standard"})
         self.assertEqual(self.pos.get(self.owner, route)["alert_volume"], "standard")
         self.assertEqual(self.inbox()["alert_volume"], "standard")
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": "shop-alarm", "fsn_alert_volume": "maximum"})
+        self.assertEqual((self.inbox()["alert_sound"], self.inbox()["alert_volume"]), ("shop-alarm", "maximum"))
 
     def test_approval_alerts_create_one_order_and_delivery_sync_survives_lost_response(self):
         self.queue["4100"] = incoming("4100")

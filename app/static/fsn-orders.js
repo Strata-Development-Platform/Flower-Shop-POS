@@ -4,7 +4,10 @@
 let fsnAlertState = null;
 let fsnAudio = null;
 let fsnPollRunning = false;
-const FSN_TONES = {chime: [660, 880], bell: [784, 523], urgent: [880, 1047, 880], silent: []};
+const FSN_TONES = {chime: [660, 880], bell: [784, 523], urgent: [880, 1047, 880],
+  "shop-bell": [1568, 2093, 1568, 2093, 1568, 2093],
+  "shop-alarm": [740, 1480, 740, 1480, 740, 1480], silent: []};
+const FSN_GAIN = {standard: .11, loud: .44, maximum: .8};
 
 function wireMoney(cents, currency) {
   if (cents == null) return "—";
@@ -15,17 +18,22 @@ function wireMoney(cents, currency) {
 function playFsnTone(sound, alertVolume = "loud") {
   if (fsnAudio?.state !== "running") return;
   const start = fsnAudio.currentTime;
+  const shop = sound === "shop-bell" || sound === "shop-alarm";
+  const step = shop ? .52 : .19, duration = shop ? .43 : .17;
+  const peak = FSN_GAIN[alertVolume] ?? FSN_GAIN.loud;
   for (const [index, frequency] of (FSN_TONES[sound] ?? FSN_TONES.chime).entries()) {
-    const time = start + index * 0.19;
+    const time = start + index * step;
     const tone = fsnAudio.createOscillator();
     const volume = fsnAudio.createGain();
     tone.frequency.value = frequency;
+    tone.type = shop ? "square" : "sine";
     volume.gain.setValueAtTime(.001, time);
-    volume.gain.exponentialRampToValueAtTime(alertVolume === "standard" ? .11 : .22, time + .02);
-    volume.gain.exponentialRampToValueAtTime(.001, time + .16);
+    volume.gain.exponentialRampToValueAtTime(peak, time + .02);
+    if (shop) volume.gain.setValueAtTime(peak, time + duration - .07);
+    volume.gain.exponentialRampToValueAtTime(.001, time + duration - .01);
     tone.connect(volume).connect(fsnAudio.destination);
     tone.start(time);
-    tone.stop(time + .17);
+    tone.stop(time + duration);
   }
 }
 

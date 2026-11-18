@@ -34,6 +34,88 @@ function loadApp() {
   return {context, view, fsnControls};
 }
 
+test("checkout requires a payment choice and preserves it without a payment amount", () => {
+  const {context} = loadApp();
+  const nodes = new Map(Object.entries({
+    "#f-fulfillment": {value: "Taken"}, "#p-method": {value: ""}, "#p-amount": {value: ""},
+    "#f-suffix": {value: ""}, "#f-delivery": {value: "0"}, "#f-wireoutfee": {value: ""},
+    "#f-tip": {value: ""}, "#checkout-blocker": {}, "#save-order": {}, "#nc-name": {value: "Buyer"},
+  }));
+  context.document.querySelector = selector => nodes.get(selector) || null;
+  context.deliveryApproved = () => true;
+  context.setOrderSaveDisabled(false);
+  assert.equal(nodes.get("#save-order").disabled, true);
+  assert.match(nodes.get("#checkout-blocker").textContent, /Select a payment type/);
+  nodes.get("#p-method").value = "cash";
+  context.setOrderSaveDisabled(false);
+  assert.equal(nodes.get("#save-order").disabled, false);
+  const inputs = context.orderPriceInputs();
+  assert.equal(inputs.payment_method, "cash");
+  assert.equal(inputs.payment, null);
+  nodes.get("#p-method").value = "house_account";
+  const house = context.orderPriceInputs();
+  assert.equal(house.charge_to_house_account, true);
+  assert.equal(house.payment_method, "house_account");
+  assert.equal(house.payment, null);
+  assert.match(source, /id="p-method" required><option value="" selected disabled>Select payment type/);
+});
+
+test("Wire-Out delivery and service fees are editable and FSN total includes product delivery and tax", () => {
+  const {context} = loadApp();
+  const nodes = new Map(Object.entries({
+    "#f-fulfillment": {value: "Wire Out"}, "#p-method": {value: "cash"}, "#p-amount": {value: ""},
+    "#f-suffix": {value: "Wire Out"}, "#f-delivery": {value: "15", readOnly: true},
+    "#f-wireoutfee": {value: "9"}, "#f-tip": {value: "2"}, "#intake-wire-charge": {},
+    "#intake-delivery-charge": {}, "#delivery-charge-label": {}, "#wire-charge-help": {},
+  }));
+  context.document.querySelector = selector => nodes.get(selector) || null;
+  context.syncFulfillmentCharges("Wire Out");
+  assert.equal(nodes.get("#intake-delivery-charge").hidden, false);
+  assert.equal(nodes.get("#intake-wire-charge").hidden, false);
+  assert.equal(nodes.get("#f-delivery").readOnly, false);
+  assert.match(nodes.get("#delivery-charge-label").textContent, /Wire-Out/);
+  vm.runInContext('orderQuote = {subtotal: 56, discount: 6, tax: 4.13}', context);
+  assert.equal(context.wireOutRelayAmount(), 69.13);
+  assert.equal(context.orderPriceInputs().wire_out_fee, "9");
+  nodes.get("#f-fulfillment").value = "Pickup";
+  context.syncFulfillmentCharges("Pickup");
+  assert.equal(nodes.get("#f-delivery").value, "0");
+  assert.equal(context.orderPriceInputs().wire_out_fee, "0");
+});
+
+test("ticket payment correction requires an explicit type and reason and refreshes after saving", async () => {
+  const {context} = loadApp();
+  let closeHandler, posted, refreshed = false;
+  const status = {}, close = {}, help = {}, picker = {value: "", focus() {}}, reason = {value: ""};
+  const form = {elements: {method: picker, reason}, reportValidity: () => Boolean(picker.value && reason.value.trim()),
+    querySelector: () => status, querySelectorAll: () => [picker, reason, close]};
+  const dialog = {isConnected: false, setAttribute() {}, showModal() {},
+    querySelector(selector) { return selector === "form" ? form : selector === "[data-close]" ? close : selector === "[data-house-help]" ? help : status; },
+    addEventListener(name, callback) { if (name === "close") closeHandler = callback; },
+    close() { closeHandler(); }, remove() { this.isConnected = false; }};
+  context.document.createElement = () => dialog;
+  context.document.getElementById = () => null;
+  context.document.body = {append() { dialog.isConnected = true; }};
+  context.jget = async () => ({method: "recorded", digest: "current-ticket", has_payment: true,
+    types: {rows: [{code: "cash", name: "Cash"}, {code: "check", name: "Check"}]}});
+  context.jpost = async (url, body) => { posted = {url, body}; return {ok: true}; };
+  context.toast = () => {};
+  await context.openPaymentTypeCorrection(72, async () => { refreshed = true; });
+  assert.equal(picker.value, "");
+  await form.onsubmit({preventDefault() {}});
+  assert.equal(posted, undefined);
+  picker.value = "check";
+  reason.value = "Corrected register entry";
+  await form.onsubmit({preventDefault() {}});
+  assert.equal(posted.url, "/api/order/72/payment-type");
+  assert.equal(posted.body.method, "check");
+  assert.equal(posted.body.digest, "current-ticket");
+  assert.equal(posted.body.reason, reason.value);
+  assert.equal("amount" in posted.body, false);
+  assert.equal(dialog.isConnected, false);
+  assert.equal(refreshed, true);
+});
+
 test("single email review sends only to the last previewed recipient", async () => {
   const {context} = loadApp();
   const fields = new Map();
@@ -155,8 +237,8 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   assert.equal(fsnControls.get("#fsn-check-inbox").disabled, true);
 });
 
-test("loud FSN notifications double the existing gain and preserve the tone", async () => {
-  const peaks = [], frequencies = [];
+test("FSN loud and maximum alerts increase gain and busy-shop alarms last longer", async () => {
+  const peaks = [], frequencies = [], stops = [], shapes = [];
   const context = vm.createContext({
     $: () => ({}), $$: () => [],
     AudioContext: class {
@@ -164,7 +246,7 @@ test("loud FSN notifications double the existing gain and preserve the tone", as
       state = "running";
       async resume() {}
       createOscillator() {
-        const oscillator = {frequency: {}, connect: node => node, start() { frequencies.push(this.frequency.value); }, stop() {}};
+        const oscillator = {frequency: {}, connect: node => node, start() { frequencies.push(this.frequency.value); shapes.push(this.type); }, stop(time) { stops.push(time); }};
         return oscillator;
       }
       createGain() {
@@ -179,7 +261,12 @@ test("loud FSN notifications double the existing gain and preserve the tone", as
   await context.previewFsnSound("bell", "loud");
   await context.previewFsnSound("silent", "loud");
   assert.deepEqual(frequencies, [784, 523, 784, 523]);
-  assert.deepEqual(peaks, [.11, .11, .22, .22]);
+  assert.deepEqual(peaks, [.11, .11, .44, .44]);
+  await context.previewFsnSound("shop-alarm", "maximum");
+  assert.equal(peaks.filter(value => value === .8).length, 6);
+  assert.deepEqual(shapes.slice(-6), Array(6).fill("square"));
+  assert.ok(stops.at(-1) > 3);
+  assert.ok(Math.max(...peaks) < 1);
 });
 
 test("the Wire Services menu tracks enabled providers", () => {

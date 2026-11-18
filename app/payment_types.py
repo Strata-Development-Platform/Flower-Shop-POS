@@ -111,6 +111,29 @@ def validate_tender(db, code):
         raise ValueError("Choose an available payment type.")
 
 
+def checkout_method(db, body, *, required=False):
+    payment = body.get("payment")
+    method = tender_code(payment.get("method")) if isinstance(payment, dict) else None
+    selected = tender_code(body.get("payment_method"))
+    if method and selected and method != selected:
+        raise ValueError("Choose the same payment type for the order and payment.")
+    method = method or selected
+    if body.get("charge_to_house_account"):
+        if method not in (None, HOUSE):
+            raise ValueError("Choose House Account when charging a customer account.")
+        return HOUSE
+    if method is None and not required and payment is None:
+        return None  # Totals can be previewed before making a payment choice.
+    if method is None:
+        raise ValueError("Select a payment type before completing the order.")
+    if method == HOUSE:
+        raise ValueError("Use Charge to House Account to bill a customer account.")
+    if method not in STANDARD and not db.execute(
+            "SELECT 1 FROM payment_types WHERE code=? AND active", (method,)).fetchone():
+        raise ValueError("Select an available payment type before completing the order.")
+    return method
+
+
 def label(db, code):
     if code is None:
         return None
