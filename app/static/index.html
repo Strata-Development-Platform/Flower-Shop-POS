@@ -21,7 +21,6 @@
           <span>Daily work</span>
           <button class="tab active" data-tab="today" aria-current="page"><span aria-hidden="true">▦</span> Today</button>
           <button class="tab" data-tab="orders"><span aria-hidden="true">▤</span> Orders</button>
-          <button class="tab nav-child" id="fsn-order-nav" data-tab="fsn-orders" hidden>FSN orders</button>
           <button class="tab nav-child" data-tab="production">Production</button>
           <button class="tab" data-tab="deliveries"><span aria-hidden="true">➝</span> Deliveries</button>
           <button class="tab" data-tab="delivery-history">Delivery Log</button>
@@ -39,13 +38,17 @@
           <button class="tab nav-child" data-tab="collections">Collect account payment</button>
           <button class="tab nav-child" data-tab="branch-closeout">Branch collections</button>
         </div>
+        <details id="nav-wire-services" class="nav-group" hidden>
+          <summary class="tab nav-disclosure">Wire Services<i aria-hidden="true"></i></summary>
+          <button class="tab nav-child" data-wire-provider="fsn" data-tab="fsn-orders" hidden>Flower Shop Network</button>
+        </details>
         <div id="nav-admin" class="nav-group" hidden>
           <button id="admin-toggle" class="tab nav-disclosure" type="button" aria-expanded="false" aria-controls="admin-options">
             Administration<i aria-hidden="true"></i>
           </button>
           <div id="admin-options" class="nav-group" hidden>
             <button class="tab nav-child" data-tab="settings">Settings</button>
-            <button class="tab nav-child" data-tab="wire-services">Wire Services</button>
+            <button class="tab nav-child" data-tab="wire-services">Wire Service settings</button>
             <button class="tab nav-child" data-tab="staff-admin">Staff &amp; locations</button>
             <button class="tab nav-child" data-tab="delivery-log-admin">Driver access &amp; locations</button>
             <button class="tab nav-child" data-tab="branch-settings">Location settings</button>

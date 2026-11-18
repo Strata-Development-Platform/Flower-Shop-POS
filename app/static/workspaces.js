@@ -4,12 +4,14 @@
 const WORKSPACES = {
   today: ["garden", "Daily work", "Today"],
   orders: ["garden", "Daily work", "Orders"],
-  "fsn-orders": ["garden", "Daily work", "FSN orders"],
+  "fsn-orders": ["wire", "Wire Services", "Flower Shop Network"],
+  "fsn-florists": ["wire", "Wire Services", "Find florists"],
+  "fsn-history": ["wire", "Wire Services", "Order history"],
   standing: ["garden", "Daily work", "Standing orders"],
   customers: ["garden", "Shop", "Customers"],
   catalog: ["garden", "Shop", "Catalog"],
   settings: ["garden", "Administration", "Settings"],
-  "wire-services": ["garden", "Administration", "Wire Services"],
+  "wire-services": ["garden", "Administration", "Wire Service settings"],
   new: ["counter", "Counter", "Take Order"],
   deliveries: ["dispatch", "Deliveries", "Delivery board"],
   pipeline: ["events", "Events", "Pipeline"],
@@ -40,6 +42,7 @@ const WORKSPACES = {
   "timeclock-mine": ["timeclock", "Staff", "My Timeclock"],
 };
 const WORKSPACE_MENUS = {
+  wire: [["fsn-orders", "Inbox"], ["fsn-florists", "Find florists"], ["fsn-history", "Order history"]],
   counter: [["new", "Take Order"], ["orders", "Orders"], ["customers", "Customers"]],
   events: [["pipeline", "Pipeline"], ["proposals", "Proposals"], ["event-galleries", "Galleries"], ["event-calendar", "Calendar"]],
   ledger: [["ledger", "Daily review"], ["reports", "Reports"], ["ledger-tax", "Sales tax"],
@@ -96,7 +99,10 @@ function setWorkspace(tab, page = tab) {
   $("#page-name").textContent = label;
   const sidebarButtons = [...$$("#tabs [data-tab]")];
   const sidebarTab = sidebarButtons.some(button => button.dataset.tab === tab) ? tab :
-    workspace === "events" ? "proposals" : workspace === "ledger" ? "ledger" : tab;
+    workspace === "events" ? "proposals" : workspace === "ledger" ? "ledger" :
+      workspace === "wire" ? "fsn-orders" : tab;
+  const wireMenu = $("#nav-wire-services");
+  if (workspace === "wire" && wireMenu) wireMenu.open = true;
   for (const button of sidebarButtons) {
     const active = button.dataset.tab === sidebarTab;
     button.classList.toggle("active", active);

@@ -4,6 +4,7 @@
 let fsnAlertState = null;
 let fsnAudio = null;
 let fsnPollRunning = false;
+const FSN_TONES = {chime: [660, 880], bell: [784, 523], urgent: [880, 1047, 880], silent: []};
 
 function wireMoney(cents, currency) {
   if (cents == null) return "—";
@@ -11,10 +12,10 @@ function wireMoney(cents, currency) {
     : (cents / 100).toFixed(2);
 }
 
-function playFsnAlert() {
-  if (!fsnAlertState?.alerts.length || fsnAudio?.state !== "running") return;
+function playFsnTone(sound) {
+  if (fsnAudio?.state !== "running") return;
   const start = fsnAudio.currentTime;
-  for (const [index, frequency] of [660, 880].entries()) {
+  for (const [index, frequency] of (FSN_TONES[sound] ?? FSN_TONES.chime).entries()) {
     const time = start + index * 0.19;
     const tone = fsnAudio.createOscillator();
     const volume = fsnAudio.createGain();
@@ -28,18 +29,28 @@ function playFsnAlert() {
   }
 }
 
+function playFsnAlert() {
+  if (fsnAlertState?.alerts.length) playFsnTone(fsnAlertState.alert_sound);
+}
+
+function updateFsnSoundButtons() {
+  const hide = fsnAudio?.state === "running" || fsnAlertState?.alert_sound === "silent";
+  for (const button of $$("#fsn-enable-sound, #fsn-inbox-sound")) button.hidden = hide;
+}
+
 async function enableFsnSound() {
   try {
     fsnAudio ||= new AudioContext();
     await fsnAudio.resume();
-    if (fsnAudio.state === "running") {
-      $("#fsn-enable-sound").hidden = true;
-      const inboxButton = $("#fsn-inbox-sound");
-      if (inboxButton) inboxButton.hidden = true;
-    }
+    updateFsnSoundButtons();
   } catch {
     toast("The browser could not enable the FSN alert sound.", false);
   }
+}
+
+async function previewFsnSound(sound) {
+  await enableFsnSound();
+  playFsnTone(sound);
 }
 
 function displayFsnAlerts(data) {
@@ -47,7 +58,11 @@ function displayFsnAlerts(data) {
     .map(row => row.order_id + ":" + row.revision));
   fsnAlertState = data;
   const banner = $("#fsn-order-alert");
-  $("#fsn-order-nav").hidden = !data.enabled;
+  const menu = $("#nav-wire-services");
+  menu.querySelector('[data-wire-provider="fsn"]').hidden = !data.enabled;
+  menu.hidden = !menu.querySelector("[data-wire-provider]:not([hidden])");
+  if (menu.hidden) menu.open = false;
+  updateFsnSoundButtons();
   banner.hidden = !data.alerts.length;
   const count = data.alerts.length;
   const message = count === 1 ? "1 FSN order is waiting for approval"
@@ -189,10 +204,11 @@ async function renderFsnOrders() {
   displayFsnAlerts(data);
   $("#view").innerHTML = `${pageHeading("FSN orders")}
     <div class="bar"><button class="secondary" id="fsn-inbox-refresh">Refresh inbox</button>
-      <button class="secondary" id="fsn-inbox-sound" ${fsnAudio?.state === "running" ? "hidden" : ""}>Enable alert sound</button>
+      <button class="secondary" id="fsn-inbox-sound">Enable alert sound</button>
       <span class="sub" id="fsn-inbox-check"></span></div><div id="fsn-inbox-body"></div>`;
   $("#fsn-inbox-refresh").onclick = () => renderFsnOrders().catch(error => toast(error.message, false));
   $("#fsn-inbox-sound").onclick = async () => { await enableFsnSound(); playFsnAlert(); };
+  updateFsnSoundButtons();
   showFsnRows($("#fsn-inbox-body"), data);
 }
 
@@ -257,4 +273,108 @@ async function renderWireLedger(environment = "production", page = 1) {
       }
     };
   }
+}
+
+function renderFsnFlorists() {
+  $("#view").innerHTML = `${pageHeading("Find FSN florists")}
+    <section class="panel">
+      <form id="fsn-florist-search" class="bar">
+        <label>City <input name="city" maxlength="100" autocomplete="off"></label>
+        <label>State or province <input name="state" maxlength="2" size="3" autocomplete="off"></label>
+        <label>ZIP or postal code <input name="postal" maxlength="10" size="10" autocomplete="off"></label>
+        <label>Order amount <input name="amount" type="number" min=".01" step=".01" inputmode="decimal"></label>
+        <button type="submit">Search florists</button>
+      </form>
+      <p class="sub">Enter a city and state or a ZIP or postal code. An order amount filters for eligible florists.</p>
+      <p id="fsn-florist-status" role="status"></p>
+      <div id="fsn-florist-results"></div>
+    </section>`;
+  const form = $("#fsn-florist-search"), button = form.querySelector("button");
+  const status = $("#fsn-florist-status"), results = $("#fsn-florist-results");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const values = Object.fromEntries(new FormData(form));
+    button.disabled = true;
+    status.textContent = "Searching Flower Shop Network…";
+    results.replaceChildren();
+    try {
+      const data = await jpost("/api/fsn/florists/search", values);
+      if (!form.isConnected) return;
+      const count = data.rows.length;
+      status.textContent = count ? (data.truncated ? "Showing the first " : "Found ") + count
+        + (count === 1 ? " florist." : " florists.") : "No florists matched.";
+      if (!count) return;
+      results.innerHTML = searchTable(["Florist", "Location", "Phone", "Network status"], data.rows.map(row => {
+        const phone = row.phoneNumber.replace(/[^\d]/g, "");
+        const place = [row.address, [row.city, row.state, row.zip].filter(Boolean).join(" ")].filter(Boolean);
+        return `<tr><td><strong>${esc(row.name || "Florist")}</strong><br>
+          <span class="sub">FSN #${esc(row.id)}${row.contact ? " · " + esc(row.contact) : ""}</span></td>
+          <td>${place.map(esc).join("<br>")}</td><td>${phone.length === 10 || phone.length === 11
+            ? `<a href="tel:${phone}">${esc(row.phoneNumber)}</a>` : esc(row.phoneNumber || "—")}</td>
+          <td>${row.blocked ? "Blocked" : row.preferred ? "Preferred" : "—"}</td></tr>`;
+      }).join(""));
+    } catch (error) {
+      if (form.isConnected) status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
+async function renderFsnHistory() {
+  $("#view").innerHTML = `${pageHeading("FSN order history")}
+    <section class="panel"><form id="fsn-history-search" class="bar">
+      <label>Find an order <input name="q" type="search" maxlength="120" placeholder="FSN #, POS ticket, sender or recipient"></label>
+      <button type="submit">Search history</button></form>
+      <p id="fsn-history-status" role="status"></p><div id="fsn-history-results"></div>
+      <div class="bar" id="fsn-history-pages" hidden>
+        <button type="button" id="fsn-history-prev">Previous</button><span id="fsn-history-page"></span>
+        <button type="button" id="fsn-history-next">Next</button></div></section>`;
+  const form = $("#fsn-history-search"), status = $("#fsn-history-status"), results = $("#fsn-history-results");
+  const previous = $("#fsn-history-prev"), next = $("#fsn-history-next"), pages = $("#fsn-history-pages");
+  let query = "", page = 1, request = 0;
+
+  async function load() {
+    const revision = ++request;
+    status.textContent = "Loading order history…";
+    pages.hidden = true;
+    previous.disabled = next.disabled = true;
+    results.replaceChildren();
+    try {
+      const data = await jget("/api/fsn/history?" + new URLSearchParams({q: query, page}));
+      if (!form.isConnected || revision !== request) return;
+      status.textContent = data.environment === "development" ? "Development test orders" : "";
+      if (!data.rows.length) {
+        results.textContent = "No FSN orders matched.";
+      } else {
+        results.innerHTML = searchTable(["FSN order", "POS ticket", "Sender", "Recipient", "Delivery date", "Status"], data.rows.map(row => {
+          const status = [row.source === "integration" ? FSN_ORDER_STATES[row.state] : row.pos_status,
+            row.confirmed_at ? "Delivery confirmed in FSN" : null].filter(Boolean).join(" · ");
+          return `<tr><td>${esc(row.order_id || "—")}</td><td>${row.entity_id && row.reference
+            ? `<button type="button" class="text-button" data-fsn-history-order="${row.entity_id}">${esc(row.reference)}</button>` : "—"}</td>
+            <td>${esc(row.sender || "—")}</td><td>${esc(row.recipient || "—")}</td>
+            <td>${esc(row.delivery_date || "—")}</td><td>${esc(status || "—")}</td></tr>`;
+        }).join(""));
+        for (const link of results.querySelectorAll("[data-fsn-history-order]")) {
+          link.onclick = () => openOrder(Number(link.dataset.fsnHistoryOrder));
+        }
+      }
+      $("#fsn-history-page").textContent = "Page " + data.page;
+      previous.disabled = data.page <= 1;
+      next.disabled = !data.has_more;
+      pages.hidden = previous.disabled && next.disabled;
+    } catch (error) {
+      if (form.isConnected && revision === request) status.textContent = error.message;
+    }
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    query = form.elements.q.value.trim();
+    page = 1;
+    void load();
+  };
+  previous.onclick = () => { page -= 1; void load(); };
+  next.onclick = () => { page += 1; void load(); };
+  await load();
 }

@@ -38,6 +38,8 @@ a { color:var(--acc2); }
 #tabs .nav-disclosure { width:100%; justify-content:space-between; border:1px solid #ffffff29; font-weight:700; }
 .nav-disclosure i { display:block; flex:none; width:.55rem; height:.55rem; margin-inline:.15rem; border-inline-end:2px solid; border-block-end:2px solid; transform:rotate(45deg) translateY(-.15rem); }
 .nav-disclosure[aria-expanded="true"] i { transform:rotate(225deg) translate(-.1rem,-.1rem); }
+#nav-wire-services[open] > summary i { transform:rotate(225deg) translate(-.1rem,-.1rem); }
+#nav-wire-services > button { width:100%; margin-top:.24rem; }
 .sidebar > form { margin-top:auto; }
 #logout { color:var(--nav-fg); text-decoration:none; margin-top:auto; padding:.65rem; border-top:1px solid #ffffff29; font-size:.85rem; }
 #logout span { margin-right:.4rem; }

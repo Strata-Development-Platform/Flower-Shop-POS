@@ -16,6 +16,7 @@ app/demo.py
 app/financials.py
 app/fsn.py
 app/fsn_orders.py
+app/fsn_workspace.py
 app/google_keys.py
 app/historical_review.py
 app/imported_payments.py

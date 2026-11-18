@@ -41,7 +41,7 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import backup_api, backup_restore, build_revision, fsn_orders, wire_ledger
+    from . import backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, wire_ledger
 else:
     import auth_throttle
     import backup_api
@@ -60,6 +60,7 @@ else:
     import imported_payments
     import fsn
     import fsn_orders
+    import fsn_workspace
     import google_keys
     import network_access
     import order_designers
@@ -154,6 +155,7 @@ SETTING_DEFAULTS = {**CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ti
                     **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS,
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
                     fsn.SETTING: ("0", "Enable Flower Shop Network", "bool"),
+                    fsn.ALERT_SOUND_SETTING: (fsn.DEFAULT_ALERT_SOUND, "FSN notification sound", "text"),
                     fsn.ENVIRONMENT_SETTING: ("", "Flower Shop Network environment", "text")}
 
 _PRINT_VIEWS = ("invoice", "workorder", "ticket")
@@ -2214,6 +2216,9 @@ async def api_settings_set(request: Request):
                 body[key] = order_pricing.checkbox(body[key])
         if fsn.ENVIRONMENT_SETTING in body:
             body[fsn.ENVIRONMENT_SETTING] = fsn.validate_environment(body[fsn.ENVIRONMENT_SETTING])
+        if fsn.ALERT_SOUND_SETTING in body and (not isinstance(body[fsn.ALERT_SOUND_SETTING], str)
+                                                  or body[fsn.ALERT_SOUND_SETTING] not in fsn.ALERT_SOUNDS):
+            raise ValueError("Choose an available FSN notification sound.")
         if "tax_rate" in body:
             body["tax_rate"] = format(order_pricing.rate(body["tax_rate"], "Shop sales tax rate"), "f")
         if "credit_card_fee_rate" in body:
@@ -4470,6 +4475,7 @@ timeclock_api.install(sys.modules[__name__])
 
 fsn.install(sys.modules[__name__])
 fsn_orders.install(sys.modules[__name__])
+fsn_workspace.install(sys.modules[__name__])
 wire_ledger.install(sys.modules[__name__])
 
 statement_email.install(sys.modules[__name__])

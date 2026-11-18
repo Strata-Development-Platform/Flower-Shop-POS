@@ -24,6 +24,9 @@ else:
 
 SETTING = "fsn_enabled"
 ENVIRONMENT_SETTING = "fsn_environment"
+ALERT_SOUND_SETTING = "fsn_alert_sound"
+ALERT_SOUNDS = {"chime": "Chime", "bell": "Bell", "urgent": "Urgent", "silent": "Silent"}
+DEFAULT_ALERT_SOUND = "chime"
 HOSTS = {"development": "dev-api.flowershopnetwork.com", "production": "api.flowershopnetwork.com"}
 TOKEN_CHECK = "API/Token.apiCheck"
 TOKEN_ISSUE = "API/ForeignSystem.apiGetPosToken"
@@ -50,6 +53,11 @@ def enabled(get_db):
     with closing(get_db()) as con:
         row = con.execute("SELECT value FROM settings WHERE key=?", (SETTING,)).fetchone()
     return row is not None and row[0] == "1"
+
+
+def alert_sound(db):
+    row = db.execute("SELECT value FROM settings WHERE key=?", (ALERT_SOUND_SETTING,)).fetchone()
+    return row[0] if row and row[0] in ALERT_SOUNDS else DEFAULT_ALERT_SOUND
 
 
 def server_environment():
@@ -209,6 +217,8 @@ def install(pos):
         environment = override or server_environment()
         result = {"enabled": enabled(pos.get_db), "environment_override": override,
                   "environment": environment if environment in HOSTS else None}
+        with closing(pos.get_db()) as db:
+            result.update(alert_sound=alert_sound(db), alert_sounds=ALERT_SOUNDS)
         try:
             token_for_environment(environment)
         except ConfigurationError as exc:

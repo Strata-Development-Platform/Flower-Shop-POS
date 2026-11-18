@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import test_locations
-from app import fsn, fsn_orders, financials
+from app import fsn, fsn_orders, fsn_workspace, financials
 
 
 def incoming(order_id, **fields):
@@ -74,6 +74,54 @@ class FsnOrdersTest(unittest.TestCase):
         row = next(row for row in self.inbox()["rows"] if row["order_id"] == key)
         return self.pos.post(self.owner, f"/api/fsn/inbox/{key}/decision",
                              {"environment": "production", "revision": row["revision"], "action": action, **fields}, status)
+
+    def test_directory_search_uses_the_configured_fsn_network(self):
+        route = "/api/fsn/florists/search"
+        self.pos.post(self.owner, route, {"city": "Orangeburg"}, 400)
+        self.pos.post(self.owner, route, {"postal": "not a postal code"}, 400)
+        self.assertEqual(self.calls, [])
+        florist = {"id": 123, "name": "Sample Florist", "city": "Halifax", "state": "NS", "zip": "B3H 2Y9",
+                   "contact": "Operations", "phoneNumber": "9025550100", "blocked": False,
+                   "preferred": True, "other": "not shown"}
+        with patch.object(fsn, "call_fsn", return_value={"searchResult": [florist, {"name": "invalid result"}]}) as request:
+            result = self.pos.post(self.owner, route, {"postal": "b3h 2y9", "amount": "75.5"})
+        request.assert_called_once_with("production", fsn_workspace.FIND_FLORISTS,
+                                        {"zip": "B3H", "orderAmount": "75.50", "__token": "fixture-production-token"})
+        self.assertEqual(result["rows"], [{"id": "123", "name": "Sample Florist", "city": "Halifax", "state": "NS",
+                                           "zip": "B3H 2Y9", "contact": "Operations", "phoneNumber": "9025550100",
+                                           "address": "", "blocked": False, "preferred": True}])
+        self.pos.post(self.owner, "/api/settings", {"fsn_enabled": False})
+        self.pos.post(self.owner, route, {"city": "Orangeburg", "state": "SC"}, 409)
+
+    def test_provider_history_searches_local_and_archived_orders_in_scope(self):
+        self.queue["4400"] = incoming("4400")
+        self.discover()
+        self.decide("4400")
+        fsn_orders.tick(self.main)
+        with closing(self.main.get_rw()) as db, db:
+            db.executemany("""INSERT INTO orders(entity_id,increment_id,channel_suffix,fsn_number,
+                shipping_name,created_at,selling_location_id,source) VALUES (?,?,?,?,?,?,?,'archive')""", (
+                (101, "100001-FSN-Web", "FSN-Web", "200001", "Émilie Sample", "2025-01-01", 1),
+                (102, "100002-FSN-In", "FSN-In", "200002", "Other location", "2025-01-01", self.pos.branch),
+                (103, "100003", None, None, "Ordinary customer", "2025-01-01", 1),
+            ))
+        entry = "/api/fsn/history"
+        rows = self.pos.get(self.owner, entry)["rows"]
+        self.assertEqual([row["order_id"] for row in rows], ["4400", "200001"])
+        self.assertEqual(self.pos.get(self.owner, entry + "?q=sample+recipient")["rows"][0]["order_id"], "4400")
+        self.assertEqual(self.pos.get(self.owner, entry + "?q=%C3%A9MILIE")["rows"][0]["reference"], "100001-FSN-Web")
+        self.assertEqual(self.pos.get(self.owner, entry + "?q=200002")["rows"], [])
+        self.pos.post(self.owner, "/api/settings", {"fsn_environment": "development"})
+        self.assertEqual(self.pos.get(self.owner, entry)["rows"], [])
+
+    def test_saved_notification_sound_is_applied_to_the_inbox(self):
+        route = "/api/settings/fsn"
+        self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "chime")
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": "unknown"}, 400)
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": ["urgent"]}, 400)
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": "urgent"})
+        self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "urgent")
+        self.assertEqual(self.pos.get(self.owner, "/api/fsn/inbox?alerts=1")["alert_sound"], "urgent")
 
     def test_approval_alerts_create_one_order_and_delivery_sync_survives_lost_response(self):
         self.queue["4100"] = incoming("4100")
