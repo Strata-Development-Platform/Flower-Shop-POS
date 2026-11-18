@@ -108,6 +108,30 @@ class FinanceTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "House Account Charges"):
             import_verified_invoice_tax.plan_reviews(ledger, payments_export)
 
+    def test_fsn_web_tax_uses_only_matching_archived_totals(self):
+        note = ("Captured amount of $129.47 online.\nOrder Totals\nEdit\nGrand Total $129.47 "
+                "Subtotal $111.00 Delivery Charge $10.00 Total Tax $8.47 (7%) $8.47 Cancel OK")
+        for eid in range(1, 9):
+            ref = f"{1000 + eid}-FSN-Web" if eid != 4 else "1004"
+            self.order(eid, increment_id=ref, tax=0 if eid == 7 else None, subtotal=111,
+                       delivery_charge=10, grand_total=129.47, base_grand_total=129.47)
+        self.db.executemany("INSERT INTO notes(entity_id,kind,text,source) VALUES(?,'Store Note',?,?)", [
+            (1, note, "archive"), (2, note.replace("$8.47", "$8.46"), "archive"),
+            (3, note, "clone"), (4, note, "archive"), (5, note, "archive"),
+            (6, note, "archive"), (6, note.replace("$129.47", "$128.47"), "archive"),
+            (7, note, "archive"), (8, note.replace("$111.00", "$112.00"), "archive"),
+        ])
+        self.export("1005-FSN-Web", "$129.47", "$0.00")
+        ledger = financials.OrderLedger(self.db)
+        self.assertEqual(ledger.entries[1]["tax_source"], "Captured FSN-Web order totals")
+        self.assertEqual(ledger.entries[5]["tax_source"], "Matching archive tax row")
+        self.assertNotIn("Invoice tax is unknown", ledger.entries[1]["flags"])
+        self.assertEqual([ledger.entries[eid]["tax"] for eid in range(1, 9)],
+                         [847, None, None, None, 0, None, 0, None])
+        self.assertEqual(financials.summarize(ledger.entries.values())["tax"], 847)
+        self.assertEqual(financials.OrderLedger(self.db, 1).entries[1]["tax"], 847)
+        self.assertIsNone(self.db.execute("SELECT tax FROM orders WHERE entity_id=1").fetchone()[0])
+
     def test_tax_from_exact_signed_adjustments_and_split_tender(self):
         for eid in range(1, 5):
             self.order(eid, tax=None, base_grand_total=100, total_paid=100)
