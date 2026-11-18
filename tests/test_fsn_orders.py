@@ -172,7 +172,7 @@ class FsnOrdersTest(unittest.TestCase):
                                      {"orderId": "4100", "send_email": "0", "deliveryDate": "20261118", "startTime": "1535"})])
         self.assertEqual(self.pos.get(self.owner, f"/api/order/{eid}")["fsn_delivery_status"], "Confirmed in FSN")
 
-    def test_rejection_resend_and_card_details_are_never_persisted(self):
+    def test_rejection_stays_in_history_and_card_details_are_never_persisted(self):
         order = incoming("4200", creditCard={"ccNumber": "fixture-sensitive", "vCode": "fixture-cvv"})
         self.queue["4200"] = order
         self.discover()
@@ -182,14 +182,39 @@ class FsnOrdersTest(unittest.TestCase):
         self.decide("4200", status=409)
         self.decide("4200", action="reject", reason="Outside the delivery area")
         fsn_orders.tick(self.main)
-        self.assertEqual(self.inbox()["rows"][0]["state"], "rejected")
         _, _, params = next(call for call in self.calls if call[1] == fsn_orders.REJECT)
         self.assertEqual(params["refuseReason"], "Outside the delivery area")
         self.assertTrue(params["refuseName"])
+        with closing(self.main.get_rw()) as db, db:
+            self.assertEqual(db.execute("SELECT count(*) FROM orders WHERE fsn_id='4200'").fetchone()[0], 0)
+            db.executemany("""INSERT INTO orders(entity_id,increment_id,channel_suffix,fsn_number,detail_status,
+                order_type,delivery_date,source) VALUES (?,?,?,?, 'Received','Phone / Delivery','2026-11-18','archive')""", (
+                (101, "500001-FSN-Web", "FSN-Web", "4200"),
+                (102, "500002-FSN-Test", "FSN-Test", "4200"),
+                (103, "500003-Wire Out", "Wire Out", "4200"),
+            ))
+        self.queue["4200"] = {**order, "contactMessage": "A later inbox snapshot"}
+        self.discover()
+        self.queue.clear()
         self.discover()
         self.queue["4200"] = order
         self.discover()
-        self.assertEqual(self.inbox()["alerts"], [{"order_id": "4200", "revision": 2}])
+        self.assertEqual(self.inbox()["alerts"], [])
+        self.assertEqual(self.inbox()["rows"], [])
+        history = self.pos.get(self.owner, "/api/fsn/history?q=4200")["rows"]
+        rejected = [row for row in history if row["state"] == "rejected"]
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual((rejected[0]["entity_id"], rejected[0]["reason"], rejected[0]["rejected_by"]),
+                         (None, params["refuseReason"], params["refuseName"]))
+        self.assertNotIn(101, {row["entity_id"] for row in history})
+        orders = self.pos.get(self.owner, "/api/orders?q=50000")
+        self.assertEqual(orders["total"], 2)
+        self.assertEqual({row["entity_id"] for row in orders["rows"]}, {102, 103})
+        cashier, _, _ = self.pos.add_staff("fsn-rejection-cashier", [(1, "sales")])
+        self.assertEqual(self.pos.get(cashier, "/api/search?q=500001-FSN-Web")["orders"], [])
+        self.pos.get(self.owner, "/api/order/101", 404)
+        self.assertNotIn(101, {row["entity_id"] for row in self.pos.get(self.owner, "/api/production")["rows"]})
+        self.assertNotIn(101, {row["entity_id"] for row in self.pos.get(self.owner, "/api/deliveries?date=2026-11-18&all=1")["rows"]})
 
     def test_changed_offer_requires_review_and_mobile_delivery_uses_only_delivery_fields(self):
         self.queue["4250"] = incoming("4250")

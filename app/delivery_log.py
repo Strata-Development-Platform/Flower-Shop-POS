@@ -185,6 +185,7 @@ def driver_stops(con, pos, driver_id, *, day=None, eid=None):
         LEFT JOIN delivery_log_paper paper ON paper.entity_id=o.entity_id
         LEFT JOIN staff_accounts a ON a.id=coalesce(paper.driver_id,p.driver_id,CASE WHEN d.outcome='delivered' THEN d.driver_id END)
         WHERE {condition} AND {pos.DELIVERY_TYPES_SQL} AND NOT o.is_draft
+        AND NOT {pos.fsn_orders.rejected_order('o')}
         AND lower(trim({pos.DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')
         AND NOT EXISTS (SELECT 1 FROM refunded_order_removals r WHERE r.entity_id=o.entity_id)""",
         (driver_id, eid if eid is not None else day)).fetchall()

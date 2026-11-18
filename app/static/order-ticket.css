@@ -8,6 +8,10 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .toolbar button { padding: 8px 16px; border: 0; border-radius: 6px; background: #28664f; color: white; font: inherit; cursor: pointer; }
 .toolbar button:disabled { opacity: .55; cursor: default; }
 .toolbar a { color: #245a48; }
+.ticket-confirm-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; }
+#ticket-print-confirmation { max-width: min(30rem, 90vw); border: 1px solid #a4b3aa; border-radius: .65rem; padding: 1.25rem; }
+#ticket-print-confirmation h2 { margin-top: 0; }
+#ticket-print-confirmation::backdrop { background: #172c2366; }
 #ticket-warning { flex: 0 0 100%; color: #922b17; }
 .print-fit-warning { display: none; }
 .sheet { position: relative; width: 14in; height: 8.5in; overflow: hidden; margin: 24px auto; background: white; color: black; box-shadow: 0 1px 8px #1b2f2633; }
@@ -55,7 +59,7 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .calibration .panel { outline: 1px dashed #777; outline-offset: -1px; }
 @media print {
   html, body { width: 14in; height: 8.5in; background: white; }
-  .toolbar { display: none; }
+  .toolbar, #ticket-print-confirmation { display: none; }
   .sheet { margin: 0; box-shadow: none; break-inside: avoid; }
   .ticket-overflow .sheet { display: none; }
   .ticket-overflow .print-fit-warning { display: block; margin: .35in; }

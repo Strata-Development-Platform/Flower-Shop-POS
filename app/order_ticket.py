@@ -39,10 +39,16 @@ RANGES = {"ticket_offset_x_mm": (-6, 6), "ticket_offset_y_mm": (-6, 6), "ticket_
           "ticket_shop_size": (8, 18), "ticket_ack_size": (8, 20), "ticket_message_size": (8, 24)}
 ACK_FIELD = "sympathy_acknowledgment"
 ACK_LIMIT = 1200
+PRINTED_SQL = "lower(trim(coalesce(ticket_printed,''))) IN ('yes','true','1','printed')"
 SYMPATHY_OCCASION = re.compile(r"\b(?:sympathy|funeral)\b", re.IGNORECASE)
 ACK_PHONE = re.compile(rf"(?<!\d){print_contacts.PHONE_NUMBER}(?!\d)", re.IGNORECASE)
 ACK_PHONE_LABEL = re.compile(r"\b(?:home|cell(?:ular)?|mobile|work|office|phone|tel(?:ephone)?)\b", re.IGNORECASE)
 ACK_PHONE_SEPARATOR = re.compile(r"[\s,;:/|()\[\].&·–—-]*")
+
+
+def mark_printed(db, eid, timestamp):
+    return db.execute(f"UPDATE orders SET ticket_printed='Yes',printed_on=? WHERE entity_id=? AND NOT ({PRINTED_SQL})",
+                      (timestamp, eid)).rowcount == 1
 
 
 def setting_controls(key):
@@ -253,16 +259,36 @@ def render(order, settings, *, calibration=False, fsn_details=None):
                   'Open work order</a>' if not calibration else '')
     guide = "Use the dashed boxes to check where the content lands." if calibration else ""
     title = "Ticket alignment test" if calibration else f"Order ticket {reference}"
+    print_status = "" if calibration else """
+  <button type="button" id="restore-ticket-print-confirmation" hidden>Turn print confirmation back on</button>
+  <button type="button" id="retry-ticket-print-record" hidden>Retry recording print</button>
+  <p id="ticket-print-status" role="status"></p>"""
+    confirm_print = ""
+    if not calibration and not order.get("ticket_is_printed"):
+        confirm_print = f"""<dialog id="ticket-print-confirmation" data-order="{int(order['entity_id'])}"
+  aria-labelledby="ticket-print-confirmation-title">
+  <h2 id="ticket-print-confirmation-title">Did the ticket print?</h2>
+  <label><input type="checkbox" id="skip-ticket-print-confirmation" aria-describedby="skip-ticket-print-help">
+    Skip future confirmations on this browser</label>
+  <p id="skip-ticket-print-help">Closing the browser print dialog will mark the ticket printed, even if you cancel.</p>
+  <div class="ticket-confirm-actions">
+    <button type="button" id="leave-ticket-unprinted">Leave unprinted</button>
+    <button type="button" id="confirm-ticket-printed">Mark printed</button>
+  </div>
+  <p id="ticket-print-confirmation-status" role="alert"></p>
+</dialog>"""
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title}</title><link rel="stylesheet" href="/static/order-ticket.css"></head><body>
 <header class="toolbar">
   <div><h1>{title}</h1><p>Legal · Landscape · 100% scale · Turn off headers and footers. {guide}</p></div>
   <button type="button" id="print-ticket" disabled>Print {"alignment test" if calibration else "ticket"}</button>
+  {print_status}
   {work_order}
   {directions_control(order) if not calibration else ""}
   <p id="ticket-warning" role="alert" hidden></p>
 </header>
+{confirm_print}
 <p class="print-fit-warning">The ticket exceeds the available print space. Review the panel warnings on the ticket screen.</p>
 <main class="sheet{' calibration' if calibration else ''}">
   <div class="registration" style="{field(';'.join(style))}">
