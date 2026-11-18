@@ -62,6 +62,10 @@
   <dialog id="proof" aria-labelledby="proof-title">
     <form id="complete">
       <h2 id="proof-title">Mark delivered</h2><p id="proof-stop" class="muted"></p>
+      <section class="panel" aria-label="Location sharing">
+        <p id="proof-location-status" role="status">Enable location sharing before submitting delivery proof.</p>
+        <button id="proof-enable-location" type="button" class="secondary">Enable location sharing</button>
+      </section>
       <div id="paper-fields" hidden>
         <label for="paper-location">Fulfillment location</label>
         <select id="paper-location"></select>

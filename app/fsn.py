@@ -8,7 +8,6 @@ import json
 import os
 from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
 from sqlite3 import Connection
 from urllib.parse import urlencode
 
@@ -42,6 +41,10 @@ OPERATIONS = frozenset({
     "RelayUtil.apiSearchFlorists", "MyfsnProduct.apiLoadProductData",
 })
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+TOKEN_SCHEMA = """CREATE TABLE IF NOT EXISTS fsn_tokens (
+    environment TEXT PRIMARY KEY CHECK(environment IN ('development','production')),
+    token TEXT NOT NULL, username TEXT
+)"""
 
 
 class ConfigurationError(Exception):
@@ -96,9 +99,35 @@ def token_path(environment):
     return session_key.with_name(f".fsn-{environment}-token")
 
 
-def token_for_environment(environment):
+def migrate(db):
+    db.execute(TOKEN_SCHEMA)
+    for environment in HOSTS:
+        if db.execute("SELECT 1 FROM fsn_tokens WHERE environment=?", (environment,)).fetchone():
+            continue
+        try:
+            token = token_path(environment).read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            token = ""
+        if not token:
+            token = os.getenv(f"POS_FSN_{environment.upper()}_API_TOKEN", "").strip()
+        if not token and environment == server_environment():
+            token = os.getenv("POS_FSN_API_TOKEN", "").strip()
+        if token:
+            db.execute("INSERT INTO fsn_tokens(environment,token) VALUES (?,?)", (environment, token))
+            if environment == server_environment():
+                db.execute("""INSERT INTO settings(key,value,label,kind) VALUES (?,?,?,'text')
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE coalesce(settings.value,'')=''""",
+                    (ENVIRONMENT_SETTING, environment, "Flower Shop Network environment"))
+
+
+def token_for_environment(environment, get_db=None):
     if environment not in HOSTS:
         raise ConfigurationError("Select a valid FSN environment in Wire Services.")
+    if get_db is not None:
+        with closing(get_db()) as db:
+            saved = db.execute("SELECT token FROM fsn_tokens WHERE environment=?", (environment,)).fetchone()
+        if saved:
+            return saved[0]
     try:
         saved = token_path(environment).read_text(encoding="utf-8").strip()
     except FileNotFoundError:
@@ -125,7 +154,7 @@ class Client:
     @classmethod
     def from_environment(cls, get_db):
         environment = active_environment(get_db)
-        return cls(environment, token_for_environment(environment), get_db)
+        return cls(environment, token_for_environment(environment, get_db), get_db)
 
     def request(self, operation, parameters=None):
         if operation not in OPERATIONS:
@@ -168,7 +197,7 @@ def call_fsn(environment, operation, parameters, *, rejection="FSN rejected the 
     return data
 
 
-def get_and_save_token(get_db, environment, username, password):
+def get_and_save_token(get_db, get_rw, environment, username, password):
     if not enabled(get_db):
         raise ConfigurationError("Enable Flower Shop Network in Wire Services first.")
     if active_environment(get_db) != environment:
@@ -181,21 +210,20 @@ def get_and_save_token(get_db, environment, username, password):
     Client(environment, token, get_db).check()
     if active_environment(get_db) != environment:
         raise ConfigurationError("The FSN environment changed. Reload Wire Services and try again.")
-    path = token_path(environment)
-    with NamedTemporaryFile(dir=path.parent, prefix=".fsn-", delete=False) as file:
-        temporary = Path(file.name)
-        try:
-            file.write(token.encode("ascii"))
-            file.close()
-            os.replace(temporary, path)
-        finally:
-            temporary.unlink(missing_ok=True)
+    with closing(get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if active_environment(get_db) != environment or not enabled(get_db):
+            raise ConfigurationError("The FSN configuration changed. Reload Wire Services and try again.")
+        db.execute("""INSERT INTO fsn_tokens(environment,token,username) VALUES (?,?,?) ON CONFLICT(environment)
+            DO UPDATE SET token=excluded.token,username=excluded.username""", (environment, token, username))
+        db.execute("UPDATE settings SET value=? WHERE key=? AND coalesce(value,'')=''",
+                   (environment, ENVIRONMENT_SETTING))
 
 
 def test_inbox(get_db):
     if active_environment(get_db) != "development":
         raise ConfigurationError("Switch to the FSN Development environment to check test orders.")
-    client = Client("development", token_for_environment("development"), get_db)
+    client = Client("development", token_for_environment("development", get_db), get_db)
     result = client.request(INCOMING_ORDERS)
     orders = result.get("orders") if isinstance(result, dict) else None
     if not isinstance(orders, list):
@@ -229,8 +257,10 @@ def install(pos):
             result.update(alert_sound=alert_sound(db), alert_sounds=ALERT_SOUNDS,
                           alert_volume=alert_volume(db), alert_volumes=ALERT_VOLUMES,
                           live_wire_out=pos.wire_out.production_enabled(db))
+            account = db.execute("SELECT username FROM fsn_tokens WHERE environment=?", (environment,)).fetchone()
+            result["username"] = account[0] if account else None
         try:
-            token_for_environment(environment)
+            token_for_environment(environment, pos.get_db)
         except ConfigurationError as exc:
             return {**result, "configured": False, "message": str(exc)}
         return {**result, "configured": True}
@@ -264,7 +294,7 @@ def install(pos):
                 or len(username) > 254 or not isinstance(password, str) or not password.strip() or len(password) > 1024):
             return JSONResponse({"error": "Choose the saved FSN environment and enter your FSN username and password."}, 400)
         try:
-            await run_in_threadpool(get_and_save_token, pos.get_db, environment, username.strip(), password)
+            await run_in_threadpool(get_and_save_token, pos.get_db, pos.get_rw, environment, username.strip(), password)
         except ConfigurationError as exc:
             return JSONResponse({"error": str(exc)}, 409)
         except ResponseError as exc:

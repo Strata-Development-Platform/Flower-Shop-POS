@@ -64,6 +64,13 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(r.status_code, status, (path,r.text))
         return r.json()
 
+    def share_driver_location(self, phone):
+        endpoint = "/delivery-log/api/location"
+        key = self.post(phone, endpoint, {"action": "start"})["share_key"]
+        self.post(phone, endpoint, {"action": "update", "share_key": key,
+                                   "latitude": 33.49, "longitude": -80.86, "accuracy": 25})
+        return key
+
     def add_staff(self, username, grants, company=None):
         profile = {"username":username,"name":username,"password":"staff password long",
                    "grants":[{"location_id":branch,"grant_name":role} for branch,role in grants],"company_role":company}
@@ -1096,6 +1103,27 @@ class LocationTest(unittest.TestCase):
         encoded = base64.b64encode(image.getvalue()).decode()
         proof = {"photo": encoded, "signature": encoded, "recipient": "Taylor Example",
                  "note": "Handed to recipient.", "actual_miles": "13.75"}
+        blocked = self.post(phone, root + "/stops/1/delivered", proof, 409)
+        self.assertTrue(blocked["location_required"])
+        share = self.post(phone, root + "/location", {"action": "start"})["share_key"]
+        proof["location_share_key"] = share
+        self.post(phone, root + "/stops/1/delivered", proof, 409)
+        self.post(phone, root + "/location", {"action": "update", "share_key": share,
+                                            "latitude": 33.49, "longitude": -80.86, "accuracy": 25})
+        with self.main.get_rw() as db:
+            db.execute("UPDATE delivery_log_locations SET recorded_at='2000-01-01T00:00:00+00:00'")
+        self.post(phone, root + "/stops/1/delivered", proof, 409)
+        self.post(phone, root + "/location", {"action": "update", "share_key": share,
+                                            "latitude": 33.49, "longitude": -80.86, "accuracy": 25})
+        second_phone = self.client()
+        self.post(second_phone, root + "/session", {"code": "DriverCode1"})
+        self.post(second_phone, root + "/stops/1/delivered", proof, 409)
+        replacement_share = self.post(phone, root + "/location", {"action": "start"})["share_key"]
+        self.post(phone, root + "/stops/1/delivered", proof, 409)
+        proof["location_share_key"] = replacement_share
+        self.post(phone, root + "/stops/1/delivered", proof, 409)
+        self.post(phone, root + "/location", {"action": "update", "share_key": replacement_share,
+                                            "latitude": 33.49, "longitude": -80.86, "accuracy": 25})
         self.post(phone, root + "/stops/1/delivered", proof)
         self.assertTrue(self.post(phone, root + "/stops/1/delivered", {**proof, "actual_miles": "15"})["already_delivered"])
         self.assertEqual(self.get(self.owner, "/api/order/1")["detail_status"], "Taken/Delivered")
@@ -1184,7 +1212,9 @@ class LocationTest(unittest.TestCase):
                 self.post(phone, f"{root}/stops/{blocked}/delivered", {"date": day}, 404)
         phone_a, phone_b = (session[0] for session in sessions)
         self.post(phone_a, root + "/stops/7/delivered", {"date": day}, 409)
-        self.post(phone_a, root + "/stops/1/delivered", {"date": day, "note": "Delivered by another authorized driver."})
+        share_keys = {driver_id: self.share_driver_location(phone) for phone, driver_id, _ in sessions}
+        self.post(phone_a, root + "/stops/1/delivered", {"date": day, "note": "Delivered by another authorized driver.",
+                                                       "location_share_key": share_keys[sessions[0][1]]})
         self.assertEqual(self.get(self.owner, "/api/order/1")["delivery_completion"]["driver"], sessions[0][2])
 
         image = BytesIO()
@@ -1192,8 +1222,9 @@ class LocationTest(unittest.TestCase):
         photo = base64.b64encode(image.getvalue()).decode()
         with ThreadPoolExecutor(max_workers=2) as pool:
             submissions = [pool.submit(self.post, phone, root + "/stops/2/delivered",
-                                       {"date": day, "recipient": name, "actual_miles": 6, "photo": photo})
-                           for phone, _, name in sessions]
+                                       {"date": day, "recipient": name, "actual_miles": 6, "photo": photo,
+                                        "location_share_key": share_keys[driver_id]})
+                           for phone, driver_id, name in sessions]
             results = [future.result() for future in submissions]
         self.assertEqual(sum(result.get("already_delivered", False) for result in results), 1)
         winner = next(session for session, result in zip(sessions, results) if not result.get("already_delivered"))
@@ -1242,6 +1273,8 @@ class LocationTest(unittest.TestCase):
         self.get(desk, history + "?date=" + day)
         self.assertEqual(other.get(history).status_code, 303)
         self.post(other, root + "/paper", entry, 403)
+        self.post(phone, root + "/paper", entry, 409)
+        entry["location_share_key"] = self.share_driver_location(phone)
         created = self.post(phone, root + "/paper", entry)
         self.assertEqual(self.post(phone, root + "/paper", {**entry, "destination": "Duplicate"}), created)
         record_id = created["id"]
@@ -1250,7 +1283,8 @@ class LocationTest(unittest.TestCase):
         mobile_proof = f"{root}/proof/paper/{record_id}"
         self.assertEqual(other.get(mobile_proof + "/photo").status_code, 404)
         self.post(other, mobile_proof, {"signature": proof}, 404)
-        self.post(phone, mobile_proof, {"signature": proof})
+        self.post(phone, mobile_proof, {"signature": proof}, 409)
+        self.post(phone, mobile_proof, {"signature": proof, "location_share_key": entry["location_share_key"]})
         self.assertEqual(phone.get(mobile_proof + "/signature").headers["content-type"], "image/png")
         original_photo = desk.get(proof_path + "/photo")
         self.assertEqual(original_photo.headers["content-type"], "image/jpeg")
@@ -1285,7 +1319,7 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(self.get(self.owner, "/api/order/2")["detail_status"], "Ready for Delivery")
         self.assertEqual(desk.get(proof_path + "/photo").content, original_photo.content)
 
-        self.post(phone, f"{root}/stops/2/delivered", {"date": day, "signature": proof})
+        self.post(phone, f"{root}/stops/2/delivered", {"date": day, "signature": proof, "location_share_key": entry["location_share_key"]})
         original_signature = self.owner.get("/api/order/2/delivery-proof/signature").content
         self.assertEqual(self.owner.put(paper_endpoint + "/order", json={"entity_id": 2}).status_code, 409)
         self.assertEqual(self.owner.put(paper_endpoint + "/order", json={"entity_id": 2, "use_paper_proof": True}).status_code, 200)
@@ -1846,9 +1880,83 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(self.get(self.owner, "/api/order/1")["contact_display"]["recipient"],
                          "Updated recipient\n22 New Road")
 
+    def test_fsn_tokens_survive_legacy_migration_redeployment_and_settings_restore(self):
+        import io
+        import json
+        from zipfile import ZipFile
+        from app import fsn
+
+        legacy = fsn.token_path("production")
+        legacy.write_text("fixture-persistent-production")
+        self.post(self.owner, "/api/settings", {"fsn_enabled": True, "fsn_environment": "production"})
+        with self.main.get_rw() as db:
+            fsn.migrate(db)
+        legacy.unlink()
+        relocated = str(Path(self.main.DB).with_name("redeployed-session.key"))
+        with patch.dict(os.environ, {"POS_SECRET": relocated, "POS_FSN_PRODUCTION_API_TOKEN": "",
+                                     "POS_FSN_API_TOKEN": "", "POS_FSN_ENVIRONMENT": "development"}):
+            with self.main.get_rw() as db:
+                fsn.migrate(db)
+            client = fsn.Client.from_environment(self.main.get_db)
+            self.assertEqual((client.environment, client.token), ("production", "fixture-persistent-production"))
+            settings = self.get(self.owner, "/api/settings/fsn")
+            self.assertTrue(settings["configured"])
+            self.assertNotIn("fixture-persistent-production", json.dumps(settings))
+            with self.main.get_rw() as db:
+                db.execute("INSERT INTO fsn_tokens(environment,token,username) VALUES ('development',?,?)",
+                           ("fixture-persistent-development", "fixture-florist"))
+                db.executescript(Path("src/schema_reference.sql").read_text())
+            archive = self.owner.get("/api/admin/backup/download?category=settings")
+            self.assertEqual(archive.status_code, 200)
+
+            def restore(contents):
+                headers = {"Content-Type": "application/zip"}
+                preview = self.owner.post("/api/admin/backup/preview", content=contents, headers=headers)
+                self.assertEqual(preview.status_code, 200, preview.text)
+                restored = self.owner.post("/api/admin/backup/restore?category=settings", content=contents,
+                    headers={**headers, "X-POS-Restore": "replace", "X-POS-Backup-Digest": preview.json()["digest"]})
+                self.assertEqual(restored.status_code, 200, restored.text)
+
+            with self.main.get_rw() as db:
+                db.execute("DELETE FROM fsn_tokens")
+            restore(archive.content)
+            self.assertEqual(fsn.token_for_environment("production", self.main.get_db), "fixture-persistent-production")
+            self.assertEqual(fsn.token_for_environment("development", self.main.get_db), "fixture-persistent-development")
+            old_archive = io.BytesIO()
+            with ZipFile(io.BytesIO(archive.content)) as original, ZipFile(old_archive, "w") as target:
+                for name in original.namelist():
+                    if name == "data/fsn_tokens.jsonl":
+                        continue
+                    contents = original.read(name)
+                    if name == "manifest.json":
+                        manifest = json.loads(contents)
+                        del manifest["categories"]["settings"]["tables"]["fsn_tokens"]
+                        contents = json.dumps(manifest).encode()
+                    target.writestr(name, contents)
+            restore(old_archive.getvalue())
+            self.assertEqual(fsn.token_for_environment("production", self.main.get_db), "fixture-persistent-production")
+            self.post(self.owner, "/api/settings", {"fsn_environment": "development"})
+            self.assertEqual(self.get(self.owner, "/api/settings/fsn")["username"], "fixture-florist")
+
+    def test_fsn_environment_token_is_saved_before_environment_changes(self):
+        from app import fsn
+
+        self.post(self.owner, "/api/settings", {"fsn_enabled": True, "fsn_environment": ""})
+        with patch.dict(os.environ, {"POS_FSN_ENVIRONMENT": "production", "POS_FSN_API_TOKEN": "",
+                                     "POS_FSN_PRODUCTION_API_TOKEN": "fixture-env-production",
+                                     "POS_FSN_DEVELOPMENT_API_TOKEN": ""}):
+            with self.main.get_rw() as db:
+                fsn.migrate(db)
+        with patch.dict(os.environ, {"POS_FSN_ENVIRONMENT": "development", "POS_FSN_API_TOKEN": "",
+                                     "POS_FSN_PRODUCTION_API_TOKEN": "", "POS_FSN_DEVELOPMENT_API_TOKEN": ""}):
+            client = fsn.Client.from_environment(self.main.get_db)
+            self.assertEqual((client.environment, client.token), ("production", "fixture-env-production"))
+            with self.main.get_rw() as db:
+                fsn.migrate(db)
+            self.assertEqual(fsn.Client.from_environment(self.main.get_db).token, "fixture-env-production")
+
     def test_fsn_onboarding_verifies_and_saves_token_and_previews_development_orders(self):
         from pathlib import Path
-        from stat import S_IMODE
         from urllib.parse import parse_qs
         from app import fsn
 
@@ -1862,7 +1970,7 @@ class LocationTest(unittest.TestCase):
                        "POS_FSN_PRODUCTION_API_TOKEN": "", "POS_FSN_DEVELOPMENT_API_TOKEN": ""}
         with patch.dict(os.environ, environment), patch.object(fsn, "HTTPSConnection") as connector:
             self.post(self.owner, token_url, credentials, 409)
-            self.post(self.owner, "/api/settings", {"fsn_enabled": True, "fsn_environment": "development"})
+            self.post(self.owner, "/api/settings", {"fsn_enabled": True, "fsn_environment": ""})
             self.post(self.owner, token_url, {**credentials, "environment": "production"}, 409)
             connector.assert_not_called()
             self.post(self.owner, token_url, {**credentials, "password": ""}, 400)
@@ -1878,13 +1986,16 @@ class LocationTest(unittest.TestCase):
             self.assertEqual(calls[1].args, ("POST", "/api/API/Token.apiCheck"))
             self.assertEqual(parse_qs(calls[1].kwargs["body"].decode()), {"__token": ["fixture+token"]})
             self.assertTrue(all(call.args == ("dev-api.flowershopnetwork.com",) for call in connector.call_args_list))
-            path = Path(os.environ["POS_SECRET"]).with_name(".fsn-development-token")
-            self.assertEqual(path.read_text(), "fixture+token")
-            self.assertEqual(S_IMODE(path.stat().st_mode), 0o600)
-            self.assertTrue(self.get(self.owner, "/api/settings/fsn")["configured"])
+            with self.main.get_db() as db:
+                self.assertEqual(db.execute("SELECT token FROM fsn_tokens WHERE environment='development'").fetchone()[0],
+                                 "fixture+token")
+            configured = self.get(self.owner, "/api/settings/fsn")
+            self.assertTrue(configured["configured"])
+            self.assertEqual(configured["environment_override"], "development")
+            self.assertEqual(configured["username"], "test-florist")
             response.read.side_effect = [b'{"token":"unverified-replacement"}', b'{"active":false}']
             self.post(self.owner, token_url, credentials, 502)
-            self.assertEqual(path.read_text(), "fixture+token")
+            self.assertEqual(fsn.token_for_environment("development", self.main.get_db), "fixture+token")
 
             response.read.side_effect = [b'{"orders":[{"id":"12345","status":"Pending","dateDelivery":"2026-11-30",'
                                          b'"recipient":{"name":"fixture"},"creditCard":{"ccNumber":"sensitive-field"}}]}',
@@ -1920,7 +2031,7 @@ class LocationTest(unittest.TestCase):
             self.assertEqual(settings, {"enabled": False, "configured": True, "environment": "development",
                                         "environment_override": "", "alert_sound": "chime",
                                         "alert_sounds": fsn.ALERT_SOUNDS, "alert_volume": "loud",
-                                        "alert_volumes": fsn.ALERT_VOLUMES, "live_wire_out": False})
+                                        "alert_volumes": fsn.ALERT_VOLUMES, "live_wire_out": False, "username": None})
             client = fsn.Client.from_environment(self.main.get_db)
             with patch.object(fsn, "HTTPSConnection") as connector:
                 self.assertIn("disabled", self.post(self.owner, "/api/settings/fsn/test", {}, 409)["error"])

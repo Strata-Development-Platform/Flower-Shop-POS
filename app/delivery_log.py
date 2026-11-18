@@ -78,6 +78,17 @@ def error(message, status=400):
     return JSONResponse({"error": message}, status)
 
 
+def require_shared_location(con, driver_id, digest, key):
+    cutoff = datetime.fromtimestamp(time.time() - LOCATION_FRESHNESS, timezone.utc).isoformat()
+    if isinstance(key, str) and con.execute("""SELECT 1 FROM delivery_log_locations
+        WHERE driver_id=? AND session_digest=? AND share_key=? AND latitude IS NOT NULL
+        AND longitude IS NOT NULL AND recorded_at>=? AND recorded_at>=started_at""",
+        (driver_id, digest, key, cutoff)).fetchone():
+        return None
+    return JSONResponse({"error": "Enable location sharing and wait for a current location before submitting delivery proof.",
+                         "location_required": True}, 409)
+
+
 def session_digest(request):
     token = request.cookies.get(COOKIE, "")
     return staff.digest(token) if len(token) == 43 else ""
@@ -274,6 +285,8 @@ def save_delivery(pos, digest, eid, data):
         if not isinstance(check, tuple):
             return check
         stop, driver_id = check
+        if required := require_shared_location(con, driver_id, digest, data.get("location_share_key")):
+            return required
         stamp = pos.now_iso()
         note = note.strip() or None
         con.execute("INSERT INTO delivery_log_proof VALUES (?,?,?,?,?,?,?)",
@@ -405,6 +418,9 @@ def create_paper(pos, data, *, digest=None):
             if existing["created_by"] != creator:
                 return error("Reopen the delivery form and try again.", 409)
             return {"ok": True, "id": existing["id"]}
+        if digest is not None:
+            if required := require_shared_location(con, driver_id, digest, data.get("location_share_key")):
+                return required
         if not con.execute("SELECT 1 FROM locations WHERE id=? AND active=1", (location,)).fetchone():
             return error("Choose an active location.")
         today = datetime.now(ZoneInfo(staff.location_time_zone(con, location)))
@@ -456,10 +472,13 @@ def add_driver_proof(pos, digest, source, record_id, data):
             stops, _ = driver_stops(con, pos, driver_id, eid=record_id)
             if not stops or stops[0]["proof_driver"] != driver_id or stops[0]["paper_id"] is not None:
                 return error("Delivery record unavailable.", 404)
+            table, key = "delivery_log_proof", "entity_id"
+        if required := require_shared_location(con, driver_id, digest, data.get("location_share_key")):
+            return required
+        if source == "order":
             con.execute("""INSERT OR IGNORE INTO delivery_log_proof(entity_id,driver_id,delivered_at,note)
                 SELECT entity_id,driver_id,updated_at,note FROM delivery_assignments
                 WHERE entity_id=? AND outcome='delivered'""", (record_id,))
-            table, key = "delivery_log_proof", "entity_id"
         for kind, image in images.items():
             updated = con.execute(f"UPDATE {table} SET {kind}=? WHERE {key}=? AND {kind} IS NULL", (image, record_id))
             if updated.rowcount:

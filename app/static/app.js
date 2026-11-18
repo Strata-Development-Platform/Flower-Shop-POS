@@ -4662,6 +4662,7 @@ async function bindFsnConnection() {
     alertVolume.replaceChildren(...Object.entries(settings.alert_volumes).map(([value, name]) => new Option(name, value)));
     alertVolume.value = settings.alert_volume;
     liveWireOut.checked = Boolean(settings.live_wire_out);
+    username.value = settings.username || "";
     const connection = settings.configured ? `FSN ${names[settings.environment]} token configured.` : settings.message;
     status.textContent = settings.enabled ? connection : `Flower Shop Network is off. ${connection}`;
     updateControls();

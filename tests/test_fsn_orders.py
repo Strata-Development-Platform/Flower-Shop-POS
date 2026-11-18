@@ -234,7 +234,8 @@ class FsnOrdersTest(unittest.TestCase):
         root = "/delivery-log/api"
         self.pos.post(phone, root + "/session", {"code": "WireDriver1"})
         endpoint = f"{root}/stops/{eid}/delivered"
-        delivery = {"date": "2026-11-18", "recipient": "Recipient name for local proof", "note": "Internal note"}
+        delivery = {"date": "2026-11-18", "recipient": "Recipient name for local proof", "note": "Internal note",
+                    "location_share_key": self.pos.share_driver_location(phone)}
         self.pos.post(phone, endpoint, delivery)
         self.assertTrue(self.pos.post(phone, endpoint, delivery)["already_delivered"])
         fsn_orders.tick(self.main)
