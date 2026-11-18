@@ -41,7 +41,7 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, wire_ledger, wire_out
+    from . import backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out
 else:
     import auth_throttle
     import backup_api
@@ -89,6 +89,7 @@ else:
     import timeclock_api
     import wire_ledger
     import wire_out
+    import phone_notifications
     from request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
 
 APP = Path(__file__).resolve().parent
@@ -413,15 +414,19 @@ async def app_lifespan(_app):
 
     cleanup = asyncio.create_task(printer_cleanup())
     wire_orders = asyncio.create_task(fsn_orders.run(sys.modules[__name__]))
+    phone_alerts = asyncio.create_task(phone_notifications.run(sys.modules[__name__]))
     try:
         yield
     finally:
         cleanup.cancel()
         wire_orders.cancel()
+        phone_alerts.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
         with suppress(asyncio.CancelledError):
             await wire_orders
+        with suppress(asyncio.CancelledError):
+            await phone_alerts
         await run_in_threadpool(CUSTOMER_DIRECTORY.close)
         await run_in_threadpool(CUSTOMER_CONTACTS.close)
 
@@ -1913,6 +1918,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None):
         audit(con, "orders", eid, "house_account_due_date", None, due_date)
     if cid:
         audit(con, "customers", cid, "order", None, inc)
+    phone_notifications.new_order(con, eid, branch_id())
     save_version(con, eid, staff.actor(), "create")
     con.execute("UPDATE seq SET next=next+1 WHERE name='entity_id'")
     con.execute("UPDATE seq SET next=next+1 WHERE name='increment_id'")
@@ -4534,6 +4540,7 @@ fsn_orders.install(sys.modules[__name__])
 fsn_workspace.install(sys.modules[__name__])
 wire_ledger.install(sys.modules[__name__])
 wire_out.install(sys.modules[__name__])
+phone_notifications.install(sys.modules[__name__])
 
 statement_email.install(sys.modules[__name__])
 reconciliation.install(sys.modules[__name__])

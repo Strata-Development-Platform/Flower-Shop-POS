@@ -5,6 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#173a30">
   <title>Flower Shop POS</title>
+  <link rel="manifest" href="/static/pos.webmanifest">
+  <link rel="apple-touch-icon" href="/static/delivery-log/icon-192.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/credits-footer.css">
 </head>
@@ -79,6 +82,7 @@
           <label>Location <select id="active-location" aria-label="Active location"></select></label>
           <label hidden>Register <select id="active-register" aria-label="Active register"></select></label>
           <span id="current-staff"></span>
+          <button id="install-pos" type="button" class="secondary">Add to Home Screen</button>
           <button id="open-timeclock" type="button" class="secondary" hidden>Timeclock</button>
           <button type="button" data-tab="new" class="primary new-order"><span aria-hidden="true">+</span> Take Order</button>
         </div>
@@ -101,6 +105,13 @@
           </form>
         </details>
       </header>
+      <details id="phone-notifications" class="panel" hidden>
+        <summary>Phone notifications</summary>
+        <p id="phone-notification-status" role="status"></p>
+        <div class="bar"><button id="phone-enable-notifications" type="button">Enable notifications</button>
+          <button id="phone-test-notification" type="button" class="secondary" hidden>Send test notification</button>
+          <button id="phone-disable-notifications" type="button" class="secondary" hidden>Disable notifications</button></div>
+      </details>
       <section id="fsn-order-alert" class="fsn-order-alert" aria-label="Incoming FSN orders" hidden>
         <strong id="fsn-order-alert-message" role="alert"></strong>
         <div class="bar"><button type="button" data-tab="fsn-orders">Review orders</button>
@@ -133,6 +144,12 @@
   <script src="/static/backup.js"></script>
   <script src="/static/fsn-orders.js"></script>
   <script src="/static/wire-out.js"></script>
+  <dialog id="phone-install-dialog" aria-labelledby="phone-install-title">
+    <h2 id="phone-install-title">Add POS to Home Screen</h2>
+    <p id="phone-install-instructions"></p>
+    <button id="phone-install-close" type="button" class="secondary">Close</button>
+  </dialog>
+  <script src="/static/phone-app.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

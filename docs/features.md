@@ -148,3 +148,11 @@ Outbound fill values and provider charges appear in a separate section of the sa
 Workers can open **Timeclock** at an eligible POS terminal, verify their credentials, select an approved job as required, and clock in or out. Feature configuration governs paid and unpaid breaks. **My Timeclock** shows time entries and allows correction requests for eligible records.
 
 Use **Timeclock Dashboard** to review missing punches, overlaps, long shifts and corrections. Authorized reviewers can enter a manual adjustment, approve eligible cards, and manage pay periods. Configure employee and contractor profiles, pay schedules, time zones, rates, rate changes, jobs, and workweek rules. Closed periods produce employee and contractor CSV exports. Review the exports and calculation settings before using them with a payroll provider. The POS records and exports time and configured rates. Payroll filing, disbursement and legal classification are outside this workflow.
+
+## Phone installation and notifications
+
+Use **Add to Home Screen** in the signed-in POS header. Android browsers show their install prompt when available. Otherwise the button shows browser installation instructions. On iPhone or iPad (iOS 16.4 or later), open the POS in Safari, choose **Share → Add to Home Screen**, then open that icon and sign in.
+
+Expand **Phone notifications** and tap **Enable notifications**, then allow the phone’s permission request. **Send test notification** checks delivery through the browser push service. **Disable notifications** removes the device subscription. New saved POS orders notify sales staff with access to that location. New or revised incoming FSN orders notify staff who can review the FSN inbox. Existing orders are not replayed when a phone subscribes. A notification opens the appropriate order or FSN inbox and requires a valid login.
+
+Notifications can arrive while the app is in the background. Signing out, session expiry, disabling the staff account, or removing access stops further sends. Existing opt-in is reused after the same browser signs in again. Lock-screen messages contain no customer names, addresses, messages or prices. Phone sound, Focus, battery and browser settings control presentation and may delay or silence alerts. The POS flashing banner and configured in-app sounds remain available.

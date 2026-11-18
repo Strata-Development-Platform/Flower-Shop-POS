@@ -8,3 +8,4 @@ python-multipart==0.0.33
 starlette==1.10.0
 uvicorn==0.54.0
 websockets==17.4
+pywebpush==2.5.0
