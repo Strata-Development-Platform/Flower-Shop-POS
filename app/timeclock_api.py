@@ -784,12 +784,13 @@ def dispatch(pos, operation, method, data, user, token, client):
             raise tc.TimeError("Too many attempts. Try again in five minutes.", 429)
         account = pos.verify_staff_credentials(data.get("username"), data.get("password"))
         if not account or account["must_change_password"]:
-            raise tc.TimeError("Could not verify worker credentials. Check the username and password.", 401)
+            raise tc.TimeError("Could not verify worker credentials. Check the username or email and password.", 401)
         nonce = secrets.token_urlsafe(32)
         with transaction(pos) as db:
             terminal(db, token, user)
-            fresh = tc.row(db, "SELECT password_hash FROM staff_accounts WHERE id=?", (account["id"],))
-            if not fresh or fresh["password_hash"] != account["password_hash"]:
+            fresh = staff.login_account(db, data.get("username"))
+            if (not fresh or fresh["id"] != account["id"] or fresh["must_change_password"]
+                    or fresh["password_hash"] != account["password_hash"]):
                 raise tc.TimeError("Worker credentials changed. Try again.", 401)
             p = worker_at(db, account["id"], current.location)
             db.execute("DELETE FROM time_attempts WHERE scope=?", ("host:" + host,))

@@ -178,6 +178,7 @@ async function renderStaffAdmin() {
       <form id="staff-form">
         <div class="bar"><label>Name <input name="name" required maxlength="100"></label>
           <label>Username <input name="username" required maxlength="100"></label>
+          <label>Login email (optional) <input name="email" type="email" maxlength="254"></label>
           <label>Temporary password <input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password"></label></div>
         <div class="bar"><label>Company access <select name="company_role"><option value="">Branch roles only</option>
           <option value="bookkeeper">Company bookkeeper</option>${activeStaff.owner ? '<option value="admin">Administrator</option>' : ""}</select></label>
@@ -195,7 +196,7 @@ async function renderStaffAdmin() {
   const showGrants = () => {
     const row = rows.find(item => String(item.id) === pick.value);
     form.reset();
-    for (const name of ["name", "username", "company_role"]) form.elements[name].value = row?.[name] || "";
+    for (const name of ["name", "username", "email", "company_role"]) form.elements[name].value = row?.[name] || "";
     form.elements.active.checked = row ? Boolean(row.active) : true;
     form.elements.password.required = !row;
     const editable = row?.company_role !== "owner" && (row?.company_role !== "admin" || activeStaff.owner);
@@ -294,10 +295,31 @@ async function renderRegisterSettings(panel) {
 }
 
 function renderStaffProfile() {
-  $("#view").innerHTML = `${pageHeading(activeStaff.name)}<form id="staff-password" class="panel">
+  $("#view").innerHTML = `${pageHeading(activeStaff.name)}
+    <form id="staff-login-email" class="panel">
+      <h2>Login email</h2>
+      <label>Email address (optional) <input name="email" type="email" maxlength="254" autocomplete="email" value="${esc(activeStaff.email)}"></label>
+      <label>Current password <input type="password" name="current_password" autocomplete="current-password" required></label>
+      <button>Save login email</button>
+    </form>
+    <form id="staff-password" class="panel">
     <h2>Change password</h2><label>Current password <input type="password" name="current_password" autocomplete="current-password" required></label>
     <label>New password <input type="password" name="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
     <button>Change password</button></form>`;
+  $("#staff-login-email").onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget, submit = form.querySelector("button");
+    const data = Object.fromEntries(new FormData(form));
+    form.elements.current_password.value = "";
+    submit.disabled = true;
+    try {
+      const {email} = await jpost("/api/staff/login-email", data);
+      activeStaff.email = email;
+      form.elements.email.value = email ?? "";
+      toast("Login email saved");
+    } catch (error) { toast(error.message, false); }
+    finally { submit.disabled = false; }
+  };
   $("#staff-password").onsubmit = async event => {
     event.preventDefault();
     const form = event.currentTarget;

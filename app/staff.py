@@ -1,6 +1,8 @@
 """Staff identity, branch membership, and additive location migration."""
 from contextvars import ContextVar
 from dataclasses import dataclass
+from email.errors import HeaderParseError
+from email.headerregistry import Address
 import json
 import os
 import stat
@@ -34,6 +36,7 @@ EXTRA_PERMISSIONS = {"events", "account_history", "collect", "balance_review", "
 CURRENT = ContextVar("pos_staff", default=None)
 PASSWORDS = PasswordHasher()
 BOOTSTRAP_USERNAME = "admin"
+LOGIN_MAX_LENGTH = 254
 DEFAULT_DISPLAY = {"text_size": 100, "bold": True}
 DISPLAY_SIZES = {100, 115, 130, 150}
 TEMPORARY_SESSION_TTL = 15 * 60
@@ -49,7 +52,7 @@ SCHEMA = (
        UNIQUE(location_id,name))""",
     """CREATE TABLE IF NOT EXISTS staff_accounts (
        id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-       name TEXT NOT NULL, password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+       name TEXT NOT NULL, email TEXT COLLATE NOCASE, password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
        must_change_password INTEGER NOT NULL DEFAULT 0 CHECK(must_change_password IN (0,1)),
        company_role TEXT CHECK(company_role IN ('owner','admin','bookkeeper')))""",
     """CREATE TABLE IF NOT EXISTS staff_display_preferences (
@@ -104,8 +107,12 @@ SCHEMA = (
 def migrate(con):
     for ddl in SCHEMA:
         con.execute(ddl)
-    if "must_change_password" not in {row[1] for row in con.execute("PRAGMA table_info(staff_accounts)")}:
+    account_columns = {row[1] for row in con.execute("PRAGMA table_info(staff_accounts)")}
+    if "must_change_password" not in account_columns:
         con.execute("ALTER TABLE staff_accounts ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0 CHECK(must_change_password IN (0,1))")
+    if "email" not in account_columns:
+        con.execute("ALTER TABLE staff_accounts ADD COLUMN email TEXT COLLATE NOCASE")
+    con.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_staff_login_email ON staff_accounts(email)")
     if "actual_miles" not in {row[1] for row in con.execute("PRAGMA table_info(delivery_assignments)")}:
         con.execute("ALTER TABLE delivery_assignments ADD COLUMN actual_miles REAL CHECK(actual_miles >= 0)")
     collection_columns = {row[1] for row in con.execute("PRAGMA table_info(invoice_collections)")}
@@ -221,11 +228,43 @@ def validate_identity(username, name, password=None):
     return username.lower(), name.strip()
 
 
-def authenticate(con, username, password):
-    if not isinstance(username, str) or not isinstance(password, str) or len(password) > 256:
+def validate_login_email(value):
+    if value is None:
         return None
-    row = con.execute("""SELECT id,password_hash,must_change_password,company_role FROM staff_accounts
-                         WHERE username=? AND active=1""", (username,)).fetchone()
+    if not isinstance(value, str) or re.search(r"[\x00-\x1f\x7f]", value):
+        raise ValueError("Enter a valid login email address.")
+    email = value.strip()
+    if not email:
+        return None
+    if not email.isascii() or len(email) > LOGIN_MAX_LENGTH or any(char.isspace() for char in email):
+        raise ValueError("Enter a valid login email address.")
+    try:
+        address = Address(addr_spec=email)
+        if not address.username or not address.domain or address.addr_spec != email:
+            raise ValueError
+    except (ValueError, HeaderParseError):
+        raise ValueError("Enter a valid login email address.") from None
+    return email.lower()
+
+
+def login_identifier_taken(con, identifier, staff_id):
+    return con.execute("""SELECT 1 FROM staff_accounts WHERE id IS NOT ?
+        AND (username=? OR email=?) LIMIT 1""", (staff_id, identifier, identifier)).fetchone() is not None
+
+
+def login_account(con, identifier):
+    if not isinstance(identifier, str) or not 1 <= len(identifier) <= LOGIN_MAX_LENGTH:
+        return None
+    identifier = identifier.strip()
+    rows = con.execute("""SELECT id,password_hash,must_change_password,company_role,active FROM staff_accounts
+                          WHERE username=? OR email=? LIMIT 2""", (identifier, identifier)).fetchall()
+    return rows[0] if len(rows) == 1 and rows[0]["active"] else None
+
+
+def authenticate(con, identifier, password):
+    if not isinstance(password, str) or len(password) > 256:
+        return None
+    row = login_account(con, identifier)
     if row:
         try:
             if PASSWORDS.verify(row["password_hash"], password):
@@ -355,7 +394,8 @@ ROUTES = {
     "proposal_update": "events", "proposal_sections_list": "events", "proposal_sections_add": "events",
     "proposal_items_add": "events", "proposal_items_update": "events", "proposal_items_delete": "events",
     "branch_settings": "branch_settings", "switch_location": "authenticated", "switch_register": "authenticated", "staff_session_info": "authenticated",
-    "change_staff_password": "authenticated", "save_display_preferences": "authenticated",
+    "change_staff_password": "authenticated", "change_staff_login_email": "authenticated",
+    "save_display_preferences": "authenticated",
     "production_queue": "production", "production_ready": "production",
     "delivery_drivers": "dispatch", "assign_delivery": "dispatch", "update_stop_instructions": "dispatch",
     "driver_stops": "drive", "driver_outcome": "drive",
