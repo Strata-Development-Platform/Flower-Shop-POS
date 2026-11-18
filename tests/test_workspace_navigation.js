@@ -90,3 +90,53 @@ test("FSN settings appear under Administration → Wire Services", async () => {
   assert.equal(fsnControls.get("#fsn-get-token").disabled, true);
   assert.equal(fsnControls.get("#fsn-check-inbox").disabled, true);
 });
+
+test("payment review selects matching copies and confirms the full date range", async () => {
+  const {context} = loadApp();
+  const reason = {value: "", focus() {}};
+  const form = {elements: {reason}};
+  const confirmation = {}, status = {}, save = {}, cancel = {}, refresh = {};
+  const controls = {"form": form, "[data-review-confirmation]": confirmation, "[role=status]": status,
+    "[type=submit]": save, "[data-review-close]": cancel, "[data-review-refresh]": refresh};
+  const dialog = {
+    querySelector: selector => controls[selector],
+    addEventListener() {},
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+  };
+  const page = {}, resolveSelected = {}, resolveAll = {};
+  const first = {dataset: {paymentReviewKey: "same"}};
+  const duplicate = {dataset: {paymentReviewKey: "same"}};
+  const other = {dataset: {paymentReviewKey: "other"}};
+  const elements = {"#resolve-payment-reviews": dialog, "#review-select-page": page,
+    "#resolve-selected-reviews": resolveSelected, "#resolve-all-reviews": resolveAll};
+  const target = {isConnected: true, querySelector: selector => elements[selector],
+    querySelectorAll: () => [first, duplicate, other]};
+  const range = {from: "2024-03-01", to: "2024-03-31"};
+  const rows = [{review_key: "same", review_row_count: 2}, {review_key: "same", review_row_count: 2},
+    {review_key: "other", review_row_count: 1}];
+  let post;
+  context.jpost = async (path, body) => { post = {path, body}; return {resolved: 10}; };
+  context.toast = () => {};
+  context.renderReports = async () => {};
+  context.bindPaymentReview(target, {rows, total: 10, review_digest: "preview-digest"}, range);
+
+  first.checked = true;
+  first.onchange();
+  assert.equal(duplicate.checked, true);
+  assert.equal(page.indeterminate, true);
+  assert.equal(resolveSelected.textContent, "Resolve selected (2)");
+  resolveSelected.onclick();
+  assert.match(confirmation.textContent, /2 selected flags/);
+  cancel.onclick();
+
+  resolveAll.onclick();
+  assert.match(confirmation.textContent, /all 10 pending flags/);
+  reason.value = "Reviewed the source export.";
+  await form.onsubmit({preventDefault() {}});
+  assert.equal(dialog.open, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(post)), {
+    path: "/api/reports/flagged-for-review/resolve",
+    body: {...range, review_digest: "preview-digest", reason: "Reviewed the source export."},
+  });
+});

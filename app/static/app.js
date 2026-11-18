@@ -2667,6 +2667,10 @@ function financeTable(rows, columns, label) {
     if (kind === "account" && row.account_key) {
       content = `<button class="mini" data-finance-account="${esc(row.account_key)}">${esc(value || "Open account")}</button>`;
     }
+    if (kind === "payment-review-selection") {
+      content = `<input type="checkbox" data-payment-review-key="${esc(value)}"
+        aria-label="Select review flag for ${esc(row.source_reference || row.kind)}">`;
+    }
     if (kind === "statement-selection") {
       content = row.statement_email_issue ? '<span aria-hidden="true">—</span>' :
         `<input type="checkbox" data-email-select="${esc(row.account_key)}"
@@ -3373,12 +3377,13 @@ async function renderReports() {
     const data = await jget(`/api/reports/${type}?${query}`);
     if (!target.isConnected) return;
     if (data.error) { target.innerHTML = `<section>${esc(data.error)}</section>`; return; }
-    if (openBalances && data.page > 1 && !data.rows.length) {
+    if ((openBalances || type === "flagged-for-review") && data.page > 1 && !data.rows.length) {
       reportState.page = Math.max(1, Math.ceil(data.total / data.pageSize));
       return renderReports();
     }
     target.innerHTML = reportBody(type, data);
     if (type === "reconciliation") bindReconciliation(target, data);
+    if (type === "flagged-for-review") bindPaymentReview(target, data, {from: query.get("from"), to: query.get("to")});
     target.querySelectorAll("[data-ar-jump]").forEach(button => button.onclick = () => {
       Object.assign(reportState, {receivableView: button.dataset.arJump, page: 1, arQuery: "", arFrom: "", arTo: ""});
       renderReports();
@@ -3670,15 +3675,36 @@ function reportBody(type, data) {
     const rows = data.rows.map(row => ({...row, linked_order: row.entity_id ? row.increment_id : null}));
     const resolved = reportState.paymentReview === "resolved";
     const heading = resolved ? "Resolved historical payments and credits" : "Historical imported payments and credits";
+    const canResolve = !resolved && rows.length && data.review_digest;
     return `<section><h3>${heading}</h3>
       ${resolved ? '<p class="sub">Each entry shows the original flag and the reason the review was closed.</p>' : `
         <p class="sub">Review these entries against the original receipts or account statements. Use
           <button type="button" class="text-button" data-tab="ledger-receivables">Accounts receivable</button> for verified open balances.</p>`}
+      ${canResolve ? `<div class="bar" role="group" aria-label="Bulk resolutions">
+        <label><input type="checkbox" id="review-select-page"> Select this page</label>
+        <button type="button" id="resolve-selected-reviews" disabled>Resolve selected</button>
+        <button type="button" class="secondary" id="resolve-all-reviews">Resolve all pending in date range</button>
+      </div>
+      <dialog id="resolve-payment-reviews" aria-labelledby="resolve-payment-reviews-title">
+        <h2 id="resolve-payment-reviews-title">Resolve review flags</h2>
+        <p data-review-confirmation></p>
+        <form>
+          <label>Resolution reason <textarea name="reason" rows="3" maxlength="500" required></textarea></label>
+          <p class="sub" role="status"></p>
+          <div class="bar">
+            <button type="submit">Confirm resolution</button>
+            <button type="button" class="secondary" data-review-close>Cancel</button>
+            <button type="button" class="secondary" data-review-refresh hidden>Refresh report</button>
+          </div>
+        </form>
+      </dialog>` : ""}
       ${rows.length ? financeTable(rows, [
+        ...(canResolve ? [["review_key", "Select", "payment-review-selection"]] : []),
         ["business_date", "Posted date", "date"], ["sender", "Source customer"], ["kind", "Activity"],
         ["source_reference", "Source reference"], ["linked_order", "Linked invoice", "order"],
         ["method", "Method"], ["amount", "Amount", "money"], ["review_flags", "Original flag", "flags"],
-        ...(resolved ? [["resolution_note", "Resolution"]] : []),
+        ...(resolved ? [["resolution_note", "Resolution"], ["reviewed_by", "Resolved by"],
+          ["reviewed_at", "Resolved at", "timestamp"]] : []),
       ]) + financePager(data) : `<p class="sub finance-empty">No ${resolved ? "resolved" : "pending"} entries in this date range.</p>`}</section>`;
   }
   if (type === "imported-payments") {
@@ -3711,6 +3737,92 @@ function reportBody(type, data) {
     ${context ? `<p class="sub">${esc(context)}</p>` : ""}
     ${data.totals ? financeSummary(data.totals) : ""}${accounts}${table}
     ${data.pageSize ? financePager(data) : ""}</section>`;
+}
+
+function bindPaymentReview(target, data, range) {
+  const dialog = target.querySelector("#resolve-payment-reviews");
+  if (!dialog) return;
+  const form = dialog.querySelector("form"), reason = form.elements.reason;
+  const notice = dialog.querySelector("[data-review-confirmation]"), status = dialog.querySelector("[role=status]");
+  const confirm = dialog.querySelector("[type=submit]"), close = dialog.querySelector("[data-review-close]");
+  const refresh = dialog.querySelector("[data-review-refresh]");
+  const checkboxes = [...target.querySelectorAll("[data-payment-review-key]")];
+  const selectPage = target.querySelector("#review-select-page");
+  const resolveSelected = target.querySelector("#resolve-selected-reviews");
+  const resolveAll = target.querySelector("#resolve-all-reviews");
+  const rowCounts = new Map(data.rows.map(row => [row.review_key, row.review_row_count]));
+  const selected = new Set();
+  let scope, busy = false;
+
+  function updateSelection() {
+    for (const input of checkboxes) input.checked = selected.has(input.dataset.paymentReviewKey);
+    const count = [...selected].reduce((total, key) => total + rowCounts.get(key), 0);
+    selectPage.checked = checkboxes.every(input => input.checked);
+    selectPage.indeterminate = count > 0 && !selectPage.checked;
+    resolveSelected.disabled = count === 0;
+    resolveSelected.textContent = count ? `Resolve selected (${formatCount(count)})` : "Resolve selected";
+    return count;
+  }
+
+  for (const input of checkboxes) {
+    input.onchange = () => {
+      const key = input.dataset.paymentReviewKey;
+      if (input.checked) selected.add(key);
+      else selected.delete(key);
+      updateSelection();
+    };
+  }
+  selectPage.onchange = () => {
+    selected.clear();
+    if (selectPage.checked) for (const key of rowCounts.keys()) selected.add(key);
+    updateSelection();
+  };
+
+  function prepare(selection, description) {
+    scope = selection;
+    notice.textContent = description;
+    reason.value = "";
+    status.textContent = "";
+    refresh.hidden = true;
+    confirm.disabled = false;
+    dialog.showModal();
+    reason.focus();
+  }
+  resolveSelected.onclick = () => {
+    const count = updateSelection();
+    const rows = count === 1 ? "flag" : "flags";
+    prepare({review_keys: [...selected]}, `Resolve ${formatCount(count)} selected ${rows}. Identical rows from the same import are resolved together.`);
+  };
+  resolveAll.onclick = () => prepare({review_digest: data.review_digest},
+    `Resolve all ${formatCount(data.total)} pending flags in this date range, including results on other pages.`);
+  close.onclick = () => dialog.close();
+  refresh.onclick = () => { dialog.close(); return renderReports(); };
+  dialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (busy || !reason.value.trim()) {
+      if (!busy) status.textContent = "Enter a resolution reason.";
+      return;
+    }
+    busy = true;
+    confirm.disabled = close.disabled = refresh.disabled = true;
+    status.textContent = "Saving resolutions…";
+    try {
+      const result = await jpost("/api/reports/flagged-for-review/resolve", {...range, ...scope, reason: reason.value});
+      if (!target.isConnected) return;
+      dialog.close();
+      toast(`${formatCount(result.resolved)} ${result.resolved === 1 ? "flag" : "flags"} moved to Resolved review.`);
+      reportState.page = 1;
+      await renderReports();
+      $("[data-payment-review='pending']")?.focus();
+    } catch (err) {
+      status.textContent = err.message;
+      refresh.hidden = false;
+    } finally {
+      busy = false;
+      confirm.disabled = close.disabled = refresh.disabled = false;
+    }
+  };
 }
 
 function renderReconciliation(data) {

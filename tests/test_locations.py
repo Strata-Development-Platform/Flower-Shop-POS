@@ -2030,6 +2030,69 @@ class LocationTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT total_refunded FROM orders WHERE entity_id=?", (eid,)).fetchone()[0], 32.10)
             self.assertEqual(db.execute("SELECT amount FROM payments WHERE entity_id=?", (eid,)).fetchone()[0], 32.10)
 
+    def test_imported_payment_review_bulk_resolution_preserves_activity_and_rechecks_evidence(self):
+        from app import financials, imported_payments
+
+        report = "/api/reports/flagged-for-review"
+        resolve = report + "/resolve"
+        march = {"from": "2024-03-01", "to": "2024-03-31"}
+        march_url = report + "?from=2024-03-01&to=2024-03-31"
+        first = {"Order #": "unlinked-1", "Order Date": "2024-03-12", "Transaction Type": "House Account Payment",
+                 "Grand Total": "10", "Payment Method": "Cash", "Sender": "First Buyer"}
+        duplicate = {**first, "Order #": "unlinked-2", "Order Date": "2024-03-10", "Grand Total": "20"}
+        other_month = {**first, "Order #": "unlinked-3", "Order Date": "2024-04-06"}
+        rows = [first, duplicate, duplicate, other_month]
+        with self.main.get_rw() as db:
+            imported_payments.save_snapshot(db, financials.OrderLedger(db), rows,
+                                             "2024-03-01", "2024-04-30", "fixture-1")
+
+        cashier, _, _ = self.add_staff("payment-review-cashier", [(1, "sales")])
+        bookkeeper, _, _ = self.add_staff("payment-review-bookkeeper", [], company="bookkeeper")
+        before = self.get(self.owner, "/api/reports/imported-payments")
+        balances = self.get(self.owner, "/api/reports/accounts-receivable")
+        initial = self.get(bookkeeper, march_url + "&pageSize=1")
+        selected_key = initial["rows"][0]["review_key"]
+        self.assertEqual(initial["total"], 3)
+        self.assertEqual(initial["rows"][0]["source_reference"], "unlinked-1")
+        decision = {**march, "review_keys": [selected_key], "reason": "Reviewed the source export."}
+        self.post(cashier, resolve, decision, 403)
+        self.post(bookkeeper, resolve, {**decision, "reason": " "}, 400)
+        self.post(bookkeeper, resolve, {**decision, "review_digest": initial["review_digest"]}, 400)
+        self.post(bookkeeper, resolve, {**decision, "review_keys": [selected_key, "0" * 64]}, 409)
+        self.assertEqual(self.get(bookkeeper, march_url)["total"], 3)
+        self.assertEqual(self.post(bookkeeper, resolve, decision), {"resolved": 1})
+
+        bulk = {**march, "review_digest": initial["review_digest"], "reason": "Identical rows confirmed."}
+        self.post(bookkeeper, resolve, bulk, 409)
+        pending = self.get(bookkeeper, march_url + "&pageSize=1")
+        self.assertEqual((pending["total"], pending["rows"][0]["review_row_count"]), (2, 2))
+        self.assertEqual(self.post(bookkeeper, resolve, {**bulk, "review_digest": pending["review_digest"]}),
+                         {"resolved": 2})
+        self.assertEqual(self.get(bookkeeper, march_url)["total"], 0)
+        self.assertEqual(self.get(bookkeeper, report)["total"], 1)
+
+        done = self.get(bookkeeper, march_url + "&review_status=resolved")
+        self.assertEqual(done["total"], 3)
+        self.assertEqual(done["rows"][0]["resolution_note"], decision["reason"])
+        self.assertEqual(done["rows"][1]["resolution_note"], bulk["reason"])
+        self.assertIn("payment-review-bookkeeper", done["rows"][1]["reviewed_by"])
+        self.assertTrue(done["rows"][1]["reviewed_at"])
+        self.assertIn("Identical export rows", done["rows"][1]["review_flags"])
+        self.assertEqual(self.get(self.owner, "/api/reports/imported-payments")["net_activity"], before["net_activity"])
+        self.assertEqual(self.get(self.owner, "/api/reports/accounts-receivable"), balances)
+        with self.main.get_rw() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE tbl='imported_payment_review'").fetchone()[0], 2)
+            ledger = financials.OrderLedger(db)
+            imported_payments.save_snapshot(db, ledger, list(reversed(rows)),
+                                             "2024-03-01", "2024-04-30", "fixture-2")
+        self.assertEqual(self.get(bookkeeper, march_url)["total"], 0)
+        with self.main.get_rw() as db:
+            imported_payments.save_snapshot(db, financials.OrderLedger(db), rows + [duplicate],
+                                             "2024-03-01", "2024-04-30", "fixture-3")
+        reopened = self.get(bookkeeper, march_url)
+        self.assertEqual(reopened["total"], 3)
+        self.assertTrue(all(row["source_reference"] == "unlinked-2" for row in reopened["rows"]))
+
     def test_reconciliation_decisions_are_scoped_audited_and_reopen_on_changed_evidence(self):
         from app import financials, imported_payments
 

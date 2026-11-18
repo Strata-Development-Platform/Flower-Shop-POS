@@ -1,19 +1,29 @@
 """Dated payment activity retained from an imported payment-basis report."""
 
 from collections import Counter
+from contextlib import closing
 from hashlib import sha256
 import json
 import re
 
+from fastapi import Request
+from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
+
 if __package__:
     from . import financials, historical_review
+    from .request_payloads import json_object
 else:
     import financials
     import historical_review
+    from request_payloads import json_object
 
 
 TYPES = {"House Account Payment", "Refund", "House Account Credit"}
 ORDER_STATUS = "o.status AS order_status, o.detail_status AS order_detail_status"
+REVIEW_AUDIT = "imported_payment_review"
+REVIEW_KEY = re.compile(r"[a-f0-9]{64}")
+MAX_SELECTED_REVIEWS = 100
 
 
 def cancelled_order(row):
@@ -133,40 +143,127 @@ def review_flags(row):
     return flags
 
 
-def report(db, start, end, params, *, flagged_only=False):
-    if not report_exists(db):
-        return None
-    snapshot = db.execute("SELECT from_day,through_day FROM imported_payment_snapshot WHERE id=1").fetchone()
-    if not snapshot:
-        return None
-    events = []
-    total = resolved_count = 0
-    show_resolved = params.get("review_status") == "resolved"
+def payment_rows(db, start, end, *, flagged_only):
+    # Decisions use source evidence instead of row IDs, which are reassigned on reimport.
+    saved = {row["field"]: dict(row) for row in db.execute(
+        """SELECT field, new AS explanation, actor AS reviewed_by, at AS reviewed_at FROM audit_log
+           WHERE tbl=? ORDER BY id""", (REVIEW_AUDIT,))}
     flagged_filter = "AND (p.requires_review=1 OR p.entity_id IS NULL)" if flagged_only else ""
     for row in db.execute(f"""SELECT p.*,o.increment_id,{ORDER_STATUS},count(*) OVER (PARTITION BY p.source_key) AS copies
         FROM imported_payment_activity p
         LEFT JOIN orders o USING (entity_id) WHERE p.payment_date BETWEEN ? AND ?
         {flagged_filter}
-        ORDER BY p.payment_date DESC,p.id DESC""", (start or snapshot[0], end or snapshot[1])):
-        event = public_event(row)
+        ORDER BY p.payment_date DESC,p.id DESC""", (start, end)):
         flags = review_flags(row)
-        decision = (historical_review.lookup("Imported payment export", row["increment_id"], " · ".join(flags),
-                                             historical_review.payment_evidence(row)) if flags else None)
+        key = decision = None
+        if flags:
+            evidence = historical_review.payment_evidence(row)
+            key = historical_review.fingerprint(row["increment_id"], flags, evidence)
+            decision = saved.get(key) or historical_review.lookup(
+                "Imported payment export", row["increment_id"], " · ".join(flags), evidence)
+        yield row, flags, key, decision
+
+
+def scope_digest(counts):
+    return historical_review.fingerprint(sorted(counts.items()))
+
+
+def snapshot_coverage(db):
+    if report_exists(db):
+        return db.execute("SELECT from_day,through_day FROM imported_payment_snapshot WHERE id=1").fetchone()
+    return None
+
+
+def report(db, start, end, params, *, flagged_only=False):
+    snapshot = snapshot_coverage(db)
+    if not snapshot:
+        return None
+    events = []
+    total = resolved_count = 0
+    pending = Counter()
+    show_resolved = params.get("review_status") == "resolved"
+    for row, flags, key, decision in payment_rows(
+            db, start or snapshot["from_day"], end or snapshot["through_day"], flagged_only=flagged_only):
+        event = public_event(row)
         if decision:
             event.update(review="Resolved administratively", resolution_note=decision["explanation"])
         if flagged_only:
             raw = financials.json_object(row["raw"])
-            resolved_count += bool(decision)
+            if decision:
+                resolved_count += 1
+            else:
+                pending[key] += 1
             if show_resolved != bool(decision):
                 continue
             event.update(source_reference=raw.get("Order #") or row["order_reference"],
                          sender=raw.get("Sender") or None, review_flags=flags)
+            if decision:
+                event.update(reviewed_at=decision.get("reviewed_at") or decision.get("resolved_on"),
+                             reviewed_by=decision.get("reviewed_by") or "Administrative archive review")
+            else:
+                event["review_key"] = key
         elif not row["requires_review"] and not cancelled_order(row) and row["kind"] in {"House Account Payment", "Refund"}:
             total += row["amount_cents"]
         events.append(event)
+    if flagged_only and not show_resolved:
+        for event in events:
+            event["review_row_count"] = pending[event["review_key"]]
     result = {**financials.page_rows(events, params), "coverage": dict(snapshot)}
     if flagged_only:
         result["resolved_count"] = resolved_count
+        if not show_resolved and pending:
+            result["review_digest"] = scope_digest(pending)
     else:
         result["net_activity"] = total / 100
     return result
+
+
+def resolve_reviews(pos, body):
+    reason = body.get("reason")
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500:
+        return JSONResponse({"error": "Enter a resolution reason of up to 500 characters."}, 400)
+    if any(not isinstance(body.get(name, ""), str) for name in ("from", "to")):
+        return JSONResponse({"error": "Choose a valid date range."}, 400)
+    try:
+        start, end = financials.date_bounds(body)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+
+    keys, digest = body.get("review_keys"), body.get("review_digest")
+    if "review_keys" in body and "review_digest" not in body:
+        if (not isinstance(keys, list) or not 1 <= len(keys) <= MAX_SELECTED_REVIEWS
+                or not all(isinstance(key, str) and REVIEW_KEY.fullmatch(key) for key in keys)):
+            return JSONResponse({"error": "Select the pending flags you want to resolve."}, 400)
+        keys = set(keys)
+    elif "review_keys" in body or not isinstance(digest, str) or not REVIEW_KEY.fullmatch(digest):
+        return JSONResponse({"error": "Choose selected flags or all pending flags in the current date range."}, 400)
+
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        snapshot = snapshot_coverage(db)
+        pending = Counter()
+        sources = {}
+        if snapshot:
+            for row, _, key, decision in payment_rows(
+                    db, start or snapshot["from_day"], end or snapshot["through_day"], flagged_only=True):
+                if not decision:
+                    pending[key] += 1
+                    sources[key] = row["source_key"]
+        if (keys is not None and not keys.issubset(pending)) or (keys is None and digest != scope_digest(pending)):
+            return JSONResponse({"error": "The pending flags changed. Refresh the report before resolving them."}, 409)
+        selected = keys if keys is not None else pending.keys()
+        if not selected:
+            return JSONResponse({"error": "There are no pending flags in this date range."}, 409)
+        timestamp = pos.now_iso()
+        for key in sorted(selected):
+            pos.audit(db, REVIEW_AUDIT, sources[key], key, None, reason.strip(), at=timestamp)
+        return {"resolved": sum(pending[key] for key in selected)}
+
+
+def install(pos):
+    @pos.app.post("/api/reports/flagged-for-review/resolve")
+    async def resolve_imported_payment_reviews(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await json_object(request, limit=16384)
+        return await run_in_threadpool(resolve_reviews, pos, body)

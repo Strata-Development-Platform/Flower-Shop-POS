@@ -4421,6 +4421,7 @@ fsn.install(sys.modules[__name__])
 
 statement_email.install(sys.modules[__name__])
 reconciliation.install(sys.modules[__name__])
+imported_payments.install(sys.modules[__name__])
 
 terminal_print_api.install(sys.modules[__name__])
 
