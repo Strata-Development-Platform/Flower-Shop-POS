@@ -16,9 +16,11 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from .request_payloads import STANDARD_JSON_LIMIT, json_object
     from . import account_documents, customer_email, financials, receivables, smtp_relay
     from .receipt_printing import money
 else:
+    from request_payloads import STANDARD_JSON_LIMIT, json_object
     import account_documents, customer_email, financials, receivables, smtp_relay
     from receipt_printing import money
 
@@ -290,22 +292,12 @@ def install(pos):
     async def preview_statement_email(request: Request):
         if denied := await pos.guard(request):
             return denied
-        try:
-            body = await request.json()
-        except ValueError:
-            body = None
-        if not isinstance(body, dict):
-            return JSONResponse({"error": "Choose which statements to email."}, 400)
+        body = await json_object(request, STANDARD_JSON_LIMIT)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=False)
 
     @pos.app.post("/api/receivables/email/send")
     async def send_statement_email(request: Request):
         if denied := await pos.guard(request):
             return denied
-        try:
-            body = await request.json()
-        except ValueError:
-            body = None
-        if not isinstance(body, dict):
-            return JSONResponse({"error": "Confirm which statements to email."}, 400)
+        body = await json_object(request, STANDARD_JSON_LIMIT)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=True)

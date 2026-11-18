@@ -40,7 +40,7 @@ from starlette.concurrency import run_in_threadpool
 if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
-    from .request_payloads import json_object
+    from .request_payloads import STANDARD_JSON_LIMIT, credential_form, json_object
     from . import backup_api, backup_restore
 else:
     import auth_throttle
@@ -84,7 +84,7 @@ else:
     import location_api
     import timeclock
     import timeclock_api
-    from request_payloads import json_object
+    from request_payloads import STANDARD_JSON_LIMIT, credential_form, json_object
 
 APP = Path(__file__).resolve().parent
 CREDITS_FOOTER = (APP / "templates" / "credits-footer.html").read_text(encoding="utf-8")
@@ -282,9 +282,15 @@ def authorize_request(request, user):
     action = request.scope["endpoint"].__name__
     permission = staff.ROUTES.get(action, "admin")
     values = request.path_params
+    if action == "deliveries_day" and request.query_params.get("all") == "1" and user.allows("orders"):
+        return True
+    if not values.keys() & {"eid", "pid", "sid"}:
+        if action == "api_financial_report" and values.get("name") in {
+            "flagged-for-review", "imported-payments", "accounts-receivable"
+        }:
+            return user.admin or user.company_role == "bookkeeper"
+        return staff.authorized(user, permission)
     with closing(get_db()) as con:
-        if action == "deliveries_day" and request.query_params.get("all") == "1" and user.allows("orders"):
-            return True
         if "eid" in values:
             eid = values["eid"]
             field = "selling_location_id"
@@ -322,12 +328,6 @@ def authorize_request(request, user):
             location = record_location(con, "standing_orders", "location_id", "id", values["sid"])
             if location is None:
                 return user.admin
-        else:
-            if action == "api_financial_report" and request.path_params.get("name") in {
-                "flagged-for-review", "imported-payments", "accounts-receivable"
-            }:
-                return user.admin or user.company_role == "bookkeeper"
-            return staff.authorized(user, permission)
     if user.location is not None and location != user.location:
         return False
     if user.location is None and not user.admin and permission not in {"reports", "account_history"}:
@@ -346,7 +346,11 @@ async def guard(request):
         expected_register = request.headers.get("x-pos-register")
         if expected_register is not None and expected_register != (str(user.register) if user.register is not None else "none"):
             return JSONResponse({"error": "The active register changed. Reload the POS."}, 409)
-        if await run_in_threadpool(authorize_request, request, user):
+        if request.path_params.keys() & {"eid", "pid", "sid"}:
+            allowed = await run_in_threadpool(authorize_request, request, user)
+        else:
+            allowed = authorize_request(request, user)
+        if allowed:
             return None
         return JSONResponse({"error": "Access denied for this role or location."}, 403)
     url = quote(str(request.url.path), safe="/")
@@ -413,10 +417,12 @@ PASSWORD_CHANGE_PATH = "/password/change"
 NETWORK_SETUP_PAGE = APP / "templates" / "network-setup.html"
 
 
-def saved_access_mode():
+def database_access(*, check_demo):
     with closing(get_db()) as con:
+        con.execute("BEGIN")
+        marked = demo.marked(con) if check_demo else False
         row = con.execute("SELECT value FROM settings WHERE key=?", (network_access.KEY,)).fetchone()
-    return row["value"] if row else None
+        return marked, row["value"] if row else None
 
 
 def request_on_lan(request):
@@ -452,6 +458,8 @@ def initialize_locations(path):
 
 
 def current_staff(token):
+    if not token:
+        return None
     with closing(get_db()) as con:
         return staff.session(con, token)
 
@@ -462,15 +470,15 @@ async def staff_context(request: Request, call_next):
         return await call_next(request)
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         origin = request.headers.get("origin")
-        if request.headers.get("sec-fetch-site") == "cross-site" or (origin and origin != str(request.base_url).rstrip("/")):
+        if (request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}
+                or origin is not None and origin != str(request.base_url).rstrip("/")):
             return JSONResponse({"error": "Submit this request from the POS."}, 403)
+    driver_log = request.url.path == delivery_log.ROOT or request.url.path.startswith(delivery_log.ROOT + "/")
     def prepare():
         with _migration_lock:
             initialize_locations(DB)
-        return current_staff(request.cookies.get(COOKIE))
+        return None if driver_log else current_staff(request.cookies.get(COOKIE))
     user = await run_in_threadpool(prepare)
-    if request.url.path == delivery_log.ROOT or request.url.path.startswith(delivery_log.ROOT + "/"):
-        user = None
     token = staff.CURRENT.set(user)
     try:
         if user and user.must_change_password and request.url.path not in {PASSWORD_CHANGE_PATH, "/login", "/logout"}:
@@ -481,7 +489,6 @@ async def staff_context(request: Request, call_next):
                 response = RedirectResponse(PASSWORD_CHANGE_PATH, 303)
         else:
             response = await call_next(request)
-        response.headers.setdefault("Cache-Control", "private, no-store")
         return response
     finally:
         staff.CURRENT.reset(token)
@@ -489,7 +496,18 @@ async def staff_context(request: Request, call_next):
 
 @app.middleware("http")
 async def enforce_access_mode(request: Request, call_next):
-    saved = await run_in_threadpool(saved_access_mode)
+    check_demo = DEMO_MODE or not request.url.path.startswith("/static/")
+    try:
+        marked, saved = await run_in_threadpool(database_access, check_demo=check_demo)
+    except sqlite3.Error:
+        return PlainTextResponse("Initialize the POS database before starting the service.", 503)
+    if marked != DEMO_MODE:
+        return PlainTextResponse("This database does not match the configured POS mode.", 503)
+    if DEMO_MODE:
+        if not demo.allowed(request.method, request.url.path):
+            return JSONResponse({"error": "This public demo allows viewing sample records only."}, 403)
+        if request.url.path.startswith("/print/") and request.query_params.get("format") == "original":
+            return JSONResponse({"error": "Archived documents are unavailable in the demo."}, 403)
     mode = network_access.default_mode() if saved is None else network_access.mode({network_access.KEY: saved})
     request.state.access_mode = mode
     request.state.network_setup_pending = saved is None
@@ -511,27 +529,6 @@ async def enforce_access_mode(request: Request, call_next):
         message = ("The POS is available on the shop's local network." if mode == network_access.LAN_HTTP
                    else "Open the POS using its HTTPS address.")
         return PlainTextResponse(message, 403)
-    return await call_next(request)
-
-
-@app.middleware("http")
-async def enforce_demo_mode(request: Request, call_next):
-    if request.url.path.startswith("/static/") and not DEMO_MODE:
-        return await call_next(request)
-    def database_is_demo():
-        with closing(get_db()) as con:
-            return demo.marked(con)
-    try:
-        marked = await run_in_threadpool(database_is_demo)
-    except sqlite3.Error:
-        return PlainTextResponse("Initialize the POS database before starting the service.", 503)
-    if marked != DEMO_MODE:
-        return PlainTextResponse("This database does not match the configured POS mode.", 503)
-    if DEMO_MODE:
-        if not demo.allowed(request.method, request.url.path):
-            return JSONResponse({"error": "This public demo allows viewing sample records only."}, 403)
-        if request.url.path.startswith("/print/") and request.query_params.get("format") == "original":
-            return JSONResponse({"error": "Archived documents are unavailable in the demo."}, 403)
     return await call_next(request)
 
 
@@ -577,7 +574,7 @@ async def network_setup_save(request: Request):
         return RedirectResponse("/login", 303)
     if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
         return network_setup_page(request, "Too many attempts. Try again later.", 429)
-    form = await request.form()
+    form = await credential_form(request)
     mode = form.get("access_mode")
     if error := access_mode_error(request, mode):
         return network_setup_page(request, *error)
@@ -650,7 +647,7 @@ async def login(request: Request):
         return RedirectResponse(NETWORK_SETUP_PATH, 303)
     if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
         return account_page(LOGIN_PAGE, "Too many attempts. Try again later.", 429)
-    session = await run_in_threadpool(login_staff, await request.form())
+    session = await run_in_threadpool(login_staff, await credential_form(request))
     if not session:
         await asyncio.sleep(1.5)
         return account_page(LOGIN_PAGE, "Sign-in details were incorrect.", 401)
@@ -707,7 +704,7 @@ async def password_change(request: Request):
     user = staff.CURRENT.get()
     if not user or not user.must_change_password:
         return RedirectResponse("/" if user else "/login", 303)
-    form = await request.form()
+    form = await credential_form(request)
     password = form.get("password") or ""
     if password != form.get("confirmation"):
         return account_page(PASSWORD_CHANGE_PAGE, "The new passwords do not match.", 400)
@@ -952,7 +949,10 @@ async def api_catalog(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    params = request.query_params
+    return await run_in_threadpool(catalog_page, request.query_params)
+
+
+def catalog_page(params):
     query = (params.get("q") or "").strip()
     category = (params.get("category") or "").strip()
     clauses, args = [], []
@@ -1011,7 +1011,7 @@ async def save_catalog_product(request, product_row=None):
     if redir:
         return redir
     try:
-        body = await request.json()
+        body = await json_object(request, STANDARD_JSON_LIMIT)
         product = catalog_fields(body)
         if product_row is not None and any(
             field not in body or (body[field] is not None and not isinstance(body[field], str))
@@ -1049,11 +1049,8 @@ async def delete_catalog_products(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    try:
-        body = await request.json()
-    except ValueError:
-        return JSONResponse({"error": "Select products to delete."}, 400)
-    selected = body.get("products") if isinstance(body, dict) else None
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    selected = body.get("products")
     if not isinstance(selected, list) or not selected:
         return JSONResponse({"error": "Select products to delete."}, 400)
     keys = {}
@@ -1192,7 +1189,7 @@ async def link_customer_profile(cid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     try:
         duplicate_id = int(body["customer_id"])
     except (KeyError, TypeError, ValueError):
@@ -1214,7 +1211,7 @@ async def link_order_customer(eid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     try:
         customer_id = int(body["customer_id"])
     except (KeyError, TypeError, ValueError):
@@ -1485,8 +1482,8 @@ async def print_receipt(eid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
-    kind = body.get("kind") if isinstance(body, dict) else None
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    kind = body.get("kind")
     if kind not in ("checkout", "copy"):
         return JSONResponse({"error": "Choose the initial receipt or a receipt copy."}, 400)
     return await run_in_threadpool(dispatch_receipt, eid, kind)
@@ -1562,7 +1559,7 @@ async def quote_order(request: Request):
     con = get_db()
     try:
         settings = read_settings(con, location=branch_id())
-        body = await request.json()
+        body = await json_object(request, STANDARD_JSON_LIMIT)
         priced = checkout_price(body, settings, con)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
@@ -1612,7 +1609,7 @@ async def quote_delivery(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     with closing(get_db()) as con:
         settings = read_settings(con, location=branch_id())
     pricing_enabled = delivery_routing.enabled(settings)
@@ -1622,7 +1619,7 @@ async def quote_delivery(request: Request):
     try:
         prices = delivery_routing.preferences(settings) if pricing_enabled else {}
         origin = delivery_routing.shop_address(settings)
-        destination = delivery_routing.address(body.get("address") if isinstance(body, dict) else None)
+        destination = delivery_routing.address(body.get("address"))
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
     warning = None
@@ -1964,10 +1961,7 @@ async def delete_order(eid: int, request: Request):
         return denied
     if not staff.CURRENT.get().admin:
         return JSONResponse({"error": "Only administrators can delete orders."}, 403)
-    try:
-        body = await request.json()
-    except ValueError:
-        body = None
+    body = await json_object(request, allow_empty=True)
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
         order = con.execute("SELECT * FROM orders WHERE entity_id=?",
@@ -1976,7 +1970,7 @@ async def delete_order(eid: int, request: Request):
             return JSONResponse({"error": "Order not found."}, 404)
         if branch_id() not in (None, order["selling_location_id"] or 1):
             return JSONResponse({"error": "Switch to the order’s selling location."}, 403)
-        if not isinstance(body, dict) or body.get("confirmed") is not True:
+        if body.get("confirmed") is not True:
             return JSONResponse({"error": "Confirm permanent order deletion."}, 400)
         if order_refunds.removed(con, eid):
             return {"ok": True, "retained_for_accounting": True}
@@ -2053,14 +2047,15 @@ async def add_note(eid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
-    text = (body.get("text") or "").strip()
-    if not text:
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    text, kind = body.get("text"), body.get("kind") or "Note"
+    if not isinstance(text, str) or not text.strip() or not isinstance(kind, str):
         return JSONResponse({"error": "text required"}, 400)
+    text = text.strip()
     con = get_rw()
     try:
         con.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,?)",
-                    (eid, now_iso()[:19], body.get("kind") or "Note", text, staff.actor(), "clone"))
+                    (eid, now_iso()[:19], kind, text, staff.actor(), "clone"))
         audit(con, "notes", eid, "note", None, text)
         save_version(con, eid, staff.actor(), "note")
         con.commit()
@@ -2135,7 +2130,7 @@ async def void_item(eid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     con = get_rw()
     try:
         line = body.get("line_no")
@@ -2204,9 +2199,7 @@ async def api_settings_set(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
-    if not isinstance(body, dict):
-        return JSONResponse({"error": "Settings must be an object."}, 400)
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     try:
         for key in ("tax_delivery", "credit_card_fee_enabled", "receipt_cut", "smtp_enabled", "delivery_distance_enabled", fsn.SETTING):
             if key in body:
@@ -2438,10 +2431,11 @@ async def record_credit_memo(eid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
-    note = (body.get("note") or "").strip()
-    if not note:
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    note = body.get("note")
+    if not isinstance(note, str) or not note.strip():
         return JSONResponse({"error": "note required"}, 400)
+    note = note.strip()
     con = get_rw()
     try:
         if con.execute("SELECT 1 FROM orders WHERE entity_id=?", (eid,)).fetchone() is None:
@@ -2461,8 +2455,11 @@ async def set_design_notes(eid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
-    notes = (body.get("notes") or "").strip()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    notes = body.get("notes") or ""
+    if not isinstance(notes, str):
+        return JSONResponse({"error": "Design notes must be text."}, 400)
+    notes = notes.strip()
     con = get_rw()
     try:
         if con.execute("SELECT 1 FROM orders WHERE entity_id=?", (eid,)).fetchone() is None:
@@ -2481,7 +2478,7 @@ async def set_photo_refs(eid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     refs = body.get("refs") or []
     con = get_rw()
     try:
@@ -2601,7 +2598,7 @@ async def cms_create(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     title = (body.get("title") or "").strip()
     slug = (body.get("slug") or "").strip().lower()
     content = body.get("content") or ""
@@ -2640,7 +2637,7 @@ async def cms_update(slug: str, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     con = get_rw()
     try:
         p = con.execute("SELECT id, content FROM cms_pages WHERE slug=?", (slug,)).fetchone()
@@ -2681,7 +2678,10 @@ DISPLAY_ORDER_STATUS_SQL = (
 async def report_mileage(request: Request):
     if denied := await guard(request):
         return denied
-    params = request.query_params
+    return await run_in_threadpool(mileage_report, request.query_params)
+
+
+def mileage_report(params):
     try:
         start, end = financials.date_bounds(params)
     except ValueError as exc:
@@ -2715,7 +2715,10 @@ async def deliveries_day(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    p = request.query_params
+    return await run_in_threadpool(delivery_schedule, request.query_params)
+
+
+def delivery_schedule(p):
     date = (p.get("date") or "").strip()
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", date):
         return JSONResponse({"error": "date=YYYY-MM-DD required"}, 400)
@@ -2785,7 +2788,10 @@ async def deliveries_month(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    p = request.query_params
+    return await run_in_threadpool(delivery_month_summary, request.query_params)
+
+
+def delivery_month_summary(p):
     year = (p.get("year") or "").strip()
     month = (p.get("month") or "").strip()
     if not re.match(r"^\d{4}$", year or "") or not re.match(r"^\d{1,2}$", month or ""):
@@ -2939,9 +2945,7 @@ async def api_save_proposal_template(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
-    if not isinstance(body, dict):
-        return JSONResponse({"error": "Send the event template settings."}, 400)
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     try:
         template = proposal_contracts.validate_template(body)
         existing_key = body.get("type")
@@ -2967,9 +2971,7 @@ async def api_create_proposal(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
-    if not isinstance(body, dict):
-        return JSONResponse({"error": "Send the proposal details."}, 400)
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     if branch_id() is None:
         return JSONResponse({"error": "Select a location."}, 400)
     p = proposal_contracts
@@ -3356,7 +3358,7 @@ async def create_address_shortcut(request: Request):
     if redir:
         return redir
     try:
-        body = await request.json()
+        body = await json_object(request, STANDARD_JSON_LIMIT)
         with closing(get_rw()) as con, con:
             con.execute("BEGIN IMMEDIATE")
             shortcut = address_shortcuts.add(con, body)
@@ -3460,7 +3462,7 @@ async def standing_orders_create(request: Request):
         return redir
     if branch_id() is None:
         return JSONResponse({"error": "Select a location."}, 400)
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     name = (body.get("customer_name") or "").strip()
     desc = (body.get("description") or "").strip()
     freq = (body.get("frequency") or "monthly").strip().lower()
@@ -3493,7 +3495,7 @@ async def standing_orders_update(sid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     con = get_rw()
     try:
         con.execute("""CREATE TABLE IF NOT EXISTS standing_orders (
@@ -3559,7 +3561,7 @@ async def standing_orders_generate(sid: int, request: Request):
         return redir
     if branch_id() is None:
         return JSONResponse({"error": "Select a location."}, 400)
-    body = await request.json() if await request.body() else {}
+    body = await json_object(request, allow_empty=True)
     expected_date = body.get("next_date")
     with closing(get_rw()) as con:
         con.execute("BEGIN IMMEDIATE")
@@ -3648,7 +3650,7 @@ async def gift_cards_create(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     amount = money(body.get("amount"))
     if not amount or amount <= 0:
         return JSONResponse({"error": "amount required"}, 400)
@@ -3680,7 +3682,7 @@ async def gift_cards_redeem(gid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     amount = money(body.get("amount"))
     if not amount or amount <= 0:
         return JSONResponse({"error": "amount required"}, 400)
@@ -3726,7 +3728,7 @@ async def feedback_create(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     msg = (body.get("message") or "").strip()
     if not msg:
         return JSONResponse({"error": "message required"}, 400)
@@ -3773,7 +3775,7 @@ async def galleries_create(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     name = (body.get("name") or "").strip()
     if not name:
         return JSONResponse({"error": "name required"}, 400)
@@ -3818,9 +3820,7 @@ async def proposal_payments_add(pid: int, request: Request):
     if redir:
         return redir
     try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise ValueError("Send the payment details.")
+        body = await json_object(request, STANDARD_JSON_LIMIT)
         amount = float(order_pricing.amount(body.get("amount"), "Payment amount"))
         if amount <= 0:
             raise ValueError("Enter a positive payment amount.")
@@ -3881,9 +3881,7 @@ async def proposal_update(pid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
-    if not isinstance(body, dict):
-        return JSONResponse({"error": "Send the proposal changes."}, 400)
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     con = get_rw()
     try:
         con.execute("BEGIN IMMEDIATE")
@@ -4060,7 +4058,7 @@ async def gallery_image_sort(gid: int, iid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     direction = body.get("direction")  # "up" | "down"
     if direction not in ("up", "down"):
         return JSONResponse({"error": "direction must be up or down"}, 400)
@@ -4117,7 +4115,7 @@ async def proposal_sections_add(pid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     try:
         name = proposal_contracts.text(body.get("name"), "Section name", 80, required=True)
     except ValueError as exc:
@@ -4144,7 +4142,7 @@ async def proposal_items_add(pid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     try:
         name = proposal_contracts.text(body.get("name"), "Item name", 240, required=True)
         description = proposal_contracts.text(body.get("description"), "Item description", 4000)
@@ -4182,7 +4180,7 @@ async def proposal_items_update(pid: int, iid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     con = get_rw()
     try:
         con.execute("BEGIN IMMEDIATE")
@@ -4236,7 +4234,7 @@ async def gallery_images_sort(gid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     order = body.get("order")
     if not order or not isinstance(order, list):
         return JSONResponse({"error": "order (array of image ids) required"}, 400)
@@ -4431,9 +4429,7 @@ async def set_receivable(eid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
-    if not isinstance(body, dict):
-        return JSONResponse({"error": "Enter the verified invoice balance and its source."}, 400)
+    body = await json_object(request, STANDARD_JSON_LIMIT)
     return await run_in_threadpool(receivable_invoice, eid, body)
 
 
@@ -4473,3 +4469,22 @@ imported_payments.install(sys.modules[__name__])
 terminal_print_api.install(sys.modules[__name__])
 
 backup_api.install(sys.modules[__name__])
+
+
+@app.middleware("http")
+async def browser_protections(request: Request, call_next):
+    response = await call_next(request)
+    headers = response.headers
+    headers.setdefault("X-Content-Type-Options", "nosniff")
+    headers.setdefault("Referrer-Policy", "same-origin")
+    if headers.get("content-type", "").startswith("text/html"):
+        policy = "frame-ancestors 'self'; base-uri 'none'; object-src 'none'; form-action 'self'"
+        if request.url.path in {"/", "/static/", "/static/index.html", delivery_log.ROOT,
+                                "/static/delivery-log/", "/static/delivery-log/index.html"}:
+            policy += "; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:"
+        headers.setdefault("Content-Security-Policy", policy)
+    no_frames = "frame-ancestors 'none'" in headers.get("Content-Security-Policy", "")
+    headers.setdefault("X-Frame-Options", "DENY" if no_frames else "SAMEORIGIN")
+    if not request.url.path.startswith("/static/"):
+        headers.setdefault("Cache-Control", "private, no-store")
+    return response
