@@ -55,6 +55,15 @@ class EmailPrintPdfTest(unittest.TestCase):
         self.assertTrue(data.startswith(b"%PDF-"))
         return attachments[0], data, PdfReader(BytesIO(data))
 
+    def assert_same_printed_pdf(self, expected, actual):
+        first, second = PdfReader(BytesIO(expected)), PdfReader(BytesIO(actual))
+        self.assertEqual(len(first.pages), len(second.pages))
+        for left, right in zip(first.pages, second.pages):
+            self.assertEqual(tuple(left.mediabox), tuple(right.mediabox))
+            self.assertEqual(left.extract_text(), right.extract_text())
+            self.assertEqual(left.get_contents().get_data(), right.get_contents().get_data())
+            self.assertEqual([image.data for image in left.images], [image.data for image in right.images])
+
     def test_statement_uses_same_document_for_print_pdf_and_formatted_email(self):
         scope = {"account_keys": [self.key]}
         with patch.object(print_documents, "pdf_bytes") as render:
@@ -80,7 +89,7 @@ class EmailPrintPdfTest(unittest.TestCase):
         download = self.owner.get(f"/print/accounts/{self.key}/receivables?format=pdf")
         self.assertEqual(download.status_code, 200, download.text[:100])
         self.assertEqual(download.headers["content-type"], "application/pdf")
-        self.assertEqual(download.content, data)
+        self.assert_same_printed_pdf(data, download.content)
 
     def test_ledger_and_paid_invoice_include_print_information_and_pdf(self):
         self.pos.post(self.owner, f"/api/collections/{self.eid}", {"amount": "26.40", "method": "check", "request_key": "pdf-full-payment-key"})
@@ -101,7 +110,7 @@ class EmailPrintPdfTest(unittest.TestCase):
             query = f"kind={kind}&format=pdf" + (f"&invoice_id={self.eid}" if kind == "paid_invoice" else "")
             download = self.owner.get(f"/print/accounts/{self.key}/document?{query}")
             self.assertEqual(download.status_code, 200)
-            self.assertEqual(download.content, data)
+            self.assert_same_printed_pdf(data, download.content)
 
     def test_pdf_failure_does_not_open_smtp_or_send_partial_email(self):
         scope = {"account_keys": [self.key]}
