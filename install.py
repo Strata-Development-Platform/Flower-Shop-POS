@@ -59,6 +59,8 @@ def install(target, mode, wheelhouse=None, print_connector=None):
         subprocess.run([str(python), "-m", "pip", "install", *pip_options, "-r", "requirements.txt"],
                        cwd=code, check=True)
         subprocess.run([str(python), "-m", "pip", "check"], cwd=code, check=True)
+        subprocess.run([str(python), "-c", "from app.print_documents import pdf_bytes; pdf_bytes('<html><body>PDF ready</body></html>')"],
+                       cwd=code, check=True)
         args = [] if mode == "clean" else ["--" + mode]
         subprocess.run([str(python), "-m", "src.init_clean", str(data / "pos.sqlite"), *args], cwd=code, check=True)
         for name in ("session.key", *(() if mode == "demo" else ("initial-password",))):

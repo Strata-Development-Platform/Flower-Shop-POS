@@ -64,3 +64,9 @@ From a reviewed checkout, run `python3 -m src.package_clean . /tmp/flower-shop-p
 Serve the POS over HTTPS. No separate push service account or manually generated key is needed. The POS generates its Web Push signing key and saves it, device subscriptions and a retry outbox in the persistent shop database. Keep that database across releases. Push uses outbound HTTPS to Google FCM, Mozilla, Apple or Microsoft browser push endpoints. No extra inbound port is needed. The root service worker handles notifications and does not cache signed-in pages or business data.
 
 Phone subscriptions are tied to the current staff session and rechecked before sending. They are not transferred through category backups. After restoring settings or moving to a different domain, open the phone app and enable notifications again. Full database backups contain private signing keys and device endpoints and must remain private. Use the per-device test button after deployment, including a test while the app is backgrounded. iPhones require installation on the Home Screen before notification permission can be requested.
+
+## PDF statements and emailed documents
+
+Install the PDF text/layout libraries on the POS server before installing or upgrading. On Debian or Ubuntu, run `sudo apt-get install libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core`, then install the release’s Python requirements. The installer verifies actual PDF rendering before completing. Python dependencies include WeasyPrint 70.
+
+Statements, account ledgers and paid invoices share their print document with the formatted email body and PDF attachment. Save PDF links download the same printable content. Emails embed the shop logo, preserve customer addresses and item/payment details, and keep paid-on dates. PDF creation runs after preview confirmation, outside the database write transaction. If a document PDF cannot be created, that customer’s email is not sent.

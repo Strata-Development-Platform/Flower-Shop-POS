@@ -41,7 +41,7 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_payment_type
+    from . import backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_payment_type, print_documents, account_documents
 else:
     import auth_throttle
     import backup_api
@@ -91,6 +91,8 @@ else:
     import wire_out
     import phone_notifications
     import order_payment_type
+    import print_documents
+    import account_documents
     from request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
 
 APP = Path(__file__).resolve().parent
@@ -4513,26 +4515,62 @@ async def set_receivable(eid: int, request: Request):
     return await run_in_threadpool(receivable_invoice, eid, body)
 
 
-def receivable_statement(key):
+def receivable_statement(key, *, pdf=False):
     with closing(get_db()) as db:
         db.execute("BEGIN")
         receivable = receivables.Receivables(db, financials.OrderLedger(db))
-        invoices = receivable.statement(key)
-        if not invoices:
+        if not receivable.statement(key):
             return PlainTextResponse("This account has no confirmed open balances.", 404)
-        settings = read_settings(db, branding=True)
-        profile = receivable.accounts.profiles[key]
-        items = receivable.ledger.lines
-    day = datetime.now(financials.SHOP_TIME).date().isoformat()
-    return HTMLResponse(order_prints.statement(invoices, receivable.raw_orders, items, profile,
-                                               customer_address(profile), settings, day),
-                        headers={"Cache-Control": "private, no-store"})
+        day = datetime.now(financials.SHOP_TIME).date().isoformat()
+        source = account_documents.statement_html(sys.modules[__name__], receivable, key, day)
+    return customer_document_response(source, "statement-" + key.replace(":", "-") + ".pdf", pdf)
 
+
+def customer_document_response(source, filename, pdf):
+    if pdf:
+        try:
+            data = print_documents.pdf_bytes(source)
+        except ValueError as exc:
+            return PlainTextResponse(str(exc), 503)
+        return Response(data, media_type="application/pdf", headers={"Cache-Control": "private, no-store",
+            "Content-Disposition": 'attachment; filename="' + filename + '"'})
+    source = re.sub(r"(<body[^>]*>)", r'\1<div class="print-toolbar"><button type="button" onclick="window.print()">Print / Save as PDF</button></div>', source, count=1)
+    return HTMLResponse(source, headers={"Cache-Control": "private, no-store"})
+
+
+def customer_account_document(key, kind, invoice_id=None, *, pdf=False):
+    with closing(get_db()) as db:
+        db.execute("BEGIN")
+        report = receivables.Receivables(db, financials.OrderLedger(db))
+        if key not in report.accounts.profiles or kind not in {"ledger", "paid_invoice"}:
+            return PlainTextResponse("Customer document not found.", 404)
+        documents = account_documents.AccountDocuments(report, key, {invoice_id} if kind == "paid_invoice" else None)
+        if kind == "paid_invoice":
+            paid = documents.paid_invoice(invoice_id)
+            if not paid:
+                return PlainTextResponse("Confirmed paid invoice not found for this customer.", 404)
+            source = documents.invoice_html(sys.modules[__name__], invoice_id, paid)
+            filename = f"invoice-{invoice_id}.pdf"
+        else:
+            summary, _ = report.customer_summary(key)
+            source = documents.ledger_html(sys.modules[__name__], datetime.now(financials.SHOP_TIME).date().isoformat(), summary)
+            filename = "ledger-" + key.replace(":", "-") + ".pdf"
+    return customer_document_response(source, filename, pdf)
+
+
+@app.get("/print/accounts/{key}/document")
+async def print_account_document(key: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    value = request.query_params.get("invoice_id", "")
+    invoice_id = int(value) if re.fullmatch(r"[0-9]{1,18}", value) else None
+    return await run_in_threadpool(customer_account_document, key, request.query_params.get("kind"), invoice_id,
+                                   pdf=request.query_params.get("format") == "pdf")
 
 @app.get("/print/accounts/{key}/receivables")
 async def print_receivable_statement(key: str, request: Request):
     redir = await guard(request)
-    return redir or await run_in_threadpool(receivable_statement, key)
+    return redir or await run_in_threadpool(receivable_statement, key, pdf=request.query_params.get("format") == "pdf")
 
 
 location_api.install(sys.modules[__name__])

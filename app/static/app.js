@@ -2829,6 +2829,7 @@ function financeTable(rows, columns, label) {
     if (kind === "paid-invoice-email") {
       content = value ? `<button type="button" class="secondary" data-email-paid-invoice="${esc(row.entity_id)}"
         aria-label="Email paid invoice ${esc(value.invoice_reference)}">Email paid invoice</button>
+        <a class="btn secondary" target="_blank" rel="noopener" data-paid-invoice-pdf="${esc(row.entity_id)}">Save PDF</a>
         <div class="sub">${value.paid_on ? "Paid on " + esc(dateLabel(value.paid_on, "short")) : "Paid · date unavailable"}</div>` : "—";
     }
     if (kind === "statement-selection") {
@@ -3064,11 +3065,14 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
           ${house.current_review_count ? `<p>${formatCount(house.current_review_count)} current billing ${house.current_review_count === 1 ? "exception needs" : "exceptions need"} review.</p>` : ""}
           ${house.archive_review_count ? `<p>${formatCount(house.archive_review_count)} archived ${house.archive_review_count === 1 ? "invoice needs" : "invoices need"} balance verification.</p>` : ""}
         </div>` : ""}
-        ${house.open_balance > 0 || canEmailLedger ? `<div class="heading-actions">
+        ${house.open_balance > 0 || canEmailLedger || c.account_key ? `<div class="heading-actions">
           ${canPay ? actionButton("Apply payment", 'id="customer-apply-payment"', "primary") : ""}
           ${house.open_balance > 0 ? `<a class="btn secondary" target="_blank" rel="noopener"
-            href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables">Print statement</a>` : ""}
+            href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables">Print statement</a>
+            <a class="btn secondary" href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables?format=pdf">Save statement PDF</a>` : ""}
           ${canEmail ? actionButton("Email statement", 'id="customer-email-statement"') : ""}
+          ${c.account_key ? `<a class="btn secondary" target="_blank" rel="noopener" href="/print/accounts/${encodeURIComponent(c.account_key)}/document?kind=ledger">Print ledger</a>
+            <a class="btn secondary" href="/print/accounts/${encodeURIComponent(c.account_key)}/document?kind=ledger&format=pdf">Save ledger PDF</a>` : ""}
           ${canEmailLedger ? actionButton("Email account ledger", 'id="customer-email-ledger"') : ""}
         </div>` : ""}
         ${c.statement_email_issue ? `<p class="sub">${esc(c.statement_email_issue)}</p>` : ""}
@@ -3102,6 +3106,9 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
     if (canEmailLedger) {
       $("#customer-email-ledger").onclick = () => review("Account ledger for " + name,
         {document: "ledger", account_key: c.account_key});
+      for (const link of view.querySelectorAll("[data-paid-invoice-pdf]")) {
+        link.href = `/print/accounts/${encodeURIComponent(c.account_key)}/document?kind=paid_invoice&invoice_id=${link.dataset.paidInvoicePdf}&format=pdf`;
+      }
       for (const button of view.querySelectorAll("[data-email-paid-invoice]")) {
         const invoice_id = Number(button.dataset.emailPaidInvoice);
         const invoice = billing.find(row => row.entity_id === invoice_id).paid_invoice;
@@ -3599,6 +3606,7 @@ function statementReviewDialog() {
   return `<dialog id="statement-email-dialog" aria-labelledby="statement-email-title">
   <h2 id="statement-email-title" tabindex="-1" autofocus>Review statement emails</h2>
   <p id="statement-email-reviewed-scope"></p>
+  <p class="sub">Each email includes the formatted document and its matching PDF attachment.</p>
   <div id="statement-email-recipient" hidden>
     <label>To <input id="statement-email-address" type="email" maxlength="254" required aria-describedby="statement-email-account-address"></label>
     <p id="statement-email-account-address" class="sub"></p>

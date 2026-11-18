@@ -109,3 +109,4 @@ app/static/phone-app.js
 app/static/pos-sw.js
 app/static/pos.webmanifest
 app/order_payment_type.py
+app/print_documents.py

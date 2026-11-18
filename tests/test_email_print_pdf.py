@@ -1,0 +1,174 @@
+"""Actual PDF attachments and matching print/email document content."""
+from contextlib import closing, nullcontext
+from io import BytesIO
+import unittest
+from unittest.mock import Mock, patch
+
+from PIL import Image
+from pypdf import PdfReader
+
+import test_locations
+from app import print_documents, shop_branding
+
+
+class EmailPrintPdfTest(unittest.TestCase):
+    def setUp(self):
+        self.pos = test_locations.LocationTest("runTest")
+        self.pos.setUp()
+        self.addCleanup(self.pos.doCleanups)
+        self.main, self.owner = self.pos.main, self.pos.owner
+        self.pos.post(self.owner, "/api/settings", {"smtp_enabled": "1", "smtp_host": "smtp.example.test",
+            "smtp_from_address": "shop@example.test", "shop_name": "Fictional Flower Shop"})
+        image = BytesIO()
+        Image.new("RGB", (100, 40), "#225342").save(image, format="PNG")
+        self.logo = image.getvalue()
+        with closing(self.main.get_rw()) as db, db:
+            shop_branding.save_logo(db, "image/png", self.logo)
+        self.eid = self.order()
+        self.key = "customer:" + str(self.pos.get(self.owner, f"/api/order/{self.eid}")["customer_id"])
+
+    def order(self, **extra):
+        return self.pos.post(self.owner, "/api/orders", {"charge_to_house_account": True,
+            "new_customer": {"name": "Fictional Buyer", "email": "buyer@example.test", "street": "123 Customer Road",
+                             "city": "Orangeburg", "state": "SC", "zip": "29115"},
+            "items": [{"name": "Roses & Vase", "price": "20"}], "delivery_charge": "5", **extra})["entity_id"]
+
+    def email(self, scope):
+        relay = Mock()
+        preview_url, send_url = "/api/receivables/email/preview", "/api/receivables/email/send"
+        preview = self.pos.post(self.owner, preview_url, scope)
+        with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)):
+            result = self.pos.post(self.owner, send_url, {**scope, "digest": preview["digest"], "request_key": f"{self.request_number:032x}"})
+        self.assertEqual(result["sent"], [self.key])
+        return relay.send_message.call_args.args[0]
+
+    @property
+    def request_number(self):
+        self._number = getattr(self, "_number", 1000000000000000) + 1
+        return self._number
+
+    def attachment(self, message):
+        attachments = list(message.iter_attachments())
+        self.assertEqual(len(attachments), 1)
+        self.assertEqual(attachments[0].get_content_type(), "application/pdf")
+        data = attachments[0].get_content()
+        self.assertTrue(data.startswith(b"%PDF-"))
+        return attachments[0], data, PdfReader(BytesIO(data))
+
+    def test_statement_uses_same_document_for_print_pdf_and_formatted_email(self):
+        scope = {"account_keys": [self.key]}
+        with patch.object(print_documents, "pdf_bytes") as render:
+            one = self.pos.post(self.owner, "/api/receivables/email/preview", scope)
+            two = self.pos.post(self.owner, "/api/receivables/email/preview", scope)
+            render.assert_not_called()
+        self.assertEqual(one["digest"], two["digest"])
+        message = self.email(scope)
+        _, data, pdf = self.attachment(message)
+        text = "\n".join(page.extract_text() for page in pdf.pages)
+        html = message.get_body(preferencelist=("html",)).get_content()
+        plain = message.get_body(preferencelist=("plain",)).get_content()
+        for content in (text, html, plain):
+            for value in ("Fictional Flower Shop", "Fictional Buyer", "123 Customer Road", "Roses", "$26.40"):
+                self.assertIn(value, content)
+            self.assertNotIn("Print / Save as PDF", content)
+        self.assertIn("style=", html)
+        self.assertIn("cid:pos-image-", html)
+        self.assertNotIn(shop_branding.LOGO_URL, html)
+        self.assertTrue(any(part.get_content_type() == "image/png" and part.get_content() == self.logo for part in message.walk()))
+        self.assertEqual(float(pdf.pages[0].mediabox.width), 612)
+        self.assertEqual(float(pdf.pages[0].mediabox.height), 792)
+        download = self.owner.get(f"/print/accounts/{self.key}/receivables?format=pdf")
+        self.assertEqual(download.status_code, 200, download.text[:100])
+        self.assertEqual(download.headers["content-type"], "application/pdf")
+        self.assertEqual(download.content, data)
+
+    def test_ledger_and_paid_invoice_include_print_information_and_pdf(self):
+        self.pos.post(self.owner, f"/api/collections/{self.eid}", {"amount": "26.40", "method": "check", "request_key": "pdf-full-payment-key"})
+        for kind in ("ledger", "paid_invoice"):
+            scope = {"document": kind, "account_key": self.key, **({"invoice_id": self.eid} if kind == "paid_invoice" else {})}
+            message = self.email(scope)
+            _, data, pdf = self.attachment(message)
+            text = "\n".join(page.extract_text() for page in pdf.pages)
+            html = message.get_body(preferencelist=("html",)).get_content()
+            self.assertIn("Fictional Buyer", text)
+            self.assertIn("$26.40", text)
+            if kind == "paid_invoice":
+                self.assertIn("Paid on", text)
+                self.assertIn("Roses &amp; Vase", html)
+            else:
+                self.assertIn("Payment (Check)", text)
+                self.assertIn("Current verified house-account balance: $0.00", text)
+            query = f"kind={kind}&format=pdf" + (f"&invoice_id={self.eid}" if kind == "paid_invoice" else "")
+            download = self.owner.get(f"/print/accounts/{self.key}/document?{query}")
+            self.assertEqual(download.status_code, 200)
+            self.assertEqual(download.content, data)
+
+    def test_pdf_failure_does_not_open_smtp_or_send_partial_email(self):
+        scope = {"account_keys": [self.key]}
+        preview = self.pos.post(self.owner, "/api/receivables/email/preview", scope)
+        with patch.object(print_documents, "pdf_bytes", side_effect=ValueError("Missing renderer")), patch.object(
+                self.main.smtp_relay, "connected") as connect:
+            result = self.pos.post(self.owner, "/api/receivables/email/send", {
+                **scope, "digest": preview["digest"], "request_key": "f" * 32})
+            connect.assert_not_called()
+        self.assertEqual(result["sent"], [])
+        self.assertEqual(result["failed"], [self.key])
+        self.assertIn("PDF", result["issue"])
+
+    def test_pdf_creation_happens_after_the_database_write_transaction(self):
+        original = print_documents.pdf_bytes
+        def render(source):
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("UPDATE settings SET value=value WHERE key='shop_name'")
+            return original(source)
+        with patch.object(print_documents, "pdf_bytes", side_effect=render):
+            self.email({"account_keys": [self.key]})
+
+    def test_downloads_enforce_document_ownership_and_resource_fetching_is_private(self):
+        other = self.order(new_customer={"name": "Different Buyer", "email": "different@example.test"})
+        other_key = "customer:" + str(self.pos.get(self.owner, f"/api/order/{other}")["customer_id"])
+        self.pos.post(self.owner, f"/api/collections/{self.eid}", {"amount": "26.40", "method": "check", "request_key": "pdf-privacy-full-payment"})
+        response = self.owner.get(f"/print/accounts/{other_key}/document?kind=paid_invoice&invoice_id={self.eid}&format=pdf")
+        self.assertEqual(response.status_code, 404)
+        self.assertNotIn("Fictional Buyer", response.text)
+        self.assertEqual(self.pos.client().get(f"/print/accounts/{self.key}/document?kind=ledger&format=pdf").status_code, 303)
+        for url in ("http://127.0.0.1:1/private", "file:///etc/passwd"):
+            with self.assertRaises(ValueError):
+                print_documents.pdf_bytes(f'<html><body><img src="{url}"></body></html>')
+
+    def test_multipage_statement_retains_every_invoice_and_total(self):
+        cid = int(self.key.split(":")[1])
+        references = [self.pos.get(self.owner, f"/api/order/{self.eid}")["increment_id"]]
+        for number in range(18):
+            eid = self.order(customer_id=cid, new_customer=None,
+                             items=[{"name": f"Seasonal arrangement and vase number {number}", "price": "20"}])
+            references.append(self.pos.get(self.owner, f"/api/order/{eid}")["increment_id"])
+        message = self.email({"account_keys": [self.key]})
+        _, _, pdf = self.attachment(message)
+        self.assertGreater(len(pdf.pages), 1)
+        text = "\n".join(page.extract_text() for page in pdf.pages)
+        for reference in references:
+            self.assertIn(reference, text)
+        self.assertIn("$501.60", text)
+
+    def test_bulk_statement_pdf_attachments_remain_customer_specific(self):
+        other = self.order(new_customer={"name": "Second Distinct Buyer", "email": "second@example.test"})
+        other_key = "customer:" + str(self.pos.get(self.owner, f"/api/order/{other}")["customer_id"])
+        scope = {"account_keys": [self.key, other_key]}
+        preview = self.pos.post(self.owner, "/api/receivables/email/preview", scope)
+        relay = Mock()
+        with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)):
+            result = self.pos.post(self.owner, "/api/receivables/email/send", {
+                **scope, "digest": preview["digest"], "request_key": "b" * 32})
+        self.assertCountEqual(result["sent"], [self.key, other_key])
+        for call in relay.send_message.call_args_list:
+            message = call.args[0]
+            _, _, pdf = self.attachment(message)
+            text = "\n".join(page.extract_text() for page in pdf.pages)
+            if str(message["To"]) == "buyer@example.test":
+                self.assertIn("Fictional Buyer", text)
+                self.assertNotIn("Second Distinct Buyer", text)
+            else:
+                self.assertIn("Second Distinct Buyer", text)
+                self.assertNotIn("Fictional Buyer", text)
