@@ -1384,10 +1384,16 @@ async def print_view(eid: int, view: str, request: Request):
     if isinstance(data, Response):
         return data
     location_field = "selling_location_id" if view == "invoice" else "fulfillment_location_id"
+    can_view_sale = staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1)
+    fsn_details = None
     with closing(get_db()) as con:
         settings = read_settings(con, branding=True, location=data[location_field] or 1)
+        if view == "ticket" and can_view_sale and data["payment_method"] == "fsn-provider":
+            snapshot = con.execute("SELECT details FROM fsn_orders WHERE entity_id=? AND state='accepted'", (eid,)).fetchone()
+            if snapshot:
+                fsn_details = json.loads(snapshot["details"])
     if view == "ticket":
-        if not staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1):
+        if not can_view_sale:
             for key in ("subtotal", "tax", "grand_total", "delivery_charge", "total_paid", "pos_discount",
                         "wire_out_fee", "cc_fee", "tips", "payment_method", "payment_method_print",
                         "billing_addr_raw", "billing_name", "billing_company", "customer_name", "customer_email",
@@ -1397,8 +1403,8 @@ async def print_view(eid: int, view: str, request: Request):
                 data.pop(order_ticket.ACK_FIELD, None)
             data["financial"] = {key: data["financial"][key] for key in ("business_date", "kind")}
             data["items"] = [{key: item[key] for key in ("name", "variant", "qty", "voided")} for item in data["items"]]
-        return HTMLResponse(order_ticket.render(data, settings))
-    show_sender = view == "workorder" and staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1)
+        return HTMLResponse(order_ticket.render(data, settings, fsn_details=fsn_details))
+    show_sender = view == "workorder" and can_view_sale
     return HTMLResponse(order_prints.render(data, settings, view, show_sender=show_sender),
                         headers={"Cache-Control": "private, no-store"})
 

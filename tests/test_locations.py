@@ -2583,6 +2583,7 @@ class LocationTest(unittest.TestCase):
         report = self.get(self.owner, "/api/reports/reconciliation?q=" + reference)
         self.assertNotIn("Invoice tax is unknown", {row["flag"] for row in report["rows"]})
         self.assertIn("$8.47", self.owner.get("/print/1/invoice").text)
+        self.assertIn("<b>Tax</b> $8.47", self.owner.get("/print/1/ticket?format=current").text)
 
     def test_admin_google_keys_are_write_only_and_override_environment(self):
         seller, _, _ = self.add_staff("maps-key-seller", [(1, "sales")])
