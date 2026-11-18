@@ -374,6 +374,7 @@ ROUTES = {
     "customer_search": "customer_lookup", "api_commonly_ordered": "sell",
     "api_customers": "account_history", "api_customer": "account_history", "api_customer_account": "account_history",
     "print_view": "order_print", "print_receipt": "sell", "print_index": "orders",
+    "confirm_ticket_printed": "order_print",
     "quote_order": "sell", "quote_delivery": "sell", "create_order": "sell", "order_address_lookup": "sell",
     "set_status": "orders", "add_note": "orders", "correct_order": "approvals",
     "void_item": "approvals", "queue_email_receipt": "sell", "record_credit_memo": "approvals",

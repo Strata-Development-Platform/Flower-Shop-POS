@@ -96,6 +96,8 @@ Review the previews against the source, back up the database, and add `--apply` 
 
 From an order, open a current ticket, invoice, work order, or receipt. Review the preview before printing. The current ticket uses Legal landscape and the shop, sympathy and enclosure cards. Invoice, work order, account statement, event, and report layouts use their document-specific formats. Original archived files open in a contained browser view if available.
 
+The ticket indicator is red until a print is recorded and green after confirmation. The Windows connector records the print when the Windows queue accepts the ticket. After printing from the browser preview, choose **Mark printed** once the ticket comes out. To skip the question on this browser, choose **Skip future confirmations on this browser** in the dialog. The POS then records a print when the browser print dialog closes, including canceled prints. Choose **Turn print confirmation back on** in any current ticket preview to restore the question.
+
 Administrators can assign a printer to each document type per paired Windows terminal. A stationary browser can share those assignments across POS sign-ins, use a one-time override, or switch back to standard printing while retaining assignments. The connector requires HTTPS, Windows with WebView2, and the appropriate installed printer driver. Standard printing uses the print preview or the existing host receipt printer configuration.
 
 Thermal receipts support 58 mm or 80 mm ESC/POS, network or configured CUPS destinations, optional cutter, and configured cash drawer pin. The initial recorded cash receipt may send the drawer pulse. Copies and test receipts do not open the drawer. If direct printing reports an uncertain outcome, check the actual printer before sending another copy. Use the alignment test on plain Legal paper and confirm performance on the shop's actual stock. See [Windows terminal printing](terminal-printing.md).
@@ -117,7 +119,7 @@ SMTP is used for account statement email. Configure credentials privately and us
 
 ### Flower Shop Network connection
 
-Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Choose Chime, Bell, Urgent, or Silent for notifications. **Loud** defaults to twice the audio signal of **Standard**. Use **Play preview** to hear the selected tone and volume before saving.
+Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Choose Chime, Bell, Urgent, or Silent for notifications. **Notification volume** offers **Standard** and **Loud (2× signal)**. Loud is the default. Use **Play preview** to hear the selected tone and volume before saving.
 
 Set `POS_FSN_DEVELOPMENT_API_TOKEN` for Development or `POS_FSN_PRODUCTION_API_TOKEN` for Production on the POS server. Existing deployments can continue to use `POS_FSN_API_TOKEN` for the environment set by `POS_FSN_ENVIRONMENT`, which defaults to Development. The server uses that credential only for its configured environment. Select **Use server default** to follow `POS_FSN_ENVIRONMENT`.
 
@@ -125,7 +127,7 @@ When FSN is enabled, authorized staff can open **Wire Services → Flower Shop N
 
 With a configured token, the server checks the inbox every 30 seconds. The POS shows a flashing banner for orders awaiting approval. Select **Enable alert sound** once per open terminal tab to allow the browser to play the alert. Acknowledging the banner silences the current alerts and leaves the orders available in the provider’s **Inbox**.
 
-Review the order and select **Accept at** the location that will fulfill it, or select **Reject** and enter a reason. FSN must confirm acceptance before the order appears in POS production and delivery. Record delivery through the regular POS delivery workflow. The server retries outstanding confirmations and the inbox displays when FSN confirms delivery.
+Review the order and select **Accept at** the location that will fulfill it, or select **Reject** and enter a reason. Confirmed refusals appear in **Wire Services → Order history** with a crossed-out reference, the rejection reason, and the staff member who rejected the order. FSN must confirm acceptance before the order appears in POS production and delivery. Record delivery through the regular POS delivery workflow. The server retries outstanding confirmations and the inbox displays when FSN confirms delivery.
 
 ### Wire Out
 

@@ -39,10 +39,16 @@ RANGES = {"ticket_offset_x_mm": (-6, 6), "ticket_offset_y_mm": (-6, 6), "ticket_
           "ticket_shop_size": (8, 18), "ticket_ack_size": (8, 20), "ticket_message_size": (8, 24)}
 ACK_FIELD = "sympathy_acknowledgment"
 ACK_LIMIT = 1200
+PRINTED_SQL = "lower(trim(coalesce(ticket_printed,''))) IN ('yes','true','1','printed')"
 SYMPATHY_OCCASION = re.compile(r"\b(?:sympathy|funeral)\b", re.IGNORECASE)
 ACK_PHONE = re.compile(rf"(?<!\d){print_contacts.PHONE_NUMBER}(?!\d)", re.IGNORECASE)
 ACK_PHONE_LABEL = re.compile(r"\b(?:home|cell(?:ular)?|mobile|work|office|phone|tel(?:ephone)?)\b", re.IGNORECASE)
 ACK_PHONE_SEPARATOR = re.compile(r"[\s,;:/|()\[\].&·–—-]*")
+
+
+def mark_printed(db, eid, timestamp):
+    return db.execute(f"UPDATE orders SET ticket_printed='Yes',printed_on=? WHERE entity_id=? AND NOT ({PRINTED_SQL})",
+                      (timestamp, eid)).rowcount == 1
 
 
 def setting_controls(key):
@@ -110,7 +116,17 @@ def labeled_values(values):
     return " · ".join(f"<b>{label}</b> {field(value)}" for label, value in values if value not in (None, ""))
 
 
-def item_row(item):
+def fsn_money(cents, currency):
+    if cents is None:
+        return "Not supplied by FSN"
+    units, fraction = divmod(cents, 100)
+    value = f"{units:,}.{fraction:02d}"
+    if currency == "USD":
+        return "$" + value
+    return f"{currency} {value}" if currency else value
+
+
+def item_row(item, *, fsn_price=None):
     description = field(item.get("name"))
     if item.get("variant"):
         description += f" · {field(item['variant'])}"
@@ -118,8 +134,9 @@ def item_row(item):
         description += f" <small>Discount {money(item['discount'])}</small>"
     qty = item.get("qty")
     qty = f"{qty:g}" if isinstance(qty, (int, float)) else qty
-    values = (field(qty), description, field(item.get("category")), money(item.get("price")),
-              money(item.get("tax")), money(item.get("row_total")))
+    amounts = (field(fsn_price),) if fsn_price is not None else (
+        money(item.get("price")), money(item.get("tax")), money(item.get("row_total")))
+    values = (field(qty), description, field(item.get("category")), *amounts)
     return "<tr>" + "".join(f"<td>{value}</td>" for value in values) + "</tr>"
 
 
@@ -168,7 +185,7 @@ def automatic_acknowledgment(order, sender, buyer_phone=None):
     return value[:ACK_LIMIT].rstrip() or None
 
 
-def render(order, settings, *, calibration=False):
+def render(order, settings, *, calibration=False, fsn_details=None):
     prefs = validate_settings(settings)
     style = [f"left:{prefs['ticket_offset_x_mm']}mm", f"top:{prefs['ticket_offset_y_mm']}mm",
              f"--logo-height:{prefs['ticket_logo_height_mm']}mm", f"--message-weight:{prefs['ticket_message_weight']}"]
@@ -201,23 +218,40 @@ def render(order, settings, *, calibration=False):
     ack = field(acknowledgment_lines(order.get(ACK_FIELD)))
     return_address = shop_branding.imprint({key: value for key, value in settings.items()
                                             if key not in {"shop_phone", "shop_email", "shop_website"}})
-    rows = "".join(item_row(item) for item in order["items"] if not item.get("voided"))
+    items = [item for item in order["items"] if not item.get("voided")]
     status = "Canceled ticket" if cancelled else order.get("detail_status") or order.get("status")
     order_details = labeled_values((("Ordered", order_date), fulfillment, ("Type", order_type),
                                     ("Status", status)))
     staff = labeled_values((("Taken by", order.get("employee")), ("Designer", order.get("designer")),
                             ("Occasion", order.get("occasion")), ("Wire service ref", order.get("fsn_number"))))
-    charges = labeled_values((label, money(value)) for label, value in (
-        ("Subtotal", order.get("subtotal")), ("Discount", order.get("pos_discount")),
-        ("Delivery", order.get("delivery_charge")), ("Wire out fee", order.get("wire_out_fee")),
-        ("Credit-card fee", order.get("cc_fee")), ("Tax", finance.get("tax")), ("Tip", order.get("tips"))))
     method = order.get("payment_method_print") or str(order.get("payment_method") or "").replace("_", " ").capitalize()
-    due_date = finance.get("house_account_due_date")
-    totals = labeled_values((("Total", money(finance.get("invoice_total"))),
-                             ("Payment method", method if not due_date else None),
-                             ("Billing", "House account · Net 30" if due_date else None), ("Due date", due_date),
-                             ("Recorded paid", money(finance.get("paid")) or "Unknown"),
-                             ("Refund", money(finance.get("refund"))), ("Balance due", money(finance.get("due")))))
+    if fsn_details is None:
+        amount_headings = ("Unit price", "Tax", "Line total")
+        rows = "".join(item_row(item) for item in items)
+        charges = labeled_values((label, money(value)) for label, value in (
+            ("Subtotal", order.get("subtotal")), ("Discount", order.get("pos_discount")),
+            ("Delivery", order.get("delivery_charge")), ("Wire out fee", order.get("wire_out_fee")),
+            ("Credit-card fee", order.get("cc_fee")), ("Tax", finance.get("tax")), ("Tip", order.get("tips"))))
+        due_date = finance.get("house_account_due_date")
+        totals = labeled_values((("Total", money(finance.get("invoice_total"))),
+                                 ("Payment method", method if not due_date else None),
+                                 ("Billing", "House account · Net 30" if due_date else None), ("Due date", due_date),
+                                 ("Recorded paid", money(finance.get("paid")) or "Unknown"),
+                                 ("Refund", money(finance.get("refund"))), ("Balance due", money(finance.get("due")))))
+    else:
+        currency = fsn_details.get("currency")
+        prices = {line: item.get("price_cents") for line, item in enumerate(fsn_details.get("items", []), 1)}
+        taxes = [tax.get("cents") for tax in fsn_details.get("taxes", [])]
+        total_tax = sum(taxes) if taxes and None not in taxes else None
+        discount = fsn_details.get("discount_cents")
+        amount_headings = ("FSN item price",)
+        rows = "".join(item_row(item, fsn_price=fsn_money(prices.get(item["line_no"]), currency)) for item in items)
+        charges = labeled_values((("Delivery", fsn_money(fsn_details.get("delivery_cents"), currency)),
+                                 ("Tax", fsn_money(total_tax, currency)),
+                                 ("FSN discount", fsn_money(discount, currency) if discount is not None else None)))
+        totals = labeled_values((("FSN fill value", fsn_money(fsn_details.get("fill_cents"), currency)),
+                                 ("Payment method", method)))
+    amount_columns = "".join(f'<th scope="col">{heading}</th>' for heading in amount_headings)
     delivery_details = labeled_values((fulfillment, ("Type", None if pickup else order_type)))
     slip = "Pickup slip" if pickup else "Driver slip"
     signature = "Pickup signature" if pickup else "Delivery signature"
@@ -225,16 +259,36 @@ def render(order, settings, *, calibration=False):
                   'Open work order</a>' if not calibration else '')
     guide = "Use the dashed boxes to check where the content lands." if calibration else ""
     title = "Ticket alignment test" if calibration else f"Order ticket {reference}"
+    print_status = "" if calibration else """
+  <button type="button" id="restore-ticket-print-confirmation" hidden>Turn print confirmation back on</button>
+  <button type="button" id="retry-ticket-print-record" hidden>Retry recording print</button>
+  <p id="ticket-print-status" role="status"></p>"""
+    confirm_print = ""
+    if not calibration and not order.get("ticket_is_printed"):
+        confirm_print = f"""<dialog id="ticket-print-confirmation" data-order="{int(order['entity_id'])}"
+  aria-labelledby="ticket-print-confirmation-title">
+  <h2 id="ticket-print-confirmation-title">Did the ticket print?</h2>
+  <label><input type="checkbox" id="skip-ticket-print-confirmation" aria-describedby="skip-ticket-print-help">
+    Skip future confirmations on this browser</label>
+  <p id="skip-ticket-print-help">Closing the browser print dialog will mark the ticket printed, even if you cancel.</p>
+  <div class="ticket-confirm-actions">
+    <button type="button" id="leave-ticket-unprinted">Leave unprinted</button>
+    <button type="button" id="confirm-ticket-printed">Mark printed</button>
+  </div>
+  <p id="ticket-print-confirmation-status" role="alert"></p>
+</dialog>"""
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{title}</title><link rel="stylesheet" href="/static/order-ticket.css"></head><body>
 <header class="toolbar">
   <div><h1>{title}</h1><p>Legal · Landscape · 100% scale · Turn off headers and footers. {guide}</p></div>
   <button type="button" id="print-ticket" disabled>Print {"alignment test" if calibration else "ticket"}</button>
+  {print_status}
   {work_order}
   {directions_control(order) if not calibration else ""}
   <p id="ticket-warning" role="alert" hidden></p>
 </header>
+{confirm_print}
 <p class="print-fit-warning">The ticket exceeds the available print space. Review the panel warnings on the ticket screen.</p>
 <main class="sheet{' calibration' if calibration else ''}">
   <div class="registration" style="{field(';'.join(style))}">
@@ -253,7 +307,7 @@ def render(order, settings, *, calibration=False):
         {f'<div>{recipient_block}</div>' if recipient_block else ''}
       </div>
       <table><thead><tr><th scope="col">Qty</th><th scope="col">Description</th><th scope="col">Category</th>
-        <th scope="col">Unit price</th><th scope="col">Tax</th><th scope="col">Line total</th></tr></thead><tbody>{rows}</tbody></table>
+        {amount_columns}</tr></thead><tbody>{rows}</tbody></table>
       {f'<p class="charges">{charges}</p>' if charges and not cancelled else ''}
       {f'<p class="totals">{totals}</p>' if not cancelled else ''}
       <div class="shop-notes">

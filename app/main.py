@@ -308,7 +308,7 @@ def authorize_request(request, user):
             field = "selling_location_id"
             if permission == "production" or action in {"assign_delivery", "update_stop_instructions", "preview_transfer", "transfer_fulfillment"}:
                 field = "fulfillment_location_id"
-            if action == "print_view" and values.get("view") in {"workorder", "ticket"}:
+            if action == "confirm_ticket_printed" or action == "print_view" and values.get("view") in {"workorder", "ticket"}:
                 field = "fulfillment_location_id"
             if action == "driver_outcome":
                 return staff.authorized(user, permission)
@@ -327,7 +327,7 @@ def authorize_request(request, user):
                 return user.admin
             if permission == "reconcile":
                 return user.location in (None, location) and staff.authorized(user, permission)
-            if action == "print_view" and field == "fulfillment_location_id":
+            if action in {"print_view", "confirm_ticket_printed"} and field == "fulfillment_location_id":
                 return (user.allows("production", location) or user.allows("orders", location)) and (
                     user.location == location or user.admin and user.location is None)
             if action == "print_view":
@@ -758,8 +758,10 @@ def order_list(p):
            "delivery_date, customer_name, customer_email, order_type, employee, designer, "
            "CASE WHEN source = 'clone' THEN COALESCE(pos_cents(grand_total),pos_cents(base_grand_total)) "
            "ELSE COALESCE(pos_cents(base_grand_total),pos_cents(grand_total)) END / 100.0 AS grand_total, "
-           "selling_location_id, fulfillment_location_id, payment_method_print, has_invoice, has_ticket, has_workorder, source "
-           "FROM orders WHERE 1=1 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)")
+           f"selling_location_id, fulfillment_location_id, payment_method_print, has_invoice, has_ticket, has_workorder, source, "
+           f"{order_ticket.PRINTED_SQL} AS ticket_is_printed "
+           f"FROM orders WHERE 1=1 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals) "
+           f"AND NOT {fsn_orders.rejected_order()}")
     args = []
     if branch_id() is not None:
         sql += " AND coalesce(selling_location_id,1)=?"
@@ -844,7 +846,8 @@ def order_detail(eid):
     con = get_db()
     try:
         con.execute("BEGIN")
-        o = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
+        o = con.execute(f"SELECT *,{order_ticket.PRINTED_SQL} AS ticket_is_printed FROM orders "
+                        f"WHERE entity_id=? AND NOT {fsn_orders.rejected_order()}", (eid,)).fetchone()
         user = staff.CURRENT.get()
         removed = o is not None and order_refunds.removed(con, eid)
         if o is None or removed and not (user and user.admin):
@@ -1345,9 +1348,9 @@ async def print_view(eid: int, view: str, request: Request):
     archived_directions = ""
     if archived:
         with closing(get_db()) as con:
-            order = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
+            order = con.execute(f"SELECT * FROM orders WHERE entity_id=? AND NOT {fsn_orders.rejected_order()}", (eid,)).fetchone()
             print_id = order_numbers.archived_print_id(con, eid)
-            path = original_print(con, print_id, view)
+            path = original_print(con, print_id, view) if order is not None else None
             if view == "ticket" and order is not None and not order_intake.is_pickup(dict(order)):
                 archived_directions = order_ticket.directions_control({
                     "directions_origin": directions_origin(con, order["fulfillment_location_id"] or 1),
@@ -1388,10 +1391,16 @@ async def print_view(eid: int, view: str, request: Request):
     if isinstance(data, Response):
         return data
     location_field = "selling_location_id" if view == "invoice" else "fulfillment_location_id"
+    can_view_sale = staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1)
+    fsn_details = None
     with closing(get_db()) as con:
         settings = read_settings(con, branding=True, location=data[location_field] or 1)
+        if view == "ticket" and can_view_sale and data["payment_method"] == "fsn-provider":
+            snapshot = con.execute("SELECT details FROM fsn_orders WHERE entity_id=? AND state='accepted'", (eid,)).fetchone()
+            if snapshot:
+                fsn_details = json.loads(snapshot["details"])
     if view == "ticket":
-        if not staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1):
+        if not can_view_sale:
             for key in ("subtotal", "tax", "grand_total", "delivery_charge", "total_paid", "pos_discount",
                         "wire_out_fee", "cc_fee", "tips", "payment_method", "payment_method_print",
                         "billing_addr_raw", "billing_name", "billing_company", "customer_name", "customer_email",
@@ -1401,10 +1410,27 @@ async def print_view(eid: int, view: str, request: Request):
                 data.pop(order_ticket.ACK_FIELD, None)
             data["financial"] = {key: data["financial"][key] for key in ("business_date", "kind")}
             data["items"] = [{key: item[key] for key in ("name", "variant", "qty", "voided")} for item in data["items"]]
-        return HTMLResponse(order_ticket.render(data, settings))
-    show_sender = view == "workorder" and staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1)
+        return HTMLResponse(order_ticket.render(data, settings, fsn_details=fsn_details))
+    show_sender = view == "workorder" and can_view_sale
     return HTMLResponse(order_prints.render(data, settings, view, show_sender=show_sender),
                         headers={"Cache-Control": "private, no-store"})
+
+
+@app.post("/api/order/{eid}/ticket-printed")
+async def confirm_ticket_printed(eid: int, request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, 512)
+    if body.get("printed") is not True:
+        return JSONResponse({"error": "Confirm that the ticket printed."}, 400)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        if not con.execute(f"SELECT 1 FROM orders WHERE entity_id=? AND NOT {fsn_orders.rejected_order()} "
+                           "AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)", (eid,)).fetchone():
+            return JSONResponse({"error": "Order not found."}, 404)
+        if order_ticket.mark_printed(con, eid, now_iso()):
+            audit(con, "orders", eid, "ticket_printed", None, "browser confirmation")
+    return {"ticket_is_printed": True}
 
 
 @app.get("/api/order/{eid}/prints")
@@ -2604,6 +2630,7 @@ def search_directory(q):
                       substr(card_message,1,80) AS snippet
                FROM orders WHERE (increment_id LIKE ? OR customer_name LIKE ? OR card_message LIKE ?)
                  AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
+                 AND NOT {fsn_orders.rejected_order()}
                  {location_filter}
                ORDER BY created_at DESC LIMIT 20""", order_args)]
         customers = [dict(r) for r in con.execute(
@@ -2737,6 +2764,7 @@ def mileage_report(params):
             LEFT JOIN delivery_log_paper p USING (entity_id)
             LEFT JOIN staff_accounts a ON a.id=coalesce(p.driver_id,d.driver_id)
             WHERE {DELIVERY_TYPES_SQL} AND NOT o.is_draft
+            AND NOT {fsn_orders.rejected_order('o')}
             AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN ('canceled','cancelled','void','voided')
             AND (? IS NULL OR coalesce(o.fulfillment_location_id,1)=?)
             AND (? IS NULL OR {DELIVERY_DAY_SQL}>=?) AND (? IS NULL OR {DELIVERY_DAY_SQL}<=?)
@@ -2784,10 +2812,11 @@ def delivery_schedule(p):
                           AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')
                           THEN 'Taken/Delivered' ELSE {DELIVERY_STATUS_SQL} END AS detail_status, employee, designer,
                       order_type, {DELIVERY_TOTAL_SQL} AS total_cents, payment_method_print, total_paid,
-                      card_message, source, {delivery_draft_column(con)} AS is_draft
+                      card_message, source, {delivery_draft_column(con)} AS is_draft, {order_ticket.PRINTED_SQL} AS ticket_is_printed
                FROM orders
                WHERE {DELIVERY_DAY_SQL} = ?{fulfill}{scope}
                  AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
+                 AND NOT {fsn_orders.rejected_order()}
                ORDER BY entity_id""", (date, location) if scope else (date,))]
         origins = {loc: directions_origin(con, loc) for loc in {row["fulfillment_location_id"] for row in rows}}
         origin = directions_origin(con, location) if location else None
@@ -2848,6 +2877,7 @@ def delivery_month_summary(p):
                FROM orders
                WHERE {DELIVERY_TYPES_SQL}{scope}
                  AND NOT {delivery_draft_column(con)}
+                 AND NOT {fsn_orders.rejected_order()}
                  AND lower({DELIVERY_STATUS_SQL}) NOT LIKE '%cancel%'
                  AND lower({DELIVERY_STATUS_SQL}) NOT LIKE '%void%'
                  AND substr({DELIVERY_DAY_SQL}, 1, 7) = ?

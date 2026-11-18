@@ -67,14 +67,14 @@ def search_florists(get_db, params, *, client=None):
 def read_history(get_db, environment, location, query, page):
     with closing(get_db()) as db:
         db.create_function("wire_search_fold", 1, str.casefold, deterministic=True)
-        rows = db.execute("""WITH history AS (
+        rows = db.execute(f"""WITH history AS (
             SELECT f.order_id, f.entity_id, o.increment_id AS reference, f.state, o.detail_status AS pos_status,
                 json_extract(f.details,'$.sender.name') AS sender, json_extract(f.details,'$.recipient.name') AS recipient,
                 json_extract(f.details,'$.delivery_date') AS delivery_date, f.received_at AS received_at,
                 f.confirmed_at, 'integration' AS source
             FROM fsn_orders f LEFT JOIN orders o USING(entity_id)
             WHERE f.environment=:environment AND (f.location_id IS NULL OR :location IS NULL OR f.location_id=:location)
-              AND NOT EXISTS (SELECT 1 FROM refunded_order_removals r WHERE r.entity_id=f.entity_id)
+              AND (f.state='rejected' OR NOT EXISTS (SELECT 1 FROM refunded_order_removals r WHERE r.entity_id=f.entity_id))
             UNION ALL
             SELECT w.remote_id, w.entity_id, w.pos_reference, w.state, w.remote_status,
                 o.customer_name, o.shipping_name, o.delivery_date, o.created_at, w.completed_on, 'outbound'
@@ -99,10 +99,18 @@ def read_history(get_db, environment, location, query, page):
               AND NOT EXISTS (SELECT 1 FROM fsn_orders f WHERE f.entity_id=o.entity_id)
               AND NOT EXISTS (SELECT 1 FROM wire_out_orders w WHERE w.entity_id=o.entity_id)
               AND NOT EXISTS (SELECT 1 FROM refunded_order_removals r WHERE r.entity_id=o.entity_id)
+              AND NOT {fsn_orders.rejected_order('o')}
         )
-        SELECT * FROM history WHERE :query='' OR instr(wire_search_fold(
-            coalesce(order_id,'')||' '||coalesce(reference,'')||' '||coalesce(sender,'')||' '||coalesce(recipient,'')
-        ), :query)>0 ORDER BY received_at DESC, entity_id DESC, order_id DESC LIMIT :limit OFFSET :offset""",
+        SELECT h.order_id, CASE WHEN r.order_id IS NULL THEN h.entity_id END AS entity_id,
+            CASE WHEN r.order_id IS NULL THEN h.reference END AS reference,
+            h.state,CASE WHEN r.order_id IS NULL THEN h.pos_status ELSE 'Rejected' END AS pos_status,
+            h.sender,h.recipient,h.delivery_date,h.received_at,h.confirmed_at,h.source,
+            r.reason,coalesce(r.decision_name,r.decision_actor) AS rejected_by
+        FROM history h LEFT JOIN fsn_orders r ON r.environment=:environment AND r.order_id=h.order_id
+            AND h.source='integration' AND h.state='rejected'
+        WHERE :query='' OR instr(wire_search_fold(
+            coalesce(h.order_id,'')||' '||coalesce(h.reference,'')||' '||coalesce(h.sender,'')||' '||coalesce(h.recipient,'')
+        ), :query)>0 ORDER BY h.received_at DESC,h.entity_id DESC,h.order_id DESC LIMIT :limit OFFSET :offset""",
             {"environment": environment, "location": location, "query": query.casefold(),
              "limit": PAGE_SIZE + 1, "offset": (page - 1) * PAGE_SIZE}).fetchall()
     return {"environment": environment, "rows": [dict(row) for row in rows[:PAGE_SIZE]],

@@ -117,11 +117,17 @@ class FsnOrdersTest(unittest.TestCase):
     def test_saved_notification_sound_is_applied_to_the_inbox(self):
         route = "/api/settings/fsn"
         self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "chime")
+        self.assertEqual(self.pos.get(self.owner, route)["alert_volume"], "loud")
+        self.assertEqual(self.inbox()["alert_volume"], "loud")
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_volume": "extreme"}, 400)
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": "unknown"}, 400)
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": ["urgent"]}, 400)
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": "urgent"})
         self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "urgent")
         self.assertEqual(self.pos.get(self.owner, "/api/fsn/inbox?alerts=1")["alert_sound"], "urgent")
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_volume": "standard"})
+        self.assertEqual(self.pos.get(self.owner, route)["alert_volume"], "standard")
+        self.assertEqual(self.inbox()["alert_volume"], "standard")
 
     def test_approval_alerts_create_one_order_and_delivery_sync_survives_lost_response(self):
         self.queue["4100"] = incoming("4100")
@@ -166,7 +172,7 @@ class FsnOrdersTest(unittest.TestCase):
                                      {"orderId": "4100", "send_email": "0", "deliveryDate": "20261118", "startTime": "1535"})])
         self.assertEqual(self.pos.get(self.owner, f"/api/order/{eid}")["fsn_delivery_status"], "Confirmed in FSN")
 
-    def test_rejection_resend_and_card_details_are_never_persisted(self):
+    def test_rejection_stays_in_history_and_card_details_are_never_persisted(self):
         order = incoming("4200", creditCard={"ccNumber": "fixture-sensitive", "vCode": "fixture-cvv"})
         self.queue["4200"] = order
         self.discover()
@@ -176,14 +182,39 @@ class FsnOrdersTest(unittest.TestCase):
         self.decide("4200", status=409)
         self.decide("4200", action="reject", reason="Outside the delivery area")
         fsn_orders.tick(self.main)
-        self.assertEqual(self.inbox()["rows"][0]["state"], "rejected")
         _, _, params = next(call for call in self.calls if call[1] == fsn_orders.REJECT)
         self.assertEqual(params["refuseReason"], "Outside the delivery area")
         self.assertTrue(params["refuseName"])
+        with closing(self.main.get_rw()) as db, db:
+            self.assertEqual(db.execute("SELECT count(*) FROM orders WHERE fsn_id='4200'").fetchone()[0], 0)
+            db.executemany("""INSERT INTO orders(entity_id,increment_id,channel_suffix,fsn_number,detail_status,
+                order_type,delivery_date,source) VALUES (?,?,?,?, 'Received','Phone / Delivery','2026-11-18','archive')""", (
+                (101, "500001-FSN-Web", "FSN-Web", "4200"),
+                (102, "500002-FSN-Test", "FSN-Test", "4200"),
+                (103, "500003-Wire Out", "Wire Out", "4200"),
+            ))
+        self.queue["4200"] = {**order, "contactMessage": "A later inbox snapshot"}
+        self.discover()
+        self.queue.clear()
         self.discover()
         self.queue["4200"] = order
         self.discover()
-        self.assertEqual(self.inbox()["alerts"], [{"order_id": "4200", "revision": 2}])
+        self.assertEqual(self.inbox()["alerts"], [])
+        self.assertEqual(self.inbox()["rows"], [])
+        history = self.pos.get(self.owner, "/api/fsn/history?q=4200")["rows"]
+        rejected = [row for row in history if row["state"] == "rejected"]
+        self.assertEqual(len(rejected), 1)
+        self.assertEqual((rejected[0]["entity_id"], rejected[0]["reason"], rejected[0]["rejected_by"]),
+                         (None, params["refuseReason"], params["refuseName"]))
+        self.assertNotIn(101, {row["entity_id"] for row in history})
+        orders = self.pos.get(self.owner, "/api/orders?q=50000")
+        self.assertEqual(orders["total"], 2)
+        self.assertEqual({row["entity_id"] for row in orders["rows"]}, {102, 103})
+        cashier, _, _ = self.pos.add_staff("fsn-rejection-cashier", [(1, "sales")])
+        self.assertEqual(self.pos.get(cashier, "/api/search?q=500001-FSN-Web")["orders"], [])
+        self.pos.get(self.owner, "/api/order/101", 404)
+        self.assertNotIn(101, {row["entity_id"] for row in self.pos.get(self.owner, "/api/production")["rows"]})
+        self.assertNotIn(101, {row["entity_id"] for row in self.pos.get(self.owner, "/api/deliveries?date=2026-11-18&all=1")["rows"]})
 
     def test_changed_offer_requires_review_and_mobile_delivery_uses_only_delivery_fields(self):
         self.queue["4250"] = incoming("4250")
@@ -237,3 +268,74 @@ class FsnOrdersTest(unittest.TestCase):
         self.pos.get(cashier, base, 403)
         self.pos.post(cashier, base + "/settlement", data, 403)
         self.assertEqual(self.pos.get(cashier, "/api/fsn/inbox")["rows"][0]["state"], "accepted")
+
+    def test_ticket_prints_saved_fsn_prices_delivery_tax_and_fill_value(self):
+        self.queue["4500"] = incoming("4500", type="W", orderValue="115.75", deliveryCharge="10.75",
+                                      taxes=[{"label": "State", "amount": "3.15"}, {"label": "Local", "amount": "2.10"}],
+                                      discount={"amount": "4.25"},
+                                      products=[{"name": "Flowers", "price": "85.00"}, {"name": "Vase", "price": "19.00"}])
+        self.discover()
+        self.decide("4500")
+        fsn_orders.tick(self.main)
+        eid = self.inbox()["rows"][0]["entity_id"]
+        ticket = f"/print/{eid}/ticket?format=current"
+        html = self.owner.get(ticket)
+        self.assertEqual(html.status_code, 200)
+        shop = html.text.split('class="panel store"', 1)[1].split("</section>", 1)[0]
+        for text in ("FSN item price", "<td>$85.00</td>", "<td>$19.00</td>", "<b>Delivery</b> $10.75",
+                     "<b>Tax</b> $5.25", "<b>FSN discount</b> $4.25", "<b>FSN fill value</b> $115.75"):
+            self.assertIn(text, shop)
+        self.assertNotIn("$80.00", html.text)
+        order = self.pos.get(self.owner, f"/api/order/{eid}")
+        self.assertEqual(order["financial"]["kind"], financials.WIRE_ORDER)
+        self.assertIsNone(order["financial"]["invoice_total"])
+        self.assertEqual(order["payments"], [])
+        for panel in ("address", "acknowledgment", "enclosure", "driver"):
+            section = html.text.split(f'class="panel {panel}"', 1)[1].split("</section>", 1)[0]
+            self.assertNotIn("$85.00", section)
+            self.assertNotIn("$115.75", section)
+
+        from uuid import uuid4
+        endpoint = "/api/terminal-print"
+        terminal = self.pos.post(self.owner, "/api/settings/terminal-printers", {"name": "FSN counter"})["terminal_id"]
+        pairing = self.pos.post(self.owner, endpoint + f"/setup/{terminal}", {"action": "pair"})
+        device = self.pos.client()
+        token = self.pos.post(device, endpoint + "/device/pair", {"code": pairing["code"]})["token"]
+        headers = {"Authorization": "Bearer " + token}
+        self.assertEqual(self.owner.put("/api/settings/terminal-printers/" + terminal,
+                                       json={"mode": "configured", "printers": {"ticket": "Office"}}).status_code, 200)
+        inventory = {"printers": ["Office"]}
+        self.assertEqual(device.post(endpoint + "/device/poll", headers=headers, json=inventory).status_code, 200)
+        self.pos.post(self.owner, endpoint + "/jobs", {"key": str(uuid4()), "path": ticket})
+        printed = device.post(endpoint + "/device/poll", headers=headers, json=inventory).json()["job"]["html"]
+        for text in ("<td>$85.00</td>", "<b>Delivery</b> $10.75", "<b>Tax</b> $5.25"):
+            self.assertIn(text, printed)
+
+        designer, _, _ = self.pos.add_staff("fsn-ticket-designer", [(self.pos.branch, "designer")])
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET fulfillment_location_id=? WHERE entity_id=?", (self.pos.branch, eid))
+        redacted = designer.get(ticket)
+        self.assertEqual(redacted.status_code, 200)
+        self.assertIn("Flowers", redacted.text)
+        for amount in ("$85.00", "$10.75", "$5.25", "$115.75"):
+            self.assertNotIn(amount, redacted.text)
+
+    def test_fsn_ticket_distinguishes_zero_from_unavailable_amounts(self):
+        scenarios = (
+            ("4501", None, [{"label": "Tax", "amount": "0.00"}], "Not supplied by FSN", "CAD 0.00"),
+            ("4502", "0.00", [{"label": "State", "amount": "3.15"}, {"label": "Local"}], "CAD 0.00", "Not supplied by FSN"),
+        )
+        for key, delivery, taxes, expected_delivery, expected_tax in scenarios:
+            with self.subTest(order_id=key):
+                self.queue[key] = incoming(key, currency="CAD", deliveryCharge=delivery, taxes=taxes,
+                                           products=[{"name": "Flowers"}])
+                self.discover()
+                self.decide(key)
+                fsn_orders.tick(self.main)
+                eid = next(row["entity_id"] for row in self.inbox()["rows"] if row["order_id"] == key)
+                ticket = self.owner.get(f"/print/{eid}/ticket?format=current")
+                self.assertEqual(ticket.status_code, 200)
+                self.assertIn(f"<b>Delivery</b> {expected_delivery}", ticket.text)
+                self.assertIn(f"<b>Tax</b> {expected_tax}", ticket.text)
+                self.assertIn("<td>Not supplied by FSN</td>", ticket.text)
+                self.assertIn("<b>FSN fill value</b> CAD 100.00", ticket.text)

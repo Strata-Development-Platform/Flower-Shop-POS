@@ -11,8 +11,17 @@ const terminalPrint = (() => {
   let current = {mode: "standard"};
   let pendingStatus;
   let dispatching = false;
+  let ticketPrintChannel;
   const printerOptions = new WeakMap();
   const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+  function showPrintedTicket(eid) {
+    if (!/^-?\d+$/.test(eid)) return;
+    for (const badge of document.querySelectorAll(`[data-ticket-printed="${eid}"]`)) {
+      badge.textContent = "Ticket printed";
+      badge.dataset.tone = "good";
+    }
+  }
 
   async function refresh() {
     if (!pendingStatus) {
@@ -74,6 +83,11 @@ const terminalPrint = (() => {
       let result;
       try { result = await submit(details); }
       catch (_) { result = {state: "uncertain"}; }
+      const eid = /^\/print\/(-?\d+)\/ticket\?/.exec(details.path)?.[1];
+      if (result.state === "sent" && eid) {
+        showPrintedTicket(eid);
+        ticketPrintChannel?.postMessage(eid);
+      }
       notice(result, openBrowser, feedback);
     } finally { dispatching = false; }
   }
@@ -139,6 +153,10 @@ const terminalPrint = (() => {
   }
 
   function start() {
+    if (typeof BroadcastChannel === "function") {
+      ticketPrintChannel = new BroadcastChannel("pos-ticket-printed");
+      ticketPrintChannel.onmessage = event => showPrintedTicket(event.data);
+    }
     const view = document.querySelector("#view");
     let scheduled = false;
     if (view) new MutationObserver(() => {

@@ -305,6 +305,7 @@ def install(pos):
         testing = data.get("test")
         order = None
         e_id = None
+        ticket_id = None
         collection_id = data.get("collection")
         if collection_id is not None and (type(collection_id) is not int or collection_id < 1 or
                                           not user.allows("collect") or copies != 1):
@@ -332,6 +333,7 @@ def install(pos):
                 return response
             html = response.body.decode("utf-8")
             e_id = values.get("eid") if kind == "receipt" else None
+            ticket_id = values.get("eid") if kind == "ticket" else None
             if e_id is not None:
                 order = pos.order_detail(e_id)
                 if not isinstance(order, dict):
@@ -397,6 +399,6 @@ def install(pos):
                         raw = raw_receipt(pos, db, user, order, initial=initial)
                     payload = {"raw": base64.b64encode(raw).decode(), "printer": selected, "copies": copies}
                 return queue.enqueue(db, terminal, user.id, key, payload, order_receipt=e_id if initial else None,
-                                     collection_receipt=collection_id)
+                                     collection_receipt=collection_id, ticket=ticket_id)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc

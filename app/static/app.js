@@ -1031,10 +1031,11 @@ function orderResultTable(rows) {
       <td class="num">${money(row.grand_total) || "—"}</td>
       <td>${esc(row.employee || "—")}</td>
       <td>${esc(row.designer || "—")}</td>
+      <td>${ticketPrintBadge(row)}</td>
       <td>${prints || "—"}</td></tr>`;
   }).join("");
   return `<div class="table-scroll order-table-scroll" tabindex="0" role="region" aria-label="Orders table">
-    <table class="grid"><thead><tr>${headings}<th scope="col">Archived prints</th></tr></thead><tbody>${body}</tbody></table></div>`;
+    <table class="grid"><thead><tr>${headings}<th scope="col">Ticket</th><th scope="col">Archived prints</th></tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function filterParams() {
@@ -1232,6 +1233,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
           <p>${esc(o.pickup_schedule ? "In-Store Pickup" : o.order_type || "Fulfillment")} · ${esc(schedule)}</p>
           <div class="bar order-detail-status">
             ${statusBadge(o.detail_status)}
+            ${ticketPrintBadge(o)}
             ${due ? `<span>${financial.balance_verified ? "Verified amount due" : "Amount due"} <strong>${due}</strong></span>` : ""}
           </div>
         </div>

@@ -338,7 +338,7 @@ async function renderProduction() {
   if (state.tab !== "production") return;
   $("#view").innerHTML = `${pageHeading("Production queue")}${rows.map(row => `<section class="panel">
     <h2>Order ${esc(row.increment_id)} · ${esc(row.shipping_name || "Order")}</h2>
-    <p>${esc(dateLabel(row.delivery_date, "short"))} ${statusBadge(row.detail_status)}</p>
+    <p>${esc(dateLabel(row.delivery_date, "short"))} ${statusBadge(row.detail_status)} ${ticketPrintBadge(row)}</p>
     <ul>${row.items.map(item => `<li>${esc(item.qty)} × ${esc(item.name)} ${esc(item.variant || "")}</li>`).join("")}</ul>
     <p>${esc(row.card_message || "")}</p>
     <label>Design notes <textarea data-design-notes="${row.entity_id}" maxlength="4000">${esc(row.design_notes || "")}</textarea></label>

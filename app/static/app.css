@@ -191,6 +191,7 @@ table.grid { width:100%; border-collapse:collapse; font-size:.88rem; }
 .pill,.print { font-size:.875rem; padding:.2rem .51rem; border-radius:999px; background:var(--soft); color:var(--fg); white-space:nowrap; display:inline-block; }
 .today-order-list .pill { white-space:normal; }
 .pill[data-tone="good"],.pill[data-s="Taken/Delivered"],.pill[data-s="Ready for Delivery"] { background:#dfefe5; color:#22533b; }
+.pill[data-tone="unprinted"] { background:#f8e1e1; color:#8a242b; }
 .pill[data-tone="active"],.pill[data-s="In Progress"],.pill[data-s="Out for Delivery"] { background:#e5ebf7; color:#354b70; }
 .pill[data-tone="alert"],.pill[data-s="Cancelled"] { background:var(--warn); color:var(--warn-ink); }
 .print { border-radius:4px; padding:.1rem .3rem; margin-left:2px; }
@@ -496,5 +497,7 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 .fsn-incoming-order summary { cursor: pointer; }
 .fsn-order-parties { display: flex; flex-wrap: wrap; gap: .4rem 2rem; }
 .fsn-multiline { white-space: pre-wrap; overflow-wrap: anywhere; }
+tr:has(> .fsn-rejected-status) td:not(.fsn-rejected-status) { text-decoration:line-through; }
+.fsn-rejected-status { white-space:normal; }
 .fsn-rejection:not([hidden]), .wire-settlement-form { display: grid; gap: .6rem; }
 .fsn-rejection textarea { display: block; width: min(100%, 36rem); }

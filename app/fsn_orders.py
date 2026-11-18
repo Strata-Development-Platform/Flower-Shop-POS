@@ -58,6 +58,20 @@ def migrate(db):
         next_poll INTEGER NOT NULL DEFAULT 0, last_check TEXT, error TEXT
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS fsn_settlements_order ON fsn_settlements(environment,order_id)")
+    db.execute("CREATE INDEX IF NOT EXISTS fsn_rejected_entity ON fsn_orders(entity_id) WHERE state='rejected'")
+
+
+def rejected_order(alias="orders"):
+    """Match confirmed refusals to existing inbound POS tickets, including imported ones."""
+    channel = f"lower(coalesce(nullif(trim({alias}.channel_suffix),''),''))"
+    reference = f"lower(coalesce({alias}.increment_id,''))"
+    development = f"({channel}='fsn-test' OR {reference} LIKE '%-fsn-test')"
+    inbound = f"({development} OR {channel} IN ('fsn-in','fsn-web') OR {reference} LIKE '%-fsn-in' OR {reference} LIKE '%-fsn-web')"
+    return f"""(EXISTS (SELECT 1 FROM fsn_orders f WHERE f.state='rejected' AND f.entity_id={alias}.entity_id)
+        OR (({inbound} OR {alias}.payment_method IS 'fsn-provider')
+            AND EXISTS (SELECT 1 FROM fsn_orders f WHERE f.state='rejected'
+                AND f.environment=CASE WHEN {development} THEN 'development' ELSE 'production' END
+                AND f.order_id IN (trim({alias}.fsn_number),trim({alias}.fsn_id)))))"""
 
 
 def error(message, status=400):
@@ -174,7 +188,7 @@ def sync_inbox(pos, client, lease):
             if not saved:
                 db.execute("INSERT INTO fsn_orders(environment,order_id,details,received_at) VALUES (?,?,?,?)",
                            (client.environment, key, details, pos.now_iso()))
-            elif (saved["state"] == "unavailable" or saved["state"] in ("rejected", "review")
+            elif (saved["state"] == "unavailable" or saved["state"] == "review"
                   and (not saved["in_inbox"] or saved["details"] != details)
                   or saved["state"] in ("pending", "accepting", "rejecting") and not saved["attempts"]
                   and saved["details"] != details):
@@ -354,7 +368,7 @@ def process_order(pos, client, lease):
             pos.audit(db, "fsn_orders", key, "delivery_confirmed", None, client.environment, actor="fsn")
         else:
             eid = create_pos_order(pos, db, row) if status == "accepting" else None
-            db.execute("""UPDATE fsn_orders SET state=?,entity_id=?, error=NULL, attempts=0,retry_at=0
+            db.execute("""UPDATE fsn_orders SET state=?,entity_id=?,in_inbox=0,error=NULL,attempts=0,retry_at=0
                 WHERE environment=? AND order_id=?""",
                        ("accepted" if eid else "rejected", eid, client.environment, key))
             pos.audit(db, "fsn_orders", key, "decision_confirmed", None, f"{client.environment}:{status}",
@@ -467,6 +481,7 @@ def install(pos):
                 user = staff.CURRENT.get()
                 rows = db.execute("""SELECT f.*,o.increment_id AS reference FROM fsn_orders f
                     LEFT JOIN orders o USING(entity_id) WHERE environment=?
+                    AND f.state<>'rejected'
                     AND (location_id IS NULL OR ? IS NULL OR location_id=?)
                     ORDER BY state NOT IN ('pending','accepting','rejecting','review'), received_at DESC LIMIT 150""",
                                   (environment, user.location, user.location))
