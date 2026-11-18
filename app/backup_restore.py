@@ -37,8 +37,8 @@ CATEGORIES = {
                 payroll_settings payroll_workers payroll_runs payroll_lines payroll_events payroll_exports""".split()),
     "catalog": ("Catalog and shortcuts", "Products, saved addresses, messages and product shortcuts.",
                 "catalog shortcut_addresses shortcut_messages shortcut_products".split()),
-    "settings": ("Shop settings", "Checkout and delivery defaults, payment types and terminal printer profiles.",
-                 "settings payment_types terminal_print_profiles delivery_charge_zip delivery_charge_distance".split()),
+    "settings": ("Shop settings", "Checkout and delivery defaults, FSN tokens, payment types and terminal printer profiles.",
+                 "settings payment_types terminal_print_profiles delivery_charge_zip delivery_charge_distance fsn_tokens".split()),
     "branding": ("Branding and templates", "Shop logo, contact details, ticket layout, proposal templates and custom archive CSS.",
                  "shop_print_logo proposal_templates".split()),
     "galleries": ("Galleries and images", "Gallery descriptions, ordering and image files.",
@@ -399,6 +399,8 @@ def restore(db, archive, manifest, categories, audit, actor):
         for entry in reversed(tables_for(category)):
             table = table_name(entry)
             if table == "staff_accounts":
+                continue
+            if table == "fsn_tokens" and entry not in section:
                 continue
             if not table_columns(db, table) and entry in section and table in backup_schema.OPTIONAL:
                 db.execute(backup_schema.OPTIONAL[table])

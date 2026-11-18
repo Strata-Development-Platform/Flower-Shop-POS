@@ -1,10 +1,10 @@
 """Create and upgrade POS tables shared by the installer and application."""
 if __package__:
-    from . import (address_shortcuts, customer_email, delivery_log, fsn_orders, order_designers, order_intake,
+    from . import (address_shortcuts, customer_email, delivery_log, fsn, fsn_orders, order_designers, order_intake,
                    order_refunds, payment_types, proposal_contracts, proposal_images, staff,
                    statement_email, terminal_print_queue, timeclock, wire_out)
 else:
-    import address_shortcuts, customer_email, delivery_log, fsn_orders, order_designers, order_intake
+    import address_shortcuts, customer_email, delivery_log, fsn, fsn_orders, order_designers, order_intake
     import order_refunds, payment_types, proposal_contracts, proposal_images, staff
     import statement_email, terminal_print_queue, timeclock, wire_out
 
@@ -116,6 +116,7 @@ def initialize(con):
     statement_email.migrate(con)
     customer_email.remove_placeholders(con)
     delivery_log.migrate(con)
+    fsn.migrate(con)
     fsn_orders.migrate(con)
     wire_out.migrate(con)
     ensure_gallery_images(con)

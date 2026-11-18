@@ -344,3 +344,70 @@ test("browser ticket confirmation can be disabled there and restored from a prev
   assert.equal(third.dialog.open, false);
   assert.deepEqual(recorded, ["101", "102"]);
 });
+
+
+test("driver proof requires location permission and rechecks it before submission", async () => {
+  const driverSource = readFileSync(path.join(__dirname, "../app/static/delivery-log/delivery.js"), "utf8")
+    .replace(/\nrefreshStops\(\);\s*$/, "\n");
+  const nodes = new Map(), requests = [];
+  let permission = false;
+  function element() {
+    const events = {};
+    return {value: "", hidden: false, disabled: false, open: false, files: [], classList: {toggle() {}},
+      addEventListener(name, handler) { events[name] = handler; },
+      getContext: () => ({fillRect() {}}), querySelector: () => element(),
+      reset() {}, replaceChildren() {}, removeAttribute() {},
+      showModal() { this.open = true; },
+      close() { this.open = false; events.close?.(); }};
+  }
+  function get(id) {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  }
+  const context = vm.createContext({
+    document: {hidden: false, getElementById: get, addEventListener() {}, createElement: element},
+    window: {isSecureContext: true, addEventListener() {}, matchMedia: () => ({matches: false})},
+    navigator: {geolocation: {
+      watchPosition: () => 1, clearWatch() {},
+      getCurrentPosition(resolve, reject, options) {
+        assert.equal(options.maximumAge, 0);
+        if (!permission) reject({code: 1});
+        else resolve({timestamp: Date.now(), coords: {latitude: 33.49, longitude: -80.86, accuracy: 25}});
+      },
+    }},
+    setInterval: () => 1, clearInterval() {},
+    encodeDeliveryImage: async () => null,
+    URL: {revokeObjectURL() {}},
+    fetch: async (url, options = {}) => {
+      const body = options.body ? JSON.parse(options.body) : null;
+      requests.push({url, body});
+      let result = {ok: true};
+      if (url.endsWith("/location") && body.action === "start") result.share_key = "fixture-location-share";
+      if (url.includes("/stops/42/delivered")) assert.equal(body.location_share_key, "fixture-location-share");
+      if (url.includes("/api/stops") && !options.method) {
+        result = {name: "Driver", today: "2026-11-18", date: "2026-11-18", rows: [], locations: []};
+      }
+      return {ok: true, json: async () => result};
+    },
+  });
+  vm.runInContext(driverSource, context, {filename: "delivery.js"});
+  context.openProof({entity_id: 42, delivery_date: "2026-11-18", recipient: "Recipient"});
+  assert.equal(get("save-proof").disabled, true);
+  await get("proof-enable-location").onclick();
+  assert.equal(get("save-proof").disabled, true);
+  assert.match(get("proof-location-status").textContent, /Allow location access/);
+
+  permission = true;
+  await get("proof-enable-location").onclick();
+  assert.equal(get("save-proof").disabled, false);
+  assert.equal(get("proof-enable-location").hidden, true);
+  permission = false;
+  await get("complete").onsubmit({preventDefault() {}});
+  assert.equal(get("save-proof").disabled, true);
+  assert.equal(requests.some(item => item.url.endsWith("/delivered")), false);
+
+  permission = true;
+  await get("proof-enable-location").onclick();
+  await get("complete").onsubmit({preventDefault() {}});
+  assert.equal(requests.filter(item => item.url.endsWith("/delivered")).length, 1);
+});

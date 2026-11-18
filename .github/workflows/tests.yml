@@ -23,6 +23,7 @@ jobs:
           node --test tests/test_workspace_navigation.js
           node --check app/static/backup.js
           node --check app/static/terminal-print.js
+          node --check app/static/delivery-log/delivery.js
   clean-distribution:
     if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
     needs: [test, windows-connector]

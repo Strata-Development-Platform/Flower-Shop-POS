@@ -471,7 +471,7 @@ def install(pos):
             response["last_check"] = summary["last_check"] if summary else None
             response["error"] = summary["error"] if summary else None
             try:
-                fsn.token_for_environment(environment)
+                fsn.token_for_environment(environment, pos.get_db)
             except fsn.ConfigurationError as exc:
                 response["error"] = str(exc)
             response["alerts"] = [dict(row) for row in db.execute("""SELECT order_id,revision FROM fsn_orders
@@ -527,7 +527,7 @@ def install(pos):
         if not enabled or body.get("environment") != environment:
             return error("The FSN connection changed. Reload the inbox.", 409)
         try:
-            fsn.token_for_environment(environment)
+            fsn.token_for_environment(environment, pos.get_db)
         except fsn.ConfigurationError as exc:
             return error(str(exc), 409)
         user = staff.CURRENT.get()
