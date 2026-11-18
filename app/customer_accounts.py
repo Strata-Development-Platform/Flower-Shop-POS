@@ -1,6 +1,7 @@
 """Project purchases under a stable buyer account without rewriting archived orders."""
 
 from collections import defaultdict
+from copy import copy
 from hashlib import sha256
 import json
 import re
@@ -72,7 +73,7 @@ def link_order(db, entity_id, customer_id):
 
 
 class Accounts:
-    def __init__(self, db, ledger=None):
+    def __init__(self, db, ledger=None, *, order_rows=None):
         self.db = db
         self.aliases = links(db)
         profiles = {row["customer_id"]: dict(row) for row in db.execute("SELECT * FROM customers")}
@@ -90,14 +91,16 @@ class Accounts:
             self.members[key].append(customer)
             if email := financials.buyer_email(customer["email"]):
                 emails[email].add(key)
-        if ledger is None:
+        if ledger is not None:
+            order_rows = reversed(ledger.raw_orders)
+        if order_rows is None:
             return
         assigned = order_links(db)
         unlinked = {row[0] for row in db.execute(
             "SELECT row_id FROM audit_log WHERE tbl='orders' AND actor='import' AND field=?",
             (MISSING_BUYER_FIELD,),
         )}
-        for order in reversed(ledger.raw_orders):
+        for order in order_rows:
             eid, cid = order["entity_id"], order["customer_id"]
             cid = assigned.get(eid, cid)
             key = None
@@ -118,7 +121,17 @@ class Accounts:
                     })
             if key:
                 self.order_accounts[eid] = key
-                self.orders[key].append(ledger.entries[eid])
+                if ledger is not None:
+                    self.orders[key].append(ledger.entries[eid])
+
+    def with_ledger(self, ledger):
+        accounts = copy(self)
+        accounts.orders = defaultdict(list)
+        for order in reversed(ledger.raw_orders):
+            eid = order["entity_id"]
+            if key := self.order_accounts.get(eid):
+                accounts.orders[key].append(ledger.entries[eid])
+        return accounts
 
     def search(self, term, *, registered_only=False):
         term = term.casefold().strip()

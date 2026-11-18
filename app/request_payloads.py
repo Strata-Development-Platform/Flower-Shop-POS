@@ -1,10 +1,12 @@
-"""Bounded JSON and sign-in form bodies."""
+"""Bounded request bodies."""
 
+from contextlib import aclosing, asynccontextmanager
 import json
 from math import isfinite
 from urllib.parse import parse_qsl
 
 from fastapi import HTTPException
+from starlette.formparsers import MultiPartException, MultiPartParser
 
 STANDARD_JSON_LIMIT = 8 * 1024 * 1024
 
@@ -20,6 +22,34 @@ async def bounded_body(request, limit):
 
 def media_type(request):
     return request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+
+
+@asynccontextmanager
+async def bounded_multipart(request, limit, *, max_files):
+    if media_type(request) != "multipart/form-data":
+        raise HTTPException(400, "Choose files to upload.")
+    length = request.headers.get("content-length", "").lstrip("0")
+    if length.isdecimal() and (len(length) > len(str(limit)) or int(length) > limit):
+        raise HTTPException(413, "The upload is too large.")
+
+    async def stream():
+        size = 0
+        async with aclosing(request.stream()) as body:
+            async for chunk in body:
+                size += len(chunk)
+                if size > limit:
+                    raise HTTPException(413, "The upload is too large.")
+                yield chunk
+
+    try:
+        async with aclosing(stream()) as chunks:
+            form = await MultiPartParser(request.headers, chunks, max_files=max_files, max_fields=0).parse()
+    except MultiPartException as exc:
+        raise HTTPException(400, exc.message) from exc
+    try:
+        yield form
+    finally:
+        await form.close()
 
 
 def finite_number(value):
