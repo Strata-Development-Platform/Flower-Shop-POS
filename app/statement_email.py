@@ -16,10 +16,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import account_documents, financials, receivables, smtp_relay
+    from . import account_documents, customer_email, financials, receivables, smtp_relay
     from .receipt_printing import money
 else:
-    import account_documents, financials, receivables, smtp_relay
+    import account_documents, customer_email, financials, receivables, smtp_relay
     from receipt_printing import money
 
 
@@ -89,7 +89,29 @@ def recipient(accounts, key, shared):
     return None, "Missing or invalid customer email"
 
 
-def prepare_statement(pos, db, body, settings, relay):
+def validate_recipient_email(value):
+    if not isinstance(value, str) or any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError("Enter one valid recipient email address.")
+    email = value.strip()
+    if len(email) > 254 or not financials.buyer_email(email):
+        raise ValueError("Enter one valid recipient email address.")
+    smtp_relay.validate_address(email, "recipient email")
+    return email
+
+
+def single_recipient(accounts, key, shared, override):
+    profile = accounts.profiles[key]
+    account_email = str(customer_email.without_placeholder(profile.get("email")) or "").strip()
+    email, reason = recipient(accounts, key, shared)
+    if profile.get("ambiguous_email"):
+        reason = "Email is shared by multiple customer accounts"
+    elif override is not None and (not reason or override.casefold() != account_email.casefold()):
+        email, reason = override, None
+    return {"account_email": account_email, "email": email, "reason": reason,
+            "recipient_editable": not profile.get("ambiguous_email")}
+
+
+def prepare_statement(pos, db, body, settings, relay, override):
     selected = body.get("account_keys")
     if body.get("all_open") is True and "account_keys" not in body:
         selected = None
@@ -99,6 +121,9 @@ def prepare_statement(pos, db, body, settings, relay):
         selected = set(selected)
     else:
         raise ValueError("Select customer accounts or explicitly choose all open accounts.")
+    single = selected is not None and len(body["account_keys"]) == 1
+    if override is not None and not single:
+        raise ValueError("A recipient can be changed for one customer email at a time.")
     report = receivables.Receivables(db, financials.OrderLedger(db))
     accounts, _ = report.open_accounts()
     shared = email_counts(report.accounts)
@@ -108,11 +133,15 @@ def prepare_statement(pos, db, body, settings, relay):
         key = account["account_key"]
         if selected is not None and key not in selected:
             continue
-        email, reason = recipient(report.accounts, key, shared)
-        contact = {"account_key": key, "name": account["name"], "email": email,
-                     "open_balance": account["open_balance"], "reason": reason}
+        if single:
+            addressing = single_recipient(report.accounts, key, shared, override)
+        else:
+            email, reason = recipient(report.accounts, key, shared)
+            addressing = {"email": email, "reason": reason}
+        contact = {"account_key": key, "name": account["name"], **addressing,
+                   "open_balance": account["open_balance"]}
         preview.append(contact)
-        if not reason:
+        if not contact["reason"]:
             messages.append((contact, statement_message(settings, relay, day, contact, report.statement(key))))
     return preview, messages, [selected is None, sorted(selected or ())]
 
@@ -124,7 +153,7 @@ def document_options(report, key, rows):
             row["paid_invoice"] = paid
 
 
-def prepare_document(pos, db, body, settings, relay):
+def prepare_document(pos, db, body, settings, relay, override):
     kind = body["document"]
     key = body.get("account_key")
     eid = body.get("invoice_id")
@@ -138,18 +167,16 @@ def prepare_document(pos, db, body, settings, relay):
         raise ValueError("Customer account not found.")
     profile = report.accounts.profiles[key]
     summary, _ = report.customer_summary(key)
-    email, issue = recipient(report.accounts, key, email_counts(report.accounts))
-    if profile.get("ambiguous_email"):
-        issue = "Email is shared by multiple customer accounts"
+    addressing = single_recipient(report.accounts, key, email_counts(report.accounts), override)
     documents = account_documents.AccountDocuments(report, key, {eid} if kind == "paid_invoice" else None)
     paid = documents.paid_invoice(eid) if kind == "paid_invoice" else None
     if kind == "paid_invoice" and not paid:
         raise ValueError("This invoice is not a confirmed paid invoice for this account.")
-    contact = {"account_key": key, "name": profile.get("name") or "Customer",
-               "email": email, "reason": issue, "open_balance": financials.cents(summary["open_balance"]),
+    contact = {"account_key": key, "name": profile.get("name") or "Customer", **addressing,
+               "open_balance": financials.cents(summary["open_balance"]),
                **(paid or {})}
     messages = []
-    if not issue:
+    if not contact["reason"]:
         if paid:
             reference = paid["invoice_reference"]
             message, shop = customer_message(settings, relay, contact, "paid invoice")
@@ -177,7 +204,8 @@ def prepare_document(pos, db, body, settings, relay):
 
 def prepare(pos, db, body, settings, relay):
     builder = prepare_document if "document" in body else prepare_statement
-    preview, messages, scope = builder(pos, db, body, settings, relay)
+    override = validate_recipient_email(body["recipient_email"]) if "recipient_email" in body else None
+    preview, messages, scope = builder(pos, db, body, settings, relay, override)
     signature = hmac.new(pos.SECRET, digestmod=hashlib.sha256)
     signature.update(json.dumps([*scope, preview], sort_keys=True).encode())
     for _, message in messages:

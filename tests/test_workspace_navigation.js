@@ -31,6 +31,48 @@ function loadApp() {
   return {context, view, fsnControls};
 }
 
+test("single email review sends only to the last previewed recipient", async () => {
+  const {context} = loadApp();
+  const fields = new Map();
+  const dialog = {
+    open: false,
+    showModal() { this.open = true; },
+    addEventListener() {},
+    querySelector(selector) {
+      if (!fields.has(selector)) fields.set(selector, {validity: {valid: true}, replaceChildren() {}});
+      return fields.get(selector);
+    },
+  };
+  const requests = [];
+  let refresh;
+  context.clearTimeout = () => {};
+  context.setTimeout = callback => { refresh = callback; };
+  context.uniquePaymentKey = () => "fixture";
+  context.jpost = async (path, body) => {
+    requests.push({path, body});
+    if (path.endsWith("/send")) return {sent: ["customer:1"], skipped: [], failed: [], uncertain: [], not_attempted: []};
+    const email = body.recipient_email || "customer@example.test";
+    return {rows: [{account_key: "customer:1", name: "Customer", email, account_email: "customer@example.test",
+      recipient_editable: true, open_balance: 10}], digest: email};
+  };
+  await context.bindStatementReview(dialog)("Account statement", {account_keys: ["customer:1"]});
+  const address = dialog.querySelector("#statement-email-address");
+  const send = dialog.querySelector("#statement-email-send");
+  assert.equal(address.value, "customer@example.test");
+  assert.equal(dialog.querySelector("#statement-email-recipient").hidden, false);
+  address.value = "billing@example.test";
+  address.oninput();
+  assert.equal(send.disabled, true);
+  assert.equal(send.onclick, null);
+  await refresh();
+  assert.equal(send.disabled, false);
+  await send.onclick();
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].body.recipient_email, "billing@example.test");
+  assert.equal(requests[2].body.digest, "billing@example.test");
+  assert.equal(address.disabled, true);
+});
+
 test("a missing delivery history script only affects Delivery Log", async () => {
   const {context, view} = loadApp();
 

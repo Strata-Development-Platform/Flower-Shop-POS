@@ -1323,10 +1323,23 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
         <p>${o.source === "clone" ? "Entered in POS" : "Imported order"}</p>
         ${financial?.invoice_source ? `<p>Invoice · ${esc(financial.invoice_source)}</p>` : ""}
         ${financial?.payment_source ? `<p>Payments · ${esc(financial.payment_source)}</p>` : ""}
+        ${financial?.tax != null ? `<p>Tax · ${esc(financial.tax_source)}</p>` : ""}
         ${accountingReview ? '<button type="button" class="text-button" data-reconciliation>Open reconciliation in Accounting</button>' : ""}
       </details>
       <div id="audit" class="sub">Loading audit history…</div></section>
-    <section class="sub">Created ${esc(dateTimeLabel(o.created_at, o.source === "clone", o.selling_location_id ?? 1))}</section>`;
+    <section class="sub">Created ${esc(dateTimeLabel(o.created_at, o.source === "clone", o.selling_location_id ?? 1))}</section>
+    <dialog id="receipt-email-dialog" aria-labelledby="receipt-email-title">
+      <h2 id="receipt-email-title">Queue receipt email</h2>
+      <form id="receipt-email-form">
+        <label>To <input name="recipient_email" type="email" maxlength="254" value="${esc(o.receipt_email)}" required autofocus></label>
+        <label>Note (optional) <input name="note"></label>
+        <p class="sub">The receipt is queued for manual follow-up.</p>
+        <div class="bar">
+          <button type="submit">Queue receipt</button>
+          <button type="button" class="secondary" data-receipt-email-close>Cancel</button>
+        </div>
+      </form>
+    </dialog>`;
   $("#back").onclick = goBack;
   for (const menu of $$(".order-action-menu")) {
     menu.addEventListener("keydown", event => {
@@ -1431,13 +1444,23 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     try { await jpost(`/api/order/${eid}/note`, {text: t}); toast("note saved"); openOrder(eid, goBack); }
     catch (err) { toast(err.message, false); }
   };
-  $("#btn-email-rcpt").onclick = async () => {
-    const note = prompt("note for the receipt queue (optional):") || "";
+  const receiptEmail = $("#receipt-email-dialog"), receiptEmailForm = $("#receipt-email-form");
+  const receiptEmailClose = receiptEmail.querySelector("[data-receipt-email-close]");
+  const receiptEmailSubmit = receiptEmailForm.querySelector("button[type=submit]");
+  $("#btn-email-rcpt").onclick = () => receiptEmail.showModal();
+  receiptEmailClose.onclick = () => receiptEmail.close();
+  receiptEmail.addEventListener("cancel", event => { if (receiptEmailSubmit.disabled) event.preventDefault(); });
+  receiptEmailForm.onsubmit = async event => {
+    event.preventDefault();
+    const {recipient_email, note} = receiptEmailForm.elements;
+    receiptEmailSubmit.disabled = receiptEmailClose.disabled = true;
     try {
-      await jpost(`/api/order/${eid}/email-receipt`, {note});
+      await jpost(`/api/order/${eid}/email-receipt`, {recipient_email: recipient_email.value, note: note.value});
+      receiptEmail.close();
       toast("email receipt queued — follow up manually");
       openOrder(eid, goBack);
     } catch (err) { toast(err.message, false); }
+    finally { receiptEmailSubmit.disabled = receiptEmailClose.disabled = false; }
   };
   $("#btn-credit-memo").onclick = async () => {
     const note = prompt("credit memo note (apply manually if needed):");
@@ -2690,7 +2713,7 @@ function financeTable(rows, columns, label) {
       content = `<div class="statement-row-actions">
         <a class="btn secondary" href="/print/accounts/${encodeURIComponent(row.account_key)}/receivables" target="_blank"
           rel="noopener" aria-label="Print statement for ${esc(row.name)}">Print</a>
-        ${row.statement_email_available && !row.statement_email_issue
+        ${row.statement_email_available
           ? `<button type="button" class="secondary" data-email-account="${esc(row.account_key)}"
             aria-label="Email statement for ${esc(row.name)}">Email</button>` : ""}
         </div>${row.statement_email_issue ? `<span class="sub">${esc(row.statement_email_issue)}</span>` : ""}`;
@@ -2875,8 +2898,8 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
   const address = [c.street, [[c.city, c.state].filter(Boolean).join(", "), c.zip].filter(Boolean).join(" ")]
     .filter(Boolean).join("\n") || c.billing_raw || "Address unavailable";
   const canPay = house?.open_invoices > 0 && permissions("collect") && mayOpen("collections");
-  const canEmail = c.statement_email_available && !c.statement_email_issue;
-  const canEmailLedger = c.account_email_available && !c.statement_email_issue;
+  const canEmail = c.statement_email_available && !c.ambiguous_email;
+  const canEmailLedger = c.account_email_available && !c.ambiguous_email;
   if (canEmailLedger && billing.some(row => row.paid_invoice)) {
     columns.push(["paid_invoice", "Paid invoice copy", "paid-invoice-email"]);
   }
@@ -3438,6 +3461,10 @@ function statementReviewDialog() {
   return `<dialog id="statement-email-dialog" aria-labelledby="statement-email-title">
   <h2 id="statement-email-title" tabindex="-1" autofocus>Review statement emails</h2>
   <p id="statement-email-reviewed-scope"></p>
+  <div id="statement-email-recipient" hidden>
+    <label>To <input id="statement-email-address" type="email" maxlength="254" required aria-describedby="statement-email-account-address"></label>
+    <p id="statement-email-account-address" class="sub"></p>
+  </div>
   <div id="statement-email-preview"></div>
   <p id="statement-email-status" role="status"></p>
   <div class="bar"><button id="statement-email-send" type="button" disabled>Send statements</button>
@@ -3452,11 +3479,14 @@ function bindStatementReview(dialog, onSent) {
   const status = dialog.querySelector("#statement-email-status");
   const send = dialog.querySelector("#statement-email-send");
   const close = dialog.querySelector("#statement-email-close");
-  let sending = false, revision = 0;
+  const recipient = dialog.querySelector("#statement-email-recipient");
+  const address = dialog.querySelector("#statement-email-address");
+  const accountAddress = dialog.querySelector("#statement-email-account-address");
+  let sending = false, revision = 0, previewTimer;
 
   async function review(label, scope) {
-    const current = ++revision;
     const documentLabel = {ledger: "account ledger", paid_invoice: "paid invoice"}[scope.document];
+    const single = Boolean(documentLabel) || scope.account_keys?.length === 1;
     const heading = documentLabel ? "Review " + documentLabel + " email" : "Review statement emails";
     const columns = [["name", "Account"], ["email", "Email"]];
     if (scope.document === "paid_invoice") {
@@ -3467,59 +3497,89 @@ function bindStatementReview(dialog, onSent) {
     title.textContent = heading;
     scopeLabel.textContent = label;
     preview.replaceChildren();
+    recipient.hidden = true;
+    address.disabled = true;
+    address.value = "";
     status.textContent = documentLabel ? "Preparing email…" : "Preparing statement emails…";
     send.disabled = true;
     send.textContent = documentLabel ? "Send " + documentLabel : "Send statements";
     close.textContent = "Cancel";
     send.onclick = null;
     dialog.showModal();
-    try {
-      const {rows, digest} = await jpost("/api/receivables/email/preview", scope);
-      if (!dialog.open || current !== revision) return;
-      const ready = rows.filter(row => !row.reason).length;
-      preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: row.reason || "Ready to send"})),
-        [...columns, ["email_status", "Status"]], "Email recipients");
-      status.textContent = `${formatCount(ready)} ready to send · ${formatCount(rows.length - ready)} skipped`;
-      const missing = (scope.account_keys?.length ?? rows.length) - rows.length;
-      if (missing > 0) status.textContent += ` · ${formatCount(missing)} no longer have an open balance`;
-      send.disabled = ready === 0;
-      if (ready && !documentLabel) send.textContent = `Send ${formatCount(ready)} ${ready === 1 ? "statement" : "statements"}`;
-      const request_key = uniquePaymentKey();
-      send.onclick = async () => {
-        sending = true;
-        send.disabled = close.disabled = true;
-        status.textContent = documentLabel ? "Sending email…" : "Sending statements…";
-        try {
-          const result = await jpost("/api/receivables/email/send", {...scope, digest, request_key});
-          if (!documentLabel) for (const key of result.sent) selectedStatements.delete(key);
-          onSent?.();
-          close.textContent = "Done";
-          send.textContent = documentLabel ? "Email processed" : "Batch complete";
-          status.textContent = `${result.sent.length} accepted by relay · ${result.failed.length} failed · ${result.skipped.length} skipped · ${result.uncertain.length} unconfirmed · ${result.not_attempted.length} not attempted`;
-          if (result.issue) status.textContent += `. ${result.issue}`;
-          const outcomes = Object.fromEntries([
-            ...result.sent.map(key => [key, "Accepted by relay"]),
-            ...result.failed.map(key => [key, "Rejected by relay"]),
-            ...result.uncertain.map(key => [key, "Send outcome unconfirmed"]),
-            ...result.not_attempted.map(key => [key, "Not attempted"]),
-          ]);
-          preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: outcomes[row.account_key] || row.reason})),
-            [...columns, ["email_status", "Outcome"]], "Email outcomes");
-        } catch (error) {
-          status.textContent = error.message;
-          send.textContent = documentLabel ? "Retry this email" : "Retry this batch";
-          send.disabled = false;
-        } finally {
-          sending = false;
-          close.disabled = false;
+    address.oninput = () => {
+      const current = ++revision;
+      clearTimeout(previewTimer);
+      send.disabled = true;
+      send.onclick = null;
+      if (!address.validity.valid) {
+        status.textContent = "Enter a valid recipient email address.";
+        return;
+      }
+      status.textContent = "Checking recipient…";
+      previewTimer = setTimeout(() => refresh(current, address.value.trim()), 300);
+    };
+    return refresh(++revision);
+
+    async function refresh(current, override) {
+      const reviewedScope = override === undefined ? scope : {...scope, recipient_email: override};
+      try {
+        const {rows, digest} = await jpost("/api/receivables/email/preview", reviewedScope);
+        if (!dialog.open || current !== revision) return;
+        if (single && rows[0]) {
+          const row = rows[0];
+          recipient.hidden = !row.recipient_editable;
+          address.disabled = !row.recipient_editable;
+          if (override === undefined) address.value = row.account_email || "";
+          accountAddress.textContent = row.account_email
+            ? "Account email: " + row.account_email : "No email address on the account.";
         }
-      };
-    } catch (error) {
-      if (dialog.open && current === revision) status.textContent = error.message;
+        const ready = rows.filter(row => !row.reason).length;
+        preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: row.reason || "Ready to send"})),
+          [...columns, ["email_status", "Status"]], "Email recipients");
+        status.textContent = `${formatCount(ready)} ready to send · ${formatCount(rows.length - ready)} skipped`;
+        const missing = (scope.account_keys?.length ?? rows.length) - rows.length;
+        if (missing > 0) status.textContent += ` · ${formatCount(missing)} no longer have an open balance`;
+        send.disabled = ready === 0;
+        if (ready && !documentLabel) send.textContent = `Send ${formatCount(ready)} ${ready === 1 ? "statement" : "statements"}`;
+        const request_key = uniquePaymentKey();
+        send.onclick = async () => {
+          sending = true;
+          address.disabled = true;
+          send.disabled = close.disabled = true;
+          status.textContent = documentLabel ? "Sending email…" : "Sending statements…";
+          try {
+            const result = await jpost("/api/receivables/email/send", {...reviewedScope, digest, request_key});
+            if (!documentLabel) for (const key of result.sent) selectedStatements.delete(key);
+            onSent?.();
+            close.textContent = "Done";
+            send.textContent = documentLabel ? "Email processed" : "Batch complete";
+            status.textContent = `${result.sent.length} accepted by relay · ${result.failed.length} failed · ${result.skipped.length} skipped · ${result.uncertain.length} unconfirmed · ${result.not_attempted.length} not attempted`;
+            if (result.issue) status.textContent += `. ${result.issue}`;
+            const outcomes = Object.fromEntries([
+              ...result.sent.map(key => [key, "Accepted by relay"]),
+              ...result.failed.map(key => [key, "Rejected by relay"]),
+              ...result.uncertain.map(key => [key, "Send outcome unconfirmed"]),
+              ...result.not_attempted.map(key => [key, "Not attempted"]),
+            ]);
+            preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: outcomes[row.account_key] || row.reason})),
+              [...columns, ["email_status", "Outcome"]], "Email outcomes");
+          } catch (error) {
+            status.textContent = error.message;
+            send.textContent = documentLabel ? "Retry this email" : "Retry this batch";
+            send.disabled = false;
+          } finally {
+            sending = false;
+            close.disabled = false;
+          }
+        };
+      } catch (error) {
+        if (dialog.open && current === revision) status.textContent = error.message;
+      }
     }
   }
 
   close.onclick = () => dialog.close();
+  dialog.addEventListener("close", () => { clearTimeout(previewTimer); revision++; });
   dialog.addEventListener("cancel", event => { if (sending) event.preventDefault(); });
   return review;
 }
