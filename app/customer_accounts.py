@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from hashlib import sha256
+import json
 import re
 import sqlite3
 
@@ -198,19 +199,19 @@ class Accounts:
         stats = self.list_row(key, profile)
         history = financials.page_rows([financials.ledger_record(row) for row in entries], params)
         collections = []
-        collection_entries = [row for row in entries if row["kind"] != "Cancelled"]
-        if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_collections'").fetchone():
-            for invoice in collection_entries:
-                collections.extend(financials.public_money(dict(row)) for row in self.db.execute(
-                    """SELECT c.id,c.entity_id,c.location_id,c.collected_at,c.method,c.cents AS paid,o.increment_id
-                       FROM invoice_collections c JOIN orders o USING(entity_id) WHERE c.entity_id=?""",
-                    (invoice["entity_id"],)))
+        collection_ids = [row["entity_id"] for row in entries if row["kind"] != "Cancelled"]
+        if collection_ids and self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_collections'").fetchone():
+            selected = (json.dumps(collection_ids),)
+            collections.extend(financials.public_money(dict(row)) for row in self.db.execute(
+                """SELECT c.id,c.entity_id,c.location_id,c.collected_at,c.method,c.cents AS paid,o.increment_id
+                   FROM invoice_collections c JOIN orders o USING(entity_id)
+                   WHERE c.entity_id IN (SELECT value FROM json_each(?))""", selected))
             if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_adjustments'").fetchone():
-                for invoice in collection_entries:
-                    collections.extend(financials.public_money(dict(row)) for row in self.db.execute(
-                        """SELECT a.id,a.entity_id,a.location_id,a.posted_at AS collected_at,a.kind AS method,
-                           -a.cents AS paid,o.increment_id FROM invoice_adjustments a JOIN orders o USING(entity_id)
-                           WHERE a.entity_id=?""", (invoice["entity_id"],)))
+                collections.extend(financials.public_money(dict(row)) for row in self.db.execute(
+                    """SELECT a.id,a.entity_id,a.location_id,a.posted_at AS collected_at,a.kind AS method,
+                       -a.cents AS paid,o.increment_id FROM invoice_adjustments a JOIN orders o USING(entity_id)
+                       WHERE a.entity_id IN (SELECT value FROM json_each(?))""", selected))
             collections.sort(key=lambda row: (row["collected_at"], row["id"]), reverse=True)
         return {
             **stats,

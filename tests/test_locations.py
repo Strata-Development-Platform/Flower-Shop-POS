@@ -1351,6 +1351,34 @@ class LocationTest(unittest.TestCase):
                 self.assertEqual(con.execute("SELECT username,must_change_password FROM staff_accounts").fetchall(),
                                  [("existingowner", 0)])
 
+    def test_customer_lookups_reuse_the_ledger_and_refresh_after_commits(self):
+        body = {"items": [{"name": "Flowers", "price": "20"}], "delivery_charge": "0",
+                "order_type": "Walk-In / Taken", "charge_to_house_account": True,
+                "new_customer": {"name": "Counter Buyer", "email": "first@example.test"}}
+        order = self.post(self.owner, "/api/orders", body)
+        entity_id = order["entity_id"]
+        customer_id = self.get(self.owner, f"/api/order/{entity_id}")["customer_id"]
+        route = "/api/customers?q="
+        contacts = "/api/customers/search?q="
+        ledger = self.main.financials.OrderLedger
+        with patch.object(self.main.financials, "OrderLedger", wraps=ledger) as build:
+            self.assertEqual(self.get(self.owner, contacts + "first")[0]["customer_id"], customer_id)
+            build.assert_not_called()
+            self.assertEqual(self.get(self.owner, route + "Counter")["rows"][0]["known_due"], 21.40)
+            self.assertEqual(self.get(self.owner, route + "first")["rows"][0]["customer_id"], customer_id)
+            build.assert_called_once()
+            with sqlite3.connect(self.main.DB) as writer:
+                writer.execute("UPDATE customers SET email=? WHERE customer_id=?", ("updated@example.test", customer_id))
+            self.assertEqual(self.get(self.owner, contacts + "first"), [])
+            self.assertEqual(self.get(self.owner, contacts + "updated")[0]["email"], "updated@example.test")
+            self.assertEqual(self.get(self.owner, route + "updated")["rows"][0]["customer_id"], customer_id)
+            self.assertEqual(build.call_count, 2)
+
+        self.post(self.owner, "/api/admin/registers", {"name": "Cash counter", "settings": {}})
+        self.post(self.owner, f"/api/collections/{entity_id}",
+                  {"amount": "10", "method": "check", "request_key": "lookup-refresh-payment"})
+        self.assertEqual(self.get(self.owner, route + "updated")["rows"][0]["known_due"], 11.40)
+
     def test_staff_password_reset_requires_rotation(self):
         sales, uid, profile = self.add_staff("resetcase", [(self.branch, "sales")])
         self.post(self.owner, "/api/admin/staff", {**profile, "id": uid, "password": "reset password only"})

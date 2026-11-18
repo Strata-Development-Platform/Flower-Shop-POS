@@ -97,6 +97,15 @@ def initialize(con):
         if column not in columns:
             con.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
     staff.migrate(con)
+    con.execute("""CREATE INDEX IF NOT EXISTS idx_orders_location_reference ON orders(
+        coalesce(selling_location_id,1), CAST(substr(increment_id,1,11) AS INTEGER) DESC, entity_id DESC)""")
+    con.execute("""CREATE INDEX IF NOT EXISTS idx_orders_location_created ON orders(
+        coalesce(selling_location_id,1), created_at DESC, entity_id DESC)""")
+    con.execute("""CREATE INDEX IF NOT EXISTS idx_orders_reference_sort ON orders(
+        CAST(substr(increment_id,1,11) AS INTEGER) DESC, entity_id DESC)""")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_orders_reference_lookup ON orders(increment_id)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_invoice_collections_order ON invoice_collections(entity_id)")
+    con.execute("CREATE INDEX IF NOT EXISTS idx_invoice_adjustments_order ON invoice_adjustments(entity_id)")
     order_refunds.migrate(con)
     order_intake.migrate(con)
     order_designers.migrate(con)
