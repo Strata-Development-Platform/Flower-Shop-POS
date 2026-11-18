@@ -364,6 +364,8 @@ ROUTES = {
     "fsn_inbox": "sell", "fsn_acknowledge": "sell", "fsn_decision": "sell",
     "fsn_florist_search": "sell", "fsn_order_history": "sell",
     "wire_ledger": "company_receivables",
+    "wire_out_providers": "sell", "wire_out_options": "sell", "wire_out_review": "sell",
+    "send_wire_out": "sell", "refresh_wire_out": "sell", "verify_wire_out": "approvals",
     "index": "authenticated", "api_settings_get": "authenticated", "get_shop_logo": "authenticated",
     "global_search": "orders", "api_orders": "orders", "api_filters": "orders", "api_order": "orders",
     "order_audit": "approvals", "order_delivery_proof": "orders",

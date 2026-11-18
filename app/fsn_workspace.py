@@ -43,8 +43,8 @@ def florist_params(body):
     return params
 
 
-def search_florists(get_db, params):
-    client = fsn.Client.from_environment(get_db)
+def search_florists(get_db, params, *, client=None):
+    client = client or fsn.Client.from_environment(get_db)
     result = client.request(FIND_FLORISTS, params)
     entries = result.get("searchResult") if isinstance(result, dict) else None
     if not isinstance(entries, list):
@@ -76,6 +76,13 @@ def read_history(get_db, environment, location, query, page):
             WHERE f.environment=:environment AND (f.location_id IS NULL OR :location IS NULL OR f.location_id=:location)
               AND (f.state='rejected' OR NOT EXISTS (SELECT 1 FROM refunded_order_removals r WHERE r.entity_id=f.entity_id))
             UNION ALL
+            SELECT w.remote_id, w.entity_id, w.pos_reference, w.state, w.remote_status,
+                o.customer_name, o.shipping_name, o.delivery_date, o.created_at, w.completed_on, 'outbound'
+            FROM wire_out_orders w JOIN orders o ON o.entity_id=w.entity_id
+            WHERE w.provider='fsn' AND w.environment=:environment
+              AND (:location IS NULL OR coalesce(o.selling_location_id,1)=:location)
+              AND NOT EXISTS (SELECT 1 FROM refunded_order_removals r WHERE r.entity_id=w.entity_id)
+            UNION ALL
             SELECT coalesce(nullif(trim(o.fsn_number),''),nullif(trim(o.fsn_id),'')), o.entity_id, o.increment_id,
                 'pos', coalesce(nullif(o.detail_status,''),o.status),
                 coalesce(nullif(o.customer_name,''),o.billing_name), o.shipping_name,
@@ -90,6 +97,7 @@ def read_history(get_db, environment, location, query, page):
                 OR nullif(trim(o.fsn_number),'') IS NOT NULL OR nullif(trim(o.fsn_id),'') IS NOT NULL)
               AND coalesce(o.payment_method,'')<>'fsn-provider'
               AND NOT EXISTS (SELECT 1 FROM fsn_orders f WHERE f.entity_id=o.entity_id)
+              AND NOT EXISTS (SELECT 1 FROM wire_out_orders w WHERE w.entity_id=o.entity_id)
               AND NOT EXISTS (SELECT 1 FROM refunded_order_removals r WHERE r.entity_id=o.entity_id)
               AND NOT {fsn_orders.rejected_order('o')}
         )

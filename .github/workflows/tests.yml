@@ -19,6 +19,7 @@ jobs:
       - run: |
           node --check app/static/app.js
           node --check app/static/fsn-orders.js
+          node --check app/static/wire-out.js
           node --test tests/test_workspace_navigation.js
           node --check app/static/backup.js
           node --check app/static/terminal-print.js

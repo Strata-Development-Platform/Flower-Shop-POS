@@ -129,7 +129,17 @@ With a configured token, the server checks the inbox every 30 seconds. The POS s
 
 Review the order and select **Accept at** the location that will fulfill it, or select **Reject** and enter a reason. Confirmed refusals appear in **Wire Services → Order history** with a crossed-out reference, the rejection reason, and the staff member who rejected the order. FSN must confirm acceptance before the order appears in POS production and delivery. Record delivery through the regular POS delivery workflow. The server retries outstanding confirmations and the inbox displays when FSN confirms delivery.
 
+### Wire Out
+
+Set the shop’s one-way mileage cutoff in **Settings → Delivery**, with overrides under **Location settings**. When Google Routes places a recipient beyond that cutoff, **Take Order** offers to switch to Wire Out and keeps the order details. Staff can also choose Wire Out directly when mileage is unavailable or the recipient is inside the service area.
+
+Choose an enabled network and either **Auto-route through provider** or **Choose a florist**. For florist selection, search using the recipient’s address and merchandise value. Save the sale, then open **Review relay** on the saved ticket to confirm the recipient, delivery instructions, items, and fill value before sending. **Record only** supports orders relayed separately. After a successful Development relay, an administrator can enable live Wire-Out in the FSN settings.
+
+The saved ticket and provider history show the FSN reference and status. If the response is lost, a manager can link a verified FSN order number or record confirmation from FSN that the relay was never sent before allowing another send.
+
 Open **Accounting → Wire Service ledger** for FSN orders, fill values, expected payouts, receipts, and outstanding amounts. An administrator can record each deposit allocation with its received date and reference. These deposits are recorded in the provider ledger. Use a separate POS test database in Development to keep test fulfillment records out of live operations.
+
+Outbound fill values and provider charges appear in a separate section of the same ledger when FSN reports them. The customer sale and payments stay on the POS ticket.
 
 ## Timeclock
 

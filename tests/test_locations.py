@@ -1920,7 +1920,7 @@ class LocationTest(unittest.TestCase):
             self.assertEqual(settings, {"enabled": False, "configured": True, "environment": "development",
                                         "environment_override": "", "alert_sound": "chime",
                                         "alert_sounds": fsn.ALERT_SOUNDS, "alert_volume": "loud",
-                                        "alert_volumes": fsn.ALERT_VOLUMES})
+                                        "alert_volumes": fsn.ALERT_VOLUMES, "live_wire_out": False})
             client = fsn.Client.from_environment(self.main.get_db)
             with patch.object(fsn, "HTTPSConnection") as connector:
                 self.assertIn("disabled", self.post(self.owner, "/api/settings/fsn/test", {}, 409)["error"])

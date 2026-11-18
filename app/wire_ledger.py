@@ -49,7 +49,13 @@ def ledger(db, environment, page):
             "received_cents": received, "remaining_cents": payout - received if payout is not None else None,
             "payments": payments,
         })
+    wire_filter = "provider='fsn' AND environment=? AND state='sent'"
+    outbound_total = db.execute(f"SELECT count(*) FROM wire_out_orders WHERE {wire_filter}", (environment,)).fetchone()[0]
+    outbound = [dict(row) for row in db.execute(f"""SELECT pos_reference,entity_id,remote_id,remote_status,completed_on,
+        fill_cents,charge_cents,currency FROM wire_out_orders WHERE {wire_filter}
+        ORDER BY id DESC LIMIT ? OFFSET ?""", (environment, PAGE_SIZE, (page - 1) * PAGE_SIZE))]
     return {"provider": "fsn", "label": PROVIDERS["fsn"], "environment": environment, "rows": rows, "balances": balances,
+            "outbound": outbound, "outbound_total": outbound_total,
             "total": total, "page": page, "page_size": PAGE_SIZE}
 
 

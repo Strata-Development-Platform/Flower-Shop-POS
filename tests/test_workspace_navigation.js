@@ -12,7 +12,8 @@ function loadApp() {
   const view = {innerHTML: "", focus() {}, querySelectorAll: () => []};
   const control = {addEventListener() {}};
   const fsnControls = new Map(["settings", "enabled", "environment", "save", "status", "test",
-    "token-form", "username", "password", "get-token", "inbox", "check-inbox", "orders", "sound", "sound-preview", "volume"].map(key =>
+    "token-form", "username", "password", "get-token", "inbox", "check-inbox", "orders", "sound", "sound-preview",
+    "volume", "live-wire-out"].map(key =>
     [`#fsn-${key}`, {isConnected: true, replaceChildren() {}}]));
   const context = vm.createContext({
     document: {

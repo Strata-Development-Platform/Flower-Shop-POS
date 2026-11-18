@@ -227,7 +227,8 @@ def install(pos):
                   "environment": environment if environment in HOSTS else None}
         with closing(pos.get_db()) as db:
             result.update(alert_sound=alert_sound(db), alert_sounds=ALERT_SOUNDS,
-                          alert_volume=alert_volume(db), alert_volumes=ALERT_VOLUMES)
+                          alert_volume=alert_volume(db), alert_volumes=ALERT_VOLUMES,
+                          live_wire_out=pos.wire_out.production_enabled(db))
         try:
             token_for_environment(environment)
         except ConfigurationError as exc:

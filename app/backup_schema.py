@@ -69,11 +69,13 @@ if __package__:
     from .fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
     from .order_refunds import REMOVAL_SCHEMA
     from .payroll import SCHEMA as PAYROLL_SCHEMA
+    from .wire_out import SCHEMA as WIRE_OUT_SCHEMA
 else:
     from delivery_log import PAPER_SCHEMA
     from fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
     from order_refunds import REMOVAL_SCHEMA
     from payroll import SCHEMA as PAYROLL_SCHEMA
+    from wire_out import SCHEMA as WIRE_OUT_SCHEMA
 
 OPTIONAL.update(PAYROLL_SCHEMA)
 
@@ -81,3 +83,4 @@ OPTIONAL["refunded_order_removals"] = REMOVAL_SCHEMA
 OPTIONAL["delivery_log_paper"] = PAPER_SCHEMA
 OPTIONAL["fsn_orders"] = FSN_ORDERS_SCHEMA
 OPTIONAL["fsn_settlements"] = FSN_SETTLEMENTS_SCHEMA
+OPTIONAL["wire_out_orders"] = WIRE_OUT_SCHEMA

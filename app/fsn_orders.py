@@ -416,6 +416,7 @@ def tick(pos):
                 with closing(pos.get_rw()) as db, db:
                     db.execute("""UPDATE fsn_worker SET next_poll=?,error='The POS could not check the FSN inbox.'
                         WHERE environment=? AND lease=?""", (now + POLL_SECONDS, environment, lease))
+            pos.wire_out.poll(pos, client)
         process_order(pos, client, lease)
     finally:
         with closing(pos.get_rw()) as db, db:
