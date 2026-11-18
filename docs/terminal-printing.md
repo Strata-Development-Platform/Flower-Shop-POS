@@ -27,7 +27,7 @@ The current ticket prints the sender's information on the sympathy acknowledgmen
 
 ## Build and deploy to a test POS
 
-The POS adds the printing tables automatically on startup. The GitHub Actions clean distribution includes the Windows connector, and `./install.sh` stages it automatically. For an existing server, download and extract the Windows connector artifact from the matching GitHub Actions build. From the POS release root, the directory containing `app/main.py`, run:
+The POS adds the printing tables automatically on startup. The clean distribution includes the Windows connector, and `./install.sh` stages it automatically. For an existing server, download `Flower-Shop-POS-Print-Connector.zip` from its matching build in [GitHub Releases](https://github.com/Strata-Development-Platform/Flower-Shop-POS/releases). From the POS release root, the directory containing `app/main.py`, stage the ZIP directly:
 
 ```sh
 python3 -m app.stage_print_connector /absolute/path/Flower-Shop-POS-Print-Connector.zip
