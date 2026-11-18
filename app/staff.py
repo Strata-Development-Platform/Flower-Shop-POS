@@ -297,9 +297,13 @@ def digest(token):
 def session(con, token):
     if not isinstance(token, str) or len(token) != 43:
         return None
+    return session_from_digest(con, digest(token))
+
+
+def session_from_digest(con, session_digest):
     row = con.execute("""SELECT a.id,a.username,a.name,a.company_role,a.must_change_password,s.location_id,s.register_id
         FROM staff_sessions s JOIN staff_accounts a ON a.id=s.staff_id
-        WHERE s.digest=? AND s.expires>? AND a.active=1""", (digest(token), int(time.time()))).fetchone()
+        WHERE s.digest=? AND s.expires>? AND a.active=1""", (session_digest, int(time.time()))).fetchone()
     if row is None:
         return None
     locations = available_locations(con, row["id"], row["company_role"])
@@ -361,6 +365,8 @@ def location_time_zone(con, location):
 # Unlisted handlers require company administration. The individual order routes
 # also check the record's branch inside the request's database context.
 ROUTES = {
+    "phone_push_status": "sell", "phone_push_subscribe": "sell", "phone_push_test": "sell",
+    "phone_push_unsubscribe": "authenticated",
     "fsn_inbox": "sell", "fsn_acknowledge": "sell", "fsn_decision": "sell",
     "fsn_florist_search": "sell", "fsn_order_history": "sell",
     "wire_ledger": "company_receivables",

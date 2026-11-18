@@ -104,3 +104,7 @@ src/schema.sql
 src/schema_proposals.sql
 src/schema_reference.sql
 src/schema_writes.sql
+app/phone_notifications.py
+app/static/phone-app.js
+app/static/pos-sw.js
+app/static/pos.webmanifest

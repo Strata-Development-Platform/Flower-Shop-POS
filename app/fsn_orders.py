@@ -188,11 +188,13 @@ def sync_inbox(pos, client, lease):
             if not saved:
                 db.execute("INSERT INTO fsn_orders(environment,order_id,details,received_at) VALUES (?,?,?,?)",
                            (client.environment, key, details, pos.now_iso()))
+                pos.phone_notifications.new_fsn(db, client.environment, key)
             elif (saved["state"] == "unavailable" or saved["state"] == "review"
                   and (not saved["in_inbox"] or saved["details"] != details)
                   or saved["state"] in ("pending", "accepting", "rejecting") and not saved["attempts"]
                   and saved["details"] != details):
                 reopen(db, client.environment, key, details, pos.now_iso())
+                pos.phone_notifications.new_fsn(db, client.environment, key)
         if complete:
             db.execute("""UPDATE fsn_orders SET in_inbox=0 WHERE environment=? AND in_inbox=1
                 AND order_id NOT IN (SELECT value FROM json_each(?))""",

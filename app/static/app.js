@@ -5013,6 +5013,7 @@ document.addEventListener("keydown", e => {
 });
 startStaffWorkspace().then(() => {
   if (typeof startFsnOrderAlerts === "function") startFsnOrderAlerts();
+  if (typeof phoneApp !== "undefined") void phoneApp.start();
 }).catch(error => {
   $("#view").textContent = error.message;
 });
