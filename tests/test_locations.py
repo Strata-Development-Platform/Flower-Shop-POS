@@ -809,7 +809,21 @@ class LocationTest(unittest.TestCase):
             self.assertIn("Missing", by_name["Missing Email"]["reason"])
             self.assertIsNone(by_name["Imported Fake Email"]["email"])
             self.assertIn("shared", by_name["Shared Mailbox"]["reason"])
-            self.assertEqual(self.post(self.owner, preview_path, {"account_keys":[first]})["rows"], [by_name["First Buyer"]])
+            selection = {"account_keys": [first]}
+            single = self.post(self.owner, preview_path, selection)
+            self.assertEqual(single["rows"], [{**by_name["First Buyer"], "account_email": "first@example.test",
+                                               "recipient_editable": True}])
+            override = {"recipient_email": "billing@example.test"}
+            self.post(self.owner, preview_path, {"all_open": True, **override}, 400)
+            self.post(self.owner, preview_path, {"account_keys": [first, second], **override}, 400)
+            self.post(self.owner, preview_path, {**selection, "recipient_email": "sales@example.test\nCc: other@example.test"}, 400)
+            changed = self.post(self.owner, preview_path, {**selection, **override})
+            self.assertEqual(changed["rows"][0]["email"], "billing@example.test")
+            self.assertNotEqual(changed["digest"], single["digest"])
+            missing = by_name["Missing Email"]["account_key"]
+            self.assertEqual(self.post(self.owner, preview_path, {"account_keys": [missing], **override})["rows"][0]["reason"], None)
+            self.post(self.owner, send_path, {**selection, **override, "digest": single["digest"],
+                                              "request_key": "c" * 32}, 409)
             connect.assert_not_called()
             self.post(self.owner, send_path, {"all_open":True, "digest":"invalid", "request_key":"a"*32}, 409)
             connect.assert_not_called()
@@ -873,7 +887,8 @@ class LocationTest(unittest.TestCase):
         with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)) as connect:
             self.post(self.owner, send_path, {**ledger, "digest": initial["digest"], "request_key": "1" * 32}, 409)
             ledger_preview = self.post(self.owner, preview_path, ledger)
-            paid_preview = self.post(self.owner, preview_path, paid)
+            paid_to = {**paid, "recipient_email": "billing@example.test"}
+            paid_preview = self.post(self.owner, preview_path, paid_to)
             self.assertEqual(ledger_preview["rows"][0]["open_balance"], 0)
             self.assertEqual(paid_preview["rows"][0]["paid_on"], "2026-11-10")
             connect.assert_not_called()
@@ -881,11 +896,14 @@ class LocationTest(unittest.TestCase):
             result = self.post(self.owner, send_path, ledger_send)
             self.assertEqual(result["sent"], [key])
             self.assertEqual(self.post(self.owner, send_path, ledger_send), result)
-            self.assertEqual(self.post(self.owner, send_path, {**paid, "digest": paid_preview["digest"],
+            self.assertEqual(paid_preview["rows"][0]["account_email"], "buyer@example.test")
+            self.assertEqual(self.post(self.owner, send_path, {**paid_to, "digest": paid_preview["digest"],
                                   "request_key": "3" * 32})["sent"], [key])
         self.assertEqual(relay.send_message.call_count, 2)
         ledger_mail, invoice_mail = [call.args[0] for call in relay.send_message.call_args_list]
         self.assertEqual(str(ledger_mail["To"]), "buyer@example.test")
+        self.assertEqual(str(invoice_mail["To"]), "billing@example.test")
+        self.assertEqual(self.get(self.owner, detail_url)["email"], "buyer@example.test")
         self.assertIn("Current verified house-account balance: $0.00", ledger_mail.get_content())
         self.assertIn("2026-11-08 | Payment (Check)", ledger_mail.get_content())
         self.assertIn("2026-11-10 | Payment (Check)", ledger_mail.get_content())
@@ -894,6 +912,16 @@ class LocationTest(unittest.TestCase):
         self.assertIn("<dt>Paid on</dt><dd>2026-11-10</dd>", invoice)
         self.assertIn("Flowers &lt;with vase&gt;", invoice)
         self.assertNotIn("onclick", invoice)
+
+        order_path = f"/api/order/{eid}"
+        self.assertEqual(self.get(self.owner, order_path)["receipt_email"], "buyer@example.test")
+        self.post(self.owner, order_path + "/email-receipt", {"recipient_email": "invalid"}, 400)
+        self.assertTrue(self.post(self.owner, order_path + "/email-receipt",
+                                  {"recipient_email": "billing@example.test"})["pending_send"])
+        with sqlite3.connect(self.main.DB) as db:
+            self.assertEqual(db.execute("SELECT new FROM audit_log WHERE tbl='orders' AND row_id=? "
+                                        "AND field='email_receipt_recipient'", (str(eid),)).fetchone()[0],
+                             "billing@example.test")
 
     def test_archived_invoice_with_no_dated_payment_proof_has_no_paid_on_date(self):
         self.post(self.owner, "/api/settings", {"smtp_enabled": "1", "smtp_host": "smtp.example.test",
@@ -2444,6 +2472,25 @@ class LocationTest(unittest.TestCase):
                         self.assertIn("Fixture Sender\n45 Sender Lane", acknowledgment)
                         self.assertNotIn("10 Shop Lane", acknowledgment)
                         self.assertNotIn("Archived Flower Shop", response.text)
+
+    def test_fsn_web_tax_appears_in_the_order_and_reconciliation_reports(self):
+        reference = "1000012761-FSN-Web"
+        with sqlite3.connect(self.main.DB) as con:
+            con.execute("""UPDATE orders SET increment_id=?,source='archive',subtotal=111,delivery_charge=10,
+                grand_total=129.47,base_grand_total=129.47,tax=NULL WHERE entity_id=1""", (reference,))
+        self.assertIsNone(self.get(self.owner, "/api/order/1")["financial"]["tax"])
+        with sqlite3.connect(self.main.DB) as con:
+            con.execute("INSERT INTO notes(entity_id,kind,text) VALUES(1,'Store Note',?)", (
+                "Captured amount of $129.47 online. Order Totals Edit Grand Total $129.47 "
+                "Subtotal $111.00 Delivery Charge $10.00 Total Tax $8.47 (7%) $8.47 Cancel OK",
+            ))
+        order = self.get(self.owner, "/api/order/1")
+        self.assertIsNone(order["tax"])
+        self.assertEqual(order["financial"]["tax"], 8.47)
+        self.assertEqual(order["financial"]["tax_source"], "Captured FSN-Web order totals")
+        report = self.get(self.owner, "/api/reports/reconciliation?q=" + reference)
+        self.assertNotIn("Invoice tax is unknown", {row["flag"] for row in report["rows"]})
+        self.assertIn("$8.47", self.owner.get("/print/1/invoice").text)
 
     def test_admin_google_keys_are_write_only_and_override_environment(self):
         seller, _, _ = self.add_staff("maps-key-seller", [(1, "sales")])

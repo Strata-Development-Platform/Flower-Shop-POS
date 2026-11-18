@@ -857,8 +857,9 @@ def order_detail(eid):
             buyer = con.execute("SELECT customer_id,name FROM customers WHERE customer_id=?", (primary_id,)).fetchone()
             out["linked_customer"] = dict(buyer) if buyer else None
         billing_customer_id = (out.get("linked_customer") or {}).get("customer_id", o["customer_id"])
-        buyer = con.execute("SELECT company,phone FROM customers WHERE customer_id=?", (billing_customer_id,)).fetchone()
+        buyer = con.execute("SELECT company,phone,email FROM customers WHERE customer_id=?", (billing_customer_id,)).fetchone()
         out["billing_company"] = buyer["company"] if buyer else None
+        out["receipt_email"] = customer_email.without_placeholder(buyer["email"] if buyer else o["customer_email"])
         out["contact_display"] = {}
         pickup = order_intake.is_pickup(out)
         out["pickup_schedule"] = order_intake.pickup_schedule(out) if pickup else None
@@ -1121,7 +1122,7 @@ def customer_history(params, *, key=None, cid=None):
                     detail["statement_email_issue"] = (
                         "Email is shared by multiple customer accounts" if detail["ambiguous_email"] else issue
                     )
-                    if not detail["statement_email_issue"]:
+                    if not detail["ambiguous_email"]:
                         statement_email.document_options(report, key, detail["history"]["rows"])
             for row in detail["history"]["rows"]:
                 invoice = invoices.get(row["entity_id"])
@@ -2404,13 +2405,21 @@ async def queue_email_receipt(eid: int, request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    body = await request.json()
+    body = await json_object(request)
+    recipient_email = None
+    if "recipient_email" in body:
+        try:
+            recipient_email = statement_email.validate_recipient_email(body["recipient_email"])
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
     con = get_rw()
     try:
         if con.execute("SELECT 1 FROM orders WHERE entity_id=?", (eid,)).fetchone() is None:
             return JSONResponse({"error": "not found"}, 404)
         con.execute("UPDATE orders SET email_receipt_queued=1 WHERE entity_id=?", (eid,))
         audit(con, "orders", eid, "email_receipt_queued", 0, 1)
+        if recipient_email:
+            audit(con, "orders", eid, "email_receipt_recipient", None, recipient_email)
         if body.get("note"):
             audit(con, "orders", eid, "email_receipt_note", None, body["note"])
         save_version(con, eid, staff.actor(), "email_receipt")

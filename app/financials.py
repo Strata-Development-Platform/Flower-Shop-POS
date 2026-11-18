@@ -17,6 +17,15 @@ ARCHIVE_EXPORTS = ("report_daily_sales", "report_sales", "report_sales_tax")
 CANCELLED = {"canceled", "cancelled", "void", "voided"}
 LEGACY_CAPTURE = re.compile(r"\bcaptured\s+amount\s+of\s+(-?\$?[\d,.]+)", re.I)
 CAPTURE = re.compile(r"\bcaptured\s+amount\s+of\s+(-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?!\d|[.,]\d)", re.I)
+CAPTURED_MONEY = r"\$(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?!\d)"
+FSN_WEB_TOTALS = re.compile(
+    rf"\bOrder\s+Totals\s+(?:Edit\s+)?Grand\s+Total\s+(?P<gross>{CAPTURED_MONEY})"
+    rf"\s+Subtotal\s+(?P<subtotal>{CAPTURED_MONEY})"
+    rf"(?:\s+Delivery\s+Charge\s+(?P<delivery>{CAPTURED_MONEY}))?"
+    rf"\s+Total\s+Tax\s+(?P<tax>{CAPTURED_MONEY})"
+    rf"(?:\s+\(\d+(?:\.\d+)?\s*%\)(?:\s+(?P<breakdown>{CAPTURED_MONEY}))?)?"
+    r"(?=\s+(?:Cancel|OK)\b|\s*$)", re.I,
+)
 ACCOUNT_PAYMENT_TYPES = {"house account payment", "house account / payment", "payment on account"}
 MONEY_FIELDS = {
     "invoice_total", "subtotal", "merchandise", "discount", "tax", "delivery_charge",
@@ -69,6 +78,24 @@ def first_amount(*values):
 
 def order_reference(value):
     return re.sub(r"\s+\([^()]*\)\s*$", "", str(value or "").strip()).casefold()
+
+
+def captured_fsn_web_tax(order, gross, notes):
+    subtotal = cents(order["subtotal"])
+    delivery = cents(order["delivery_charge"]) or 0
+    if gross is None or subtotal is None:
+        return None
+    matches = set()
+    for note in notes:
+        for match in FSN_WEB_TOTALS.finditer(note):
+            amounts = {name: cents(value) for name, value in match.groupdict().items()}
+            tax = amounts["tax"]
+            if (tax is None or amounts["gross"] != gross or amounts["subtotal"] != subtotal
+                    or (amounts["delivery"] or 0) != delivery or subtotal + delivery + tax != gross
+                    or amounts["breakdown"] not in (None, tax)):
+                return None
+            matches.add(tax)
+    return next(iter(matches)) if len(matches) == 1 else None
 
 
 def date_text(value, *, utc=False):
@@ -279,6 +306,16 @@ class OrderLedger:
             tax_reviews = {row["entity_id"]: dict(row) for row in db.execute(
                 "SELECT entity_id,order_reference,business_date,invoice_total_cents,tax_cents"
                 " FROM invoice_tax_reviews" + scope, args)}
+        fsn_web_orders = {order["entity_id"] for order in self.raw_orders if order["source"] != "clone"
+                          and cents(order["tax"]) in (None, 0)
+                          and order_reference(order["increment_id"]).endswith("-fsn-web")}
+        totals_notes = defaultdict(list)
+        if fsn_web_orders:
+            for row in db.execute("""SELECT entity_id,text FROM notes
+                    WHERE entity_id IN (SELECT value FROM json_each(?)) AND source='archive'
+                      AND lower(trim(kind))='store note' AND text LIKE '%Order Totals%Total Tax%'""",
+                                  (json.dumps(sorted(fsn_web_orders)),)):
+                totals_notes[row["entity_id"]].append(row["text"])
         self.buyers = {}
         self.entries = {}
         for order in self.raw_orders:
@@ -286,7 +323,7 @@ class OrderLedger:
             self.buyers[eid] = order["customer_id"] or buyer_email(order["guest_email_key"]) or buyer_email(order["customer_email"])
             self.entries[eid] = self.build_entry(order, self.lines[eid], tenders[eid],
                                                 tax_rows[order_reference(order["increment_id"])],
-                                                tax_reviews.get(eid), capture_pattern)
+                                                tax_reviews.get(eid), capture_pattern, totals_notes.get(eid))
         self.mark_duplicate_orders()
 
     def export_rows(self, table):
@@ -301,7 +338,7 @@ class OrderLedger:
             return ""
         return ref
 
-    def build_entry(self, order, lines, tenders, tax_rows, tax_review=None, capture_pattern=CAPTURE):
+    def build_entry(self, order, lines, tenders, tax_rows, tax_review=None, capture_pattern=CAPTURE, totals_notes=None):
         eid = order["entity_id"]
         clone = order["source"] == "clone"
         gross = first_amount(order["grand_total"], order["base_grand_total"]) if clone else first_amount(
@@ -346,6 +383,13 @@ class OrderLedger:
             tax, tax_source = tax_review["tax_cents"], "Verified imported invoice export"
             if "Archive tax needs a matching invoice" in flags:
                 flags.remove("Archive tax needs a matching invoice")
+        if (tax is None and kind == "Invoice" and totals_notes and "Archive tax rows disagree" not in flags
+                and captured in (None, gross)):
+            note_tax = captured_fsn_web_tax(order, gross, totals_notes)
+            if note_tax is not None and cents(order["tax_reported"]) in (None, 0, note_tax):
+                tax, tax_source = note_tax, "Captured FSN-Web order totals"
+                if "Archive tax needs a matching invoice" in flags:
+                    flags.remove("Archive tax needs a matching invoice")
         if kind in {"Voided", "Review void", "Missing invoice total"}:
             flags.append(kind if kind != "Review void" else "Voided line has no posted invoice adjustment")
         paid, payment_source, header_paid, tender_paid, payment_flags = payment_evidence(order, tenders, gross, capture_pattern)
