@@ -53,6 +53,8 @@ To upgrade, rehearse the new code against a disposable backup first. Verify staf
 
 The installer refuses to overwrite an existing directory. Keep each independent shop in its own installation.
 
+After the upgrade, open **Administration → Settings** and compare **Running build** with the intended Git commit. GitHub Actions packages carry the commit automatically. For a direct checkout or container build without packaged metadata, set `POS_BUILD_REVISION` to the full commit SHA when starting the service for that release.
+
 ## Clean package and printing
 
 From a reviewed checkout, run `python3 -m src.package_clean . /tmp/flower-shop-pos.zip`. The explicit source list omits private archives, runtime databases and credentials. GitHub Actions scans the source and bundles the Windows installer from the same build. See [Windows terminal printing](terminal-printing.md) to build and stage the optional Windows installer.

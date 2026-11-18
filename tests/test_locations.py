@@ -1379,6 +1379,18 @@ class LocationTest(unittest.TestCase):
                   {"amount": "10", "method": "check", "request_key": "lookup-refresh-payment"})
         self.assertEqual(self.get(self.owner, route + "updated")["rows"][0]["known_due"], 11.40)
 
+    def test_running_build_revision_is_read_only_and_visible_to_administrators(self):
+        sales, _, _ = self.add_staff("build-sales", [(self.branch, "sales")])
+        route = "/api/settings"
+        revision = "a1" * 20
+        with patch.object(self.main, "BUILD_REVISION", revision):
+            self.post(self.owner, route, {"build_revision": "b2" * 20})
+            rows = {row["key"]: row for row in self.get(self.owner, route)}
+            self.assertEqual(rows["build_revision"], {"key": "build_revision", "value": revision, "kind": "status"})
+            self.assertNotIn("build_revision", {row["key"] for row in self.get(sales, route)})
+            self.assertNotIn("build_revision", {row["key"] for row in self.get(self.owner, route + "?view=location")})
+        self.assertEqual(self.client().get(route).status_code, 303)
+
     def test_staff_password_reset_requires_rotation(self):
         sales, uid, profile = self.add_staff("resetcase", [(self.branch, "sales")])
         self.post(self.owner, "/api/admin/staff", {**profile, "id": uid, "password": "reset password only"})

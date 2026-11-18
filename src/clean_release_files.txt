@@ -6,6 +6,7 @@ app/auth_throttle.py
 app/backup_api.py
 app/backup_restore.py
 app/backup_schema.py
+app/build_revision.py
 app/customer_accounts.py
 app/customer_email.py
 app/db_schema.py

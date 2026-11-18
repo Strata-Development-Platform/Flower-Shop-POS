@@ -9,6 +9,7 @@ import subprocess
 import sys
 import venv
 
+from app import build_revision
 from app.stage_print_connector import FILENAME, stage
 
 ROOT = Path(__file__).resolve().parent
@@ -47,6 +48,8 @@ def install(target, mode, wheelhouse=None, print_connector=None):
             file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / path, file)
         (code / "install.sh").chmod(0o755)
+        if revision := build_revision.packaged(ROOT / "app"):
+            (code / "app" / build_revision.FILENAME).write_text(revision + "\n", encoding="ascii")
         bundled_connector = ROOT / "app" / "downloads" / FILENAME
         if print_connector is not None or bundled_connector.is_file():
             stage(print_connector if print_connector is not None else bundled_connector, code / "app")

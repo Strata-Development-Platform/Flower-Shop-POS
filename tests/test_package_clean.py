@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from zipfile import ZipFile
 
+from app import build_revision
 from app.stage_print_connector import FILENAME, REQUIRED as CONNECTOR_FILES
 from src.package_clean import MANIFEST, REQUIRED, build
 
@@ -45,6 +46,13 @@ class CleanPackageTest(unittest.TestCase):
             with ZipFile(target) as archive:
                 self.assertEqual(set(archive.namelist()), REQUIRED | {"app/static/site.js"})
                 self.assertEqual(archive.getinfo("install.sh").external_attr >> 16, 0o100755)
+            stamped = Path(temp) / "stamped-release.zip"
+            revision = "a1" * 20
+            build(root, stamped, revision=revision.upper())
+            with ZipFile(stamped) as archive:
+                self.assertEqual(archive.read(f"app/{build_revision.FILENAME}"), (revision + "\n").encode())
+            with self.assertRaisesRegex(ValueError, "full Git commit SHA"):
+                build(root, Path(temp) / "invalid-revision.zip", revision="abcdef0")
             connector = Path(temp) / "connector.zip"
             with ZipFile(connector, "w") as archive:
                 archive.writestr("Install.cmd", "incomplete")
