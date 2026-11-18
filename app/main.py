@@ -41,7 +41,7 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, wire_ledger
+    from . import backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, wire_ledger, wire_out
 else:
     import auth_throttle
     import backup_api
@@ -88,6 +88,7 @@ else:
     import timeclock
     import timeclock_api
     import wire_ledger
+    import wire_out
     from request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
 
 APP = Path(__file__).resolve().parent
@@ -156,6 +157,8 @@ SETTING_DEFAULTS = {**CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ti
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
                     fsn.SETTING: ("0", "Enable Flower Shop Network", "bool"),
                     fsn.ALERT_SOUND_SETTING: (fsn.DEFAULT_ALERT_SOUND, "FSN notification sound", "text"),
+                    fsn.ALERT_VOLUME_SETTING: (fsn.DEFAULT_ALERT_VOLUME, "FSN notification volume", "text"),
+                    wire_out.LIVE_SETTING: ("0", "Enable live FSN Wire-Out", "bool"),
                     fsn.ENVIRONMENT_SETTING: ("", "Flower Shop Network environment", "text")}
 
 _PRINT_VIEWS = ("invoice", "workorder", "ticket")
@@ -847,6 +850,7 @@ def order_detail(eid):
         if o is None or removed and not (user and user.admin):
             return JSONResponse({"error": "Order not found."}, 404)
         out = dict(o)
+        out["wire_out"] = wire_out.public(con, eid)
         if out["payment_method"] == "fsn-provider":
             delivery_sync = con.execute("SELECT delivered_day,confirmed_at FROM fsn_orders WHERE entity_id=?", (eid,)).fetchone()
             out["fsn_delivery_status"] = ("Confirmed in FSN" if delivery_sync and delivery_sync["confirmed_at"] else
@@ -1636,6 +1640,15 @@ async def quote_delivery(request: Request):
         distances, warning = delivery_routing.NO_ROUTE, str(exc)
     quote = (delivery_routing.estimate(prices, *distances) if pricing_enabled else
              delivery_routing.mileage_estimate(*distances))
+    cutoff = prices.get("delivery_cutoff_miles")
+    if cutoff is None:
+        try:
+            cutoff = order_pricing.amount(settings.get("delivery_cutoff_miles", delivery_routing.SETTINGS["delivery_cutoff_miles"][0]),
+                                          "Service area")
+        except (ValueError, DecimalException) as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+    quote["cutoff_miles"] = float(cutoff)
+    quote["out_of_area"] = distances != delivery_routing.NO_ROUTE and delivery_routing.miles(distances[0]) > cutoff
     if quote["requires_override"] and not warning:
         warning = f"This address is beyond the {quote['cutoff_miles']:g}-mile delivery cutoff."
     token = None if not pricing_enabled and warning else delivery_routing.make_quote(
@@ -1694,6 +1707,12 @@ async def create_order(request: Request):
         try:
             settings = read_settings(con, location=branch_id())
             route = delivery_routing.checkout_quote(body, settings, SECRET, location=branch_id(), allow_estimate=True)
+            draft = None
+            if body.get("wire_out") is not None:
+                if (DEMO_MODE or not str(body.get("order_type") or "").endswith(" / Wire Out")
+                        or body.get("channel_suffix") not in ("Wire Out", "Wire Out-HA")):
+                    raise ValueError("Choose Wire Out as the fulfillment method.")
+                draft = wire_out.options(get_db, body["wire_out"], body.get("shipping_address"))
             body["designer"] = order_designers.checkout_name(con, body)
             employee = user.name
             if "employee_id" in body:
@@ -1707,6 +1726,8 @@ async def create_order(request: Request):
         result = insert_order(con, body, employee=employee,
                               estimated_round_trip_miles=route["round_trip_miles"] if route else None)
         if not isinstance(result, Response):
+            if draft:
+                wire_out.save_checkout(sys.modules[__name__], con, result["entity_id"], result["increment_id"], draft)
             if route and route["requires_override"]:
                 audit(con, "orders", result["entity_id"], "delivery_area_override", None, route["override_reason"])
             if request_key:
@@ -1981,6 +2002,9 @@ async def delete_order(eid: int, request: Request):
             return JSONResponse({"error": "Confirm permanent order deletion."}, 400)
         if order_refunds.removed(con, eid):
             return {"ok": True, "retained_for_accounting": True}
+        relay = wire_out.row_for(con, eid)
+        if relay and relay["state"] != "ready" and relay["remote_status"] != "Cancelled":
+            return JSONResponse({"error": "Resolve this Wire-Out with FSN before deleting the POS order."}, 409)
         if has_recorded_financial_activity(con, eid):
             if not order_refunds.can_cancel(con, order):
                 return JSONResponse({"error": "Refund all recorded payments before deleting this order. Review imported or unresolved activity in Accounting."}, 409)
@@ -2211,14 +2235,16 @@ async def api_settings_set(request: Request):
         return redir
     body = await json_object(request, STANDARD_JSON_LIMIT)
     try:
-        for key in ("tax_delivery", "credit_card_fee_enabled", "receipt_cut", "smtp_enabled", "delivery_distance_enabled", fsn.SETTING):
+        for key in ("tax_delivery", "credit_card_fee_enabled", "receipt_cut", "smtp_enabled", "delivery_distance_enabled",
+                    fsn.SETTING, wire_out.LIVE_SETTING):
             if key in body:
                 body[key] = order_pricing.checkbox(body[key])
         if fsn.ENVIRONMENT_SETTING in body:
             body[fsn.ENVIRONMENT_SETTING] = fsn.validate_environment(body[fsn.ENVIRONMENT_SETTING])
-        if fsn.ALERT_SOUND_SETTING in body and (not isinstance(body[fsn.ALERT_SOUND_SETTING], str)
-                                                  or body[fsn.ALERT_SOUND_SETTING] not in fsn.ALERT_SOUNDS):
-            raise ValueError("Choose an available FSN notification sound.")
+        for key, choices, label in ((fsn.ALERT_SOUND_SETTING, fsn.ALERT_SOUNDS, "sound"),
+                                    (fsn.ALERT_VOLUME_SETTING, fsn.ALERT_VOLUMES, "volume")):
+            if key in body and (not isinstance(body[key], str) or body[key] not in choices):
+                raise ValueError(f"Choose an available FSN notification {label}.")
         if "tax_rate" in body:
             body["tax_rate"] = format(order_pricing.rate(body["tax_rate"], "Shop sales tax rate"), "f")
         if "credit_card_fee_rate" in body:
@@ -4477,6 +4503,7 @@ fsn.install(sys.modules[__name__])
 fsn_orders.install(sys.modules[__name__])
 fsn_workspace.install(sys.modules[__name__])
 wire_ledger.install(sys.modules[__name__])
+wire_out.install(sys.modules[__name__])
 
 statement_email.install(sys.modules[__name__])
 reconciliation.install(sys.modules[__name__])

@@ -12,7 +12,7 @@ function wireMoney(cents, currency) {
     : (cents / 100).toFixed(2);
 }
 
-function playFsnTone(sound) {
+function playFsnTone(sound, alertVolume = "loud") {
   if (fsnAudio?.state !== "running") return;
   const start = fsnAudio.currentTime;
   for (const [index, frequency] of (FSN_TONES[sound] ?? FSN_TONES.chime).entries()) {
@@ -21,7 +21,7 @@ function playFsnTone(sound) {
     const volume = fsnAudio.createGain();
     tone.frequency.value = frequency;
     volume.gain.setValueAtTime(.001, time);
-    volume.gain.exponentialRampToValueAtTime(.11, time + .02);
+    volume.gain.exponentialRampToValueAtTime(alertVolume === "standard" ? .11 : .22, time + .02);
     volume.gain.exponentialRampToValueAtTime(.001, time + .16);
     tone.connect(volume).connect(fsnAudio.destination);
     tone.start(time);
@@ -30,7 +30,7 @@ function playFsnTone(sound) {
 }
 
 function playFsnAlert() {
-  if (fsnAlertState?.alerts.length) playFsnTone(fsnAlertState.alert_sound);
+  if (fsnAlertState?.alerts.length) playFsnTone(fsnAlertState.alert_sound, fsnAlertState.alert_volume);
 }
 
 function updateFsnSoundButtons() {
@@ -48,9 +48,9 @@ async function enableFsnSound() {
   }
 }
 
-async function previewFsnSound(sound) {
+async function previewFsnSound(sound, volume) {
   await enableFsnSound();
-  playFsnTone(sound);
+  playFsnTone(sound, volume);
 }
 
 function displayFsnAlerts(data) {
@@ -216,7 +216,7 @@ async function renderWireLedger(environment = "production", page = 1) {
   const data = await jget("/api/accounting/wire-ledger?" + new URLSearchParams({provider: "fsn", environment, page}));
   if (state.tab !== "wire-ledger") return;
   const displays = (row, field) => esc(wireMoney(row[field], row.currency));
-  const totalPages = Math.max(1, Math.ceil(data.total / data.page_size));
+  const totalPages = Math.max(1, Math.ceil(Math.max(data.total, data.outbound_total) / data.page_size));
   $("#view").innerHTML = `${pageHeading("Wire Service ledger")}
     <section class="panel"><h2>${esc(data.label)}</h2>
       <div class="bar"><label>Environment <select id="wire-ledger-environment">
@@ -244,6 +244,13 @@ async function renderWireLedger(environment = "production", page = 1) {
                 <button type="submit">Record settlement</button>
               </form>` : ""}
             </details></td></tr>`).join("") || '<tr><td colspan="7">No accepted orders for this environment.</td></tr>'}</tbody></table></div>
+      <h3>Outbound provider charges</h3>
+      ${data.outbound.length ? searchTable(["FSN order", "POS ticket", "Fill value", "Provider charge", "Status"], data.outbound.map(row =>
+        `<tr><td>${esc(row.remote_id)}</td><td>${row.entity_id && mayOpen("orders")
+          ? `<button type="button" class="text-button" data-wire-order="${row.entity_id}">${esc(row.pos_reference)}</button>`
+          : esc(row.pos_reference)}</td><td>${displays(row, "fill_cents")}</td>
+          <td>${displays(row, "charge_cents")}</td><td>${esc(row.remote_status || "Sent")}</td></tr>`).join(""))
+        : "<p>No outbound provider charges on this page.</p>"}
       <div class="bar"><button id="wire-ledger-prev" ${page <= 1 ? "disabled" : ""}>Previous</button>
         <span>Page ${page} of ${totalPages}</span><button id="wire-ledger-next" ${page >= totalPages ? "disabled" : ""}>Next</button></div>
     </section>`;
@@ -349,8 +356,11 @@ async function renderFsnHistory() {
         results.textContent = "No FSN orders matched.";
       } else {
         results.innerHTML = searchTable(["FSN order", "POS ticket", "Sender", "Recipient", "Delivery date", "Status"], data.rows.map(row => {
-          const status = [row.source === "integration" ? FSN_ORDER_STATES[row.state] : row.pos_status,
-            row.confirmed_at ? "Delivery confirmed in FSN" : null].filter(Boolean).join(" · ");
+          const status = row.source === "outbound"
+            ? ["Outbound", row.pos_status || ({ready: "Ready to send", sending: "Sending", uncertain: "Needs verification", sent: "Sent"})[row.state],
+              row.confirmed_at ? "Completed " + row.confirmed_at : null].filter(Boolean).join(" · ")
+            : [row.source === "integration" ? FSN_ORDER_STATES[row.state] : row.pos_status,
+              row.confirmed_at ? "Delivery confirmed in FSN" : null].filter(Boolean).join(" · ");
           return `<tr><td>${esc(row.order_id || "—")}</td><td>${row.entity_id && row.reference
             ? `<button type="button" class="text-button" data-fsn-history-order="${row.entity_id}">${esc(row.reference)}</button>` : "—"}</td>
             <td>${esc(row.sender || "—")}</td><td>${esc(row.recipient || "—")}</td>

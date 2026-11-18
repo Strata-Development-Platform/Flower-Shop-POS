@@ -1272,6 +1272,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       <div><span class="sub">Occasion</span>${orderText(o.occasion, "occasion", "Not specified")}</div>
       ${o.credit_memo_note ? `<span class="sub">Credit memo · ${esc(o.credit_memo_note)}</span>` : ""}
     </section>
+    ${o.wire_out ? wireOutOrderPanel(o) : ""}
     <div class="cols">
       <section><h3>Sender</h3>${orderText(o.contact_display?.sender ?? o.sender_text, "sender_text", "Sender details unavailable")}</section>
       ${o.pickup_schedule ? "" : `<section><h3>Recipient</h3>${orderText(o.contact_display?.recipient ?? o.recipient_text, "recipient_text", "Recipient details unavailable")}
@@ -1373,6 +1374,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     for (const option of $("#set-status").options) if (/cancel|void/i.test(option.value)) option.disabled = true;
   }
   $("#btn-email-rcpt").hidden = !permissions("sell");
+  if (o.wire_out) bindWireOutOrder(o, () => openOrder(eid, goBack));
   if (o.fulfillment_location_id === activeStaff.location) bindFulfillmentTransfer($("#order-controls"), o, goBack);
   const receivable = $("#receivable-review");
   if (receivable) receivable.ontoggle = () => {
@@ -1663,16 +1665,18 @@ function intakeAddressInputs(prefix, party) {
 async function renderNewOrder() {
   await terminalPrint.refresh();
   if (state.tab !== "new") return;
-  const [settings, designers, takers, types] = await Promise.all([
+  const [settings, designers, takers, types, wireServices] = await Promise.all([
     jget("/api/settings?view=location").catch(() => []),
     jget("/api/order-designers"),
     activeStaff.admin ? jget("/api/order-taker") : null,
     jget("/api/payment-types"),
+    jget("/api/wire-out/providers").catch(() => ({rows: []})),
   ]);
   if (state.tab !== "new") return;
   shopSettings = Object.fromEntries(settings.map(setting => [setting.key, setting.value]));
   deliveryRoute = null;
   deliveryPending = false;
+  wireOutIntake = null;
   deliveryRevision++;
   clearTimeout(deliveryTimer);
   $("#view").innerHTML = `
@@ -1693,6 +1697,7 @@ async function renderNewOrder() {
             `<option value="${id}" ${id === takers.selected_id ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
           <p class="sub" id="intake-employee-status" role="status">${takers.selected_id ? "" : "Choose the employee taking this order."}</p>` : ""}
       </div>
+      <div id="wire-out-intake" hidden>${wireServices.rows.length ? wireRouteMarkup(wireServices.rows) : ""}</div>
       <details><summary>Order reference options</summary>
         <label>Reference suffix <select id="f-suffix"><option value="">None</option><option>PU</option><option>HA</option><option>FSN-Web</option><option>FSN-In</option><option>Wire Out</option><option>Wire Out-HA</option><option>Web-HA</option><option>PU-HA</option></select></label>
       </details>
@@ -1739,6 +1744,8 @@ async function renderNewOrder() {
           <a id="delivery-route-map" target="_blank" rel="noopener noreferrer" hidden>View route on Google Maps</a></div>
         <p id="delivery-route-warning" class="err" role="status" hidden></p>
         <div id="delivery-route-confirm" hidden><label><input type="checkbox" id="delivery-route-override"> Approve delivery override</label></div>
+        <div id="wire-out-suggestion" class="notice" hidden><p id="wire-out-message" role="status"></p>
+          <button type="button" id="switch-wire-out">Switch to Wire Out</button></div>
       </div>
       <div class="intake-fields" id="intake-delivery-charge">
         <label>Delivery charge <input id="f-delivery" type="number" step="0.01"></label>
@@ -1830,6 +1837,22 @@ async function renderNewOrder() {
   };
   const fulfillment = $("#f-fulfillment");
   const suffix = $("#f-suffix");
+  const wirePanel = $("#wire-out-intake");
+  if (wireServices.rows.length) {
+    wireOutIntake = bindWireRouting(wirePanel, () => intakeAddressValues("f-address"),
+      () => $("#f-recipient-phone").value.trim(),
+      () => Object.values(orderQuote?.line_totals || {}).reduce((sum, value) => sum + value, 0),
+      () => {
+        $("#intake-wire").hidden = fulfillment.value === "Wire Out"
+          ? Boolean(wireOutIntake?.hasProvider()) : !suffix.value.startsWith("FSN-");
+        setOrderSaveDisabled(!orderQuote || savingOrder);
+      });
+  }
+  $("#switch-wire-out").onclick = () => {
+    fulfillment.value = "Wire Out";
+    fulfillment.dispatchEvent(new Event("change"));
+    wirePanel.querySelector("[data-wire-route]")?.focus();
+  };
   const syncFulfillment = () => {
     const mode = fulfillment.value;
     const taken = mode === "Taken";
@@ -1843,7 +1866,8 @@ async function renderNewOrder() {
     $("#intake-pickup-time").hidden = $("#f-pickup-time").disabled = !pickup;
     $("#f-pickup-time").required = pickup;
     $("#intake-instructions-label").textContent = pickup ? "Pickup instructions" : "Delivery instructions";
-    $("#intake-wire").hidden = !wire && !suffix.value.startsWith("FSN-");
+    $("#intake-wire").hidden = wire ? Boolean(wireOutIntake?.hasProvider()) : !suffix.value.startsWith("FSN-");
+    wirePanel.hidden = !wire || !wireOutIntake;
     $("#intake-wire-charge").hidden = !wire;
     $("#intake-delivery-charge").hidden = mode !== "Delivery";
   };
@@ -2362,6 +2386,8 @@ function queueDeliveryMileage() {
   deliveryPending = false;
   const revision = ++deliveryRevision;
   const panel = $("#delivery-route"), output = $("#delivery-route-output");
+  wireOutIntake?.changedAddress();
+  wireOutSuggestion(null);
   panel.hidden = !isLocalDelivery();
   $("#calculate-delivery").hidden = true;
   const map = $("#delivery-route-map");
@@ -2378,6 +2404,7 @@ function queueDeliveryMileage() {
   if (panel.hidden) return;
   if (!routeRequired() && shopSettings.delivery_routing_configured !== "1") {
     output.textContent = "Driving mileage is unavailable until Google Routes is configured.";
+    if (completeDeliveryAddress()) wireOutSuggestion(null, true);
     return;
   }
   if (!completeDeliveryAddress()) {
@@ -2416,6 +2443,7 @@ async function refreshDeliveryRoute() {
     if (!button.isConnected || revision !== deliveryRevision) return;
     if (routeRequired() && !route.token) throw new Error("Reload the POS to calculate the delivery route.");
     deliveryRoute = route.token ? route : null;
+    wireOutSuggestion(route, route.one_way_miles == null);
     const fee = route.charge == null ? "" :
       ` · ${money(route.charge)} delivery (${route.mileage_basis === "round_trip" ? "round trip" : "one way"})`;
     output.textContent = route.round_trip_miles == null
@@ -2439,6 +2467,7 @@ async function refreshDeliveryRoute() {
   } catch (err) {
     if (button.isConnected && revision === deliveryRevision) {
       output.textContent = err.message;
+      wireOutSuggestion(null, true);
       button.hidden = false;
     }
   } finally {
@@ -2478,6 +2507,7 @@ function setOrderSaveDisabled(disabled) {
     if (employee && !employee.value && !employee.disabled) message = "Choose who took the order.";
     else if (pickupIncomplete) message = "Enter both a pickup date and a pickup time.";
     else if (houseChargeNeedsBuyer()) message = "Select a buyer account or enter a new buyer’s name.";
+    else if ($("#f-fulfillment").value === "Wire Out" && wireOutIntake?.issue()) message = wireOutIntake.issue();
     else if (!deliveryApproved()) {
       message = deliveryPending ? "Calculating delivery mileage…"
         : deliveryRoute?.requires_override ? "Approve the delivery override to continue."
@@ -2615,7 +2645,9 @@ async function saveOrder(printReceipt) {
     sympathy_acknowledgment: $("#f-ack").value || null,
     designer_id: Number($("#intake-designer").value) || null,
     occasion: $("#f-occasion").value || null,
-    fsn_number: mode === "Wire Out" || $("#f-suffix").value.startsWith("FSN-") ? $("#f-fsn").value.trim() || null : null,
+    ...((mode === "Wire Out" && wireOutIntake?.hasProvider()) ? {wire_out: wireOutIntake.value()} : {
+      fsn_number: mode === "Wire Out" || $("#f-suffix").value.startsWith("FSN-") ? $("#f-fsn").value.trim() || null : null,
+    }),
     print_receipt: printReceipt,
   };
   const fingerprint = JSON.stringify(body);
@@ -4330,7 +4362,8 @@ async function renderSettings() {
   const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
   const sectionKeys = new Set([...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
-    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "fsn_enabled", "fsn_environment", "fsn_alert_sound"]);
+    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "fsn_enabled", "fsn_environment",
+    "fsn_alert_sound", "fsn_alert_volume", "fsn_live_wire_out"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
   const hasSmtpPassword = byKey.smtp_password_configured?.value === "1";
@@ -4378,7 +4411,7 @@ async function renderSettings() {
         <a class="btn" href="/print/ticket-test" target="_blank" rel="noopener">Open alignment test</a></div></section></div>
     <div id="settings-delivery" data-settings-panel="delivery" hidden>
     <section><h3>Delivery pricing</h3>${fields(deliverySettingKeys)}
-      <p class="sub">Routes start at the shop address. Your choice sets which miles count toward the standard charge and each started extra mile. The delivery cutoff uses outbound miles. Use Location settings to override the shop default.</p>
+      <p class="sub">The service area uses one-way driving miles from this shop. Outside the limit, Take Order offers Wire Out when a provider is enabled. Use Location settings for a branch override.</p>
       <div class="bar"><button data-save-settings>Save delivery settings</button></div></section>
     <section id="google-key-settings"><h3>Google Maps API keys</h3>
       <p class="sub">Use a Places API (New) key for address suggestions and a Routes API key for driving mileage.</p>
@@ -4570,6 +4603,8 @@ async function renderWireServices() {
           <option value="production">Production</option>
         </select></label>
         <label>Notification sound <select id="fsn-sound" disabled></select></label>
+        <label>Notification volume <select id="fsn-volume" disabled></select></label>
+        <label><input id="fsn-live-wire-out" type="checkbox" disabled> Enable live Wire-Out after Development testing</label>
         <button id="fsn-sound-preview" type="button" class="secondary" disabled>Play preview</button>
         <button id="fsn-save" type="submit" disabled>Save FSN settings</button>
         <button id="fsn-test" type="button" disabled>Test FSN connection</button>
@@ -4598,6 +4633,8 @@ async function renderWireServices() {
 async function bindFsnConnection() {
   const form = $("#fsn-settings"), enabled = $("#fsn-enabled"), environment = $("#fsn-environment");
   const sound = $("#fsn-sound"), preview = $("#fsn-sound-preview");
+  const alertVolume = $("#fsn-volume");
+  const liveWireOut = $("#fsn-live-wire-out");
   const save = $("#fsn-save"), status = $("#fsn-status"), test = $("#fsn-test");
   const tokenForm = $("#fsn-token-form"), username = $("#fsn-username"), password = $("#fsn-password");
   const getToken = $("#fsn-get-token"), inbox = $("#fsn-inbox"), check = $("#fsn-check-inbox"), orders = $("#fsn-orders");
@@ -4607,7 +4644,7 @@ async function bindFsnConnection() {
   function updateControls() {
     const unchanged = enabled.checked === settings.enabled && environment.value === settings.environment_override;
     const ready = settings.enabled && unchanged && !!settings.environment;
-    enabled.disabled = environment.disabled = sound.disabled = save.disabled = busy;
+    enabled.disabled = environment.disabled = sound.disabled = alertVolume.disabled = liveWireOut.disabled = save.disabled = busy;
     preview.disabled = busy || sound.value === "silent" || typeof previewFsnSound !== "function";
     username.disabled = password.disabled = getToken.disabled = busy || !ready;
     test.disabled = busy || !ready || !settings.configured;
@@ -4620,6 +4657,9 @@ async function bindFsnConnection() {
     environment.value = settings.environment_override;
     sound.replaceChildren(...Object.entries(settings.alert_sounds).map(([value, name]) => new Option(name, value)));
     sound.value = settings.alert_sound;
+    alertVolume.replaceChildren(...Object.entries(settings.alert_volumes).map(([value, name]) => new Option(name, value)));
+    alertVolume.value = settings.alert_volume;
+    liveWireOut.checked = Boolean(settings.live_wire_out);
     const connection = settings.configured ? `FSN ${names[settings.environment]} token configured.` : settings.message;
     status.textContent = settings.enabled ? connection : `Flower Shop Network is off. ${connection}`;
     updateControls();
@@ -4652,11 +4692,12 @@ async function bindFsnConnection() {
     updateControls();
   };
   sound.onchange = updateControls;
-  preview.onclick = () => previewFsnSound(sound.value);
+  preview.onclick = () => previewFsnSound(sound.value, alertVolume.value);
   form.onsubmit = event => {
     event.preventDefault();
     return run("Saving FSN settings…", async () => {
-      const changes = {fsn_enabled: enabled.checked ? "1" : "0", fsn_environment: environment.value, fsn_alert_sound: sound.value};
+      const changes = {fsn_enabled: enabled.checked ? "1" : "0", fsn_environment: environment.value,
+        fsn_alert_sound: sound.value, fsn_alert_volume: alertVolume.value, fsn_live_wire_out: liveWireOut.checked};
       await jpost("/api/settings", changes);
       orders.replaceChildren();
       settings = await jget("/api/settings/fsn");

@@ -379,6 +379,7 @@ def install(pos):
             rows = [dict(row) for row in con.execute("""SELECT entity_id,increment_id,delivery_date,detail_status,
                 shipping_name,card_message,design_notes FROM orders WHERE (? IS NULL OR coalesce(fulfillment_location_id,1)=?)
                 AND NOT is_draft AND lower(coalesce(detail_status,status,'')) NOT IN ('cancelled','canceled','voided','taken/delivered')
+                AND NOT EXISTS (SELECT 1 FROM wire_out_orders WHERE entity_id=orders.entity_id)
                 ORDER BY delivery_date IS NULL,delivery_date,entity_id DESC LIMIT 100""", (pos.branch_id(), pos.branch_id()))]
             for row in rows:
                 row["items"] = [dict(item) for item in con.execute(
@@ -391,7 +392,8 @@ def install(pos):
             return denied
         with closing(pos.get_rw()) as con, con:
             con.execute("BEGIN IMMEDIATE")
-            row = con.execute("SELECT detail_status,status,is_draft FROM orders WHERE entity_id=?", (eid,)).fetchone()
+            row = con.execute("""SELECT detail_status,status,is_draft FROM orders WHERE entity_id=?
+                AND NOT EXISTS (SELECT 1 FROM wire_out_orders WHERE entity_id=orders.entity_id)""", (eid,)).fetchone()
             if not row or row["is_draft"] or any((row[key] or "").lower() in financials.CANCELLED | {"taken/delivered", "out for delivery"}
                                                 for key in ("detail_status", "status")):
                 return error("This order cannot be marked ready.", 409)

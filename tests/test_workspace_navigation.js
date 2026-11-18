@@ -12,7 +12,8 @@ function loadApp() {
   const view = {innerHTML: "", focus() {}, querySelectorAll: () => []};
   const control = {addEventListener() {}};
   const fsnControls = new Map(["settings", "enabled", "environment", "save", "status", "test",
-    "token-form", "username", "password", "get-token", "inbox", "check-inbox", "orders", "sound", "sound-preview"].map(key =>
+    "token-form", "username", "password", "get-token", "inbox", "check-inbox", "orders", "sound", "sound-preview",
+    "volume", "live-wire-out"].map(key =>
     [`#fsn-${key}`, {isConnected: true, replaceChildren() {}}]));
   const context = vm.createContext({
     document: {
@@ -112,10 +113,11 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   const {context, view, fsnControls} = loadApp();
   context.jget = async url => url === "/api/settings/fsn"
     ? {enabled: true, configured: true, environment: "development", environment_override: "",
-      alert_sound: "chime", alert_sounds: {chime: "Chime", bell: "Bell", silent: "Silent"}} : [];
+      alert_sound: "chime", alert_sounds: {chime: "Chime", bell: "Bell", silent: "Silent"},
+      alert_volume: "loud", alert_volumes: {loud: "Loud", standard: "Standard"}} : [];
   context.pageHeading = title => `<h1>${title}</h1>`;
   let played, saved;
-  context.previewFsnSound = sound => { played = sound; };
+  context.previewFsnSound = (sound, volume) => { played = [sound, volume]; };
   context.jpost = async (url, body) => { saved = {url, body}; };
 
   assert.match(shell, /id="admin-options"[^>]*>[\s\S]*?data-tab="wire-services">Wire Service settings<\/button>/);
@@ -141,15 +143,43 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   sound.onchange();
   assert.equal(preview.disabled, false);
   preview.onclick();
-  assert.equal(played, "bell");
+  assert.deepEqual(played, ["bell", "loud"]);
   await fsnControls.get("#fsn-settings").onsubmit({preventDefault() {}});
   assert.equal(saved.url, "/api/settings");
   assert.equal(saved.body.fsn_alert_sound, "bell");
+  assert.equal(saved.body.fsn_alert_volume, "loud");
   environment.value = "production";
   environment.onchange();
   assert.equal(testButton.disabled, true);
   assert.equal(fsnControls.get("#fsn-get-token").disabled, true);
   assert.equal(fsnControls.get("#fsn-check-inbox").disabled, true);
+});
+
+test("loud FSN notifications double the existing gain and preserve the tone", async () => {
+  const peaks = [], frequencies = [];
+  const context = vm.createContext({
+    $: () => ({}), $$: () => [],
+    AudioContext: class {
+      currentTime = 0;
+      state = "running";
+      async resume() {}
+      createOscillator() {
+        const oscillator = {frequency: {}, connect: node => node, start() { frequencies.push(this.frequency.value); }, stop() {}};
+        return oscillator;
+      }
+      createGain() {
+        return {connect() {}, gain: {setValueAtTime() {}, exponentialRampToValueAtTime(value) {
+          if (value > .001) peaks.push(value);
+        }}};
+      }
+    }
+  });
+  vm.runInContext(wireSource, context, {filename: "fsn-orders.js"});
+  await context.previewFsnSound("bell", "standard");
+  await context.previewFsnSound("bell", "loud");
+  await context.previewFsnSound("silent", "loud");
+  assert.deepEqual(frequencies, [784, 523, 784, 523]);
+  assert.deepEqual(peaks, [.11, .11, .22, .22]);
 });
 
 test("the Wire Services menu tracks enabled providers", () => {

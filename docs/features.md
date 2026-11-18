@@ -117,7 +117,7 @@ SMTP is used for account statement email. Configure credentials privately and us
 
 ### Flower Shop Network connection
 
-Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Choose Chime, Bell, Urgent, or Silent for notifications. Use **Play preview** to hear the selected sound before saving it.
+Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Choose Chime, Bell, Urgent, or Silent for notifications. **Loud** defaults to twice the audio signal of **Standard**. Use **Play preview** to hear the selected tone and volume before saving.
 
 Set `POS_FSN_DEVELOPMENT_API_TOKEN` for Development or `POS_FSN_PRODUCTION_API_TOKEN` for Production on the POS server. Existing deployments can continue to use `POS_FSN_API_TOKEN` for the environment set by `POS_FSN_ENVIRONMENT`, which defaults to Development. The server uses that credential only for its configured environment. Select **Use server default** to follow `POS_FSN_ENVIRONMENT`.
 
@@ -127,7 +127,17 @@ With a configured token, the server checks the inbox every 30 seconds. The POS s
 
 Review the order and select **Accept at** the location that will fulfill it, or select **Reject** and enter a reason. FSN must confirm acceptance before the order appears in POS production and delivery. Record delivery through the regular POS delivery workflow. The server retries outstanding confirmations and the inbox displays when FSN confirms delivery.
 
+### Wire Out
+
+Set the shop’s one-way mileage cutoff in **Settings → Delivery**, with overrides under **Location settings**. When Google Routes places a recipient beyond that cutoff, **Take Order** offers to switch to Wire Out and keeps the order details. Staff can also choose Wire Out directly when mileage is unavailable or the recipient is inside the service area.
+
+Choose an enabled network and either **Auto-route through provider** or **Choose a florist**. For florist selection, search using the recipient’s address and merchandise value. Save the sale, then open **Review relay** on the saved ticket to confirm the recipient, delivery instructions, items, and fill value before sending. **Record only** supports orders relayed separately. After a successful Development relay, an administrator can enable live Wire-Out in the FSN settings.
+
+The saved ticket and provider history show the FSN reference and status. If the response is lost, a manager can link a verified FSN order number or record confirmation from FSN that the relay was never sent before allowing another send.
+
 Open **Accounting → Wire Service ledger** for FSN orders, fill values, expected payouts, receipts, and outstanding amounts. An administrator can record each deposit allocation with its received date and reference. These deposits are recorded in the provider ledger. Use a separate POS test database in Development to keep test fulfillment records out of live operations.
+
+Outbound fill values and provider charges appear in a separate section of the same ledger when FSN reports them. The customer sale and payments stay on the POS ticket.
 
 ## Timeclock
 

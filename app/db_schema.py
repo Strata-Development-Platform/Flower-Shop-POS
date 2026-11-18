@@ -2,11 +2,11 @@
 if __package__:
     from . import (address_shortcuts, customer_email, delivery_log, fsn_orders, order_designers, order_intake,
                    order_refunds, payment_types, proposal_contracts, proposal_images, staff,
-                   statement_email, terminal_print_queue, timeclock)
+                   statement_email, terminal_print_queue, timeclock, wire_out)
 else:
     import address_shortcuts, customer_email, delivery_log, fsn_orders, order_designers, order_intake
     import order_refunds, payment_types, proposal_contracts, proposal_images, staff
-    import statement_email, terminal_print_queue, timeclock
+    import statement_email, terminal_print_queue, timeclock, wire_out
 
 
 def ensure_standing_orders(cur):
@@ -117,4 +117,5 @@ def initialize(con):
     customer_email.remove_placeholders(con)
     delivery_log.migrate(con)
     fsn_orders.migrate(con)
+    wire_out.migrate(con)
     ensure_gallery_images(con)
