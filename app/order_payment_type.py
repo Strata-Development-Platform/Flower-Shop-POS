@@ -92,6 +92,11 @@ def correct(pos, eid, body):
             if not db.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active=1",
                               (staff.CURRENT.get().register, staff.CURRENT.get().location)).fetchone():
                 return JSONResponse({"error": "Select an active register before recording payment."}, 400)
+        if mark_paid:
+            try:
+                pos.wire_out.payment_check(pos, db, eid)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 400)
         label = payment_types.label(db, method)
         due = order["house_account_due_date"]
         if method == payment_types.HOUSE:
@@ -151,6 +156,11 @@ def install(pos):
         with closing(pos.get_db()) as db:
             db.execute("BEGIN")
             _, _, view = snapshot(db, eid)
+            try:
+                pos.wire_out.validate_payment(pos, db, eid)
+                view["wire_issue"] = None
+            except ValueError as exc:
+                view["wire_issue"] = str(exc)
             types = payment_types.choices(db)
             types["rows"] = [row for row in types["rows"] if row["code"] != payment_types.HOUSE or view["allow_house"]]
         return {**view, "types": types}

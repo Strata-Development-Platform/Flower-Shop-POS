@@ -134,7 +134,12 @@ def still_needed(pos, db, row):
             AND state='pending' AND acknowledged_at IS NULL AND in_inbox=1""",
                           (row["environment"], row["order_id"], row["revision"])).fetchone():
             return None
-    if row["kind"] == "order" and not db.execute("""SELECT 1 FROM orders WHERE entity_id=?
+    if row["kind"] == "wire-delivered":
+        if not fsn.enabled(pos.get_db) or fsn.active_environment(pos.get_db) != row["environment"]:
+            return None
+        if not db.execute("SELECT 1 FROM wire_out_orders WHERE entity_id=? AND environment=? AND remote_status='Complete'", (row["entity_id"], row["environment"])).fetchone():
+            return None
+    if row["kind"] in ("order", "wire-delivered") and not db.execute("""SELECT 1 FROM orders WHERE entity_id=?
         AND NOT EXISTS (SELECT 1 FROM refunded_order_removals WHERE entity_id=orders.entity_id)""",
                                                                 (row["entity_id"],)).fetchone():
         return None

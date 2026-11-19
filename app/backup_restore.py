@@ -386,6 +386,9 @@ def restore(db, archive, manifest, categories, audit, actor):
     db.execute("PRAGMA defer_foreign_keys=ON")
     if "records" in categories:
         previous_sequences = dict(db.execute("SELECT name,next FROM seq"))
+        for table in ("wire_out_delivery_reads", "wire_out_deliveries"):
+            if table_columns(db, table):
+                db.execute(f"DELETE FROM {table}")
         for table in ("staff_sessions", "delivery_log_sessions", "delivery_log_locations", "time_challenges"):
             db.execute(f"DELETE FROM {table}")
     if "settings" in categories:
@@ -411,6 +414,10 @@ def restore(db, archive, manifest, categories, audit, actor):
             if entry != "staff_accounts":
                 restore_rows(db, archive, entry, details, staff_ids)
     if "records" in categories:
+        # A historical backup cannot prove whether a relay was sent afterwards.
+        # Preserve sent/uncertain evidence and require verification before any replay.
+        if table_columns(db, "wire_out_orders") and "auto_send" in table_columns(db, "wire_out_orders"):
+            db.execute("UPDATE wire_out_orders SET auto_send=0 WHERE state='ready'")
         for name, minimum in previous_sequences.items():
             order_numbers.advance_sequence(db, name, minimum)
         order_numbers.advance_sequences(db)

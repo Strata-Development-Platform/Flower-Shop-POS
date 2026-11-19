@@ -1,0 +1,223 @@
+"""Paid Wire-Out dispatch, hourly provider status and scoped delivery notices."""
+from contextlib import closing
+import json
+from pathlib import Path
+import time
+import unittest
+from unittest.mock import patch
+
+from app import fsn, wire_out, phone_notifications
+import test_wire_out
+
+
+class WireAutomationTest(unittest.TestCase):
+    def setUp(self):
+        self.fixture = test_wire_out.WireOutTest("runTest")
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+        self.pos, self.main, self.owner = self.fixture.pos, self.fixture.main, self.fixture.owner
+        self.pos.post(self.owner, "/api/staff/register", {"register_id": 1})
+        self.client = fsn.Client.from_environment(self.main.get_db)
+        self.number = 0
+
+    def checkout(self, **values):
+        self.number += 1
+        return self.fixture.checkout(request_key=f"wire-automation-checkout-{self.number}", **values)
+
+    def row(self, eid):
+        with closing(self.main.get_db()) as db:
+            return dict(wire_out.row_for(db, eid))
+
+    def paid(self):
+        return self.checkout(payment={"method": "cash", "amount": "66.34"})
+
+    def send(self, eid):
+        with patch.object(fsn, "call_fsn", return_value={"id": "4200", "order": self.fixture.fsn_order()}) as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+        self.assertEqual(vendor.call_count, 1)
+        self.assertEqual(vendor.call_args.args[1], wire_out.SEND)
+        self.assertEqual(self.row(eid)["state"], "sent")
+
+    def test_full_payment_automatically_sends_once_without_review_even_after_restart(self):
+        with patch.object(fsn, "call_fsn") as vendor:
+            order = self.paid()
+            self.assertTrue(order["wire_out_queued"])
+            vendor.assert_not_called()  # payment is committed before the provider call
+        eid = order["entity_id"]
+        with closing(self.main.get_rw()) as db, db:
+            wire_out.migrate(db)
+        self.send(eid)
+        with patch.object(fsn, "call_fsn") as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            vendor.assert_not_called()
+        self.assertEqual(self.row(eid)["remote_id"], "4200")
+
+    def test_unpaid_partial_and_unpaid_house_accounts_wait_until_actual_full_payment(self):
+        unpaid = self.checkout()["entity_id"]
+        partial = self.checkout(payment={"method": "cash", "amount": "10"})["entity_id"]
+        with patch.object(fsn, "call_fsn") as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            vendor.assert_not_called()
+        view = self.pos.get(self.owner, f"/api/order/{partial}/payment-type")
+        self.pos.post(self.owner, f"/api/order/{partial}/payment-type", {
+            "digest": view["digest"], "reason": "Received balance", "method": "cash", "mark_paid": True})
+        self.send(partial)
+        self.assertEqual(self.row(unpaid)["state"], "ready")
+
+    def test_house_account_collection_dispatches_after_actual_payment(self):
+        order = self.checkout(payment_method="house_account", charge_to_house_account=True,
+                              new_customer={"name": "Wire Buyer", "street": "14 Buyer Street", "phone": "8035550100"})
+        eid = order["entity_id"]
+        with patch.object(fsn, "call_fsn") as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            vendor.assert_not_called()
+        self.pos.post(self.owner, f"/api/collections/{eid}", {
+            "method": "cash", "amount": "66.34", "request_key": "wire-house-collection-key"})
+        self.send(eid)
+
+    def test_house_account_write_off_is_not_automatic_send_payment(self):
+        order = self.checkout(payment_method="house_account", charge_to_house_account=True,
+                              new_customer={"name": "Write-off Buyer", "street": "14 Buyer Street", "phone": "8035550100"})
+        eid = order["entity_id"]
+        self.pos.post(self.owner, f"/api/collections/{eid}/adjustments", {
+            "kind": "write_off", "request_key": "wire-house-writeoff-key", "reason": "Uncollectible", "amount": "66.34"})
+        with closing(self.main.get_db()) as db:
+            self.assertFalse(wire_out.fully_paid(db, eid))
+        with patch.object(fsn, "call_fsn") as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            vendor.assert_not_called()
+
+    def test_payment_does_not_dispatch_with_conflicting_header_or_after_cancellation(self):
+        eid = self.paid()["entity_id"]
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET total_paid=1 WHERE entity_id=?", (eid,))
+        with patch.object(fsn, "call_fsn") as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            vendor.assert_not_called()
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET total_paid=66.34,detail_status='Cancelled' WHERE entity_id=?", (eid,))
+            db.execute("UPDATE wire_out_orders SET dispatch_after=0 WHERE entity_id=?", (eid,))
+        with patch.object(fsn, "call_fsn") as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            vendor.assert_not_called()
+
+    def test_missing_provider_fields_block_payment_atomically(self):
+        original = self.checkout()["entity_id"]
+        for field, value in (("shipping_name", "Single"), ("delivery_date", None)):
+            with closing(self.main.get_rw()) as db, db:
+                db.execute(f"UPDATE orders SET {field}=? WHERE entity_id=?", (value, original))
+            view = self.pos.get(self.owner, f"/api/order/{original}/payment-type")
+            self.assertTrue(view["wire_issue"])
+            self.pos.post(self.owner, f"/api/order/{original}/payment-type", {
+                "digest": view["digest"], "reason": "Collect payment", "method": "cash", "mark_paid": True}, 400)
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (original,)).fetchone()[0], 0)
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("UPDATE orders SET shipping_name='Test Recipient',delivery_date=? WHERE entity_id=?", (self.fixture.delivery, original))
+        body = {"payment_method": "cash", "payment": {"method": "cash", "amount": "10.70"},
+                "items": [{"name": "Roses", "price": "10"}], "delivery_charge": 0,
+                "sender_name": "Buyer", "sender_address": "x", "sender_phone": "x", "recipient_name": "Single",
+                "recipient_phone": "8035550100", "shipping_address": "10 Main Street\nColumbia, SC 29201",
+                "order_type": "Phone / Wire Out", "channel_suffix": "Wire Out", "delivery_date": self.fixture.delivery,
+                "wire_out": {"provider": "fsn", "routing": "auto", "address": self.fixture.address, "phone": "8035550100"}}
+        with closing(self.main.get_db()) as db:
+            before = db.execute("SELECT count(*) FROM orders").fetchone()[0]
+        self.assertEqual(self.owner.post("/api/orders", json=body).status_code, 400)
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], before)
+
+    def test_upgrade_does_not_automatically_dispatch_legacy_paid_review_drafts(self):
+        eid = self.paid()["entity_id"]
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("DROP INDEX wire_out_dispatch_due")
+            db.execute("ALTER TABLE wire_out_orders DROP COLUMN auto_send")
+            db.execute("ALTER TABLE wire_out_orders DROP COLUMN dispatch_after")
+            wire_out.migrate(db)
+        self.assertEqual(self.row(eid)["auto_send"], 0)
+        with patch.object(fsn, "call_fsn") as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            vendor.assert_not_called()
+
+    def test_lost_response_stays_uncertain_and_is_never_automatically_resent(self):
+        eid = self.paid()["entity_id"]
+        with patch.object(fsn, "call_fsn", side_effect=fsn.ResponseError("lost response")) as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            wire_out.dispatch_paid(self.main, self.client)
+        self.assertEqual(vendor.call_count, 1)
+        self.assertEqual(self.row(eid)["state"], "uncertain")
+
+    def test_hourly_status_update_appears_on_order_list_and_delivery_notice_is_once_per_staff(self):
+        eid = self.paid()["entity_id"]
+        self.send(eid)
+        now = int(time.time())
+        with patch.object(wire_out.time, "time", return_value=now + 3590), patch.object(fsn, "call_fsn") as vendor:
+            wire_out.poll(self.main, self.client)
+            vendor.assert_not_called()
+        with patch.object(wire_out.time, "time", return_value=now + 3601), patch.object(fsn, "call_fsn", return_value={"order": self.fixture.fsn_order("Complete")}) as vendor, patch.object(phone_notifications, "enqueue") as push:
+            wire_out.poll(self.main, self.client)
+            wire_out.poll(self.main, self.client)
+            self.assertEqual(vendor.call_count, 1)
+            self.assertEqual(push.call_count, 1)
+        rows = self.pos.get(self.owner, "/api/orders")["rows"]
+        self.assertEqual(next(row for row in rows if row["entity_id"] == eid)["wire_out_status"]["label"], "FSN · Delivered")
+        response = self.pos.get(self.owner, f"/api/wire-out/updates?ids={eid}")
+        self.assertEqual(len(response["deliveries"]), 1)
+        event = response["deliveries"][0]["id"]
+        self.pos.post(self.owner, "/api/wire-out/updates/acknowledge", {"ids": [event]})
+        self.assertEqual(self.pos.get(self.owner, "/api/wire-out/updates")["deliveries"], [])
+        other, _, _ = self.pos.add_staff("wire-viewer", [(1, "sales")])
+        self.assertEqual(len(self.pos.get(other, "/api/wire-out/updates")["deliveries"]), 1)
+        self.pos.post(other, "/api/staff/location", {"location_id": self.pos.branch}, 403)
+        self.pos.post(self.owner, "/api/staff/location", {"location_id": self.pos.branch})
+        scoped = self.pos.get(self.owner, f"/api/wire-out/updates?ids={eid}")
+        self.assertEqual(scoped, {"statuses": {}, "deliveries": []})
+
+    def test_late_old_response_cannot_regress_delivery_or_repeat_notification(self):
+        eid = self.paid()["entity_id"]
+        self.send(eid)
+        with closing(self.main.get_db()) as db:
+            old = wire_out.row_for(db, eid)
+        with patch.object(fsn, "call_fsn", return_value={"order": self.fixture.fsn_order("Complete")}):
+            wire_out.refresh_status(self.main, self.client, old)
+        with patch.object(fsn, "call_fsn", return_value={"order": self.fixture.fsn_order("Processing")}):
+            wire_out.refresh_status(self.main, self.client, old)
+        self.assertEqual(self.row(eid)["remote_status"], "Complete")
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM wire_out_deliveries").fetchone()[0], 1)
+
+    def test_restore_does_not_automatically_replay_a_paid_order_from_an_old_backup(self):
+        eid = self.paid()["entity_id"]
+        with closing(self.main.get_rw()) as db:
+            db.executescript(Path("src/schema_reference.sql").read_text())
+        backup = self.owner.get("/api/admin/backup/download?category=records")
+        self.assertEqual(backup.status_code, 200)
+        self.send(eid)
+        with patch.object(fsn, "call_fsn", return_value={"order": self.fixture.fsn_order("Complete")}):
+            with closing(self.main.get_db()) as db:
+                row = wire_out.row_for(db, eid)
+            wire_out.refresh_status(self.main, self.client, row)
+        headers = {"Content-Type": "application/zip"}
+        preview = self.owner.post("/api/admin/backup/preview", content=backup.content, headers=headers)
+        self.assertEqual(preview.status_code, 200, preview.text)
+        restore = self.owner.post("/api/admin/backup/restore?category=records", content=backup.content,
+            headers={**headers, "X-POS-Restore": "replace", "X-POS-Backup-Digest": preview.json()["digest"]})
+        self.assertEqual(restore.status_code, 200, restore.text)
+        self.assertEqual(self.row(eid)["auto_send"], 0)
+        with patch.object(fsn, "call_fsn") as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            vendor.assert_not_called()
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM wire_out_deliveries").fetchone()[0], 0)
+
+    def test_hourly_failure_keeps_last_known_status_and_retries_next_hour(self):
+        eid = self.paid()["entity_id"]
+        self.send(eid)
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE wire_out_orders SET next_check=0 WHERE entity_id=?", (eid,))
+        now = int(time.time())
+        with patch.object(fsn, "call_fsn", side_effect=fsn.ResponseError("unavailable")) as vendor:
+            wire_out.poll(self.main, self.client)
+            wire_out.poll(self.main, self.client)
+        self.assertEqual(vendor.call_count, 1)
+        self.assertEqual(self.row(eid)["remote_status"], "Processing")
+        self.assertGreaterEqual(self.row(eid)["next_check"], now + 3600)

@@ -412,6 +412,10 @@ def sweep_terminal_print_jobs():
 
 @asynccontextmanager
 async def app_lifespan(_app):
+    def prepare_background_workers():
+        with _migration_lock:
+            initialize_locations(DB)
+    await run_in_threadpool(prepare_background_workers)
     async def printer_cleanup():
         while True:
             await run_in_threadpool(sweep_terminal_print_jobs)
@@ -420,18 +424,22 @@ async def app_lifespan(_app):
     cleanup = asyncio.create_task(printer_cleanup())
     wire_orders = asyncio.create_task(fsn_orders.run(sys.modules[__name__]))
     phone_alerts = asyncio.create_task(phone_notifications.run(sys.modules[__name__]))
+    outbound_orders = asyncio.create_task(wire_out.run(sys.modules[__name__]))
     try:
         yield
     finally:
         cleanup.cancel()
         wire_orders.cancel()
         phone_alerts.cancel()
+        outbound_orders.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
         with suppress(asyncio.CancelledError):
             await wire_orders
         with suppress(asyncio.CancelledError):
             await phone_alerts
+        with suppress(asyncio.CancelledError):
+            await outbound_orders
         await run_in_threadpool(CUSTOMER_DIRECTORY.close)
         await run_in_threadpool(CUSTOMER_CONTACTS.close)
 
@@ -820,6 +828,9 @@ def order_list(p):
         offset = (page - 1) * size
         rows = [] if offset >= total else [dict(r) for r in con.execute(
             sql + f" ORDER BY {sort} {direction} NULLS LAST, entity_id DESC LIMIT ? OFFSET ?", (*args, size, offset))]
+        states = wire_out.list_states(con, [row["entity_id"] for row in rows])
+        for row in rows:
+            row["wire_out_status"] = states.get(row["entity_id"])
     finally:
         con.close()
     return {"total": total, "page": page, "pageSize": size, "rows": rows}
@@ -1765,7 +1776,11 @@ async def create_order(request: Request):
                               estimated_round_trip_miles=route["round_trip_miles"] if route else None)
         if not isinstance(result, Response):
             if draft:
-                wire_out.save_checkout(sys.modules[__name__], con, result["entity_id"], result["increment_id"], draft)
+                try:
+                    wire_out.save_checkout(sys.modules[__name__], con, result["entity_id"], result["increment_id"], draft)
+                except ValueError as exc:
+                    return JSONResponse({"error": str(exc)}, 400)
+                result["wire_out_queued"] = wire_out.fully_paid(con, result["entity_id"])
             if route and route["requires_override"]:
                 audit(con, "orders", result["entity_id"], "delivery_area_override", None, route["override_reason"])
             if request_key:

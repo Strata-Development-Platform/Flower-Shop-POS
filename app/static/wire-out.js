@@ -8,7 +8,7 @@ function wireRouteMarkup(providers, draft = null) {
   return `<div class="bar">
     <label>Wire service <select data-wire-provider-select>
       ${draft ? "" : '<option value="">Record only</option>'}
-      ${providers.map(p => `<option value="${esc(p.id)}" ${p.id === selected ? "selected" : ""}>
+      ${providers.map(p => `<option value="${esc(p.id)}" data-send-enabled="${p.send_enabled === false ? "0" : "1"}" ${p.id === selected ? "selected" : ""}>
         ${esc(p.name)}${p.environment === "development" ? " · Development" : ""}</option>`).join("")}
     </select></label>
     <label data-wire-route-label>Routing method <select data-wire-route>
@@ -101,8 +101,19 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
     changedAddress,
     refresh,
     hasProvider: () => Boolean(provider.value),
+    missingFields() {
+      const issues = [];
+      if (!provider.value) return issues;
+      if (provider.selectedOptions?.[0]?.dataset.sendEnabled === "0") issues.push({element: provider, message: "Enable live Wire-Out in Wire Service settings before payment"});
+      if (!route.value) issues.push({element: route, message: "Choose Wire-Out routing"});
+      if (route.value === "florist" && (resultsKey !== keyFor() || !list.value)) {
+        issues.push({element: choices.length ? list : search, message: "Find and select an eligible filling florist"});
+      }
+      return issues;
+    },
     issue() {
       if (!provider.value) return "";
+      if (provider.selectedOptions?.[0]?.dataset.sendEnabled === "0") return "Enable live Wire-Out in Wire Service settings before payment.";
       if (!(amount() > 0)) return "Wait for a positive order total before routing the wire order.";
       const digits = phone().replace(/[^0-9]/g, "").replace(/^1(?=[0-9]{10}$)/, "");
       if (digits.length !== 10) return "Enter the recipient’s 10-digit phone number for Wire Out.";
@@ -136,7 +147,7 @@ function wireOutOrderPanel(order) {
   const draft = order.wire_out;
   if (!draft) return "";
   const canOperate = permissions("sell") && !order.removed;
-  const labels = {ready: "Ready to review", sending: "Sending to FSN", uncertain: "Needs verification", sent: "Sent"};
+  const labels = {ready: draft.auto_send ? (draft.fully_paid ? "Payment received · sending automatically" : "Waiting for full payment · sends automatically") : "Not sent", sending: "Sending to FSN", uncertain: "Needs verification", sent: "Sent"};
   return `<section class="panel" id="order-wire-out">
     <h3>Wire Out · ${esc(draft.label)}</h3>
     <p><strong>${labels[draft.state]}</strong>${draft.environment === "development" ? " · Development" : ""}
@@ -147,7 +158,8 @@ function wireOutOrderPanel(order) {
     ${draft.last_error ? `<p class="err">${esc(draft.last_error)}</p>` : ""}
     ${canOperate && draft.state === "ready" ? `
       ${draft.send_enabled ? "" : '<p class="sub">Live Wire-Out can be enabled in Wire Service settings after Development testing.</p>'}
-      <div class="bar"><button type="button" data-wire-review>Review relay</button></div>
+      ${draft.auto_send ? '<p class="notice">This order sends to FSN automatically after full payment. Complete routing details before taking payment.</p>' : ""}
+      ${!draft.auto_send || !draft.fully_paid ? `<div class="bar"><button type="button" data-wire-review>${draft.auto_send ? "Send before payment (optional)" : "Review relay"}</button></div>` : ""}
       <details><summary>Edit Wire-Out routing</summary>
         <p class="sub">Recipient address on the POS ticket</p><p class="fsn-multiline">${esc(order.shipping_addr_raw || "")}</p>
         <form data-wire-edit>
@@ -239,4 +251,128 @@ function bindWireOutOrder(order, reload) {
       void act(form.querySelector("button"), async () => { await jpost(endpoint + "/verify", data(form)); await reload(); });
     };
   }
+}
+
+function checkoutRequirements() {
+  const result = [];
+  const add = (id, message, invalid) => { if (invalid) result.push({element: document.getElementById(id), message}); };
+  const sender = intakeSenderContact(), address = senderAddressValues();
+  add("f-sender", "Sender name", !sender.name);
+  add("f-sender-address-street", "Sender street address", !address.street);
+  add("f-sender-phone", "Sender phone", !sender.phone);
+  const mode = $("#f-fulfillment").value, wire = mode === "Wire Out" && wireOutIntake?.hasProvider();
+  if (!["Taken", "Pickup"].includes(mode)) {
+    add("f-recipient", wire ? "Recipient first and last name" : "Recipient name",
+      !$("#f-recipient").value.trim() || wire && $("#f-recipient").value.trim().split(/\s+/).length < 2);
+    add("f-address-street", "Recipient street address", !$("#f-address-street").value.trim());
+    const digits = $("#f-recipient-phone").value.replace(/[^0-9]/g, "").replace(/^1(?=[0-9]{10}$)/, "");
+    add("f-recipient-phone", wire ? "Recipient 10-digit phone" : "Recipient phone",
+      !$("#f-recipient-phone").value.trim() || wire && digits.length !== 10);
+  }
+  if (mode === "Pickup" || wire) {
+    const day = $("#f-ddate").value;
+    add("f-ddate", wire ? "Delivery date (today or later)" : "Pickup date",
+      !day || !$("#f-ddate").validity.valid || wire && day < businessDay());
+    if (mode === "Pickup") add("f-pickup-time", "Pickup time", !$("#f-pickup-time").validity.valid);
+  }
+  if (wire) {
+    const target = intakeAddressValues("f-address");
+    add("f-address-city", "Recipient city", !target.city);
+    const domestic = !target.country || /^(?:us|usa|united states(?: of america)?|ca|can|canada)$/i.test(target.country);
+    add("f-address-state", "Recipient state/province", !target.state || domestic && !/^[a-z]{2}$/i.test(target.state));
+    add("f-address-postal", "Recipient ZIP/postal code", !target.postal || domestic && !/^(?:\d{5}(?:-\d{4})?|[a-z]\d[a-z] ?\d[a-z]\d)$/i.test(target.postal));
+    result.push(...wireOutIntake.missingFields());
+  }
+  add("p-method", "Payment type", !$("#p-method").value);
+  const employee = $("#intake-employee");
+  if (employee) add("intake-employee", "Order-taking employee", !employee.value && !employee.disabled);
+  return result.filter(item => item.element);
+}
+
+function highlightCheckoutRequirements() {
+  const box = $("#checkout-required-fields");
+  if (!box) return [];
+  for (const field of document.querySelectorAll(".checkout-required-missing")) {
+    field.classList.remove("checkout-required-missing");
+    field.removeAttribute("aria-invalid");
+  }
+  const issues = checkoutRequirements();
+  const wire = $("#f-fulfillment").value === "Wire Out" && wireOutIntake?.hasProvider();
+  $("#wire-auto-send-help").hidden = !wire;
+  box.hidden = !issues.length;
+  box.replaceChildren();
+  if (!issues.length) return [];
+  const title = document.createElement("strong");
+  title.textContent = "Complete before recording payment";
+  const list = document.createElement("ul");
+  for (const {element, message} of issues) {
+    element.classList.add("checkout-required-missing");
+    element.setAttribute("aria-invalid", "true");
+    const item = document.createElement("li"), button = document.createElement("button");
+    button.type = "button";
+    button.className = "text-button";
+    button.textContent = message;
+    button.onclick = () => {
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) if (parent.tagName === "DETAILS") parent.open = true;
+      element.scrollIntoView({behavior: "smooth", block: "center"});
+      element.focus({preventScroll: true});
+    };
+    item.append(button); list.append(item);
+  }
+  box.append(title, list);
+  return issues;
+}
+
+let wireUpdateRunning = false;
+async function pollWireOutUpdates() {
+  if (wireUpdateRunning) return;
+  wireUpdateRunning = true;
+  try {
+    const cells = [...document.querySelectorAll("[data-wire-status]")];
+    const ids = cells.map(cell => cell.dataset.wireStatus).filter(value => /^\d+$/.test(value)).slice(0, 250);
+    const data = await jget("/api/wire-out/updates?ids=" + ids.join(","));
+    for (const cell of cells) {
+      const status = data.statuses[cell.dataset.wireStatus];
+      if (cell.isConnected && status) cell.innerHTML = wireOrderStatus({wire_out_status: status});
+    }
+    showWireDeliveries(data.deliveries);
+  } catch {
+    // A temporary connection failure must not clear an unread delivery notice.
+  } finally { wireUpdateRunning = false; }
+}
+
+function showWireDeliveries(events) {
+  let panel = $("#wire-delivery-notices");
+  if (!events.length) { panel?.remove(); return; }
+  if (!panel) {
+    panel = document.createElement("aside");
+    panel.id = "wire-delivery-notices";
+    panel.className = "wire-delivery-notices";
+    panel.setAttribute("aria-label", "FSN delivery notifications");
+    panel.setAttribute("aria-live", "polite");
+    document.body.append(panel);
+  }
+  // Preserve focused controls and avoid repeating announcements every poll.
+  const key = events.map(event => event.id).join(",");
+  if (panel.dataset.events === key) return;
+  panel.dataset.events = key;
+  panel.innerHTML = events.map(event => `<section><strong>${event.environment === "development" ? "Test FSN delivery" : "FSN order delivered"}</strong>
+    <p>Ticket ${esc(event.reference)} · FSN #${esc(event.remote_id)}</p>
+    <div class="bar"><button type="button" data-wire-open="${event.entity_id}" data-wire-event="${event.id}">Open ticket</button>
+      <button type="button" class="secondary" data-wire-dismiss="${event.id}">Dismiss</button></div></section>`).join("");
+  const dismiss = async id => {
+    await jpost("/api/wire-out/updates/acknowledge", {ids: [Number(id)]});
+    await pollWireOutUpdates();
+  };
+  for (const button of panel.querySelectorAll("[data-wire-dismiss]")) button.onclick = () => dismiss(button.dataset.wireDismiss).catch(error => toast(error.message, false));
+  for (const button of panel.querySelectorAll("[data-wire-open]")) button.onclick = async () => {
+    try { await dismiss(button.dataset.wireEvent); await openOrder(button.dataset.wireOpen); }
+    catch (error) { toast(error.message, false); }
+  };
+}
+
+function startWireOutUpdates() {
+  if (!mayOpen("orders")) return;
+  void pollWireOutUpdates();
+  setInterval(pollWireOutUpdates, 30000);
 }
