@@ -190,7 +190,14 @@ const terminalPrint = (() => {
     content.className = "print-sheet report-sheet";
     const header = document.createElement("header");
     header.className = "masthead";
-    const shop = JSON.parse(target.dataset.printShop || "{}");
+    let shop = JSON.parse(target.dataset.printShop || "{}");
+    if (!shop.name) {
+      try {
+        const rows = await jget("/api/settings?view=location");
+        const values = Object.fromEntries(rows.map(row => [row.key, row.value]));
+        shop = {name: values.shop_name, address: [values.shop_addr1, values.shop_addr2].filter(Boolean).join(" · ")};
+      } catch (_) { /* The report remains printable if shop settings are unavailable. */ }
+    }
     const imprint = document.createElement("div");
     imprint.className = "imprint";
     for (const text of [shop.name || "Flower Shop POS", shop.address, shop.phone].filter(Boolean)) {
