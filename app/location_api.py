@@ -728,6 +728,7 @@ def register_collections(app, pos, data, user, audit):
             return error(str(exc))
 
     def record_invoice_payment(con, eid, amount, method, u, key, *, account_request_key=None, fee=0, fee_tax=0):
+        pos.wire_out.payment_check(pos, con, eid)
         payment_id = con.execute("""INSERT INTO payments(entity_id,method,amount,note,source,collection_location_id,register_id)
             VALUES(?,?,?,'House-account collection','pos-collection',?,?)""", (eid,method,amount/100,u.location,u.register)).lastrowid
         collection_id = pos.order_numbers.next_collection_id(con)

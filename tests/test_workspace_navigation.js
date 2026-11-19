@@ -21,7 +21,8 @@ function loadApp() {
       querySelector: selector => selector === "#view" ? view : fsnControls.get(selector) || control,
     },
     wireOutIntake: null,
-    startStaffWorkspace: async () => {},
+    highlightCheckoutRequirements: () => [],
+    startStaffWorkspace: () => new Promise(() => {}),
     terminalPrint: {start() {}, editor: () => ""},
     businessDay: () => "2026-11-17",
     Option: function (label, value) { this.label = label; this.value = value; },
@@ -668,4 +669,65 @@ test("Wire-Out ignores a late directory response after recipient changes and rec
   await pending;
   assert.equal(f.nodes["florist-list"].options.length, 0);
   assert.equal(f.controller.value().florist_id, undefined);
+});
+
+test("required checkout fields are highlighted, listed and focusable before payment", () => {
+  const {context} = loadApp();
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);
+  const fake = (tag = "INPUT") => ({tagName: tag, value: "", hidden: false, children: [], dataset: {}, validity: {valid: true},
+    attrs: {}, marked: new Set(), classList: {add(name) { this.owner.marked.add(name); }, remove(name) { this.owner.marked.delete(name); }},
+    setAttribute(name, value) { this.attrs[name] = value; }, removeAttribute(name) { delete this.attrs[name]; },
+    append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; },
+    focus() { this.focused = true; }, scrollIntoView() { this.scrolled = true; }});
+  const ids = ["checkout-required-fields", "wire-auto-send-help", "f-sender", "f-sender-address-street", "f-sender-phone", "f-recipient", "f-recipient-phone",
+    "f-address-street", "f-address-city", "f-address-state", "f-address-postal", "f-ddate", "p-method", "f-fulfillment"];
+  const nodes = new Map(ids.map(id => { const field = fake(); field.classList.owner = field; return [id, field]; }));
+  context.document.querySelector = selector => nodes.get(selector.slice(1));
+  context.document.getElementById = id => nodes.get(id);
+  context.document.querySelectorAll = () => [...nodes.values()].filter(field => field.marked.has("checkout-required-missing"));
+  context.document.createElement = tag => { const field = fake(tag); field.classList.owner = field; return field; };
+  nodes.get("f-fulfillment").value = "Wire Out";
+  context.intakeSenderContact = () => ({name: nodes.get("f-sender").value, address: "", phone: nodes.get("f-sender-phone").value});
+  context.senderAddressValues = () => ({street: nodes.get("f-sender-address-street").value});
+  context.intakeAddressValues = () => ({street: nodes.get("f-address-street").value, city: nodes.get("f-address-city").value,
+    state: nodes.get("f-address-state").value, postal: nodes.get("f-address-postal").value, country: "US"});
+  vm.runInContext("wireOutIntake = {hasProvider: () => true, missingFields: () => []}", context);
+  const issues = context.highlightCheckoutRequirements();
+  assert.ok(issues.some(issue => issue.message === "Recipient first and last name"));
+  assert.ok(issues.some(issue => issue.message === "Delivery date (today or later)"));
+  assert.equal(nodes.get("f-recipient-phone").attrs["aria-invalid"], "true");
+  assert.equal(nodes.get("checkout-required-fields").hidden, false);
+  assert.equal(nodes.get("wire-auto-send-help").hidden, false);
+  const details = {tagName: "DETAILS", open: false};
+  nodes.get("f-sender").parentElement = details;
+  nodes.get("checkout-required-fields").children[1].children[0].children[0].onclick();
+  assert.equal(details.open, true);
+  assert.equal(nodes.get("f-sender").focused, true);
+  for (const id of ["f-sender", "f-sender-address-street", "f-sender-phone", "f-address-street", "f-address-city"]) nodes.get(id).value = "x";
+  nodes.get("f-recipient").value = "Test Recipient";
+  nodes.get("f-recipient-phone").value = "8035550100";
+  nodes.get("f-address-state").value = "SC";
+  nodes.get("f-address-postal").value = "29115";
+  nodes.get("f-ddate").value = "2026-11-18";
+  nodes.get("p-method").value = "cash";
+  assert.equal(context.highlightCheckoutRequirements().length, 0);
+  assert.equal(nodes.get("checkout-required-fields").hidden, true);
+  assert.equal(nodes.get("f-recipient-phone").attrs["aria-invalid"], undefined);
+});
+
+test("open order list receives FSN status updates without reloading the customer's work", async () => {
+  const {context} = loadApp();
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);
+  const cell = {dataset: {wireStatus: "42"}, isConnected: true, innerHTML: "Old status"};
+  context.document.querySelectorAll = () => [cell];
+  let deliveryEvents;
+  context.showWireDeliveries = events => { deliveryEvents = events; };
+  context.jget = async url => {
+    assert.equal(url, "/api/wire-out/updates?ids=42");
+    return {statuses: {42: {label: "FSN · Delivered", state: "sent"}}, deliveries: [{id: 4, entity_id: 42}]};
+  };
+  await context.pollWireOutUpdates();
+  assert.match(cell.innerHTML, /FSN · Delivered/);
+  assert.equal(deliveryEvents[0].entity_id, 42);
+  assert.match(context.wireOrderStatus({wire_out_status: {label: "<script>bad</script>", state: "uncertain", error: "<img>"}}), /&lt;script&gt;/);
 });

@@ -503,3 +503,12 @@ tr:has(> .fsn-rejected-status) td:not(.fsn-rejected-status) { text-decoration:li
 .fsn-rejection textarea { display: block; width: min(100%, 36rem); }
 
 .global-search .search-submit { padding: .25rem .5rem; font-size: .8rem; border-radius: .35rem; white-space: nowrap; }
+
+/* Missing checkout data is visible before staff record an external payment. */
+.checkout-requirements {padding:1rem;border:2px solid #b42318;border-radius:.6rem;background:#fff0eb;color:#7a271a}
+.checkout-requirements ul {margin:.5rem 0 0;padding-left:1.3rem}
+.checkout-requirements .text-button {color:inherit;text-decoration:underline;font-weight:700;text-align:left}
+input.checkout-required-missing,select.checkout-required-missing {border:2px solid #b42318!important;background:#fff0eb;color:#7a271a;box-shadow:0 0 0 2px #ffddd1}
+.wire-delivery-notices {position:fixed;bottom:1rem;right:1rem;z-index:1200;width:min(26rem,calc(100vw - 2rem));max-height:65vh;overflow:auto;box-shadow:0 8px 30px #0003;background:#fff;color:#173a30;border:2px solid #24734b;border-radius:.75rem;padding:1rem}
+.wire-delivery-notices section + section {border-top:1px solid #c8d9ce;margin-top:1rem;padding-top:1rem}
+.wire-status[data-wire-state="uncertain"] {background:#fff0eb;color:#912018}

@@ -1011,6 +1011,13 @@ async function renderOrders(returnTo) {
   await Promise.all([options, loadOrders(returnTo)]);
 }
 
+function wireOrderStatus(row) {
+  if (!row.wire_out_status) return statusBadge(row.detail_status);
+  const wire = row.wire_out_status;
+  return `<span class="pill wire-status" data-wire-state="${esc(wire.state)}">${esc(wire.label)}</span>`
+    + (wire.error ? `<div class="err">${esc(wire.error)}</div>` : "");
+}
+
 function orderResultTable(rows) {
   const headings = SORT_LABELS.map(([key, label]) => {
     const active = state.sort === key;
@@ -1024,7 +1031,7 @@ function orderResultTable(rows) {
     return `<tr data-eid="${row.entity_id}">
       <td><button type="button" class="text-button" data-open-order="${row.entity_id}" aria-label="Open order ${esc(reference)}">${esc(reference)}</button></td>
       <td>${esc(row.customer_name || "—")}${row.customer_email ? `<div class="sub">${esc(row.customer_email)}</div>` : ""}</td>
-      <td>${statusBadge(row.detail_status)}</td>
+      <td data-wire-status="${row.entity_id}" data-local-status="${esc(row.detail_status || "")}">${wireOrderStatus(row)}</td>
       <td>${esc(dateLabel(row.delivery_date, "short"))}</td>
       <td>${esc(dateTimeLabel(row.created_at, row.source === "clone", row.selling_location_id ?? 1))}</td>
       <td>${esc(row.order_type || "—")}</td>
@@ -1671,10 +1678,11 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
         ${paymentOptions(data.types, true)}</select></label>
         <p class="sub">Recorded amounts, tax, fees and payment dates are preserved.</p>
         ${data.has_payment ? "" : '<p class="notice">No payment has been recorded. Selecting a type does not mark this ticket paid.</p>'}
-        ${data.can_mark_paid ? `<label data-payment-received><input type="checkbox" name="mark_paid" ${receivePayment ? "checked" : ""}>
+        ${data.can_mark_paid ? `<label data-payment-received><input type="checkbox" name="mark_paid" ${receivePayment && !data.wire_issue ? "checked" : ""} ${data.wire_issue ? "disabled" : ""}>
           Payment received — mark paid (${money(data.due_cents / 100)})</label>
           <p class="sub" data-payment-help>Records the remaining balance as received at this register now. Confirm that payment was received; this does not charge a card.</p>` : ""}
         <p class="sub" data-house-help hidden>Bill ${money(data.due_cents / 100)} to ${esc(data.buyer_name || "the linked customer")}’s House Account, due 30 days from the ticket date. This remains unpaid until an account payment is collected.</p>
+        ${data.wire_issue ? `<p class="checkout-requirements" role="alert"><strong>Complete Wire-Out details before recording payment</strong><br>${esc(data.wire_issue)}</p>` : ""}
         <label>Correction reason <textarea name="reason" maxlength="500" required></textarea></label>
         <p role="status" class="err"></p><div class="bar"><button type="submit">Save payment type</button>
           <button type="button" data-close class="secondary">Cancel</button></div></form>`;
@@ -1881,6 +1889,8 @@ async function renderNewOrder() {
       <output id="tax-preview" class="sub counter-status" aria-live="polite"></output>
       <div class="counter-payment">
         <h3>Payment</h3>
+        <div id="checkout-required-fields" class="checkout-requirements" role="status" hidden></div>
+        <p id="wire-auto-send-help" class="notice" hidden>After full payment, this order sends to FSN automatically. Complete all highlighted fields before recording payment. This does not charge a card.</p>
         <label>Payment type <select id="p-method" required><option value="" selected disabled>Select payment type</option>${paymentOptions(types, true)}</select></label>
         <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
@@ -2629,6 +2639,7 @@ function requiredContactIssue() {
 }
 function setOrderSaveDisabled(disabled) {
   wireOutIntake?.refresh();
+  const missingFields = highlightCheckoutRequirements();
   const employee = $("#intake-employee");
   const pickupIncomplete = $("#f-fulfillment").value === "Pickup" &&
     (!$("#f-ddate").validity.valid || !$("#f-pickup-time").validity.valid);
@@ -2638,6 +2649,7 @@ function setOrderSaveDisabled(disabled) {
     else if (pickupIncomplete) message = "Enter both a pickup date and a pickup time.";
     else if (!$("#p-method").value) message = "Select a payment type before completing the order.";
     else if (houseChargeNeedsBuyer()) message = "Select a buyer account or enter a new buyer’s name.";
+    else if (missingFields.length) message = "Complete the highlighted fields before recording payment.";
     else if (requiredContactIssue()) message = requiredContactIssue();
     else if ($("#f-fulfillment").value === "Wire Out" && wireOutIntake?.issue()) message = wireOutIntake.issue();
     else if (!deliveryApproved()) {
@@ -2796,7 +2808,8 @@ async function saveOrder(printReceipt) {
   try {
     const r = await jpost("/api/orders", body);
     if (!r.ok) throw new Error("Sign in again to save orders.");
-    toast(body.charge_to_house_account ? `Charged to House Account · Order ${r.increment_id}` : `Saved as ${r.increment_id}`);
+    toast(r.wire_out_queued ? `Paid · Order ${r.increment_id} is sending to FSN automatically`
+      : body.charge_to_house_account ? `Charged to House Account · Order ${r.increment_id}` : `Saved as ${r.increment_id}`);
     formItems.length = 0; cust = null; pendingCheckout = null;
     let receiptFeedback = null;
     if (printReceipt) {
@@ -5219,6 +5232,7 @@ document.addEventListener("keydown", e => {
 });
 startStaffWorkspace().then(() => {
   if (typeof startFsnOrderAlerts === "function") startFsnOrderAlerts();
+  if (typeof startWireOutUpdates === "function") startWireOutUpdates();
   if (typeof phoneApp !== "undefined") void phoneApp.start();
 }).catch(error => {
   $("#view").textContent = error.message;
