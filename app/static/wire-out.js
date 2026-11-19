@@ -158,7 +158,8 @@ function wireOutOrderPanel(order) {
     ${draft.last_error ? `<p class="err">${esc(draft.last_error)}</p>` : ""}
     ${canOperate && draft.state === "ready" ? `
       ${draft.send_enabled ? "" : '<p class="sub">Live Wire-Out can be enabled in Wire Service settings after Development testing.</p>'}
-      ${draft.auto_send ? '<p class="notice">This order sends to FSN automatically after full payment. Complete routing details before taking payment.</p>' : '<div class="bar"><button type="button" data-wire-review>Review relay</button></div>'}
+      ${draft.auto_send ? '<p class="notice">This order sends to FSN automatically after full payment. Complete routing details before taking payment.</p>' : ""}
+      ${!draft.auto_send || !draft.fully_paid ? `<div class="bar"><button type="button" data-wire-review>${draft.auto_send ? "Send before payment (optional)" : "Review relay"}</button></div>` : ""}
       <details><summary>Edit Wire-Out routing</summary>
         <p class="sub">Recipient address on the POS ticket</p><p class="fsn-multiline">${esc(order.shipping_addr_raw || "")}</p>
         <form data-wire-edit>

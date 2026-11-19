@@ -731,3 +731,16 @@ test("open order list receives FSN status updates without reloading the customer
   assert.equal(deliveryEvents[0].entity_id, 42);
   assert.match(context.wireOrderStatus({wire_out_status: {label: "<script>bad</script>", state: "uncertain", error: "<img>"}}), /&lt;script&gt;/);
 });
+
+test("paid Wire-Out has no required review while unpaid credit orders keep an optional send", () => {
+  const {context} = loadApp();
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);
+  context.permissions = () => true;
+  const order = {wire_out: {state: "ready", auto_send: 1, fully_paid: true, send_enabled: true, label: "FSN",
+    provider: "fsn", environment: "development", address: {}, phone: "8035550100", routing: "auto"}};
+  const paid = context.wireOutOrderPanel(order);
+  assert.match(paid, /sends to FSN automatically after full payment/);
+  assert.doesNotMatch(paid, /data-wire-review/);
+  order.wire_out.fully_paid = false;
+  assert.match(context.wireOutOrderPanel(order), /Send before payment \(optional\)/);
+});
