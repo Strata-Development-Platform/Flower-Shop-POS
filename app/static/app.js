@@ -5100,16 +5100,18 @@ function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTi
 $("#global-search").addEventListener("submit", event => {
   event.preventDefault();
   const query = $("#q").value.trim();
-  if (query.length >= 2) renderGlobalSearch(query);
+  if (query.length >= 1) renderGlobalSearch(query);
 });
-async function renderGlobalSearch(q, returnTo) {
+async function renderGlobalSearch(q, returnTo, options = {}) {
   state.tab = "search";
   setWorkspace("search");
+  setMenu(false);
   $("#view").innerHTML = '<p class="loading">Searching…</p>';
   const target = $("#view").firstElementChild;
   let d;
   try {
-    d = await jget("/api/search?q=" + encodeURIComponent(q));
+    const params = new URLSearchParams({q, orders_page: options.ordersPage || 1, customers_page: options.customersPage || 1});
+    d = await jget("/api/search?" + params);
     if (!d.orders) throw new Error(d.error || "Search is unavailable.");
   } catch (error) {
     if (target.isConnected) target.textContent = error.message;
@@ -5119,27 +5121,50 @@ async function renderGlobalSearch(q, returnTo) {
   const orderRows = d.orders.map(o => `<tr data-eid="${o.entity_id}">
       <td class="num">${esc(o.increment_id)}</td><td>${esc(o.detail_status)}</td>
       <td>${esc(dateTimeLabel(o.created_at, o.source === "clone", o.selling_location_id ?? 1))}</td><td class="num">${financeMoney(o.grand_total)}</td>
-      <td class="sub">${esc(o.snippet || "")}</td></tr>`).join("");
+      <td>${esc(o.customer_name || "")}</td><td class="sub">${esc([o.snippet, o.items_summary].filter(Boolean).join(" · "))}</td></tr>`).join("");
   const canOpenCustomers = mayOpen("customers");
   const custRows = d.customers.map(c => `<tr${canOpenCustomers ? ` data-cid="${c.customer_id}"` : ""}>
       <td>${canOpenCustomers ? `<button type="button" class="text-button">${esc(c.name || "Customer account")}</button>` : esc(c.name)}</td>
-      <td>${esc(c.email || "")}</td><td>${esc(c.phone || "")}</td></tr>`).join("");
+      <td>${esc(c.company || "")}</td><td>${esc(c.email || "")}</td><td>${esc(c.phone || "")}</td>
+      <td>${esc([c.street, c.city, c.state, c.zip].filter(Boolean).join(", "))}</td></tr>`).join("");
   const prodRows = d.products.map(p => `<tr>
       <td>${esc(p.name)}</td><td>${esc(p.sku || "")}</td><td>${esc(p.category || "")}</td>
       <td class="num">${money(p.price)}</td></tr>`).join("");
+  const orderMeta = d.order_results || {total: d.orders.length, page: 1, page_size: 20};
+  const customerMeta = d.customer_results || {total: d.customers.length, page: 1, page_size: 20};
+  const currentOptions = {...options, ordersPage: orderMeta.page, customersPage: customerMeta.page};
+  const scope = options.scope || "all";
   $("#view").innerHTML = `
     ${pageHeading(`Search: “${esc(q)}”`)}
-    <section><h3>Orders (${d.orders.length})</h3>
-      ${orderRows ? searchTable(["Order", "Status", "Order date", "Total", "Card message"], orderRows) : '<p class="sub">No matching orders.</p>'}</section>
-    <section><h3>Customers (${d.customers.length})</h3>
-      ${custRows ? searchTable(["Customer", "Email", "Phone"], custRows) : '<p class="sub">No matching customers.</p>'}</section>
-    <section><h3>Catalog (${d.products.length})</h3>
-      ${prodRows ? searchTable(["Product", "SKU", "Category", "Price"], prodRows) : '<p class="sub">No matching products.</p>'}</section>`;
-  $("#view").querySelectorAll("tr[data-eid]").forEach(tr => tr.onclick = () => openOrder(tr.dataset.eid));
+    <nav class="bar" aria-label="Search result types">${[["all", "All results"], ["customers", `Customers (${customerMeta.total})`], ["orders", `Orders (${orderMeta.total})`]].map(([kind,label]) =>
+      `<button type="button" class="tab${scope === kind ? " active" : ""}" data-search-scope="${kind}" aria-pressed="${scope === kind}">${esc(label)}</button>`).join("")}</nav>
+    <section data-search-group="customers" ${scope === "orders" ? "hidden" : ""}><h3>Customers (${customerMeta.total})</h3>
+      ${custRows ? searchTable(["Customer", "Company", "Email", "Phone", "Address"], custRows) : `<p class="sub">${d.can_search_customers === false ? "Customer search is not available for this role." : "No matching customers."}</p>`}
+      ${searchResultPager("customers", customerMeta)}</section>
+    <section data-search-group="orders" ${scope === "customers" ? "hidden" : ""}><h3>Orders (${orderMeta.total})</h3>
+      ${orderRows ? searchTable(["Order", "Status", "Order date", "Total", "Customer", "Recipient / order details"], orderRows) : `<p class="sub">${d.can_search_orders === false ? "Order search is not available for this role." : "No matching orders."}</p>`}
+      ${searchResultPager("orders", orderMeta)}</section>
+    ${prodRows ? `<section data-search-group="catalog" ${scope !== "all" ? "hidden" : ""}><h3>Catalog matches</h3>${searchTable(["Product", "SKU", "Category", "Price"], prodRows)}</section>` : ""}`;
+  $("#view").querySelectorAll("[data-search-scope]").forEach(button => button.onclick = () => {
+    currentOptions.scope = button.dataset.searchScope;
+    $("#view").querySelectorAll("[data-search-group]").forEach(group => {
+      group.hidden = currentOptions.scope !== "all" && group.dataset.searchGroup !== currentOptions.scope;
+    });
+    $("#view").querySelectorAll("[data-search-scope]").forEach(tab => {
+      tab.classList.toggle("active", tab === button);
+      tab.setAttribute("aria-pressed", String(tab === button));
+    });
+  });
+  $("#view").querySelectorAll("[data-search-page]").forEach(button => button.onclick = () => {
+    const next = {...currentOptions, [button.dataset.searchKind === "orders" ? "ordersPage" : "customersPage"]: Number(button.dataset.searchPage)};
+    return renderGlobalSearch(q, null, next);
+  });
+  $("#view").querySelectorAll("tr[data-eid]").forEach(tr => tr.onclick = () => openOrder(tr.dataset.eid,
+    () => renderGlobalSearch(q, null, currentOptions)));
   const customerRows = [...$("#view").querySelectorAll("tr[data-cid]")];
   for (const row of customerRows) row.onclick = () => {
     const position = customerPosition(row.querySelector("button"), row.dataset.cid);
-    return renderCustomerDetail(position.key, 1, () => renderGlobalSearch(q, position));
+    return renderCustomerDetail(position.key, 1, () => renderGlobalSearch(q, position, currentOptions));
   };
   if (returnTo) {
     const fallback = $("#view h1");
@@ -5147,6 +5172,15 @@ async function renderGlobalSearch(q, returnTo) {
     restoreCustomerPosition(customerRows.find(row => row.dataset.cid === returnTo.key)?.querySelector("button"), fallback, returnTo);
   }
 }
+function searchResultPager(kind, meta) {
+  if (meta.total <= meta.page_size) return "";
+  const pages = Math.ceil(meta.total / meta.page_size);
+  return `<div class="pager" aria-label="${kind === "customers" ? "Customer" : "Order"} search result pages">
+    <button type="button" data-search-kind="${kind}" data-search-page="${meta.page - 1}" ${meta.page <= 1 ? "disabled" : ""}>Previous</button>
+    <span>Page ${meta.page} of ${pages} · ${meta.total} matches</span>
+    <button type="button" data-search-kind="${kind}" data-search-page="${meta.page + 1}" ${meta.page >= pages ? "disabled" : ""}>Next</button></div>`;
+}
+
 function searchTable(columns, rows) {
   return `<div class="table-scroll"><table class="grid"><thead><tr>${columns.map(label =>
     `<th scope="col">${esc(label)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>`;

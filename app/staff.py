@@ -376,7 +376,7 @@ ROUTES = {
     "wire_out_providers": "sell", "wire_out_options": "sell", "wire_out_review": "sell",
     "send_wire_out": "sell", "refresh_wire_out": "sell", "verify_wire_out": "approvals",
     "index": "authenticated", "api_settings_get": "authenticated", "get_shop_logo": "authenticated",
-    "global_search": "orders", "api_orders": "orders", "api_filters": "orders", "api_order": "orders",
+    "global_search": "global_lookup", "api_orders": "orders", "api_filters": "orders", "api_order": "orders",
     "order_audit": "approvals", "order_delivery_proof": "orders",
     "delivery_history_list": "authenticated", "delivery_history_proof": "authenticated",
     "api_catalog": "catalog", "categories_list": "catalog", "catalog_by_category": "catalog",
@@ -435,6 +435,8 @@ def authorized(user, permission):
         return user.location is not None and any(user.allows(name) for name in ("collect", "refund_collection", "write_off"))
     if permission == "invoice_adjustment":
         return user.location is not None and (user.allows("refund_collection") or user.allows("write_off"))
+    if permission == "global_lookup":
+        return user.allows("orders") or user.allows("account_history") or authorized(user, "customer_lookup")
     if permission == "customer_lookup":
         return user.allows("sell") or user.allows("events")
     if permission == "catalog":

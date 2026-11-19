@@ -524,3 +524,52 @@ test("standard POS report renders its financial basis and numeric totals", () =>
   assert.match(html, /Money returned/);
   assert.match(html, /No matching records/);
 });
+
+test("global search groups customers and orders, pages independently and restores the order's search", async () => {
+  const {context, view} = loadApp();
+  context.URLSearchParams = URLSearchParams;
+  context.pageHeading = title => `<h1>${title}</h1>`;
+  context.dateTimeLabel = () => "Nov 19";
+  const requests = [];
+  const groups = ["customers", "orders", "catalog"].map(kind => ({dataset: {searchGroup: kind}, hidden: false}));
+  const tabs = ["all", "customers", "orders"].map(kind => ({dataset: {searchScope: kind}, classList: {toggle() {}}, setAttribute() {}}));
+  const next = {dataset: {searchKind: "orders", searchPage: "2"}};
+  const row = {dataset: {eid: "42"}};
+  view.firstElementChild = {isConnected: true};
+  view.querySelectorAll = selector => ({"[data-search-scope]": tabs, "[data-search-group]": groups,
+    "[data-search-page]": [next], "tr[data-eid]": [row], "tr[data-cid]": []}[selector] || []);
+  context.jget = async url => {
+    requests.push(url);
+    const params = new URLSearchParams(url.split("?")[1]);
+    return {orders: [{entity_id: 42, increment_id: "501", customer_name: "Avery", items_summary: "Roses", grand_total: 20}],
+      customers: [{customer_id: 1, name: "Avery", company: "Memorial Chapel"}], products: [],
+      order_results: {total: 35, page: Number(params.get("orders_page")), page_size: 20},
+      customer_results: {total: 1, page: 1, page_size: 20}};
+  };
+  let opened;
+  context.openOrder = (eid, back) => { opened = {eid, back}; };
+  await context.renderGlobalSearch("Avery");
+  assert.match(view.innerHTML, /Customers \(1\)/);
+  assert.match(view.innerHTML, /Orders \(35\)/);
+  assert.match(view.innerHTML, /Memorial Chapel/);
+  tabs[2].onclick();
+  assert.equal(groups[0].hidden, true);
+  assert.equal(groups[1].hidden, false);
+  await next.onclick();
+  assert.match(requests.at(-1), /orders_page=2/);
+  assert.match(requests.at(-1), /customers_page=1/);
+  assert.match(view.innerHTML, /data-search-group="customers" hidden/);
+  row.onclick();
+  assert.equal(opened.eid, "42");
+  await opened.back();
+  assert.match(requests.at(-1), /q=Avery&orders_page=2/);
+});
+
+test("search pagination reports total matches instead of silently limiting to twenty", () => {
+  const {context} = loadApp();
+  const html = context.searchResultPager("customers", {total: 45, page: 2, page_size: 20});
+  assert.match(html, /Page 2 of 3/);
+  assert.match(html, /45 matches/);
+  assert.match(html, /data-search-page="3"/);
+  assert.equal(context.searchResultPager("orders", {total: 2, page: 1, page_size: 20}), "");
+});

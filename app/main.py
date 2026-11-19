@@ -41,7 +41,7 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_payment_type, print_documents, account_documents
+    from . import site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_payment_type, print_documents, account_documents
 else:
     import auth_throttle
     import backup_api
@@ -94,6 +94,7 @@ else:
     import print_documents
     import account_documents
     import pos_reports
+    import site_search
     from request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
 
 APP = Path(__file__).resolve().parent
@@ -2630,38 +2631,14 @@ async def global_search(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    return await run_in_threadpool(search_directory, (request.query_params.get("q") or "").strip())
+    return await run_in_threadpool(search_directory, (request.query_params.get("q") or "").strip(), request.query_params)
 
 
-def search_directory(q):
-    like = f"%{q}%"
-    location = branch_id()
-    order_args = (like, like, like)
-    location_filter = " AND coalesce(selling_location_id,1)=?" if location is not None else ""
-    if location is not None:
-        order_args += (location,)
-    con = get_db()
+def search_directory(q, params=None):
     try:
-        orders = [dict(r) for r in con.execute(
-            f"""SELECT entity_id, increment_id, detail_status, created_at, source, grand_total, selling_location_id,
-                      substr(card_message,1,80) AS snippet
-               FROM orders WHERE (increment_id LIKE ? OR customer_name LIKE ? OR card_message LIKE ?)
-                 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
-                 AND NOT {fsn_orders.rejected_order()}
-                 {location_filter}
-               ORDER BY created_at DESC LIMIT 20""", order_args)]
-        customers = [dict(r) for r in con.execute(
-            """SELECT customer_id, name, email, phone FROM customers
-               WHERE name LIKE ? OR email LIKE ? OR phone LIKE ?
-               ORDER BY name LIMIT 20""", (like, like, like))]
-        products = [dict(r) for r in con.execute(
-            "SELECT sku, name, price, category FROM catalog WHERE name LIKE ? OR sku LIKE ? ORDER BY name LIMIT 20",
-            (like, like))]
-        pages = [] if not staff.CURRENT.get().admin else [dict(r) for r in con.execute(
-            "SELECT title, slug FROM cms_pages WHERE content LIKE ? OR title LIKE ? LIMIT 20", (like, like))]
-    finally:
-        con.close()
-    return {"orders": orders, "customers": customers, "products": products, "pages": pages}
+        return site_search.search(sys.modules[__name__], q, params or {})
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
 
 
 @app.get("/api/cms/pages")

@@ -42,6 +42,7 @@ app/receivables.py
 app/reconciliation.py
 app/request_payloads.py
 app/shop_branding.py
+app/site_search.py
 app/smtp_relay.py
 app/staff.py
 app/local_time.py

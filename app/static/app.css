@@ -501,3 +501,5 @@ tr:has(> .fsn-rejected-status) td:not(.fsn-rejected-status) { text-decoration:li
 .fsn-rejected-status { white-space:normal; }
 .fsn-rejection:not([hidden]), .wire-settlement-form { display: grid; gap: .6rem; }
 .fsn-rejection textarea { display: block; width: min(100%, 36rem); }
+
+.global-search .search-submit { padding: .25rem .5rem; font-size: .8rem; border-radius: .35rem; white-space: nowrap; }
