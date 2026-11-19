@@ -93,6 +93,19 @@ class FsnOrdersTest(unittest.TestCase):
         self.pos.post(self.owner, "/api/settings", {"fsn_enabled": False})
         self.pos.post(self.owner, route, {"city": "Orangeburg", "state": "SC"}, 409)
 
+    def test_directory_preserves_every_result_and_deduplicates_without_unblocking(self):
+        florists = [{"id": index, "name": f"Florist {index}"} for index in range(1, 151)]
+        florists += [{"id": 4, "blocked": True}, {"name": "missing id"}, {"id": 151, "preferred": True}]
+        with patch.object(fsn, "call_fsn", return_value={"searchResult": florists}) as vendor:
+            result = self.pos.post(self.owner, "/api/fsn/florists/search",
+                                   {"city": "Orangeburg", "state": "sc", "postal": "29115-1234", "amount": "69.13"})
+        self.assertEqual(len(result["rows"]), 151)
+        self.assertEqual(result["rows"][-1]["id"], "151")
+        self.assertTrue(result["rows"][3]["blocked"])
+        self.assertFalse(result["truncated"])
+        self.assertEqual(vendor.call_args.args[2], {"city": "Orangeburg", "state": "SC", "zip": "29115",
+                                                    "orderAmount": "69.13", "__token": "fixture-production-token"})
+
     def test_provider_history_searches_local_and_archived_orders_in_scope(self):
         self.queue["4400"] = incoming("4400")
         self.discover()

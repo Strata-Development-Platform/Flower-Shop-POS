@@ -13,10 +13,10 @@ from fastapi import Request
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import financials, fsn, fsn_orders, fsn_workspace, order_refunds, staff
+    from . import financials, fsn, fsn_orders, fsn_workspace, order_refunds, order_intake, staff
     from .request_payloads import json_object
 else:
-    import financials, fsn, fsn_orders, fsn_workspace, order_refunds, staff
+    import financials, fsn, fsn_orders, fsn_workspace, order_refunds, order_intake, staff
     from request_payloads import json_object
 
 LIVE_SETTING = "fsn_live_wire_out"
@@ -104,8 +104,8 @@ def options(get_db, body, shipping_address):
     if comparison_address(shipping_address) != comparison_address(address_label(address)):
         raise ValueError("Match the structured Wire-Out address to the recipient address on the order.")
     phone = body.get("phone", "")
-    if not isinstance(phone, str) or len(phone) > 80:
-        raise ValueError("Enter the recipient’s phone number.")
+    if not isinstance(phone, str) or len(phone) > 80 or len(phone_number(phone)) != 10:
+        raise ValueError("Enter the recipient’s 10-digit phone number.")
     return {"provider": configured["id"], "environment": configured["environment"], "routing": route,
             "florist_id": florist_id, "florist_name": fsn_orders.plain(body.get("florist_name"), 200) if florist_id else None,
             "address": json.dumps(address, sort_keys=True), "phone": phone.strip()}
@@ -159,6 +159,7 @@ def price_string(cents):
 
 def prepare(db, row):
     order = order_for_send(db, row["entity_id"])
+    order_intake.checkout_contacts(dict(order))
     address = json.loads(row["address"])
     if comparison_address(order["shipping_addr_raw"]) != comparison_address(address_label(address)):
         raise ValueError("The recipient address changed. Update the Wire-Out routing details before sending.")

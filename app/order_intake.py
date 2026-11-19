@@ -78,3 +78,79 @@ def pickup_schedule(order):
     if not day and not local_time:
         return "Date and time pending"
     return f"{day or 'Date not recorded'} · {local_time or 'Time not recorded'}"
+
+
+def needs_recipient(order):
+    return not is_pickup(order) and not re.search(r"(?:^|/)\s*Taken\s*$", str(order.get("order_type") or ""), re.I)
+
+
+def contact_parts(body, role, buyer=None, billing_address=""):
+    """Resolve explicit fields, captured contact blocks, then matching buyer data.
+
+    An explicitly cleared field must stay empty; a different sender must never
+    silently inherit the buyer's address or phone. Local placeholders are allowed.
+    """
+    if __package__:
+        from . import print_contacts
+    else:
+        import print_contacts
+    buyer = buyer or {}
+    raw = body.get(role + "_lines")
+    if isinstance(raw, str):
+        import json
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = None
+    raw = raw if isinstance(raw, list) and raw else str(body.get(role + "_text") or "").splitlines()
+    values = [part.strip() for line in raw if isinstance(line, str)
+              for part in print_contacts.BREAK.sub("\n", line).splitlines() if part.strip()]
+    channels = [line for line in values if print_contacts.PHONE.fullmatch(line)]
+    postal = [line for line in values if not print_contacts.PHONE.fullmatch(line)
+              and not print_contacts.EMAIL.fullmatch(line)]
+    sender = role == "sender"
+    fallback_name = (body.get("customer_name") or buyer.get("name") or body.get("billing_name")) if sender else body.get("shipping_name")
+    def explicit(key, fallback):
+        value = body[key] if key in body else fallback
+        if value is None:
+            return ""
+        if not isinstance(value, str) or "\0" in value or len(value) > 5000:
+            raise ValueError(f"Enter a valid {role} contact.")
+        return value.strip()
+    name = explicit(role + "_name", postal[0] if postal else fallback_name)
+    same_buyer = sender and name.casefold() == str(fallback_name or "").strip().casefold()
+    fallback_address = billing_address or body.get("billing_addr_raw") if same_buyer else ""
+    fallback_phone = buyer.get("phone") if same_buyer else ""
+    if not sender:
+        fallback_address = body.get("shipping_addr_raw")
+        fallback_phone = (body.get("wire_out") or {}).get("phone")
+    address = explicit("sender_address" if sender else "shipping_address",
+                       "\n".join(postal[1:]) if len(postal) > 1 else fallback_address)
+    phone = explicit(role + "_phone", channels[0] if channels else fallback_phone)
+    return {"name": name, "address": address, "phone": phone}
+
+
+def validate_contacts(contacts, *, recipient=True):
+    for role in ("sender", "recipient") if recipient else ("sender",):
+        for key in ("name", "address", "phone"):
+            if not contacts[role][key]:
+                raise ValueError(f"Enter the {role} {key} before completing the order.")
+
+
+def checkout_contacts(body, buyer=None, billing_address=""):
+    contacts = {role: contact_parts(body, role, buyer, billing_address) for role in ("sender", "recipient")}
+    validate_contacts(contacts, recipient=needs_recipient(body))
+    return contacts
+
+
+def contact_text(contact, company=None):
+    # Label a deliberate short placeholder so future edits/printing can still
+    # distinguish the phone from the address, even when all three say 'x'.
+    phone = contact["phone"]
+    if __package__:
+        from . import print_contacts
+    else:
+        import print_contacts
+    if phone and not print_contacts.PHONE.fullmatch(phone):
+        phone = "Phone: " + phone
+    return "\n".join(str(part).strip() for part in (contact["name"], company, contact["address"], phone) if part)

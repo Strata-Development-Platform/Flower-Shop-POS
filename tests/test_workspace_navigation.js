@@ -20,6 +20,7 @@ function loadApp() {
       addEventListener() {},
       querySelector: selector => selector === "#view" ? view : fsnControls.get(selector) || control,
     },
+    wireOutIntake: null,
     startStaffWorkspace: async () => {},
     terminalPrint: {start() {}, editor: () => ""},
     businessDay: () => "2026-11-17",
@@ -40,8 +41,12 @@ test("checkout requires a payment choice and preserves it without a payment amou
     "#f-fulfillment": {value: "Taken"}, "#p-method": {value: ""}, "#p-amount": {value: ""},
     "#f-suffix": {value: ""}, "#f-delivery": {value: "0"}, "#f-wireoutfee": {value: ""},
     "#f-tip": {value: ""}, "#checkout-blocker": {}, "#save-order": {}, "#nc-name": {value: "Buyer"},
+    "#f-sender": {value: "Buyer"}, "#f-sender-phone": {value: "8035550100"},
+    "#f-sender-address-street": {value: "12 Buyer Lane"},
+    ...Object.fromEntries(["company", "unit", "city", "state", "postal", "country"].map(key => ["#f-sender-address-" + key, {value: ""}])),
   }));
   context.document.querySelector = selector => nodes.get(selector) || null;
+  context.document.getElementById = id => nodes.get("#" + id) || {value: ""};
   context.deliveryApproved = () => true;
   context.setOrderSaveDisabled(false);
   assert.equal(nodes.get("#save-order").disabled, true);
@@ -572,4 +577,95 @@ test("search pagination reports total matches instead of silently limiting to tw
   assert.match(html, /45 matches/);
   assert.match(html, /data-search-page="3"/);
   assert.equal(context.searchResultPager("orders", {total: 2, page: 1, page_size: 20}), "");
+});
+
+test("checkout blocks missing sender and delivery recipient contacts but accepts deliberate local placeholders", () => {
+  const {context} = loadApp();
+  const nodes = new Map(["f-sender", "f-sender-phone", "nc-name", "nc-phone", "f-recipient", "f-recipient-phone", "f-address-street",
+    ...["f-sender-address-", "nc-"].flatMap(prefix => ["company", "street", "unit", "city", "state", "postal", "country", "zip"].map(key => prefix + key))]
+    .map(id => [id, {value: ""}]));
+  nodes.set("f-fulfillment", {value: "Delivery"});
+  context.document.querySelector = selector => nodes.get(selector.slice(1)) || null;
+  context.document.getElementById = id => nodes.get(id);
+  assert.match(context.requiredContactIssue(), /sender name/);
+  nodes.get("f-sender").value = "x";
+  assert.match(context.requiredContactIssue(), /sender street address/);
+  nodes.get("f-sender-address-street").value = "x";
+  assert.match(context.requiredContactIssue(), /sender phone/);
+  nodes.get("f-sender-phone").value = "x";
+  assert.match(context.requiredContactIssue(), /recipient name/);
+  nodes.get("f-recipient").value = "x";
+  assert.match(context.requiredContactIssue(), /recipient street address/);
+  nodes.get("f-address-street").value = "x";
+  assert.match(context.requiredContactIssue(), /recipient phone/);
+  nodes.get("f-recipient-phone").value = "x";
+  assert.equal(context.requiredContactIssue(), "");
+  nodes.get("f-recipient-phone").value = "  ";
+  for (const mode of ["Pickup", "Taken"]) {
+    nodes.get("f-fulfillment").value = mode;
+    assert.equal(context.requiredContactIssue(), "");
+  }
+  assert.match(source, /id="f-sender-phone"[^>]*required/);
+  assert.match(source, /id="f-recipient-phone"[^>]*required/);
+});
+
+function wireRoutingFixture(draft = null) {
+  const nodes = Object.fromEntries(["provider-select", "route", "search", "florist-list", "florists", "route-status", "route-label"]
+    .map(key => [key, {value: "", textContent: "", replaceChildren(...options) { this.options = options; this.value = options[0]?.value || ""; }}]));
+  nodes["provider-select"].value = "fsn";
+  nodes.route.value = "florist";
+  const panel = {isConnected: true, querySelector: selector => nodes[selector.slice(11, -1)]};
+  let address = {street: "12 Recipient Road", city: "Orangeburg", state: "SC", postal: "29115"}, amount = 69.13, requested;
+  const context = vm.createContext({
+    Option: function(label, value) { this.label = label; this.value = value; },
+    jpost: async (path, body) => { requested = {path, body}; return {rows: [...Array.from({length: 150}, (_, i) =>
+      ({id: String(i + 1), name: `Florist ${i + 1}`})), {id: "999", name: "Blocked", blocked: true}]}; },
+  });
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);
+  const controller = context.bindWireRouting(panel, () => address, () => "8035550100", () => amount, () => {}, draft);
+  return {nodes, panel, context, controller, request: () => requested,
+    setAmount: value => { amount = value; }, setAddress: value => { address = {...address, ...value}; }};
+}
+
+test("Wire-Out shows all FSN results, excludes blocked florists, and invalidates address or amount changes", async () => {
+  const f = wireRoutingFixture();
+  await f.nodes.search.onclick();
+  assert.equal(f.request().path, "/api/fsn/florists/search");
+  assert.equal(f.request().body.amount, "69.13");
+  assert.equal(f.request().body.postal, "29115");
+  assert.equal(f.nodes["florist-list"].options.length, 151);
+  assert.match(f.nodes["route-status"].textContent, /150 eligible florists/);
+  assert.match(f.nodes["route-status"].textContent, /1 blocked florist/);
+  f.nodes["florist-list"].value = "150";
+  assert.equal(f.controller.issue(), "");
+  assert.equal(f.controller.value().florist_id, "150");
+  f.setAmount(0); // A quote in flight does not discard a still-matching selection.
+  f.controller.refresh();
+  assert.match(f.controller.issue(), /positive order total/);
+  f.setAmount(69.13);
+  f.controller.refresh();
+  assert.equal(f.controller.value().florist_id, "150");
+  f.setAmount(70);
+  f.controller.refresh();
+  assert.match(f.controller.issue(), /Choose a florist/);
+  assert.equal(f.controller.value().florist_id, undefined);
+  await f.nodes.search.onclick();
+  f.nodes["florist-list"].value = "150";
+  f.setAddress({postal: "29201"});
+  f.controller.changedAddress();
+  assert.match(f.controller.issue(), /Choose a florist/);
+});
+
+test("Wire-Out ignores a late directory response after recipient changes and rechecks saved selections", async () => {
+  const f = wireRoutingFixture({provider: "fsn", routing: "florist", florist_id: "150", florist_name: "Old selection"});
+  assert.match(f.controller.issue(), /Choose a florist/);
+  let finish;
+  f.context.jpost = () => new Promise(resolve => { finish = resolve; });
+  const pending = f.nodes.search.onclick();
+  f.setAddress({postal: "29201"});
+  f.controller.changedAddress();
+  finish({rows: [{id: "150"}]});
+  await pending;
+  assert.equal(f.nodes["florist-list"].options.length, 0);
+  assert.equal(f.controller.value().florist_id, undefined);
 });

@@ -15,7 +15,6 @@ else:
 
 FIND_FLORISTS = "RelayUtil.apiSearchFlorists"
 PAGE_SIZE = 50
-FLORIST_LIMIT = 100
 
 
 def florist_params(body):
@@ -50,18 +49,26 @@ def search_florists(get_db, params, *, client=None):
     if not isinstance(entries, list):
         raise fsn.ResponseError("FSN did not return a florist directory result.")
     rows = []
-    for entry in entries[:FLORIST_LIMIT]:
+    seen = {}
+    for entry in entries:
         key = fsn_orders.api_id(entry.get("id")) if isinstance(entry, dict) else None
         if key is None:
             continue
-        rows.append({
+        if key in seen:
+            # A duplicate must not make a blocked florist selectable.
+            seen[key]["blocked"] |= entry.get("blocked") is True or entry.get("blacklisted") is True
+            seen[key]["preferred"] |= entry.get("preferred") is True
+            continue
+        row = {
             "id": key, **{name: fsn_orders.plain(entry.get(name), limit) for name, limit in (
                 ("name", 200), ("contact", 200), ("phoneNumber", 50), ("address", 350),
                 ("city", 100), ("state", 50), ("zip", 25))},
             "preferred": entry.get("preferred") is True,
             "blocked": entry.get("blocked") is True or entry.get("blacklisted") is True,
-        })
-    return {"environment": client.environment, "rows": rows, "truncated": len(entries) > FLORIST_LIMIT}
+        }
+        rows.append(row)
+        seen[key] = row
+    return {"environment": client.environment, "rows": rows, "truncated": False}
 
 
 def read_history(get_db, environment, location, query, page):

@@ -97,6 +97,21 @@ class WireOutTest(unittest.TestCase):
             self.assertEqual(self.action(eid, "/verify", {"remote_id": "4200"})["remote_id"], "4200")
             self.assertEqual(vendor.call_args.args[1], fsn_orders.GET_ORDER)
 
+    def test_selected_florist_after_first_hundred_is_eligible_at_send(self):
+        eid = self.checkout("florist", delivery_charge="15.00", wire_out_fee="9.00", tips="2.00")["entity_id"]
+        review = self.action(eid, "/review")
+        results = [{"id": str(index), "name": "Alternative"} for index in range(1000, 1150)] + [{"id": "221"}]
+        with patch.object(fsn, "call_fsn", side_effect=[{"searchResult": results}, {"id": "4200", "order": self.fsn_order(amount="69.13")}]) as vendor:
+            self.action(eid, "/send", {"digest": review["digest"]})
+        self.assertEqual(vendor.call_args_list[0].args[2]["orderAmount"], "69.13")
+        self.assertEqual(vendor.call_args_list[1].args[2]["receivingFloristId"], "221")
+
+    def test_wire_out_requires_real_phone_even_when_local_placeholders_are_allowed(self):
+        for phone in ("", "x", "803555"):
+            body = {"provider": "fsn", "routing": "auto", "address": self.address, "phone": phone}
+            with self.subTest(phone=phone), self.assertRaisesRegex(ValueError, "10-digit"):
+                wire_out.options(self.main.get_db, body, "10 Main Street\nColumbia, SC 29201")
+
     def test_changed_address_invalidates_review_and_live_send_requires_enablement(self):
         self.settings(fsn_environment="production")
         eid = self.checkout()["entity_id"]

@@ -28,12 +28,17 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
   const list = panel.querySelector("[data-wire-florist-list]");
   const row = panel.querySelector("[data-wire-florists]");
   const status = panel.querySelector("[data-wire-route-status]");
-  const keyFor = () => JSON.stringify([provider.value, route.value, address()]);
+  let lastAmount = 0;
+  const keyFor = () => {
+    const current = amount();
+    if (current > 0) lastAmount = current.toFixed(2);
+    return JSON.stringify([provider.value, route.value, address(), lastAmount]);
+  };
   let choices = [], resultsKey = null, revision = 0;
   if (draft?.florist_id) {
     choices = [{id: draft.florist_id, name: draft.florist_name || "FSN #" + draft.florist_id}];
-    list.replaceChildren(new Option(choices[0].name, choices[0].id));
-    resultsKey = keyFor();
+    // A saved selection still needs a fresh eligibility search.
+    list.replaceChildren(new Option("Search to recheck " + choices[0].name, ""));
   }
   function update() {
     const manual = Boolean(provider.value) && route.value === "florist";
@@ -41,7 +46,7 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
     search.hidden = !manual;
     row.hidden = !manual || !choices.length;
   }
-  function changedAddress() {
+  function refresh() {
     if (resultsKey && resultsKey !== keyFor()) {
       ++revision;
       choices = [];
@@ -51,8 +56,8 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
       search.disabled = false;
     }
     update();
-    changed();
   }
+  function changedAddress() { refresh(); changed(); }
   provider.onchange = route.onchange = changedAddress;
   list.onchange = changed;
   search.onclick = async () => {
@@ -64,9 +69,10 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
     list.replaceChildren();
     update();
     changed();
-    status.textContent = "Searching near the recipient…";
+    status.textContent = "Searching FSN for the recipient delivery area…";
     try {
       const value = amount();
+      if (!(value > 0)) throw new Error("Wait for a positive order total before finding florists.");
       const data = await jpost("/api/fsn/florists/search", {city: destination.city, state: destination.state,
         postal: destination.postal, amount: value > 0 ? value.toFixed(2) : ""});
       if (!panel.isConnected || request !== revision || key !== keyFor()) return;
@@ -74,7 +80,12 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
       list.replaceChildren(new Option("Choose a florist", ""), ...choices.map(florist =>
         new Option([florist.name || "FSN #" + florist.id, florist.city, florist.state,
           florist.preferred ? "Preferred" : "", florist.phoneNumber].filter(Boolean).join(" · "), florist.id)));
-      status.textContent = choices.length ? "Choose a florist for this recipient." : "No eligible florists matched the recipient address.";
+      const blocked = data.rows.length - choices.length;
+      status.textContent = (choices.length
+        ? `${choices.length} eligible ${choices.length === 1 ? "florist" : "florists"} returned by FSN for this delivery area and order amount. Choose a florist.`
+        : "No eligible florists returned by FSN for this delivery area and order amount.")
+        + (blocked ? ` ${blocked} blocked ${blocked === 1 ? "florist was" : "florists were"} excluded.` : "")
+        + " Final delivery availability is confirmed by FSN.";
     } catch (error) {
       if (panel.isConnected && request === revision) status.textContent = error.message;
     } finally {
@@ -88,9 +99,13 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
   update();
   return {
     changedAddress,
+    refresh,
     hasProvider: () => Boolean(provider.value),
     issue() {
       if (!provider.value) return "";
+      if (!(amount() > 0)) return "Wait for a positive order total before routing the wire order.";
+      const digits = phone().replace(/[^0-9]/g, "").replace(/^1(?=[0-9]{10}$)/, "");
+      if (digits.length !== 10) return "Enter the recipient’s 10-digit phone number for Wire Out.";
       if (!route.value) return "Choose how to route the wire order.";
       if (route.value === "florist" && (resultsKey !== keyFor() || !list.value)) return "Choose a florist for the recipient.";
       const destination = address();
@@ -171,8 +186,8 @@ function bindWireOutOrder(order, reload) {
     const parts = ["company", "street", "unit", "city", "state", "postal", "country"];
     const address = () => Object.fromEntries(parts.map(key => [key, edit.elements[key].value.trim()]));
     const controller = bindWireRouting(edit.querySelector("[data-wire-edit-routing]"), address,
-      () => edit.elements.phone.value.trim(), () => (order.items || []).reduce((sum, item) =>
-        sum + (item.voided ? 0 : Number(item.subtotal || 0) - Number(item.discount || 0)), 0), () => {}, order.wire_out);
+      () => edit.elements.phone.value.trim(), () => Number(order.subtotal || 0) + Number(order.pos_discount || 0)
+        + Number(order.delivery_charge || 0) + Number(order.tax || 0), () => {}, order.wire_out);
     for (const key of parts) edit.elements[key].oninput = controller.changedAddress;
     edit.onsubmit = event => {
       event.preventDefault();
