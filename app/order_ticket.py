@@ -87,7 +87,8 @@ def acknowledgment_text(value):
         return None
     if not isinstance(value, str) or len(value) > ACK_LIMIT:
         raise ValueError(f"The sympathy acknowledgment must be text up to {ACK_LIMIT:,} characters.")
-    return value.replace("\r\n", "\n").replace("\r", "\n").strip() or None
+    text = value.replace("\r\n", "\n").replace("\r", "\n")
+    return text if text.strip() else None
 
 
 def saved_acknowledgment(con, eid):
@@ -114,6 +115,16 @@ def field(value):
 
 def labeled_values(values):
     return " · ".join(f"<b>{label}</b> {field(value)}" for label, value in values if value not in (None, ""))
+
+
+def boxed_values(values):
+    return "".join(f'<div class="amount-line"><b>{label}</b> {field(value)}</div>'
+                   for label, value in values if value not in (None, ""))
+
+
+def card_text(value):
+    # Plain text from the POS: retain blank lines, spaces and indentation.
+    return field(str(value or "").replace("\r\n", "\n").replace("\r", "\n"))
 
 
 def fsn_money(cents, currency):
@@ -212,10 +223,8 @@ def render(order, settings, *, calibration=False, fsn_details=None):
         recipient_block = f'<h3>Recipient</h3><address class="contact-address">{recipient.html(include_channels=True)}</address>'
     instructions = field(order.get("delivery_instructions"))
     design_notes = field(str(order.get("design_notes") or "").strip())
-    # Print intentional line breaks even when whitespace is collapsed by the renderer.
-    message = field(order.get("card_message")).replace("\r\n", "\n").replace("\r", "\n")
-    message = message.strip("\n").replace("\n", "<br>")
-    ack = field(acknowledgment_lines(order.get(ACK_FIELD)))
+    message = card_text(order.get("card_message"))
+    ack = card_text(order.get(ACK_FIELD))
     return_address = shop_branding.imprint({key: value for key, value in settings.items()
                                             if key not in {"shop_phone", "shop_email", "shop_website"}})
     items = [item for item in order["items"] if not item.get("voided")]
@@ -228,12 +237,12 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     if fsn_details is None:
         amount_headings = ("Unit price", "Tax", "Line total")
         rows = "".join(item_row(item) for item in items)
-        charges = labeled_values((label, money(value)) for label, value in (
+        charges = boxed_values((label, money(value)) for label, value in (
             ("Subtotal", order.get("subtotal")), ("Discount", order.get("pos_discount")),
             ("Delivery", order.get("delivery_charge")), ("Wire out fee", order.get("wire_out_fee")),
             ("Credit-card fee", order.get("cc_fee")), ("Tax", finance.get("tax")), ("Tip", order.get("tips"))))
         due_date = finance.get("house_account_due_date")
-        totals = labeled_values((("Total", money(finance.get("invoice_total"))),
+        totals = boxed_values((("Total", money(finance.get("invoice_total"))),
                                  ("Payment method", method if not due_date else None),
                                  ("Billing", "House account · Net 30" if due_date else None), ("Due date", due_date),
                                  ("Recorded paid", money(finance.get("paid")) or "Unknown"),
@@ -246,10 +255,10 @@ def render(order, settings, *, calibration=False, fsn_details=None):
         discount = fsn_details.get("discount_cents")
         amount_headings = ("FSN item price",)
         rows = "".join(item_row(item, fsn_price=fsn_money(prices.get(item["line_no"]), currency)) for item in items)
-        charges = labeled_values((("Delivery", fsn_money(fsn_details.get("delivery_cents"), currency)),
+        charges = boxed_values((("Delivery", fsn_money(fsn_details.get("delivery_cents"), currency)),
                                  ("Tax", fsn_money(total_tax, currency)),
                                  ("FSN discount", fsn_money(discount, currency) if discount is not None else None)))
-        totals = labeled_values((("FSN fill value", fsn_money(fsn_details.get("fill_cents"), currency)),
+        totals = boxed_values((("FSN fill value", fsn_money(fsn_details.get("fill_cents"), currency)),
                                  ("Payment method", method)))
     amount_columns = "".join(f'<th scope="col">{heading}</th>' for heading in amount_headings)
     delivery_details = labeled_values((fulfillment, ("Type", None if pickup else order_type)))
@@ -302,19 +311,19 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     <section class="panel store" data-fit="shop copy" data-min-size="10">
       <h2>Shop copy · {reference} · {shop_branding.shop_name(settings)}</h2><p>{order_details}</p>
       {f'<p>{staff}</p>' if staff else ''}
-      <div class="contacts">
-        <div><h3>Sender</h3><address class="contact-address">{sender.html(include_channels=True)}</address></div>
-        {f'<div>{recipient_block}</div>' if recipient_block else ''}
-      </div>
       <table><thead><tr><th scope="col">Qty</th><th scope="col">Description</th><th scope="col">Category</th>
         {amount_columns}</tr></thead><tbody>{rows}</tbody></table>
-      {f'<p class="charges">{charges}</p>' if charges and not cancelled else ''}
-      {f'<p class="totals">{totals}</p>' if not cancelled else ''}
-      <div class="shop-notes">
-        {f'<div><h3>Design notes</h3><div class="lines">{design_notes}</div></div>' if design_notes else ''}
-        {f'<div><h3>Customer card message</h3><div class="lines" data-shop-message>{message}</div><div data-shop-message-reference hidden>See enclosure card for the full message.</div></div>' if message else ''}
-        {f'<div><h3>{instructions_heading}</h3><div class="lines">{instructions}</div></div>' if instructions else ''}
+      {f'<div class="shop-design-notes"><h3>Design notes</h3><div class="lines">{design_notes}</div></div>' if design_notes else ''}
+      <div class="shop-summary" style="--summary-columns:{4 if recipient_block else 3}">
+        <div class="summary-box"><h3>Sender</h3><address class="contact-address">{sender.html(include_channels=True)}</address></div>
+        {f'<div class="summary-box">{recipient_block}</div>' if recipient_block else ''}
+        <div class="summary-box summary-message"><h3>Card message</h3><div class="lines" data-shop-message>{message}</div>
+          <div data-shop-message-reference hidden>See enclosure card for the full message.</div></div>
+        <div class="summary-box summary-finance"><h3>Payment summary</h3>
+          {f'<div class="charges">{charges}</div>' if charges and not cancelled else ''}
+          {f'<div class="totals">{totals}</div>' if not cancelled else '<p>Canceled ticket</p>'}</div>
       </div>
+      {f'<div class="shop-instructions"><b>{instructions_heading}:</b> <span class="lines">{instructions}</span></div>' if instructions else ''}
     </section>
     <section class="panel driver">
       <div class="driver-details" data-fit="{slip.lower()}" data-min-size="10">

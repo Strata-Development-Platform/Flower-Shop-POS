@@ -122,7 +122,7 @@ button.workspace-metric:hover { background:var(--soft); }
 .order-active-filters { display:flex; flex-wrap:wrap; gap:.4rem; margin:.25rem 0 .65rem; }
 .order-active-filters button { max-width:100%; text-align:start; overflow-wrap:anywhere; }
 .order-table-scroll { padding:.24rem; }
-.order-table-scroll .grid { min-width:53rem; }
+.order-table-scroll .grid { min-width:var(--order-table-min-width,53rem); }
 .order-table-scroll .grid th,.order-table-scroll .pill { white-space:normal; }
 .order-table-scroll .text-button { min-height:36px; }
 .order-table-scroll tbody tr:focus-within { background:var(--hover); }
@@ -512,3 +512,15 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .wire-delivery-notices {position:fixed;bottom:1rem;right:1rem;z-index:1200;width:min(26rem,calc(100vw - 2rem));max-height:65vh;overflow:auto;box-shadow:0 8px 30px #0003;background:#fff;color:#173a30;border:2px solid #24734b;border-radius:.75rem;padding:1rem}
 .wire-delivery-notices section + section {border-top:1px solid #c8d9ce;margin-top:1rem;padding-top:1rem}
 .wire-status[data-wire-state="uncertain"] {background:#fff0eb;color:#912018}
+
+.order-column-chooser {margin:.5rem 0 1rem;padding:.65rem .85rem;border:1px solid var(--line);border-radius:.6rem}
+.order-column-chooser summary {cursor:pointer;font-weight:700}
+.order-column-options {display:grid;grid-template-columns:repeat(auto-fit,minmax(11rem,1fr));gap:.5rem;margin:.75rem 0}
+.order-column-options label {display:flex;align-items:center;gap:.5rem}
+.order-column-options input {width:auto}
+
+.order-catalog-picker {width:min(64rem,96vw);max-height:90vh;overflow:auto;border:1px solid var(--line);border-radius:.8rem;padding:1.2rem;color:var(--fg);background:var(--panel)}
+.order-catalog-picker::backdrop {background:#10251dcc}
+.order-catalog-picker form label:first-child {flex:1;min-width:12rem}
+.order-catalog-picker .grid th,.order-catalog-picker .grid td {white-space:normal}
+.order-catalog-picker [data-catalog-added] {font-weight:700;color:var(--fg)}

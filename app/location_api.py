@@ -72,6 +72,36 @@ def install(pos):
                         (user().id, text_size, bold))
         return {"display": body}
 
+    @app.get("/api/staff/order-columns")
+    async def order_columns_get(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        with closing(pos.get_db()) as con:
+            return staff.order_columns_view(con, user().id)
+
+    @app.post("/api/staff/order-columns")
+    async def order_columns_save(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await data(request)
+        if body == {"reset": True} and type(body["reset"]) is bool:
+            selected = None
+        elif body.keys() == {"columns"}:
+            try:
+                selected = staff.normalize_order_columns(body["columns"])
+            except ValueError as exc:
+                return error(str(exc))
+        else:
+            return error("Choose columns or reset to the default layout.")
+        with closing(pos.get_rw()) as con, con:
+            if selected is None:
+                con.execute("UPDATE staff_display_preferences SET order_columns=NULL WHERE staff_id=?", (user().id,))
+            else:
+                con.execute("""INSERT INTO staff_display_preferences(staff_id,text_size,bold,order_columns) VALUES(?,?,?,?)
+                    ON CONFLICT(staff_id) DO UPDATE SET order_columns=excluded.order_columns""",
+                    (user().id, staff.DEFAULT_DISPLAY["text_size"], staff.DEFAULT_DISPLAY["bold"], json.dumps(selected)))
+            return staff.order_columns_view(con, user().id)
+
     @app.post("/api/staff/location")
     async def switch_location(request: Request):
         if denied := await pos.guard(request):

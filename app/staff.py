@@ -58,7 +58,7 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS staff_display_preferences (
        staff_id INTEGER PRIMARY KEY REFERENCES staff_accounts(id) ON DELETE CASCADE,
        text_size INTEGER NOT NULL CHECK(text_size IN (100,115,130,150)),
-       bold INTEGER NOT NULL CHECK(bold IN (0,1)))""",
+       bold INTEGER NOT NULL CHECK(bold IN (0,1)), order_columns TEXT)""",
     """CREATE TABLE IF NOT EXISTS staff_locations (
        staff_id INTEGER NOT NULL REFERENCES staff_accounts(id),
        location_id INTEGER NOT NULL REFERENCES locations(id),
@@ -107,6 +107,8 @@ SCHEMA = (
 def migrate(con):
     for ddl in SCHEMA:
         con.execute(ddl)
+    if "order_columns" not in {row[1] for row in con.execute("PRAGMA table_info(staff_display_preferences)")}:
+        con.execute("ALTER TABLE staff_display_preferences ADD COLUMN order_columns TEXT")
     account_columns = {row[1] for row in con.execute("PRAGMA table_info(staff_accounts)")}
     if "must_change_password" not in account_columns:
         con.execute("ALTER TABLE staff_accounts ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0 CHECK(must_change_password IN (0,1))")
@@ -349,6 +351,37 @@ def display_preferences(con, staff_id):
     return {"text_size": row["text_size"], "bold": bool(row["bold"])} if row else DEFAULT_DISPLAY
 
 
+# Order number stays visible so each result remains keyboard accessible.
+ORDER_LIST_COLUMNS = (
+    ("order", "Order"), ("customer", "Customer"), ("recipient", "Recipient"), ("status", "Status"),
+    ("delivery", "Fulfillment date"), ("created", "Order date"), ("type", "Order type"), ("total", "Total"),
+    ("employee", "Taken by"), ("designer", "Designer"), ("ticket", "Ticket printed"), ("prints", "Archived prints"),
+)
+DEFAULT_ORDER_COLUMNS = tuple(key for key, _ in ORDER_LIST_COLUMNS if key not in ("employee", "designer"))
+
+
+def normalize_order_columns(columns):
+    valid = {key for key, _ in ORDER_LIST_COLUMNS}
+    if (not isinstance(columns, list) or not 1 <= len(columns) <= len(valid)
+            or any(not isinstance(key, str) or key not in valid for key in columns)
+            or len(set(columns)) != len(columns) or "order" not in columns):
+        raise ValueError("Choose supported columns and keep Order selected.")
+    return [key for key, _ in ORDER_LIST_COLUMNS if key in columns]
+
+
+def order_columns_view(con, staff_id):
+    row = con.execute("SELECT order_columns FROM staff_display_preferences WHERE staff_id=?", (staff_id,)).fetchone()
+    selected, customized = list(DEFAULT_ORDER_COLUMNS), False
+    if row and row[0] is not None:
+        try:
+            selected = normalize_order_columns(json.loads(row[0]))
+            customized = True
+        except (ValueError, TypeError):
+            pass
+    return {"columns": selected, "defaults": list(DEFAULT_ORDER_COLUMNS), "customized": customized,
+            "available": [{"key": key, "label": label, "required": key == "order"} for key, label in ORDER_LIST_COLUMNS]}
+
+
 def location_settings(con, location):
     row = con.execute("SELECT settings FROM locations WHERE id=?", (location,)).fetchone()
     return json.loads(row[0]) if row else {}
@@ -367,6 +400,7 @@ def location_time_zone(con, location):
 # Unlisted handlers require company administration. The individual order routes
 # also check the record's branch inside the request's database context.
 ROUTES = {
+    "order_edit_preview": "approvals", "order_edit_save": "approvals", "order_edit_quote": "approvals",
     "order_payment_type_preview": "sell", "order_payment_type_correct": "sell",
     "phone_push_status": "sell", "phone_push_subscribe": "sell", "phone_push_test": "sell",
     "phone_push_unsubscribe": "authenticated",
@@ -412,6 +446,7 @@ ROUTES = {
     "branch_settings": "branch_settings", "switch_location": "authenticated", "switch_register": "authenticated", "staff_session_info": "authenticated",
     "change_staff_password": "authenticated", "change_staff_login_email": "authenticated",
     "save_display_preferences": "authenticated",
+    "order_columns_get": "orders", "order_columns_save": "orders",
     "production_queue": "production", "production_ready": "production",
     "delivery_drivers": "dispatch", "assign_delivery": "dispatch", "update_stop_instructions": "dispatch",
     "driver_stops": "drive", "driver_outcome": "drive",

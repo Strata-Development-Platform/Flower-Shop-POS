@@ -17,23 +17,23 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .sheet { position: relative; width: 14in; height: 8.5in; overflow: hidden; margin: 24px auto; background: white; color: black; box-shadow: 0 1px 8px #1b2f2633; }
 .registration { position: absolute; width: 100%; height: 100%; }
 .panel { position: absolute; overflow: hidden; overflow-wrap: anywhere; font-family: var(--shop-font, Arial, sans-serif); font-size: var(--shop-size, 12pt); line-height: 1.22; }
-.address, .acknowledgment, .enclosure { top: .24in; height: 3.06in; }
-.address { left: 1.225in; width: 3.24in; }
-.acknowledgment { left: 6.11in; width: 3.05in; font-family: var(--ack-font, 'Times New Roman', serif); font-size: var(--ack-size, 14pt); }
+.address, .acknowledgment, .enclosure {
+  top: 0; width: 4.666666667in; height: 3.5in; padding: .18in; text-align: center;
+}
+.address { left: 0; }
+.acknowledgment { left: 4.666666667in; font-family: var(--ack-font, 'Times New Roman', serif); font-size: var(--ack-size, 14pt); }
 .enclosure {
-  left: 9.37in;
-  width: 3.38in;
+  left: 9.333333333in;
   font-family: var(--message-font, 'Times New Roman', serif);
   font-size: var(--message-size, 20pt);
   font-weight: var(--message-weight, normal);
 }
-.address, .acknowledgment, .enclosure { padding: .12in; text-align: center; }
 .card-content {
   position: absolute;
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: calc(100% - .24in);
+  width: calc(100% - .36in);
   margin: 0;
   min-width: 0;
   display: flow-root;
@@ -47,7 +47,7 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .store { left: .32in; width: 8.75in; }
 .driver { left: 9.6in; width: 4in; }
 .driver-details { height: calc(100% - .55in); overflow: hidden; }
-.lines { white-space: pre-wrap; }
+.lines { white-space: pre-wrap; tab-size: 8; }
 .contacts { display: flex; gap: .2in; }
 .contacts > div { flex: 1; min-width: 0; }
 .panel h2, .panel h3, .panel p { margin: 0 0 .045in; }
@@ -59,8 +59,15 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .panel th:first-child { width: .5in; }
 .panel th:nth-child(n+4), .panel td:nth-child(n+4) { width: 1in; text-align: right; }
 .panel td small { display: block; }
-.panel .charges { margin-top: .055in; text-align: right; }
+.panel .charges { margin-top: 0; text-align: right; }
 .panel .totals { width: auto; margin-top: .045in; font-weight: bold; }
+.shop-summary { display: grid; grid-template-columns: repeat(var(--summary-columns,4),minmax(0,1fr)); gap: .07in; margin-top: .1in; padding-top: .08in; }
+.summary-box { border: .6pt solid #222; padding: .06in .07in; min-width: 0; min-height: 1.8in; }
+.summary-box h3 { margin-top: 0; }
+.summary-finance { font-size: .84em; line-height: 1.18; text-align: right; }
+.summary-finance h3 { text-align: left; }
+.shop-instructions,.shop-design-notes { margin-top: .06in; }
+.store .contact-address { font-style: normal; }
 .shop-notes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .2in; }
 .shop-notes > :only-child { grid-column: 1 / -1; }
 .signature { position: absolute; bottom: .1in; left: 0; width: 3in; padding-top: .04in; border-top: 1px solid black; text-align: center; }

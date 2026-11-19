@@ -41,7 +41,7 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_payment_type, print_documents, account_documents
+    from . import site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents
 else:
     import auth_throttle
     import backup_api
@@ -91,6 +91,7 @@ else:
     import wire_out
     import phone_notifications
     import order_payment_type
+    import order_editing
     import print_documents
     import account_documents
     import pos_reports
@@ -773,7 +774,7 @@ async def api_orders(request: Request):
 
 def order_list(p):
     sql = (f"SELECT entity_id, increment_id, channel_suffix, {DISPLAY_ORDER_STATUS_SQL} AS detail_status, created_at, "
-           "delivery_date, customer_name, customer_email, order_type, employee, designer, "
+           "delivery_date, customer_name, customer_email, shipping_name AS recipient_name, order_type, employee, designer, "
            "CASE WHEN source = 'clone' THEN COALESCE(pos_cents(grand_total),pos_cents(base_grand_total)) "
            "ELSE COALESCE(pos_cents(base_grand_total),pos_cents(grand_total)) END / 100.0 AS grand_total, "
            f"selling_location_id, fulfillment_location_id, payment_method_print, has_invoice, has_ticket, has_workorder, source, "
@@ -807,10 +808,11 @@ def order_list(p):
         args.append(p["date_to"])
     if p.get("q"):
         like = f"%{p['q']}%"
-        sql += " AND (increment_id LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR card_message LIKE ?)"
-        args += [like, like, like, like]
+        sql += " AND (increment_id LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR shipping_name LIKE ? OR card_message LIKE ?)"
+        args += [like, like, like, like, like]
     sort_map = {"order": "CAST(substr(increment_id,1,11) AS INTEGER)", "created": "created_at",
                 "delivery": "delivery_date", "customer": "customer_name COLLATE NOCASE",
+                "recipient": "shipping_name COLLATE NOCASE",
                 "status": "detail_status", "type": "order_type", "total": "grand_total",
                 "employee": "employee COLLATE NOCASE", "designer": "designer COLLATE NOCASE"}
     sort = sort_map.get(p.get("sort", "order"), sort_map["order"])
@@ -828,12 +830,14 @@ def order_list(p):
         offset = (page - 1) * size
         rows = [] if offset >= total else [dict(r) for r in con.execute(
             sql + f" ORDER BY {sort} {direction} NULLS LAST, entity_id DESC LIMIT ? OFFSET ?", (*args, size, offset))]
+        user = staff.CURRENT.get()
+        column_preferences = staff.order_columns_view(con, user.id if user else None)
         states = wire_out.list_states(con, [row["entity_id"] for row in rows])
         for row in rows:
             row["wire_out_status"] = states.get(row["entity_id"])
     finally:
         con.close()
-    return {"total": total, "page": page, "pageSize": size, "rows": rows}
+    return {"total": total, "page": page, "pageSize": size, "rows": rows, "column_preferences": column_preferences}
 
 
 @app.get("/api/filters")
@@ -2218,10 +2222,16 @@ async def correct_order(eid: int, request: Request):
         else:
             old = row[field]
             con.execute(f"UPDATE orders SET {field}=? WHERE entity_id=?", (value, eid))
+            if field == "recipient_text" and old != value:
+                entered = print_contacts.lines(value)
+                if entered:
+                    con.execute("UPDATE orders SET shipping_name=? WHERE entity_id=?", (entered[0], eid))
             if old != value and field in {"shipping_addr_raw", "billing_addr_raw"}:
                 con.execute("UPDATE orders SET address_validated=0 WHERE entity_id=?", (eid,))
                 if field == "shipping_addr_raw":
                     con.execute("UPDATE orders SET estimated_round_trip_miles=NULL WHERE entity_id=?", (eid,))
+        if old != value:
+            con.execute("UPDATE orders SET ticket_printed='No',printed_on='No' WHERE entity_id=?", (eid,))
         audit(con, "orders", eid, field, old, value)
         save_version(con, eid, staff.actor(), "correct")
         con.commit()
@@ -2238,18 +2248,11 @@ async def void_item(eid: int, request: Request):
     body = await json_object(request, STANDARD_JSON_LIMIT)
     con = get_rw()
     try:
-        line = body.get("line_no")
-        it = con.execute("SELECT id,name,voided FROM order_items WHERE entity_id=? AND line_no=?",
-                         (eid, line)).fetchone()
-        if it is None:
-            return JSONResponse({"error": "line not found"}, 404)
-        if it["voided"]:
-            return {"ok": True, "already": True}
-        con.execute("UPDATE order_items SET voided=1 WHERE id=?", (it["id"],))
-        audit(con, "order_items", f"{eid}:{line}", "voided", 0, 1)
-        save_version(con, eid, staff.actor(), "void_item")
-        con.commit()
-        return {"ok": True}
+        con.execute("BEGIN IMMEDIATE")
+        view, _, _ = order_editing.snapshot(sys.modules[__name__], con, eid)
+        if view["blocked"] or view["pricing_locked"]:
+            return JSONResponse({"error": view["blocked"] or view["pricing_locked"]}, 409)
+        return JSONResponse({"error": "Use Edit items and pricing to remove an item and update the order balance together."}, 409)
     finally:
         con.close()
 
@@ -4616,6 +4619,7 @@ fsn.install(sys.modules[__name__])
 fsn_orders.install(sys.modules[__name__])
 fsn_workspace.install(sys.modules[__name__])
 wire_ledger.install(sys.modules[__name__])
+order_editing.install(sys.modules[__name__])
 wire_out.install(sys.modules[__name__])
 phone_notifications.install(sys.modules[__name__])
 order_payment_type.install(sys.modules[__name__])
