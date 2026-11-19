@@ -79,3 +79,30 @@ td small { display: block; color: #4c5954; font-size: 9pt; margin-top: 2pt; }
 @media print { .statement-header { break-inside: avoid; } }
 
 .contact-address { font-style: normal; overflow-wrap: anywhere; }
+
+/* Shared document finish: readable monochrome tables, clear balances, repeated headings. */
+.document-footer { margin-top: 22pt; padding-top: 8pt; border-top: 1px solid #cdd7d1; font-size: 8pt; color: #58665f; }
+.balance-banner { margin: 16pt 0 10pt; padding: 12pt 14pt; border: 1px solid #a6b9ad; background: #f0f5f1; }
+.balance-banner p { font-size: 12pt; font-weight: 700; }
+.balance-banner p + p { margin-top: 5pt; font-size: 9pt; font-weight: 400; }
+.ledger-explanation { margin: 12pt 0 8pt; font-size: 9pt; color: #485950; }
+.ledger-table { font-size: 9pt; }
+.ledger-table th:nth-child(1) { width: 14%; }
+.ledger-table th:nth-child(2) { width: 14%; }
+.ledger-table th:nth-child(3) { width: 30%; }
+.ledger-table th:nth-child(n+4) { width: 14%; }
+.ledger-invoice td { border-top: 1px solid #9db0a5; background: #f5f7f5; }
+.ledger-activity td { color: #42554a; padding-top: 4pt; padding-bottom: 4pt; }
+.ledger-table td small { font-size: 8pt; }
+@page { @bottom-right { content: "Page " counter(page) " of " counter(pages); font: 8pt Arial, sans-serif; color: #58665f; } }
+
+.report-sheet h1 { font-size: 21pt; }
+.report-sheet .finance-summary { display: table; width: 100%; margin: 14pt 0; }
+.report-sheet .finance-stat { display: inline-block; width: 31%; padding: 8pt; border: 1px solid #d5ded7; margin: 3pt; vertical-align: top; }
+.report-sheet .finance-stat span, .report-sheet .finance-stat strong { display: block; }
+.report-sheet .finance-stat span { font-size: 8pt; color: #485950; }
+.report-sheet .finance-stat strong { font-size: 13pt; }
+.report-sheet .finance-note { margin-top: 12pt; font-size: 9pt; color: #485950; }
+.report-sheet th, .report-sheet td { font-size: 8pt; padding: 5pt 3pt; }
+.report-sheet .num { text-align: right; }
+.report-sheet .finance-pager, .report-sheet dialog, .report-sheet button, .report-sheet input, .report-sheet form, .report-sheet nav { display: none; }

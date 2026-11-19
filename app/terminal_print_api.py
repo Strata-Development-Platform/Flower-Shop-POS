@@ -13,9 +13,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Match
 
 if __package__:
-    from . import terminal_print_profiles as profiles, terminal_print_queue as queue
+    from . import order_prints, terminal_print_profiles as profiles, terminal_print_queue as queue
     from .request_payloads import json_object
 else:
+    import order_prints
     import terminal_print_profiles as profiles
     import terminal_print_queue as queue
     from request_payloads import json_object
@@ -28,9 +29,7 @@ ROUTES = {
 }
 STYLES = re.compile(r'<link\s+[^>]*href="(/static/[a-z-]+\.css)"[^>]*>', re.I)
 IMAGES = re.compile(r'(\bsrc=")(/api/settings/shop-logo|/api/proposal/-?\d+/images/\d+)(")', re.I)
-REPORT_CSS = """<style>@page{size:letter;margin:.5in}body{font:12px system-ui;color:#172824}
-table{width:100%;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid #ccc;padding:4px}
-tr{break-inside:avoid}button,input,select,form,nav,.screen-only{display:none!important}pre{white-space:pre-wrap}</style>"""
+REPORT_CSS = "<style>" + order_prints.STYLE + "</style>"
 
 
 def browser_settings(db, request):

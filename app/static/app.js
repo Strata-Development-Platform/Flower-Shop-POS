@@ -3442,7 +3442,8 @@ async function renderCatalog() {
 
 /* ---------- reports ---------- */
 const REPORT_TYPES = [
-  ["summary", "Summary"], ["daily-sales", "Daily sales"], ["invoices", "Invoices"],
+  ["pos-summary", "POS sales summary"], ["refunds-voids", "Refunds & cancellations"], ["ar-aging", "Receivables aging"],
+  ["summary", "Historical invoice summary"], ["daily-sales", "Daily sales"], ["invoices", "Invoices"],
   ["payment-types", "Payment types"], ["payments", "Payments by invoice"], ["imported-payments", "Imported payment activity"], ["sales-tax", "Sales tax"],
   ["by-product", "Products"], ["by-category", "Categories"], ["by-item", "Line items"], ["by-employee", "Employees"],
   ["accounts-receivable", "Accounts receivable"], ["flagged-for-review", "Flagged for Review"],
@@ -3451,7 +3452,7 @@ const REPORT_TYPES = [
   ["occasion-reminders", "Occasion reminders"], ["mileage", "Mileage"],
 ];
 const selectedStatements = new Set();
-const reportState = {type: "summary", from: "", to: "", page: 1, receivableView: "open", arAccountQuery: "", arQuery: "", arFrom: "", arTo: "",
+const reportState = {type: "pos-summary", from: "", to: "", page: 1, receivableView: "open", arAccountQuery: "", arQuery: "", arFrom: "", arTo: "",
   issueStatus: "pending", issueQuery: "", paymentReview: "pending"};
 const COMPANY_REPORTS = new Set(["accounts-receivable", "flagged-for-review", "imported-payments"]);
 
@@ -3490,13 +3491,27 @@ const REPORT_COLUMNS = {
     ["actual_miles", "Actual miles", "miles"], ["reported_by", "Reported by"]],
 };
 
+function reportDateRange(period, today) {
+  const date = new Date(today + "T12:00:00Z");
+  const iso = day => day.toISOString().slice(0, 10);
+  let from = today, to = today;
+  if (period === "yesterday") { date.setUTCDate(date.getUTCDate() - 1); from = to = iso(date); }
+  if (period === "week") { date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7)); from = iso(date); }
+  if (period === "month") from = today.slice(0, 8) + "01";
+  if (period === "year") from = today.slice(0, 4) + "-01-01";
+  return {from, to};
+}
+
 async function renderReports() {
   const houseAccounts = state.tab === "ledger-receivables";
   $("#view").innerHTML = `${pageHeading(WORKSPACES[state.tab]?.[2] || "Reports", "", actionButton("Print current report page", 'id="print-current-report"'))}
     <section class="finance-controls">
-      ${houseAccounts ? "" : `<nav class="bar" aria-label="Report sections">${REPORT_TYPES.filter(([key]) => !COMPANY_REPORTS.has(key) || activeStaff.company_reports).map(([key, label]) =>
-        `<button class="tab ${reportState.type === key ? "active" : ""}" data-rt="${key}"
-          aria-pressed="${reportState.type === key}">${label}</button>`).join("")}</nav>`}
+      ${houseAccounts ? "" : `<nav class="bar" aria-label="Report sections">${[["Sales & operations", ["pos-summary", "daily-sales", "invoices", "by-product", "by-category", "by-item", "by-employee", "sales-tax", "wire-out", "occasion-reminders", "mileage"]],
+        ["Payments & balances", ["payment-types", "refunds-voids", "ar-aging", "accounts-receivable", "house-account", "house-account-activity"]],
+        ["Historical records & review", ["summary", "payments", "imported-payments", "cancelled-tickets", "flagged-for-review", "reconciliation"]]].map(([group, keys]) =>
+          `<div class="report-group"><h3>${group}</h3><div class="bar">${REPORT_TYPES.filter(([key]) => keys.includes(key) && (!COMPANY_REPORTS.has(key) || activeStaff.company_reports)).map(([key, label]) =>
+            `<button class="tab ${reportState.type === key ? "active" : ""}" data-rt="${key}" aria-pressed="${reportState.type === key}">${label}</button>`).join("")}</div></div>`).join("")}</nav>`}
+      ${!houseAccounts && mayOpen("branch-closeout") ? '<p><button type="button" class="secondary" data-tab="branch-closeout">Register collections / closeout</button></p>' : ""}
       ${reportState.type === "accounts-receivable" ? `<nav class="bar receivable-views" aria-label="Receivable views">
         ${[["open", "Open balances"], ["current", "Current billing exceptions"], ["archive", "Archive review"],
           ["archive_resolved", "Resolved archive review"]].map(([id, label]) =>
@@ -3515,6 +3530,7 @@ async function renderReports() {
         <label>From <input id="report-from" type="date" value="${esc(reportState.from)}"></label>
         <label>Through <input id="report-to" type="date" value="${esc(reportState.to)}"></label>
         <button type="submit">Apply dates</button><button type="button" id="clear-report-dates">All dates</button>
+        <div class="bar" aria-label="Quick report dates">${[["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["month", "This month"], ["year", "This year"]].map(([key,label]) => `<button type="button" class="secondary" data-report-period="${key}">${label}</button>`).join("")}</div>
       </form>`}
       ${reportState.type === "flagged-for-review" ? `<nav class="bar" aria-label="Payment review status">
         ${[["pending", "Pending review"], ["resolved", "Resolved review"]].map(([id, label]) =>
@@ -3522,6 +3538,11 @@ async function renderReports() {
       </nav>` : ""}
     </section><div id="report-body" aria-live="polite"><section class="sub">Loading report…</section></div>`;
   $("#print-current-report").onclick = () => terminalPrint.report($("#report-body"), REPORT_TYPES.find(([key]) => key === reportState.type)?.[1] || "Report");
+  $$("[data-report-period]").forEach(button => button.onclick = () => {
+    const {from, to} = reportDateRange(button.dataset.reportPeriod, businessDay());
+    Object.assign(reportState, {from, to, page: 1});
+    renderReports();
+  });
   $("#view").querySelectorAll("[data-rt]").forEach(button => {
     button.onclick = () => {
       if (button.dataset.rt === "accounts-receivable") return show("ledger-receivables");
@@ -3588,6 +3609,8 @@ async function renderReports() {
       return renderReports();
     }
     target.innerHTML = reportBody(type, data);
+    target.dataset.printShop = JSON.stringify(data.print_shop || {});
+    target.dataset.printContext = `${reportState.from || "All dates"}${reportState.to ? " through " + reportState.to : ""} · Page ${data.page || reportState.page} · ${data.total ?? ""} matching records. This printout contains the displayed page.`;
     if (type === "reconciliation") bindReconciliation(target, data);
     if (type === "flagged-for-review") bindPaymentReview(target, data, {from: query.get("from"), to: query.get("to")});
     target.querySelectorAll("[data-ar-jump]").forEach(button => button.onclick = () => {
@@ -3830,6 +3853,8 @@ async function renderPaymentTypeReport(target) {
     try {
       const data = await jget(`/api/reports/payment-types?${filters}`);
       if (!results.isConnected || request !== revision) return;
+      target.dataset.printShop = JSON.stringify(data.print_shop || {});
+      target.dataset.printContext = `${data.from} through ${data.to} · Page ${data.page} · ${data.total} matching records. This printout contains the displayed page.`;
       const selected = filters.get("payment_type");
       picker.innerHTML = '<option value="">All payment types</option>' + data.payment_types.map(({code, name}) =>
         `<option value="${esc(code)}">${esc(name)}</option>`).join("");
@@ -3858,6 +3883,12 @@ async function renderPaymentTypeReport(target) {
 }
 
 function reportBody(type, data) {
+  if (data.standard_pos) {
+    return `<section><h2>${esc(data.title)}</h2><p class="finance-note">${esc(data.basis)}</p>
+      <div class="finance-summary">${data.metrics.map(metric => `<div class="finance-stat"><span>${esc(metric.label)}</span>
+        <strong>${metric.kind === "num" ? formatCount(metric.value) : financeMoney(metric.value)}</strong></div>`).join("")}</div>
+      ${financeTable(data.rows, data.columns, data.title)}${financePager(data)}</section>`;
+  }
   if (type === "accounts-receivable") {
     const review = reportState.receivableView !== "open";
     const archiveResolved = reportState.receivableView === "archive_resolved";
@@ -3963,10 +3994,10 @@ function reportBody(type, data) {
   }
   if (type === "imported-payments") {
     if (data.note) return `<section><p>${esc(data.note)}</p></section>`;
-    const rows = data.rows.map(row => ({...row, linked_order: row.entity_id ? row.increment_id : ""}));
+    const rows = data.rows.map(row => ({...row, kind: row.activity_label || row.kind, linked_order: row.entity_id ? row.increment_id : ""}));
     return `<section><h3>Imported payment activity</h3>
       <p class="sub">Export coverage ${esc(dateLabel(data.coverage.from_day, "short"))} through ${esc(dateLabel(data.coverage.through_day, "short"))}.
-        Net activity excluding canceled tickets totals ${financeMoney(data.net_activity)}.
+        Net imported activity excluding canceled tickets totals ${financeMoney(data.net_activity)}. This includes billing reversals and is not a cash-refund total.
         Review status and source references appear beside each entry.</p>
       ${financeTable(rows, [["business_date", "Posted date", "date"], ["kind", "Activity"], ["linked_order", "Order", "order"],
         ["increment_id", "Source reference"], ["method", "Method"], ["amount", "Amount", "money"],

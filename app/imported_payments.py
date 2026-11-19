@@ -104,6 +104,9 @@ def public_event(row):
             "amount": row["amount_cents"] / 100,
             "review": "Canceled ticket · excluded from totals" if cancelled else
                       "Identical export rows" if reviewed else "Unlinked order" if not row["entity_id"] else ""}
+    if row["kind"] == "Refund":
+        event["activity_label"] = "Canceled / rejected adjustment" if cancelled else "Imported reversal - confirmation pending"
+        event["cash_refund_verified"] = False
     if receipt_eligible(row):
         event["payment_record_url"] = f"/print/imported-payments/{row['source_key']}"
     return event

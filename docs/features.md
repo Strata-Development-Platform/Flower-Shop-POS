@@ -176,3 +176,12 @@ House-account statements, account ledgers and paid invoices use the same printab
 Use **Save statement PDF**, **Save ledger PDF** or the paid invoice’s **Save PDF** link to download the matching copy. Printing and emailing share the same information and PDF renderer. PDF generation follows preview confirmation and runs outside the database write transaction. A PDF failure prevents that customer’s email from being sent. Emails keep a complete plain-text alternative and inline logo for mail clients.
 
 Ticket payment corrections can explicitly record the remaining balance as received and mark the ticket paid. The receipt date, register and staff member are retained. House Account corrections identify the linked customer and verify that the unpaid invoice appears on that customer’s statement before committing. Collect Account Payment is available directly from a house-account ticket.
+
+
+## POS reporting and customer documents
+
+The Reports screen starts with POS sales summary and provides products, categories, staff, tax, payment types, register closeout, refunds/cancellations and receivables aging. Quick date ranges cover Today, Yesterday, This week (Monday onward), This month and This year. Sales use invoice dates; posted POS collections use actual collection dates. Imported payment headers and wire-provider payments are not POS cash receipts. Canceled/rejected records and billing credits do not create cash refunds. Imported reversals remain available for review without changing the original records.
+
+Receivables aging uses current verified balances and current payment allocations, aged against the chosen due-date cutoff. It is not a reconstruction of a past balance. Imported late fees without location evidence appear only at company scope in the Undated column.
+
+Customer statements show item names and quantities. Account ledgers group invoice and payment rows in separate date/reference/description/charge/payment/current-invoice-balance columns; the header shows the current verified House Account balance. The last column is not a running account balance. The same source document supplies printed PDFs and email copies. Email messages contain readable text and formatted HTML, plus the PDF attachment, using standards-compliant MIME boundaries. Reports open a separate branded print preview identifying date filters and the displayed page; printing does not imply a full multi-page data export.

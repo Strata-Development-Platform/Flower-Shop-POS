@@ -14,7 +14,7 @@ else:
 
 SHOP_TIME = ZoneInfo("America/New_York")
 ARCHIVE_EXPORTS = ("report_daily_sales", "report_sales", "report_sales_tax")
-CANCELLED = {"canceled", "cancelled", "void", "voided"}
+CANCELLED = {"canceled", "cancelled", "void", "voided", "rejected", "declined", "fsn rejected", "order rejected"}
 WIRE_ORDER = "Wire service order"
 LEGACY_CAPTURE = re.compile(r"\bcaptured\s+amount\s+of\s+(-?\$?[\d,.]+)", re.I)
 CAPTURE = re.compile(r"\bcaptured\s+amount\s+of\s+(-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?!\d|[.,]\d)", re.I)
@@ -32,7 +32,7 @@ MONEY_FIELDS = {
     "invoice_total", "subtotal", "merchandise", "discount", "tax", "delivery_charge",
     "cc_fee", "wire_out_fee", "tips", "paid", "refund", "due", "header_paid", "tender_paid",
     "grid_total", "captured_total", "joined_report_total", "billed", "credits", "payments",
-    "refunds", "known_due", "net_invoiced", "net_payments", "price", "line_total", "open_balance",
+    "refunds", "reported_refund", "known_due", "net_invoiced", "net_payments", "price", "line_total", "open_balance",
     "matched_export_total", "distinct_invoice_total", "export_difference", "late_fees", "collected", "written_off",
     "collection_fee_tax",
 }
@@ -165,7 +165,7 @@ def is_house(order):
 
 
 def house_tender(order):
-    labels = {"house account", "houseaccount", "on account", "charge to account", "ha"}
+    labels = {"house account", "houseaccount", "on account", "charge to account", "ha", "apayment house"}
     return any(" ".join(re.sub(r"[_-]", " ", str(order.get(key) or "")).casefold().split()) in labels
                for key in ("payment_method", "payment_method_print"))
 
@@ -266,7 +266,7 @@ def summarize(entries):
         if kind in {"Invoice", "Credit"}:
             totals["tax"] += entry["tax"] or 0
             totals["missing_tax"] += entry["tax"] is None
-        if kind not in {"Draft", "Balance forward", WIRE_ORDER}:
+        if kind in {"Invoice", "Credit", "Account payment"}:
             totals["payments"] += entry["paid"] or 0
             totals["refunds"] += entry["refund"] or 0
     totals["net_invoiced"] = totals["billed"] - totals["credits"]
@@ -336,6 +336,16 @@ class OrderLedger:
             args = (json.dumps(sorted(selected)),)
             scope = " WHERE entity_id IN (SELECT value FROM json_each(?))"
         self.raw_orders = [dict(row) for row in db.execute("SELECT * FROM orders" + scope + " ORDER BY entity_id", args)]
+        self.rejected_ids = set()
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fsn_orders'").fetchone():
+            if __package__:
+                from .fsn_orders import rejected_order
+            else:
+                from fsn_orders import rejected_order
+            if db.execute("SELECT 1 FROM fsn_orders WHERE state='rejected' LIMIT 1").fetchone():
+                filter_sql = "entity_id IN (SELECT value FROM json_each(?)) AND " if entity_id is not None or self.entity_ids is not None else ""
+                filter_args = (json.dumps([row["entity_id"] for row in self.raw_orders]),) if filter_sql else ()
+                self.rejected_ids = {row[0] for row in db.execute("SELECT entity_id FROM orders WHERE " + filter_sql + rejected_order(), filter_args)}
         self.lines = defaultdict(list)
         for row in db.execute("SELECT * FROM order_items" + scope + " ORDER BY entity_id,line_no,id", args):
             self.lines[row["entity_id"]].append(dict(row))
@@ -414,7 +424,7 @@ class OrderLedger:
             elif tax in (None, 0) and cents(order["tax_reported"]) not in (None, 0):
                 tax, tax_source = None, "Needs review"
                 flags.append("Archive tax needs a matching invoice")
-        kind = order_kind(order, lines, gross)
+        kind = "Cancelled" if eid in self.rejected_ids else order_kind(order, lines, gross)
         day = date_text(order["created_at"], utc=clone) or date_text(order["order_date_disp"])
         if (tax is None and not clone and kind == "Invoice" and tax_review
                 and tax_review["order_reference"] == order_reference(order["increment_id"])
@@ -436,6 +446,13 @@ class OrderLedger:
         payment_conflict = header_paid is not None and tender_paid is not None and header_paid != tender_paid
         refund = cents(order["total_refunded"])
         refund = abs(refund) if refund is not None else None
+        reported_refund = refund
+        # A negative invoice, cancellation or house-account reversal does not prove money was returned.
+        if refund and order["source"] != "clone" and kind != "Cancelled" and (
+                paid is None or paid < refund or tender_paid is None or tender_paid < refund
+                or payment_conflict or is_house(order)):
+            flags.append("Reported refund needs proof of money returned")
+            refund = 0
         if refund and (paid is None or refund > paid):
             flags.append("Recorded refund exceeds known payments")
         if paid and kind not in {"Invoice", "Credit", "Account payment"}:
@@ -458,6 +475,7 @@ class OrderLedger:
             "kind": kind, "included": currency == "USD", "currency": currency,
             "invoice_total": gross, "invoice_source": source if gross is not None else "Unknown",
             "tax": tax, "tax_source": tax_source if tax is not None else "Unknown", "paid": paid,
+            "reported_refund": reported_refund,
             "payment_source": payment_source, "refund": refund, "header_paid": header_paid,
             "tender_paid": tender_paid, "grid_total": grid, "captured_total": captured,
             "joined_report_total": joined,

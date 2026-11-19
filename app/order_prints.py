@@ -1,6 +1,7 @@
 """Letter-size customer invoices and production work orders."""
 
 from pathlib import Path
+from decimal import Decimal, InvalidOperation
 
 if __package__:
     from . import financials, order_intake, order_ticket, print_contacts, shop_branding
@@ -84,7 +85,7 @@ def invoice_totals(order):
         ("Delivery", money(order.get("delivery_charge"))),
         ("Wire-out fee", money(order.get("wire_out_fee"))),
         ("Card fee", money(order.get("cc_fee"))),
-        ("Tax", money(finance.get("tax"))),
+        ("Tax", money(finance.get("tax")) or "To confirm"),
         ("Tip", money(order.get("tips"))),
         ("Invoice total", money(finance.get("invoice_total")) or "—"),
         ("Recorded payment", money(paid)),
@@ -150,8 +151,18 @@ def document(title, kind, content, *, reference="", hint="", printable=True):
 <title>{page_title}</title><style>{STYLE}</style></head>
 <body class="{kind}">
 {toolbar}
-<main class="print-sheet">{content}</main>
+<main class="print-sheet">{content}<footer class="document-footer">Please retain this document for your records.</footer></main>
 </body></html>"""
+
+
+def item_description(item):
+    qty = item.get("qty")
+    try:
+        quantity = Decimal(str(qty))
+        label = format(quantity.normalize(), "f") if quantity.is_finite() and quantity > 0 else "quantity unavailable"
+    except (InvalidOperation, TypeError, ValueError):
+        label = "quantity unavailable"
+    return f"{item.get('name') or 'Item'} x {label}"
 
 
 def statement(rows, orders, items, profile, address, settings, day):
@@ -163,7 +174,7 @@ def statement(rows, orders, items, profile, address, settings, day):
         eid = row["entity_id"]
         reference = escape(row["increment_id"]) if eid is not None else "Late fee"
         order = orders.get(eid, {})
-        descriptions = [item["name"] for item in items.get(eid, ()) if item.get("name") and not item.get("voided")]
+        descriptions = [item_description(item) for item in items.get(eid, ()) if item.get("name") and not item.get("voided")]
         charges = sum(financials.cents(order.get(field)) or 0 for field in ("delivery_charge", "wire_out_fee", "cc_fee", "tips"))
         breakdown = (("Subtotal", financials.cents(order.get("subtotal"))), ("Tax", row.get("tax")),
                      ("Delivery & charges", charges or None))
@@ -188,6 +199,7 @@ def statement(rows, orders, items, profile, address, settings, day):
                                            None, "\n".join(print_contacts.lines(settings.get("shop_addr1"), settings.get("shop_addr2"))))
     customer = print_contacts.profile_contact(profile.get("name") or rows[0]["name"], profile.get("company"),
                                               address, company_first=True)
+    billing_contact = " · ".join(escape(settings.get(key)) for key in ("shop_phone", "shop_email", "shop_website") if settings.get(key))
     content = f"""<header class="statement-header">
       <address class="return-address" aria-label="Store return address">{store.html()}</address>
       <address class="mailing-address" aria-label="Customer mailing address">{customer.html()}</address>
@@ -203,7 +215,8 @@ def statement(rows, orders, items, profile, address, settings, day):
       <th scope="col" class="number">Invoice total</th><th scope="col" class="number">Amount due</th></tr></thead>
     <tbody>{"".join(table_rows)}
       <tr class="statement-total"><th scope="row" colspan="3">Total amount due</th><td class="number">{total}</td></tr>
-    </tbody></table>"""
+    </tbody></table>
+    <p class="ledger-explanation">Thank you for your business.{(" Questions about this statement? " + billing_contact) if billing_contact else ""}</p>"""
     hint = '<span>Print on US Letter at 100% with browser headers and footers off.</span>'
     if not address:
         hint = '<span>No customer mailing address is on file.</span>'
