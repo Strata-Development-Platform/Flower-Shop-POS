@@ -1775,9 +1775,10 @@ async def create_order(request: Request):
         return result
 
 
-def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, require_payment_type=True):
+def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, require_payment_type=True, require_contacts=True):
     st = read_settings(con, location=branch_id())
     pickup = order_intake.is_pickup(body)
+    omit_recipient = not order_intake.needs_recipient(body)
     try:
         priced = checkout_price(body, st, con, require_payment_type=require_payment_type)
         user = staff.CURRENT.get()
@@ -1816,11 +1817,20 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
             return JSONResponse({"error": "Customer profile not found."}, 404)
         cid = customer_accounts.links(con).get(cid, cid)
     newc = body.get("new_customer") or {}
+    if not isinstance(newc, dict):
+        return JSONResponse({"error": "Enter a valid customer profile."}, 400)
     if charge and not cid:
         name = newc.get("name") if isinstance(newc, dict) else None
         if not isinstance(name, str) or not name.strip():
             return JSONResponse({"error": "Select a buyer or enter a new buyer’s name to charge a house account."}, 400)
         newc = {**newc, "name": name.strip()}
+    contacts = None
+    if require_contacts:
+        buyer_contact = dict(con.execute("SELECT * FROM customers WHERE customer_id=?", (cid,)).fetchone()) if cid else newc
+        try:
+            contacts = order_intake.checkout_contacts(body, buyer_contact, body.get("billing_address") or customer_address(buyer_contact))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
     if not cid and newc.get("name"):
         cid = create_customer_record(con, newc)
     buyer = dict(con.execute("SELECT * FROM customers WHERE customer_id=?", (cid,)).fetchone()) if cid else newc
@@ -1850,6 +1860,17 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         sender_text = "\n".join(str(value).strip() for value in
                                 (sender_name, sender_company, sender_address, sender_phone) if value) or None
 
+    if contacts:
+        company = body.get("sender_company")
+        if not company and not body.get("sender_text") and not body.get("sender_lines"):
+            if contacts["sender"]["name"].casefold() == str(cust_name or "").strip().casefold():
+                company = buyer.get("company")
+        sender_text = order_intake.contact_text(contacts["sender"], company)
+        body = {**body, "sender_lines": None, "recipient_lines": None,
+                "recipient_name": contacts["recipient"]["name"],
+                "shipping_address": contacts["recipient"]["address"],
+                "recipient_text": order_intake.contact_text(contacts["recipient"])}
+
     grand = float(priced.total)
     status0 = (st.get("statuses") or STATUSES_DEFAULT).split("|")[0].strip()
 
@@ -1864,10 +1885,10 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         "order_type": order_type,
         "customer_id": cid, "customer_name": cust_name, "customer_email": email,
         "guest_email_key": guest_key,
-        "billing_name": cust_name, "shipping_name": None if pickup else body.get("recipient_name"),
+        "billing_name": cust_name, "shipping_name": None if omit_recipient else body.get("recipient_name"),
         "billing_addr_raw": billing_address,
-        "shipping_addr_raw": None if pickup else body.get("shipping_address"),
-        "shipping_information": None if pickup else body.get("shipping_information"),
+        "shipping_addr_raw": None if omit_recipient else body.get("shipping_address"),
+        "shipping_information": None if omit_recipient else body.get("shipping_information"),
         "payment_method": payment_method,
         "payment_method_print": payment_label,
         "fsn_number": body.get("fsn_number"),
@@ -1879,9 +1900,9 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         "card_message": body.get("card_message"),
         "sender_lines": jdump(body.get("sender_lines")),
         "sender_email": sender_email, "sender_text": sender_text,
-        "recipient_lines": None if pickup else jdump(body.get("recipient_lines")),
-        "recipient_email": None if pickup else customer_email.without_placeholder(body.get("recipient_email")),
-        "recipient_text": None if pickup else body.get("recipient_text"),
+        "recipient_lines": None if omit_recipient else jdump(body.get("recipient_lines")),
+        "recipient_email": None if omit_recipient else customer_email.without_placeholder(body.get("recipient_email")),
+        "recipient_text": None if omit_recipient else body.get("recipient_text"),
         "wire_out_fee": float(priced.wire_fee) or None, "tips": float(priced.tips) or None,
         "subtotal": float(priced.subtotal), "delivery_charge": float(priced.delivery),
         "pos_discount": -float(priced.discount) if priced.discount else None,
@@ -2610,9 +2631,10 @@ async def set_draft(eid: int, request: Request):
         cur = con.execute("SELECT is_draft FROM orders WHERE entity_id=?", (eid,)).fetchone()
         old = cur["is_draft"] if cur else 0
         if old and not flag:
-            row = con.execute("SELECT source,payment_method,house_account_due_date FROM orders WHERE entity_id=?", (eid,)).fetchone()
+            row = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
             if row["source"] == "clone" and row["payment_method"] != "fsn-provider":
                 try:
+                    order_intake.checkout_contacts(dict(row))
                     payment_types.checkout_method(con, {"payment_method": row["payment_method"],
                         "charge_to_house_account": bool(row["house_account_due_date"])}, required=True)
                 except ValueError as exc:
@@ -3638,7 +3660,7 @@ async def standing_orders_generate(sid: int, request: Request):
             "customer_id": schedule["customer_id"], "customer_name": schedule["customer_name"],
             "order_type": "Subscription / Standing Order", "delivery_date": schedule["next_date"][:10],
             "items": [{"name": schedule["description"], "qty": 1, "price": schedule["price"]}],
-        }, require_payment_type=False)
+        }, require_payment_type=False, require_contacts=False)
         if isinstance(order, Response):
             return order
         eid = order["entity_id"]

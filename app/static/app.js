@@ -1737,8 +1737,8 @@ function designerOptions({designers}, selected, emptyLabel) {
 }
 
 function intakeAddressInputs(prefix, party) {
-  const field = (key, label, size, wide = false) => `<label${wide ? ' class="intake-wide"' : ""}>${label}
-    <input id="${prefix}-${key}" maxlength="${size}" autocomplete="off"></label>`;
+  const field = (key, label, size, wide = false) => `<label${wide ? ' class="intake-wide"' : ""}>${label}${key === "street" ? " (required)" : ""}
+    <input id="${prefix}-${key}" maxlength="${size}" autocomplete="off"${key === "street" ? " required" : ""}></label>`;
   return `<div class="intake-fields" role="group" aria-label="${party} address">
     ${field("company", party === "Recipient" ? "Company or venue" : "Company", 120, true)}
     <div class="intake-wide">${field("street", "Street address", 160, true)}
@@ -1801,15 +1801,15 @@ async function renderNewOrder() {
           <label>ZIP or postal code <input id="nc-zip"></label><label>Country <input id="nc-country"></label></div>
       </details>
       <details id="intake-sender" open><summary>Sender contact for this order</summary>
-        <div class="intake-fields"><label>Sender name <input id="f-sender" autocomplete="off"></label>
-          <label>Sender phone <input id="f-sender-phone" type="tel"></label>
+        <div class="intake-fields"><label>Sender name (required) <input id="f-sender" autocomplete="off" required></label>
+          <label>Sender phone (required) <input id="f-sender-phone" type="tel" required></label>
           <label>Sender email <input id="f-sender-email" type="email"></label></div>
         ${intakeAddressInputs("f-sender-address", "Sender")}
       </details>
     </section>
     <section class="panel" id="counter-recipient"><h2>Recipient</h2>
-      <div class="intake-fields"><label>Recipient name <input id="f-recipient" autocomplete="off"></label>
-        <label>Recipient phone <input id="f-recipient-phone" type="tel" autocomplete="off"></label>
+      <div class="intake-fields"><label>Recipient name (required) <input id="f-recipient" autocomplete="off" required></label>
+        <label>Recipient phone (required) <input id="f-recipient-phone" type="tel" autocomplete="off" required></label>
         <label>Recipient email <input id="f-recipient-email" type="email"></label></div>
       <div class="bar"><label>Find recipient customer <input id="recipient-search" type="search" placeholder="Name, email or phone" autocomplete="off"></label></div>
       <div id="recipient-results" class="intake-results" aria-live="polite"></div>
@@ -1948,6 +1948,7 @@ async function renderNewOrder() {
     const pickup = mode === "Pickup";
     const wire = mode === "Wire Out";
     $("#counter-recipient").hidden = taken || pickup;
+    for (const id of ["#f-recipient", "#f-recipient-phone", "#f-address-street"]) $(id).required = !taken && !pickup;
     $("#new-order-directions").hidden = wire;
     $("#intake-date").hidden = $("#intake-instructions").hidden = taken;
     $("#intake-date-label").textContent = pickup ? "Pickup date" : "Delivery date";
@@ -2106,7 +2107,13 @@ async function renderNewOrder() {
   };
   for (const id of ["f-occasion", "f-sender", ...intakeAddressFields.map(key => "f-sender-address-" + key), "f-sender-phone", "nc-name", "nc-street",
                     "nc-city", "nc-state", "nc-zip", "nc-country", "nc-phone"]) {
-    document.getElementById(id).addEventListener("input", syncIntakeAcknowledgment);
+    document.getElementById(id).addEventListener("input", () => {
+      syncIntakeAcknowledgment();
+      setOrderSaveDisabled(!orderQuote || savingOrder);
+    });
+  }
+  for (const id of ["f-recipient", "f-recipient-phone", ...intakeAddressFields.map(key => "f-address-" + key)]) {
+    document.getElementById(id).addEventListener("input", () => setOrderSaveDisabled(!orderQuote || savingOrder));
   }
   $("#f-occasion").addEventListener("change", syncIntakeAcknowledgment);
   $("#nc-name").addEventListener("input", () => {
@@ -2604,7 +2611,24 @@ function orderPriceInputs() {
     ...(charge ? {charge_to_house_account: true} : {}),
   };
 }
+function requiredContactIssue() {
+  const sender = {...intakeSenderContact(), address: senderAddressValues().street};
+  for (const [key, label] of [["name", "name"], ["address", "street address"], ["phone", "phone"]]) {
+    if (!sender[key]) return `Enter the sender ${label} before completing the order.`;
+  }
+  const mode = $("#f-fulfillment").value;
+  if (mode !== "Taken" && mode !== "Pickup") {
+    for (const [id, label] of [["f-recipient", "name"], ["f-address-street", "street address"], ["f-recipient-phone", "phone"]]) {
+      if (!document.getElementById(id).value.trim()) return `Enter the recipient ${label} before completing the order.`;
+    }
+    if (mode === "Wire Out" && wireOutIntake?.hasProvider() && $("#f-recipient").value.trim().split(/\s+/).length < 2) {
+      return "Enter the recipient first and last name for Wire Out.";
+    }
+  }
+  return "";
+}
 function setOrderSaveDisabled(disabled) {
+  wireOutIntake?.refresh();
   const employee = $("#intake-employee");
   const pickupIncomplete = $("#f-fulfillment").value === "Pickup" &&
     (!$("#f-ddate").validity.valid || !$("#f-pickup-time").validity.valid);
@@ -2614,6 +2638,7 @@ function setOrderSaveDisabled(disabled) {
     else if (pickupIncomplete) message = "Enter both a pickup date and a pickup time.";
     else if (!$("#p-method").value) message = "Select a payment type before completing the order.";
     else if (houseChargeNeedsBuyer()) message = "Select a buyer account or enter a new buyer’s name.";
+    else if (requiredContactIssue()) message = requiredContactIssue();
     else if ($("#f-fulfillment").value === "Wire Out" && wireOutIntake?.issue()) message = wireOutIntake.issue();
     else if (!deliveryApproved()) {
       message = deliveryPending ? "Calculating delivery mileage…"
@@ -2710,6 +2735,7 @@ function drawItems() {
   taxPreview();
 }
 async function saveOrder(printReceipt) {
+  setOrderSaveDisabled(!orderQuote || savingOrder);
   if (!orderQuote || savingOrder || $("#save-order").disabled) return;
   const status = $("#save-msg");
   const mode = $("#f-fulfillment").value;
@@ -2719,7 +2745,8 @@ async function saveOrder(printReceipt) {
   const employee = $("#intake-employee");
   const recipient = needsRecipient ? $("#f-recipient").value.trim() : "";
   const address = mode === "Delivery" || mode === "Wire Out" ? formattedIntakeAddress(intakeAddressValues("f-address")) : "";
-  const {company: senderCompany, ...senderAddress} = intakeAddressValues("f-sender-address");
+  const sender = intakeSenderContact();
+  const {company: senderCompany, ...senderAddress} = senderAddressValues();
   const body = {
     ...orderPriceInputs(),
     expected_total: orderQuote.grand_total,
@@ -2735,12 +2762,13 @@ async function saveOrder(printReceipt) {
     order_type: `${$("#f-request").value} / ${mode}`,
     delivery_date: taken ? null : $("#f-ddate").value || null,
     ...(pickup ? {pickup_time: $("#f-pickup-time").value} : {}),
-    sender_name: $("#f-sender").value.trim() || null,
-    sender_address: formattedIntakeAddress(senderAddress) || null,
+    sender_name: sender.name,
+    sender_address: formattedIntakeAddress(senderAddress),
     sender_company: senderCompany || null,
-    sender_phone: $("#f-sender-phone").value.trim() || null,
+    sender_phone: sender.phone,
     sender_email: $("#f-sender-email").value.trim() || null,
     recipient_name: recipient || null,
+    recipient_phone: needsRecipient ? $("#f-recipient-phone").value.trim() : null,
     shipping_address: address || null,
     shipping_information: address ? $("#f-address-type").value || null : null,
     delivery_route_quote: deliveryRoute?.token || null,

@@ -55,6 +55,19 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(response.headers["location"], "/")
 
     def post(self, client, path, body, status=200):
+        if path == "/api/orders":
+            # Valid checkout fixtures have contact information. Missing-contact
+            # tests use the raw client so omissions cannot be filled here.
+            from app import order_intake
+            body = dict(body)
+            with self.main.get_db() as db:
+                buyer = db.execute("SELECT * FROM customers WHERE customer_id=?", (body.get("customer_id"),)).fetchone()
+            buyer = dict(buyer) if buyer else (body.get("new_customer") or {})
+            for role in ("sender", "recipient"):
+                parts = order_intake.contact_parts(body, role, buyer, self.main.customer_address(buyer))
+                body.setdefault(role + "_name", parts["name"] or ("Fixture Sender" if role == "sender" else "Fixture Recipient"))
+                body.setdefault("sender_address" if role == "sender" else "shipping_address", parts["address"] or "25 Fixture Road")
+                body.setdefault(role + "_phone", parts["phone"] or "8035550199")
         r = client.post(path, json=body)
         self.assertEqual(r.status_code, status, (path,r.text))
         return r.json()
@@ -2862,7 +2875,7 @@ class LocationTest(unittest.TestCase):
         other = self.post(seller, "/api/orders", {**body, "shipping_address": destination.replace("20", "21")})
         detail = self.get(seller, f"/api/order/{saved['entity_id']}")
         self.assertEqual(detail["shipping_addr_raw"], destination)
-        self.assertEqual(detail["sender_text"], "Example Sender\nSender Company\n" + body["sender_address"])
+        self.assertEqual(detail["sender_text"], "Example Sender\nSender Company\n" + body["sender_address"] + "\n8035550199")
         self.assertEqual(detail["delivery_charge"], 6.5)
         rows = {row["entity_id"]: row for row in self.get(self.owner, "/api/reports/mileage")['rows']}
         self.assertEqual(rows[saved["entity_id"]]["estimated_round_trip_miles"], 2.98)

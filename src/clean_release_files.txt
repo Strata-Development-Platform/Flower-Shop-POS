@@ -87,6 +87,7 @@ app/timeclock_sheet.py
 docs/clean-install.md
 docs/payroll.md
 docs/features.md
+docs/fsn-capabilities.md
 docs/sample-data.md
 docs/terminal-printing.md
 install.py

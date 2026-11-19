@@ -7,14 +7,14 @@ Menu items vary with staff permissions. Select your active location and register
 | Workspace | How to use it |
 | --- | --- |
 | **Today** | Open orders and assignments for the business day. Use the status and delivery summaries to find work that needs attention. |
-| **Search** | Use the search bar or Ctrl+K to find orders by number and text, customers by name or contact information, and products by name or SKU. Administrators can also find internal CMS pages. |
+| **Search** | Use the search bar or Ctrl+K to find orders by number and text, customers by name or contact information, and products by name or SKU. Customer and order results have separate tabs, totals and page controls. Matches include addresses, company names, recipient details and ordered items; access follows staff permissions. |
 | **Orders** | Filter by status, type, channel, employee, designer and dates. Open a ticket to see totals, sender, recipient, materials, payments, print options, notes, and audit information. |
 | **Production** | Review assigned design work and fulfillment dates. Record design notes and mark eligible orders ready. Selling and fulfillment locations are separate fields for orders transferred between shops in the same business. |
 
 ### Take an order
 
 1. Open **Take Order**. Select a delivery, pickup, walk-in/taken, or other offered channel. The channel determines which contact and schedule fields are required.
-2. Search for an existing buyer or create a customer. Sender and recipient are separate. Search saved recipients and venues, or enter street, city, state, ZIP and country manually. Address suggestions require a configured Places key. Pickup omits recipient contact and requires a date and time.
+2. Search for an existing buyer or create a customer. Sender and recipient are separate. Search saved recipients and venues, or enter street, city, state, ZIP and country manually. Address suggestions require a configured Places key. Sender name, street address and phone are required. Delivery and Wire Out also require recipient name, street address and phone. Local orders allow a deliberate one-character placeholder; an enabled wire provider still applies its recipient name, structured-address and phone requirements. Pickup and Taken omit recipient contact; Pickup requires a date and time.
 3. Add catalog products or custom lines with quantity and price. Enter the occasion, card message, instructions, designer, and sympathy acknowledgment when appropriate. Commonly ordered items and shortcuts speed up repeat work.
 4. Review merchandise, discounts, delivery or wire-out charges, tax, tips, and any configured credit-card fee. Manager permission controls discounts and delivery overrides. From an authorized order detail, update a pickup schedule with **Save pickup schedule**.
 5. Choose whether to record a payment, charge an eligible house account on Net 30, or save the supported unpaid workflow. Review the quoted total before saving. When checkout sends an initial receipt, retries reuse the same checkout or print reference.
@@ -187,3 +187,7 @@ Receivables aging uses current verified balances and current payment allocations
 Customer statements show item names and quantities. Account ledgers group invoice and payment rows in separate date/reference/description/charge/payment/current-invoice-balance columns; the header shows the current verified House Account balance. The last column is not a running account balance. The same source document supplies printed PDFs and email copies. Email messages contain readable text and formatted HTML, plus the PDF attachment, using standards-compliant MIME boundaries. Reports open a separate branded print preview identifying date filters and the displayed page; printing does not imply a full multi-page data export.
 
 The top search bar finds literal text contained in customer names, companies, emails, phone numbers and addresses, as well as order references, sender/recipient details, card messages, delivery instructions and active line items. Results can be viewed together or under Customers or Orders, with independent paging. Existing location/role restrictions and exclusions for confirmed FSN rejections and removed orders remain in effect.
+
+### FSN florist eligibility and API coverage
+
+Wire-Out **Choose a florist** displays every unblocked match returned by FSN for the recipient city, state and ZIP and the combined product, delivery and tax amount. There is no local 100-florist cutoff. Address or relay-amount changes require a fresh choice; eligibility is checked again before sending. FSN searches a delivery area, not an exact street, so final availability depends on the provider. See [FSN API capabilities and next steps](fsn-capabilities.md) for the documented functions and remaining opportunities.
