@@ -58,6 +58,8 @@ def text_content(source):
             output.append("\n")
         elif node.tag in {"td", "th"}:
             output.append(" | ")
+        elif node.tag in {"small", "strong"}:
+            output.append(" ")
         elif node.tag == "br":
             output.append("\n")
     walk(main)
@@ -69,9 +71,9 @@ def email_html(source):
     matcher = cssselect2.Matcher()
     css = "\n".join(node.text or "" for node in root.iter("style"))
     # Email clients often remove head styles. Inline the shared typography and tables.
-    css += "\nbody {background:white;margin:0;} .print-sheet {box-shadow:none;min-height:0;}"
+    css += "\nbody {background:white;margin:0;} .print-sheet {box-shadow:none;min-height:0;padding:20px;max-width:760px;}"
     css += "\n.statement-header {height:auto;} .statement-header address {position:static;}"
-    css += "\n.statement-header .document-heading {width:auto;display:block;padding:0;} .mailing-address {margin-top:70pt;}"
+    css += "\n.statement-header .document-heading {width:auto;display:block;padding:0;} .mailing-address {margin-top:20pt;}"
     for rule in tinycss2.parse_stylesheet(css, skip_comments=True, skip_whitespace=True):
         if rule.type != "qualified-rule":
             continue
@@ -114,13 +116,25 @@ def email_html(source):
 
 def set_email_document(message, source, filename, *, plain=None):
     html, images = email_html(source)
-    message.set_content(plain or text_content(source))
-    message.add_alternative(html, subtype="html")
+    introduction = "Please find your document below. A matching PDF is attached for your records."
+    message.set_content(introduction + "\n\n" + (plain or text_content(source)))
+    root = parse(html)
+    body = root.find("body")
+    if body is not None:
+        intro = ET.Element("p", {"style": "margin:16px 20px;color:#344b40;font:14px Arial,sans-serif;line-height:1.5"})
+        intro.text = introduction
+        body.insert(0, intro)
+    message.add_alternative(serialize(root), subtype="html")
     html_part = message.get_body(preferencelist=("html",))
+    digest = hashlib.sha256(source.encode()).hexdigest()[:40]
+    document_cid = "pos-document-" + digest + "@pos"
+    if images:
+        html_part["Content-ID"] = "<" + document_cid + ">"
     for cid, (subtype, data) in images.items():
         html_part.add_related(data, maintype="image", subtype=subtype, cid="<" + cid + ">")
-    digest = hashlib.sha256(source.encode()).hexdigest()
     if images:
+        html_part.set_param("type", "text/html")
+        html_part.set_param("start", "<" + document_cid + ">")
         html_part.set_boundary("pos-related-" + digest)
     message.set_boundary("pos-alternative-" + digest)
     # Generate PDFs only after email preview validation and outside the database write transaction.

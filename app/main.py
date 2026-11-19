@@ -41,7 +41,7 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_payment_type, print_documents, account_documents
+    from . import pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_payment_type, print_documents, account_documents
 else:
     import auth_throttle
     import backup_api
@@ -93,6 +93,7 @@ else:
     import order_payment_type
     import print_documents
     import account_documents
+    import pos_reports
     from request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
 
 APP = Path(__file__).resolve().parent
@@ -4345,12 +4346,12 @@ async def gallery_images_sort(gid: int, request: Request):
 
 
 # ------------------------------------------------------ financial reporting --
-FINANCIAL_REPORTS = {"summary", "daily-sales", "invoices", "by-product", "by-category", "by-item", "by-employee",
+FINANCIAL_REPORTS = pos_reports.REPORTS | {"summary", "daily-sales", "invoices", "by-product", "by-category", "by-item", "by-employee",
                      "house-account", "house-account-activity", "wire-out", "payments", "payment-types", "sales-tax",
                      "reconciliation", "accounts-receivable", "imported-payments", "flagged-for-review", "cancelled-tickets"}
 
 
-def financial_report(name, params):
+def _financial_report(name, params):
     try:
         start, end = financials.date_bounds(params)
     except ValueError as exc:
@@ -4364,6 +4365,11 @@ def financial_report(name, params):
             return imported_payments.report(db, start, end, params) or {
                 "note": "Import a payment-basis report to see dated payment activity."}
         ledger = financials.OrderLedger(db)
+        if name in pos_reports.REPORTS:
+            try:
+                return pos_reports.report(db, ledger, name, params, branch_id())
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 400)
         if name == "payment-types":
             try:
                 return payment_type_report.report(db, ledger, params, branch_id())
@@ -4463,6 +4469,17 @@ def financial_report(name, params):
         report["exports"] = [] if staff.CURRENT.get() and branch_id() is not None else [financials.public_money(check) for check in ledger.export_checks(start, end)]
         report["excluded"] = dict(Counter(row["kind"] for row in rows if not row["included"] or row["kind"] not in {"Invoice", "Credit"}))
         return report
+
+
+def financial_report(name, params):
+    result = _financial_report(name, params)
+    if isinstance(result, dict):
+        with closing(get_db()) as db:
+            settings = read_settings(db, branding=True, location=branch_id())
+        result["print_shop"] = {"name": settings.get("shop_name") or "Flower Shop POS",
+                                "address": " · ".join(filter(None, (settings.get("shop_addr1"), settings.get("shop_addr2")))),
+                                "phone": settings.get("shop_phone") or ""}
+    return result
 
 
 @app.get("/api/reports/{name}")

@@ -5,6 +5,7 @@ from contextlib import closing
 from datetime import datetime
 from email.headerregistry import Address
 from email.message import EmailMessage
+from email import policy
 import hashlib
 import hmac
 import json
@@ -38,7 +39,7 @@ def available(pos, settings):
 
 def customer_message(settings, relay, recipient, subject):
     shop = " ".join((settings.get("shop_name") or "Flower Shop POS").split())
-    message = EmailMessage()
+    message = EmailMessage(policy=policy.SMTP)
     message["From"] = Address(display_name=relay["smtp_from_name"] or shop, addr_spec=relay["smtp_from_address"])
     message["To"] = recipient["email"]
     message["Subject"] = f"{shop} {subject}"

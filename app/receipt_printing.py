@@ -122,16 +122,18 @@ def browser_receipt(settings, *, order=None, activity=None):
             for item in order["items"]:
                 if item.get("voided"):
                     continue
-                rows.append(f"<tr><td>{e(item.get('name'))}</td><td>{e(item.get('qty'))}</td>"
+                rows.append(f"<tr><td>{e(item.get('name'))}</td><td>{(f"{item['qty']:g}" if isinstance(item.get("qty"), (int, float)) else e(item.get("qty")))}</td>"
                             f"<td>{money(item.get('row_total'))}</td></tr>")
             if rows:
-                items = ("<table><thead><tr><th>Product</th><th>Qty</th><th>Price</th></tr></thead>"
+                items = ('<table class="receipt-items"><thead><tr><th>Product</th><th>Qty</th><th>Amount</th></tr></thead>'
                          f"<tbody>{''.join(rows)}</tbody></table>")
             amounts = [("Subtotal", order.get("subtotal")), ("Discount", order.get("pos_discount")),
                        ("Delivery", order.get("delivery_charge")), ("Wire out fee", order.get("wire_out_fee")),
                        ("Credit card fee", order.get("cc_fee")), ("Tax", finance["tax"]), ("Tip", order.get("tips")),
-                       ("Total", finance["invoice_total"]), ("Recorded paid", finance["paid"]),
-                       ("Recorded refund", finance["refund"]), ("Balance due", finance["due"])]
+                       ("Total", finance["invoice_total"]), ("Payments at checkout", finance["paid"]),
+                       ("Money returned", finance["refund"]),
+                       ("Account payments (net)", finance.get("collections") or None),
+                       ("Balance adjustments", finance.get("written_off") or None), ("Balance due", finance["due"])]
     identity = print_contacts.profile_contact(name, order.get("billing_company") if order else None, None)
     info = f"<p>{e(day)}<br>Order #{e(reference)}"
     if identity.postal:
@@ -156,7 +158,10 @@ def browser_receipt(settings, *, order=None, activity=None):
 body {{margin:0; padding:3mm; width:100%; max-width:{width}mm; font:10pt/1.3 Arial,sans-serif; color:#111; overflow-wrap:anywhere}}
 header, h1, p, footer {{text-align:center}} h1 {{font-size:11pt}} .shop-name {{font-weight:bold}}
 .shop-logo {{max-width:85%;max-height:21mm;object-fit:contain}} button {{margin-bottom:3mm}}
-table {{width:100%;border-collapse:collapse;margin:3mm 0}} td, th {{padding:.5mm;text-align:left;vertical-align:top}}
+table {{width:100%;border-collapse:collapse;margin:3mm 0}}
+.receipt-items {{table-layout:fixed}} .receipt-items th:first-child {{width:60%}}
+.receipt-items th:nth-child(2),.receipt-items td:nth-child(2) {{width:13%;white-space:nowrap;text-align:center}}
+.receipt-items th:last-child {{width:27%}} td, th {{padding:.5mm;text-align:left;vertical-align:top}}
 td:last-child,th:last-child {{text-align:right;white-space:nowrap}} thead, .amounts {{border-top:1px dashed #555}}
 .amounts th {{font-weight:normal}} tr {{break-inside:avoid}} @media print {{button {{display:none}}}}
 </style></head><body><button type="button" onclick="window.print()">Print / Save as PDF</button>

@@ -182,18 +182,46 @@ const terminalPrint = (() => {
     });
   }
 
-  function report(target, title) {
-    if (current.mode !== "configured" || !current.printers?.report || !target) {
-      window.print();
-      return;
+  async function report(target, title) {
+    if (!target) return;
+    const configured = current.mode === "configured" && current.printers?.report;
+    const preview = configured ? null : window.open("", "_blank");
+    const content = document.createElement("main");
+    content.className = "print-sheet report-sheet";
+    const header = document.createElement("header");
+    header.className = "masthead";
+    const shop = JSON.parse(target.dataset.printShop || "{}");
+    const imprint = document.createElement("div");
+    imprint.className = "imprint";
+    for (const text of [shop.name || "Flower Shop POS", shop.address, shop.phone].filter(Boolean)) {
+      const line = document.createElement("div"); line.textContent = text; imprint.append(line);
     }
-    const content = document.createElement("div");
     const heading = document.createElement("h1");
     heading.textContent = title;
+    header.append(imprint, heading);
+    const context = document.createElement("p");
+    context.className = "ledger-explanation";
+    context.textContent = target.dataset.printContext || "Displayed report page";
     const copy = target.cloneNode(true);
-    copy.querySelectorAll("button,input,select,form,nav,script,iframe,[hidden]").forEach(element => element.remove());
-    content.append(heading, copy);
-    dispatch({report: content.outerHTML}, () => window.print());
+    copy.querySelectorAll("[data-finance-order],[data-finance-account],[data-invoice-date]").forEach(button => button.replaceWith(document.createTextNode(button.textContent)));
+    copy.querySelectorAll("button,input,select,form,nav,script,iframe,dialog,[hidden]").forEach(element => element.remove());
+    content.append(header, context, copy);
+    const openBrowser = async () => {
+      const page = preview && !preview.closed ? preview : window.open("", "_blank");
+      if (!page) { toast("Allow pop-ups to open the report print preview.", false); return; }
+      try {
+        const response = await fetch("/static/order-print.css");
+        if (!response.ok) throw new Error("Report print styles could not be loaded.");
+        const css = await response.text();
+        page.document.open();
+        page.document.write('<!doctype html><html><head><meta charset="utf-8"><title>POS report</title><style>' + css +
+          '</style></head><body><div class="print-toolbar"><button onclick="window.print()">Print / Save as PDF</button></div>' + content.outerHTML + '</body></html>');
+        page.document.close();
+        page.opener = null;
+      } catch (error) { page.close(); toast(error.message, false); }
+    };
+    if (!configured) return openBrowser();
+    return dispatch({report: content.outerHTML}, openBrowser);
   }
 
   function hasReceipt() {

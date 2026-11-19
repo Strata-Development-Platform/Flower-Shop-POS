@@ -87,7 +87,7 @@ class AccountDocuments:
         eid = entry["entity_id"]
         order = self.report.raw_orders[eid]
         imported = self.imported.get(eid, ())
-        rows = [(event["business_date"], event["kind"], event["method"], financials.cents(event["amount"]))
+        rows = [(event["business_date"], event.get("activity_label", event["kind"]), event["method"], financials.cents(event["amount"]))
                 for event in imported]
         paid = entry["paid"]
         if (entry["kind"] == "Invoice" and paid and not financials.house_tender(order)
@@ -163,14 +163,44 @@ class AccountDocuments:
         settings = pos.read_settings(self.report.db, branding=True)
         contact = print_contacts.profile_contact(self.profile.get("name") or "Customer", self.profile.get("company"),
                                                 pos.customer_address(self.profile), company_first=True)
-        rows = "".join(f'<tr><td>{order_prints.escape(line)}</td></tr>' for line in self.ledger_lines())
+        rows = []
+        for eid, entry in sorted(self.entries.items(), key=lambda pair: (pair[1]["business_date"] or "9999", pair[0])):
+            invoice = self.invoices.get(eid)
+            due = invoice["open_balance"] if invoice else entry["due"]
+            reference = order_prints.escape(entry["increment_id"] or eid)
+            description = "; ".join(order_prints.item_description(item) for item in self.report.ledger.lines[eid]
+                                    if item.get("name") and not item.get("voided"))
+            billing = "House Account" if entry["house"] else "Purchase"
+            rows.append(f'<tr class="ledger-invoice"><td>{order_prints.escape(entry["business_date"] or "Date unavailable")}</td>'
+                f'<td><strong>{reference}</strong><small>{billing}</small></td>'
+                f'<td><strong>{order_prints.escape(entry["kind"])}</strong><small>{order_prints.escape(description)}</small></td>'
+                f'<td class="number">{dollars(entry["invoice_total"])}</td><td class="number">-</td>'
+                f'<td class="number"><strong>{dollars(due)}</strong></td></tr>')
+            for paid_day, kind, method, amount in sorted(self.payment_rows(entry), key=lambda row: row[0] or "9999"):
+                if not amount:
+                    continue
+                charge = dollars(-amount) if amount < 0 else "-"
+                credit = dollars(amount) if amount > 0 else "-"
+                label = kind + (f" ({method})" if method else "")
+                if "confirmation pending" in kind:
+                    label += f" - recorded amount {dollars(abs(amount))}"
+                    charge = credit = "-"
+                rows.append(f'<tr class="ledger-activity"><td>{order_prints.escape(paid_day or "Date unavailable")}</td>'
+                    f'<td>{reference}</td><td>{order_prints.escape(label)}</td><td class="number">{charge}</td>'
+                    f'<td class="number">{credit}</td><td class="number">-</td></tr>')
+        for fee in self.report.late_fees.get(self.key, ()):
+            rows.append(f'<tr><td>{order_prints.escape(fee["business_date"])}</td><td>Account</td><td>Outstanding late fee</td>'
+                        f'<td class="number">{dollars(fee["open_balance"])}</td><td>-</td><td class="number">{dollars(fee["open_balance"])}</td></tr>')
+        table_rows = "".join(rows) or '<tr><td colspan="6">No recorded account activity.</td></tr>'
         balance = dollars(financials.cents(summary["open_balance"]))
         review = ("<p>Historical amounts still under review are excluded from the verified balance.</p>"
                   if summary["current_review_count"] or summary["archive_review_count"] else "")
         content = f'''<header class="masthead"><div class="imprint">{shop_branding.imprint(settings)}</div>
           <div class="document-heading"><h1>Account ledger</h1>{order_prints.details((("As of", day),))}</div></header>
           {order_prints.contact_block("Customer", contact)}
-          <section class="text-block"><h2>Balance</h2><p>Current verified house-account balance: {balance}</p>{review}</section>
-          <table><thead><tr><th>Invoices and recorded payment activity</th></tr></thead>
-          <tbody>{rows or '<tr><td>No recorded account activity.</td></tr>'}</tbody></table>'''
+          <section class="balance-banner"><h2>Current account balance</h2><p>Current verified house-account balance: {balance}</p>{review}</section>
+          <p class="ledger-explanation">Purchase history and payment activity are grouped by invoice. The last column shows each invoice’s current balance, not a running total. Paid purchases are included for your records; only open House Account charges contribute to the account balance above.</p>
+          <table class="ledger-table"><thead><tr><th>Date</th><th>Invoice</th><th>Description / activity</th>
+          <th class="number">Charges / refunds</th><th class="number">Payments / credits</th><th class="number">Invoice balance</th></tr></thead>
+          <tbody>{table_rows}</tbody></table>'''
         return print_documents.printable_html(self.report.db, order_prints.document("Account ledger", "ledger", content))

@@ -505,3 +505,22 @@ test("driver proof requires location permission and rechecks it before submissio
   await get("complete").onsubmit({preventDefault() {}});
   assert.equal(requests.filter(item => item.url.endsWith("/delivered")).length, 1);
 });
+
+
+test("POS report date shortcuts handle week and year boundaries without local timezone drift", () => {
+  const {context} = loadApp();
+  assert.equal(JSON.stringify(context.reportDateRange("yesterday", "2027-01-01")), '{"from":"2026-12-31","to":"2026-12-31"}');
+  assert.equal(JSON.stringify(context.reportDateRange("week", "2027-01-03")), '{"from":"2026-12-28","to":"2027-01-03"}');
+  assert.equal(JSON.stringify(context.reportDateRange("month", "2026-11-18")), '{"from":"2026-11-01","to":"2026-11-18"}');
+  assert.equal(JSON.stringify(context.reportDateRange("year", "2026-11-18")), '{"from":"2026-01-01","to":"2026-11-18"}');
+});
+
+test("standard POS report renders its financial basis and numeric totals", () => {
+  const {context} = loadApp();
+  const html = context.reportBody("pos-summary", {standard_pos: true, title: "POS sales summary",
+    basis: "POS cash uses receipt dates", metrics: [{label: "Money returned", value: 0, kind: "money"}],
+    rows: [], columns: [], total: 0, page: 1, pageSize: 100});
+  assert.match(html, /POS cash uses receipt dates/);
+  assert.match(html, /Money returned/);
+  assert.match(html, /No matching records/);
+});
