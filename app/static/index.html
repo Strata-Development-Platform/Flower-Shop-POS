@@ -73,9 +73,10 @@
         <button id="menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar">☰ <span>Menu</span></button>
         <div class="breadcrumbs" aria-label="Current workspace"><span id="workspace-name">Daily work</span><span aria-hidden="true">/</span><strong id="page-name">Today</strong></div>
         <form id="global-search" class="global-search" role="search">
-          <label class="visually-hidden" for="q">Search orders, customers and products</label>
+          <label class="visually-hidden" for="q">Search customers and orders</label>
           <span class="search-icon" aria-hidden="true"></span>
-          <input id="q" type="search" placeholder="Search POS" autocomplete="off">
+          <input id="q" type="search" placeholder="Search customers &amp; orders" maxlength="120" autocomplete="off">
+          <button type="submit" class="search-submit">Search</button>
           <kbd aria-hidden="true">Ctrl K</kbd>
         </form>
         <div class="workspace-controls">
