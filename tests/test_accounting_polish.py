@@ -30,10 +30,14 @@ class AccountingPolishTest(unittest.TestCase):
     def test_unpaid_archive_refunds_and_rejected_orders_do_not_inflate_cash_totals(self):
         unpaid = self.order()
         rejected = self.order()
+        header_only = self.order()
         with closing(self.main.get_rw()) as db, db:
             db.execute("UPDATE orders SET source='archive',total_paid=0,total_refunded=21.4 WHERE entity_id=?", (unpaid,))
             db.execute("UPDATE orders SET detail_status='Rejected',total_paid=0,total_refunded=21.4 WHERE entity_id=?", (rejected,))
+            db.execute("UPDATE orders SET source='archive',total_paid=21.4,total_refunded=21.4 WHERE entity_id=?", (header_only,))
             ledger = financials.OrderLedger(db)
+            self.assertEqual(ledger.entries[header_only]["refund"], 0)
+            self.assertEqual(ledger.entries[header_only]["reported_refund"], 2140)
             self.assertEqual(ledger.entries[unpaid]["reported_refund"], 2140)
             self.assertEqual(ledger.entries[unpaid]["refund"], 0)
             self.assertIn("Reported refund needs proof of money returned", ledger.entries[unpaid]["flags"])

@@ -449,7 +449,8 @@ class OrderLedger:
         reported_refund = refund
         # A negative invoice, cancellation or house-account reversal does not prove money was returned.
         if refund and order["source"] != "clone" and kind != "Cancelled" and (
-                paid is None or paid < refund or house_tender(order)):
+                paid is None or paid < refund or tender_paid is None or tender_paid < refund
+                or payment_conflict or is_house(order)):
             flags.append("Reported refund needs proof of money returned")
             refund = 0
         if refund and (paid is None or refund > paid):
