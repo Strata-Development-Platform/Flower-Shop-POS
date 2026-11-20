@@ -4,7 +4,7 @@ const test = require("node:test");
 const vm = require("node:vm");
 const source = readFileSync("app/static/phone-app.js", "utf8");
 
-function app({iphone = false, installed = false, permission = "default", subscribed = false} = {}) {
+function app({iphone = false, installed = false, permission = "default", subscribed = false, userAgent, platform, maxTouchPoints, userAgentData} = {}) {
   const nodes = new Map(), listeners = new Map(), calls = [];
   let existing = subscribed ? {toJSON: () => ({endpoint: "fixture"}), unsubscribe: async () => { existing = null; }} : null;
   const node = id => {
@@ -22,7 +22,7 @@ function app({iphone = false, installed = false, permission = "default", subscri
   const notification = {permission, async requestPermission() { calls.push("permission"); return this.permission; }};
   const context = vm.createContext({
     document: {getElementById: node},
-    navigator: {userAgent: iphone ? "iPhone" : "Android", serviceWorker: {
+    navigator: {userAgent: userAgent ?? (iphone ? "iPhone" : "Android"), platform, maxTouchPoints, userAgentData, serviceWorker: {
       register: async (url, options) => { calls.push({register: url, options}); return registration; },
       ready: Promise.resolve(registration),
     }},
@@ -30,7 +30,7 @@ function app({iphone = false, installed = false, permission = "default", subscri
       matchMedia: () => ({matches: installed}), addEventListener: (name, fn) => listeners.set(name, fn), location: {search: ""}},
     Notification: notification, URLSearchParams, atob: value => Buffer.from(value, "base64").toString("binary"),
     permissions: () => true, mayOpen: () => true,
-    jget: async () => ({public_key: "BGE", subscribed}),
+    jget: async path => { calls.push({get: path}); return {public_key: "BGE", subscribed}; },
     jpost: async (path, body, method) => { calls.push({path, body, method}); return {ok: true}; },
   });
   vm.runInContext(source, context);
@@ -107,4 +107,35 @@ test("service worker displays push and opens only same-origin notification links
   assert.equal(opened[0], "https://pos.example.test/?notification=fsn");
   click("https://evil.example/");
   assert.equal(opened.length, 1);
+});
+
+
+test("phone notifications stay hidden on desktop browsers including touch laptops and installed desktops", async () => {
+  for (const browser of [
+    {userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130 Safari/537.36", maxTouchPoints: 10},
+    {userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605", platform: "MacIntel", maxTouchPoints: 0},
+    {userAgent: "Mozilla/5.0 (X11; Linux x86_64) Firefox/130"},
+    {userAgent: "Desktop Chrome", userAgentData: {mobile: false}, installed: true},
+  ]) {
+    const page = app(browser);
+    await page.start();
+    assert.equal(page.node("phone-notifications").hidden, true);
+    assert.equal(page.calls.some(call => call.get === "/api/phone-notifications"), false);
+    assert.equal(page.calls.includes("permission"), false);
+    assert.equal(typeof page.node("install-pos").onclick, "function");
+  }
+});
+
+test("phone notification controls appear on Android iPhone and iPad mobile browsers", async () => {
+  for (const browser of [
+    {userAgent: "Mozilla/5.0 (Linux; Android 16) Chrome/130 Mobile Safari/537.36"},
+    {iphone: true},
+    {userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605", platform: "MacIntel", maxTouchPoints: 5},
+    {userAgent: "Reduced browser agent", userAgentData: {mobile: true}},
+  ]) {
+    const page = app(browser);
+    await page.start();
+    assert.equal(page.node("phone-notifications").hidden, false);
+    assert.equal(page.calls.includes("permission"), false);
+  }
 });

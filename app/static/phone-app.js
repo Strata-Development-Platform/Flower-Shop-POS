@@ -6,6 +6,7 @@ const phoneApp = (() => {
   const node = id => document.getElementById(id);
   const standalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
   const apple = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1;
+  const mobile = () => apple() || navigator.userAgentData?.mobile === true || /Android|iPhone|iPad|iPod|Mobile|IEMobile|Opera Mini/i.test(navigator.userAgent);
   const status = message => { node("phone-notification-status").textContent = message; };
   const installed = () => { node("install-pos").hidden = Boolean(standalone()); };
 
@@ -77,6 +78,7 @@ const phoneApp = (() => {
   }
 
   async function start() {
+    node("phone-notifications").hidden = true;
     const notification = new URLSearchParams(window.location.search);
     if (notification.get("notification") === "fsn" && mayOpen("fsn-orders")) show("fsn-orders");
     if (notification.get("notification") === "order" && mayOpen("orders") && /^\d+$/.test(notification.get("order_id") || "")) {
@@ -90,7 +92,7 @@ const phoneApp = (() => {
         registration = await navigator.serviceWorker.register("/pos-sw.js", {scope: "/", updateViaCache: "none"});
       } catch { /* Home Screen instructions remain available. */ }
     }
-    if (!permissions("sell")) return;
+    if (!mobile() || !permissions("sell")) return;
     node("phone-notifications").hidden = false;
     enabled(false);
     if (apple() && !standalone()) {
