@@ -1129,6 +1129,10 @@ test('sender details replace the redundant form, require match review and invali
   results.children.find(child => child.textContent.includes('Same phone')).onclick();
   assert.equal(context.picked.customer_id, 90);
   assert.equal(section.customerMatches.issue(), '');
+  let refreshed = false;
+  context.setOrderSaveDisabled = () => { refreshed = true; };
+  section.customerMatches.reset();
+  assert.equal(refreshed, true, 'selecting an account through any lookup immediately refreshes checkout');
 });
 
 test('sender match requests ignore stale responses and require retry after lookup failure', async () => {

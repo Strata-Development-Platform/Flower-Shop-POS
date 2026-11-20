@@ -2270,7 +2270,7 @@ function bindSenderCustomerMatches() {
       return "";
     },
     token() { return accepted === fingerprint() ? review?.review_token : null; },
-    reset() { ++revision; clearTimeout(timer); pending?.abort(); checking = failure = false; review = accepted = null; results.replaceChildren(); },
+    reset() { ++revision; clearTimeout(timer); pending?.abort(); checking = failure = false; review = accepted = null; results.replaceChildren(); update(); },
     refresh() {
       controller.reset();
       if (cust || !Object.values(senderCustomerProfile()).some(Boolean)) { update(); return; }
