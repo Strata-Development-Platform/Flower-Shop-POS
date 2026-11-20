@@ -283,6 +283,41 @@ class FinanceTest(unittest.TestCase):
         self.assertEqual([row["entity_id"] for row in ledger.selection("2026-11-11", "2026-11-11")], [1])
         self.assertEqual([row["entity_id"] for row in ledger.selection("2026-11-12", "2026-11-12")], [2])
 
+    def test_open_house_accounts_return_every_account_and_sort_by_numeric_balance_or_name(self):
+        for index in range(300):
+            cid = index + 10
+            self.db.execute("INSERT INTO customers(customer_id,name,email) VALUES(?,?,?)",
+                            (cid, f"Account {299-index:03}", f"account{index}@example.test"))
+            self.order(cid, customer_id=cid, source="clone", total_paid=0, tax=0,
+                       grand_total=(index + 1) / 100, house_account_due_date="2026-12-11")
+        report = receivables.Receivables(self.db, financials.OrderLedger(self.db))
+        results = report.report({"page": 9, "pageSize": 1})
+        self.assertEqual((results["total"], len(results["rows"]), results["page"]), (300, 300, 1))
+        self.assertTrue(results["all_accounts"])
+        self.assertEqual([row["open_balance"] for row in results["rows"]], sorted(
+            (row["open_balance"] for row in results["rows"]), reverse=True))
+        lowest = report.report({"sort": "open_balance", "dir": "ASC"})
+        self.assertEqual((lowest["rows"][0]["open_balance"], lowest["rows"][-1]["open_balance"]), (.01, 3))
+        for direction in ("ASC", "DESC"):
+            by_name = report.report({"sort": "name", "dir": direction})
+            names = [row["name"] for row in by_name["rows"]]
+            self.assertEqual(names, sorted(names, key=str.casefold, reverse=direction == "DESC"))
+        filtered = report.report({"q": "Account 02", "sort": "name", "dir": "ASC"})
+        self.assertEqual(len(filtered["rows"]), 10)
+        self.assertTrue(all("Account 02" in row["name"] for row in filtered["rows"]))
+        self.assertAlmostEqual(results["open_balance"], sum(row["open_balance"] for row in results["rows"]))
+
+    def test_search_order_references_resolve_merged_and_explicitly_linked_buyers(self):
+        self.order(1, customer_id=1)
+        self.order(2, customer_id=3)
+        self.order(3, customer_id=None, customer_email="guest@example.test")
+        customer_accounts.merge(self.db, 1, 3)
+        customer_accounts.link_order(self.db, 3, 1)
+        rows = [{"entity_id": eid} for eid in (1, 2, 3)]
+        customer_accounts.add_order_account_links(self.db, rows)
+        self.assertEqual([row["customer_account_key"] for row in rows], ["customer:1"] * 3)
+        self.assertTrue(all(row["customer_account_name"] == "Sample Buyer" for row in rows))
+
     def test_receivables_separate_open_balances_from_ambiguous_archive_tender(self):
         self.order(1, increment_id="1001-HA", source="clone", total_paid=35)
         self.order(2, payment_method_print="House Account", total_paid=100)
@@ -294,6 +329,8 @@ class FinanceTest(unittest.TestCase):
         report = receivables.Receivables(self.db, financials.OrderLedger(self.db))
         self.assertEqual(report.report({})["open_balance"], 65)
         self.assertEqual([r["entity_id"] for r in report.report({"view": "review"})["rows"]], [7, 6, 3, 2])
+        review_page = report.report({"view": "review", "page": 2, "pageSize": 1})
+        self.assertEqual((review_page["page"], len(review_page["rows"])), (2, 1))
         self.assertEqual([r["entity_id"] for r in report.statement("customer:1")], [1])
 
     def test_verified_receivable_survives_reload_and_reopens_on_new_evidence(self):

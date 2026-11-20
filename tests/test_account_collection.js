@@ -1,0 +1,120 @@
+const assert = require("node:assert/strict");
+const {readFileSync} = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const source = readFileSync(path.join(__dirname, "../app/static/staff.js"), "utf8");
+const tick = () => new Promise(setImmediate);
+const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => {resolve = yes; reject = no;}); return {promise, resolve, reject}; };
+function app(extra = {}) {
+  const context = vm.createContext({money: value => "$" + Number(value).toFixed(2),
+    esc: value => String(value ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[c])), ...extra});
+  vm.runInContext(source, context);
+  return context;
+}
+function card(method = "cash") {
+  const handlers = {};
+  const form = {isConnected:true, elements:{method:{value:method, addEventListener(name, handler) {handlers[name] = handler;}}}};
+  const total = {hidden:true, textContent:"", innerHTML:"", replaceChildren() {this.innerHTML = this.textContent = "";}};
+  return {form, total, change: value => {form.elements.method.value = value; return handlers.change();}};
+}
+
+test("choosing credit shows the authoritative full card total including fee tax before review", async () => {
+  const calls = [], ui = card();
+  const context = app({jpost:async (url, body) => {calls.push({url, body}); return {cents:10000, fee_cents:300, fee_tax_cents:21, total_cents:10321};}});
+  context.bindCollectionCardTotal(ui.form, ui.total, "/api/collections/accounts/10", 100, false);
+  assert.equal(calls.length, 0);
+  await ui.change("credit_card");
+  assert.equal(ui.total.hidden, false);
+  assert.match(ui.total.innerHTML, /Total due for credit-card payment <strong>\$103\.21/);
+  assert.match(ui.total.innerHTML, /Invoice balance \$100\.00 \+ card fee \$3\.00 \+ tax on fee \$0\.21/);
+  assert.equal(calls[0].url, "/api/collections/accounts/10/quote");
+  assert.equal(calls[0].body.amount, "100.00");
+  assert.match(ui.total.innerHTML, /partial payment/);
+  await ui.change("check");
+  assert.equal(ui.total.hidden, true);
+  assert.equal(ui.total.innerHTML, "");
+});
+
+test("disabled card fees and non-payable account charges have explicit totals", async () => {
+  const ui = card("credit_card"), context = app({jpost:async () => ({cents:2500,fee_cents:0,fee_tax_cents:0,total_cents:2500})});
+  context.bindCollectionCardTotal(ui.form, ui.total, "/api/collections/accounts/10", 25, true);
+  await tick();
+  assert.match(ui.total.innerHTML, /Credit-card total for payable invoices <strong>\$25\.00/);
+  assert.match(ui.total.innerHTML, /card fee \$0\.00/);
+  assert.doesNotMatch(ui.total.innerHTML, /tax on fee/);
+});
+
+test("late card quotes cannot overwrite a new payment method or a replacement account", async () => {
+  const pending = [], ui = card();
+  const context = app({jpost:() => {const d = deferred(); pending.push(d); return d.promise;}});
+  context.bindCollectionCardTotal(ui.form, ui.total, "/api/collections/accounts/10", 25, false);
+  const first = ui.change("credit_card");
+  await ui.change("cash");
+  pending[0].resolve({cents:2500,fee_cents:75,total_cents:2575});
+  await first;
+  assert.equal(ui.total.hidden, true);
+  assert.equal(ui.total.innerHTML, "");
+  const second = ui.change("credit_card");
+  ui.form.isConnected = false;
+  pending[1].resolve({cents:2500,fee_cents:75,total_cents:2575});
+  await second;
+  assert.equal(ui.total.innerHTML, "");
+});
+
+test("a failed fee quote shows unavailable instead of presenting a fee-free total", async () => {
+  const ui = card("credit_card"), context = app({jpost:async () => {throw Error("Invoice tax is unverified");}});
+  context.bindCollectionCardTotal(ui.form, ui.total, "/api/collections/accounts/10", 25, false);
+  await tick();
+  assert.equal(ui.total.hidden, false);
+  assert.match(ui.total.textContent, /Credit-card total unavailable: Invoice tax is unverified/);
+});
+
+function disclosure() {
+  const retry = {};
+  const content = {textContent:"", innerHTML:"", querySelector:() => retry};
+  const panel = {open:false, isConnected:true, dataset:{accountInvoice:"42"}, querySelector:() => content};
+  return {panel, content, retry, container:{querySelectorAll:() => [panel]}};
+}
+test("invoice details load only on expansion, retry failures, and cache successful results", async () => {
+  const ui = disclosure(), calls = [];
+  const context = app({jget:async url => {calls.push(url); if(calls.length === 1) throw Error("Try again");
+    return {recipient:"Jordan",items:[],totals:{invoice_total:25,open_balance:25}};}});
+  context.bindCollectionInvoiceDetails(ui.container, "guest:abc");
+  assert.equal(calls.length, 0);
+  ui.panel.open = true;
+  await ui.panel.ontoggle();
+  assert.match(ui.content.innerHTML, /Retry invoice details/);
+  await ui.retry.onclick();
+  assert.equal(calls[1], "/api/collections/accounts/guest%3Aabc/invoices/42");
+  assert.match(ui.content.innerHTML, /Jordan/);
+  ui.panel.open = false; await ui.panel.ontoggle();
+  ui.panel.open = true; await ui.panel.ontoggle();
+  assert.equal(calls.length, 2);
+});
+
+test("invoice results cannot populate a disconnected customer account", async () => {
+  const ui = disclosure(), pending = deferred(), context = app({jget:() => pending.promise});
+  context.bindCollectionInvoiceDetails(ui.container, 10);
+  ui.panel.open = true;
+  const loading = ui.panel.ontoggle();
+  ui.panel.isConnected = false;
+  pending.resolve({recipient:"Previous account",items:[],totals:{}});
+  await loading;
+  assert.equal(ui.content.innerHTML, "");
+});
+
+test("invoice expansion escapes recipient and items and distinguishes missing costs from zero", () => {
+  const context = app();
+  const html = context.collectionInvoiceDetailsMarkup({recipient:"Jordan <script>",
+    items:[{name:"Roses <large>", variant:"Red & white", qty:2, price:20, discount:0, tax:null, row_total:null}],
+    totals:{tax:null, invoice_total:40, open_balance:30, collected:10}});
+  assert.match(html, /Jordan &lt;script&gt;/);
+  assert.match(html, /Roses &lt;large&gt;/);
+  assert.match(html, /Red &amp; white/);
+  assert.match(html, /\$0\.00/);
+  assert.match(html, /Not recorded/);
+  assert.match(html, /Account payments collected/);
+  assert.doesNotMatch(html, /NaN|<script>/);
+});

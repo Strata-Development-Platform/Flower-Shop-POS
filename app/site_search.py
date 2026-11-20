@@ -112,4 +112,6 @@ def search(pos, query, params):
             substr(coalesce(o.recipient_text,'') || ' ' || coalesce(o.card_message,''),1,200) AS snippet
             FROM orders o WHERE ''' + clause + ' ORDER BY o.created_at DESC,o.entity_id DESC LIMIT ? OFFSET ?',
             (*args, PAGE_SIZE, (order_page - 1) * PAGE_SIZE))]
+        if user.allows('account_history'):
+            customer_accounts.add_order_account_links(db, result['orders'])
     return result

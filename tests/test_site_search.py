@@ -40,6 +40,10 @@ class SiteSearchTest(unittest.TestCase):
         result = self.search('violet')
         self.assertIn('Midnight Violet Bouquet', result['orders'][0]['items_summary'])
         self.assertEqual(result['customers'], [])
+        customer_id = self.owner.get(f'/api/order/{eid}').json()['customer_id']
+        self.assertEqual(result['orders'][0]['customer_account_key'], f'customer:{customer_id}')
+        order_row = next(row for row in self.owner.get('/api/orders', params={'q': 'Avery'}).json()['rows'] if row['entity_id'] == eid)
+        self.assertEqual(order_row['customer_account_key'], f'customer:{customer_id}')
 
     def test_percent_underscore_and_quotes_are_literal_search_text(self):
         marked = self.order(new_customer={'name': '100% Flowers', 'street': 'Unit_A Road'})
@@ -63,6 +67,7 @@ class SiteSearchTest(unittest.TestCase):
         result = self.search('Legacy Cedar')
         self.assertEqual([row['customer_id'] for row in result['customers']], [primary_id])
         self.assertTrue({duplicate, primary_order, guest} <= {row['entity_id'] for row in result['orders']})
+        self.assertTrue(all(row['customer_account_key'] == f'customer:{primary_id}' for row in result['orders']))
 
     def test_paging_has_independent_counts_and_stable_order(self):
         with closing(self.main.get_rw()) as db, db:

@@ -688,6 +688,36 @@ def register_collections(app, pos, data, user, audit):
             return denied
         return await run_in_threadpool(account_open_invoices, customer_id)
 
+    def account_invoice_details(customer_id, eid):
+        with closing(pos.get_db()) as con, con:
+            con.execute("BEGIN")
+            account = account_invoices(con, customer_id)
+            if not account:
+                return error("Customer account not found.", 404)
+            report, _, invoices, _ = account
+            invoice = next((row for row in invoices if row["entity_id"] == eid), None)
+            if invoice is None:
+                return error("Open invoice not found for this account.", 404)
+            order = report.raw_orders[eid]
+            recipient = print_contacts.order_contact(order, "recipient")
+            items = [dict(row) for row in con.execute(
+                "SELECT name,variant,qty,price,subtotal,discount,tax,row_total FROM order_items "
+                "WHERE entity_id=? AND coalesce(voided,0)=0 ORDER BY line_no,id", (eid,))]
+            amounts = ("tax", "invoice_total", "collected", "written_off", "open_balance")
+            totals = {key: invoice.get(key) for key in amounts}
+            totals.update({key: financials.cents(order.get(source)) for key, source in (
+                ("subtotal", "subtotal"), ("discount", "pos_discount"), ("delivery_charge", "delivery_charge"),
+                ("wire_out_fee", "wire_out_fee"), ("cc_fee", "cc_fee"), ("tips", "tips"))})
+            return {"entity_id": eid, "increment_id": invoice["increment_id"],
+                    "recipient": "\n".join(recipient.postal), "items": items,
+                    "totals": financials.public_money(totals)}
+
+    @app.get("/api/collections/accounts/{customer_id}/invoices/{invoice_id}")
+    async def collection_account_invoice_details(customer_id: str, invoice_id: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(account_invoice_details, customer_id, invoice_id)
+
     def account_payment_inputs(body):
         method = payment_types.tender_code(body.get("method"))
         if not method:

@@ -8,6 +8,71 @@ const source = readFileSync(path.join(__dirname, "../app/static/app.js"), "utf8"
 const shell = readFileSync(path.join(__dirname, "../app/static/index.html"), "utf8");
 const wireSource = readFileSync(path.join(__dirname, "../app/static/fsn-orders.js"), "utf8");
 
+test("history rows open their own invoice and keep embedded actions and text selection separate", () => {
+  const {context} = loadApp();
+  let clicked = 0, selected = "";
+  const row = {classList:{add: value => assert.equal(value, "invoice-history-row")}};
+  const button = {closest: selector => selector === "tr" ? row : null, click: () => clicked++};
+  const container = {querySelectorAll: selector => {assert.equal(selector, "[data-finance-order]"); return [button];}};
+  context.document.getSelection = () => ({toString: () => selected});
+  context.bindInvoiceHistoryRows(container);
+  row.onclick({target:{closest: () => null}});
+  assert.equal(clicked, 1);
+  row.onclick({target:{closest: () => ({tagName:"BUTTON"})}});
+  assert.equal(clicked, 1);
+  selected = "Copy invoice details";
+  row.onclick({target:{closest: () => null}});
+  assert.equal(clicked, 1);
+});
+
+test("history invoice links honor order access and the active selling location", () => {
+  const {context} = loadApp();
+  context.permissions = () => true;
+  context.activeStaff = {location:1,admin:true};
+  assert.equal(context.canOpenHistoryInvoice({entity_id:7,selling_location_id:1}), true);
+  assert.equal(context.canOpenHistoryInvoice({entity_id:7,selling_location_id:2}), false);
+  assert.equal(context.canOpenHistoryInvoice({entity_id:null,selling_location_id:1}), false);
+  context.activeStaff.location = null;
+  assert.equal(context.canOpenHistoryInvoice({entity_id:7,selling_location_id:2}), true);
+  context.permissions = () => false;
+  assert.equal(context.canOpenHistoryInvoice({entity_id:7,selling_location_id:2}), false);
+});
+
+test("open house-account report displays the complete list without pagination controls", () => {
+  const {context} = loadApp();
+  context.activeStaff = {location:1};
+  context.permissions = () => true;
+  context.financeMoney = value => "$" + value;
+  context.metric = (label, value) => `<div>${label} ${value}</div>`;
+  context.financeTable = rows => `<table>${rows.length} accounts</table>`;
+  context.financePager = () => {throw Error("Open account list must not paginate");};
+  const html = context.reportBody("accounts-receivable", {rows:Array.from({length:300}, () => ({})),
+    total:300, open_accounts:300, open_invoices:300, open_balance:1000});
+  assert.match(html, /Showing all 300 matching accounts/);
+  assert.match(html, /<table>300 accounts<\/table>/);
+  assert.doesNotMatch(html, /data-finance-page/);
+});
+
+test("customer references in order search open their resolved account without opening the order", () => {
+  const {context} = loadApp();
+  const row = {customer_name:"Former <Buyer>",customer_account_key:"customer:7"};
+  assert.match(context.searchCustomerReference(row), /data-record-customer="customer:7"/);
+  assert.match(context.searchCustomerReference(row), /Former &lt;Buyer&gt;/);
+  let stopped = false, opened;
+  const button = {dataset:{recordCustomer:"customer:7"}};
+  const back = () => {};
+  context.renderCustomerDetail = (key, page, goBack) => {opened = {key,page,goBack};};
+  context.bindSearchCustomerReferences({querySelectorAll: () => [button]}, back);
+  button.onclick({stopPropagation: () => {stopped = true;}});
+  assert.equal(stopped,true);
+  assert.equal(opened.key,"customer:7");
+  assert.equal(opened.page,1);
+  assert.equal(opened.goBack,back);
+  assert.doesNotMatch(context.searchCustomerReference({customer_name:"Unlinked Guest"}), /data-record-customer/);
+  context.mayOpen = () => false;
+  assert.doesNotMatch(context.searchCustomerReference(row), /data-record-customer/);
+});
+
 function loadApp() {
   const view = {innerHTML: "", focus() {}, querySelectorAll: () => []};
   const control = {addEventListener() {}};

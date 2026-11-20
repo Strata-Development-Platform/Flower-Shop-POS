@@ -664,6 +664,42 @@ class LocationTest(unittest.TestCase):
         direct = self.get(collector, "/api/collections/lookup?reference=" + first["increment_id"])
         self.assertEqual(direct["open_balance"], 0)
 
+    def test_collection_invoice_expansion_shows_recipient_costs_and_enforces_account_scope(self):
+        collector, _, _ = self.add_staff("detail-collector", [(self.branch, "collect")])
+        sales, _, _ = self.add_staff("detail-sales", [(1, "sales")])
+        body = {"items": [{"name": "Roses <large>", "qty": 2, "price": "20"},
+                          {"name": "Card", "price": "5"}], "delivery_charge": "0",
+                "order_type": "Phone / Delivery", "charge_to_house_account": True,
+                "recipient_name": "Jordan Example", "shipping_address": "42 Recipient Lane",
+                "recipient_phone": "8035550199", "new_customer": {"name": "Invoice Buyer"}}
+        created = self.post(self.owner, "/api/orders", body)
+        eid = created["entity_id"]
+        order = self.get(self.owner, f"/api/order/{eid}")
+        account_id = order["customer_id"]
+        endpoint = f"/api/collections/accounts/{account_id}/invoices/{eid}"
+        result = self.get(collector, endpoint)
+        self.assertIn("Jordan Example", result["recipient"])
+        self.assertIn("42 Recipient Lane", result["recipient"])
+        self.assertEqual([row["name"] for row in result["items"]], ["Roses <large>", "Card"])
+        self.assertEqual((result["items"][0]["qty"], result["items"][0]["price"]), (2, 20))
+        self.assertEqual(result["items"][0]["row_total"], order["items"][0]["row_total"])
+        self.assertEqual(result["totals"]["invoice_total"], order["financial"]["invoice_total"])
+        self.assertEqual(result["totals"]["open_balance"], order["financial"]["due"])
+        self.assertNotIn("billing_addr_raw", result)
+        self.get(sales, endpoint, 403)
+        self.assertEqual(self.client().get(endpoint).status_code, 303)
+        other = self.post(self.owner, "/api/orders", {**body, "new_customer": {"name": "Other Buyer"}})
+        other_id = self.get(self.owner, f"/api/order/{other['entity_id']}")["customer_id"]
+        self.get(collector, f"/api/collections/accounts/{other_id}/invoices/{eid}", 404)
+        with self.main.get_rw() as con:
+            con.execute("UPDATE order_items SET price=NULL,row_total=NULL WHERE entity_id=? AND line_no=1", (eid,))
+        missing = self.get(collector, endpoint)
+        self.assertIsNone(missing["items"][0]["price"])
+        self.assertIsNone(missing["items"][0]["row_total"])
+        self.post(self.owner, f"/api/collections/{eid}", {"method": "cash", "amount": result["totals"]["open_balance"],
+                                                       "request_key": "invoice-expansion-paid"})
+        self.get(collector, endpoint, 404)
+
     def test_regular_staff_collects_account_payment_oldest_first_with_configured_fee(self):
         collector, _, _ = self.add_staff("account-collector", [(1, "sales"), (1, "collect")])
         sales, _, _ = self.add_staff("account-sales", [(1, "sales")])

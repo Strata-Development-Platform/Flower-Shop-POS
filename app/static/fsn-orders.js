@@ -337,7 +337,7 @@ function renderFsnFlorists() {
   };
 }
 
-async function renderFsnHistory() {
+async function renderFsnHistory(restore = {}) {
   $("#view").innerHTML = `${pageHeading("FSN order history")}
     <section class="panel"><form id="fsn-history-search" class="bar">
       <label>Find an order <input name="q" type="search" maxlength="120" placeholder="FSN #, POS ticket, sender or recipient"></label>
@@ -348,7 +348,8 @@ async function renderFsnHistory() {
         <button type="button" id="fsn-history-next">Next</button></div></section>`;
   const form = $("#fsn-history-search"), status = $("#fsn-history-status"), results = $("#fsn-history-results");
   const previous = $("#fsn-history-prev"), next = $("#fsn-history-next"), pages = $("#fsn-history-pages");
-  let query = "", page = 1, request = 0;
+  let query = restore.query || "", page = restore.page || 1, request = 0;
+  form.elements.q.value = query;
 
   async function load() {
     const revision = ++request;
@@ -377,8 +378,13 @@ async function renderFsnHistory() {
               ${row.reason ? `<div class="fsn-multiline">${esc(row.reason)}</div>` : ""}</td>` : `<td>${esc(status || "—")}</td>`}</tr>`;
         }).join(""));
         for (const link of results.querySelectorAll("[data-fsn-history-order]")) {
-          link.onclick = () => openOrder(Number(link.dataset.fsnHistoryOrder));
+          link.onclick = () => openOrder(Number(link.dataset.fsnHistoryOrder), () => {
+            setWorkspace("fsn-history");
+            return renderFsnHistory({query, page});
+          })
+            .catch(error => toast(error.message, false));
         }
+        bindInvoiceHistoryRows(results, "[data-fsn-history-order]");
       }
       $("#fsn-history-page").textContent = "Page " + data.page;
       previous.disabled = data.page <= 1;

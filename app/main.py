@@ -837,6 +837,8 @@ def order_list(p):
             sql + f" ORDER BY {sort} {direction} NULLS LAST, entity_id DESC LIMIT ? OFFSET ?", (*args, size, offset))]
         user = staff.CURRENT.get()
         column_preferences = staff.order_columns_view(con, user.id if user else None)
+        if user and user.allows("account_history"):
+            customer_accounts.add_order_account_links(con, rows)
         states = wire_out.list_states(con, [row["entity_id"] for row in rows])
         for row in rows:
             row["wire_out_status"] = states.get(row["entity_id"])

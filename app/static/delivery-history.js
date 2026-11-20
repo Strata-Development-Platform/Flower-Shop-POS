@@ -10,7 +10,7 @@ function historyProofLinks(row) {
   ).join(" · ");
 }
 
-async function renderDeliveryHistory() {
+async function renderDeliveryHistory(restore = {}) {
   const admin = activeStaff.admin;
   $("#view").innerHTML = `
     ${pageHeading("Delivery Log", "", admin ? '<button type="button" id="history-create">Log paper-ticket delivery</button>' :
@@ -32,7 +32,11 @@ async function renderDeliveryHistory() {
   const filters = $("#history-filters"), body = $("#history-rows");
   const previous = $("#history-previous"), next = $("#history-next");
   const pages = $("#history-pages");
-  let page = 1, request = 0, today = "";
+  let page = restore.page || 1, request = 0, today = "";
+  filters.elements.date.value = restore.date || "";
+  filters.elements.scope.value = restore.scope || "day";
+  filters.elements.q.value = restore.q || "";
+  filters.elements.date.disabled = filters.elements.scope.value === "unlinked";
   let rows = [];
   const load = async () => {
     const version = ++request;
@@ -53,7 +57,8 @@ async function renderDeliveryHistory() {
             const order = row.increment_id ? "Order #" + row.increment_id : "";
             const ticket = row.source === "paper" ? "Paper ticket" + (row.ticket_reference ? " " + row.ticket_reference : "") : "";
             return `<tr>
-              <td><strong>${esc(order || ticket || "POS order")}</strong>
+              <td>${canOpenHistoryInvoice(row) ? `<button type="button" class="text-button" data-delivery-history-invoice="${row.entity_id}">${esc(order || "Open invoice")}</button>`
+                : `<strong>${esc(order || ticket || "POS order")}</strong>`}
                 ${ticket ? `<div class="sub">${esc(order ? ticket : "Unlinked")}</div>` : ""}
                 <div class="sub">${esc(row.location_name)}</div></td>
               <td>${esc(row.destination || "—")}
@@ -68,6 +73,15 @@ async function renderDeliveryHistory() {
               </div></td>` : ""}</tr>`;
           }).join("")}</tbody>
         </table></div>`;
+      for (const button of body.querySelectorAll("[data-delivery-history-invoice]")) {
+        button.onclick = () => openOrder(button.dataset.deliveryHistoryInvoice, () => {
+          setWorkspace("delivery-history");
+          return renderDeliveryHistory({page, date: filters.elements.date.value,
+            scope: filters.elements.scope.value, q: filters.elements.q.value});
+        })
+          .catch(error => toast(error.message, false));
+      }
+      bindInvoiceHistoryRows(body, "[data-delivery-history-invoice]");
       previous.disabled = page <= 1;
       next.disabled = !data.has_more;
       pages.hidden = previous.disabled && next.disabled;
