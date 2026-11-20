@@ -1201,6 +1201,69 @@ async def api_commonly_ordered(cid: int, request: Request):
     return redir or await run_in_threadpool(commonly_ordered_items, cid)
 
 
+def previous_recipients(cid, location, user):
+    with CUSTOMER_DIRECTORY.read(DB) as con:
+        directory = CUSTOMER_DIRECTORY.directory(con)
+        key = customer_accounts.account_key(directory.aliases.get(cid, cid))
+        if key not in directory.profiles:
+            return JSONResponse({"error": "Customer account not found."}, 404)
+        ids = CUSTOMER_DIRECTORY.order_ids(con, key)
+        orders = []
+        # Query only this account's tickets; chunk parameters for older SQLite builds.
+        for offset in range(0, len(ids), 400):
+            chunk = ids[offset:offset + 400]
+            orders.extend(dict(row) for row in con.execute(
+                "SELECT orders.* FROM orders WHERE entity_id IN (" + ",".join("?" for _ in chunk) + ")"
+                " AND (? IS NULL OR coalesce(selling_location_id,1)=?)"
+                " AND NOT coalesce(is_draft,0)"
+                " AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)"
+                " AND NOT " + fsn_orders.rejected_order(), (*chunk, location, location)))
+        rows = {}
+        for order in sorted(orders, key=lambda row: (row.get("created_at") or "", row["entity_id"]), reverse=True):
+            if not user.allows("sell", order.get("selling_location_id") or 1):
+                continue
+            if financials.is_cancelled(order.get("status"), order.get("detail_status")):
+                continue
+            label = str(order.get("order_type") or "").strip().casefold()
+            suffix = str(order.get("channel_suffix") or "").strip().casefold()
+            if (not order_intake.needs_recipient(order) or suffix in {"pu", "pu-ha", "taken", "taken-ha"}
+                    or label in financials.ACCOUNT_PAYMENT_TYPES):
+                continue
+            contact = print_contacts.order_contact(order, "recipient")
+            name = " ".join(str(order.get("shipping_name") or "").split())
+            postal = list(contact.postal)
+            if not name and postal:
+                name = postal[0]
+            if postal and print_contacts.comparable(postal[0]) == print_contacts.comparable(name):
+                postal.pop(0)
+            address = "\n".join(postal) or str(order.get("shipping_addr_raw") or "").strip()
+            if not name or not address:
+                continue
+            phone = next((re.sub(r"^(?:phone|tel|telephone|mobile|cell|fax)\s*:\s*", "", value, flags=re.I)
+                          for value in contact.channels if print_contacts.PHONE.fullmatch(value)), "")
+            email = next((re.sub(r"^e-?mail\s*:\s*", "", value, flags=re.I)
+                          for value in contact.channels if print_contacts.EMAIL.fullmatch(value)), "")
+            # The latest contact details win for repeated name/address pairs.
+            normalized = lambda value: re.sub(r"[^\w]+", " ", value.casefold()).strip()
+            identity = normalized(name), normalized(address)
+            if identity in rows:
+                rows[identity]["order_count"] += 1
+                continue
+            rows[identity] = {"name": name, "address": address, "phone": phone, "email": email,
+                              "address_type": order.get("shipping_information") or "",
+                              "last_order": order.get("increment_id") or str(order["entity_id"]),
+                              "last_order_at": order.get("created_at"), "order_count": 1}
+        return {"rows": list(rows.values())}
+
+
+@app.get("/api/customers/{cid}/previous-recipients")
+async def api_previous_recipients(cid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    return await run_in_threadpool(previous_recipients, cid, branch_id(), staff.CURRENT.get())
+
+
 @app.get("/api/customers")
 async def api_customers(request: Request):
     redir = await guard(request)
@@ -2098,7 +2161,7 @@ async def delete_order(eid: int, request: Request):
             order_numbers.record_archived_deletion(con, archive_id)
         tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         for table in (
-            "order_items", "notes", "order_versions", "customer_order_links", "receivable_reviews",
+            "order_items", "notes", "order_versions", "order_edit_balances", "customer_order_links", "receivable_reviews",
             "invoice_tax_reviews", "imported_order_ids", "delivery_log_proof", "delivery_assignments",
             "order_acknowledgments", "receipt_dispatches",
         ):

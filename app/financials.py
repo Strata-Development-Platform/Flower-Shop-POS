@@ -204,6 +204,7 @@ def order_kind(order, lines, gross):
 def payment_evidence(order, tenders, gross, capture_pattern=CAPTURE):
     """An order header is one aggregate, while captured tenders are evidence for it."""
     notes = []
+    edited_house = order.get("pricing_edited") and is_house(order)
     header = cents(order.get("total_paid"))
     seen = set()
     accepted = []
@@ -235,7 +236,7 @@ def payment_evidence(order, tenders, gross, capture_pattern=CAPTURE):
         notes.append("Order payment total differs from payment entries")
     if header is not None:
         paid, source = header, "Order payment total"
-    elif tender_total is not None and not (gross is not None and gross >= 0 and tender_total > gross):
+    elif tender_total is not None and (edited_house or not (gross is not None and gross >= 0 and tender_total > gross)):
         paid, source = tender_total, "Recorded payment entries"
     elif tender_total is not None:
         paid, source = None, "Needs review"
@@ -244,7 +245,7 @@ def payment_evidence(order, tenders, gross, capture_pattern=CAPTURE):
         paid, source = 0, "Billed to house account" if order.get("house_account_due_date") else "No payment recorded"
     else:
         paid, source = None, "Unknown"
-    if paid is not None and gross is not None and gross >= 0 and paid > gross:
+    if paid is not None and gross is not None and gross >= 0 and paid > gross and not edited_house:
         notes.append("Recorded payment exceeds invoice total")
     return paid, source, header, tender_total, notes
 
@@ -336,6 +337,12 @@ class OrderLedger:
             args = (json.dumps(sorted(selected)),)
             scope = " WHERE entity_id IN (SELECT value FROM json_each(?))"
         self.raw_orders = [dict(row) for row in db.execute("SELECT * FROM orders" + scope + " ORDER BY entity_id", args)]
+        edited = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='order_edit_balances'").fetchone():
+            edited = dict(db.execute("SELECT entity_id,balance_cents FROM order_edit_balances"))
+        for order in self.raw_orders:
+            if order["entity_id"] in edited:
+                order["pricing_edited"] = True
         self.rejected_ids = set()
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fsn_orders'").fetchone():
             if __package__:
@@ -379,6 +386,9 @@ class OrderLedger:
             self.entries[eid] = self.build_entry(order, self.lines[eid], tenders[eid],
                                                 tax_rows.get(reference_index.by_id[eid], ()),
                                                 tax_reviews.get(eid), capture_pattern, totals_notes.get(eid))
+        for eid, balance in edited.items():
+            if balance is not None and eid in self.entries and self.entries[eid]["house"] and self.entries[eid]["kind"] == "Invoice":
+                self.entries[eid]["due"] = balance
         self.mark_duplicate_orders()
 
     def export_rows(self, table):
@@ -389,7 +399,7 @@ class OrderLedger:
 
     def build_entry(self, order, lines, tenders, tax_rows, tax_review=None, capture_pattern=CAPTURE, totals_notes=None):
         eid = order["entity_id"]
-        clone = order["source"] == "clone"
+        clone = order["source"] == "clone" or order.get("pricing_edited", False)
         gross = first_amount(order["grand_total"], order["base_grand_total"]) if clone else first_amount(
             order["base_grand_total"], order["grand_total"])
         source = ("POS order" if clone else

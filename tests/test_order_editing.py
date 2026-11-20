@@ -94,14 +94,36 @@ class OrderEditingTest(unittest.TestCase):
             self.save(eid, {"digest": current["digest"], "reason": "Attempt fee change", "items": [item], "charges": {}}, 409)
             self.pos.post(self.owner, f"/api/order/{eid}/void_item", {"line_no": item["line_no"]}, 409)
 
-    def test_house_account_collection_locks_prices_and_stale_edit_cannot_overwrite_payment(self):
+    def test_house_account_collection_allows_repricing_but_stale_edit_cannot_overwrite_payment(self):
         eid = self.order(payment_method="house_account", charge_to_house_account=True, new_customer={"name": "House Buyer"})
         old = self.body(self.view(eid))
         self.pos.post(self.owner, f"/api/collections/{eid}", {"method": "cash", "amount": "5", "request_key": "edit-house-collection-key"})
         old["items"][0]["price"] = "100"
         self.save(eid, old, 409)
-        self.assertTrue(self.view(eid)["pricing_locked"])
-        self.assertEqual(self.pos.get(self.owner, f"/api/order/{eid}")["financial"]["due"], 16.4)
+        self.assertIsNone(self.view(eid)["pricing_locked"])
+        current = self.body(self.view(eid))
+        current["items"][0].update(name="Replacement lilies", price="15", product_id="LILY-NEW", sku="LILY", qty=1)
+        self.save(eid, current)
+        detail = self.pos.get(self.owner, f"/api/order/{eid}")
+        cid = detail["customer_id"]
+        self.assertEqual(detail["items"][0]["product_id"], "LILY-NEW")
+        self.assertEqual(self.pos.get(self.owner, f"/api/customer-account?key=customer:{cid}")["house_account"]["open_balance"], 11.05)
+        lower = self.body(self.view(eid))
+        lower["items"][0].update(price="1", qty=1)
+        self.save(eid, lower)
+        self.assertEqual(self.pos.get(self.owner, f"/api/customer-account?key=customer:{cid}")["house_account"]["open_balance"], -3.93)
+        statement = self.owner.get(f"/print/accounts/customer:{cid}/receivables")
+        self.assertIn("-$3.93", statement.text)
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT sum(cents) FROM invoice_collections WHERE entity_id=?", (eid,)).fetchone()[0], 500)
+        zero = self.body(self.view(eid))
+        zero["items"][0]["price"] = "0"
+        self.save(eid, zero)
+        self.assertEqual(self.pos.get(self.owner, f"/api/customer-account?key=customer:{cid}")["house_account"]["open_balance"], -5)
+        raised = self.body(self.view(eid))
+        raised["items"][0]["price"] = "20"
+        self.save(eid, raised)
+        self.assertEqual(self.pos.get(self.owner, f"/api/customer-account?key=customer:{cid}")["house_account"]["open_balance"], 16.4)
 
     def test_invalid_edit_is_atomic_and_roles_cannot_edit_other_locations(self):
         eid = self.order()
@@ -143,3 +165,56 @@ class OrderEditingTest(unittest.TestCase):
         item["name"] = "Corrected archived description"
         self.save(eid, {"digest": view["digest"], "reason": "Correct spelling", "items": [item]})
         self.assertEqual(self.pos.get(self.owner, f"/api/order/{eid}")["items"][0]["name"], item["name"])
+
+    def test_imported_verified_house_ticket_can_replace_products_and_change_balance(self):
+        eid = self.order(payment_method="house_account", charge_to_house_account=True, new_customer={"name": "Imported House Buyer"})
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET source='archive',report_tax_rate='Default - 7%' WHERE entity_id=?", (eid,))
+            db.execute("UPDATE order_items SET source='archive' WHERE entity_id=?", (eid,))
+            report = receivables.Receivables(db, self.main.financials.OrderLedger(db, entity_id=eid))
+            receivables.save_review(db, eid, 2140, report.invoice(eid)["evidence"], "Verified original statement", "2026-11-19")
+        self.pos.post(self.owner, f"/api/collections/{eid}", {"method": "cash", "amount": "5", "request_key": "imported-house-edit-collection"})
+        view = self.view(eid)
+        self.assertIsNone(view["pricing_locked"])
+        body = self.body(view)
+        body["items"] = [{"line_no": None, "name": "New arrangement", "product_id": "NEW", "sku": "NEW", "qty": 1, "price": "30", "discount": 0}]
+        self.save(eid, body)
+        detail = self.pos.get(self.owner, f"/api/order/{eid}")
+        self.assertEqual(detail["source"], "archive")
+        self.assertEqual(detail["grand_total"], 32.1)
+        cid = detail["customer_id"]
+        account = self.pos.get(self.owner, f"/api/customer-account?key=customer:{cid}")
+        self.assertEqual(account["house_account"]["open_balance"], 27.1)
+        self.assertIn("New arrangement", self.owner.get(f"/print/accounts/customer:{cid}/receivables").text)
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT sum(cents) FROM invoice_collections WHERE entity_id=?", (eid,)).fetchone()[0], 500)
+            self.assertIsNotNone(db.execute("SELECT 1 FROM order_versions WHERE entity_id=? AND kind='before_order_edit'", (eid,)).fetchone())
+
+    def test_house_credit_reduces_net_balance_without_negative_collection_allocations(self):
+        first = self.order(payment_method="house_account", charge_to_house_account=True, new_customer={"name": "Credit Buyer"})
+        cid = self.pos.get(self.owner, f"/api/order/{first}")["customer_id"]
+        self.pos.post(self.owner, f"/api/collections/{first}", {"method": "cash", "amount": "21.40", "request_key": "house-fully-paid-before-edit"})
+        second = self.order(payment_method="house_account", charge_to_house_account=True, customer_id=cid)
+        body = self.body(self.view(first))
+        body["items"][0].update(qty=1, price="10")
+        self.save(first, body)
+        account = self.pos.get(self.owner, f"/api/collections/accounts/{cid}")
+        self.assertEqual(account["open_balance"], 10.7)
+        self.assertEqual(sorted(row["open_balance"] for row in account["rows"]), [-10.7, 21.4])
+        quote = self.pos.post(self.owner, f"/api/collections/accounts/{cid}/quote", {"method": "cash", "amount": "10.70"})
+        self.assertEqual([(row["entity_id"], row["cents"]) for row in quote["allocations"]], [(second, 1070)])
+
+    def test_house_ticket_with_received_tender_can_reduce_to_credit_without_false_payment_flag(self):
+        eid = self.order(payment_method="house_account", charge_to_house_account=True,
+                         new_customer={"name": "Tender House Buyer"})
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET total_paid=21.4 WHERE entity_id=?", (eid,))
+            db.execute("INSERT INTO payments(entity_id,method,amount,source) VALUES(?,'cash',21.4,'clone')", (eid,))
+        body = self.body(self.view(eid))
+        body["items"][0].update(price="1", qty=1)
+        self.save(eid, body)
+        detail = self.pos.get(self.owner, f"/api/order/{eid}")
+        self.assertEqual(detail["total_paid"], 21.4)
+        self.assertEqual(detail["grand_total"], 1.07)
+        self.assertNotIn("Recorded payment exceeds invoice total", detail["financial"]["flags"])
+        self.assertEqual(self.pos.get(self.owner, f"/api/customer-account?key=customer:{detail['customer_id']}")["house_account"]["open_balance"], -20.33)

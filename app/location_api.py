@@ -709,6 +709,8 @@ def register_collections(app, pos, data, user, audit):
         fee = financials.cents(order_pricing.credit_card_fee(Decimal(amount) / 100, fee_rate))
         remaining, allocations = amount, []
         for invoice in invoices:
+            if invoice["open_balance"] <= 0:
+                continue
             eid = invoice["entity_id"]
             principal = min(remaining, invoice["open_balance"])
             fee_part = fee * (amount - remaining + principal) // amount - fee * (amount - remaining) // amount

@@ -72,13 +72,6 @@
       <header class="workspace-header">
         <button id="menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="sidebar">☰ <span>Menu</span></button>
         <div class="breadcrumbs" aria-label="Current workspace"><span id="workspace-name">Daily work</span><span aria-hidden="true">/</span><strong id="page-name">Today</strong></div>
-        <form id="global-search" class="global-search" role="search">
-          <label class="visually-hidden" for="q">Search customers and orders</label>
-          <span class="search-icon" aria-hidden="true"></span>
-          <input id="q" type="search" placeholder="Search customers &amp; orders" maxlength="120" autocomplete="off">
-          <button type="submit" class="search-submit">Search</button>
-          <kbd aria-hidden="true">Ctrl K</kbd>
-        </form>
         <div class="workspace-controls">
           <label>Location <select id="active-location" aria-label="Active location"></select></label>
           <label hidden>Register <select id="active-register" aria-label="Active register"></select></label>
@@ -105,6 +98,13 @@
             <p id="display-status" role="status" hidden></p>
           </form>
         </details>
+        <form id="global-search" class="global-search" role="search">
+          <label class="visually-hidden" for="q">Search customers and orders</label>
+          <span class="search-icon" aria-hidden="true"></span>
+          <input id="q" type="search" placeholder="Search customers &amp; orders" maxlength="120" autocomplete="off">
+          <button type="submit" class="search-submit">Search</button>
+          <kbd aria-hidden="true">Ctrl K</kbd>
+        </form>
       </header>
       <details id="phone-notifications" class="panel" hidden>
         <summary>Phone notifications</summary>

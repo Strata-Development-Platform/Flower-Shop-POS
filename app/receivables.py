@@ -80,6 +80,11 @@ class CustomerDirectory:
                 self._order_ids[key].append(entity_id)
         return self._directory
 
+    def order_ids(self, db, key):
+        """Effective buyer history without constructing a financial ledger."""
+        self.directory(db)
+        return tuple(self._order_ids.get(key, ()))
+
     def account_report(self, db, key):
         if key not in self.directory(db).profiles:
             return None
@@ -206,6 +211,9 @@ class Receivables:
         self.collections = {}
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_collections'").fetchone():
             self.collections = dict(db.execute("SELECT entity_id,sum(cents) FROM invoice_collections GROUP BY entity_id"))
+        self.edited_balances = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='order_edit_balances'").fetchone():
+            self.edited_balances = dict(db.execute("SELECT entity_id,balance_cents FROM order_edit_balances"))
         self.refunds = {}
         self.write_offs = {}
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_adjustments'").fetchone():
@@ -231,7 +239,7 @@ class Receivables:
     def invoice(self, entity_id):
         entry = self.ledger.entries.get(entity_id)
         if not entry or not (entry["included"] and entry["house"] and entry["kind"] == "Invoice"
-                             and entry["invoice_total"] > 0):
+                             and (entry["invoice_total"] > 0 or entity_id in self.edited_balances and entry["invoice_total"] == 0)):
             return None
         key = self.accounts.order_accounts.get(entity_id)
         profile = self.accounts.profiles.get(key, {})
@@ -276,10 +284,17 @@ class Receivables:
             reason = "Verify refunds, credits, or account payments against this invoice."
         else:
             balance = entry["due"]
+        if entity_id in self.edited_balances and not verified:
+            balance = self.edited_balances[entity_id]
+            reason = None if balance is not None else "Verify the original house-account balance before applying this pricing change."
+            if not linked:
+                balance, reason = None, "Link the invoice to a verified buyer account."
         collected = self.collections.get(entity_id, 0) - self.refunds.get(entity_id, 0)
         written_off = self.write_offs.get(entity_id, 0)
         if balance is not None:
-            balance = max(balance - collected - written_off, 0)
+            balance = balance - collected - written_off
+            if entity_id not in self.edited_balances:
+                balance = max(balance, 0)
         revision = saved.get("revision", 0)
         # A receipt posted while a reviewer has the invoice open invalidates the form,
         # while the earlier verification still applies to the pre-collection balance.

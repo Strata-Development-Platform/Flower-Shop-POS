@@ -1892,6 +1892,8 @@ async function renderNewOrder() {
       </details>
     </section>
     <section class="panel" id="counter-recipient"><h2>Recipient</h2>
+      <label>Previous recipients <select id="previous-recipient" disabled aria-describedby="previous-recipient-status"><option value="">Select a customer first</option></select></label>
+      <p id="previous-recipient-status" class="muted" role="status">Choose the sender's customer account to see previous recipients.</p>
       <div class="intake-fields"><label>Recipient name (required) <input id="f-recipient" autocomplete="off" required></label>
         <label>Recipient phone (required) <input id="f-recipient-phone" type="tel" autocomplete="off" required></label>
         <label>Recipient email <input id="f-recipient-email" type="email"></label></div>
@@ -2162,6 +2164,7 @@ async function renderNewOrder() {
   }, null, true);
   let selectedVenue = null;
   let deliveryVenues = [];
+  $("#previous-recipient").addEventListener("change", () => { selectedVenue = null; });
   bindAccountLookup($("#recipient-search"), $("#recipient-results"), profile => {
     selectedVenue = null;
     $("#f-recipient").value = profile.name || "";
@@ -2277,6 +2280,7 @@ function showSelectedCustomer() {
   const selected = $("#cust-picked");
   selected.replaceChildren();
   loadCommonItems(cust);
+  loadPreviousRecipients(cust);
   if (chargingHouseAccount()) taxPreview();
   if (!cust) return;
   const newCustomer = $("#new-cust");
@@ -2293,6 +2297,48 @@ function showSelectedCustomer() {
     showSelectedCustomer();
   };
   selected.append(clear);
+}
+
+async function loadPreviousRecipients(buyer) {
+  const select = $("#previous-recipient"), status = $("#previous-recipient-status");
+  if (!select || !status) return;
+  const revision = (select.recipientRevision || 0) + 1;
+  select.recipientRevision = revision;
+  select.disabled = true;
+  select.onchange = null;
+  select.replaceChildren(new Option(buyer ? "Loading previous recipients…" : "Select a customer first", ""));
+  status.textContent = buyer ? "Checking this customer's order history…" : "Choose the sender's customer account to see previous recipients.";
+  if (!buyer) return;
+  const data = await jget(`/api/customers/${encodeURIComponent(buyer.customer_id)}/previous-recipients`).catch(() => null);
+  if (!select.isConnected || cust !== buyer || select.recipientRevision !== revision) return;
+  select.replaceChildren(new Option("Choose a previous recipient", ""));
+  if (!Array.isArray(data?.rows)) {
+    status.textContent = "Previous recipients are unavailable. You can still enter a recipient below.";
+    return;
+  }
+  const recipients = data.rows;
+  status.textContent = recipients.length ? "Most recent first. Choose a recipient, then check or edit their details below."
+    : "No previous delivery recipients on this account. Enter a recipient below.";
+  recipients.forEach((recipient, index) => {
+    const address = recipient.address.replace(/\s*\n\s*/g, ", ");
+    select.add(new Option(`${recipient.name} · ${address}${recipient.phone ? " · " + recipient.phone : ""}`, String(index)));
+  });
+  select.disabled = !recipients.length;
+  select.onchange = () => {
+    const recipient = select.value === "" ? null : recipients[Number(select.value)];
+    if (!recipient) return;
+    $("#f-recipient").value = recipient.name || "";
+    $("#f-recipient-phone").value = recipient.phone || "";
+    $("#f-recipient-email").value = recipient.email || "";
+    fillDeliveryLocation(recipient.address);
+    $("#recipient-search").value = "";
+    $("#recipient-results").replaceChildren();
+    $("#venue-search").value = "";
+    $("#venue-results").replaceChildren();
+    setOrderSaveDisabled(!orderQuote || savingOrder);
+    status.textContent = `Copied from order ${recipient.last_order}. Check the recipient details before saving.`;
+    $("#f-recipient").focus();
+  };
 }
 
 async function loadCommonItems(buyer) {
@@ -3203,7 +3249,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
         </div>` : ""}
         ${house.open_balance > 0 || canEmailLedger || c.account_key ? `<div class="heading-actions">
           ${canPay ? actionButton("Apply payment", 'id="customer-apply-payment"', "primary") : ""}
-          ${house.open_balance > 0 ? `<a class="btn secondary" target="_blank" rel="noopener"
+          ${house.open_balance !== 0 ? `<a class="btn secondary" target="_blank" rel="noopener"
             href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables">Print statement</a>
             <a class="btn secondary" href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables?format=pdf">Save statement PDF</a>` : ""}
           ${canEmail ? actionButton("Email statement", 'id="customer-email-statement"') : ""}
@@ -4862,7 +4908,6 @@ async function renderWireServices() {
       <div class="bar">
         <label><input id="fsn-enabled" type="checkbox" disabled> Enable Flower Shop Network</label>
         <label>Environment <select id="fsn-environment" disabled>
-          <option value="">Use server default</option>
           <option value="development">Development</option>
           <option value="production">Production</option>
         </select></label>
@@ -4906,7 +4951,7 @@ async function bindFsnConnection() {
   let settings, busy = false;
 
   function updateControls() {
-    const unchanged = enabled.checked === settings.enabled && environment.value === settings.environment_override;
+    const unchanged = enabled.checked === settings.enabled && environment.value === settings.environment;
     const ready = settings.enabled && unchanged && !!settings.environment;
     enabled.disabled = environment.disabled = sound.disabled = alertVolume.disabled = liveWireOut.disabled = save.disabled = busy;
     preview.disabled = busy || sound.value === "silent" || typeof previewFsnSound !== "function";
@@ -4918,7 +4963,7 @@ async function bindFsnConnection() {
 
   function displaySettings() {
     enabled.checked = settings.enabled;
-    environment.value = settings.environment_override;
+    environment.value = settings.environment || "development";
     sound.replaceChildren(...Object.entries(settings.alert_sounds).map(([value, name]) => new Option(name, value)));
     sound.value = settings.alert_sound;
     alertVolume.replaceChildren(...Object.entries(settings.alert_volumes).map(([value, name]) => new Option(name, value)));
@@ -5336,7 +5381,7 @@ async function editOrderItems(eid, onSaved, focusLine = null) {
     dialog.innerHTML = `<h2>Edit order items and pricing</h2>
       <p class="notice">${esc(data.pricing_locked || "Pricing changes recalculate tax, the ticket total and the customer's House Account balance.")}</p>
       <form><div data-edit-lines></div>
-        ${locked ? "" : `<button type="button" class="secondary" data-add-line>Add item</button><div class="intake-fields">${[
+        ${locked ? "" : `<button type="button" class="secondary" data-add-line>Add item</button> <button type="button" class="secondary" data-add-catalog>Add from catalog</button><div class="intake-fields">${[
           ["delivery_charge", "Delivery charge"], ["wire_out_fee", "Wire service fee"], ["tips", "Tips"], ["discount_total", "Order discount"], ["tax_rate", "Tax rate (%)"]]
           .map(([key, label]) => `<label>${label}<input type="number" min="0" step="any" data-edit-charge="${key}" value="${esc(data.charges[key])}" required></label>`).join("")}
           <label><input type="checkbox" data-tax-delivery ${data.charges.tax_delivery ? "checked" : ""}> Tax delivery charge</label></div>`}
@@ -5374,15 +5419,28 @@ async function editOrderItems(eid, onSaved, focusLine = null) {
           `<label>${label}<input data-item-field="${key}" value="${esc(item[key])}" ${key === "name" ? "required" : ""}></label>`).join("")}
         ${[["qty", "Quantity"], ["price", "Unit price"], ["discount", "Line discount"]].map(([key, label]) => `<label>${label}<input type="number" min="0" step="any"
           data-item-field="${key}" value="${esc(item[key])}" ${locked ? "disabled" : "required"}></label>`).join("")}</div>
-        ${locked ? "" : `<button type="button" class="text-button" data-remove-item="${index}">Remove item</button>`}</fieldset>`).join("");
+        ${locked ? "" : `<button type="button" class="secondary" data-replace-product="${index}">Choose product</button> <button type="button" class="text-button" data-remove-item="${index}">Remove item</button>`}</fieldset>`).join("");
       for (const input of container.querySelectorAll("[data-item-field]")) input.oninput = () => {
         items[Number(input.closest("fieldset").dataset.itemIndex)][input.dataset.itemField] = input.value;
         void refreshQuote();
+      };
+      for (const button of container.querySelectorAll("[data-replace-product]")) button.onclick = () => {
+        const index = Number(button.dataset.replaceProduct);
+        openOrderCatalogPicker(product => {
+          Object.assign(items[index], {name: product.name, variant: "", category: product.category || "", sku: product.sku || "",
+            product_id: product.fn_id || "", price: moneyAmount(product.price) ?? "", discount: 0});
+          $("#order-catalog-picker")?.close();
+          draw(); void refreshQuote();
+        }, button);
       };
       for (const button of container.querySelectorAll("[data-remove-item]")) button.onclick = () => { items.splice(Number(button.dataset.removeItem), 1); draw(); void refreshQuote(); };
     }
     draw();
     for (const input of form.querySelectorAll("[data-edit-charge],[data-tax-delivery]")) input.oninput = () => refreshQuote();
+    if (!locked) form.querySelector("[data-add-catalog]").onclick = event => openOrderCatalogPicker(product => {
+      items.push({line_no: null, name: product.name, category: product.category || "", sku: product.sku || "", product_id: product.fn_id || "",
+        qty: 1, price: moneyAmount(product.price) ?? "", discount: 0}); draw(); void refreshQuote();
+    }, event.currentTarget);
     if (!locked) form.querySelector("[data-add-line]").onclick = () => { items.push({line_no: null, name: "", qty: 1, price: "", discount: 0}); draw(); void refreshQuote(); };
     form.querySelector("[data-close]").onclick = () => { if (!saving) dialog.close(); };
     const index = Math.max(0, items.findIndex(item => item.line_no === focusLine));

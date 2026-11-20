@@ -25,7 +25,7 @@ CATEGORIES = {
                 """staff_accounts locations registers staff_locations staff_display_preferences customers
                 addresses orders order_items notes payments billing_invoices audit_log seq order_versions
                 report_daily_sales report_sales report_sales_tax search checkout_requests receipt_dispatches
-                invoice_collections invoice_adjustments invoice_tax_reviews account_collection_requests
+                invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts checkout_refunds refunded_order_removals customer_account_links customer_order_links receivable_reviews
                 imported_payment_activity imported_payment_snapshot imported_late_fees imported_late_fee_snapshot
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences

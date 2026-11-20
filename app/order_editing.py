@@ -3,19 +3,20 @@ from contextlib import closing
 from decimal import DecimalException
 from hashlib import sha256
 import json
+import re
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import financials, order_pricing as pricing, order_refunds, staff
+    from . import financials, order_pricing as pricing, order_refunds, receivables, staff
     from .request_payloads import json_object
 else:
-    import financials, order_pricing as pricing, order_refunds, staff
+    import financials, order_pricing as pricing, order_refunds, receivables, staff
     from request_payloads import json_object
 
-TEXT_FIELDS = {"name": 400, "variant": 2000, "category": 120, "sku": 120}
+TEXT_FIELDS = {"name": 400, "variant": 2000, "category": 120, "sku": 120, "product_id": 120}
 MONEY_FIELDS = ("qty", "price", "discount")
 
 
@@ -27,7 +28,7 @@ def snapshot(pos, db, eid):
     items = [dict(row) for row in db.execute("SELECT * FROM order_items WHERE entity_id=? ORDER BY line_no,id", (eid,))]
     tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     evidence = {table: [dict(row) for row in db.execute(f"SELECT * FROM {table} WHERE entity_id=?", (eid,))] if table in tables else []
-                for table in ("payments", "invoice_collections", "invoice_adjustments", "imported_payment_activity")}
+                for table in ("payments", "invoice_collections", "invoice_adjustments", "imported_payment_activity", "order_edit_balances")}
     blocked = None
     if order_refunds.removed(db, eid) or financials.is_cancelled(order["status"], order["detail_status"]):
         blocked = "Canceled or removed orders cannot be edited."
@@ -35,20 +36,24 @@ def snapshot(pos, db, eid):
     if wire and pos.wire_out.state_for(wire) in ("sending", "uncertain"):
         blocked = "Finish verifying the FSN send before editing this order."
     money_reason = None
-    if order["source"] != "clone":
-        money_reason = "Imported financial records use Accounting review. Descriptions can still be corrected."
-    elif order["payment_method"] == "fsn-provider" or wire and wire["state"] != "ready":
+    house = financials.is_house(order) and str(order.get("order_type") or "").strip().casefold() not in financials.ACCOUNT_PAYMENT_TYPES
+    if order["payment_method"] == "fsn-provider" or wire and wire["state"] != "ready":
         money_reason = "Provider-confirmed amounts are locked. These text changes update the POS copy only."
-    elif any(financials.cents(order[key]) not in (None, 0) for key in ("total_paid", "total_refunded")):
-        money_reason = "A tender payment or refund has been recorded. Financial amounts are locked."
-    elif any(financials.cents(row["amount"]) not in (0,) for row in evidence["payments"]):
-        money_reason = "A payment has been recorded. Financial amounts are locked."
-    elif any(evidence[table] for table in ("invoice_collections", "invoice_adjustments", "imported_payment_activity")):
-        money_reason = "Account payment or adjustment evidence is recorded. Financial amounts are locked."
+    elif not house:
+        if order["source"] != "clone":
+            money_reason = "Imported financial records use Accounting review. Descriptions can still be corrected."
+        elif any(financials.cents(order[key]) not in (None, 0) for key in ("total_paid", "total_refunded")):
+            money_reason = "A tender payment or refund has been recorded. Financial amounts are locked."
+        elif any(financials.cents(row["amount"]) not in (0,) for row in evidence["payments"]):
+            money_reason = "A payment has been recorded. Financial amounts are locked."
+        elif any(evidence[table] for table in ("invoice_collections", "invoice_adjustments", "imported_payment_activity")):
+            money_reason = "Account payment or adjustment evidence is recorded. Financial amounts are locked."
     charges = {}
     if money_reason is None:
         settings = pos.read_settings(db, location=order["selling_location_id"] or 1)
-        rate = pricing.rate(order["report_tax_rate"] or settings.get("tax_rate", "0"), "Tax rate")
+        saved_rate = str(order["report_tax_rate"] or "").strip()
+        match = re.fullmatch(r"(?:Default\s*-\s*)?(\d+(?:\.\d+)?)\s*%?", saved_rate, re.I)
+        rate = pricing.rate(match[1] if match else "0" if saved_rate.casefold() == "tax exempt" else settings.get("tax_rate", "0"), "Tax rate")
         delivery = pricing.amount(order["delivery_charge"], "Delivery")
         tax_delivery = str(settings.get("tax_delivery", "0")) in pricing.TRUE_VALUES
         if delivery and rate:
@@ -118,8 +123,6 @@ def evaluate(pos, db, eid, body):
                 order_discount=pricing.amount(charges["discount_total"], "Order discount"), payment=None, credit_fee_rate=pricing.ZERO)
             if len(priced.lines) != len(normalized) or any(line.quantity <= 0 for line in priced.lines):
                 raise ValueError("Each item needs a positive quantity.")
-            if financials.is_house(order) and priced.total <= 0:
-                raise ValueError("House-account invoices require a positive total. Use Accounting for write-offs.")
             limit = pos.read_settings(db, location=order["selling_location_id"] or 1).get("manager_discount_limit")
             if limit and not staff.CURRENT.get().admin and priced.discount > pricing.amount(limit, "Manager discount limit"):
                 return JSONResponse({"error": "This discount exceeds the manager limit."}, 403)
@@ -138,6 +141,15 @@ def save(pos, eid, body):
         if isinstance(evaluated, JSONResponse):
             return evaluated
         view, order, stored, normalized, priced = evaluated
+        house_before = None
+        if priced and financials.is_house(order):
+            report = receivables.Receivables(db, financials.OrderLedger(db, entity_id=eid))
+            house_before = report.invoice(eid)
+            if (house_before and house_before["open_balance"] is None and order["source"] == "clone"
+                    and eid not in report.edited_balances and report.ledger.entries[eid]["due"] is not None
+                    and not report.ledger.entries[eid]["refund"]):
+                house_before = {**house_before, "open_balance": report.ledger.entries[eid]["due"]
+                                - house_before["collected"] - house_before["written_off"]}
         seen = {item["line_no"] for item in normalized if item["line_no"] is not None}
         accounting_before = financials.OrderLedger(db, entity_id=eid).entries[eid] if priced is None else None
         pos.save_version(db, eid, staff.actor(), "before_order_edit")
@@ -173,6 +185,19 @@ def save(pos, eid, body):
             if review:
                 pos.audit(db, "receivable_reviews", eid, "superseded_by_order_edit", json.dumps(dict(review)), reason.strip())
                 db.execute("DELETE FROM receivable_reviews WHERE entity_id=?", (eid,))
+        if priced and financials.is_house(order):
+            balance = None
+            if house_before and house_before["open_balance"] is not None:
+                # Store the revised charge basis, before collections/write-offs.
+                # All received tender, refunds and collection allocations remain intact.
+                balance = (house_before["open_balance"] + house_before["collected"] + house_before["written_off"]
+                           + financials.cents(priced.total) - house_before["invoice_total"])
+            previous_balance = db.execute("SELECT balance_cents FROM order_edit_balances WHERE entity_id=?", (eid,)).fetchone()
+            pos.audit(db, "order_edit_balances", eid, "pricing_balance", str(previous_balance[0]) if previous_balance else None,
+                      json.dumps({"balance_cents": balance, "reason": reason.strip()}))
+            db.execute("""INSERT INTO order_edit_balances(entity_id,balance_cents,updated_at) VALUES(?,?,?)
+                ON CONFLICT(entity_id) DO UPDATE SET balance_cents=excluded.balance_cents,updated_at=excluded.updated_at""",
+                       (eid, balance, pos.now_iso()))
         if accounting_before is not None:
             after = financials.OrderLedger(db, entity_id=eid).entries[eid]
             if any(after[key] != accounting_before[key] for key in ("kind", "invoice_total", "tax", "paid", "refund", "due", "house")):

@@ -243,6 +243,7 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   assert.equal(saved.url, "/api/settings");
   assert.equal(saved.body.fsn_alert_sound, "bell");
   assert.equal(saved.body.fsn_alert_volume, "loud");
+  assert.equal(saved.body.fsn_environment, "development");
   environment.value = "production";
   environment.onchange();
   assert.equal(testButton.disabled, true);
@@ -859,4 +860,83 @@ test("catalog pop-up searches, pages, adds products without leaving the order, a
   f.close.onclick();
   assert.equal(f.getDialog(), null);
   assert.equal(f.opener.focused, true);
+});
+
+test("previous recipients ignore stale buyer responses and never overwrite details until selected", async () => {
+  const {context} = loadApp();
+  const select = {isConnected: true, value: "", options: [], replaceChildren(...options) {this.options = options;}, add(option) {this.options.push(option);}};
+  const status = {};
+  const fields = new Map(["f-recipient", "f-recipient-phone", "f-recipient-email", "recipient-search", "venue-search"].map(id => ["#" + id, {value: "Untouched", focus() {this.focused = true;}}]));
+  context.document.querySelector = selector => selector === "#previous-recipient" ? select : selector === "#previous-recipient-status" ? status
+    : fields.get(selector) || {replaceChildren() {}};
+  const pending = [];
+  context.jget = url => new Promise(resolve => pending.push({url, resolve}));
+  const copied = [];
+  context.fillDeliveryLocation = address => copied.push(address);
+  context.setOrderSaveDisabled = () => {};
+  const first = {customer_id: 1}, second = {customer_id: 2};
+  context.nextBuyer = first;
+  vm.runInContext("cust = nextBuyer", context);
+  const firstLoad = context.loadPreviousRecipients(first);
+  context.nextBuyer = second;
+  vm.runInContext("cust = nextBuyer", context);
+  const secondLoad = context.loadPreviousRecipients(second);
+  pending[1].resolve({rows: [{name: "Chosen Person", address: "50 Hospital Rd\nRoom 212\nExample, SC 29115", phone: "8035550100", email: "person@example.test", last_order: "1020"}]});
+  await secondLoad;
+  pending[0].resolve({rows: [{name: "Wrong Buyer Recipient", address: "10 Wrong Rd"}]});
+  await firstLoad;
+  assert.match(pending[1].url, /customers\/2\/previous-recipients/);
+  assert.equal(select.options.length, 2);
+  assert.match(select.options[1].label, /Chosen Person/);
+  assert.equal(fields.get("#f-recipient").value, "Untouched");
+  assert.equal(copied.length, 0);
+  select.value = "0";
+  select.onchange();
+  assert.equal(fields.get("#f-recipient").value, "Chosen Person");
+  assert.equal(fields.get("#f-recipient-phone").value, "8035550100");
+  assert.equal(fields.get("#f-recipient-email").value, "person@example.test");
+  assert.equal(copied[0], "50 Hospital Rd\nRoom 212\nExample, SC 29115");
+  assert.match(status.textContent, /1020/);
+  fields.get("#f-recipient").value = "Edited Person";
+  vm.runInContext("cust = null", context);
+  await context.loadPreviousRecipients(null);
+  assert.equal(select.disabled, true);
+  assert.equal(select.onchange, null);
+  assert.equal(fields.get("#f-recipient").value, "Edited Person");
+});
+
+test("previous recipient addresses preserve company and unit and use delivery invalidation", () => {
+  const {context} = loadApp();
+  const nodes = new Map(["company", "street", "unit", "city", "state", "postal", "country"].map(key => ["#f-address-" + key, {value: "", dispatchEvent(event) {this.event = event;}}]));
+  nodes.set("#f-address-type", {value: "Funeral Home"});
+  context.document.querySelector = selector => nodes.get(selector);
+  context.Event = function (type, options) {this.type = type; Object.assign(this, options);};
+  context.fillDeliveryLocation("Example Hospital\n50 Hospital Rd\nRoom 212\nExample, SC 29115");
+  assert.equal(nodes.get("#f-address-company").value, "Example Hospital");
+  assert.equal(nodes.get("#f-address-street").value, "50 Hospital Rd");
+  assert.equal(nodes.get("#f-address-unit").value, "Room 212");
+  assert.equal(nodes.get("#f-address-city").value, "Example");
+  assert.equal(nodes.get("#f-address-state").value, "SC");
+  assert.equal(nodes.get("#f-address-postal").value, "29115");
+  assert.equal(nodes.get("#f-address-type").value, "");
+  assert.equal(nodes.get("#f-address-postal").event.type, "input");
+  assert.equal(nodes.get("#f-address-postal").event.bubbles, true);
+  assert.match(source, /previous-recipient.*addEventListener\("change", \(\) => \{ selectedVenue = null;/);
+});
+
+test("previous recipients keep manual entry available for empty history or lookup failure", async () => {
+  const {context} = loadApp();
+  const select = {isConnected: true, replaceChildren() {}, add() {}};
+  const status = {};
+  context.document.querySelector = selector => selector === "#previous-recipient" ? select : status;
+  context.nextBuyer = {customer_id: 1};
+  vm.runInContext("cust = nextBuyer", context);
+  context.jget = async () => ({rows: []});
+  await context.loadPreviousRecipients(context.nextBuyer);
+  assert.equal(select.disabled, true);
+  assert.match(status.textContent, /No previous delivery recipients/);
+  context.jget = async () => {throw new Error("Offline");};
+  await context.loadPreviousRecipients(context.nextBuyer);
+  assert.equal(select.disabled, true);
+  assert.match(status.textContent, /still enter a recipient/);
 });

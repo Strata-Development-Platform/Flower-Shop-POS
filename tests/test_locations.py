@@ -2721,7 +2721,7 @@ class LocationTest(unittest.TestCase):
                         self.assertIn("$1,234.50", response.text)
                         acknowledgment = response.text.split('class="panel acknowledgment"', 1)[1].split("</section>", 1)[0]
                         self.assertIn("Fixture Sender\n45 Sender Lane", acknowledgment)
-                        self.assertNotIn("10 Shop Lane", acknowledgment)
+                        self.assertIn("10 Shop Lane", acknowledgment)
                         self.assertNotIn("Archived Flower Shop", response.text)
 
     def test_fsn_web_tax_appears_in_the_order_and_reconciliation_reports(self):

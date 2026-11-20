@@ -100,10 +100,21 @@ def token_path(environment):
     return session_key.with_name(f".fsn-{environment}-token")
 
 
+def save_environment(db, environment, *, only_if_unset=False):
+    condition = " WHERE coalesce(settings.value,'')=''" if only_if_unset else ""
+    db.execute("""INSERT INTO settings(key,value,label,kind) VALUES (?,?,?,'text')
+        ON CONFLICT(key) DO UPDATE SET value=excluded.value""" + condition,
+               (ENVIRONMENT_SETTING, environment, "Flower Shop Network environment"))
+
+
 def migrate(db):
     db.execute(TOKEN_SCHEMA)
+    existing = [row[0] for row in db.execute("SELECT environment FROM fsn_tokens WHERE trim(token)<>''")]
+    selected = existing[0] if len(existing) == 1 else server_environment() if server_environment() in existing else None
+    if selected:
+        save_environment(db, selected, only_if_unset=True)
     for environment in HOSTS:
-        if db.execute("SELECT 1 FROM fsn_tokens WHERE environment=?", (environment,)).fetchone():
+        if db.execute("SELECT 1 FROM fsn_tokens WHERE environment=? AND trim(token)<>''", (environment,)).fetchone():
             continue
         try:
             token = token_path(environment).read_text(encoding="utf-8").strip()
@@ -114,11 +125,17 @@ def migrate(db):
         if not token and environment == server_environment():
             token = os.getenv("POS_FSN_API_TOKEN", "").strip()
         if token:
-            db.execute("INSERT INTO fsn_tokens(environment,token) VALUES (?,?)", (environment, token))
+            db.execute("""INSERT INTO fsn_tokens(environment,token) VALUES (?,?)
+                ON CONFLICT(environment) DO UPDATE SET token=excluded.token WHERE trim(fsn_tokens.token)=''""",
+                       (environment, token))
             if environment == server_environment():
-                db.execute("""INSERT INTO settings(key,value,label,kind) VALUES (?,?,?,'text')
-                    ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE coalesce(settings.value,'')=''""",
-                    (ENVIRONMENT_SETTING, environment, "Flower Shop Network environment"))
+                save_environment(db, environment, only_if_unset=True)
+    saved = [row[0] for row in db.execute("SELECT environment FROM fsn_tokens WHERE trim(token)<>''")]
+    # Older source installs could save a token without creating the environment
+    # setting. Recover a single saved environment instead of following a new host default.
+    selected = saved[0] if len(saved) == 1 else server_environment() if server_environment() in saved else None
+    if selected:
+        save_environment(db, selected, only_if_unset=True)
 
 
 def token_for_environment(environment, get_db=None):
@@ -127,7 +144,7 @@ def token_for_environment(environment, get_db=None):
     if get_db is not None:
         with closing(get_db()) as db:
             saved = db.execute("SELECT token FROM fsn_tokens WHERE environment=?", (environment,)).fetchone()
-        if saved:
+        if saved and saved[0].strip():
             return saved[0]
     try:
         saved = token_path(environment).read_text(encoding="utf-8").strip()
@@ -217,8 +234,7 @@ def get_and_save_token(get_db, get_rw, environment, username, password):
             raise ConfigurationError("The FSN configuration changed. Reload Wire Services and try again.")
         db.execute("""INSERT INTO fsn_tokens(environment,token,username) VALUES (?,?,?) ON CONFLICT(environment)
             DO UPDATE SET token=excluded.token,username=excluded.username""", (environment, token, username))
-        db.execute("UPDATE settings SET value=? WHERE key=? AND coalesce(value,'')=''",
-                   (environment, ENVIRONMENT_SETTING))
+        save_environment(db, environment)
 
 
 def test_inbox(get_db):
