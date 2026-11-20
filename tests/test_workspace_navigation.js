@@ -134,6 +134,7 @@ test("checkout requires a payment choice and preserves it without a payment amou
   const {context} = loadApp();
   const nodes = new Map(Object.entries({
     "#f-fulfillment": {value: "Taken"}, "#p-method": {value: ""}, "#p-amount": {value: ""},
+    "#f-ddate": {value: "2026-11-20", validity: {valid: true}},
     "#f-suffix": {value: ""}, "#f-delivery": {value: "0"}, "#f-wireoutfee": {value: ""},
     "#f-tip": {value: ""}, "#checkout-blocker": {}, "#save-order": {}, "#nc-name": {value: "Buyer"},
     "#f-sender": {value: "Buyer"}, "#f-sender-phone": {value: "8035550100"},
@@ -149,6 +150,11 @@ test("checkout requires a payment choice and preserves it without a payment amou
   nodes.get("#p-method").value = "cash";
   context.setOrderSaveDisabled(false);
   assert.equal(nodes.get("#save-order").disabled, false);
+  nodes.get("#f-ddate").value = "";
+  context.setOrderSaveDisabled(false);
+  assert.equal(nodes.get("#save-order").disabled, true);
+  assert.match(nodes.get("#checkout-blocker").textContent, /fulfillment date/);
+  nodes.get("#f-ddate").value = "2026-11-20";
   const inputs = context.orderPriceInputs();
   assert.equal(inputs.payment_method, "cash");
   assert.equal(inputs.payment, null);
@@ -811,6 +817,15 @@ test("required checkout fields are highlighted, listed and focusable before paym
   assert.equal(context.highlightCheckoutRequirements().length, 0);
   assert.equal(nodes.get("checkout-required-fields").hidden, true);
   assert.equal(nodes.get("f-recipient-phone").attrs["aria-invalid"], undefined);
+  for (const mode of ["Taken", "Delivery"]) {
+    nodes.get("f-fulfillment").value = mode;
+    nodes.get("f-ddate").value = "";
+    const required = context.highlightCheckoutRequirements();
+    assert.ok(required.some(issue => issue.element === nodes.get("f-ddate")));
+    assert.equal(nodes.get("f-ddate").attrs["aria-invalid"], "true");
+    nodes.get("f-ddate").value = "2026-11-20";
+    assert.equal(context.highlightCheckoutRequirements().length, 0);
+  }
 });
 
 test("open order list receives FSN status updates without reloading the customer's work", async () => {

@@ -54,6 +54,15 @@ def is_pickup(order):
             or str(order.get("channel_suffix") or "").strip().casefold().split("-")[0] == "pu")
 
 
+def validate_fulfillment_date(day):
+    try:
+        if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("Enter a valid fulfillment date.") from None
+    return day
+
+
 def validate_pickup(day, clock):
     try:
         if date.fromisoformat(day).isoformat() != day or not re.fullmatch(r"[0-9]{2}:[0-9]{2}", clock):

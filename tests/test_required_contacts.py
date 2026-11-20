@@ -12,7 +12,7 @@ class RequiredContactsTest(unittest.TestCase):
         self.pos.setUp()
         self.addCleanup(self.pos.doCleanups)
         self.main, self.owner = self.pos.main, self.pos.owner
-        self.body = {"payment_method": "cash", "order_type": "Phone / Delivery", "delivery_charge": "0",
+        self.body = {"payment_method": "cash", "order_type": "Phone / Delivery", "delivery_charge": "0", "delivery_date": "2026-11-20",
                      "sender_name": "A", "sender_address": "B", "sender_phone": "C",
                      "recipient_name": "D", "shipping_address": "E", "recipient_phone": "F",
                      "items": [{"name": "Roses", "price": "10"}]}

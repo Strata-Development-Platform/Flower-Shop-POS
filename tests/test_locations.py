@@ -60,6 +60,7 @@ class LocationTest(unittest.TestCase):
             # tests use the raw client so omissions cannot be filled here.
             from app import order_intake
             body = dict(body)
+            body.setdefault("delivery_date", "2026-11-20")
             with self.main.get_db() as db:
                 buyer = db.execute("SELECT * FROM customers WHERE customer_id=?", (body.get("customer_id"),)).fetchone()
             buyer = dict(buyer) if buyer else (body.get("new_customer") or {})

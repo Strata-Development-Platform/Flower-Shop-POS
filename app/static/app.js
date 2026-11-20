@@ -1399,6 +1399,10 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
           <label>Pickup time <input type="time" name="time" value="${esc(o.pickup_time || "")}" required></label>
           <button>Save pickup schedule</button>
         </form>` : ""}
+        ${!o.pickup_schedule && !o.removed && permissions("approvals") ? `<form id="correct-fulfillment-date" class="bar">
+          <label>Fulfillment date <input type="date" name="date" value="${esc(o.fulfillment_date || "")}" required></label>
+          <button>Save fulfillment date</button>
+        </form>` : ""}
         ${orderText(o.delivery_instructions, "delivery_instructions", "No instructions recorded")}</section>
     </div>
     ${completion ? `<section aria-labelledby="order-delivery-proof-title">
@@ -1556,6 +1560,19 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
         value: Object.fromEntries(new FormData(pickupForm))});
       await openOrder(eid, goBack);
     } catch (error) { toast(error.message, false); }
+  };
+  const fulfillmentForm = $("#correct-fulfillment-date");
+  if (fulfillmentForm) fulfillmentForm.onsubmit = async event => {
+    event.preventDefault();
+    if (!fulfillmentForm.reportValidity()) return;
+    const button = fulfillmentForm.querySelector("button");
+    button.disabled = true;
+    try {
+      await jpost(`/api/order/${eid}/correct`, {field: "delivery_date", value: fulfillmentForm.elements.date.value});
+      await openOrder(eid, goBack);
+      toast("Fulfillment date saved");
+    } catch (error) { toast(error.message, false); }
+    finally { if (button.isConnected) button.disabled = false; }
   };
   $("#btn-issue-refund")?.addEventListener("click", () => issueOrderRefund(o, () => openOrder(eid, goBack)));
   const deleteOrder = $("#btn-delete-order");
@@ -1896,7 +1913,7 @@ async function renderNewOrder() {
       <div class="intake-fields">
         <label>Order source <select id="f-request"><option value="Phone">Phone</option><option value="Walk-In">Walk-in</option></select></label>
         <label>Fulfillment method <select id="f-fulfillment"><option selected>Delivery</option><option value="Pickup">In-Store Pickup</option><option value="Taken">Taken (in store)</option><option>Wire Out</option></select></label>
-        <label id="intake-date"><span id="intake-date-label">Delivery date</span><input id="f-ddate" type="date"></label>
+        <label id="intake-date"><span id="intake-date-label">Fulfillment date</span><input id="f-ddate" type="date" required></label>
         <label id="intake-pickup-time" hidden>Pickup time <input id="f-pickup-time" type="time" disabled></label>
         <label id="intake-wire" hidden>Wire service reference <input id="f-fsn"></label>
         ${takers ? `<label>Order taken by <select id="intake-employee" required aria-describedby="intake-employee-status">
@@ -2074,9 +2091,10 @@ async function renderNewOrder() {
     $("#counter-recipient").hidden = taken || pickup;
     for (const id of ["#f-recipient", "#f-recipient-phone", "#f-address-street"]) $(id).required = !taken && !pickup;
     $("#new-order-directions").hidden = wire;
-    $("#intake-date").hidden = $("#intake-instructions").hidden = taken;
-    $("#intake-date-label").textContent = pickup ? "Pickup date" : "Delivery date";
-    $("#f-ddate").required = pickup;
+    $("#intake-date").hidden = false;
+    $("#intake-instructions").hidden = taken;
+    $("#intake-date-label").textContent = pickup ? "Pickup date" : "Fulfillment date";
+    $("#f-ddate").required = true;
     $("#intake-pickup-time").hidden = $("#f-pickup-time").disabled = !pickup;
     $("#f-pickup-time").required = pickup;
     $("#intake-instructions-label").textContent = pickup ? "Pickup instructions" : "Delivery instructions";
@@ -2917,6 +2935,7 @@ function setOrderSaveDisabled(disabled) {
   let message = "";
   if (!savingOrder) {
     if (employee && !employee.value && !employee.disabled) message = "Choose who took the order.";
+    else if (!$("#f-ddate").value || !$("#f-ddate").validity.valid) message = "Enter a valid fulfillment date.";
     else if (pickupIncomplete) message = "Enter both a pickup date and a pickup time.";
     else if (!$("#p-method").value) message = "Select a payment type before completing the order.";
     else if (houseChargeNeedsBuyer()) message = "Select a buyer account or enter the sender’s name.";
@@ -3044,7 +3063,7 @@ async function saveOrder(printReceipt) {
     customer_email: cust ? cust.email : $("#f-sender-email").value.trim() || null,
     ...(employee ? {employee_id: Number(employee.value)} : {}),
     order_type: `${$("#f-request").value} / ${mode}`,
-    delivery_date: taken ? null : $("#f-ddate").value || null,
+    delivery_date: $("#f-ddate").value || null,
     ...(pickup ? {pickup_time: $("#f-pickup-time").value} : {}),
     sender_name: sender.name,
     sender_address: formattedIntakeAddress(senderAddress),
