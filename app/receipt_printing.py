@@ -149,6 +149,11 @@ def browser_receipt(settings, *, order=None, activity=None):
     if order and order.get("order_type") and finance["kind"] != "Account payment":
         info = f"<p>{e(order['order_type'])}</p>" + info
     totals = "".join(f"<tr><th>{label}</th><td>{value}</td></tr>" for label, amount in amounts if (value := money(amount)))
+    if order and order.get("store_credit_issued"):
+        credit = order["store_credit_issued"]
+        info += f"<p><strong>Store credit issued {money(credit)}</strong></p>"
+        if not order.get("account_payment"):
+            info += f"<p>Total received {money((finance.get('paid') or 0) + credit)}</p>"
     if order and order.get("check_number"):
         info += f"<p>Check # {e(order['check_number'])}</p>"
     width = settings.get("receipt_width")
@@ -228,7 +233,7 @@ def format_receipt(printer, settings, order=None, *, copy=False, cash_drawer=Fal
         add(payment["name"])
         for row in payment["allocations"]:
             amount_line(f"Invoice {row['increment_id']}", row["cents"] / 100)
-        amount_line("Applied to account", payment["cents"] / 100)
+        amount_line("Applied to account", payment.get("applied_cents", payment["cents"]) / 100)
         if payment["fee_cents"]:
             amount_line("Credit-card fee", payment["fee_cents"] / 100)
         if payment["fee_tax_cents"]:
@@ -276,6 +281,10 @@ def format_receipt(printer, settings, order=None, *, copy=False, cash_drawer=Fal
             method = order.get("payment_method_print") or PAYMENT_LABELS.get(str(order.get("payment_method") or "").casefold())
             if method:
                 add(f"Payment method: {method}")
+    if order is not None and order.get("store_credit_issued"):
+        amount_line("Store credit issued", order["store_credit_issued"])
+        if not order.get("account_payment"):
+            amount_line("Total received", (order["financial"].get("paid") or 0) + order["store_credit_issued"])
     if order is not None and order.get("check_number"):
         add(f"Check # {order['check_number']}")
     lines.append("-" * width)

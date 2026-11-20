@@ -10,7 +10,7 @@ else:
     import financials, imported_payments, location_api, payment_types
 
 
-TOTALS = ("received", "refunded", "net_received", "house_billed", "archive_adjustments")
+TOTALS = ("received", "refunded", "net_received", "house_billed", "archive_adjustments", "store_credit_used")
 
 
 def dates(params):
@@ -157,9 +157,12 @@ def report(db, ledger, params, location):
         else:
             code, name = payment_types.identity(method)
         types.setdefault(code, name)
+        if code == "store_credit":
+            bucket = "store_credit_used"
         totals[code][bucket] += cents
-        if bucket in {"received", "refunded"}:
-            totals[code]["net_received"] += cents
+        if bucket in {"received", "refunded", "store_credit_used"}:
+            if bucket != "store_credit_used":
+                totals[code]["net_received"] += cents
         if not chosen or chosen == code:
             transactions.append({"business_date": day, "reference": reference, "type_label": types[code],
                                  "activity": activity, "amount": cents / 100, "check_number": check_number})

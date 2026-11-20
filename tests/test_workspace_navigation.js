@@ -8,6 +8,21 @@ const source = readFileSync(path.join(__dirname, "../app/static/app.js"), "utf8"
 const shell = readFileSync(path.join(__dirname, "../app/static/index.html"), "utf8");
 const wireSource = readFileSync(path.join(__dirname, "../app/static/fsn-orders.js"), "utf8");
 
+test("overpayment prompts require a deliberate choice and bind the exact store-credit amount", () => {
+  const {context} = loadApp();
+  let prompt, allow = false;
+  context.confirm = message => {prompt=message;return allow;};
+  assert.equal(context.storeCreditConfirmation(1250,"Test Buyer"),null);
+  assert.match(prompt,/Test Buyer/);
+  assert.match(prompt,/\$12.50/);
+  allow=true;
+  const approved=context.storeCreditConfirmation(1250,"Test Buyer");
+  assert.equal(approved.allow_store_credit,true);
+  assert.equal(approved.store_credit_cents,1250);
+  context.confirm = () => {throw new Error("Exact payments must not prompt");};
+  assert.equal(Object.keys(context.storeCreditConfirmation(0)).length,0);
+});
+
 test("check-number field appears only for checks and preserves its textual reference", () => {
   const {context} = loadApp();
   const events = {}, label = {hidden:true};

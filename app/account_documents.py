@@ -30,6 +30,13 @@ def statement_html(pos, report, key, day):
     settings = pos.read_settings(report.db, branding=True)
     source = order_prints.statement(rows, report.raw_orders, report.ledger.lines, profile,
                                    pos.customer_address(profile), settings, day)
+    if __package__:
+        from . import store_credit
+    else:
+        import store_credit
+    credit = store_credit.balance(report.db, profile.get("customer_id"))
+    if credit:
+        source = source.replace('</header>', '</header><p>Store credit available: ' + dollars(credit) + '. This credit has not yet been applied to the amount due.</p>', 1)
     return print_documents.printable_html(report.db, source)
 
 
@@ -38,6 +45,11 @@ class AccountDocuments:
         self.report = report
         self.key = key
         self.profile = report.accounts.profiles[key]
+        if __package__:
+            from . import store_credit
+        else:
+            import store_credit
+        self.credit_history = store_credit.history(report.db, self.profile.get("customer_id"))
         self.entries = {entry["entity_id"]: entry for entry in report.accounts.orders.get(key, ())
                         if entry["included"] and entry["kind"] in {"Invoice", "Account payment", "Credit", "Balance forward"}
                         and (entity_ids is None or entry["entity_id"] in entity_ids)}
@@ -148,6 +160,10 @@ class AccountDocuments:
                 all_rows.append((day or "", 1, f"{description} | Invoice {reference} | {dollars(amount)}"))
         for entry in self.report.late_fees.get(self.key, ()):
             all_rows.append((entry["business_date"] or "", 0, f"Late fee | Current amount due {dollars(entry['open_balance'])}"))
+        for credit in self.credit_history:
+            label = "Store credit issued" if credit["cents"] > 0 else "Store credit used"
+            all_rows.append((financials.date_text(credit["posted_at"], utc=True) or "", 2,
+                             f"{label} | {credit['reference']} | {dollars(abs(credit['cents']))}"))
         all_rows.sort(key=lambda row: (not row[0], *row))
         return [f"{day or 'Date unavailable'} | {line}" for day, _, line in all_rows]
 
@@ -196,6 +212,13 @@ class AccountDocuments:
         for fee in self.report.late_fees.get(self.key, ()):
             rows.append(f'<tr><td>{order_prints.escape(fee["business_date"])}</td><td>Account</td><td>Outstanding late fee</td>'
                         f'<td class="number">{dollars(fee["open_balance"])}</td><td>-</td><td class="number">{dollars(fee["open_balance"])}</td></tr>')
+        for credit_entry in self.credit_history:
+            label = "Store credit issued" if credit_entry["cents"] > 0 else "Store credit used"
+            rows.append(f'<tr><td>{order_prints.escape(financials.date_text(credit_entry["posted_at"],utc=True))}</td>'
+                f'<td>{order_prints.escape(credit_entry["reference"])}</td><td>{label}</td><td>-</td>'
+                f'<td>{dollars(abs(credit_entry["cents"]))}</td><td>Store credit</td></tr>')
+        credit_balance = sum(row["cents"] for row in self.credit_history)
+        credit_note = f'<p>Store credit available: {dollars(credit_balance)}. Not yet applied to the account balance.</p>' if credit_balance else ""
         table_rows = "".join(rows) or '<tr><td colspan="6">No recorded account activity.</td></tr>'
         balance = dollars(financials.cents(summary["open_balance"]))
         review = ("<p>Historical amounts still under review are excluded from the verified balance.</p>"
@@ -203,7 +226,7 @@ class AccountDocuments:
         content = f'''<header class="masthead"><div class="imprint">{shop_branding.imprint(settings)}</div>
           <div class="document-heading"><h1>Account ledger</h1>{order_prints.details((("As of", day),))}</div></header>
           {order_prints.contact_block("Customer", contact)}
-          <section class="balance-banner"><h2>Current account balance</h2><p>Current verified house-account balance: {balance}</p>{review}</section>
+          <section class="balance-banner"><h2>Current account balance</h2><p>Current verified house-account balance: {balance}</p>{credit_note}{review}</section>
           <p class="ledger-explanation">Purchase history and payment activity are grouped by invoice. The last column shows each invoice’s current balance, not a running total. Paid purchases are included for your records; only open House Account charges contribute to the account balance above.</p>
           <table class="ledger-table"><thead><tr><th>Date</th><th>Invoice</th><th>Description / activity</th>
           <th class="number">Charges / refunds</th><th class="number">Payments / credits</th><th class="number">Invoice balance</th></tr></thead>

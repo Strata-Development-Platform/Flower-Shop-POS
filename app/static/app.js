@@ -171,7 +171,7 @@ async function renderStandingOrders() {
         <td>${esc(r.customer_name)}</td><td>${esc(r.description)}</td>
         <td>${esc(r.frequency)}</td><td>${esc(dateLabel(r.next_date, "short"))}</td>
         <td class="num">${money(r.price)}</td><td>${esc(r.status)}</td>
-        <td class="sub">${esc(r.notes || "")}</td>
+        <td class="sub">${esc(r.notes || "")}${r.store_credit_issued ? `<p><strong>Store credit issued ${money(r.store_credit_issued)}</strong></p>` : ""}</td>
         <td class="act">
           <button class="mini so-gen" data-sid="${r.id}" data-date="${esc(r.next_date)}">generate</button>
           <button class="mini so-edit" data-sid="${r.id}">edit</button>
@@ -493,7 +493,7 @@ async function openProposal(pid, initialPanel = "design") {
       openProposal(pid);
     } catch (err) { toast(err.message, false); }
   };
-  await Promise.all([renderProposalPayments(pid, p.grand_total, p.total_paid_amount, contract.deposit), renderProposalSections(pid, local)]);
+  const [proposalPaymentRows] = await Promise.all([renderProposalPayments(pid, p.grand_total, p.total_paid_amount, contract.deposit), renderProposalSections(pid, local)]);
   const paymentButton = $("#p-pay-add");
   if (!paymentButton) return;
   bindCheckNumber($("#pp-method"), $("#pp-check-number"));
@@ -504,6 +504,13 @@ async function openProposal(pid, initialPanel = "design") {
                   check_number: $("#pp-method").value === "check" ? $("#pp-check-number").value.trim() : null,
                   paid_on: $("#pp-date").value, notes: $("#pp-notes").value, kind,
                   expected_credit: kind === "payment" ? null : Boolean(contract.deposit?.apply_to_total)};
+    let due = null;
+    const applies = kind === "payment" || Boolean(contract.deposit?.apply_to_total);
+    if (applies && Number(p.grand_total) > 0) due = Math.max(Math.round(Number(p.grand_total)*100) - Math.round(Number(p.total_paid_amount || 0)*100),0);
+    else if (kind !== "payment" && !applies && contract.deposit) due = Math.max(contract.deposit.amount_cents - (proposalPaymentRows || []).filter(row => row.kind === kind).reduce((sum,row) => sum + Math.round(Number(row.amount)*100),0),0);
+    const creditApproval = storeCreditConfirmation(due === null ? 0 : Math.max(Math.round(Number(body.amount)*100)-due,0), p.customer_name || "this customer");
+    if (creditApproval === null) return;
+    Object.assign(body, creditApproval);
     const key = JSON.stringify(body);
     if (pendingPayment?.key !== key) {
       const values = crypto.getRandomValues(new Uint32Array(4));
@@ -633,6 +640,7 @@ async function renderProposalPayments(pid, grand, recordedTotal, deposit) {
     ${openingPaid > 0 ? `<p class="sub">Previously recorded payments ${money(openingPaid / 100)}</p>` : ""}
     ${openingPaid < 0 ? '<p class="finance-note">Payment entries exceed the stored proposal payment total.</p>' : ""}
     <div class="sub">Payments applied ${money(paid / 100)} · Balance ${grand == null ? "Unknown" : money((Math.round(Number(grand) * 100) - paid) / 100)}</div>`;
+  return d.rows || [];
 }
 async function renderProposalSections(pid, local) {
   const d = await jget(`/api/proposal/${pid}/sections`).catch(() => ({sections: [], items: []}));
@@ -1448,7 +1456,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     ${permissions("balance_review") && financial?.house && financial.included && financial.kind === "Invoice" && financial.invoice_total > 0
       ? '<section><details id="receivable-review"><summary>Verify accounts receivable balance</summary><div id="receivable-review-body"></div></details></section>' : ""}
     ${accountLink}
-    ${pays ? `<section><h3>Payment history</h3>${pays}</section>` : ""}
+    ${pays ? `<section><h3>Payment history</h3>${pays}${o.store_credit_issued ? `<p><strong>Store credit issued ${money(o.store_credit_issued)}</strong></p>` : ""}</section>` : ""}
     <section><h3>Add note</h3>
       <div class="bar"><input id="new-note" placeholder="Internal note…" aria-label="Internal note" style="flex:1">
       <button id="save-note">Save note</button></div>
@@ -2997,6 +3005,7 @@ function taxPreview() {
       $("#counter-amounts").innerHTML = breakdown.filter(([label, amount]) => label === "Subtotal" || label === "Tax" || amount)
         .map(([label, amount]) => `<div><dt>${label === "Tax" ? `Tax (${esc(q.tax_rate)}%)` : label}</dt><dd>${money(amount)}</dd></div>`).join("");
       const parts = [];
+      if (q.store_credit_cents) parts.push(`Overpayment ${money(q.store_credit_cents / 100)} — confirmation required to keep as store credit`);
       if (q.delivery_tax) parts.push(`Delivery tax ${money(q.delivery_tax)} included`);
       if (q.credit_card_fee) parts.push(`Credit-card fee (${q.credit_card_fee_rate}%) ${money(q.credit_card_fee)}`);
       if (inputs.charge_to_house_account) {
@@ -3050,7 +3059,10 @@ async function saveOrder(printReceipt) {
   const address = mode === "Delivery" || mode === "Wire Out" ? formattedIntakeAddress(intakeAddressValues("f-address")) : "";
   const sender = intakeSenderContact();
   const {company: senderCompany, ...senderAddress} = senderAddressValues();
+  const creditApproval = storeCreditConfirmation(orderQuote.store_credit_cents, cust?.name || sender.name || "this customer");
+  if (creditApproval === null) return;
   const body = {
+    ...creditApproval,
     ...orderPriceInputs(),
     expected_total: orderQuote.grand_total,
     expected_payment_total: orderQuote.payment_total ?? 0,
@@ -3135,6 +3147,12 @@ let cust = null;
 /* ---------- customer accounts ---------- */
 let custPage = 1;
 let custQuery = "";
+
+function storeCreditConfirmation(cents, customer = "this customer") {
+  if (!cents) return {};
+  if (!confirm(`This payment exceeds the amount due by ${money(cents / 100)}. Keep ${money(cents / 100)} as store credit for ${customer}? Cancel to correct the payment amount.`)) return null;
+  return {allow_store_credit:true, store_credit_cents:cents};
+}
 
 function checkNumberField(id) {
   return `<label hidden>Check # (optional)<input id="${id}" name="check_number" type="text" maxlength="40" autocomplete="off" disabled></label>`;
@@ -3402,6 +3420,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
   const name = c.name || "Customer account";
   const billing = c.history.rows.map(row => ({...row,
     record_type: (row.record_type || row.kind) + (row.included ? "" : " · Review")}));
+  const creditHistory = c.store_credit_history || [];
   const sellingByOrder = new Map(billing.map(row => [row.entity_id, row.selling_location_id]));
   const house = c.house_account;
   const columns = INVOICE_COLUMNS.map(column => {
@@ -3439,9 +3458,12 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
             <input id="duplicate-search" type="search"></div><div id="duplicate-results"></div>
         </details>` : ""}
       </section>
+      ${creditHistory.length ? `<section class="panel"><h2>Store credit history</h2>${financeTable(creditHistory,
+        [["posted_at","Recorded at","timestamp"],["reference","Reference"],["method","Payment type"],["check_number","Check #"],["amount","Credit change","money"]], "Store credit history")}</section>` : ""}
       ${house ? `<section class="panel customer-balance-panel" aria-labelledby="customer-balance-title">
         <h2 id="customer-balance-title">Known house-account balance</h2>
         <p class="customer-balance-value">${financeMoney(house.open_balance)}</p>
+        ${c.store_credit_balance ? `<p><strong>Store credit available ${financeMoney(c.store_credit_balance)}</strong></p><p class="sub">Use Collect Account Payment to apply credit to house-account invoices.</p>` : ""}
         <p class="sub">${formatCount(house.open_invoices)} open ${house.open_invoices === 1 ? "invoice" : "invoices"}
           ${house.late_fees ? ` · Includes ${financeMoney(house.late_fees)} in late fees` : ""}</p>
         ${house.current_review_count || house.archive_review_count ? `<div class="finance-note">
@@ -4270,7 +4292,7 @@ async function renderPaymentTypeReport(target) {
       results.innerHTML = `<h4>${esc(dateLabel(data.from, "short"))}${data.from !== data.to ? ` – ${esc(dateLabel(data.to, "short"))}` : ""}</h4>
         <p class="sub">House-account charges and archived adjustments have separate totals. Collections use the payment date.</p>
         ${financeTable(data.summary, [["name", "Payment type"], ["received", "Received", "money"],
-          ["refunded", "Refunds", "money"], ["net_received", "Net received", "money"],
+          ["refunded", "Refunds", "money"], ["net_received", "Net received", "money"], ["store_credit_used", "Store credit applied", "money"],
           ["house_billed", "Billed to house account", "money"], ["archive_adjustments", "Archived adjustments", "money"]])}
         <h4>Transactions</h4>${financeTable(data.rows, [["business_date", "Date", "date"], ["reference", "Reference"],
           ["type_label", "Payment type"], ["check_number", "Check #"], ["activity", "Activity"], ["amount", "Amount", "money"]])}${financePager(data)}`;

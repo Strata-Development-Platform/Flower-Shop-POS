@@ -18,9 +18,9 @@ ALIASES = {
     "on account": HOUSE, "charge to account": HOUSE, "ha": HOUSE, "apayment_house": HOUSE,
 }
 # Existing API clients and records can still use these values.
-LEGACY = {"recorded", "other", "debit_card", "prepaid_card", "card", "FSN"}
+LEGACY = {"recorded", "other", "debit_card", "prepaid_card", "card", "FSN", "store_credit"}
 LEGACY_LABELS = {
-    "recorded": "Recorded payment", "other": "Other", "debit_card": "Debit card",
+    "store_credit": "Store credit", "recorded": "Recorded payment", "other": "Other", "debit_card": "Debit card",
     "prepaid_card": "Prepaid card", "card": "Card (unspecified)", "FSN": "FSN",
 }
 UNCLASSIFIED = "unclassified"
@@ -49,6 +49,8 @@ def custom_code(name):
 
 def identity(label):
     name = archive_label(label)
+    if name == "store_credit":
+        return "store_credit", "Store credit"
     if not name or name.casefold() in {"online", "unclassified", "multiple"}:
         return UNCLASSIFIED, "Unclassified payment"
     if code := ALIASES.get(name.casefold()):

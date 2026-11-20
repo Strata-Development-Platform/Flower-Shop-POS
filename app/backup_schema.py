@@ -1,6 +1,12 @@
 """Trusted definitions for optional tables restored before first use."""
 
+if __package__:
+    from .store_credit import SCHEMA as STORE_CREDIT_SCHEMA
+else:
+    from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
+
 OPTIONAL = {
+    "store_credit_entries": STORE_CREDIT_SCHEMA,
     "customer_account_links": """CREATE TABLE IF NOT EXISTS customer_account_links (
         customer_id INTEGER PRIMARY KEY REFERENCES customers(customer_id),
         primary_customer_id INTEGER NOT NULL REFERENCES customers(customer_id),

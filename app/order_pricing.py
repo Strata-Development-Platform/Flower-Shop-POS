@@ -101,7 +101,7 @@ class OrderPrice:
 
 
 def price_order(items, *, tax_rate, tax_delivery, delivery, wire_fee, tips,
-                order_discount, payment, credit_fee_rate):
+                order_discount, payment, credit_fee_rate, allow_overpayment=False):
     def tax_on(value):
         return cents(value * tax_rate / HUNDRED)
 
@@ -141,7 +141,7 @@ def price_order(items, *, tax_rate, tax_delivery, delivery, wire_fee, tips,
         if value is not None and value != "":
             paid = amount(value, "Payment amount")
             if method == "credit_card":
-                if paid > before_credit_fee:
+                if paid > before_credit_fee and not allow_overpayment:
                     raise ValueError("Credit card amount exceeds the order total before the fee.")
                 credit_fee = credit_card_fee(paid, credit_fee_rate)
                 # SCDOR RR22-10 includes the surcharge in gross proceeds of a taxable sale.

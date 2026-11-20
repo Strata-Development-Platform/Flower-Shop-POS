@@ -674,12 +674,13 @@ def register_collections(app, pos, data, user, audit):
         with closing(pos.get_db()) as con, con:
             con.execute("BEGIN")
             account = account_invoices(con, customer_id)
+            credit_balance = pos.store_credit.balance(con, account[0].accounts.profiles[account[1]].get("customer_id")) if account else 0
         if not account:
             return error("Customer account not found.", 404)
         report, key, invoices, totals = account
         unallocated = sum(row["open_balance"] for row in report.late_fees.get(key, ()))
         fields = ("entity_id", "increment_id", "business_date", "house_account_due_date", "open_balance")
-        return {**financials.public_money(totals), "payable_balance": (totals["open_balance"] - unallocated) / 100,
+        return {**financials.public_money(totals), "store_credit_balance": credit_balance / 100, "payable_balance": (totals["open_balance"] - unallocated) / 100,
                 "rows": [financials.public_money({field: row[field] for field in fields}) for row in invoices]}
 
     @app.get("/api/collections/accounts/{customer_id}")
@@ -734,18 +735,25 @@ def register_collections(app, pos, data, user, audit):
             return error("Customer account not found.", 404)
         report, key, invoices, totals = account
         unallocated = sum(row["open_balance"] for row in report.late_fees.get(key, ()))
-        if amount > totals["open_balance"] - unallocated:
-            return error("Payment exceeds the verified invoice balance that can be collected here.", 409)
+        payable = max(totals["open_balance"] - unallocated, 0)
+        excess = max(amount - payable, 0)
+        credit_customer = report.accounts.profiles[key].get("customer_id")
+        available_credit = pos.store_credit.balance(con, credit_customer)
+        if excess and (unallocated or not credit_customer or method == pos.store_credit.METHOD or payable == 0):
+            return error("Payment exceeds the verified invoice balance that can be collected here. Review the customer and remaining charges before issuing store credit.", 409)
+        if method == pos.store_credit.METHOD and amount > available_credit:
+            return error("Payment exceeds the customer's available store credit.", 409)
+        applied = amount - excess
         settings = pos.read_settings(con, location=location, register=register)
         fee_rate = order_pricing.configured_credit_fee_rate(settings) if method == "credit_card" else order_pricing.ZERO
         fee = financials.cents(order_pricing.credit_card_fee(Decimal(amount) / 100, fee_rate))
-        remaining, allocations = amount, []
+        remaining, allocations = applied, []
         for invoice in invoices:
             if invoice["open_balance"] <= 0:
                 continue
             eid = invoice["entity_id"]
             principal = min(remaining, invoice["open_balance"])
-            fee_part = fee * (amount - remaining + principal) // amount - fee * (amount - remaining) // amount
+            fee_part = fee * (applied - remaining + principal) // applied - fee * (applied - remaining) // applied
             remaining -= principal
             fee_tax = 0
             if fee_part:
@@ -767,7 +775,9 @@ def register_collections(app, pos, data, user, audit):
                 break
         tax = sum(row["fee_tax_cents"] for row in allocations)
         result = {"name": totals["name"], "cents": amount, "fee_cents": fee, "fee_tax_cents": tax,
-                  "total_cents": amount + fee + tax, "balance_cents": totals["open_balance"] - amount, "check_number": check_number,
+                  "total_cents": amount + fee + tax, "balance_cents": totals["open_balance"] - applied, "check_number": check_number,
+                  "applied_cents": applied, "store_credit_cents": excess, "credit_customer": credit_customer,
+                  "available_credit_cents": available_credit,
                   "allocations": allocations}
         evidence = (customer_id, key, location, register, method, str(fee_rate), result,
                     [(row["entity_id"], row["revision"], row["open_balance"]) for row in invoices])
@@ -798,6 +808,11 @@ def register_collections(app, pos, data, user, audit):
         payment_id = con.execute("""INSERT INTO payments(entity_id,method,amount,note,source,collection_location_id,register_id,check_number)
             VALUES(?,?,?,'House-account collection','pos-collection',?,?,?)""", (eid,method,amount/100,u.location,u.register,check_number)).lastrowid
         collection_id = pos.order_numbers.next_collection_id(con)
+        if method == pos.store_credit.METHOD:
+            invoice = receivables.Receivables(con, financials.OrderLedger(con)).invoice(eid)
+            customer_id = int(invoice["account_key"].split(":")[1]) if invoice and str(invoice["account_key"]).startswith("customer:") else None
+            pos.store_credit.post(pos, con, customer_id, -amount, source_key=f"use:{collection_id}",
+                reference=invoice["increment_id"], entity_id=eid, method=method)
         con.execute("""INSERT INTO invoice_collections
             (id,request_key,entity_id,payment_id,location_id,staff_id,cents,method,collected_at,register_id,account_request_key,fee_cents,fee_tax_cents,check_number)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (collection_id,key,eid,payment_id,u.location,u.id,amount,method,pos.now_iso(),
@@ -834,6 +849,7 @@ def register_collections(app, pos, data, user, audit):
                     if tuple(previous[field] for field in fields) != fingerprint:
                         return error("This collection reference is already in use.", 409)
                     response = json.loads(previous["response"])
+                    pos.store_credit.confirmed(body, response.get("store_credit_cents", 0))
                     if response.get("check_number") != check_number:
                         return error("This collection reference is already in use.", 409)
                     count = con.execute("SELECT count(*) FROM invoice_collections WHERE account_request_key=?", (key,)).fetchone()[0]
@@ -845,6 +861,7 @@ def register_collections(app, pos, data, user, audit):
                     return quote
                 if quote["quote_hash"] != quoted:
                     return error("The account balance or payment total changed. Review the updated amounts before recording.", 409)
+                pos.store_credit.confirmed(body, quote["store_credit_cents"])
                 con.execute("INSERT INTO account_collection_requests VALUES(?,?,?,?,?,?,?,?,'{}')", (key,*fingerprint))
                 ids = [record_invoice_payment(con, row["entity_id"], row["cents"], method, u,
                                               "account:" + sha256(f"{key}:{row['entity_id']}".encode()).hexdigest(),
@@ -852,6 +869,9 @@ def register_collections(app, pos, data, user, audit):
                        for row in quote["allocations"]]
                 con.execute("INSERT INTO collection_receipts(collection_id,status) VALUES(?,'pending')", (ids[0],))
                 result = {k: v for k, v in quote.items() if k != "quote_hash"}
+                if quote["store_credit_cents"]:
+                    pos.store_credit.post(pos, con, quote["credit_customer"], quote["store_credit_cents"],
+                        source_key="account:" + key, reference="Account payment", method=method, check_number=check_number)
                 result.update(ok=True, collection_id=ids[0])
                 con.execute("UPDATE account_collection_requests SET response=? WHERE request_key=?", (json.dumps(result),key))
             return result
@@ -903,7 +923,9 @@ def register_collections(app, pos, data, user, audit):
                 con.execute("BEGIN IMMEDIATE")
                 previous = con.execute("SELECT * FROM invoice_collections WHERE request_key=?", (key,)).fetchone()
                 if previous:
-                    if tuple(previous[field] for field in ("entity_id","location_id","staff_id","cents","method","register_id","check_number")) != (eid,location,u.id,amount,method,u.register,check_number):
+                    issued = con.execute("SELECT coalesce(sum(cents),0) FROM store_credit_entries WHERE source_key=?", (f"invoice:{previous['id']}",)).fetchone()[0]
+                    pos.store_credit.confirmed(body, issued)
+                    if tuple(previous[field] for field in ("entity_id","location_id","staff_id","cents","method","register_id","check_number")) != (eid,location,u.id,amount-issued,method,u.register,check_number):
                         return error("This collection reference is already in use.", 409)
                     return {"ok": True, "collection_id": previous["id"], "replayed": True}
                 payment_types.validate_tender(con, method)
@@ -911,11 +933,20 @@ def register_collections(app, pos, data, user, audit):
                 invoice = pos.receivables.Receivables(con, ledger).invoice(eid)
                 if not invoice or invoice["open_balance"] is None or not invoice["account_key"]:
                     return error("Only a confirmed open house-account invoice can accept a payment.", 409)
-                if amount > invoice["open_balance"]:
-                    return error("Payment exceeds the current open balance.", 409)
+                excess = max(amount - invoice["open_balance"], 0)
+                try:
+                    pos.store_credit.confirmed(body, excess)
+                except ValueError as exc:
+                    return error(str(exc), 409)
+                credit_customer = int(invoice["account_key"].split(":")[1]) if str(invoice["account_key"]).startswith("customer:") else None
+                if excess and (not credit_customer or method == pos.store_credit.METHOD or invoice["open_balance"] <= 0):
+                    return error("Link a registered customer and verify the open balance before issuing store credit.", 409)
                 if u.register is None:
                     return error("Select an active collecting register.")
-                collection_id = record_invoice_payment(con, eid, amount, method, u, key, check_number=check_number)
+                collection_id = record_invoice_payment(con, eid, amount - excess, method, u, key, check_number=check_number)
+                if excess:
+                    pos.store_credit.post(pos, con, credit_customer, excess, source_key=f"invoice:{collection_id}",
+                        reference=invoice["increment_id"], entity_id=eid, method=method, check_number=check_number)
                 con.execute("INSERT INTO collection_receipts(collection_id,status) VALUES(?,'pending')", (collection_id,))
         except (ValueError, pos.DecimalException) as exc:
             return error(str(exc))
@@ -1003,6 +1034,10 @@ def register_collections(app, pos, data, user, audit):
                     (request_key,entity_id,collection_id,location_id,register_id,staff_id,kind,cents,reason,posted_at,fee_cents,fee_tax_cents)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (key,eid,collection_id,u.location,u.register,u.id,kind,amount,reason.strip(),pos.now_iso(),fee_refund,tax_refund)).lastrowid
+                if kind == "refund" and payment["method"] == pos.store_credit.METHOD:
+                    credit_customer = int(invoice["account_key"].split(":")[1]) if str(invoice["account_key"]).startswith("customer:") else None
+                    pos.store_credit.post(pos, con, credit_customer, amount, source_key=f"refund:{adjustment}",
+                        reference=invoice["increment_id"], entity_id=eid, method=pos.store_credit.METHOD)
                 audit(con, "orders", eid, kind, None, json.dumps({"id":adjustment,"cents":amount,"reason":reason.strip(),
                       "fee_cents":fee_refund,"fee_tax_cents":tax_refund}))
         except (ValueError,pos.DecimalException) as exc:
@@ -1033,7 +1068,7 @@ def register_collections(app, pos, data, user, audit):
                 row["method_label"] = choice["name"] if choice else payment_types.identity(row["method"])[1]
         total_fee = sum(row["fee_cents"] for row in rows)
         total_fee_tax = sum(row["fee_tax_cents"] for row in rows)
-        total = sum(row["cents"] for row in rows)
+        total = sum(row["cents"] for row in rows if row["method"] != "store_credit")
         return {**financials.page_rows(rows, request.query_params), "total_amount": (total + total_fee + total_fee_tax) / 100,
                 "fee_amount": total_fee / 100, "fee_tax_amount": total_fee_tax / 100}
 
@@ -1059,8 +1094,14 @@ def collection_activity(con, location):
         FROM checkout_refunds r JOIN payments p ON p.id=r.payment_id JOIN orders o ON o.entity_id=p.entity_id
         WHERE (? IS NULL OR r.location_id=?)
         ORDER BY collected_at DESC""", (location,) * 8)
-    return [{**dict(record), "business_date": financials.date_text(record["collected_at"], utc=True)}
-            for record in records]
+    rows = [{**dict(record), "business_date": financials.date_text(record["collected_at"], utc=True)} for record in records]
+    if con.execute("SELECT 1 FROM sqlite_master WHERE name='store_credit_entries'").fetchone():
+        rows.extend({"id":None,"entity_id":row["entity_id"],"increment_id":row["reference"],"location_id":row["location_id"],
+            "cents":row["cents"],"method":row["method"],"collected_at":row["posted_at"],"register_id":row["register_id"],
+            "fee_cents":0,"fee_tax_cents":0,"activity":"Store credit issued","check_number":row["check_number"],
+            "business_date":financials.date_text(row["posted_at"],utc=True)}
+            for row in con.execute("SELECT * FROM store_credit_entries WHERE cents>0 AND method<>'store_credit' AND (? IS NULL OR location_id=?)",(location,location)))
+    return sorted(rows, key=lambda row:row["collected_at"] or "", reverse=True)
 
 
 def collection_receipt_record(con, collection_id, u):
@@ -1082,6 +1123,7 @@ def collection_receipt_order(con, row):
     amount = (account_payment["total_cents"] if account_payment else row["cents"]) / 100
     return {"increment_id": row["increment_id"], "items": [], "created_at": row["collected_at"],
              "account_payment": account_payment, "collection_id": row["id"],
+             "store_credit_issued": (account_payment.get("store_credit_cents", 0) if account_payment else con.execute("SELECT coalesce(sum(cents),0) FROM store_credit_entries WHERE source_key=?", (f"invoice:{row['id']}",)).fetchone()[0]) / 100,
              "payment_method": row["method"], "payment_method_print": payment_types.label(con, row["method"]),
              "check_number": row["check_number"],
              "financial": {"kind": "Account payment", "invoice_total": amount, "paid": amount,
