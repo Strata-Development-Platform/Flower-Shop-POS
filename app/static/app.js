@@ -4944,7 +4944,7 @@ async function renderSettings() {
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
   const sectionKeys = new Set([...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
     ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "fsn_enabled", "fsn_environment",
-    "fsn_alert_sound", "fsn_alert_volume", "fsn_live_wire_out"]);
+    "fsn_alert_enabled", "fsn_alert_sound", "fsn_alert_volume", "fsn_live_wire_out"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
   const hasSmtpPassword = byKey.smtp_password_configured?.value === "1";
@@ -5182,6 +5182,7 @@ async function renderWireServices() {
           <option value="development">Development</option>
           <option value="production">Production</option>
         </select></label>
+        <label><input id="fsn-alert-enabled" type="checkbox" disabled> Enable new-order alert sound for all users</label>
         <label>Notification sound <select id="fsn-sound" disabled></select></label>
         <label>Notification volume <select id="fsn-volume" disabled></select></label>
         <label><input id="fsn-live-wire-out" type="checkbox" disabled> Enable live Wire-Out after Development testing</label>
@@ -5189,6 +5190,7 @@ async function renderWireServices() {
         <button id="fsn-save" type="submit" disabled>Save FSN settings</button>
         <button id="fsn-test" type="button" disabled>Test FSN connection</button>
       </div>
+      <p class="sub">Alert settings apply to all users and terminals. Sound starts after a click or key press in each tab. The banner stays visible until acknowledged.</p>
       <p id="fsn-status" class="sub" role="status">Checking configuration…</p>
     </form>
     <form id="fsn-token-form" autocomplete="off">
@@ -5214,6 +5216,7 @@ async function bindFsnConnection() {
   const form = $("#fsn-settings"), enabled = $("#fsn-enabled"), environment = $("#fsn-environment");
   const sound = $("#fsn-sound"), preview = $("#fsn-sound-preview");
   const alertVolume = $("#fsn-volume");
+  const alertEnabled = $("#fsn-alert-enabled");
   const liveWireOut = $("#fsn-live-wire-out");
   const save = $("#fsn-save"), status = $("#fsn-status"), test = $("#fsn-test");
   const tokenForm = $("#fsn-token-form"), username = $("#fsn-username"), password = $("#fsn-password");
@@ -5224,7 +5227,7 @@ async function bindFsnConnection() {
   function updateControls() {
     const unchanged = enabled.checked === settings.enabled && environment.value === settings.environment;
     const ready = settings.enabled && unchanged && !!settings.environment;
-    enabled.disabled = environment.disabled = sound.disabled = alertVolume.disabled = liveWireOut.disabled = save.disabled = busy;
+    enabled.disabled = environment.disabled = alertEnabled.disabled = sound.disabled = alertVolume.disabled = liveWireOut.disabled = save.disabled = busy;
     preview.disabled = busy || sound.value === "silent" || typeof previewFsnSound !== "function";
     username.disabled = password.disabled = getToken.disabled = busy || !ready;
     test.disabled = busy || !ready || !settings.configured;
@@ -5234,6 +5237,7 @@ async function bindFsnConnection() {
 
   function displaySettings() {
     enabled.checked = settings.enabled;
+    alertEnabled.checked = settings.alert_enabled !== false;
     environment.value = settings.environment || "development";
     sound.replaceChildren(...Object.entries(settings.alert_sounds).map(([value, name]) => new Option(name, value)));
     sound.value = settings.alert_sound;
@@ -5278,7 +5282,8 @@ async function bindFsnConnection() {
     event.preventDefault();
     return run("Saving FSN settings…", async () => {
       const changes = {fsn_enabled: enabled.checked ? "1" : "0", fsn_environment: environment.value,
-        fsn_alert_sound: sound.value, fsn_alert_volume: alertVolume.value, fsn_live_wire_out: liveWireOut.checked};
+        fsn_alert_enabled: alertEnabled.checked, fsn_alert_sound: sound.value,
+        fsn_alert_volume: alertVolume.value, fsn_live_wire_out: liveWireOut.checked};
       await jpost("/api/settings", changes);
       orders.replaceChildren();
       settings = await jget("/api/settings/fsn");

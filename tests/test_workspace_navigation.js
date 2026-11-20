@@ -122,7 +122,7 @@ function loadApp() {
   const control = {addEventListener() {}};
   const fsnControls = new Map(["settings", "enabled", "environment", "save", "status", "test",
     "token-form", "username", "password", "get-token", "inbox", "check-inbox", "orders", "sound", "sound-preview",
-    "volume", "live-wire-out"].map(key =>
+    "volume", "alert-enabled", "live-wire-out"].map(key =>
     [`#fsn-${key}`, {isConnected: true, replaceChildren() {}}]));
   const context = vm.createContext({
     document: {
@@ -356,7 +356,7 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   const {context, view, fsnControls} = loadApp();
   context.jget = async url => url === "/api/settings/fsn"
     ? {enabled: true, configured: true, environment: "development", environment_override: "",
-      alert_sound: "chime", alert_sounds: {chime: "Chime", bell: "Bell", silent: "Silent"},
+      alert_enabled: true, alert_sound: "urgent", alert_sounds: {urgent: "Urgent", chime: "Chime", bell: "Bell", silent: "Silent"},
       alert_volume: "loud", alert_volumes: {loud: "Loud", standard: "Standard"}} : [];
   context.pageHeading = title => `<h1>${title}</h1>`;
   let played, saved;
@@ -378,7 +378,10 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   assert.equal(testButton.disabled, false);
   assert.equal(fsnControls.get("#fsn-get-token").disabled, false);
   assert.equal(fsnControls.get("#fsn-check-inbox").disabled, false);
-  assert.equal(sound.value, "chime");
+  assert.equal(sound.value, "urgent");
+  const alertEnabled = fsnControls.get("#fsn-alert-enabled");
+  assert.equal(alertEnabled.checked, true);
+  alertEnabled.checked = false;
   sound.value = "silent";
   sound.onchange();
   assert.equal(preview.disabled, true);
@@ -390,6 +393,7 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   await fsnControls.get("#fsn-settings").onsubmit({preventDefault() {}});
   assert.equal(saved.url, "/api/settings");
   assert.equal(saved.body.fsn_alert_sound, "bell");
+  assert.equal(saved.body.fsn_alert_enabled, false);
   assert.equal(saved.body.fsn_alert_volume, "loud");
   assert.equal(saved.body.fsn_environment, "development");
   environment.value = "production";
@@ -397,6 +401,53 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   assert.equal(testButton.disabled, true);
   assert.equal(fsnControls.get("#fsn-get-token").disabled, true);
   assert.equal(fsnControls.get("#fsn-check-inbox").disabled, true);
+});
+
+test("wire alerts arm on ordinary interaction and follow shared enable, sound and volume changes", async () => {
+  const handlers = new Map(), frequencies = [], peaks = [];
+  const provider = {}, menu = {querySelector: () => provider};
+  const nodes = new Map([["#nav-wire-services",menu], ["#fsn-order-alert",{}], ["#fsn-order-alert-message",{}],
+    ["#fsn-enable-sound",{}], ["#fsn-acknowledge",{}]]);
+  let audioCount = 0;
+  const context = vm.createContext({
+    $: selector => nodes.get(selector), $$: () => [nodes.get("#fsn-enable-sound")],
+    mayOpen: () => true, setInterval() {}, document: {addEventListener: (name, handler) => handlers.set(name,handler)},
+    AudioContext: class {
+      state = "suspended"; currentTime = 0;
+      constructor() {audioCount++;}
+      async resume() {this.state="running";}
+      createOscillator() {return {frequency:{},connect: node => node, start() {frequencies.push(this.frequency.value);},stop() {}};}
+      createGain() {return {connect() {},gain:{setValueAtTime() {},exponentialRampToValueAtTime(value) {if(value>.001)peaks.push(value);}}};}
+    },
+  });
+  vm.runInContext(wireSource,context,{filename:"fsn-orders.js"});
+  context.pollFsnAlerts = async () => {};
+  const pending = {enabled:true,environment:"production",alert_enabled:true,alert_sound:"urgent",alert_volume:"loud",
+    alerts:[{order_id:"123",revision:1}]};
+  context.displayFsnAlerts(pending);
+  context.startFsnOrderAlerts();
+  assert.equal(audioCount,0);
+  context.displayFsnAlerts({...pending,alert_enabled:false});
+  handlers.get("pointerdown")();
+  assert.equal(audioCount,0);
+  context.displayFsnAlerts(pending);
+  handlers.get("pointerdown")();
+  await Promise.resolve();
+  context.playFsnAlert();
+  assert.deepEqual(frequencies,[880,1047,880]);
+  context.displayFsnAlerts({...pending,alert_enabled:false});
+  context.playFsnAlert();
+  assert.equal(frequencies.length,3);
+  assert.equal(nodes.get("#fsn-order-alert").hidden,false);
+  assert.equal(nodes.get("#fsn-enable-sound").hidden,true);
+  context.displayFsnAlerts({...pending,alert_sound:"bell",alert_volume:"standard"});
+  assert.deepEqual(frequencies.slice(3),[784,523]);
+  assert.deepEqual(peaks.slice(-2),[.11,.11]);
+  context.displayFsnAlerts({...pending,alert_sound:"silent"});
+  context.playFsnAlert();
+  assert.equal(frequencies.length,5);
+  handlers.get("keydown")();
+  assert.equal(audioCount,1);
 });
 
 test("FSN loud and maximum alerts increase gain and busy-shop alarms last longer", async () => {
