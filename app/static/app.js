@@ -496,10 +496,12 @@ async function openProposal(pid, initialPanel = "design") {
   await Promise.all([renderProposalPayments(pid, p.grand_total, p.total_paid_amount, contract.deposit), renderProposalSections(pid, local)]);
   const paymentButton = $("#p-pay-add");
   if (!paymentButton) return;
+  bindCheckNumber($("#pp-method"), $("#pp-check-number"));
   let pendingPayment;
   paymentButton.onclick = async () => {
     const kind = $("#pp-kind")?.value || "payment";
     const body = {amount: $("#pp-amount").value, method: $("#pp-method").value,
+                  check_number: $("#pp-method").value === "check" ? $("#pp-check-number").value.trim() : null,
                   paid_on: $("#pp-date").value, notes: $("#pp-notes").value, kind,
                   expected_credit: kind === "payment" ? null : Boolean(contract.deposit?.apply_to_total)};
     const key = JSON.stringify(body);
@@ -620,11 +622,11 @@ async function renderProposalPayments(pid, grand, recordedTotal, deposit) {
     <h3>Payment history</h3>
     <table class="grid"><thead><tr><th>Date</th><th>Type</th><th>Method</th><th>Amount</th><th>Applied to total</th><th>Notes</th></tr></thead>
     <tbody>${(d.rows || []).map(r => `<tr><td>${esc(dateLabel(r.paid_on, "short"))}</td>
-      <td>${r.kind === "retainer" ? "Retainer" : r.kind === "deposit" ? "Deposit" : "Proposal payment"}</td><td>${esc(r.method_label || r.method || "")}</td>
+      <td>${r.kind === "retainer" ? "Retainer" : r.kind === "deposit" ? "Deposit" : "Proposal payment"}</td><td>${esc(r.method_label || r.method || "")}${r.check_number ? `<br>Check # ${esc(r.check_number)}` : ""}</td>
       <td class="num">${money(r.amount)}</td><td>${r.applied_to_total === 0 ? "Separate" : "Yes"}</td><td class="sub">${esc(r.notes || "")}</td></tr>`).join("") || "<tr><td colspan=6>No payments recorded.</td></tr>"}</tbody></table>
     <div class="bar">${deposit ? `<label>Type <select id="pp-kind"><option value="payment">Proposal payment</option>
       <option value="${esc(deposit.kind)}">${deposit.kind === "retainer" ? "Retainer" : "Deposit"}</option></select></label>` : ""}
-      <input id="pp-date" type="date" aria-label="Payment date"><label>Payment type <select id="pp-method">${paymentOptions(types)}</select></label>
+      <input id="pp-date" type="date" aria-label="Payment date"><label>Payment type <select id="pp-method">${paymentOptions(types)}</select></label>${checkNumberField("pp-check-number")}
       <input id="pp-amount" type="number" step="0.01" placeholder="amount *">
       <input id="pp-notes" placeholder="notes" style="flex:1"><button id="p-pay-add">Record payment</button></div>
     ${types.credit_mode === "offline" ? '<p class="sub">Run Credit payments on your terminal before recording them.</p>' : ""}
@@ -1289,7 +1291,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     .filter(([, v]) => o.financial?.kind !== "Cancelled" && moneyAmount(v) !== null).map(([k, v]) =>
       `<tr class="${k === "Grand Total" ? "grand" : ""}"><td>${k}</td><td class="num">${money(v)}</td></tr>`).join("");
   const notes = (o.notes || []).map(n => `<div class="note"><span class="who">${esc(n.kind)} · ${esc(dateTimeLabel(n.ts, (n.source ?? o.source) === "clone", o.selling_location_id ?? 1))}${n.actor && n.actor !== "archive" ? ` · ${esc(n.actor)}` : ""}</span> ${esc(n.text)}</div>`).join("");
-  const pays = (o.payments || []).map(p => `<div class="note contact-lines">${esc(p.method_label || p.method || "Method unavailable")}${moneyAmount(p.amount) !== null ? ` · <b>${money(p.amount)}</b>` : ""}${p.raw ? `<div class="sub">Original payment note: ${esc(p.raw)}</div>` : ""}</div>`).join("");
+  const pays = (o.payments || []).map(p => `<div class="note contact-lines">${esc(p.method_label || p.method || "Method unavailable")}${moneyAmount(p.amount) !== null ? ` · <b>${money(p.amount)}</b>` : ""}${p.check_number ? `<div>Check # ${esc(p.check_number)}</div>` : ""}${p.raw ? `<div class="sub">Original payment note: ${esc(p.raw)}</div>` : ""}</div>`).join("");
   const financial = o.financial;
   const cancelled = financial?.kind === "Cancelled";
   const resolvedFlags = financial?.resolved_flags || [];
@@ -1784,6 +1786,7 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
     dialog.innerHTML = `<h2 id="payment-type-title">Correct payment type</h2>
       <form><label>Payment type <select name="method" required><option value="">Select payment type</option>
         ${paymentOptions(data.types, true)}</select></label>
+        ${checkNumberField("ticket-check-number")}
         <p class="sub">Recorded amounts, tax, fees and payment dates are preserved.</p>
         ${data.has_payment ? "" : '<p class="notice">No payment has been recorded. Selecting a type does not mark this ticket paid.</p>'}
         ${data.can_mark_paid ? `<label data-payment-received><input type="checkbox" name="mark_paid" ${receivePayment && !data.wire_issue ? "checked" : ""} ${data.wire_issue ? "disabled" : ""}>
@@ -1796,6 +1799,8 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
           <button type="button" data-close class="secondary">Cancel</button></div></form>`;
     const form = dialog.querySelector("form"), picker = form.elements.method;
     picker.value = data.types.rows.some(row => row.code === data.method) ? data.method : "";
+    form.elements.check_number.value = data.check_number || "";
+    bindCheckNumber(picker, form.elements.check_number);
     picker.onchange = () => {
       const house = picker.value === "house_account";
       dialog.querySelector("[data-house-help]").hidden = !house;
@@ -1814,6 +1819,7 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       status.textContent = "Saving payment type…";
       try {
         const result = await jpost(`/api/order/${eid}/payment-type`, {method: picker.value,
+          check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
           reason: form.elements.reason.value, digest: data.digest, mark_paid: Boolean(form.elements.mark_paid?.checked)});
         dialog.close();
         toast(result.marked_paid ? "Payment recorded · ticket paid" : result.house_charged ?
@@ -1999,6 +2005,7 @@ async function renderNewOrder() {
         <div id="checkout-required-fields" class="checkout-requirements" role="status" hidden></div>
         <p id="wire-auto-send-help" class="notice" hidden>After full payment, this order sends to FSN automatically. Complete all highlighted fields before recording payment. This does not charge a card.</p>
         <label>Payment type <select id="p-method" required><option value="" selected disabled>Select payment type</option>${paymentOptions(types, true)}</select></label>
+        ${checkNumberField("p-check-number")}
         <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
         <button id="use-full-balance" class="text-button" type="button" disabled>Use full balance</button>
@@ -2145,6 +2152,7 @@ async function renderNewOrder() {
     $("#f-address-postal").dispatchEvent(new Event("input", {bubbles: true}));
   };
   ["#f-delivery", "#f-wireoutfee", "#f-tip", "#p-amount"].forEach(id => $(id).addEventListener("input", taxPreview));
+  bindCheckNumber($("#p-method"), $("#p-check-number"));
   $("#p-method").addEventListener("change", () => {
     const charge = chargingHouseAccount();
     $("#p-amount-field").hidden = charge;
@@ -2879,6 +2887,7 @@ function orderPriceInputs() {
     wire_out_fee: $("#f-fulfillment").value === "Wire Out" ? $("#f-wireoutfee").value : "0",
     tips: $("#f-tip").value,
     payment_method: $("#p-method").value,
+    check_number: $("#p-method").value === "check" ? $("#p-check-number").value.trim() : null,
     payment: !charge && amount ? {method: $("#p-method").value, amount} : null,
     ...(charge ? {charge_to_house_account: true} : {}),
   };
@@ -3107,6 +3116,20 @@ let cust = null;
 /* ---------- customer accounts ---------- */
 let custPage = 1;
 let custQuery = "";
+
+function checkNumberField(id) {
+  return `<label hidden>Check # (optional)<input id="${id}" name="check_number" type="text" maxlength="40" autocomplete="off" disabled></label>`;
+}
+
+function bindCheckNumber(method, input) {
+  const update = () => {
+    const enabled = method.value === "check";
+    input.closest("label").hidden = !enabled;
+    input.disabled = !enabled;
+  };
+  method.addEventListener("change", update);
+  update();
+}
 
 function financeMoney(value, currency = "USD") {
   const amount = moneyAmount(value);
@@ -3426,7 +3449,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
     ${c.collections?.rows.length ? `<section class="panel customer-history"><h2>House-account collections</h2>
       ${financeTable(c.collections.rows.map(row => ({...row, branch: activeStaff.locations.find(loc => loc.id === row.location_id)?.name || row.location_id})),
         [["collected_at", "Recorded at", "timestamp"], ["increment_id", "Invoice", "customer-order"], ["branch", "Collecting location"],
-         ["method", "Method"], ["paid", "Amount", "money"]], "House-account collections")}</section>` : ""}
+         ["method", "Method"], ["check_number", "Check #"], ["paid", "Amount", "money"]], "House-account collections")}</section>` : ""}
     ${c.imported_activity?.length ? `<section class="panel customer-history"><h2>Imported payment activity</h2>
       ${financeTable(c.imported_activity.map(row => ({...row, selling_location_id: sellingByOrder.get(row.entity_id)})),
         [["business_date", "Posted date", "date"], ["kind", "Activity"], ["increment_id", "Invoice", "customer-order"],
@@ -4230,7 +4253,7 @@ async function renderPaymentTypeReport(target) {
           ["refunded", "Refunds", "money"], ["net_received", "Net received", "money"],
           ["house_billed", "Billed to house account", "money"], ["archive_adjustments", "Archived adjustments", "money"]])}
         <h4>Transactions</h4>${financeTable(data.rows, [["business_date", "Date", "date"], ["reference", "Reference"],
-          ["type_label", "Payment type"], ["activity", "Activity"], ["amount", "Amount", "money"]])}${financePager(data)}`;
+          ["type_label", "Payment type"], ["check_number", "Check #"], ["activity", "Activity"], ["amount", "Amount", "money"]])}${financePager(data)}`;
       bindFinance(results, {changePage: next => load(next)});
     } catch (error) {
       if (results.isConnected && request === revision) results.textContent = error.message;

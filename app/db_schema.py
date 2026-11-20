@@ -40,6 +40,7 @@ def proposal_payments_table(con):
         "kind": "TEXT NOT NULL DEFAULT 'payment'",
         "applied_to_total": "INTEGER NOT NULL DEFAULT 1 CHECK(applied_to_total IN (0,1))",
         "request_id": "TEXT",
+        "check_number": "TEXT",
     }.items():
         if name not in columns:
             con.execute(f"ALTER TABLE proposal_payments ADD COLUMN {name} {definition}")
@@ -97,6 +98,8 @@ def initialize(con):
         if column not in columns:
             con.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
     staff.migrate(con)
+    if "check_number" not in {row[1] for row in con.execute("PRAGMA table_info(payments)")}:
+        con.execute("ALTER TABLE payments ADD COLUMN check_number TEXT")
     con.execute("""CREATE INDEX IF NOT EXISTS idx_orders_location_reference ON orders(
         coalesce(selling_location_id,1), CAST(substr(increment_id,1,11) AS INTEGER) DESC, entity_id DESC)""")
     con.execute("""CREATE INDEX IF NOT EXISTS idx_orders_location_created ON orders(

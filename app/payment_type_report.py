@@ -130,7 +130,7 @@ def has_proposals(db):
 def proposal_activity(db, start, end, location):
     if not has_proposals(db):
         return
-    for row in db.execute("""SELECT a.proposal_id,a.amount,a.method,a.kind,a.paid_on,a.created_at,a.source
+    for row in db.execute("""SELECT a.proposal_id,a.amount,a.method,a.kind,a.paid_on,a.created_at,a.source,a.check_number
             FROM proposal_payments a JOIN proposals p ON p.entity_id=a.proposal_id
             WHERE (? IS NULL OR coalesce(p.location_id,1)=?)""", (location, location)):
         day = financials.date_text(row["paid_on"] or row["created_at"], utc=row["source"] == "clone")
@@ -138,7 +138,7 @@ def proposal_activity(db, start, end, location):
         if financials.within(day, start, end) and amount and amount > 0:
             activity = {"deposit": "Proposal deposit", "retainer": "Proposal retainer"}.get(row["kind"], "Proposal payment")
             bucket = "archive_adjustments" if payment_types.identity(row["method"])[0] == payment_types.HOUSE else "received"
-            yield (day, f"Proposal {row['proposal_id']}", row["method"], activity, bucket, amount)
+            yield (day, f"Proposal {row['proposal_id']}", row["method"], activity, bucket, amount, row["check_number"])
 
 
 def report(db, ledger, params, location):
@@ -151,7 +151,7 @@ def report(db, ledger, params, location):
     totals = defaultdict(Counter)
     transactions = []
 
-    def add(day, reference, method, activity, bucket, cents):
+    def add(day, reference, method, activity, bucket, cents, check_number=None):
         if method in configured:
             code, name = method, configured[method]["name"]
         else:
@@ -162,13 +162,13 @@ def report(db, ledger, params, location):
             totals[code]["net_received"] += cents
         if not chosen or chosen == code:
             transactions.append({"business_date": day, "reference": reference, "type_label": types[code],
-                                 "activity": activity, "amount": cents / 100})
+                                 "activity": activity, "amount": cents / 100, "check_number": check_number})
 
     for row in location_api.collection_activity(db, location):
         day = row["business_date"]
         if financials.within(day, start, end):
             cents = row["cents"] + row["fee_cents"] + row["fee_tax_cents"]
-            add(day, row["increment_id"], row["method"], row["activity"], "refunded" if cents < 0 else "received", cents)
+            add(day, row["increment_id"], row["method"], row["activity"], "refunded" if cents < 0 else "received", cents, row.get("check_number"))
     for event in archive_activity(db, ledger, start, end, location, method_names):
         add(*event)
     for event in proposal_activity(db, start, end, location):

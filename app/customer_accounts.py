@@ -286,7 +286,7 @@ class Accounts:
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_collections'").fetchone():
             selected = (json.dumps(collection_ids),)
             collections.extend(financials.public_money(dict(row)) for row in self.db.execute(
-                """SELECT c.id,c.entity_id,c.location_id,c.collected_at,c.method,c.cents AS paid,o.increment_id,
+                """SELECT c.id,c.entity_id,c.location_id,c.collected_at,c.method,c.check_number,c.cents AS paid,o.increment_id,
                           coalesce(o.selling_location_id,1) AS selling_location_id
                    FROM invoice_collections c JOIN orders o USING(entity_id)
                    WHERE c.entity_id IN (SELECT value FROM json_each(?))""", selected))

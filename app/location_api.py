@@ -727,7 +727,7 @@ def register_collections(app, pos, data, user, audit):
             raise ValueError("Enter a positive payment amount within the supported range.")
         return method, amount
 
-    def account_quote(con, customer_id, method, amount, location, register):
+    def account_quote(con, customer_id, method, amount, location, register, check_number=None):
         payment_types.validate_tender(con, method)
         account = account_invoices(con, customer_id)
         if not account:
@@ -767,7 +767,7 @@ def register_collections(app, pos, data, user, audit):
                 break
         tax = sum(row["fee_tax_cents"] for row in allocations)
         result = {"name": totals["name"], "cents": amount, "fee_cents": fee, "fee_tax_cents": tax,
-                  "total_cents": amount + fee + tax, "balance_cents": totals["open_balance"] - amount,
+                  "total_cents": amount + fee + tax, "balance_cents": totals["open_balance"] - amount, "check_number": check_number,
                   "allocations": allocations}
         evidence = (customer_id, key, location, register, method, str(fee_rate), result,
                     [(row["entity_id"], row["revision"], row["open_balance"]) for row in invoices])
@@ -778,7 +778,9 @@ def register_collections(app, pos, data, user, audit):
         if denied := await pos.guard(request):
             return denied
         try:
-            method, amount = account_payment_inputs(await data(request))
+            body = await data(request)
+            method, amount = account_payment_inputs(body)
+            check_number = payment_types.check_number(body.get("check_number"), method)
             customer_id = int(customer_id) if customer_id.isdecimal() else customer_id
             u = user()
             if u.location is None:
@@ -786,24 +788,24 @@ def register_collections(app, pos, data, user, audit):
             def quote():
                 with closing(pos.get_db()) as con, con:
                     con.execute("BEGIN")
-                    return account_quote(con, customer_id, method, amount, u.location, u.register)
+                    return account_quote(con, customer_id, method, amount, u.location, u.register, check_number)
             return await run_in_threadpool(quote)
         except (ValueError, pos.DecimalException) as exc:
             return error(str(exc))
 
-    def record_invoice_payment(con, eid, amount, method, u, key, *, account_request_key=None, fee=0, fee_tax=0):
+    def record_invoice_payment(con, eid, amount, method, u, key, *, account_request_key=None, fee=0, fee_tax=0, check_number=None):
         pos.wire_out.payment_check(pos, con, eid)
-        payment_id = con.execute("""INSERT INTO payments(entity_id,method,amount,note,source,collection_location_id,register_id)
-            VALUES(?,?,?,'House-account collection','pos-collection',?,?)""", (eid,method,amount/100,u.location,u.register)).lastrowid
+        payment_id = con.execute("""INSERT INTO payments(entity_id,method,amount,note,source,collection_location_id,register_id,check_number)
+            VALUES(?,?,?,'House-account collection','pos-collection',?,?,?)""", (eid,method,amount/100,u.location,u.register,check_number)).lastrowid
         collection_id = pos.order_numbers.next_collection_id(con)
         con.execute("""INSERT INTO invoice_collections
-            (id,request_key,entity_id,payment_id,location_id,staff_id,cents,method,collected_at,register_id,account_request_key,fee_cents,fee_tax_cents)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (collection_id,key,eid,payment_id,u.location,u.id,amount,method,pos.now_iso(),
-                                                       u.register,account_request_key,fee,fee_tax))
+            (id,request_key,entity_id,payment_id,location_id,staff_id,cents,method,collected_at,register_id,account_request_key,fee_cents,fee_tax_cents,check_number)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (collection_id,key,eid,payment_id,u.location,u.id,amount,method,pos.now_iso(),
+                                                       u.register,account_request_key,fee,fee_tax,check_number))
         pos.order_numbers.advance_sequence(con, "invoice_collection_id", collection_id + 1)
         audit(con, "orders", eid, "house_account_collection", None,
               json.dumps({"id": collection_id, "location": u.location, "cents": amount, "method": method,
-                          "fee_cents": fee, "fee_tax_cents": fee_tax}))
+                          "fee_cents": fee, "fee_tax_cents": fee_tax, "check_number": check_number}))
         return collection_id
 
     @app.post("/api/collections/accounts/{customer_id}")
@@ -813,6 +815,7 @@ def register_collections(app, pos, data, user, audit):
         try:
             body = await data(request)
             method, amount = account_payment_inputs(body)
+            check_number = payment_types.check_number(body.get("check_number"), method)
             customer_id = int(customer_id) if customer_id.isdecimal() else customer_id
             key, quoted = body.get("request_key"), body.get("quote_hash")
             if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
@@ -831,11 +834,13 @@ def register_collections(app, pos, data, user, audit):
                     if tuple(previous[field] for field in fields) != fingerprint:
                         return error("This collection reference is already in use.", 409)
                     response = json.loads(previous["response"])
+                    if response.get("check_number") != check_number:
+                        return error("This collection reference is already in use.", 409)
                     count = con.execute("SELECT count(*) FROM invoice_collections WHERE account_request_key=?", (key,)).fetchone()[0]
                     if count != len(response["allocations"]):
                         return error("This payment was recorded and one of its invoices has since been removed.", 409)
                     return {**response, "replayed": True}
-                quote = account_quote(con, customer_id, method, amount, u.location, u.register)
+                quote = account_quote(con, customer_id, method, amount, u.location, u.register, check_number)
                 if isinstance(quote, JSONResponse):
                     return quote
                 if quote["quote_hash"] != quoted:
@@ -843,7 +848,7 @@ def register_collections(app, pos, data, user, audit):
                 con.execute("INSERT INTO account_collection_requests VALUES(?,?,?,?,?,?,?,?,'{}')", (key,*fingerprint))
                 ids = [record_invoice_payment(con, row["entity_id"], row["cents"], method, u,
                                               "account:" + sha256(f"{key}:{row['entity_id']}".encode()).hexdigest(),
-                                              account_request_key=key, fee=row["fee_cents"], fee_tax=row["fee_tax_cents"])
+                                              account_request_key=key, fee=row["fee_cents"], fee_tax=row["fee_tax_cents"], check_number=check_number)
                        for row in quote["allocations"]]
                 con.execute("INSERT INTO collection_receipts(collection_id,status) VALUES(?,'pending')", (ids[0],))
                 result = {k: v for k, v in quote.items() if k != "quote_hash"}
@@ -889,6 +894,7 @@ def register_collections(app, pos, data, user, audit):
             body = await data(request)
             key = body.get("request_key")
             method, amount = account_payment_inputs(body)
+            check_number = payment_types.check_number(body.get("check_number"), method)
             if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
                 raise ValueError("A unique collection reference is required.")
             location = pos.branch_id()
@@ -897,7 +903,7 @@ def register_collections(app, pos, data, user, audit):
                 con.execute("BEGIN IMMEDIATE")
                 previous = con.execute("SELECT * FROM invoice_collections WHERE request_key=?", (key,)).fetchone()
                 if previous:
-                    if tuple(previous[field] for field in ("entity_id","location_id","staff_id","cents","method","register_id")) != (eid,location,u.id,amount,method,u.register):
+                    if tuple(previous[field] for field in ("entity_id","location_id","staff_id","cents","method","register_id","check_number")) != (eid,location,u.id,amount,method,u.register,check_number):
                         return error("This collection reference is already in use.", 409)
                     return {"ok": True, "collection_id": previous["id"], "replayed": True}
                 payment_types.validate_tender(con, method)
@@ -909,7 +915,7 @@ def register_collections(app, pos, data, user, audit):
                     return error("Payment exceeds the current open balance.", 409)
                 if u.register is None:
                     return error("Select an active collecting register.")
-                collection_id = record_invoice_payment(con, eid, amount, method, u, key)
+                collection_id = record_invoice_payment(con, eid, amount, method, u, key, check_number=check_number)
                 con.execute("INSERT INTO collection_receipts(collection_id,status) VALUES(?,'pending')", (collection_id,))
         except (ValueError, pos.DecimalException) as exc:
             return error(str(exc))
@@ -1035,21 +1041,21 @@ def register_collections(app, pos, data, user, audit):
 
 def collection_activity(con, location):
     records = con.execute("""SELECT c.id,c.entity_id,o.increment_id,c.location_id,c.cents,c.method,c.collected_at,c.register_id,
-        c.fee_cents,c.fee_tax_cents,'Account collection' AS activity
+        c.fee_cents,c.fee_tax_cents,'Account collection' AS activity,c.check_number
         FROM invoice_collections c JOIN orders o USING(entity_id) WHERE (? IS NULL OR c.location_id=?)
         UNION ALL
         SELECT NULL,p.entity_id,o.increment_id,coalesce(p.collection_location_id,1),
-            CAST(round(p.amount*100) AS INTEGER),p.method,coalesce(p.paid_at,o.created_at),p.register_id,0,0,'Checkout payment'
+            CAST(round(p.amount*100) AS INTEGER),p.method,coalesce(p.paid_at,o.created_at),p.register_id,0,0,'Checkout payment',p.check_number
         FROM payments p JOIN orders o USING(entity_id)
         WHERE p.source='clone' AND p.amount>0 AND o.source='clone'
           AND (? IS NULL OR coalesce(p.collection_location_id,1)=?)
         UNION ALL
         SELECT NULL,a.entity_id,o.increment_id,a.location_id,-a.cents,c.method,a.posted_at,a.register_id,
-            -a.fee_cents,-a.fee_tax_cents,'Account refund'
+            -a.fee_cents,-a.fee_tax_cents,'Account refund',c.check_number
         FROM invoice_adjustments a JOIN invoice_collections c ON c.id=a.collection_id JOIN orders o ON o.entity_id=a.entity_id
         WHERE a.kind='refund' AND (? IS NULL OR a.location_id=?)
         UNION ALL
-        SELECT NULL,p.entity_id,o.increment_id,r.location_id,-r.cents,p.method,r.posted_at,r.register_id,0,0,'Checkout refund'
+        SELECT NULL,p.entity_id,o.increment_id,r.location_id,-r.cents,p.method,r.posted_at,r.register_id,0,0,'Checkout refund',p.check_number
         FROM checkout_refunds r JOIN payments p ON p.id=r.payment_id JOIN orders o ON o.entity_id=p.entity_id
         WHERE (? IS NULL OR r.location_id=?)
         ORDER BY collected_at DESC""", (location,) * 8)
@@ -1077,6 +1083,7 @@ def collection_receipt_order(con, row):
     return {"increment_id": row["increment_id"], "items": [], "created_at": row["collected_at"],
              "account_payment": account_payment, "collection_id": row["id"],
              "payment_method": row["method"], "payment_method_print": payment_types.label(con, row["method"]),
+             "check_number": row["check_number"],
              "financial": {"kind": "Account payment", "invoice_total": amount, "paid": amount,
                            "tax": None, "refund": None, "due": None,
                            "business_date": financials.date_text(row["collected_at"], utc=True)}}

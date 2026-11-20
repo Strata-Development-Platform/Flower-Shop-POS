@@ -562,7 +562,7 @@ async function renderCollection() {
         ${late_fees ? `<p class="sub">Includes ${money(late_fees)} in late fees. ${money(payable_balance)} can be applied to verified invoices here.</p>` : ""}
         ${payable_balance > 0 && permissions("collect") ? `<div class="collection-entry">
           <form id="account-payment" class="bar">
-            <label>Payment type <select name="method">${options}</select></label>
+            <label>Payment type <select name="method">${options}</select></label>${checkNumberField("account-check-number")}
             <label>Amount applied to invoices (before fees) <input name="amount" type="number" inputmode="decimal" min=".01" max="${payable_balance}" step=".01" required></label>
             <button type="button" data-pay-full class="secondary">Use full invoice balance</button><button type="submit">Review payment</button>
           </form><div id="account-card-total" class="collection-card-total" role="status" hidden></div>
@@ -585,6 +585,7 @@ async function renderCollection() {
       const form = account.querySelector("#account-payment");
       bindCollectionInvoiceDetails(account, customerId);
       if (form) {
+        bindCheckNumber(form.elements.method, form.elements.check_number);
         bindAccountPayment(form, account.querySelector("#account-payment-review"), customerId, payable_balance);
         bindCollectionCardTotal(form, account.querySelector("#account-card-total"),
           `/api/collections/accounts/${encodeURIComponent(customerId)}`, payable_balance, open_balance > payable_balance);
@@ -633,6 +634,7 @@ async function renderCollection() {
         const quote = await jpost(endpoint + "/quote", payment);
         if (!review.isConnected || current !== revision) return;
         review.innerHTML = `<h3 tabindex="-1">Review payment for ${esc(quote.name)}</h3>
+          ${quote.check_number ? `<p>Check # <strong>${esc(quote.check_number)}</strong></p>` : ""}
           <dl><dt>Applied to invoices</dt><dd>${money(quote.cents / 100)}</dd>
           ${quote.fee_cents ? `<dt>Credit-card fee</dt><dd>${money(quote.fee_cents / 100)}</dd>` : ""}
           ${quote.fee_tax_cents ? `<dt>Tax on card fee</dt><dd>${money(quote.fee_tax_cents / 100)}</dd>` : ""}
@@ -685,7 +687,7 @@ async function renderCollection() {
       panel.innerHTML = `<section class="panel"><h2>Invoice ${esc(invoice.increment_id)}</h2>
         <p>${esc(invoice.name)} · ${invoice.open_balance == null ? esc(invoice.review_reason) : money(invoice.open_balance) + " due"}</p>
         ${invoice.open_balance > 0 && permissions("collect") && !invoice.customer_id ? `<form id="collection-payment" class="bar"><label>Amount <input name="amount" type="number" min=".01" max="${invoice.open_balance}" step=".01" required></label>
-          <label>Payment type <select name="method">${options}</select></label>
+          <label>Payment type <select name="method">${options}</select></label>${checkNumberField("invoice-check-number")}
           <button>Record payment</button></form>` : ""}</section>`;
       if (permissions("refund_collection") || permissions("write_off")) {
         bindAccountAdjustment(panel, invoice, refreshAccount).catch(error => {
@@ -701,6 +703,7 @@ async function renderCollection() {
       }
       const form = panel.querySelector("#collection-payment");
       if (!form) return;
+      bindCheckNumber(form.elements.method, form.elements.check_number);
       const request_key = uniquePaymentKey();
       form.onsubmit = async action => {
         action.preventDefault();
@@ -797,7 +800,7 @@ async function renderBranchCloseout() {
       results.innerHTML = `<h2>${money(data.total_amount)} collected</h2>` + financeTable(data.rows.map(row => ({...row, amount:row.cents/100,
         fee:row.fee_cents/100, fee_tax:row.fee_tax_cents/100, tender:(row.cents + row.fee_cents + row.fee_tax_cents)/100,
         branch:activeStaff.locations.find(loc => loc.id === row.location_id)?.name || row.location_id})),
-        [["increment_id","Order"],["branch","Collecting location"],["activity","Activity"],["method_label","Payment type"],["amount","Applied amount","money"],
+        [["increment_id","Order"],["branch","Collecting location"],["activity","Activity"],["method_label","Payment type"],["check_number","Check #"],["amount","Applied amount","money"],
           ["fee","Card fee","money"],["fee_tax","Tax on fee","money"],["tender","Collected","money"],["collected_at","Recorded at","timestamp"]]);
     } catch (error) { toast(error.message, false); }
   };
