@@ -1807,12 +1807,12 @@ async def quote_delivery(request: Request):
     try:
         prices = delivery_routing.preferences(settings) if pricing_enabled else {}
         origin = delivery_routing.shop_address(settings)
-        destination = delivery_routing.address(body.get("address"))
+        destination, route_destination = delivery_routing.quote_addresses(body.get("address"), body.get("address_fields"))
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
     warning = None
     try:
-        distances = await run_in_threadpool(delivery_routing.driving_distances, api_key, origin, destination)
+        distances = await run_in_threadpool(delivery_routing.driving_distances, api_key, origin, route_destination)
     except delivery_routing.RouteError as exc:
         distances, warning = delivery_routing.NO_ROUTE, str(exc)
     quote = (delivery_routing.estimate(prices, *distances) if pricing_enabled else
@@ -1831,7 +1831,7 @@ async def quote_delivery(request: Request):
     token = None if not pricing_enabled and warning else delivery_routing.make_quote(
         SECRET, prices, origin, destination, distances, location=branch_id())
     return {**quote, "warning": warning, "token": token,
-            "directions_url": delivery_routing.directions_url(origin, destination)
+            "directions_url": delivery_routing.directions_url(origin, route_destination)
             if quote["round_trip_miles"] is not None else None}
 
 

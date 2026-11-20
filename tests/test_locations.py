@@ -2888,12 +2888,14 @@ class LocationTest(unittest.TestCase):
             self.post(self.owner, "/api/delivery/quote", {"address": "20 Recipient Street"}, 409)
         seller, _, _ = self.add_staff("mileage-seller", [(1, "sales")])
         destination = "Magnolia Chapel\n20 Recipient Street\nSuite 4\nExample, SC 29115"
+        fields = {"company": "Magnolia Chapel", "street": "20 Recipient Street", "unit": "Suite 4",
+                  "city": "Example", "state": "SC", "postal": "29115", "country": ""}
         with patch.dict(os.environ, {"POS_GOOGLE_ROUTES_API_KEY": "fixture"}), patch.object(
                 self.main.delivery_routing, "driving_distances", return_value=(1600, 3200)) as routes:
             settings = {item["key"]: item["value"] for item in self.get(seller, "/api/settings?view=location")}
             self.assertEqual((settings["delivery_distance_enabled"], settings["delivery_routing_configured"]), ("0", "1"))
-            quote = self.post(seller, "/api/delivery/quote", {"address": destination})
-        self.assertEqual(routes.call_args.args[2], "Magnolia Chapel, 20 Recipient Street, Suite 4, Example, SC 29115")
+            quote = self.post(seller, "/api/delivery/quote", {"address": destination, "address_fields": fields})
+        self.assertEqual(routes.call_args.args[2], "20 Recipient Street, Example, SC 29115")
         self.assertEqual((quote["one_way_miles"], quote["round_trip_miles"], quote["charge"], quote["requires_override"]),
                          (0.99, 2.98, None, False))
         directions = urlsplit(quote["directions_url"])
@@ -2901,7 +2903,7 @@ class LocationTest(unittest.TestCase):
                          ("https", "www.google.com", "/maps/dir/"))
         self.assertEqual(parse_qs(directions.query), {
             "api": ["1"], "origin": ["10 Shop Lane, Example, SC 29115"],
-            "destination": ["Magnolia Chapel, 20 Recipient Street, Suite 4, Example, SC 29115"],
+            "destination": ["20 Recipient Street, Example, SC 29115"],
             "travelmode": ["driving"],
         })
         body = {"payment_method": "cash", "items": [{"name": "Flowers", "price": "20"}], "order_type": "Phone / Delivery",
@@ -2917,6 +2919,33 @@ class LocationTest(unittest.TestCase):
         rows = {row["entity_id"]: row for row in self.get(self.owner, "/api/reports/mileage")['rows']}
         self.assertEqual(rows[saved["entity_id"]]["estimated_round_trip_miles"], 2.98)
         self.assertIsNone(rows[other["entity_id"]]["estimated_round_trip_miles"])
+
+    def test_structured_delivery_quote_binds_full_address_and_rejects_mismatched_fields(self):
+        self.post(self.owner, "/api/location/settings", {"delivery_distance_enabled": "1"})
+        destination = "Simmons Funeral Home\n20 Columbia Road\nRoom 4\nExample, SC 29115"
+        fields = {"company": "Simmons Funeral Home", "street": "20 Columbia Road", "unit": "Room 4",
+                  "city": "Example", "state": "SC", "postal": "29115"}
+        with patch.object(self.main.delivery_routing, "driving_distances", return_value=(3420, 3420)) as routes:
+            for invalid in ([], {**fields, "street": "21 Columbia Road"}, {**fields, "unit": "Room 4\n5 Other Road"}):
+                self.post(self.owner, "/api/delivery/quote", {"address": destination, "address_fields": invalid}, 400)
+            routes.assert_not_called()
+            quote = self.post(self.owner, "/api/delivery/quote", {"address": destination, "address_fields": fields})
+            self.assertEqual(routes.call_args.args[2], "20 Columbia Road, Example, SC 29115")
+        payload = {"payment_method": "cash", "items": [{"name": "Flowers", "price": 20}],
+                   "order_type": "Phone / Delivery", "shipping_address": destination, "delivery_route_quote": quote["token"]}
+        for before, after in (("Simmons Funeral Home", "Other Chapel"), ("Room 4", "Room 5"),
+                              ("20 Columbia Road", "21 Columbia Road"), ("29115", "29118")):
+            with self.subTest(change=before):
+                failure = self.post(self.owner, "/api/orders", {**payload, "shipping_address": destination.replace(before, after)}, 400)
+                self.assertIn("Calculate the delivery route again", failure["error"])
+        saved = self.post(self.owner, "/api/orders", payload)
+        detail = self.get(self.owner, f"/api/order/{saved['entity_id']}")
+        self.assertEqual(detail["shipping_addr_raw"], destination)
+        self.assertEqual(detail["delivery_charge"], 10)
+        ticket = self.owner.get(f"/print/{saved['entity_id']}/ticket?format=current")
+        self.assertEqual(ticket.status_code, 200)
+        self.assertIn("Simmons Funeral Home", ticket.text)
+        self.assertIn("Room 4", ticket.text)
 
     def test_delivery_quote_uses_selected_branch_and_cannot_cross_locations(self):
         manager, _, _ = self.add_staff("deliverymgr", [(1,"manager"),(self.branch,"manager")])

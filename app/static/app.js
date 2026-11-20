@@ -2164,7 +2164,7 @@ async function renderNewOrder() {
   }
   $("#new-order-directions").onclick = () => {
     const origin = [shopSettings.shop_addr1, shopSettings.shop_addr2].map(value => (value || "").trim());
-    openDeliveryDirections(origin.every(Boolean) ? origin.join(", ") : null, formattedIntakeAddress(intakeAddressValues("f-address")));
+    openDeliveryDirections(origin.every(Boolean) ? origin.join(", ") : null, formattedRoutingAddress(intakeAddressValues("f-address")));
   };
   $("#use-sender-address").onclick = () => {
     const fields = senderAddressValues();
@@ -2574,6 +2574,9 @@ function formattedIntakeAddress({company, street, unit, city, state, postal, cou
   const locality = [[city, state].filter(Boolean).join(", "), postal].filter(Boolean).join(" ");
   return [company, street, unit, locality, country].filter(Boolean).join("\n");
 }
+function formattedRoutingAddress(fields) {
+  return formattedIntakeAddress({...fields, company: "", unit: ""});
+}
 function savedIntakeAddress(address, hints = {}) {
   const raw = (address || "").replace(/<br\s*\/?>/gi, "\n");
   const parts = raw.split(/[\r\n,]+/).map(part => part.trim()).filter(Boolean);
@@ -2849,7 +2852,8 @@ async function refreshDeliveryRoute() {
   const button = $("#calculate-delivery");
   const revision = ++deliveryRevision;
   const output = $("#delivery-route-output");
-  const address = formattedIntakeAddress(intakeAddressValues("f-address"));
+  const fields = intakeAddressValues("f-address");
+  const address = formattedIntakeAddress(fields);
   deliveryRoute = null;
   deliveryPending = true;
   $("#delivery-route-override").checked = false;
@@ -2857,7 +2861,7 @@ async function refreshDeliveryRoute() {
   button.hidden = true;
   output.textContent = "Calculating estimated driving mileage…";
   try {
-    const route = await jpost("/api/delivery/quote", {address});
+    const route = await jpost("/api/delivery/quote", {address, address_fields: fields});
     if (!button.isConnected || revision !== deliveryRevision) return;
     if (routeRequired() && !route.token) throw new Error("Reload the POS to calculate the delivery route.");
     deliveryRoute = route.token ? route : null;
