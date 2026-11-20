@@ -146,17 +146,17 @@ class AccountDocuments:
         all_rows.sort(key=lambda row: (not row[0], *row))
         return [f"{day or 'Date unavailable'} | {line}" for day, _, line in all_rows]
 
-    def invoice_html(self, pos, eid, paid):
+    def invoice_html(self, pos, eid, paid=None):
         entry = self.entries[eid]
         invoice = self.invoices.get(eid)
         finance = financials.public_money(invoice or entry)
-        finance["due"] = 0
+        finance["due"] = 0 if paid else finance.get("open_balance", finance.get("due"))
         if invoice:
             finance["collections"] = finance["collected"]
         order = {**self.report.raw_orders[eid], "items": self.report.ledger.lines[eid], "financial": finance,
                  "billing_company": self.profile.get("company")}
         settings = pos.read_settings(self.report.db, branding=True, location=entry["selling_location_id"])
-        source = order_prints.render(order, settings, "invoice", paid_on=paid["paid_on"], email_copy=True)
+        source = order_prints.render(order, settings, "invoice", paid_on=paid["paid_on"] if paid else None, email_copy=True)
         return print_documents.printable_html(self.report.db, source)
 
     def ledger_html(self, pos, day, summary):

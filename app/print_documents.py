@@ -114,9 +114,11 @@ def email_html(source):
     return serialize(root), images
 
 
-def set_email_document(message, source, filename, *, plain=None):
+def set_email_document(message, source, filename, *, plain=None, additional_documents=()):
     html, images = email_html(source)
     introduction = "Please find your document below. A matching PDF is attached for your records."
+    if additional_documents:
+        introduction += f" Also attached: {len(additional_documents)} unpaid invoice copies with their current balances."
     message.set_content(introduction + "\n\n" + (plain or text_content(source)))
     root = parse(html)
     body = root.find("body")
@@ -140,6 +142,7 @@ def set_email_document(message, source, filename, *, plain=None):
     # Generate PDFs only after email preview validation and outside the database write transaction.
     message._pos_pdf_source = source
     message._pos_pdf_filename = filename
+    message._pos_additional_pdfs = list(additional_documents)
 
 
 def pdf_bytes(source):
@@ -163,4 +166,7 @@ def attach_pdf(message):
     source = getattr(message, "_pos_pdf_source", None)
     if source is None:
         raise ValueError("The printable document is missing. No email was sent.")
-    message.add_attachment(pdf_bytes(source), maintype="application", subtype="pdf", filename=message._pos_pdf_filename)
+    documents = [(source, message._pos_pdf_filename), *getattr(message, "_pos_additional_pdfs", ())]
+    rendered = [(filename, pdf_bytes(html)) for html, filename in documents]
+    for filename, data in rendered:
+        message.add_attachment(data, maintype="application", subtype="pdf", filename=filename)

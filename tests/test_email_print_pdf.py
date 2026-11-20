@@ -91,6 +91,87 @@ class EmailPrintPdfTest(unittest.TestCase):
         self.assertEqual(download.headers["content-type"], "application/pdf")
         self.assert_same_printed_pdf(data, download.content)
 
+    def test_statement_option_attaches_only_this_accounts_unpaid_and_partially_paid_invoices(self):
+        cid = int(self.key.split(":")[1])
+        second = self.order(customer_id=cid, new_customer=None)
+        paid = self.order(customer_id=cid, new_customer=None)
+        other = self.order(new_customer={"name": "Other Private Buyer", "email": "other@example.test"})
+        self.pos.post(self.owner, f"/api/collections/{self.eid}", {"amount": "10", "method": "cash", "request_key": "invoice-copy-partial"})
+        self.pos.post(self.owner, f"/api/collections/{paid}", {"amount": "26.40", "method": "cash", "request_key": "invoice-copy-paid"})
+        scope = {"account_keys": [self.key], "include_unpaid_invoices": True}
+        with patch.object(print_documents, "pdf_bytes") as render:
+            preview = self.pos.post(self.owner, "/api/receivables/email/preview", scope)
+            render.assert_not_called()
+        self.assertEqual(preview["rows"][0]["unpaid_invoice_count"], 2)
+        message = self.email(scope)
+        attachments = list(message.iter_attachments())
+        self.assertEqual({part.get_filename() for part in attachments}, {
+            "statement-" + self.key.replace(":", "-") + ".pdf",
+            f"unpaid-invoice-{self.eid}.pdf", f"unpaid-invoice-{second}.pdf"})
+        self.assertNotIn(f"unpaid-invoice-{paid}.pdf", [part.get_filename() for part in attachments])
+        self.assertNotIn(f"unpaid-invoice-{other}.pdf", [part.get_filename() for part in attachments])
+        for part in attachments:
+            self.assertEqual(part.get_content_type(), "application/pdf")
+            text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(part.get_content())).pages)
+            self.assertIn("Fictional Buyer", text)
+            self.assertNotIn("Other Private Buyer", text)
+            if part.get_filename() == f"unpaid-invoice-{self.eid}.pdf":
+                self.assertIn("$16.40", text)
+                self.assertIn("$26.40", text)
+                self.assertNotIn("Paid on", text)
+                self.assertNotIn("Paid · date unavailable", text)
+
+    def test_bulk_unpaid_invoice_copies_stay_with_their_own_account(self):
+        other = self.order(new_customer={"name": "Second Distinct Buyer", "email": "second@example.test"})
+        other_key = "customer:" + str(self.pos.get(self.owner, f"/api/order/{other}")["customer_id"])
+        scope = {"account_keys": [self.key, other_key], "include_unpaid_invoices": True}
+        preview = self.pos.post(self.owner, "/api/receivables/email/preview", scope)
+        self.assertEqual([row["unpaid_invoice_count"] for row in preview["rows"]], [1, 1])
+        relay = Mock()
+        with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)):
+            result = self.pos.post(self.owner, "/api/receivables/email/send", {
+                **scope, "digest": preview["digest"], "request_key": "6" * 32})
+        self.assertCountEqual(result["sent"], [self.key, other_key])
+        for call in relay.send_message.call_args_list:
+            message = call.args[0]
+            parts = list(message.iter_attachments())
+            self.assertEqual(len(parts), 2)
+            expected, excluded = (("Fictional Buyer", "Second Distinct Buyer") if str(message["To"]) == "buyer@example.test"
+                                  else ("Second Distinct Buyer", "Fictional Buyer"))
+            for part in parts:
+                text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(part.get_content())).pages)
+                self.assertIn(expected, text)
+                self.assertNotIn(excluded, text)
+
+    def test_statement_attachment_choice_and_invoice_edits_invalidate_the_preview(self):
+        endpoint = "/api/receivables/email/preview"
+        scope = {"account_keys": [self.key], "include_unpaid_invoices": True}
+        preview = self.pos.post(self.owner, endpoint, scope)
+        with patch.object(self.main.smtp_relay, "connected") as connect:
+            self.pos.post(self.owner, "/api/receivables/email/send", {
+                **scope, "include_unpaid_invoices": False, "digest": preview["digest"], "request_key": "8" * 32}, 409)
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("UPDATE order_items SET name='Updated arrangement' WHERE entity_id=?", (self.eid,))
+            changed = self.pos.post(self.owner, endpoint, scope)
+            self.assertNotEqual(changed["digest"], preview["digest"])
+            self.pos.post(self.owner, "/api/receivables/email/send", {
+                **scope, "digest": preview["digest"], "request_key": "9" * 32}, 409)
+            connect.assert_not_called()
+        self.pos.post(self.owner, endpoint, {**scope, "include_unpaid_invoices": "yes"}, 400)
+        self.pos.post(self.owner, endpoint, {"document": "ledger", "account_key": self.key,
+                                           "include_unpaid_invoices": True}, 400)
+
+    def test_unpaid_invoice_pdf_failure_does_not_email_the_statement_on_its_own(self):
+        scope = {"account_keys": [self.key], "include_unpaid_invoices": True}
+        preview = self.pos.post(self.owner, "/api/receivables/email/preview", scope)
+        with patch.object(print_documents, "pdf_bytes", side_effect=[b"%PDF-placeholder", ValueError("Invoice render failed")]), patch.object(
+                self.main.smtp_relay, "connected") as connect:
+            result = self.pos.post(self.owner, "/api/receivables/email/send", {
+                **scope, "digest": preview["digest"], "request_key": "7" * 32})
+            connect.assert_not_called()
+        self.assertEqual(result["sent"], [])
+        self.assertEqual(result["failed"], [self.key])
+
     def test_ledger_and_paid_invoice_include_print_information_and_pdf(self):
         self.pos.post(self.owner, f"/api/collections/{self.eid}", {"amount": "26.40", "method": "check", "request_key": "pdf-full-payment-key"})
         for kind in ("ledger", "paid_invoice"):

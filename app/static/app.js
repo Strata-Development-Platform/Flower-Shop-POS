@@ -3986,6 +3986,10 @@ function statementReviewDialog() {
   <h2 id="statement-email-title" tabindex="-1" autofocus>Review statement emails</h2>
   <p id="statement-email-reviewed-scope"></p>
   <p class="sub">Each email includes the formatted document and its matching PDF attachment.</p>
+  <div id="statement-email-invoice-option" hidden>
+    <label><input id="statement-email-include-unpaid" type="checkbox"> Include unpaid invoices</label>
+    <p class="sub">Attach invoice PDFs for the verified unpaid and partially paid invoices on each customer's statement.</p>
+  </div>
   <div id="statement-email-recipient" hidden>
     <label>To <input id="statement-email-address" type="email" maxlength="254" required aria-describedby="statement-email-account-address"></label>
     <p id="statement-email-account-address" class="sub"></p>
@@ -4007,6 +4011,8 @@ function bindStatementReview(dialog, onSent) {
   const recipient = dialog.querySelector("#statement-email-recipient");
   const address = dialog.querySelector("#statement-email-address");
   const accountAddress = dialog.querySelector("#statement-email-account-address");
+  const invoiceOption = dialog.querySelector("#statement-email-invoice-option");
+  const includeUnpaid = dialog.querySelector("#statement-email-include-unpaid");
   let sending = false, revision = 0, previewTimer;
 
   async function review(label, scope) {
@@ -4031,7 +4037,22 @@ function bindStatementReview(dialog, onSent) {
     send.textContent = documentLabel ? "Send " + documentLabel : "Send statements";
     close.textContent = "Cancel";
     send.onclick = null;
+    invoiceOption.hidden = Boolean(scope.document);
+    includeUnpaid.checked = scope.include_unpaid_invoices === true;
+    includeUnpaid.disabled = false;
     dialog.showModal();
+    includeUnpaid.onchange = () => {
+      const current = ++revision;
+      clearTimeout(previewTimer);
+      send.disabled = true;
+      send.onclick = null;
+      if (!address.disabled && !address.validity.valid) {
+        status.textContent = "Enter a valid recipient email address.";
+        return;
+      }
+      status.textContent = "Updating invoice attachments…";
+      void refresh(current, address.disabled ? undefined : address.value.trim());
+    };
     address.oninput = () => {
       const current = ++revision;
       clearTimeout(previewTimer);
@@ -4047,7 +4068,11 @@ function bindStatementReview(dialog, onSent) {
     return refresh(++revision);
 
     async function refresh(current, override) {
-      const reviewedScope = override === undefined ? scope : {...scope, recipient_email: override};
+      const reviewedScope = {...scope, ...(override === undefined ? {} : {recipient_email: override})};
+      delete reviewedScope.include_unpaid_invoices;
+      if (!scope.document && includeUnpaid.checked) reviewedScope.include_unpaid_invoices = true;
+      const previewColumns = [...columns, ...(reviewedScope.include_unpaid_invoices
+        ? [["unpaid_invoice_count", "Unpaid invoices attached", "num"]] : [])];
       try {
         const {rows, digest} = await jpost("/api/receivables/email/preview", reviewedScope);
         if (!dialog.open || current !== revision) return;
@@ -4061,7 +4086,7 @@ function bindStatementReview(dialog, onSent) {
         }
         const ready = rows.filter(row => !row.reason).length;
         preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: row.reason || "Ready to send"})),
-          [...columns, ["email_status", "Status"]], "Email recipients");
+          [...previewColumns, ["email_status", "Status"]], "Email recipients");
         status.textContent = `${formatCount(ready)} ready to send · ${formatCount(rows.length - ready)} skipped`;
         const missing = (scope.account_keys?.length ?? rows.length) - rows.length;
         if (missing > 0) status.textContent += ` · ${formatCount(missing)} ${scope.notice === "late_fee" ? "have no outstanding late fees" : "no longer have an open balance"}`;
@@ -4070,6 +4095,7 @@ function bindStatementReview(dialog, onSent) {
         const request_key = uniquePaymentKey();
         send.onclick = async () => {
           sending = true;
+          includeUnpaid.disabled = true;
           address.disabled = true;
           send.disabled = close.disabled = true;
           status.textContent = documentLabel ? "Sending email…" : "Sending statements…";
@@ -4088,7 +4114,7 @@ function bindStatementReview(dialog, onSent) {
               ...result.not_attempted.map(key => [key, "Not attempted"]),
             ]);
             preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: outcomes[row.account_key] || row.reason})),
-              [...columns, ["email_status", "Outcome"]], "Email outcomes");
+              [...previewColumns, ["email_status", "Outcome"]], "Email outcomes");
           } catch (error) {
             status.textContent = error.message;
             send.textContent = documentLabel ? "Retry this email" : "Retry this batch";

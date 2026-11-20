@@ -94,6 +94,9 @@ def single_recipient(accounts, key, shared, override):
 
 
 def prepare_statement(pos, db, body, settings, relay, override):
+    include_unpaid = body.get("include_unpaid_invoices", False)
+    if type(include_unpaid) is not bool:
+        raise ValueError("Choose whether to include unpaid invoices.")
     notice = body.get("notice")
     if notice not in (None, "late_fee"):
         raise ValueError("Choose a supported statement notice.")
@@ -129,6 +132,9 @@ def prepare_statement(pos, db, body, settings, relay, override):
                    "open_balance": account["open_balance"]}
         if notice:
             contact["late_fees"] = account["late_fees"]
+        unpaid = [row for row in report.open_invoices(key) if row["open_balance"] > 0] if include_unpaid else []
+        if include_unpaid:
+            contact["unpaid_invoice_count"] = len(unpaid)
         preview.append(contact)
         if not contact["reason"]:
             message, _ = customer_message(settings, relay, contact, "late-fee notice and updated account statement" if notice else "house-account statement")
@@ -140,9 +146,13 @@ def prepare_statement(pos, db, body, settings, relay, override):
                          'The updated statement below includes these charges and your current account balance. '
                          'Please contact the shop with any questions.</p></section>')
                 source = source.replace('</header>', '</header>' + intro, 1)
-            print_documents.set_email_document(message, source, "statement-" + key.replace(":", "-") + ".pdf")
+            documents = account_documents.AccountDocuments(report, key, {row["entity_id"] for row in unpaid}) if unpaid else None
+            attachments = [(documents.invoice_html(pos, row["entity_id"]), f"unpaid-invoice-{row['entity_id']}.pdf")
+                           for row in unpaid]
+            print_documents.set_email_document(message, source, "statement-" + key.replace(":", "-") + ".pdf",
+                                               additional_documents=attachments)
             messages.append((contact, message))
-    return preview, messages, [selected is None, sorted(selected or ()), notice]
+    return preview, messages, [selected is None, sorted(selected or ()), notice, include_unpaid]
 
 
 def document_options(report, key, rows):
@@ -190,6 +200,8 @@ def prepare_document(pos, db, body, settings, relay, override):
 
 
 def prepare(pos, db, body, settings, relay):
+    if "include_unpaid_invoices" in body and "document" in body:
+        raise ValueError("Unpaid invoice copies can only be included with statements.")
     if "notice" in body and "document" in body:
         raise ValueError("Late-fee notices include an updated account statement.")
     builder = prepare_document if "document" in body else prepare_statement
@@ -199,6 +211,8 @@ def prepare(pos, db, body, settings, relay):
     signature.update(json.dumps([*scope, preview], sort_keys=True).encode())
     for _, message in messages:
         signature.update(message.as_bytes())
+        for source, filename in getattr(message, "_pos_additional_pdfs", ()):
+            signature.update(json.dumps([filename, source]).encode())
         signature.update(b"\0")
     return preview, messages, signature.hexdigest()
 
