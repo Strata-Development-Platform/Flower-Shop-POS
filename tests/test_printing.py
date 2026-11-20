@@ -138,9 +138,9 @@ class PrintingTest(unittest.TestCase):
         self.assertNotIn("803-555-0100", envelope)
         self.assertNotIn("shop.example.test", envelope)
         self.assertNotIn("<h2>", ack)
-        self.assertNotIn("12 Shop Lane", ack)
-        self.assertNotIn("803-555-0100", ack)
-        self.assertNotIn("shop.example.test", ack)
+        self.assertIn("12 Shop Lane", ack)
+        self.assertIn("803-555-0100", ack)
+        self.assertIn("shop.example.test", ack)
         self.assertIn(order_ticket.field(order["sympathy_acknowledgment"]), ack)
 
     def test_imported_contact_breaks_are_used_across_order_prints(self):
@@ -208,9 +208,9 @@ class PrintingTest(unittest.TestCase):
         envelope = html.split('class="panel address"')[1].split("</section>")[0]
         self.assertIn("/api/settings/shop-logo", envelope)
         self.assertIn(self.settings["shop_name"], envelope)
-        self.assertNotIn("/api/settings/shop-logo", ack)
-        self.assertNotIn(self.settings["shop_name"], ack)
-        self.assertNotIn("shop.example.test", ack)
+        self.assertIn("/api/settings/shop-logo", ack)
+        self.assertIn(self.settings["shop_name"], ack)
+        self.assertIn("shop.example.test", ack)
         self.assertIn("Acknowledge &lt;sender&gt;\n42 Example Lane", ack)
         self.assertNotIn("Hello", ack)
         self.assertNotIn("Example Lane", message)
@@ -234,6 +234,47 @@ if __name__ == "__main__":
 
 
 class TicketCenteringTest(unittest.TestCase):
+    def test_acknowledgment_logo_is_left_of_shop_contact_information_in_rendered_card(self):
+        fixture = PrintingTest("runTest")
+        fixture.setUp()
+        self.settings, self.order = fixture.settings, fixture.order
+        import base64
+        from pathlib import Path
+        from weasyprint import HTML
+
+        logo = BytesIO()
+        Image.new("RGB", (240, 120), "green").save(logo, format="PNG")
+        settings = {**self.settings, "has_shop_logo": True, "shop_addr1": "12 Shop Lane",
+                    "shop_addr2": "Example, SC 29115", "shop_phone": "803-555-0100",
+                    "shop_email": "hello@example.test", "shop_website": "shop.example.test"}
+        source = order_ticket.render({**self.order, "sympathy_acknowledgment": "Sender Name\n42 Sender Road\nExample, SC 29115"}, settings)
+        ack = source.split('class="panel acknowledgment"')[1].split("</section>")[0]
+        self.assertEqual(ack.count("/api/settings/shop-logo"), 1)
+        self.assertIn('class="ack-brand"', ack)
+        self.assertIn('class="ack-shop-info"', ack)
+        self.assertIn("hello@example.test", ack)
+        source = source.replace('<link rel="stylesheet" href="/static/order-ticket.css">',
+                                "<style>" + Path("app/static/order-ticket.css").read_text() + "</style>")
+        source = source.replace("/api/settings/shop-logo", "data:image/png;base64," + base64.b64encode(logo.getvalue()).decode())
+        rendered = HTML(string=source).render()
+        self.assertEqual(len(rendered.pages), 1)
+
+        def boxes(box):
+            yield box
+            for child in box.all_children():
+                yield from boxes(child)
+
+        panel = next(box for box in boxes(rendered.pages[0]._page_box) if box.element is not None
+                     and box.element.get("class") == "panel acknowledgment")
+        contents = list(boxes(panel))
+        image = next(box for box in contents if box.element is not None and box.element.get("class") == "shop-logo")
+        info = next(box for box in contents if box.element is not None and box.element.get("class") == "ack-shop-info")
+        sender = next(box for box in contents if box.element is not None and box.element.get("class") == "lines ack-text")
+        self.assertLess(image.position_x + image.width, info.position_x)
+        self.assertLess(max(image.position_y + image.height, info.position_y + info.height), sender.position_y)
+        blank = order_ticket.render(self.order, settings).split('class="panel acknowledgment"')[1].split("</section>")[0]
+        self.assertNotIn("ack-brand", blank)
+
     def test_rendered_card_centers_match_each_card_with_and_without_printer_shift(self):
         from pathlib import Path
         from weasyprint import HTML

@@ -225,6 +225,8 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     design_notes = field(str(order.get("design_notes") or "").strip())
     message = card_text(order.get("card_message"))
     ack = card_text(order.get(ACK_FIELD))
+    acknowledgment_brand = (f'<div class="ack-brand">{shop_branding.logo_markup(settings)}'
+                            f'<div class="ack-shop-info">{shop_branding.imprint({**settings, "has_shop_logo": False})}</div></div>')
     return_address = shop_branding.imprint({key: value for key, value in settings.items()
                                             if key not in {"shop_phone", "shop_email", "shop_website"}})
     items = [item for item in order["items"] if not item.get("voided")]
@@ -305,7 +307,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
       <div class="card-content"><div class="return-address">{return_address}</div>{destination}</div>
     </section>
     <section class="panel acknowledgment" aria-label="Sympathy acknowledgment card" data-fit="sympathy acknowledgment" data-min-size="10">
-      {f'<div class="card-content lines">{ack}</div>' if ack else ''}
+      {f'<div class="card-content">{acknowledgment_brand}<div class="lines ack-text">{ack}</div></div>' if ack else ''}
     </section>
     <section class="panel enclosure" aria-label="Enclosure card" data-fit="customer message" data-min-size="8"><div class="card-content lines">{message}</div></section>
     <section class="panel store" data-fit="shop copy" data-min-size="10">
