@@ -24,6 +24,7 @@ jobs:
           node --check app/static/order-ticket.js
           node --test tests/test_ticket_layout.js
           node --check app/static/app.js
+          node --check app/static/workspaces.js
           node --check app/static/fsn-orders.js
           node --check app/static/wire-out.js
           node --test tests/test_workspace_navigation.js

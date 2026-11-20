@@ -114,7 +114,7 @@ class PrintingTest(unittest.TestCase):
         self.assertIn("$53.50", html)
         enclosure = html.split('aria-label="Enclosure card"', 1)[1].split("</section>", 1)[0]
         driver = html.split('class="panel driver"', 1)[1].split("</section>", 1)[0]
-        self.assertIn("Hello &lt;friend&gt;<br>See you soon!", enclosure)
+        self.assertIn("Hello &lt;friend&gt;\nSee you soon!", enclosure)
         self.assertIn("100 Example Lane", driver)
         self.assertIn("Ring once.", driver)
         self.assertNotIn("$", enclosure + driver)
@@ -141,8 +141,7 @@ class PrintingTest(unittest.TestCase):
         self.assertNotIn("12 Shop Lane", ack)
         self.assertNotIn("803-555-0100", ack)
         self.assertNotIn("shop.example.test", ack)
-        self.assertIn("Jordan Example\nWillow Home &amp; Co.\n42 Example Lane\nExample, SC 29115\n\n"
-                      "(803) 555-0123\n803-555-0145\n+1 803-555-0160 ext. 2\n803-555-0180\n803-555-0190", ack)
+        self.assertIn(order_ticket.field(order["sympathy_acknowledgment"]), ack)
 
     def test_imported_contact_breaks_are_used_across_order_prints(self):
         recipient = ["Taylor Example", "Magnolia & Sons", "55 Venue Avenue", "Suite 4",
@@ -215,7 +214,7 @@ class PrintingTest(unittest.TestCase):
         self.assertIn("Acknowledge &lt;sender&gt;\n42 Example Lane", ack)
         self.assertNotIn("Hello", ack)
         self.assertNotIn("Example Lane", message)
-        formatted = "Hello &lt;friend&gt;<br><br>With love,<br>  Sam &amp; Jo &lt;br&gt;"
+        formatted = "\n\nHello &lt;friend&gt;\n\nWith love,\n  Sam &amp; Jo &lt;br&gt;\n"
         self.assertIn(f'<div class="card-content lines">{formatted}</div>', message)
         self.assertIn(f'<div class="lines" data-shop-message>{formatted}</div>', store)
         self.assertIn("<td>2</td><td>Lilies</td><td>Sympathy</td><td>$25.00</td><td>$3.50</td><td>$53.50</td>", store)
@@ -254,10 +253,51 @@ class TicketCenteringTest(unittest.TestCase):
                 panels = [box for box in boxes(rendered.pages[0]._page_box) if box.element is not None
                           and box.element.get("class") in {"panel address", "panel acknowledgment", "panel enclosure"}]
                 self.assertEqual(len(panels), 3)
-                for panel in panels:
+                for index, panel in enumerate(sorted(panels, key=lambda box: box.position_x)):
+                    shift_px = float(shift) * 96 / 25.4
+                    self.assertAlmostEqual(panel.border_width(), 14 * 96 / 3, places=2)
+                    self.assertAlmostEqual(panel.position_x + panel.border_width() / 2,
+                                           (index + .5) * 14 * 96 / 3 + shift_px, places=2)
+                    self.assertAlmostEqual(panel.position_y + panel.border_height() / 2,
+                                           3.5 * 96 / 2 + shift_px, places=2)
                     child = panel.all_children()[0]
                     matrix = child.transformation_matrix
                     center_x = child.position_x + child.width / 2 + matrix[2][0]
                     center_y = child.position_y + child.height / 2 + matrix[2][1]
                     self.assertAlmostEqual(center_x, panel.position_x + panel.border_width() / 2, places=2)
                     self.assertAlmostEqual(center_y, panel.position_y + panel.border_height() / 2, places=2)
+
+
+class TicketEnteredTextTest(unittest.TestCase):
+    def test_explicit_acknowledgment_and_message_whitespace_are_retained_and_escaped(self):
+        raw = "\n  Sender Name\n\n\t12 Example Lane, Example, SC 29115\nPhone: x  /  cell: y\n<em>Literal text</em>\n"
+        self.assertEqual(order_ticket.acknowledgment_text(raw), raw)
+        self.assertEqual(order_ticket.acknowledgment_text(raw.replace("\n", "\r\n")), raw)
+        self.assertIsNone(order_ticket.acknowledgment_text("  \n "))
+        fixture = PrintingTest("runTest")
+        fixture.setUp()
+        source = order_ticket.render({**fixture.order, "sympathy_acknowledgment": raw, "card_message": raw}, fixture.settings)
+        for panel in ("acknowledgment", "enclosure"):
+            card = source.split(f'class="panel {panel}"', 1)[1].split("</section>", 1)[0]
+            self.assertIn("\n  Sender Name\n\n\t12 Example Lane", card)
+            self.assertIn("Phone: x  /  cell: y", card)
+            self.assertIn("&lt;em&gt;Literal text&lt;/em&gt;\n", card)
+
+    def test_bottom_summary_boxes_keep_instructions_visible_and_separate_from_products(self):
+        from pathlib import Path
+        from weasyprint import HTML
+        source = order_ticket.calibration_ticket({}).replace('<link rel="stylesheet" href="/static/order-ticket.css">',
+            "<style>" + Path("app/static/order-ticket.css").read_text() + "</style>")
+        page = HTML(string=source).render().pages[0]._page_box
+        def walk(box):
+            yield box
+            for child in box.all_children():
+                yield from walk(child)
+        all_boxes = list(walk(page))
+        store = next(box for box in all_boxes if box.element is not None and box.element.get("class") == "panel store")
+        summary = next(box for box in all_boxes if box.element is not None and box.element.get("class") == "shop-summary")
+        instructions = next(box for box in all_boxes if box.element is not None and box.element.get("class") == "shop-instructions")
+        self.assertGreaterEqual(instructions.position_y, summary.position_y + summary.border_height())
+        self.assertLessEqual(instructions.position_y + instructions.border_height(), store.position_y + store.border_height())
+        self.assertIn('class="summary-box summary-message"', source)
+        self.assertIn('class="summary-box summary-finance"', source)

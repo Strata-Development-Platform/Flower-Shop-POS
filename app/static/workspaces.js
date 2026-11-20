@@ -492,6 +492,8 @@ async function renderLedger() {
 function bindOrderProductSearch(addItem) {
   const search = $("#item-search");
   const result = $("#item-results");
+  const catalog = $("#open-order-catalog");
+  catalog.onclick = () => openOrderCatalogPicker(addItem, catalog, search.value.trim());
   let revision = 0;
   const refresh = debounce(async (query, request) => {
     if (!result.isConnected || request !== revision) return;
@@ -527,4 +529,70 @@ function bindOrderProductSearch(addItem) {
     result.replaceChildren();
     if (query) refresh(query, request);
   });
+}
+
+function openOrderCatalogPicker(addItem, opener, query = "") {
+  const existing = $("#order-catalog-picker");
+  if (existing) { existing.querySelector('[name="q"]').focus(); return; }
+  const dialog = document.createElement("dialog");
+  dialog.id = "order-catalog-picker";
+  dialog.className = "order-catalog-picker";
+  dialog.setAttribute("aria-labelledby", "order-catalog-title");
+  dialog.innerHTML = `<div class="panel-heading"><h2 id="order-catalog-title">Find a product</h2>
+    <button type="button" class="secondary" data-catalog-close aria-label="Close product catalog">Close</button></div>
+    <form class="bar" data-catalog-search><label>Search catalog <input name="q" type="search" maxlength="200"
+      value="${esc(query)}" placeholder="Product name, SKU or category" autocomplete="off"></label>
+      <label>Category <select name="category"><option value="">All categories</option></select></label>
+      <button type="submit">Search</button></form>
+    <p role="status" data-catalog-status></p><div data-catalog-results></div>
+    <p role="status" data-catalog-added></p>`;
+  document.body.append(dialog);
+  const form = dialog.querySelector("form"), status = dialog.querySelector("[data-catalog-status]");
+  const results = dialog.querySelector("[data-catalog-results]"), added = dialog.querySelector("[data-catalog-added]");
+  let revision = 0, controller = null, timer = null;
+  dialog.addEventListener("close", () => {
+    ++revision; clearTimeout(timer); controller?.abort(); dialog.remove();
+    if (opener?.isConnected) opener.focus();
+  });
+  dialog.querySelector("[data-catalog-close]").onclick = () => dialog.close();
+  async function load(page = 1) {
+    clearTimeout(timer); controller?.abort(); controller = new AbortController();
+    const request = ++revision;
+    status.textContent = "Searching the catalog…";
+    results.replaceChildren();
+    try {
+      const data = await jget("/api/catalog?" + new URLSearchParams({q: form.elements.q.value.trim(),
+        category: form.elements.category.value, page}), controller.signal);
+      if (!dialog.isConnected || request !== revision) return;
+      const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
+      status.textContent = data.total ? `${data.total} products · Page ${data.page} of ${pages}` : "No products match your search.";
+      results.innerHTML = data.rows.length ? `<div class="table-scroll"><table class="grid"><thead><tr><th>Product</th><th>SKU</th>
+        <th>Category</th><th>Price</th><th>Add to order</th></tr></thead><tbody>${data.rows.map((row, index) =>
+          `<tr><td>${esc(row.name)}</td><td>${esc(row.sku || "—")}</td><td>${esc(row.category || "—")}</td>
+            <td>${esc(money(row.price) || "Set price")}</td><td><button type="button" data-catalog-add="${index}" aria-label="Add ${esc(row.name)} to order">Add</button></td></tr>`).join("")}
+        </tbody></table></div><div class="pager"><button type="button" data-catalog-page="${data.page - 1}"${data.page <= 1 ? " disabled" : ""}>Previous</button>
+          <span>Page ${data.page} of ${pages}</span><button type="button" data-catalog-page="${data.page + 1}"${data.page >= pages ? " disabled" : ""}>Next</button></div>` : "";
+      for (const button of results.querySelectorAll("[data-catalog-add]")) button.onclick = () => {
+        const product = data.rows[Number(button.dataset.catalogAdd)];
+        if (product && opener?.isConnected) { addItem(product); added.textContent = `${product.name} added to the order.`; }
+      };
+      for (const button of results.querySelectorAll("[data-catalog-page]")) button.onclick = () => load(Number(button.dataset.catalogPage));
+    } catch (error) {
+      if (dialog.isConnected && request === revision && error.name !== "AbortError") status.textContent = error.message;
+    }
+  }
+  form.onsubmit = event => { event.preventDefault(); return load(); };
+  form.elements.q.oninput = () => {
+    ++revision; controller?.abort(); clearTimeout(timer);
+    results.replaceChildren(); status.textContent = "Searching the catalog…";
+    timer = setTimeout(() => load(), 200);
+  };
+  form.elements.category.onchange = () => load();
+  dialog.showModal();
+  form.elements.q.focus();
+  void jget("/api/categories").then(rows => {
+    if (!dialog.isConnected) return;
+    for (const row of rows) form.elements.category.append(new Option(row.category, row.category));
+  }).catch(() => {});
+  void load();
 }

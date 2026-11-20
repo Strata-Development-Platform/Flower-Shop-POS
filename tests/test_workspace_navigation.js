@@ -744,3 +744,119 @@ test("paid Wire-Out has no required review while unpaid credit orders keep an op
   order.wire_out.fully_paid = false;
   assert.match(context.wireOutOrderPanel(order), /Send before payment \(optional\)/);
 });
+
+test("Orders default columns include Recipient and hide Taken by and Designer", () => {
+  const {context} = loadApp();
+  context.dateLabel = value => value || "—";
+  context.dateTimeLabel = value => value || "—";
+  context.financeMoney = value => "$" + value.toFixed(2);
+  context.statusBadge = value => value;
+  context.ticketPrintBadge = () => "Not printed";
+  const row = {entity_id: 42, increment_id: "1042", customer_name: "Buyer", recipient_name: "Recipient <Family>",
+    employee: "Hidden Employee", designer: "Hidden Designer", grand_total: 12, detail_status: "Received"};
+  const html = context.orderResultTable([row]);
+  assert.match(html, /data-sort="recipient"/);
+  assert.match(html, /Recipient &lt;Family&gt;/);
+  assert.doesNotMatch(html, /Taken by|Designer|Hidden Employee|Hidden Designer/);
+  const custom = context.orderResultTable([row], {columns: ["order", "recipient", "employee"]});
+  assert.match(custom, /Taken by/);
+  assert.match(custom, /Hidden Employee/);
+  assert.doesNotMatch(custom, /data-wire-status|Hidden Designer/);
+  assert.equal((custom.match(/<td/g) || []).length, 3);
+  assert.match(custom, /--order-table-min-width:18rem/);
+  assert.deepEqual(Array.from(context.visibleOrderColumns({columns: ["recipient"]})), ["order", "recipient"]);
+});
+
+test("Orders column chooser saves to the login endpoint, resets and preserves mandatory Order", async () => {
+  const {context} = loadApp();
+  const preferences = {columns: ["order", "recipient"], defaults: ["order", "customer", "recipient"],
+    available: [{key: "order", label: "Order", required: true}, {key: "customer", label: "Customer"}, {key: "recipient", label: "Recipient"}]};
+  const order = {dataset: {orderColumn: "order"}, checked: true, disabled: true};
+  const recipient = {dataset: {orderColumn: "recipient"}, checked: true, disabled: false};
+  const save = {disabled: false, focus() {}}, reset = {disabled: false, focus() {}};
+  const status = {}, details = {open: true};
+  const controls = [order, recipient, save, reset];
+  const form = {querySelector: selector => selector === "[data-reset-columns]" ? reset : status,
+    querySelectorAll: selector => selector === "[data-order-column]:checked" ? [order, recipient] : controls};
+  const container = {isConnected: true, dataset: {}, querySelector: selector => selector === "details" ? details : selector === "form" ? form
+    : selector === "[data-reset-columns]" ? reset : selector === '[type="submit"]' ? save : status};
+  const requests = [], saved = [];
+  context.jpost = async (path, body) => { requests.push({path, body}); return body.reset ? {...preferences, columns: preferences.defaults} : preferences; };
+  context.bindOrderColumnChooser(container, preferences, result => saved.push(result));
+  await form.onsubmit({preventDefault() {}});
+  assert.equal(requests[0].path, "/api/staff/order-columns");
+  assert.deepEqual(Array.from(requests[0].body.columns), ["order", "recipient"]);
+  assert.equal(order.disabled, true);
+  assert.equal(recipient.disabled, false);
+  await reset.onclick();
+  assert.equal(requests[1].body.reset, true);
+  assert.equal(saved[1].columns, preferences.defaults);
+  assert.match(status.textContent, /Default columns restored/);
+  context.jpost = async () => { throw new Error("Unable to save"); };
+  await form.onsubmit({preventDefault() {}});
+  assert.equal(saved.length, 2);
+  assert.equal(status.textContent, "Unable to save");
+  assert.equal(container.dataset.saving, undefined);
+});
+
+function catalogPickerFixture() {
+  const source = readFileSync(path.join(__dirname, "../app/static/workspaces.js"), "utf8");
+  let dialog = null, timer, pending = [], calls = [], added = [];
+  const search = {value: "", focus() { this.focused = true; }};
+  const category = {value: "", append() {}};
+  const status = {}, feedback = {}, close = {};
+  const result = {buttons: [], replaceChildren() { this.buttons = []; this._html = ""; },
+    set innerHTML(value) { this._html = value; this.buttons = [...value.matchAll(/data-catalog-(add|page)="(-?\d+)"/g)]
+      .map(match => ({dataset: {[match[1] === "add" ? "catalogAdd" : "catalogPage"]: match[2]}})); },
+    get innerHTML() { return this._html; }, querySelectorAll(selector) { return this.buttons.filter(button => selector.includes("add") ? button.dataset.catalogAdd != null : button.dataset.catalogPage != null); }};
+  const form = {elements: {q: search, category}};
+  const opener = {isConnected: true, focus() { this.focused = true; }};
+  const context = vm.createContext({
+    document: {body: {append(element) { dialog = element; dialog.isConnected = true; }}, createElement() {
+      const listeners = {};
+      return {isConnected: false, setAttribute() {}, addEventListener(name, fn) { listeners[name] = fn; },
+        querySelector: selector => selector === "form" ? form : selector === "[data-catalog-status]" ? status
+          : selector === "[data-catalog-results]" ? result : selector === "[data-catalog-added]" ? feedback : selector === '[name="q"]' ? search : close,
+        showModal() {}, remove() { this.isConnected = false; dialog = null; }, close() { listeners.close(); }};
+    }},
+    $: () => dialog,
+    esc: value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;"),
+    money: value => value == null ? "" : "$" + Number(value).toFixed(2), URLSearchParams, AbortController,
+    Option: function() {}, setTimeout: fn => { timer = fn; return 1; }, clearTimeout: () => { timer = null; },
+    jget: async (url, signal) => {
+      if (url === "/api/categories") return [{category: "Flowers"}];
+      calls.push(url); return await new Promise(resolve => pending.push({resolve, signal}));
+    },
+  });
+  vm.runInContext(source.slice(source.indexOf("function openOrderCatalogPicker(")), context);
+  context.openOrderCatalogPicker(item => added.push(item), opener);
+  return {context, search, category, status, result, feedback, close, form, opener, calls, pending, added,
+    runTimer: () => timer(), getDialog: () => dialog};
+}
+
+test("catalog pop-up searches, pages, adds products without leaving the order, and cancels stale results", async () => {
+  const f = catalogPickerFixture();
+  const first = {id: 1, name: "Old result", price: 10};
+  f.search.value = "Roses";
+  f.search.oninput();
+  assert.equal(f.pending[0].signal.aborted, true);
+  f.runTimer();
+  assert.match(f.calls[1], /q=Roses/);
+  const product = {id: 2, fn_id: "R2", name: "Rose <Bouquet>", sku: "ROSE", price: 25, category: "Flowers"};
+  f.pending[1].resolve({rows: [product], total: 60, page: 1, pageSize: 50});
+  await new Promise(setImmediate);
+  f.pending[0].resolve({rows: [first], total: 1, page: 1, pageSize: 50});
+  await new Promise(setImmediate);
+  assert.match(f.result.innerHTML, /Rose &lt;Bouquet>/);
+  assert.doesNotMatch(f.result.innerHTML, /Old result/);
+  f.result.buttons.find(button => button.dataset.catalogAdd === "0").onclick();
+  assert.equal(f.added[0], product);
+  assert.ok(f.getDialog());
+  const next = f.result.buttons.find(button => button.dataset.catalogPage === "2").onclick();
+  assert.match(f.calls[2], /page=2/);
+  f.pending[2].resolve({rows: [], total: 60, page: 2, pageSize: 50});
+  await next;
+  f.close.onclick();
+  assert.equal(f.getDialog(), null);
+  assert.equal(f.opener.focused, true);
+});

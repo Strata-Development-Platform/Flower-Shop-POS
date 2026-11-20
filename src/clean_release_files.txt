@@ -25,6 +25,7 @@ app/main.py
 app/network_access.py
 app/order_designers.py
 app/order_intake.py
+app/order_editing.py
 app/order_numbers.py
 app/order_pricing.py
 app/order_prints.py

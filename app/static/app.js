@@ -18,7 +18,7 @@ function money(value) {
   return amount === null ? "" : financeMoney(amount);
 }
 const state = { tab: "today", sort: "order", dir: "DESC", page: 1, pageSize: 50, q: "", filters: {} };
-const SORT_LABELS = [["order","Order"],["customer","Customer"],["status","Status"],["delivery","Fulfillment date"],
+const SORT_LABELS = [["order","Order"],["customer","Customer"],["recipient","Recipient"],["status","Status"],["delivery","Fulfillment date"],
   ["created","Order date"],["type","Order type"],["total","Total"],["employee","Taken by"],["designer","Designer"]];
 let orderDetailRequest = 0;
 const STATUSES = ["Order Received","In Progress","Ready for Delivery","Out for Delivery","Taken/Delivered","Cancelled"];
@@ -831,7 +831,7 @@ async function renderOrders(returnTo) {
     <form id="order-filters" class="panel order-filters" aria-label="Filter orders">
       <div class="order-filter-fields">
         <label class="order-search-field">Find orders <input type="search" name="q" maxlength="200" value="${esc(state.q)}"
-          placeholder="Order number, customer or card message"></label>
+          placeholder="Order number, customer, recipient or card message"></label>
         ${select("status")}${select("type")}
         <label>Order date from <input type="date" name="date_from" value="${esc(state.filters.date_from)}"></label>
         <label>Order date through <input type="date" name="date_to" value="${esc(state.filters.date_to)}"></label>
@@ -859,6 +859,7 @@ async function renderOrders(returnTo) {
           </select></div>
         </div>
       </div>
+      <div id="order-column-settings"></div>
       <div id="order-active-filters" class="order-active-filters" role="group" aria-label="Active filters"></div>
       <div id="order-result-table"></div>
     </section>`;
@@ -866,7 +867,19 @@ async function renderOrders(returnTo) {
   const heading = $("#order-results-title"), count = $("#order-result-count"), results = $("#order-result-table");
   const activeFilters = $("#order-active-filters"), clear = $("#order-clear-filters");
   const sort = $("#order-sort"), direction = $("#order-direction");
-  let request = 0;
+  let request = 0, columnPreferences = null, columnSignature = "";
+  const columnSettings = $("#order-column-settings");
+  function showColumnSettings(preferences) {
+    columnPreferences = preferences;
+    const signature = JSON.stringify(preferences);
+    if (signature === columnSignature || columnSettings.dataset.saving) return;
+    columnSignature = signature;
+    bindOrderColumnChooser(columnSettings, preferences, saved => {
+      columnSignature = "";
+      showColumnSettings(saved);
+      loadOrders();
+    });
+  }
 
   function applyFilters() {
     const filters = Object.fromEntries(Object.keys(ORDER_FILTERS).map(key => [key, fields[key].value]));
@@ -941,6 +954,7 @@ async function renderOrders(returnTo) {
       const query = filterParams();
       const r = await jget("/api/orders?" + query);
       if (!results.isConnected || current !== request) return;
+      showColumnSettings(r.column_preferences);
       const pages = Math.max(1, Math.ceil(r.total / r.pageSize));
       if (r.page > pages) {
         state.page = pages;
@@ -950,7 +964,7 @@ async function renderOrders(returnTo) {
       const to = Math.min(r.total, r.page * r.pageSize);
       const label = r.total === 1 ? "order" : "orders";
       count.textContent = r.total ? `Showing ${formatCount(from)}–${formatCount(to)} of ${formatCount(r.total)} ${label}` : "0 orders";
-      results.innerHTML = r.rows.length ? orderResultTable(r.rows) + `<div class="pager order-pager">
+      results.innerHTML = r.rows.length ? orderResultTable(r.rows, columnPreferences) + `<div class="pager order-pager">
         <button type="button" class="secondary" data-order-page="${r.page - 1}"${r.page <= 1 ? " disabled" : ""}>Previous</button>
         <span>Page ${formatCount(r.page)} of ${formatCount(pages)}</span>
         <button type="button" class="secondary" data-order-page="${r.page + 1}"${r.page >= pages ? " disabled" : ""}>Next</button>
@@ -1018,8 +1032,68 @@ function wireOrderStatus(row) {
     + (wire.error ? `<div class="err">${esc(wire.error)}</div>` : "");
 }
 
-function orderResultTable(rows) {
-  const headings = SORT_LABELS.map(([key, label]) => {
+const ORDER_COLUMN_LABELS = {
+  order: "Order", customer: "Customer", recipient: "Recipient", status: "Status", delivery: "Fulfillment date",
+  created: "Order date", type: "Order type", total: "Total", employee: "Taken by", designer: "Designer",
+  ticket: "Ticket printed", prints: "Archived prints",
+};
+const DEFAULT_ORDER_LIST_COLUMNS = Object.keys(ORDER_COLUMN_LABELS).filter(key => !["employee", "designer"].includes(key));
+
+function visibleOrderColumns(preferences) {
+  const selected = Array.isArray(preferences?.columns) && preferences.columns.length ? preferences.columns : DEFAULT_ORDER_LIST_COLUMNS;
+  return Object.keys(ORDER_COLUMN_LABELS).filter(key => key === "order" || selected.includes(key));
+}
+
+function bindOrderColumnChooser(container, preferences, onSaved) {
+  if (!preferences) return;
+  const wasOpen = Boolean(container.querySelector("details")?.open);
+  const columns = new Set(visibleOrderColumns(preferences));
+  container.innerHTML = `<details class="order-column-chooser"><summary>Choose columns</summary>
+    <p class="sub">Saved to your login profile. Order stays visible so you can open tickets.</p>
+    <form aria-label="Choose order list columns"><div class="order-column-options">${preferences.available
+      .filter(column => column.key in ORDER_COLUMN_LABELS).map(column => `<label><input type="checkbox" data-order-column="${esc(column.key)}"
+        ${columns.has(column.key) ? "checked" : ""} ${column.required ? "disabled" : ""}> ${esc(column.label)}</label>`).join("")}</div>
+      <div class="bar"><button type="submit">Apply columns</button>
+        <button type="button" class="secondary" data-reset-columns>Reset to default</button></div>
+      <p role="status" data-column-feedback></p></form></details>`;
+  container.querySelector("details").open = wasOpen;
+  const form = container.querySelector("form"), reset = form.querySelector("[data-reset-columns]");
+  let saving = false;
+  async function save(useDefault) {
+    if (saving) return;
+    saving = true;
+    container.dataset.saving = "1";
+    const controls = [...form.querySelectorAll("button,input")];
+    const disabled = controls.map(control => control.disabled);
+    const selected = [...form.querySelectorAll("[data-order-column]:checked")].map(input => input.dataset.orderColumn);
+    controls.forEach(control => { control.disabled = true; });
+    const status = form.querySelector("[data-column-feedback]");
+    status.textContent = "Saving column preferences…";
+    try {
+      const result = await jpost("/api/staff/order-columns", useDefault ? {reset: true} : {columns: selected});
+      delete container.dataset.saving;
+      if (!container.isConnected) return;
+      onSaved(result);
+      container.querySelector("details").open = true;
+      container.querySelector("[data-column-feedback]").textContent = useDefault ? "Default columns restored for your login." : "Columns saved to your login profile.";
+      container.querySelector(useDefault ? "[data-reset-columns]" : '[type="submit"]').focus();
+    } catch (error) {
+      if (container.isConnected) status.textContent = error.message;
+    } finally {
+      delete container.dataset.saving;
+      saving = false;
+      controls.forEach((control, index) => { control.disabled = disabled[index]; });
+    }
+  }
+  form.onsubmit = event => { event.preventDefault(); return save(false); };
+  reset.onclick = () => save(true);
+}
+
+function orderResultTable(rows, preferences) {
+  const columns = visibleOrderColumns(preferences);
+  const headings = columns.map(key => {
+    const label = ORDER_COLUMN_LABELS[key];
+    if (!SORT_LABELS.some(([sort]) => sort === key)) return `<th scope="col">${label}</th>`;
     const active = state.sort === key;
     return `<th scope="col"${active ? ` aria-sort="${state.dir === "DESC" ? "descending" : "ascending"}" class="active"` : ""}>
       <button type="button" class="text-button" data-sort="${key}">${label}${active ? ` <span aria-hidden="true">${state.dir === "DESC" ? "▼" : "▲"}</span>` : ""}</button></th>`;
@@ -1028,21 +1102,19 @@ function orderResultTable(rows) {
     const prints = Object.entries({invoice: "Invoice", workorder: "Work order", ticket: "Ticket"})
       .filter(([key]) => row["has_" + key]).map(([, label]) => `<span class="print">${label}</span>`).join("");
     const reference = row.increment_id || row.entity_id;
-    return `<tr data-eid="${row.entity_id}">
-      <td><button type="button" class="text-button" data-open-order="${row.entity_id}" aria-label="Open order ${esc(reference)}">${esc(reference)}</button></td>
-      <td>${esc(row.customer_name || "—")}${row.customer_email ? `<div class="sub">${esc(row.customer_email)}</div>` : ""}</td>
-      <td data-wire-status="${row.entity_id}" data-local-status="${esc(row.detail_status || "")}">${wireOrderStatus(row)}</td>
-      <td>${esc(dateLabel(row.delivery_date, "short"))}</td>
-      <td>${esc(dateTimeLabel(row.created_at, row.source === "clone", row.selling_location_id ?? 1))}</td>
-      <td>${esc(row.order_type || "—")}</td>
-      <td class="num">${money(row.grand_total) || "—"}</td>
-      <td>${esc(row.employee || "—")}</td>
-      <td>${esc(row.designer || "—")}</td>
-      <td>${ticketPrintBadge(row)}</td>
-      <td>${prints || "—"}</td></tr>`;
+    const cells = {
+      order: `<button type="button" class="text-button" data-open-order="${row.entity_id}" aria-label="Open order ${esc(reference)}">${esc(reference)}</button>`,
+      customer: esc(row.customer_name || "—") + (row.customer_email ? `<div class="sub">${esc(row.customer_email)}</div>` : ""),
+      recipient: esc(row.recipient_name || "—"), status: wireOrderStatus(row),
+      delivery: esc(dateLabel(row.delivery_date, "short")),
+      created: esc(dateTimeLabel(row.created_at, row.source === "clone", row.selling_location_id ?? 1)),
+      type: esc(row.order_type || "—"), total: money(row.grand_total) || "—",
+      employee: esc(row.employee || "—"), designer: esc(row.designer || "—"), ticket: ticketPrintBadge(row), prints: prints || "—",
+    };
+    return `<tr data-eid="${row.entity_id}">` + columns.map(key => `<td${key === "total" ? ' class="num"' : ""}${key === "status" ? ` data-wire-status="${row.entity_id}" data-local-status="${esc(row.detail_status || "")}"` : ""}>${cells[key]}</td>`).join("") + "</tr>";
   }).join("");
-  return `<div class="table-scroll order-table-scroll" tabindex="0" role="region" aria-label="Orders table">
-    <table class="grid"><thead><tr>${headings}<th scope="col">Ticket</th><th scope="col">Archived prints</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  return `<div class="table-scroll order-table-scroll" style="--order-table-min-width:${Math.max(18, columns.length * 5)}rem" tabindex="0" role="region" aria-label="Orders table">
+    <table class="grid"><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function filterParams() {
@@ -1178,7 +1250,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       <td>${esc(i.category || "")}</td><td class="num">${i.qty ?? ""}</td>
       <td class="num">${money(i.price)}</td><td class="num">${money(i.discount)}</td>
       <td class="num">${money(i.row_total)}</td>
-      <td class="act">${i.voided ? "" : `<button class="mini void" data-line="${i.line_no}" title="void line">✕</button>`}</td></tr>`).join("");
+      <td class="act">${!i.voided && permissions("approvals") ? `<button class="mini" data-edit-item="${i.line_no}">Edit</button>` : ""}</td></tr>`).join("");
   const totalsRows = [["Subtotal", o.subtotal], ["Delivery Charge", o.delivery_charge],
     ["Credit Card Fee", o.cc_fee], ["Wire Out Fee", o.wire_out_fee], ["Tax", bestTax(o)], ["Tips", o.tips],
     ["POS Discount", o.pos_discount], ["Grand Total", bestGrand(o)]]
@@ -1314,7 +1386,8 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
           <textarea id="edit-message" rows="3">${esc(o.card_message)}</textarea>
           <button data-card-field="card_message" data-input="edit-message">Save card message</button></div>
       </div></section>
-    <section><h3>Items (${(o.items || []).length})</h3>
+    <section><div class="bar"><h3>Items (${(o.items || []).length})</h3>
+      ${permissions("approvals") && !cancelled && !o.removed ? '<button type="button" class="secondary" id="edit-order-items">Edit items and pricing</button>' : ""}</div>
       <div class="table-scroll"><table class="grid"><thead><tr><th>Product</th><th>Category</th><th>Qty</th><th>Unit price</th><th>Discount</th><th>Line total</th><th aria-label="Actions"></th></tr></thead>
       <tbody>${items || "<tr><td colspan=7>No items recorded.</td></tr>"}</tbody></table></div>
       <table class="totals">${totalsRows}</table>
@@ -1438,6 +1511,9 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       await openOrder(eid, goBack);
     } catch (err) { toast(err.message, false); }
   });
+  const editItems = $("#edit-order-items");
+  if (editItems) editItems.onclick = () => editOrderItems(eid, () => openOrder(eid, goBack));
+  for (const button of $$("[data-edit-item]")) button.onclick = () => editOrderItems(eid, () => openOrder(eid, goBack), Number(button.dataset.editItem));
   const pickupForm = $("#reschedule-pickup");
   if (pickupForm) pickupForm.onsubmit = async event => {
     event.preventDefault();
@@ -1847,6 +1923,7 @@ async function renderNewOrder() {
       <div class="bar intake-item-entry">
         <button id="add-line" class="secondary" type="button">Add custom arrangement</button>
         <label>Find a product <input id="item-search" type="search" placeholder="Product name or SKU" autocomplete="off"></label>
+        <button type="button" id="open-order-catalog" class="text-button" aria-haspopup="dialog">Open catalog</button>
       </div>
       <div id="item-results" class="bar" aria-live="polite" hidden></div>
       <div id="common-items" hidden>
@@ -5239,3 +5316,89 @@ startStaffWorkspace().then(() => {
 });
 
 terminalPrint.start();
+
+async function editOrderItems(eid, onSaved, focusLine = null) {
+  if (document.getElementById("order-items-editor")) return;
+  const dialog = document.createElement("dialog");
+  dialog.id = "order-items-editor";
+  dialog.className = "order-catalog-picker";
+  dialog.innerHTML = '<h2>Edit order items and pricing</h2><p>Loading order…</p><button type="button" data-close>Close</button>';
+  document.body.append(dialog); dialog.showModal();
+  let controller = null, timer = null, revision = 0, saving = false;
+  dialog.addEventListener("close", () => { clearTimeout(timer); controller?.abort(); dialog.remove(); });
+  dialog.addEventListener("cancel", event => { if (saving) event.preventDefault(); });
+  dialog.querySelector("[data-close]").onclick = () => dialog.close();
+  try {
+    const data = await jget(`/api/order/${eid}/edit`);
+    if (!dialog.isConnected) return;
+    if (data.blocked) throw new Error(data.blocked);
+    const locked = Boolean(data.pricing_locked), items = data.items.map(item => ({...item}));
+    dialog.innerHTML = `<h2>Edit order items and pricing</h2>
+      <p class="notice">${esc(data.pricing_locked || "Pricing changes recalculate tax, the ticket total and the customer's House Account balance.")}</p>
+      <form><div data-edit-lines></div>
+        ${locked ? "" : `<button type="button" class="secondary" data-add-line>Add item</button><div class="intake-fields">${[
+          ["delivery_charge", "Delivery charge"], ["wire_out_fee", "Wire service fee"], ["tips", "Tips"], ["discount_total", "Order discount"], ["tax_rate", "Tax rate (%)"]]
+          .map(([key, label]) => `<label>${label}<input type="number" min="0" step="any" data-edit-charge="${key}" value="${esc(data.charges[key])}" required></label>`).join("")}
+          <label><input type="checkbox" data-tax-delivery ${data.charges.tax_delivery ? "checked" : ""}> Tax delivery charge</label></div>`}
+        <p data-edit-quote role="status"></p>
+        <label>Edit reason <textarea name="reason" required maxlength="500"></textarea></label>
+        <p data-edit-error class="err" role="alert"></p>
+        <div class="bar"><button type="submit"${locked ? "" : " disabled"}>Save order changes</button><button type="button" class="secondary" data-close>Cancel</button></div>
+      </form>`;
+    const form = dialog.querySelector("form"), container = form.querySelector("[data-edit-lines]"), save = form.querySelector('[type="submit"]');
+    const error = form.querySelector("[data-edit-error]"), quote = form.querySelector("[data-edit-quote]");
+    const payload = () => ({digest: data.digest, items: items.map(item => Object.fromEntries(
+      ["line_no", "name", "variant", "category", "sku", ...(locked ? [] : ["qty", "price", "discount"])].map(key => [key, item[key] ?? (key === "line_no" ? null : "")]))),
+      ...(locked ? {} : {charges: {...Object.fromEntries([...form.querySelectorAll("[data-edit-charge]")].map(input => [input.dataset.editCharge, input.value])),
+        tax_delivery: form.querySelector("[data-tax-delivery]").checked}})});
+    async function refreshQuote() {
+      if (locked) return;
+      save.disabled = true; const request = ++revision;
+      clearTimeout(timer); controller?.abort();
+      quote.textContent = "Recalculating order…";
+      timer = setTimeout(async () => {
+        controller = new AbortController();
+        try {
+          const result = await jpost(`/api/order/${eid}/edit/quote`, payload(), "POST", controller.signal);
+          if (!dialog.isConnected || request !== revision) return;
+          quote.textContent = `Updated subtotal ${money(result.subtotal)} · Discount ${money(result.discount)} · Tax ${money(result.tax)} · Total ${money(result.grand_total)}`;
+          save.disabled = false; error.textContent = "";
+        } catch (failure) {
+          if (dialog.isConnected && request === revision && failure.name !== "AbortError") { error.textContent = failure.message; quote.textContent = ""; }
+        }
+      }, 200);
+    }
+    function draw() {
+      container.innerHTML = items.map((item, index) => `<fieldset data-item-index="${index}"><legend>Item ${index + 1}</legend><div class="intake-fields">
+        ${[["name", "Description"], ["variant", "Additional description"], ["category", "Category"], ["sku", "SKU"]].map(([key, label]) =>
+          `<label>${label}<input data-item-field="${key}" value="${esc(item[key])}" ${key === "name" ? "required" : ""}></label>`).join("")}
+        ${[["qty", "Quantity"], ["price", "Unit price"], ["discount", "Line discount"]].map(([key, label]) => `<label>${label}<input type="number" min="0" step="any"
+          data-item-field="${key}" value="${esc(item[key])}" ${locked ? "disabled" : "required"}></label>`).join("")}</div>
+        ${locked ? "" : `<button type="button" class="text-button" data-remove-item="${index}">Remove item</button>`}</fieldset>`).join("");
+      for (const input of container.querySelectorAll("[data-item-field]")) input.oninput = () => {
+        items[Number(input.closest("fieldset").dataset.itemIndex)][input.dataset.itemField] = input.value;
+        void refreshQuote();
+      };
+      for (const button of container.querySelectorAll("[data-remove-item]")) button.onclick = () => { items.splice(Number(button.dataset.removeItem), 1); draw(); void refreshQuote(); };
+    }
+    draw();
+    for (const input of form.querySelectorAll("[data-edit-charge],[data-tax-delivery]")) input.oninput = () => refreshQuote();
+    if (!locked) form.querySelector("[data-add-line]").onclick = () => { items.push({line_no: null, name: "", qty: 1, price: "", discount: 0}); draw(); void refreshQuote(); };
+    form.querySelector("[data-close]").onclick = () => { if (!saving) dialog.close(); };
+    const index = Math.max(0, items.findIndex(item => item.line_no === focusLine));
+    container.querySelector(`[data-item-index="${index}"] [data-item-field="name"]`)?.focus();
+    void refreshQuote();
+    form.onsubmit = async event => {
+      event.preventDefault(); if (saving || save.disabled || !form.reportValidity()) return;
+      saving = true; clearTimeout(timer); controller?.abort(); ++revision;
+      const controls = [...form.querySelectorAll("input,textarea,button")], disabled = controls.map(control => control.disabled);
+      controls.forEach(control => { control.disabled = true; });
+      try {
+        await jpost(`/api/order/${eid}/edit`, {...payload(), reason: form.elements.reason.value});
+        dialog.close(); toast(locked ? "Order text updated; amounts preserved" : "Order and account balance updated"); await onSaved();
+      } catch (failure) { error.textContent = failure.message; controls.forEach((control, index) => { control.disabled = disabled[index]; }); saving = false; }
+    };
+  } catch (failure) {
+    if (dialog.isConnected) { dialog.querySelector("p").textContent = failure.message; }
+  }
+}
