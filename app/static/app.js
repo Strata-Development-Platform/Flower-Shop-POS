@@ -1010,6 +1010,10 @@ async function renderOrders(returnTo) {
           opening = false;
         }
       };
+      bindSearchCustomerReferences(results, () => {
+        setWorkspace("orders");
+        return renderOrders();
+      });
       if (restore?.id) {
         const order = [...results.querySelectorAll("[data-open-order]")].find(button => button.dataset.openOrder === restore.id);
         if (!order) count.textContent += ". The order you opened is no longer on this page.";
@@ -1098,6 +1102,20 @@ function bindOrderColumnChooser(container, preferences, onSaved) {
   reset.onclick = () => save(true);
 }
 
+function searchCustomerReference(row) {
+  const name = row.customer_name || row.customer_account_name || "—";
+  return row.customer_account_key && mayOpen("customers")
+    ? `<button type="button" class="text-button" data-record-customer="${esc(row.customer_account_key)}">${esc(name)}</button>`
+    : esc(name);
+}
+
+function bindSearchCustomerReferences(container, goBack) {
+  for (const button of container.querySelectorAll("[data-record-customer]")) button.onclick = event => {
+    event.stopPropagation();
+    return renderCustomerDetail(button.dataset.recordCustomer, 1, goBack);
+  };
+}
+
 function orderResultTable(rows, preferences) {
   const columns = visibleOrderColumns(preferences);
   const headings = columns.map(key => {
@@ -1113,7 +1131,7 @@ function orderResultTable(rows, preferences) {
     const reference = row.increment_id || row.entity_id;
     const cells = {
       order: `<button type="button" class="text-button" data-open-order="${row.entity_id}" aria-label="Open order ${esc(reference)}">${esc(reference)}</button>`,
-      customer: esc(row.customer_name || "—") + (row.customer_email ? `<div class="sub">${esc(row.customer_email)}</div>` : ""),
+      customer: searchCustomerReference(row) + (row.customer_email ? `<div class="sub">${esc(row.customer_email)}</div>` : ""),
       recipient: esc(row.recipient_name || "—"), status: wireOrderStatus(row),
       delivery: esc(dateLabel(row.delivery_date, "short")),
       created: esc(dateTimeLabel(row.created_at, row.source === "clone", row.selling_location_id ?? 1)),
@@ -3120,8 +3138,7 @@ function financeTable(rows, columns, label) {
     if (kind === "customer-contact") {
       content = [row.phone, row.email].filter(Boolean).map(text => `<div>${esc(text)}</div>`).join("") || "—";
     }
-    if ((kind === "order" || (kind === "customer-order" && permissions("orders") &&
-      (activeStaff.location == null ? activeStaff.admin : activeStaff.location === row.selling_location_id))) && row.entity_id != null) {
+    if ((kind === "order" || (kind === "customer-order" && canOpenHistoryInvoice(row))) && row.entity_id != null) {
       content = `<button class="mini" data-finance-order="${esc(row.entity_id)}">${esc(value || row.entity_id)}</button>`;
     }
     if (kind === "account" && row.account_key) {
@@ -3180,9 +3197,26 @@ function financePager(result) {
   </div>`;
 }
 
+function canOpenHistoryInvoice(row) {
+  return row.entity_id != null && permissions("orders") &&
+    (activeStaff.location == null ? activeStaff.admin : activeStaff.location === row.selling_location_id);
+}
+
+function bindInvoiceHistoryRows(container, selector = "[data-finance-order]") {
+  for (const button of container.querySelectorAll(selector)) {
+    const row = button.closest("tr");
+    if (!row) continue;
+    row.classList.add("invoice-history-row");
+    row.onclick = event => {
+      if (event.target.closest("button,a,input,select,textarea,summary,label,[role=button]") || document.getSelection?.()?.toString()) return;
+      button.click();
+    };
+  }
+}
+
 function bindFinance(container, {goBack, changePage} = {}) {
   container.querySelectorAll("[data-finance-order]").forEach(button => {
-    button.onclick = () => openOrder(button.dataset.financeOrder, goBack);
+    button.onclick = () => openOrder(button.dataset.financeOrder, goBack).catch(error => toast(error.message, false));
   });
   container.querySelectorAll("[data-finance-account]").forEach(button => {
     button.onclick = () => renderCustomerDetail(button.dataset.financeAccount, 1, goBack);
@@ -3190,6 +3224,7 @@ function bindFinance(container, {goBack, changePage} = {}) {
   if (changePage) container.querySelectorAll("[data-finance-page]").forEach(button => {
     button.onclick = () => changePage(Number(button.dataset.financePage));
   });
+  bindInvoiceHistoryRows(container);
 }
 
 const INVOICE_COLUMNS = [
@@ -3390,7 +3425,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
     </section>
     ${c.collections?.rows.length ? `<section class="panel customer-history"><h2>House-account collections</h2>
       ${financeTable(c.collections.rows.map(row => ({...row, branch: activeStaff.locations.find(loc => loc.id === row.location_id)?.name || row.location_id})),
-        [["collected_at", "Recorded at", "timestamp"], ["increment_id", "Invoice"], ["branch", "Collecting location"],
+        [["collected_at", "Recorded at", "timestamp"], ["increment_id", "Invoice", "customer-order"], ["branch", "Collecting location"],
          ["method", "Method"], ["paid", "Amount", "money"]], "House-account collections")}</section>` : ""}
     ${c.imported_activity?.length ? `<section class="panel customer-history"><h2>Imported payment activity</h2>
       ${financeTable(c.imported_activity.map(row => ({...row, selling_location_id: sellingByOrder.get(row.entity_id)})),
@@ -3429,6 +3464,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
     const position = customerPosition(button, button.dataset.financeOrder);
     openOrder(position.key, () => renderCustomerDetail(c.account_key, page, goBack, position)).catch(error => toast(error.message, false));
   };
+  bindInvoiceHistoryRows(view);
   for (const button of view.querySelectorAll("[data-finance-page]")) button.onclick = () => {
     renderCustomerDetail(c.account_key, Number(button.dataset.financePage), goBack, true);
   };
@@ -3742,7 +3778,7 @@ const REPORT_TYPES = [
 ];
 const selectedStatements = new Set();
 const reportState = {type: "pos-summary", from: "", to: "", page: 1, receivableView: "open", arAccountQuery: "", arQuery: "", arFrom: "", arTo: "",
-  issueStatus: "pending", issueQuery: "", paymentReview: "pending"};
+  issueStatus: "pending", issueQuery: "", paymentReview: "pending", arSort: "open_balance", arDir: "DESC"};
 const COMPANY_REPORTS = new Set(["accounts-receivable", "flagged-for-review", "imported-payments"]);
 
 const TOTAL_COLUMNS = [
@@ -3810,6 +3846,11 @@ async function renderReports() {
         <label>Find an open account <input type="search" name="query" maxlength="120"
           placeholder="Name, email or phone" value="${esc(reportState.arAccountQuery)}"></label>
         <button type="submit" class="secondary">Search accounts</button>
+        <label>Sort by <select id="ar-account-sort" name="sort">
+          ${[["name:ASC", "Name (A–Z)"], ["name:DESC", "Name (Z–A)"], ["open_balance:DESC", "Amount due (highest first)"],
+            ["open_balance:ASC", "Amount due (lowest first)"]].map(([value, label]) =>
+            `<option value="${value}"${value === reportState.arSort + ":" + reportState.arDir ? " selected" : ""}>${label}</option>`).join("")}
+        </select></label>
         ${reportState.arAccountQuery ? '<button type="button" class="text-button" id="ar-clear-search">Clear search</button>' : ""}</form>`
         : `<form class="bar" id="ar-filters">
         <label>Search account, ticket, or reason <input type="search" name="query" maxlength="120" value="${esc(reportState.arQuery)}"></label>
@@ -3850,6 +3891,11 @@ async function renderReports() {
       return renderReports().then(() => $("#ar-accounts-filter input")?.focus());
     };
     $("#ar-accounts-filter").onsubmit = event => { event.preventDefault(); search(event.currentTarget.elements.query.value); };
+    $("#ar-account-sort").onchange = event => {
+      [reportState.arSort, reportState.arDir] = event.target.value.split(":");
+      Object.assign(reportState, {arAccountQuery: $("#ar-accounts-filter").elements.query.value.trim(), page: 1});
+      renderReports().then(() => $("#ar-account-sort")?.focus());
+    };
     if ($("#ar-clear-search")) $("#ar-clear-search").onclick = () => search("");
   }
   if ($("#ar-filters")) $("#ar-filters").onsubmit = event => {
@@ -3872,11 +3918,13 @@ async function renderReports() {
   const type = reportState.type;
   if (type === "payment-types") return renderPaymentTypeReport(target);
   const openBalances = type === "accounts-receivable" && reportState.receivableView === "open";
-  const query = new URLSearchParams({page: reportState.page, pageSize: openBalances ? 25 : 100});
+  const query = new URLSearchParams(openBalances ? {} : {page: reportState.page, pageSize: 100});
   if (type === "accounts-receivable") {
     query.set("view", reportState.receivableView);
     if (openBalances) {
       query.set("q", reportState.arAccountQuery);
+      query.set("sort", reportState.arSort);
+      query.set("dir", reportState.arDir);
     } else {
       query.set("q", reportState.arQuery);
       query.set("from", reportState.arFrom);
@@ -3900,6 +3948,7 @@ async function renderReports() {
     target.innerHTML = reportBody(type, data);
     target.dataset.printShop = JSON.stringify(data.print_shop || {});
     target.dataset.printContext = `${reportState.from || "All dates"}${reportState.to ? " through " + reportState.to : ""} · Page ${data.page || reportState.page} · ${data.total ?? ""} matching records. This printout contains the displayed page.`;
+    if (openBalances) target.dataset.printContext = `All ${data.total} displayed accounts with open balances.`;
     if (type === "reconciliation") bindReconciliation(target, data);
     if (type === "flagged-for-review") bindPaymentReview(target, data, {from: query.get("from"), to: query.get("to")});
     target.querySelectorAll("[data-ar-jump]").forEach(button => button.onclick = () => {
@@ -4083,10 +4132,10 @@ function bindStatementEmail(target, data) {
     scopePicker.options[0].textContent = `Selected accounts (${formatCount(selectedStatements.size)})`;
     const hints = {
       selected: selectedStatements.size
-        ? `${formatCount(visibleSelected())} of ${formatCount(selectedStatements.size)} selected on this page.`
+        ? `${formatCount(visibleSelected())} of ${formatCount(selectedStatements.size)} selected in this list.`
         : "Select account rows to build a batch.",
-      page: `Review the ${formatCount(pageKeys.length)} accounts shown on page ${data.page}.`,
-      all: "Includes every open house account, across all pages and searches.",
+      page: `Review the ${formatCount(pageKeys.length)} displayed accounts.`,
+      all: "Includes every open house account, across all searches.",
     };
     scopeHint.textContent = hints[scopePicker.value];
     reviewButton.disabled = scopePicker.value === "selected" ? selectedStatements.size === 0 :
@@ -4109,7 +4158,7 @@ function bindStatementEmail(target, data) {
   scopePicker.onchange = updateSelection;
   reviewButton.onclick = () => {
     if (scopePicker.value === "all") return review("All open house accounts", {all_open: true});
-    if (scopePicker.value === "page") return review(`Current page · page ${data.page}`, {account_keys: pageKeys});
+    if (scopePicker.value === "page") return review("Displayed accounts", {account_keys: pageKeys});
     return review("Selected accounts", {account_keys: [...selectedStatements]});
   };
   for (const button of target.querySelectorAll("[data-email-account]")) {
@@ -4223,20 +4272,21 @@ function reportBody(type, data) {
         <div class="bar">
           <label>Recipients <select id="email-scope" aria-describedby="email-scope-hint">
             <option value="selected">Selected accounts</option>
-            <option value="page">Current page (${formatCount(data.rows.length)})</option>
+            <option value="page">Displayed accounts (${formatCount(data.rows.length)})</option>
             <option value="all">All open accounts (${formatCount(data.open_accounts)})</option>
           </select></label>
           <button type="button" id="email-review">Review email batch</button>
         </div>
         <p class="sub" id="email-scope-hint" role="status"></p>
         <div class="bar statement-selection-actions">
-          <label><input id="email-select-page" type="checkbox"> Select eligible accounts on this page</label>
+          <label><input id="email-select-page" type="checkbox"> Select all eligible accounts in this list</label>
           <button type="button" id="email-clear" class="text-button">Clear selected accounts</button>
         </div>
       </div>
       ${statementReviewDialog()}` : !review && data.open_accounts && !data.statement_email_available
         ? '<p class="sub">To email statements, configure SMTP in Settings → Network &amp; email.</p>' : ""}
-      ${financeTable(data.rows, columns, heading)}${financePager(data)}</section>`;
+      ${!review ? `<p class="sub">Showing all ${formatCount(data.total)} matching accounts.</p>` : ""}
+      ${financeTable(data.rows, columns, heading)}${review ? financePager(data) : ""}</section>`;
   }
   if (type === "summary") {
     return `<section><h3>Order invoices and recorded payments</h3>${financeSummary(data.totals)}
@@ -5408,9 +5458,9 @@ async function renderGlobalSearch(q, returnTo, options = {}) {
   }
   if (!target.isConnected) return;
   const orderRows = d.orders.map(o => `<tr data-eid="${o.entity_id}">
-      <td class="num">${esc(o.increment_id)}</td><td>${esc(o.detail_status)}</td>
+      <td class="num"><button type="button" class="text-button" aria-label="Open order ${esc(o.increment_id)}">${esc(o.increment_id)}</button></td><td>${esc(o.detail_status)}</td>
       <td>${esc(dateTimeLabel(o.created_at, o.source === "clone", o.selling_location_id ?? 1))}</td><td class="num">${financeMoney(o.grand_total)}</td>
-      <td>${esc(o.customer_name || "")}</td><td class="sub">${esc([o.snippet, o.items_summary].filter(Boolean).join(" · "))}</td></tr>`).join("");
+      <td>${searchCustomerReference(o)}</td><td class="sub">${esc([o.snippet, o.items_summary].filter(Boolean).join(" · "))}</td></tr>`).join("");
   const canOpenCustomers = mayOpen("customers");
   const custRows = d.customers.map(c => `<tr${canOpenCustomers ? ` data-cid="${c.customer_id}"` : ""}>
       <td>${canOpenCustomers ? `<button type="button" class="text-button">${esc(c.name || "Customer account")}</button>` : esc(c.name)}</td>
@@ -5450,6 +5500,7 @@ async function renderGlobalSearch(q, returnTo, options = {}) {
   });
   $("#view").querySelectorAll("tr[data-eid]").forEach(tr => tr.onclick = () => openOrder(tr.dataset.eid,
     () => renderGlobalSearch(q, null, currentOptions)));
+  bindSearchCustomerReferences($("#view"), () => renderGlobalSearch(q, null, currentOptions));
   const customerRows = [...$("#view").querySelectorAll("tr[data-cid]")];
   for (const row of customerRows) row.onclick = () => {
     const position = customerPosition(row.querySelector("button"), row.dataset.cid);

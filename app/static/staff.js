@@ -444,6 +444,73 @@ function uniquePaymentKey() {
 
 let pendingCollection = null;
 
+function collectionInvoiceDetailsMarkup(invoice) {
+  const cost = value => value == null ? "Not recorded" : money(value);
+  const totals = invoice.totals || {};
+  const charges = [["Items subtotal", "subtotal"], ["Discount", "discount"], ["Delivery", "delivery_charge"],
+    ["Wire-out fee", "wire_out_fee"], ["Original card fee", "cc_fee"], ["Tip", "tips"], ["Tax", "tax"],
+    ["Invoice total", "invoice_total"], ["Account payments collected", "collected"],
+    ["Written off", "written_off"], ["Amount due", "open_balance"]];
+  return `<h4>Recipient</h4><p class="contact-lines">${esc(invoice.recipient || "Recipient not recorded")}</p>
+    <h4>Items ordered</h4>${invoice.items?.length ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Invoice items">
+      <table class="grid"><thead><tr><th>Item</th><th class="num">Quantity</th><th class="num">Unit price</th>
+      <th class="num">Discount</th><th class="num">Tax</th><th class="num">Line total</th></tr></thead><tbody>
+      ${invoice.items.map(item => `<tr><td>${esc(item.name || "Item not recorded")}${item.variant ? `<br>${esc(item.variant)}` : ""}</td>
+        <td class="num">${esc(item.qty ?? "Not recorded")}</td><td class="num">${cost(item.price)}</td>
+        <td class="num">${cost(item.discount)}</td><td class="num">${cost(item.tax)}</td><td class="num">${cost(item.row_total)}</td></tr>`).join("")}
+      </tbody></table></div>` : '<p class="sub">Item details were not recorded for this invoice.</p>'}
+    <dl class="collection-invoice-costs">${charges.filter(([, key]) => totals[key] || ["tax", "invoice_total", "open_balance"].includes(key))
+      .map(([label, key]) => `<div><dt>${label}</dt><dd>${cost(totals[key])}</dd></div>`).join("")}</dl>`;
+}
+
+function bindCollectionInvoiceDetails(container, customerId) {
+  for (const disclosure of container.querySelectorAll("[data-account-invoice]")) {
+    const content = disclosure.querySelector("[data-invoice-details]");
+    let loaded = false, loading = false;
+    const load = async () => {
+      if (!disclosure.open || loaded || loading) return;
+      loading = true;
+      content.textContent = "Loading invoice details…";
+      try {
+        const invoice = await jget(`/api/collections/accounts/${encodeURIComponent(customerId)}/invoices/${disclosure.dataset.accountInvoice}`);
+        if (!disclosure.isConnected) return;
+        content.innerHTML = collectionInvoiceDetailsMarkup(invoice);
+        loaded = true;
+      } catch (error) {
+        if (!disclosure.isConnected) return;
+        content.innerHTML = `<p class="err" role="alert">${esc(error.message)}</p><button type="button" class="secondary">Retry invoice details</button>`;
+        content.querySelector("button").onclick = load;
+      } finally { loading = false; }
+    };
+    disclosure.ontoggle = load;
+  }
+}
+
+function bindCollectionCardTotal(form, total, endpoint, balance, hasOtherCharges) {
+  let revision = 0;
+  const update = async () => {
+    const current = ++revision;
+    total.hidden = form.elements.method.value !== "credit_card";
+    total.replaceChildren();
+    if (total.hidden) return;
+    total.textContent = "Calculating total due for credit-card payment…";
+    try {
+      const quote = await jpost(endpoint + "/quote", {method: "credit_card", amount: balance.toFixed(2)});
+      if (!form.isConnected || current !== revision) return;
+      const label = hasOtherCharges ? "Credit-card total for payable invoices" : "Total due for credit-card payment";
+      total.innerHTML = `<p>${label} <strong>${money(quote.total_cents / 100)}</strong></p>
+        <p class="sub">Invoice balance ${money(quote.cents / 100)} + card fee ${money(quote.fee_cents / 100)}${quote.fee_tax_cents
+          ? ` + tax on fee ${money(quote.fee_tax_cents / 100)}` : ""}.</p>
+        <p class="sub">For a partial payment, enter the amount to apply to invoices before fees. Review payment shows the exact total to charge.</p>`;
+    } catch (error) {
+      if (!form.isConnected || current !== revision) return;
+      total.textContent = `Credit-card total unavailable: ${error.message}`;
+    }
+  };
+  form.elements.method.addEventListener("change", update);
+  void update();
+}
+
 function openAccountCollection(key, goBack, backLabel) {
   if (!mayOpen("collections")) return;
   pendingCollection = {account: key.startsWith("customer:") ? Number(key.slice("customer:".length)) : key, goBack, backLabel};
@@ -491,21 +558,24 @@ async function renderCollection() {
       if (!account.isConnected || revision !== accountRevision) return;
       const canAdjust = permissions("refund_collection") || permissions("write_off");
       account.innerHTML = `<div class="panel-heading"><h2>${esc(name || "Customer account")}</h2>
-        <p class="collection-balance">Total due <strong>${money(open_balance)}</strong></p></div>
+        <p class="collection-balance">Account balance <strong>${money(open_balance)}</strong></p></div>
         ${late_fees ? `<p class="sub">Includes ${money(late_fees)} in late fees. ${money(payable_balance)} can be applied to verified invoices here.</p>` : ""}
         ${payable_balance > 0 && permissions("collect") ? `<div class="collection-entry">
           <form id="account-payment" class="bar">
             <label>Payment type <select name="method">${options}</select></label>
-            <label>Amount paid toward invoices <input name="amount" type="number" inputmode="decimal" min=".01" max="${payable_balance}" step=".01" required></label>
+            <label>Amount applied to invoices (before fees) <input name="amount" type="number" inputmode="decimal" min=".01" max="${payable_balance}" step=".01" required></label>
             <button type="button" data-pay-full class="secondary">Use full invoice balance</button><button type="submit">Review payment</button>
-          </form><div id="account-payment-review" aria-live="polite"></div></div>` : ""}
+          </form><div id="account-card-total" class="collection-card-total" role="status" hidden></div>
+          <div id="account-payment-review" aria-live="polite"></div></div>` : ""}
         <h3>Open invoices</h3>
         ${rows.length
-        ? `<div class="table-scroll" tabindex="0" role="region" aria-label="Open invoices"><table class="grid"><thead><tr><th>Invoice</th><th>Order date</th><th>Due date</th>
-          <th class="num">Amount due</th>${canAdjust ? '<th scope="col"><span class="visually-hidden">Invoice actions</span></th>' : ""}</tr></thead>
-          <tbody>${rows.map(row => `<tr><td>${esc(row.increment_id)}</td><td>${esc(dateLabel(row.business_date, "short"))}</td>
-            <td>${esc(dateLabel(row.house_account_due_date, "short"))}</td><td class="num">${money(row.open_balance)}</td>
-            ${canAdjust ? `<td><button type="button" class="mini" data-invoice="${row.entity_id}" aria-label="Review invoice ${esc(row.increment_id)}">Review</button></td>` : ""}</tr>`).join("")}</tbody></table></div>`
+        ? `<div class="collection-invoice-list">${rows.map(row => `<details class="collection-invoice" data-account-invoice="${row.entity_id}">
+            <summary><span class="collection-invoice-summary"><span><strong>Invoice ${esc(row.increment_id)}</strong>
+              <span class="sub">Ordered ${esc(dateLabel(row.business_date, "short"))} · Due ${esc(dateLabel(row.house_account_due_date, "short"))}</span></span>
+              <strong>${money(row.open_balance)} due</strong></span></summary>
+            <div data-invoice-details></div>
+            ${canAdjust ? `<button type="button" class="mini" data-invoice="${row.entity_id}" aria-label="Review invoice ${esc(row.increment_id)}">Review invoice</button>` : ""}
+          </details>`).join("")}</div>`
         : '<p class="sub">This account has no confirmed open invoices.</p>'}`;
       for (const button of account.querySelectorAll("[data-invoice]")) {
         button.onclick = () => loadInvoice(`/api/collections/${button.dataset.invoice}`, () => {
@@ -513,7 +583,12 @@ async function renderCollection() {
         });
       }
       const form = account.querySelector("#account-payment");
-      if (form) bindAccountPayment(form, account.querySelector("#account-payment-review"), customerId, payable_balance);
+      bindCollectionInvoiceDetails(account, customerId);
+      if (form) {
+        bindAccountPayment(form, account.querySelector("#account-payment-review"), customerId, payable_balance);
+        bindCollectionCardTotal(form, account.querySelector("#account-card-total"),
+          `/api/collections/accounts/${encodeURIComponent(customerId)}`, payable_balance, open_balance > payable_balance);
+      }
     } catch (error) {
       if (account.isConnected && revision === accountRevision) account.textContent = error.message;
     }
@@ -543,6 +618,7 @@ async function renderCollection() {
     let revision = 0, pendingPayment;
     const invalidate = () => { ++revision; review.replaceChildren(); };
     form.oninput = invalidate;
+    form.onchange = invalidate;
     form.querySelector("[data-pay-full]").onclick = () => {
       form.elements.amount.value = balance.toFixed(2);
       invalidate();

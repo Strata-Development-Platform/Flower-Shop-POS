@@ -458,6 +458,7 @@ ROUTES = {
     "transfer_fulfillment": "approvals", "preview_transfer": "approvals",
     "collection_receipt": "collect", "collect_invoice": "collect", "invoice_for_collection": "collect", "lookup_collection": "invoice_lookup", "branch_collections": "reports",
     "search_collection_accounts": "invoice_lookup", "collection_account_invoices": "invoice_lookup",
+    "collection_account_invoice_details": "invoice_lookup",
     "quote_account_collection": "collect", "collect_account": "collect",
     "collection_adjustments": "invoice_adjustment", "adjust_invoice": "invoice_adjustment",
 }

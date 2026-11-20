@@ -523,7 +523,7 @@ HISTORY_SQL = """WITH records AS (
     WHERE (p.entity_id IS NOT NULL OR d.entity_id IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM delivery_log_paper paper WHERE paper.entity_id=o.entity_id)
 )
-SELECT r.*,a.name AS driver,l.name AS location_name,o.increment_id,
+SELECT r.*,a.name AS driver,l.name AS location_name,o.increment_id,coalesce(o.selling_location_id,1) AS selling_location_id,
     coalesce(r.delivery_day,log_local_day(r.delivered_at,r.location_id)) AS log_day,
     coalesce(r.delivery_time,log_local_clock(r.delivered_at,r.location_id)) AS log_clock
 FROM records r JOIN locations l ON l.id=r.location_id JOIN staff_accounts a ON a.id=r.driver_id

@@ -95,6 +95,20 @@ def account_key(customer_id):
     return f"customer:{customer_id}"
 
 
+def add_order_account_links(db, rows):
+    """Resolve the actual buyer account, including merged profiles and linked guest orders."""
+    if not rows:
+        return
+    ids = json.dumps([row["entity_id"] for row in rows])
+    orders = [dict(row) for row in db.execute(
+        "SELECT * FROM orders WHERE entity_id IN (SELECT value FROM json_each(?))", (ids,))]
+    accounts = Accounts(db, order_rows=orders)
+    for row in rows:
+        key = accounts.order_accounts.get(row["entity_id"])
+        row["customer_account_key"] = key
+        row["customer_account_name"] = accounts.profiles.get(key, {}).get("name") if key else None
+
+
 MISSING_BUYER_FIELD = "imported_missing_buyer"
 
 
@@ -272,13 +286,15 @@ class Accounts:
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_collections'").fetchone():
             selected = (json.dumps(collection_ids),)
             collections.extend(financials.public_money(dict(row)) for row in self.db.execute(
-                """SELECT c.id,c.entity_id,c.location_id,c.collected_at,c.method,c.cents AS paid,o.increment_id
+                """SELECT c.id,c.entity_id,c.location_id,c.collected_at,c.method,c.cents AS paid,o.increment_id,
+                          coalesce(o.selling_location_id,1) AS selling_location_id
                    FROM invoice_collections c JOIN orders o USING(entity_id)
                    WHERE c.entity_id IN (SELECT value FROM json_each(?))""", selected))
             if self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_adjustments'").fetchone():
                 collections.extend(financials.public_money(dict(row)) for row in self.db.execute(
                     """SELECT a.id,a.entity_id,a.location_id,a.posted_at AS collected_at,a.kind AS method,
-                       -a.cents AS paid,o.increment_id FROM invoice_adjustments a JOIN orders o USING(entity_id)
+                       -a.cents AS paid,o.increment_id,coalesce(o.selling_location_id,1) AS selling_location_id
+                       FROM invoice_adjustments a JOIN orders o USING(entity_id)
                        WHERE a.entity_id IN (SELECT value FROM json_each(?))""", selected))
             collections.sort(key=lambda row: (row["collected_at"], row["id"]), reverse=True)
         return {

@@ -427,7 +427,20 @@ class Receivables:
                                 or any(query in str(row.get(field) or "").casefold()
                                        for field in ("name", "increment_id", "review_reason")))),
                           key=lambda row: (row["business_date"] or "", row.get("entity_id") or 0), reverse=True)
-        report = financials.page_rows(rows, params)
+        if view not in {"review", "current", "archive", "archive_resolved"}:
+            sort = params.get("sort") if params.get("sort") in {"name", "open_balance"} else "open_balance"
+            direction = str(params.get("dir") or ("ASC" if sort == "name" else "DESC")).upper()
+            direction = direction if direction in {"ASC", "DESC"} else "DESC"
+            rows = sorted(rows, key=lambda row: ((row["name"] or "").casefold(), row["account_key"]))
+            if sort == "open_balance":
+                rows.sort(key=lambda row: row["open_balance"], reverse=direction == "DESC")
+            elif direction == "DESC":
+                rows.reverse()
+            report = {"rows": [financials.public_money(row) for row in rows], "total": len(rows),
+                      "page": 1, "pageSize": max(1, len(rows)), "all_accounts": True,
+                      "sort": sort, "dir": direction}
+        else:
+            report = financials.page_rows(rows, params)
         return {**report, "open_accounts": len(accounts), "review_count": len(pending),
                 "current_review_count": len(current), "archive_review_count": len(archive),
                 "archive_resolved_count": len(resolved),
