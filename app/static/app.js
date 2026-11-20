@@ -1134,6 +1134,11 @@ function bestGrand(o) {
   return moneyAmount(o.grand_total_reported) ?? moneyAmount(o.grand_total);
 }
 
+function wireOrderPaymentSummary(financial) {
+  return `<section><h3>Order total</h3><div class="bar"><span>FSN order value <b>${money(financial.invoice_total) || "Not supplied by FSN"}</b></span></div>
+    <p class="sub">Payment handled by Flower Shop Network. Provider settlements are recorded in the Wire Service ledger.</p></section>`;
+}
+
 /* ---------- order detail ---------- */
 function orderText(value, field, fallback) {
   const labels = {sender_text: "Edit sender", recipient_text: "Edit recipient",
@@ -1264,7 +1269,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   const orderFlags = (financial?.flags || []).filter(flag => !resolvedFlags.includes(flag));
   const accountingReview = !cancelled && mayOpen("ledger") && (orderFlags.length || resolvedFlags.length);
   const paymentSummary = cancelled ? `<section><h3>Canceled ticket</h3>
-    <p class="sub">Retained in order history. Excluded from financial totals.</p></section>` : financial ? `<section><h3>Billing and payments</h3>
+    <p class="sub">Retained in order history. Excluded from financial totals.</p></section>` : financial?.kind === "Wire service order" ? wireOrderPaymentSummary(financial) : financial ? `<section><h3>Billing and payments</h3>
     <div class="bar"><span>${esc(financial.kind)}</span>${financial.invoice_total > 0 && financial.due === 0 && !financial.refund && !financial.written_off ? "<strong>Paid</strong>" : ""}<span>Invoiced <b>${money(financial.invoice_total) || "—"}</b></span>
       <span>Recorded paid <b>${money(financial.paid) || "Unknown"}</b></span>
       <span>Refunds <b>${money(financial.refund) || "—"}</b></span>

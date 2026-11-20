@@ -940,3 +940,14 @@ test("previous recipients keep manual entry available for empty history or looku
   assert.equal(select.disabled, true);
   assert.match(status.textContent, /still enter a recipient/);
 });
+
+
+test("FSN orders display their order value while provider payments remain separate", () => {
+  const {context} = loadApp();
+  const summary = context.wireOrderPaymentSummary({invoice_total: 115.75, kind: "Wire service order"});
+  assert.match(summary, /115.75/);
+  assert.match(summary, /Payment handled by Flower Shop Network/);
+  assert.doesNotMatch(summary, /Amount due|Recorded paid|<strong>Paid/);
+  assert.match(context.wireOrderPaymentSummary({invoice_total: null}), /Not supplied by FSN/);
+  assert.match(source, /financial\?\.kind === "Wire service order" \? wireOrderPaymentSummary\(financial\)/);
+});

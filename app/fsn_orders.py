@@ -59,6 +59,47 @@ def migrate(db):
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS fsn_settlements_order ON fsn_settlements(environment,order_id)")
     db.execute("CREATE INDEX IF NOT EXISTS fsn_rejected_entity ON fsn_orders(entity_id) WHERE state='rejected'")
+    restore_order_amounts(db)
+
+
+def order_amounts(details):
+    """Copy vendor amounts; orderValue is authoritative, never the provider payout."""
+    prices = [item.get("price_cents") for item in details.get("items", [])]
+    taxes = [tax.get("cents") for tax in details.get("taxes", [])]
+    values = {"grand_total": details.get("fill_cents"), "base_grand_total": details.get("fill_cents"),
+              "subtotal": sum(prices) if prices and None not in prices else None,
+              "delivery_charge": details.get("delivery_cents"),
+              "tax": sum(taxes) if taxes and None not in taxes else None,
+              "pos_discount": -abs(details["discount_cents"]) if details.get("discount_cents") is not None else None}
+    return {key: value / 100 if value is not None else None for key, value in values.items()}
+
+
+def restore_order_amounts(db):
+    """Repair accepted POS copies from their saved FSN snapshot without network calls."""
+    for row in db.execute("""SELECT o.*,f.details FROM fsn_orders f JOIN orders o USING(entity_id)
+            WHERE f.state='accepted' AND o.source='clone' AND o.payment_method='fsn-provider'""").fetchall():
+        try:
+            details = json.loads(row["details"])
+            amounts = order_amounts(details)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            continue
+        known_total = row["grand_total"] if row["grand_total"] is not None else row["base_grand_total"]
+        if known_total is not None:
+            amounts.update(grand_total=known_total, base_grand_total=known_total)
+        changes = {key: value for key, value in amounts.items() if row[key] is None and value is not None}
+        if changes:
+            db.execute("UPDATE orders SET " + ",".join(key + "=?" for key in changes) + " WHERE entity_id=?",
+                       (*changes.values(), row["entity_id"]))
+            db.execute("""INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new)
+                VALUES(?,'migration','orders',?,'fsn_amounts_restored',NULL,?)""",
+                       (datetime.now(timezone.utc).isoformat(), str(row["entity_id"]), json.dumps(changes)))
+        for line, item in enumerate(details.get("items", []), 1):
+            amount = item.get("price_cents")
+            if amount is not None:
+                db.execute("""UPDATE order_items SET price=coalesce(price,?),subtotal=coalesce(subtotal,price,?),
+                    row_total=coalesce(row_total,subtotal,price,?) WHERE entity_id=? AND line_no=? AND qty=1
+                    AND (price IS NULL OR subtotal IS NULL OR row_total IS NULL)""",
+                           (amount / 100, amount / 100, amount / 100, row["entity_id"], line))
 
 
 def rejected_order(alias="orders"):
@@ -245,10 +286,12 @@ def create_pos_order(pos, db, row):
         "source": "clone", "employee": row["decision_name"], "ticket_printed": "No", "printed_on": "No",
         "selling_location_id": row["location_id"], "fulfillment_location_id": row["location_id"],
     }
+    values.update(order_amounts(details))
     db.execute(pos.INSERT_ORDER_SQL, [values.get(key) for key in pos.ORDER_COLS])
-    db.executemany("""INSERT INTO order_items(entity_id,line_no,name,variant,qty,source)
-        VALUES (?,?,?,?,1,'clone')""",
-        ((eid, index, item["name"] or item["description"], item["description"] if item["name"] else None)
+    db.executemany("""INSERT INTO order_items(entity_id,line_no,name,variant,price,subtotal,row_total,qty,source)
+        VALUES (?,?,?,?,?,?,?,1,'clone')""",
+        ((eid, index, item["name"] or item["description"], item["description"] if item["name"] else None,
+          *([item["price_cents"] / 100 if item.get("price_cents") is not None else None] * 3))
          for index, item in enumerate(details["items"], start=1)))
     pos.audit(db, "orders", eid, "fsn_id", None, row["order_id"], actor=row["decision_actor"])
     pos.save_version(db, eid, row["decision_actor"], "fsn-accept")

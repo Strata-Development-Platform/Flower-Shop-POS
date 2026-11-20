@@ -94,10 +94,15 @@ def invoice_totals(order):
         ("Write-off", money(finance.get("written_off")) if finance.get("written_off") else ""),
         ("Amount due", money(finance.get("due")) or "—"),
     )
-    emphasis = {"Invoice total": "total", "Amount due": "balance"}
+    provider = finance.get("kind") == financials.WIRE_ORDER
+    if provider:
+        amounts = tuple(("Order total" if label == "Invoice total" else label, amount)
+                        for label, amount in amounts if label not in {"Recorded payment", "Recorded refund", "Account collections (net)", "Write-off", "Amount due"})
+    emphasis = {"Invoice total": "total", "Order total": "total", "Amount due": "balance"}
     rows = "".join(f'<div class="{emphasis.get(label, "")}"><dt>{label}</dt><dd>{amount}</dd></div>'
                    for label, amount in amounts if amount)
-    return f'<dl class="invoice-totals" aria-label="Invoice totals">{rows}</dl>'
+    note = '<p>Payment handled by Flower Shop Network. Provider settlements are recorded separately.</p>' if provider else ''
+    return f'<dl class="invoice-totals" aria-label="Invoice totals">{rows}</dl>{note}'
 
 
 def render(order, settings, view, *, show_sender=False, paid_on=None, email_copy=False):
