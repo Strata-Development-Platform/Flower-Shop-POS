@@ -885,6 +885,7 @@ def order_detail(eid):
         if o is None or removed and not (user and user.admin):
             return JSONResponse({"error": "Order not found."}, 404)
         out = dict(o)
+        out["fulfillment_date"] = financials.date_text(out["delivery_date"]) or financials.date_text(out["delivery_date_disp"])
         checks = con.execute("SELECT DISTINCT check_number FROM payments WHERE entity_id=? AND source='clone' AND amount>0 AND check_number IS NOT NULL ORDER BY id", (eid,)).fetchall()
         out["check_number"] = ", ".join(row[0] for row in checks) or None
         out["wire_out"] = wire_out.public(con, eid)
@@ -1928,6 +1929,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     omit_recipient = not order_intake.needs_recipient(body)
     try:
         priced = checkout_price(body, st, con, require_payment_type=require_payment_type)
+        order_intake.validate_fulfillment_date(body.get("delivery_date"))
         user = staff.CURRENT.get()
         if pickup:
             order_intake.validate_pickup(body.get("delivery_date"), body.get("pickup_time"))
@@ -2348,6 +2350,13 @@ async def correct_order(eid: int, request: Request):
             value = json.dumps({"date": day, "time": clock})
             con.execute("UPDATE orders SET delivery_date=?,delivery_date_disp=?,pickup_time=? WHERE entity_id=?",
                         (day, day, clock, eid))
+        elif field == "delivery_date":
+            try:
+                value = order_intake.validate_fulfillment_date(value)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 400)
+            old = row["delivery_date"]
+            con.execute("UPDATE orders SET delivery_date=?,delivery_date_disp=? WHERE entity_id=?", (value, value, eid))
         elif field == order_ticket.ACK_FIELD:
             old = order_ticket.saved_acknowledgment(con, eid)
             order_ticket.save_acknowledgment(con, eid, value)
@@ -2782,6 +2791,10 @@ async def set_draft(eid: int, request: Request):
         old = cur["is_draft"] if cur else 0
         if old and not flag:
             row = con.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
+            try:
+                order_intake.validate_fulfillment_date(financials.date_text(row["delivery_date"]) or financials.date_text(row["delivery_date_disp"]))
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 400)
             if row["source"] == "clone" and row["payment_method"] != "fsn-provider":
                 try:
                     order_intake.checkout_contacts(dict(row))

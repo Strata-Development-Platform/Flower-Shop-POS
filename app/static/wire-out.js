@@ -269,9 +269,9 @@ function checkoutRequirements() {
     add("f-recipient-phone", wire ? "Recipient 10-digit phone" : "Recipient phone",
       !$("#f-recipient-phone").value.trim() || wire && digits.length !== 10);
   }
-  if (mode === "Pickup" || wire) {
+  {
     const day = $("#f-ddate").value;
-    add("f-ddate", wire ? "Delivery date (today or later)" : "Pickup date",
+    add("f-ddate", wire ? "Delivery date (today or later)" : mode === "Pickup" ? "Pickup date" : "Fulfillment date",
       !day || !$("#f-ddate").validity.valid || wire && day < businessDay());
     if (mode === "Pickup") add("f-pickup-time", "Pickup time", !$("#f-pickup-time").validity.valid);
   }
