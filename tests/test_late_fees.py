@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from pypdf import PdfReader
 import test_locations
-from app import late_fees, receivables, customer_accounts
+from app import late_fees, receivables, customer_accounts, financials
 
 
 class LateFeeTest(unittest.TestCase):
@@ -46,6 +46,15 @@ class LateFeeTest(unittest.TestCase):
         self.assertEqual(self.enable()['assessed'], 1)
         fee = self.listing()['rows'][0]
         self.assertEqual((fee['amount_cents'], fee['remaining_cents']), (500, 500))
+        fee_detail = self.pos.get(self.owner, f"/api/order/{fee['fee_invoice_id']}")
+        self.assertEqual(fee_detail['financial']['record_type'], 'Late-Fee')
+        self.assertEqual(fee_detail['financial']['due'], 5)
+        history = {row['entity_id']: row for row in self.account()['history']['rows']}
+        self.assertEqual(history[fee['fee_invoice_id']]['record_type'], 'Late-Fee')
+        self.assertEqual(history[self.eid]['record_type'], 'Invoice')
+        ledger = self.owner.get(f'/print/accounts/{self.key}/document?kind=ledger')
+        self.assertEqual(ledger.status_code, 200)
+        self.assertIn('<strong>Late-Fee</strong>', ledger.text)
         self.assertEqual((self.account()['house_account']['open_balance'], self.account()['house_account']['late_fees']), (26.4, 5))
         self.assertNotIn(fee['fee_invoice_id'], [row['entity_id'] for row in self.pos.get(self.owner, '/api/orders')['rows']])
         self.assertEqual(self.pos.get(self.owner, f'/api/order/{self.eid}')['grand_total'], 21.4)
@@ -59,6 +68,13 @@ class LateFeeTest(unittest.TestCase):
         self.pos.post(self.owner, f"/api/collections/{fee['fee_invoice_id']}", {'method': 'cash', 'amount': '5', 'request_key': 'late-fee-payment-key-0001'})
         self.assertEqual(self.listing()['outstanding_count'], 0)
         self.assertEqual(self.account()['house_account']['open_balance'], 21.4)
+        self.assertEqual(self.pos.get(self.owner, f"/api/order/{fee['fee_invoice_id']}")['financial']['record_type'], 'Late-Fee')
+
+    def test_late_fee_display_type_preserves_other_record_classifications(self):
+        for kind in ('Cancelled', 'Credit', 'Draft', 'Voided', 'Review void', 'Missing invoice total'):
+            self.assertEqual(financials.record_type({'kind': kind, 'order_type': late_fees.TYPE}), kind)
+        self.assertEqual(financials.record_type({'kind': 'Invoice', 'order_type': 'Delivery'}), 'Invoice')
+        self.assertEqual(financials.record_type({'kind': 'Invoice', 'order_type': ' house account / late fee '}), 'Late-Fee')
 
     def test_grace_period_and_percentage_use_remaining_principal_after_partial_payment(self):
         with closing(self.main.get_rw()) as db, db:

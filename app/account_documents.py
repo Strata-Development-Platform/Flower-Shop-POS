@@ -133,7 +133,7 @@ class AccountDocuments:
             invoice = self.invoices.get(eid)
             due = invoice["open_balance"] if invoice else entry["due"]
             if entry["kind"] == "Invoice":
-                line = f"Invoice {reference} | Total {dollars(entry['invoice_total'])} | Current amount due {dollars(due)}"
+                line = f"{financials.record_type(entry)} {reference} | Total {dollars(entry['invoice_total'])} | Current amount due {dollars(due)}"
             else:
                 line = f"{entry['kind']} {reference} | {dollars(entry['invoice_total'])}"
             day = entry["business_date"] or ""
@@ -173,7 +173,7 @@ class AccountDocuments:
             billing = "House Account" if entry["house"] else "Purchase"
             rows.append(f'<tr class="ledger-invoice"><td>{order_prints.escape(entry["business_date"] or "Date unavailable")}</td>'
                 f'<td><strong>{reference}</strong><small>{billing}</small></td>'
-                f'<td><strong>{order_prints.escape(entry["kind"])}</strong><small>{order_prints.escape(description)}</small></td>'
+                f'<td><strong>{order_prints.escape(financials.record_type(entry))}</strong><small>{order_prints.escape(description)}</small></td>'
                 f'<td class="number">{dollars(entry["invoice_total"])}</td><td class="number">-</td>'
                 f'<td class="number"><strong>{dollars(due)}</strong></td></tr>')
             for paid_day, kind, method, amount in sorted(self.payment_rows(entry), key=lambda row: row[0] or "9999"):
