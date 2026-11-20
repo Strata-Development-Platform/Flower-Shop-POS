@@ -297,8 +297,15 @@ class Accounts:
                        FROM invoice_adjustments a JOIN orders o USING(entity_id)
                        WHERE a.entity_id IN (SELECT value FROM json_each(?))""", selected))
             collections.sort(key=lambda row: (row["collected_at"], row["id"]), reverse=True)
+        if __package__:
+            from . import store_credit
+        else:
+            import store_credit
+        credits = store_credit.history(self.db, profile.get("customer_id"))
         return {
             **stats,
+            "store_credit_balance": sum(row["cents"] for row in credits) / 100,
+            "store_credit_history": [{**row, "amount":row["cents"] / 100} for row in credits],
             "company": profile.get("company"), "billing_raw": profile.get("billing_raw"),
             "since": profile.get("since"), "ambiguous_email": profile.get("ambiguous_email", False),
             "members": [{field: member.get(field) for field in ("customer_id", "name", "email")}

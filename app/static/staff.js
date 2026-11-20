@@ -554,16 +554,17 @@ async function renderCollection() {
       account.textContent = "Loading open invoices…";
     }
     try {
-      const {name, rows, open_balance, payable_balance, late_fees} = await jget(`/api/collections/accounts/${encodeURIComponent(customerId)}`);
+      const {name, rows, open_balance, payable_balance, late_fees, store_credit_balance} = await jget(`/api/collections/accounts/${encodeURIComponent(customerId)}`);
       if (!account.isConnected || revision !== accountRevision) return;
       const canAdjust = permissions("refund_collection") || permissions("write_off");
       account.innerHTML = `<div class="panel-heading"><h2>${esc(name || "Customer account")}</h2>
         <p class="collection-balance">Account balance <strong>${money(open_balance)}</strong></p></div>
+        ${store_credit_balance ? `<p><strong>Store credit available ${money(store_credit_balance)}</strong></p>` : ""}
         ${late_fees ? `<p class="sub">Includes ${money(late_fees)} in late fees. ${money(payable_balance)} can be applied to verified invoices here.</p>` : ""}
         ${payable_balance > 0 && permissions("collect") ? `<div class="collection-entry">
           <form id="account-payment" class="bar">
-            <label>Payment type <select name="method">${options}</select></label>${checkNumberField("account-check-number")}
-            <label>Amount applied to invoices (before fees) <input name="amount" type="number" inputmode="decimal" min=".01" max="${payable_balance}" step=".01" required></label>
+            <label>Payment type <select name="method">${options}${store_credit_balance > 0 ? '<option value="store_credit">Store credit</option>' : ""}</select></label>${checkNumberField("account-check-number")}
+            <label>Payment amount (before fees) <input name="amount" type="number" inputmode="decimal" min=".01" step=".01" required></label>
             <button type="button" data-pay-full class="secondary">Use full invoice balance</button><button type="submit">Review payment</button>
           </form><div id="account-card-total" class="collection-card-total" role="status" hidden></div>
           <div id="account-payment-review" aria-live="polite"></div></div>` : ""}
@@ -597,7 +598,8 @@ async function renderCollection() {
 
   function showPayment(result) {
     receipt.innerHTML = `<p><strong>Payment recorded.</strong>${result.cents == null ? "" :
-      ` ${money(result.cents / 100)} applied · ${money(result.balance_cents / 100)} total due`}</p>
+      ` ${money((result.applied_cents ?? result.cents) / 100)} applied · ${money(result.balance_cents / 100)} total due`}</p>
+      ${result.store_credit_cents ? `<p><strong>Store credit issued ${money(result.store_credit_cents / 100)}</strong></p>` : ""}
       <button type="button" class="secondary">Print payment receipt</button>`;
     receipt.hidden = false;
     receipt.focus();
@@ -635,7 +637,8 @@ async function renderCollection() {
         if (!review.isConnected || current !== revision) return;
         review.innerHTML = `<h3 tabindex="-1">Review payment for ${esc(quote.name)}</h3>
           ${quote.check_number ? `<p>Check # <strong>${esc(quote.check_number)}</strong></p>` : ""}
-          <dl><dt>Applied to invoices</dt><dd>${money(quote.cents / 100)}</dd>
+          ${quote.store_credit_cents ? `<p class="finance-note" role="alert">Overpayment ${money(quote.store_credit_cents / 100)}. Confirmation is required to keep this as store credit.</p>` : ""}
+          <dl><dt>Applied to invoices</dt><dd>${money((quote.applied_cents ?? quote.cents) / 100)}</dd>
           ${quote.fee_cents ? `<dt>Credit-card fee</dt><dd>${money(quote.fee_cents / 100)}</dd>` : ""}
           ${quote.fee_tax_cents ? `<dt>Tax on card fee</dt><dd>${money(quote.fee_tax_cents / 100)}</dd>` : ""}
           <dt>Total to collect</dt><dd><strong>${money(quote.total_cents / 100)}</strong></dd>
@@ -652,11 +655,13 @@ async function renderCollection() {
         const request_key = pendingPayment.key;
         button.onclick = async () => {
           if (paymentInProgress) return;
+          const creditApproval = storeCreditConfirmation(quote.store_credit_cents, quote.name);
+          if (creditApproval === null) return;
           paymentInProgress = true;
           for (const input of form.elements) input.disabled = true;
           button.disabled = true;
           try {
-            const result = await jpost(endpoint, {...payment, request_key, quote_hash:quote.quote_hash});
+            const result = await jpost(endpoint, {...payment, ...creditApproval, request_key, quote_hash:quote.quote_hash});
             if (!review.isConnected) return;
             showPayment(result);
             loadAccount(customerId);
@@ -686,7 +691,7 @@ async function renderCollection() {
       details.append(panel);
       panel.innerHTML = `<section class="panel"><h2>Invoice ${esc(invoice.increment_id)}</h2>
         <p>${esc(invoice.name)} · ${invoice.open_balance == null ? esc(invoice.review_reason) : money(invoice.open_balance) + " due"}</p>
-        ${invoice.open_balance > 0 && permissions("collect") && !invoice.customer_id ? `<form id="collection-payment" class="bar"><label>Amount <input name="amount" type="number" min=".01" max="${invoice.open_balance}" step=".01" required></label>
+        ${invoice.open_balance > 0 && permissions("collect") && !invoice.customer_id ? `<form id="collection-payment" class="bar"><label>Amount <input name="amount" type="number" min=".01" step=".01" required></label>
           <label>Payment type <select name="method">${options}</select></label>${checkNumberField("invoice-check-number")}
           <button>Record payment</button></form>` : ""}</section>`;
       if (permissions("refund_collection") || permissions("write_off")) {
@@ -710,7 +715,10 @@ async function renderCollection() {
         const button = form.querySelector("button");
         button.disabled = true;
         try {
-          const result = await jpost(`/api/collections/${invoice.entity_id}`, {...Object.fromEntries(new FormData(form)),request_key});
+          const payment = Object.fromEntries(new FormData(form));
+          const creditApproval = storeCreditConfirmation(Math.max(Math.round(Number(payment.amount) * 100) - Math.round(invoice.open_balance * 100), 0), invoice.name);
+          if (creditApproval === null) { button.disabled = false; return; }
+          const result = await jpost(`/api/collections/${invoice.entity_id}`, {...payment, ...creditApproval, request_key});
           if (!panel.isConnected) return;
           form.replaceWith(document.createTextNode("Payment recorded. "));
           showPayment(result);

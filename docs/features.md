@@ -56,6 +56,7 @@ Use proposal attachments for reference images, captions, and client-visible sele
 4. Send the receipt from the collecting staff account and register. The initial receipt uses the saved payment record. A successful receipt retry reports that the request was already sent.
    Click a linked invoice number or its history row to open the actual order and invoice detail. Customer, collection, report, FSN, and linked delivery history retain their own action buttons. Invoice access follows the staff role and active location.
 5. For statements by email, configure SMTP first. Preview a single account, selected accounts, or all eligible accounts. Select **Include unpaid invoices** to attach PDF copies of that customer's verified unpaid and partially paid invoices, with their current balances. Review the attachment counts, recipients, and balances before sending. Accounts lacking an eligible address are called out for review.
+6. If a checkout, account payment, or proposal payment exceeds its known balance, review the overpayment warning. Confirm the exact excess to retain it as **store credit**, or cancel and correct the payment. Credit is saved to the registered customer separately from invoice charges and appears in receipts, account history, ledgers, and statements. To use it on a later purchase, charge the order to that customer's house account, then select **Store credit** in Collect account payment. Credit-funded refunds restore credit; cash reports exclude redeemed credit from new money received.
 
 ### Refunds and adjustments
 
