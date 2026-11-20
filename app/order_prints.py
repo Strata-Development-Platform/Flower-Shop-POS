@@ -124,7 +124,7 @@ def render(order, settings, view, *, show_sender=False, paid_on=None, email_copy
             due_date = order["financial"].get("house_account_due_date")
             metadata += details((("Billing", "House account"), ("Terms", ("Late fee · due on posting" if order.get("order_type") == "House Account / Late Fee" else "Net 30") if due_date else None),
                                  ("Due date", due_date)))
-        if email_copy:
+        if email_copy and order["financial"].get("due") == 0:
             metadata += details((("Paid on", paid_on),)) if paid_on else details((("Payment", "Paid · date unavailable"),))
         body = invoice_totals(order) + text_block("Card message", order.get("card_message"))
     else:

@@ -55,7 +55,7 @@ Use proposal attachments for reference images, captions, and client-visible sele
 3. Expand an open invoice to see its recipient, items, recorded costs, and balance. Enter the amount to apply to invoices before fees and choose the method. Selecting Credit displays the full card-payment total with the configured fee and any fee tax. An account-level payment lists the oldest eligible invoice allocations first and previews the exact total tender, including partial payments. Verify the quote before confirming. Unverified invoices cannot be collected until reviewed.
 4. Send the receipt from the collecting staff account and register. The initial receipt uses the saved payment record. A successful receipt retry reports that the request was already sent.
    Click a linked invoice number or its history row to open the actual order and invoice detail. Customer, collection, report, FSN, and linked delivery history retain their own action buttons. Invoice access follows the staff role and active location.
-5. For statements by email, configure SMTP first. Preview a single account, selected accounts, or all eligible accounts. Check the recipients and balance preview before sending. Accounts lacking an eligible address are called out for review.
+5. For statements by email, configure SMTP first. Preview a single account, selected accounts, or all eligible accounts. Select **Include unpaid invoices** to attach PDF copies of that customer's verified unpaid and partially paid invoices, with their current balances. Review the attachment counts, recipients, and balances before sending. Accounts lacking an eligible address are called out for review.
 
 ### Refunds and adjustments
 
