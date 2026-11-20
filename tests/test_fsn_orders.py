@@ -304,7 +304,7 @@ class FsnOrdersTest(unittest.TestCase):
         self.assertNotIn("$80.00", html.text)
         order = self.pos.get(self.owner, f"/api/order/{eid}")
         self.assertEqual(order["financial"]["kind"], financials.WIRE_ORDER)
-        self.assertIsNone(order["financial"]["invoice_total"])
+        self.assertEqual(order["financial"]["invoice_total"], 115.75)
         self.assertEqual(order["payments"], [])
         for panel in ("address", "acknowledgment", "enclosure", "driver"):
             section = html.text.split(f'class="panel {panel}"', 1)[1].split("</section>", 1)[0]
@@ -355,3 +355,69 @@ class FsnOrdersTest(unittest.TestCase):
                 self.assertIn(f"<b>Tax</b> {expected_tax}", ticket.text)
                 self.assertIn("<td>Not supplied by FSN</td>", ticket.text)
                 self.assertIn("<b>FSN fill value</b> CAD 100.00", ticket.text)
+
+    def test_received_fsn_totals_show_in_orders_search_details_and_invoice_without_customer_debt(self):
+        self.queue["4600"] = incoming("4600", orderValue="115.75", payOut="80.00", deliveryCharge="10.75",
+                                      taxes=[{"label": "Sales tax", "amount": "5.25"}],
+                                      discount={"amount": "4.25"}, products=[{"name": "Flowers", "price": "104.00"}])
+        self.discover()
+        self.decide("4600")
+        fsn_orders.tick(self.main)
+        eid = self.inbox()["rows"][0]["entity_id"]
+        row = next(row for row in self.pos.get(self.owner, "/api/orders")["rows"] if row["entity_id"] == eid)
+        self.assertEqual(row["grand_total"], 115.75)
+        search = self.pos.get(self.owner, "/api/search?q=Sample%20Recipient")
+        self.assertEqual(next(row for row in search["orders"] if row["entity_id"] == eid)["grand_total"], 115.75)
+        deliveries = self.pos.get(self.owner, "/api/deliveries?date=2026-11-18&all=1&scope=sales")
+        self.assertEqual(next(row for row in deliveries["rows"] if row["entity_id"] == eid)["grand_total"], 115.75)
+        detail = self.pos.get(self.owner, f"/api/order/{eid}")
+        self.assertEqual((detail["subtotal"], detail["delivery_charge"], detail["tax"], detail["pos_discount"]), (104, 10.75, 5.25, -4.25))
+        self.assertEqual(detail["financial"]["invoice_total"], 115.75)
+        self.assertEqual(detail["financial"]["kind"], financials.WIRE_ORDER)
+        self.assertIsNone(detail["financial"]["due"])
+        self.assertEqual(detail["payments"], [])
+        self.assertEqual((detail["items"][0]["price"], detail["items"][0]["row_total"]), (104, 104))
+        invoice = self.owner.get(f"/print/{eid}/invoice?format=current")
+        self.assertEqual(invoice.status_code, 200)
+        self.assertIn("$115.75", invoice.text)
+        self.assertIn("$5.25", invoice.text)
+        self.assertIn("Payment handled by Flower Shop Network", invoice.text)
+        self.assertNotIn("Amount due", invoice.text)
+        with closing(self.main.get_db()) as db:
+            totals = financials.summarize(financials.OrderLedger(db, entity_id=eid).entries.values())
+            self.assertEqual((totals["invoices"], totals["billed"], totals["payments"]), (0, 0, 0))
+
+    def test_startup_repairs_existing_fsn_amounts_once_without_replacing_known_values_or_posting_payments(self):
+        self.queue["4700"] = incoming("4700")
+        self.discover()
+        self.decide("4700")
+        fsn_orders.tick(self.main)
+        eid = self.inbox()["rows"][0]["entity_id"]
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET grand_total=NULL,base_grand_total=NULL,subtotal=NULL,tax=NULL,delivery_charge=12 WHERE entity_id=?", (eid,))
+            db.execute("UPDATE order_items SET price=NULL,subtotal=NULL,row_total=NULL WHERE entity_id=?", (eid,))
+            fsn_orders.migrate(db)
+            row = db.execute("SELECT grand_total,tax,delivery_charge FROM orders WHERE entity_id=?", (eid,)).fetchone()
+            self.assertEqual(tuple(row), (100, 5, 12))
+            self.assertEqual(db.execute("SELECT price FROM order_items WHERE entity_id=?", (eid,)).fetchone()[0], 90)
+            audit_before = db.execute("SELECT count(*) FROM audit_log WHERE field='fsn_amounts_restored'").fetchone()[0]
+            fsn_orders.migrate(db)
+            self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE field='fsn_amounts_restored'").fetchone()[0], audit_before)
+            self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (eid,)).fetchone()[0], 0)
+        self.assertEqual(self.pos.get(self.owner, f"/api/order/{eid}")["financial"]["invoice_total"], 100)
+
+    def test_missing_fsn_order_value_stays_unknown_instead_of_using_payout_or_guessed_components(self):
+        self.queue["4800"] = incoming("4800", orderValue=None, taxes=[{"label": "Unknown", "amount": None}],
+                                      products=[{"name": "Flowers", "price": None}])
+        self.discover()
+        self.decide("4800")
+        fsn_orders.tick(self.main)
+        eid = self.inbox()["rows"][0]["entity_id"]
+        detail = self.pos.get(self.owner, f"/api/order/{eid}")
+        self.assertIsNone(detail["grand_total"])
+        self.assertIsNone(detail["subtotal"])
+        self.assertIsNone(detail["tax"])
+        self.assertIsNone(detail["financial"]["invoice_total"])
+        self.assertEqual(detail["delivery_charge"], 10)
+        self.assertIsNone(detail["items"][0]["price"])
+        self.assertEqual(self.pos.get(self.owner, "/api/accounting/wire-ledger")["rows"][0]["payout_cents"], 8000)
