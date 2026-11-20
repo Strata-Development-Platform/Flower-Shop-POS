@@ -60,7 +60,8 @@ def snapshot(db, eid):
         "account_key": customer_accounts.account_key(buyer) if has_buyer else None,
         "method": payment_types.HOUSE if order["house_account_due_date"] else order["payment_method"],
         "label": payment_types.label(db, order["payment_method"]), "allow_house": allow_house,
-        "has_payment": positive_payment or header_paid not in (None, 0), "buyer_id": buyer}
+        "has_payment": positive_payment or header_paid not in (None, 0), "buyer_id": buyer,
+        "check_number": next((row["check_number"] for row in payments if row["check_number"]), None)}
 
 
 def correct(pos, eid, body):
@@ -79,6 +80,7 @@ def correct(pos, eid, body):
             return JSONResponse({"error": "This ticket changed. Reload it before correcting the payment type."}, 409)
         try:
             method = payment_types.tender_code(body.get("method"))
+            check_number = payment_types.check_number(body.get("check_number"), method)
             if method == payment_types.HOUSE:
                 if not view["allow_house"]:
                     raise ValueError("House Account requires an unpaid ticket with a linked customer account.")
@@ -112,7 +114,10 @@ def correct(pos, eid, body):
         # Preserve payment IDs, amounts, original evidence and collection dates/registers.
         if method != payment_types.HOUSE:
             for payment in payments:
-                db.execute("UPDATE payments SET method=? WHERE id=?", (method, payment["id"]))
+                reference = check_number if "check_number" in body and not mark_paid else payment["check_number"]
+                db.execute("UPDATE payments SET method=?,check_number=? WHERE id=?", (method, reference, payment["id"]))
+                if reference != payment["check_number"]:
+                    pos.audit(db, "payments", payment["id"], "check_number", payment["check_number"], reference)
                 pos.audit(db, "payments", payment["id"], "method", payment["method"], method)
         db.execute("UPDATE orders SET payment_method=?,payment_method_print=?,house_account_due_date=? WHERE entity_id=?",
                    (method, label, due, eid))
@@ -123,12 +128,12 @@ def correct(pos, eid, body):
             entry = financials.OrderLedger(db, entity_id=eid).entries[eid]
             amount = view["due_cents"]
             paid_at = pos.now_iso()
-            payment_id = db.execute("""INSERT INTO payments(entity_id,method,amount,note,source,collection_location_id,register_id,paid_at)
-                VALUES (?,?,?,?,'clone',?,?,?)""", (eid, method, amount / 100, reason.strip(),
-                    staff.CURRENT.get().location, staff.CURRENT.get().register, paid_at)).lastrowid
+            payment_id = db.execute("""INSERT INTO payments(entity_id,method,amount,note,source,collection_location_id,register_id,paid_at,check_number)
+                VALUES (?,?,?,?,'clone',?,?,?,?)""", (eid, method, amount / 100, reason.strip(),
+                    staff.CURRENT.get().location, staff.CURRENT.get().register, paid_at, check_number)).lastrowid
             db.execute("UPDATE orders SET total_paid=? WHERE entity_id=?", ((entry["paid"] + amount) / 100, eid))
             pos.audit(db, "payments", payment_id, "ticket_payment_received", None,
-                      json.dumps({"entity_id": eid, "cents": amount, "method": method, "paid_at": paid_at, "reason": reason.strip()}))
+                      json.dumps({"entity_id": eid, "cents": amount, "method": method, "paid_at": paid_at, "reason": reason.strip(), "check_number": check_number}))
         if method == payment_types.HOUSE:
             # Prove the invoice is billable on the actual account before committing any correction.
             report = receivables.Receivables(db, financials.OrderLedger(db, entity_id=eid))
@@ -136,7 +141,8 @@ def correct(pos, eid, body):
             if not invoice or invoice["account_key"] != view["account_key"] or invoice["open_balance"] != view["due_cents"]:
                 db.rollback()
                 return JSONResponse({"error": "This ticket cannot be added to the customer’s statement. Review its buyer and balance in Accounting."}, 409)
-        if unchanged and not mark_paid:
+        if unchanged and not mark_paid and all(
+                "check_number" not in body or payment["check_number"] == check_number for payment in payments):
             return {"ok": True, "unchanged": True, "account_key": view["account_key"], "buyer_name": view["buyer_name"],
                     "house_charged": method == payment_types.HOUSE}
         after = {"method": method, "label": label, "house_account_due_date": due, "reason": reason.strip()}

@@ -123,6 +123,7 @@ def migrate(con):
     collection_columns = {row[1] for row in con.execute("PRAGMA table_info(invoice_collections)")}
     for column, definition in {
         "account_request_key": "TEXT REFERENCES account_collection_requests(request_key)",
+        "check_number": "TEXT",
         "fee_cents": "INTEGER NOT NULL DEFAULT 0 CHECK(fee_cents>=0)",
         "fee_tax_cents": "INTEGER NOT NULL DEFAULT 0 CHECK(fee_tax_cents>=0)",
     }.items():

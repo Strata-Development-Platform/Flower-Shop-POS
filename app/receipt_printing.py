@@ -149,6 +149,8 @@ def browser_receipt(settings, *, order=None, activity=None):
     if order and order.get("order_type") and finance["kind"] != "Account payment":
         info = f"<p>{e(order['order_type'])}</p>" + info
     totals = "".join(f"<tr><th>{label}</th><td>{value}</td></tr>" for label, amount in amounts if (value := money(amount)))
+    if order and order.get("check_number"):
+        info += f"<p>Check # {e(order['check_number'])}</p>"
     width = settings.get("receipt_width")
     width = width if width in {"58", "80"} else "80"
     footer = f"<p>Paid by {e(method)}</p>" if method and (activity is not None or (cents(finance["paid"]) or 0) > 0) else ""
@@ -274,6 +276,8 @@ def format_receipt(printer, settings, order=None, *, copy=False, cash_drawer=Fal
             method = order.get("payment_method_print") or PAYMENT_LABELS.get(str(order.get("payment_method") or "").casefold())
             if method:
                 add(f"Payment method: {method}")
+    if order is not None and order.get("check_number"):
+        add(f"Check # {order['check_number']}")
     lines.append("-" * width)
     add("Thank you", center=True)
     payload = b"\x1b@\x1bt\x00" + logo_commands(logo, width) + ("\n".join(lines) + "\n\n\n\n").encode("cp437", "replace")

@@ -30,6 +30,15 @@ def normalize(label):
     return " ".join(str(label or "").split())
 
 
+def check_number(value, method):
+    """Keep check references as text, including leading zeros."""
+    if identity(method)[0] != "check" or value is None or value == "":
+        return None
+    if not isinstance(value, str) or len(value.strip()) > 40 or any(not c.isprintable() for c in value):
+        raise ValueError("Enter a check number of up to 40 printable characters.")
+    return value.strip() or None
+
+
 def archive_label(label):
     return re.sub(r"^Paid by\s+", "", normalize(label), flags=re.IGNORECASE)
 

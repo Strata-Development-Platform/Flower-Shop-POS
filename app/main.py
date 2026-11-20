@@ -885,6 +885,8 @@ def order_detail(eid):
         if o is None or removed and not (user and user.admin):
             return JSONResponse({"error": "Order not found."}, 404)
         out = dict(o)
+        checks = con.execute("SELECT DISTINCT check_number FROM payments WHERE entity_id=? AND source='clone' AND amount>0 AND check_number IS NOT NULL ORDER BY id", (eid,)).fetchall()
+        out["check_number"] = ", ".join(row[0] for row in checks) or None
         out["wire_out"] = wire_out.public(con, eid)
         if out["payment_method"] == "fsn-provider":
             delivery_sync = con.execute("SELECT delivered_day,confirmed_at FROM fsn_orders WHERE entity_id=?", (eid,)).fetchone()
@@ -940,7 +942,7 @@ def order_detail(eid):
         out["notes"] = [dict(r) for r in con.execute(
             "SELECT ts,kind,text,actor,source FROM notes WHERE entity_id=? ORDER BY source<>'archive',id", (eid,))]
         out["payments"] = [{**row, "method_label": payment_types.label(con, row["method"])} for row in con.execute(
-            "SELECT method,amount,raw,note FROM payments WHERE entity_id=? ORDER BY id", (eid,))]
+            "SELECT method,amount,raw,note,check_number FROM payments WHERE entity_id=? ORDER BY id", (eid,))]
         out["checkout_refundable"] = []
         out["removed"] = removed
         out["can_delete"] = bool(user and user.admin and not removed and (
@@ -1706,6 +1708,7 @@ def checkout_price(body, settings, con, *, require_payment_type=False):
     if charge and payment is not None:
         raise ValueError("Remove the payment before charging this order to a house account.")
     method = payment_types.checkout_method(con, body, required=require_payment_type)
+    payment_types.check_number(body.get("check_number"), method)
     if isinstance(payment, dict):
         payment = {**payment, "method": method}
     p = order_pricing
@@ -1945,6 +1948,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     payment = body.get("payment") or {}
     payment_method = payment_types.checkout_method(con, body, required=require_payment_type)
     payment_label = payment_types.label(con, payment_method)
+    check_number = payment_types.check_number(body.get("check_number"), payment_method)
     recorded_payment = float(priced.payment_total) if priced.payment_total is not None else None
     total_paid = recorded_payment
     if recorded_payment and not staff.CURRENT.get().register:
@@ -2068,9 +2072,9 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
              float(line.quantity), float(line.price), float(line.subtotal), float(line.tax),
              float(line.discount), float(line.total), money(item.get("catalog_price")), "clone"))
     if recorded_payment is not None:
-        con.execute("INSERT INTO payments(entity_id,method,amount,raw,note,source,collection_location_id,register_id) VALUES (?,?,?,?,?,'clone',?,?)",
+        con.execute("INSERT INTO payments(entity_id,method,amount,raw,note,source,collection_location_id,register_id,check_number) VALUES (?,?,?,?,?,'clone',?,?,?)",
                     (eid, payment_method, recorded_payment,
-                     payment.get("raw"), payment.get("note"), branch_id(), staff.CURRENT.get().register))
+                     payment.get("raw"), payment.get("note"), branch_id(), staff.CURRENT.get().register, check_number))
     if body.get("print_receipt"):
         receipt_printing.create_intent(con, eid)
     if acknowledgment:
@@ -4040,7 +4044,7 @@ async def proposal_payments_list(pid: int, request: Request):
         return redir
     with closing(get_db()) as con:
         rows = [{**row, "method_label": payment_types.label(con, row["method"])} for row in con.execute(
-            "SELECT id, amount, method, paid_on, notes, kind, applied_to_total FROM proposal_payments "
+            "SELECT id, amount, method, paid_on, notes, kind, applied_to_total, check_number FROM proposal_payments "
             "WHERE proposal_id = ? ORDER BY id", (pid,))]
     return {"total": len(rows), "rows": rows}
 
@@ -4062,6 +4066,7 @@ async def proposal_payments_add(pid: int, request: Request):
         if expected_credit is not None and type(expected_credit) is not bool:
             raise ValueError("Choose whether to apply the payment toward the proposal total.")
         method = payment_types.tender_code(body.get("method"), default="recorded")
+        check_number = payment_types.check_number(body.get("check_number"), method)
         notes = proposal_contracts.text(body.get("notes"), "Payment notes", 4000) or None
         paid_on = proposal_contracts.text(body.get("paid_on"), "Payment date", 40)
         request_id = proposal_contracts.text(body.get("request_id"), "Payment request reference", 80) or None
@@ -4073,10 +4078,10 @@ async def proposal_payments_add(pid: int, request: Request):
         if row is None:
             return JSONResponse({"error": "Proposal not found."}, 404)
         existing = con.execute(
-            "SELECT id, amount, method, paid_on, notes, kind FROM proposal_payments WHERE proposal_id=? AND request_id=?",
+            "SELECT id, amount, method, paid_on, notes, kind, check_number FROM proposal_payments WHERE proposal_id=? AND request_id=?",
             (pid, request_id)).fetchone() if request_id else None
         if existing:
-            if tuple(existing)[1:] != (amount, method, paid_on or existing["paid_on"], notes, kind):
+            if tuple(existing)[1:] != (amount, method, paid_on or existing["paid_on"], notes, kind, check_number):
                 return JSONResponse({"error": "This payment reference has already been used."}, 409)
             return {"ok": True, "id": existing["id"], "total_paid_amount": row["total_paid_amount"]}
         try:
@@ -4094,12 +4099,12 @@ async def proposal_payments_add(pid: int, request: Request):
         posted_at = now_iso()
         cur = con.execute(
             """INSERT INTO proposal_payments(proposal_id,amount,method,paid_on,notes,source,created_at,kind,
-                                             applied_to_total,request_id)
-               VALUES (?,?,?,?,?,'clone',?,?,?,?)""",
+                                             applied_to_total,request_id,check_number)
+               VALUES (?,?,?,?,?,'clone',?,?,?,?,?)""",
             (pid, amount, method, paid_on or financials.date_text(posted_at, utc=True), notes,
-             posted_at, kind, applies, request_id))
+             posted_at, kind, applies, request_id, check_number))
         audit(con, "proposal_payments", cur.lastrowid, "payment", None,
-              jdump({"amount": amount, "method": method, "kind": kind, "applied_to_total": applies}))
+              jdump({"amount": amount, "method": method, "kind": kind, "applied_to_total": applies, "check_number": check_number}))
         total_paid = row["total_paid_amount"]
         if applies:
             total_paid = ((financials.cents(total_paid) or 0) + financials.cents(amount)) / 100

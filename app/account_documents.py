@@ -52,12 +52,12 @@ class AccountDocuments:
         tables = {row[0] for row in db.execute(
             "SELECT name FROM sqlite_master WHERE name IN ('invoice_collections','invoice_adjustments','checkout_refunds')")}
         queries = {
-            "invoice_collections": """SELECT entity_id,location_id,collected_at AS stamp,method,cents,'Payment' AS kind
+            "invoice_collections": """SELECT entity_id,location_id,collected_at AS stamp,method,cents,'Payment' AS kind,check_number
                 FROM invoice_collections WHERE entity_id IN (SELECT value FROM json_each(?))""",
             "invoice_adjustments": """SELECT entity_id,location_id,posted_at AS stamp,'' AS method,-cents AS cents,
-                CASE kind WHEN 'refund' THEN 'Refund' ELSE 'Write-off' END AS kind
+                CASE kind WHEN 'refund' THEN 'Refund' ELSE 'Write-off' END AS kind,NULL AS check_number
                 FROM invoice_adjustments WHERE entity_id IN (SELECT value FROM json_each(?))""",
-            "checkout_refunds": """SELECT p.entity_id,r.location_id,r.posted_at AS stamp,p.method,-r.cents AS cents,'Refund' AS kind
+            "checkout_refunds": """SELECT p.entity_id,r.location_id,r.posted_at AS stamp,p.method,-r.cents AS cents,'Refund' AS kind,p.check_number
                 FROM checkout_refunds r JOIN payments p ON p.id=r.payment_id
                 WHERE p.entity_id IN (SELECT value FROM json_each(?))""",
         }
@@ -66,6 +66,8 @@ class AccountDocuments:
                 continue
             for row in db.execute(query, (selected,)):
                 method = payment_types.label(db, row["method"]) if row["method"] else ""
+                if row["check_number"]:
+                    method += " · Check # " + row["check_number"]
                 day = self.local_day(row["stamp"], row["location_id"])
                 self.activity[row["entity_id"]].append((day, row["kind"], method, row["cents"]))
         for event in imports.account_events(db, list(self.entries)):
@@ -95,9 +97,12 @@ class AccountDocuments:
             checkout = entry["source"] == "clone" and paid == entry["tender_paid"]
             method = order.get("payment_method_print") or order.get("payment_method")
             if checkout:
-                for payment in self.report.db.execute("SELECT method,amount,paid_at FROM payments WHERE entity_id=? AND source='clone' ORDER BY id", (eid,)):
+                for payment in self.report.db.execute("SELECT method,amount,paid_at,check_number FROM payments WHERE entity_id=? AND source='clone' ORDER BY id", (eid,)):
                     day = self.local_day(payment["paid_at"] or order["created_at"], entry["selling_location_id"])
-                    rows.append((day, "Payment", payment_types.label(self.report.db, payment["method"]), financials.cents(payment["amount"])))
+                    method = payment_types.label(self.report.db, payment["method"])
+                    if payment["check_number"]:
+                        method += " · Check # " + payment["check_number"]
+                    rows.append((day, "Payment", method, financials.cents(payment["amount"])))
             else:
                 rows.append((None, "Payment", method, paid))
         recorded_refunds = (*rows, *self.activity.get(eid, ()))

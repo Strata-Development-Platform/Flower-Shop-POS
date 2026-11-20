@@ -8,6 +8,23 @@ const source = readFileSync(path.join(__dirname, "../app/static/app.js"), "utf8"
 const shell = readFileSync(path.join(__dirname, "../app/static/index.html"), "utf8");
 const wireSource = readFileSync(path.join(__dirname, "../app/static/fsn-orders.js"), "utf8");
 
+test("check-number field appears only for checks and preserves its textual reference", () => {
+  const {context} = loadApp();
+  const events = {}, label = {hidden:true};
+  const method = {value:"cash",addEventListener(name, handler) {events[name]=handler;}};
+  const input = {value:"001234",closest: () => label};
+  context.bindCheckNumber(method,input);
+  assert.equal(label.hidden,true);
+  assert.equal(input.disabled,true);
+  method.value="check"; events.change();
+  assert.equal(label.hidden,false);
+  assert.equal(input.disabled,false);
+  assert.equal(input.value,"001234");
+  method.value="credit_card"; events.change();
+  assert.equal(label.hidden,true);
+  assert.equal(input.disabled,true);
+});
+
 test("financial history displays Late-Fee separately from invoice accounting classification", () => {
   const {context} = loadApp();
   const rows = [{kind:"Invoice", record_type:"Late-Fee"}, {kind:"Invoice", record_type:"Invoice"},
@@ -169,9 +186,10 @@ test("Wire-Out delivery and service fees are editable and FSN total includes pro
 test("ticket payment correction requires an explicit type and reason and refreshes after saving", async () => {
   const {context} = loadApp();
   let closeHandler, posted, refreshed = false;
-  const status = {}, close = {}, help = {}, picker = {value: "", focus() {}}, reason = {value: ""};
+  const status = {}, close = {}, help = {}, picker = {value: "", focus() {}, addEventListener() {}}, reason = {value: ""};
+  const checkNumber = {value: "", closest: () => ({hidden:true})};
   const markPaid = {checked: false};
-  const form = {elements: {method: picker, reason, mark_paid: markPaid}, reportValidity: () => Boolean(picker.value && reason.value.trim()),
+  const form = {elements: {method: picker, reason, check_number: checkNumber, mark_paid: markPaid}, reportValidity: () => Boolean(picker.value && reason.value.trim()),
     querySelector: () => status, querySelectorAll: () => [picker, reason, close]};
   const dialog = {isConnected: false, setAttribute() {}, showModal() {}, querySelectorAll: () => [],
     querySelector(selector) { return selector === "form" ? form : selector === "[data-close]" ? close : selector === "[data-house-help]" ? help : status; },
@@ -193,11 +211,13 @@ test("ticket payment correction requires an explicit type and reason and refresh
   picker.onchange();
   assert.equal(markPaid.checked, false);
   picker.value = "check";
+  checkNumber.value = "000091";
   markPaid.checked = true;
   reason.value = "Corrected register entry";
   await form.onsubmit({preventDefault() {}});
   assert.equal(posted.url, "/api/order/72/payment-type");
   assert.equal(posted.body.method, "check");
+  assert.equal(posted.body.check_number, "000091");
   assert.equal(posted.body.digest, "current-ticket");
   assert.equal(posted.body.reason, reason.value);
   assert.equal(posted.body.mark_paid, true);
