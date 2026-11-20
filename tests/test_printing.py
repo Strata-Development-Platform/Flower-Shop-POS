@@ -140,7 +140,7 @@ class PrintingTest(unittest.TestCase):
         self.assertNotIn("<h2>", ack)
         self.assertIn("12 Shop Lane", ack)
         self.assertIn("803-555-0100", ack)
-        self.assertIn("shop.example.test", ack)
+        self.assertNotIn("shop.example.test", ack)
         self.assertIn(order_ticket.field(order["sympathy_acknowledgment"]), ack)
 
     def test_imported_contact_breaks_are_used_across_order_prints(self):
@@ -210,7 +210,7 @@ class PrintingTest(unittest.TestCase):
         self.assertIn(self.settings["shop_name"], envelope)
         self.assertIn("/api/settings/shop-logo", ack)
         self.assertIn(self.settings["shop_name"], ack)
-        self.assertIn("shop.example.test", ack)
+        self.assertNotIn("shop.example.test", ack)
         self.assertIn("Acknowledge &lt;sender&gt;\n42 Example Lane", ack)
         self.assertNotIn("Hello", ack)
         self.assertNotIn("Example Lane", message)
@@ -252,7 +252,10 @@ class TicketCenteringTest(unittest.TestCase):
         self.assertEqual(ack.count("/api/settings/shop-logo"), 1)
         self.assertIn('class="ack-brand"', ack)
         self.assertIn('class="ack-shop-info"', ack)
-        self.assertIn("hello@example.test", ack)
+        self.assertNotIn("hello@example.test", ack)
+        self.assertNotIn("shop.example.test", ack)
+        self.assertIn("12 Shop Lane", ack)
+        self.assertIn("803-555-0100", ack)
         source = source.replace('<link rel="stylesheet" href="/static/order-ticket.css">',
                                 "<style>" + Path("app/static/order-ticket.css").read_text() + "</style>")
         source = source.replace("/api/settings/shop-logo", "data:image/png;base64," + base64.b64encode(logo.getvalue()).decode())
@@ -270,6 +273,8 @@ class TicketCenteringTest(unittest.TestCase):
         image = next(box for box in contents if box.element is not None and box.element.get("class") == "shop-logo")
         info = next(box for box in contents if box.element is not None and box.element.get("class") == "ack-shop-info")
         sender = next(box for box in contents if box.element is not None and box.element.get("class") == "lines ack-text")
+        self.assertAlmostEqual(info.style["font_size"], 10)  # 7.5 pt in CSS pixels
+        self.assertEqual(sender.style["font_weight"], 700)
         self.assertLess(image.position_x + image.width, info.position_x)
         self.assertLess(max(image.position_y + image.height, info.position_y + info.height), sender.position_y)
         blank = order_ticket.render(self.order, settings).split('class="panel acknowledgment"')[1].split("</section>")[0]

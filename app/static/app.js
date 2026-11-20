@@ -810,6 +810,7 @@ async function drawRouteSheet() {
 }
 
 /* ---------- orders workspace ---------- */
+let orderFiltersOpen = false;
 const ORDER_FILTERS = {
   status: ["Status", "All statuses", "statuses"],
   type: ["Order type", "All types", "types"],
@@ -829,7 +830,9 @@ async function renderOrders(returnTo) {
       ${saved ? `<option value="${esc(saved)}" selected>${esc(saved)}</option>` : ""}</select></div>`;
   };
   view.innerHTML = `${pageHeading("Orders")}
-    <form id="order-filters" class="panel order-filters" aria-label="Filter orders">
+    <details id="order-search-panel" class="panel order-filters"${orderFiltersOpen ? " open" : ""}>
+      <summary>Find orders and filters</summary>
+    <form id="order-filters" aria-label="Filter orders">
       <div class="order-filter-fields">
         <label class="order-search-field">Find orders <input type="search" name="q" maxlength="200" value="${esc(state.q)}"
           placeholder="Order number, customer, recipient or card message"></label>
@@ -848,6 +851,7 @@ async function renderOrders(returnTo) {
         <button type="button" class="secondary" id="order-clear-filters">Clear filters</button>
       </div>
     </form>
+    </details>
     <section class="panel order-results" aria-labelledby="order-results-title">
       <div class="panel-heading">
         <div><h2 id="order-results-title" tabindex="-1">Order results</h2><p id="order-result-count" class="sub" role="status"></p></div>
@@ -865,6 +869,8 @@ async function renderOrders(returnTo) {
       <div id="order-result-table"></div>
     </section>`;
   const form = $("#order-filters"), fields = form.elements, feedback = $("#order-filter-feedback");
+  const searchPanel = $("#order-search-panel");
+  searchPanel.ontoggle = () => { orderFiltersOpen = searchPanel.open; };
   const heading = $("#order-results-title"), count = $("#order-result-count"), results = $("#order-result-table");
   const activeFilters = $("#order-active-filters"), clear = $("#order-clear-filters");
   const sort = $("#order-sort"), direction = $("#order-direction");
@@ -921,6 +927,7 @@ async function renderOrders(returnTo) {
     }
   }).catch(error => {
     if (!form.isConnected) return;
+    searchPanel.open = true;
     feedback.textContent = error.message;
     feedback.hidden = false;
   });
@@ -944,8 +951,9 @@ async function renderOrders(returnTo) {
       else delete state.filters[key];
       state.page = 1;
       fields.date_to.setCustomValidity("");
-      const more = fields[key].closest("details");
-      if (more) more.open = true;
+      for (let panel = fields[key].closest("details"); panel; panel = panel.parentElement.closest("details")) {
+        panel.open = true;
+      }
       fields[key].focus();
       loadOrders();
     };

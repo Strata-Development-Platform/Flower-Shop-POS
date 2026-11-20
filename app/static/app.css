@@ -114,6 +114,8 @@ button.workspace-metric:hover { background:var(--soft); }
 .order-search-field { grid-column:1/-1; max-width:36rem; }
 .order-filters :is(input,select,button),.order-sort-controls select,.order-pager button { min-height:44px; }
 .order-filters .heading-actions { margin-top:.75rem; }
+.order-filters > summary { min-height:44px; align-content:center; padding:0; font-weight:700; }
+.order-filters > form { margin-top:.75rem; }
 .order-filters-more { margin-top:.72rem; }
 .order-filters-more .order-filter-fields { margin:.55rem 0; }
 .order-results h2,.order-results .panel-heading p { margin:0; }

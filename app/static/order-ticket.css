@@ -44,7 +44,8 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .ack-brand { display: flex; align-items: center; justify-content: center; gap: 3mm; margin-bottom: 3mm; width: 100%; }
 .ack-brand .shop-logo { flex: 0 0 auto; width: 27mm; max-width: 32%; margin: 0; }
 .ack-shop-info { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 30mm); text-align: left;
-  font-family: var(--shop-font, Arial, sans-serif); font-size: 8.5pt; line-height: 1.15; }
+  font-family: var(--shop-font, Arial, sans-serif); font-size: 7.5pt; line-height: 1.15; }
+.ack-text { font-weight: bold; }
 .return-address { font-size: .9em; line-height: 1.18; }
 .destination { margin-top: .28in; font-size: 1.14em; line-height: 1.27; }
 .store, .driver { top: 3.62in; height: 4.55in; }
