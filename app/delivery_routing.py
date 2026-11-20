@@ -68,6 +68,27 @@ def address(value):
     return ", ".join(line.strip() for line in value.splitlines() if line.strip())
 
 
+def quote_addresses(value, fields=None):
+    """Keep the quote bound to the full address, but geocode only postal fields."""
+    full = address(value)
+    if fields is None:
+        return full, full
+    if not isinstance(fields, dict):
+        raise ValueError("Send valid delivery address fields.")
+    parts = {}
+    for key in ("company", "street", "unit", "city", "state", "postal", "country"):
+        text = fields.get(key, "")
+        if not isinstance(text, str) or len(text) > 500 or any(ord(char) < 32 for char in text):
+            raise ValueError("Send valid delivery address fields.")
+        parts[key] = text.strip()
+    locality = " ".join(filter(None, (", ".join(filter(None, (parts["city"], parts["state"]))), parts["postal"])))
+    formatted = "\n".join(filter(None, (parts["company"], parts["street"], parts["unit"], locality, parts["country"])))
+    if not parts["street"] or not parts["city"] or address(formatted) != full:
+        raise ValueError("The delivery address changed. Calculate the delivery route again.")
+    destination = address("\n".join(filter(None, (parts["street"], locality, parts["country"]))))
+    return full, destination
+
+
 def shop_address(settings):
     street, locality = (str(settings.get(key) or "").strip() for key in ("shop_addr1", "shop_addr2"))
     if not street or not locality:

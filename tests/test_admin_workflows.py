@@ -171,6 +171,19 @@ class ProposalContractTest(unittest.TestCase):
 
 
 class DeliveryRoutingTest(unittest.TestCase):
+    def test_quote_uses_explicit_postal_fields_without_guessing_from_venue_names(self):
+        fields = {"company": "123 Memorial Chapel", "street": "40 Example Lane", "unit": "Room 12",
+                  "city": "Sample City", "state": "SC", "postal": "29000", "country": "US"}
+        full = "123 Memorial Chapel\n40 Example Lane\nRoom 12\nSample City, SC 29000\nUS"
+        bound, route = delivery_routing.quote_addresses(full, fields)
+        self.assertEqual(bound, delivery_routing.address(full))
+        self.assertEqual(route, "40 Example Lane, Sample City, SC 29000, US")
+        canada = {**fields, "city": "Toronto", "state": "ON", "postal": "M5V 2T6", "country": "Canada"}
+        full_ca = full.replace("Sample City, SC 29000\nUS", "Toronto, ON M5V 2T6\nCanada")
+        self.assertEqual(delivery_routing.quote_addresses(full_ca, canada)[1], "40 Example Lane, Toronto, ON M5V 2T6, Canada")
+        # Older clients and archived single-line addresses retain their existing behavior.
+        self.assertEqual(delivery_routing.quote_addresses(full), (bound, bound))
+
     def setUp(self):
         self.settings = {"delivery_distance_enabled": "1", "delivery_default": "10", "delivery_local_miles": "5",
                          "delivery_extra_mile_fee": "2.50", "delivery_cutoff_miles": "12",

@@ -145,6 +145,36 @@ function loadApp() {
   return {context, view, fsnControls};
 }
 
+test("mileage lookup sends structured postal fields and retains the full printable address", async () => {
+  const {context} = loadApp();
+  const fields = {company:"Simmons Funeral Home",street:"20 Columbia Road",unit:"Room 4",
+    city:"Example",state:"SC",postal:"29115",country:""};
+  assert.equal(context.formattedRoutingAddress(fields), "20 Columbia Road\nExample, SC 29115");
+  assert.equal(context.formattedIntakeAddress(fields), "Simmons Funeral Home\n20 Columbia Road\nRoom 4\nExample, SC 29115");
+  const nodes = new Map();
+  context.document.querySelector = selector => {
+    if (!nodes.has(selector)) nodes.set(selector, {isConnected:true});
+    return nodes.get(selector);
+  };
+  context.isLocalDelivery = () => true;
+  context.completeDeliveryAddress = () => true;
+  context.intakeAddressValues = () => fields;
+  context.setOrderSaveDisabled = () => {};
+  context.routeRequired = () => false;
+  context.wireOutSuggestion = () => {};
+  context.clearTimeout = () => {};
+  let request;
+  context.jpost = async (url, body) => {
+    request = {url, body};
+    return {one_way_miles:2.13,round_trip_miles:4.25,charge:null,requires_override:false,token:"fixture"};
+  };
+  await context.refreshDeliveryRoute();
+  assert.equal(request.url,"/api/delivery/quote");
+  assert.equal(request.body.address,context.formattedIntakeAddress(fields));
+  assert.equal(request.body.address_fields,fields);
+  assert.match(nodes.get("#delivery-route-output").textContent,/2.13 mi one way/);
+});
+
 test("checkout requires a payment choice and preserves it without a payment amount", () => {
   const {context} = loadApp();
   const nodes = new Map(Object.entries({
