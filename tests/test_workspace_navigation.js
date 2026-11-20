@@ -1081,3 +1081,73 @@ test("late-fee workspace exposes rule timing, scoped removals and updated-statem
   assert.equal(posts[0].body.repeat_days, 30);
   assert.equal(posts[0].body.taxable, true);
 });
+
+function senderMatchFixture() {
+  const {context} = loadApp();
+  function element() {
+    return {children: [], isConnected: true, value: '', append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; this.text = ''; },
+      set textContent(value) { this.text = value; this.children = []; }, get textContent() { return this.text || ''; },
+      addEventListener(kind, callback) { this[kind] = callback; }};
+  }
+  const section = element(), results = element();
+  const nodes = new Map(['f-sender', 'f-sender-phone', 'f-sender-email', ...['company', 'street', 'unit', 'city', 'state', 'postal', 'country'].map(k => 'f-sender-address-' + k)].map(id => [id, element()]));
+  nodes.set('intake-sender', section); nodes.set('sender-matches', results);
+  nodes.get('f-sender').value = 'Jordan Example'; nodes.get('f-sender-phone').value = '8035550100';
+  nodes.get('f-sender-address-street').value = '12 Example Lane';
+  context.document.querySelector = selector => nodes.get(selector.slice(1)) || null;
+  context.document.getElementById = id => nodes.get(id);
+  context.document.createElement = element;
+  const timers = new Map(); let next = 0;
+  context.setTimeout = callback => { timers.set(++next, callback); return next; };
+  context.clearTimeout = id => timers.delete(id);
+  context.AbortController = AbortController; context.URLSearchParams = URLSearchParams;
+  context.setOrderSaveDisabled = () => {};
+  context.chargingHouseAccount = () => false;
+  context.fillSenderFromBuyer = () => { context.picked = vm.runInContext('cust', context); };
+  context.showSelectedCustomer = () => { if (vm.runInContext('cust', context)) section.customerMatches.reset(); };
+  context.jget = async () => ({total: 1, review_token: 'review-1', rows: [{customer_id: 90, name: 'Jordan Example', phone: '8035550100', match_reasons: ['Same phone']}]});
+  context.bindSenderCustomerMatches();
+  return {context, section, results, nodes, async flush() { const batch = [...timers.values()]; timers.clear(); await Promise.all(batch.map(fn => fn())); }};
+}
+
+test('sender details replace the redundant form, require match review and invalidate a create-new choice after editing', async () => {
+  const {context, section, results, nodes, flush} = senderMatchFixture();
+  assert.doesNotMatch(source, /id="new-cust"|id="nc-name"/);
+  assert.match(section.customerMatches.issue(), /Checking/);
+  await flush();
+  assert.match(section.customerMatches.issue(), /Review the possible sender matches/);
+  const create = results.children.find(child => child.textContent === 'Continue creating a new account');
+  create.onclick();
+  assert.equal(section.customerMatches.issue(), '');
+  assert.equal(section.customerMatches.token(), 'review-1');
+  assert.equal(nodes.get('f-sender').value, 'Jordan Example');
+  nodes.get('f-sender-phone').value = '8035550101'; section.input();
+  assert.equal(section.customerMatches.token(), null);
+  assert.match(section.customerMatches.issue(), /Checking/);
+  await flush();
+  results.children.find(child => child.textContent.includes('Same phone')).onclick();
+  assert.equal(context.picked.customer_id, 90);
+  assert.equal(section.customerMatches.issue(), '');
+});
+
+test('sender match requests ignore stale responses and require retry after lookup failure', async () => {
+  const {context, section, results, nodes, flush} = senderMatchFixture();
+  let finish;
+  context.jget = () => new Promise(resolve => { finish = resolve; });
+  const old = flush();
+  nodes.get('f-sender').value = 'Another Sender'; section.input();
+  finish({total: 1, review_token: 'stale', rows: [{name: 'Wrong customer', match_reasons: []}]});
+  await old;
+  assert.match(section.customerMatches.issue(), /Checking/);
+  assert.equal(results.children.length, 0);
+  context.jget = async () => { throw new Error('offline'); };
+  await flush();
+  assert.match(section.customerMatches.issue(), /Retry/);
+  context.jget = async () => ({total: 0, rows: [], review_token: 'no-match'});
+  results.children[0].onclick(); await flush();
+  assert.equal(section.customerMatches.issue(), '');
+  assert.match(results.textContent, /new account will be created/);
+  nodes.get('f-sender-address-unit').value = 'Suite 4';
+  assert.equal(context.senderCustomerProfile().street, '12 Example Lane\nSuite 4');
+});

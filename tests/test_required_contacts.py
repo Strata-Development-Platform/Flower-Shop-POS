@@ -94,3 +94,70 @@ class RequiredContactsTest(unittest.TestCase):
             db.execute("UPDATE orders SET sender_text=?,recipient_text=? WHERE entity_id=?",
                        ("Buyer\nx\nPhone: x", "Recipient\nx\nPhone: x", eid))
         self.pos.post(self.owner, path, {"is_draft": False})
+
+    def test_sender_matches_use_normalized_contacts_aliases_and_no_financial_ledger(self):
+        from unittest.mock import patch
+        from app import customer_accounts
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("INSERT INTO customers(customer_id,name,email,phone,street,zip) VALUES(90,'Jonathan Covington','jon@example.test','(803) 555-0100','12 Buyer Lane','29115')")
+            db.execute("INSERT INTO customers(customer_id,name,email) VALUES(91,'Jon Covington','old@example.test')")
+            db.execute("INSERT INTO customers(customer_id,name) VALUES(92,'Different Person')")
+            customer_accounts.merge(db, 90, 91)
+        with patch.object(self.main.financials, 'OrderLedger', side_effect=AssertionError('Contact lookup must not load financials')):
+            for query, reason in [({'phone': '+1 803-555-0100'}, 'Same phone'), ({'email': 'OLD@example.test'}, 'Same email'),
+                                  ({'name': 'Jonathann Covington'}, 'Similar name'), ({'name': 'Covington Jonathan'}, 'Similar name'),
+                                  ({'street': '12 BUYER Lane', 'zip': '29115'}, 'Same address')]:
+                found = self.pos.get(self.owner, '/api/customers/matches?' + __import__('urllib.parse', fromlist=['urlencode']).urlencode(query))
+                self.assertEqual([row['customer_id'] for row in found['rows']], [90])
+                self.assertIn(reason, found['rows'][0]['match_reasons'])
+        empty = self.pos.get(self.owner, '/api/customers/matches?name=x&phone=x&street=x')
+        self.assertEqual(empty['rows'], [])
+
+    def test_sender_duplicate_review_blocks_all_writes_and_is_rechecked_before_checkout(self):
+        from urllib.parse import urlencode
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("INSERT INTO customers(customer_id,name,email,street,phone) VALUES(90,'Buyer','buyer@example.test','14 Buyer Lane','8035550100')")
+        profile = {'name': 'Buyer', 'email': 'new@example.test', 'phone': '8035550100', 'street': '14 Buyer Lane'}
+        body = {**self.body, 'match_sender_customer': True, 'new_customer': profile,
+                'request_key': 'sender-checkout-review-001', 'payment': {'method': 'cash', 'amount': '10.70'}}
+        def counts():
+            with closing(self.main.get_db()) as db:
+                return [db.execute('SELECT count(*) FROM ' + table).fetchone()[0] for table in ('orders', 'customers', 'payments', 'checkout_requests')]
+        before = counts()
+        self.assertIn('Possible customer matches', self.post(body, 409)['error'])
+        self.assertEqual(counts(), before)
+        review = self.pos.get(self.owner, '/api/customers/matches?' + urlencode(profile))['review_token']
+        # A matching customer created during review invalidates the old decision.
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("INSERT INTO customers(customer_id,name,phone) VALUES(91,'Other Buyer','8035550100')")
+        self.post({**body, 'customer_match_review': review}, 409)
+        review = self.pos.get(self.owner, '/api/customers/matches?' + urlencode(profile))['review_token']
+        saved = self.post({**body, 'customer_match_review': review})
+        self.assertEqual(self.post({**body, 'customer_match_review': review}), saved)
+        with closing(self.main.get_db()) as db:
+            order = db.execute('SELECT customer_id FROM orders WHERE entity_id=?', (saved['entity_id'],)).fetchone()
+            self.assertNotIn(order[0], (90, 91))
+            self.assertEqual(db.execute('SELECT phone FROM customers WHERE customer_id=?', (order[0],)).fetchone()[0], '8035550100')
+            self.assertEqual(db.execute('SELECT count(*) FROM payments WHERE entity_id=?', (saved['entity_id'],)).fetchone()[0], 1)
+
+    def test_sender_details_create_account_without_second_form_and_selected_account_is_reused(self):
+        profile = {'name': 'Unique Sender', 'phone': '8035550199', 'email': 'unique@example.test',
+                   'street': '90 Sender Road\nSuite 2', 'city': 'Example', 'state': 'SC', 'zip': '29115', 'company': 'Sender Company'}
+        result = self.post({**self.body, 'match_sender_customer': True, 'new_customer': profile,
+                            'charge_to_house_account': True, 'payment_method': 'house_account'})
+        with closing(self.main.get_db()) as db:
+            cid = db.execute('SELECT customer_id FROM orders WHERE entity_id=?', (result['entity_id'],)).fetchone()[0]
+            account = dict(db.execute('SELECT * FROM customers WHERE customer_id=?', (cid,)).fetchone())
+            self.assertEqual(account['street'], profile['street'])
+            self.assertEqual(account['name'], profile['name'])
+            total = db.execute('SELECT count(*) FROM customers').fetchone()[0]
+        self.post({**self.body, 'match_sender_customer': True, 'customer_id': cid})
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM customers').fetchone()[0], total)
+
+    def test_sender_match_endpoint_respects_order_taking_permissions(self):
+        driver, _, _ = self.pos.add_staff('match-driver', [(1, 'driver')])
+        sales, _, _ = self.pos.add_staff('match-sales', [(1, 'sales')])
+        self.pos.get(driver, '/api/customers/matches?name=Buyer', 403)
+        self.pos.get(sales, '/api/customers/matches?name=Buyer')
+        self.assertEqual(self.pos.client().get('/api/customers/matches?name=Buyer').status_code, 303)

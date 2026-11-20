@@ -1882,14 +1882,8 @@ async function renderNewOrder() {
         <input id="cust-search" type="search" placeholder="Name, email or phone" autocomplete="off"></div>
       <div id="cust-results"></div>
       <div id="cust-picked" class="sub"></div>
-      <details id="new-cust"><summary>Create new customer</summary>
-        <div class="intake-fields"><label>Name <input id="nc-name"></label>
-          <label>Company <input id="nc-company"></label>
-          <label>Email <input id="nc-email" type="email"></label><label>Phone <input id="nc-phone" type="tel"></label>
-          <label class="intake-wide">Street address <input id="nc-street"></label>
-          <label>City <input id="nc-city"></label><label>State <input id="nc-state"></label>
-          <label>ZIP or postal code <input id="nc-zip"></label><label>Country <input id="nc-country"></label></div>
-      </details>
+      <p class="sub">Enter the sender details below to find an existing account or create one with this order.</p>
+      <div id="sender-matches" class="intake-results" aria-live="polite"></div>
       <details id="intake-sender" open><summary>Sender contact for this order</summary>
         <div class="intake-fields"><label>Sender name (required) <input id="f-sender" autocomplete="off" required></label>
           <label>Sender phone (required) <input id="f-sender-phone" type="tel" required></label>
@@ -2170,6 +2164,7 @@ async function renderNewOrder() {
     fillSenderFromBuyer();
     showSelectedCustomer();
   }, null, true);
+  bindSenderCustomerMatches();
   let selectedVenue = null;
   let deliveryVenues = [];
   $("#previous-recipient").addEventListener("change", () => { selectedVenue = null; });
@@ -2203,8 +2198,7 @@ async function renderNewOrder() {
     drawItems();
     $(`[data-i="${formItems.length - 1}"][data-k="name"]`).focus();
   };
-  for (const id of ["f-occasion", "f-sender", ...intakeAddressFields.map(key => "f-sender-address-" + key), "f-sender-phone", "nc-name", "nc-street",
-                    "nc-city", "nc-state", "nc-zip", "nc-country", "nc-phone"]) {
+  for (const id of ["f-occasion", "f-sender", ...intakeAddressFields.map(key => "f-sender-address-" + key), "f-sender-phone"]) {
     document.getElementById(id).addEventListener("input", () => {
       syncIntakeAcknowledgment();
       setOrderSaveDisabled(!orderQuote || savingOrder);
@@ -2214,9 +2208,6 @@ async function renderNewOrder() {
     document.getElementById(id).addEventListener("input", () => setOrderSaveDisabled(!orderQuote || savingOrder));
   }
   $("#f-occasion").addEventListener("change", syncIntakeAcknowledgment);
-  $("#nc-name").addEventListener("input", () => {
-    if (chargingHouseAccount()) taxPreview();
-  });
   if (cust) fillSenderFromBuyer();
   $("#save-order").onclick = () => saveOrder(false);
   const printReceipt = $("#save-print-receipt");
@@ -2251,17 +2242,99 @@ async function renderNewOrder() {
 
 function intakeSenderContact() {
   const text = id => document.getElementById(id).value.trim();
-  const name = text("f-sender");
-  const address = formattedIntakeAddress(senderAddressValues());
-  const phone = text("f-sender-phone");
-  if (cust) return {name, address, phone};
-  const buyerName = text("nc-name");
-  const sameBuyer = !name || name.toLowerCase() === buyerName.toLowerCase();
-  return {
-    name: name || buyerName,
-    address,
-    phone: phone || (sameBuyer ? text("nc-phone") : ""),
+  return {name: text("f-sender"), address: formattedIntakeAddress(senderAddressValues()), phone: text("f-sender-phone")};
+}
+
+function senderCustomerProfile() {
+  const address = senderAddressValues();
+  return {name: $("#f-sender").value.trim(), email: $("#f-sender-email").value.trim(), phone: $("#f-sender-phone").value.trim(),
+    street: [address.street, address.unit].filter(Boolean).join("\n"), city: address.city, state: address.state,
+    zip: address.postal, country: address.country, company: address.company};
+}
+
+function senderMatchController() {
+  return $("#intake-sender")?.customerMatches;
+}
+
+function bindSenderCustomerMatches() {
+  const section = $("#intake-sender"), results = $("#sender-matches");
+  let revision = 0, timer, pending, checking = false, failure = false, review = null, accepted = null;
+  const fingerprint = () => JSON.stringify(senderCustomerProfile());
+  const update = () => setOrderSaveDisabled(!orderQuote || savingOrder);
+  const controller = {
+    issue() {
+      if (cust) return "";
+      if (checking) return "Checking sender customer matches…";
+      if (failure) return "Retry the sender customer match check before completing the order.";
+      if (review?.total && accepted !== fingerprint()) return "Review the possible sender matches: select an account or continue creating a new account.";
+      return "";
+    },
+    token() { return accepted === fingerprint() ? review?.review_token : null; },
+    reset() { ++revision; clearTimeout(timer); pending?.abort(); checking = failure = false; review = accepted = null; results.replaceChildren(); },
+    refresh() {
+      controller.reset();
+      if (cust || !Object.values(senderCustomerProfile()).some(Boolean)) { update(); return; }
+      checking = true;
+      results.textContent = "Checking for possible customer matches…";
+      update();
+      const current = revision, snapshot = fingerprint();
+      timer = setTimeout(async () => {
+        pending = new AbortController();
+        try {
+          const data = await jget("/api/customers/matches?" + new URLSearchParams(senderCustomerProfile()), pending.signal);
+          if (!section.isConnected || current !== revision || snapshot !== fingerprint() || cust) return;
+          review = data; checking = false;
+          results.replaceChildren();
+          if (data.total) {
+            const heading = document.createElement("p");
+            heading.textContent = `Possible existing customers (${data.total}). Choose an account, or continue creating a new account.`;
+            results.append(heading);
+            for (const profile of data.rows) {
+              const button = document.createElement("button");
+              button.type = "button";
+              button.textContent = [profile.name, profile.phone, profile.email, profile.street, profile.city,
+                profile.match_reasons.join(", ")].filter(Boolean).join(" · ");
+              button.onclick = () => {
+                if (current !== revision || snapshot !== fingerprint()) return;
+                cust = profile; fillSenderFromBuyer(); showSelectedCustomer(); update();
+              };
+              results.append(button);
+            }
+            const create = document.createElement("button");
+            create.type = "button"; create.className = "text-button";
+            create.textContent = "Continue creating a new account";
+            create.onclick = () => {
+              if (current !== revision || snapshot !== fingerprint()) return;
+              accepted = snapshot;
+              results.textContent = "A new customer account will be created from these sender details when the order is saved.";
+              update();
+            };
+            results.append(create);
+          } else results.textContent = "No matching customers found. A new account will be created when the order is saved.";
+        } catch {
+          if (!section.isConnected || current !== revision || snapshot !== fingerprint()) return;
+          checking = false; failure = true;
+          results.textContent = "Could not check for customer matches. ";
+          const retry = document.createElement("button"); retry.type = "button"; retry.textContent = "Retry customer check";
+          retry.onclick = controller.refresh; results.append(retry);
+        }
+        update();
+      }, 220);
+    },
   };
+  section.customerMatches = controller;
+  section.addEventListener("input", () => {
+    if (cust) {
+      const profile = senderCustomerProfile();
+      const same = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
+      if (!["name", "phone", "email"].every(key => same(profile[key], cust[key]))) {
+        cust = null; showSelectedCustomer();
+      }
+    }
+    controller.refresh();
+    if (chargingHouseAccount()) taxPreview();
+  });
+  controller.refresh();
 }
 
 function syncIntakeAcknowledgment() {
@@ -2292,9 +2365,7 @@ function showSelectedCustomer() {
   loadCommonItems(cust);
   if (chargingHouseAccount()) taxPreview();
   if (!cust) return;
-  const newCustomer = $("#new-cust");
-  newCustomer.open = false;
-  for (const input of newCustomer.querySelectorAll("input")) input.value = "";
+  senderMatchController()?.reset();
   selected.append(document.createTextNode(`Selected buyer ${cust.name} `));
   const clear = document.createElement("button");
   clear.type = "button";
@@ -2304,6 +2375,7 @@ function showSelectedCustomer() {
     cust = null;
     fillSenderFromBuyer();
     showSelectedCustomer();
+    senderMatchController()?.refresh();
   };
   selected.append(clear);
 }
@@ -2435,13 +2507,9 @@ function profileAddressFields(profile) {
   return {street, city, state, postal, country};
 }
 function senderAddressValues() {
-  const fields = intakeAddressValues("f-sender-address");
-  const name = $("#f-sender").value.trim();
-  if (cust || Object.values(fields).some(Boolean) || name && name.toLowerCase() !== $("#nc-name").value.trim().toLowerCase()) return fields;
-  const value = key => $("#nc-" + key).value.trim();
-  return profileAddressFields({street: value("street"), city: value("city"), state: value("state"),
-    zip: value("zip"), country: value("country")});
+  return intakeAddressValues("f-sender-address");
 }
+
 function formattedIntakeAddress({company, street, unit, city, state, postal, country}) {
   const locality = [[city, state].filter(Boolean).join(", "), postal].filter(Boolean).join(" ");
   return [company, street, unit, locality, country].filter(Boolean).join("\n");
@@ -2559,7 +2627,7 @@ function bindIntakeAddressSuggestions(prefix) {
             const before = intakeAddressValues(prefix);
             fillIntakeAddress(prefix, {...address, company: before.company, unit: address.unit || before.unit});
             if (prefix === "f-address") $("#f-address-postal").dispatchEvent(new Event("input", {bubbles: true}));
-            else syncIntakeAcknowledgment();
+            else { syncIntakeAcknowledgment(); senderMatchController()?.refresh(); }
             showStatus("Address filled from ");
             const attribution = document.createElement("span");
             attribution.translate = false;
@@ -2772,7 +2840,7 @@ function chargingHouseAccount() {
 }
 
 function houseChargeNeedsBuyer() {
-  return chargingHouseAccount() && !cust && !$("#nc-name").value.trim();
+  return chargingHouseAccount() && !cust && !$("#f-sender").value.trim();
 }
 
 function orderPriceInputs() {
@@ -2816,7 +2884,8 @@ function setOrderSaveDisabled(disabled) {
     if (employee && !employee.value && !employee.disabled) message = "Choose who took the order.";
     else if (pickupIncomplete) message = "Enter both a pickup date and a pickup time.";
     else if (!$("#p-method").value) message = "Select a payment type before completing the order.";
-    else if (houseChargeNeedsBuyer()) message = "Select a buyer account or enter a new buyer’s name.";
+    else if (houseChargeNeedsBuyer()) message = "Select a buyer account or enter the sender’s name.";
+    else if (senderMatchController()?.issue()) message = senderMatchController().issue();
     else if (missingFields.length) message = "Complete the highlighted fields before recording payment.";
     else if (requiredContactIssue()) message = requiredContactIssue();
     else if ($("#f-fulfillment").value === "Wire Out" && wireOutIntake?.issue()) message = wireOutIntake.issue();
@@ -2933,11 +3002,11 @@ async function saveOrder(printReceipt) {
     expected_payment_total: orderQuote.payment_total ?? 0,
     amount_paid: orderQuote.payment_total,
     customer_id: cust?.customer_id || null,
-    new_customer: $("#nc-name").value ? {name: $("#nc-name").value, email: $("#nc-email").value,
-      phone: $("#nc-phone").value, street: $("#nc-street").value, city: $("#nc-city").value,
-      state: $("#nc-state").value, zip: $("#nc-zip").value, company: $("#nc-company").value, country: $("#nc-country").value} : null,
-    customer_name: cust ? cust.name : ($("#nc-name").value || null),
-    customer_email: cust ? cust.email : ($("#nc-email").value || null),
+    new_customer: cust ? null : senderCustomerProfile(),
+    match_sender_customer: true,
+    customer_match_review: cust ? null : senderMatchController()?.token() || null,
+    customer_name: cust ? cust.name : sender.name,
+    customer_email: cust ? cust.email : $("#f-sender-email").value.trim() || null,
     ...(employee ? {employee_id: Number(employee.value)} : {}),
     order_type: `${$("#f-request").value} / ${mode}`,
     delivery_date: taken ? null : $("#f-ddate").value || null,
@@ -2997,6 +3066,7 @@ async function saveOrder(printReceipt) {
     if (status.isConnected) {
       status.textContent = err.message;
       status.classList.add("err");
+      if (err.message.includes("Possible customer matches found")) senderMatchController()?.refresh();
       if (err.message === "Calculate the delivery route again before saving this order.") refreshDeliveryRoute();
       taxPreview();
     } else {
@@ -4447,7 +4517,7 @@ function bindReconciliation(target, data) {
 const checkoutSettingKeys = ["tax_rate", "tax_delivery", "credit_card_fee_enabled", "credit_card_fee_rate"];
 const receiptSettingKeys = ["receipt_mode", "receipt_address", "receipt_queue", "receipt_width", "receipt_drawer", "receipt_cut"];
 const ticketSettingKeys = ["ticket_offset_x_mm", "ticket_offset_y_mm", "ticket_logo_height_mm", "ticket_shop_font", "ticket_shop_size",
-  "ticket_ack_font", "ticket_ack_size"];
+  "ticket_driver_size", "ticket_ack_font", "ticket_ack_size"];
 const ticketMessageSettingKeys = ["ticket_message_font", "ticket_message_size", "ticket_message_weight"];
 const brandingSettingKeys = ["shop_name", "shop_addr1", "shop_addr2", "shop_phone", "shop_email", "shop_website"];
 const smtpSettingKeys = ["smtp_enabled", "smtp_host", "smtp_port", "smtp_security", "smtp_username", "smtp_from_address", "smtp_from_name", "smtp_reply_to"];
