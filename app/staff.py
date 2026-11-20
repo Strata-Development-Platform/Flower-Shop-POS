@@ -72,6 +72,9 @@ SCHEMA = (
        driver_id INTEGER NOT NULL REFERENCES staff_accounts(id),
        outcome TEXT NOT NULL DEFAULT 'assigned', note TEXT, updated_at TEXT NOT NULL,
        actual_miles REAL CHECK(actual_miles >= 0))""",
+    """CREATE TABLE IF NOT EXISTS order_edit_balances (
+       entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id),
+       balance_cents INTEGER, updated_at TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS invoice_collections (
        id INTEGER PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
        entity_id INTEGER NOT NULL REFERENCES orders(entity_id),
@@ -415,7 +418,7 @@ ROUTES = {
     "order_audit": "approvals", "order_delivery_proof": "orders",
     "delivery_history_list": "authenticated", "delivery_history_proof": "authenticated",
     "api_catalog": "catalog", "categories_list": "catalog", "catalog_by_category": "catalog",
-    "customer_search": "customer_lookup", "api_commonly_ordered": "sell",
+    "customer_search": "customer_lookup", "api_commonly_ordered": "sell", "api_previous_recipients": "sell",
     "api_customers": "account_history", "api_customer": "account_history", "api_customer_account": "account_history",
     "print_view": "order_print", "print_receipt": "sell", "print_index": "orders",
     "confirm_ticket_printed": "order_print",
