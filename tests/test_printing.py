@@ -340,5 +340,15 @@ class TicketEnteredTextTest(unittest.TestCase):
         instructions = next(box for box in all_boxes if box.element is not None and box.element.get("class") == "shop-instructions")
         self.assertGreaterEqual(instructions.position_y, summary.position_y + summary.border_height())
         self.assertLessEqual(instructions.position_y + instructions.border_height(), store.position_y + store.border_height())
+        self.assertAlmostEqual(instructions.border_box_y() + instructions.border_height(),
+                               store.border_box_y() + store.border_height(), delta=1)
+        driver = next(box for box in all_boxes if box.element is not None and box.element.get("class") == "driver-details")
+        driver_notes = next(box for box in all_boxes if box.element is not None and box.element.get("class") == "driver-instructions")
+        self.assertAlmostEqual(driver_notes.border_box_y() + driver_notes.border_height(),
+                               driver.border_box_y() + driver.border_height(), delta=1)
+        self.assertAlmostEqual(driver.style['font_size'], 16 * 96 / 72)
+        self.assertIn('--driver-size:18pt', order_ticket.calibration_ticket({"ticket_driver_size": "18"}))
+        with self.assertRaises(ValueError):
+            order_ticket.validate_settings({"ticket_driver_size": "9"})
         self.assertIn('class="summary-box summary-message"', source)
         self.assertIn('class="summary-box summary-finance"', source)

@@ -2,10 +2,59 @@
 
 from collections import defaultdict
 from copy import copy
+from difflib import SequenceMatcher
 from hashlib import sha256
 import json
 import re
 import sqlite3
+
+
+MATCH_FIELDS = ('name', 'email', 'phone', 'street', 'city', 'state', 'zip', 'country', 'company')
+
+
+def possible_matches(accounts, profile):
+    """Suggest registered accounts without merging people or loading their ledger."""
+    def words(value):
+        return ' '.join(re.findall(r'[^\W_]+', str(value or '').casefold()))
+
+    def phone(value):
+        digits = re.sub(r'\D', '', str(value or ''))
+        return digits[-10:] if len(digits) >= 7 else ''
+
+    name, number = words(profile.get('name')), phone(profile.get('phone'))
+    email = financials.buyer_email(profile.get('email'))
+    street, postal = words(profile.get('street')), words(profile.get('zip'))
+    matches = []
+    for key, primary in accounts.profiles.items():
+        if primary.get('customer_id') is None:
+            continue
+        reasons = set()
+        score = 0
+        for contact in accounts.members.get(key, [primary]):
+            other = words(contact.get('name'))
+            if email and email == financials.buyer_email(contact.get('email')):
+                reasons.add('Same email'); score = max(score, 100)
+            if number and number == phone(contact.get('phone')):
+                reasons.add('Same phone'); score = max(score, 100)
+            if len(name) >= 3 and name == other:
+                reasons.add('Same name'); score = max(score, 95)
+            elif min(len(name), len(other)) >= 5 and (SequenceMatcher(None, name, other).ratio() >= .86
+                    or len(name.split()) >= 2 and set(name.split()) == set(other.split())):
+                reasons.add('Similar name'); score = max(score, 75)
+            if len(street) >= 5 and street == words(contact.get('street')) and (not postal or not contact.get('zip') or postal == words(contact.get('zip'))):
+                reasons.add('Same address'); score = max(score, 60)
+        if reasons:
+            matches.append((score, {**{field: primary.get(field) for field in ('customer_id', *MATCH_FIELDS)},
+                                    'account_key': key, 'match_reasons': sorted(reasons),
+                                    'billing_address': primary.get('billing_raw')}))
+    matches.sort(key=lambda pair: (-pair[0], words(pair[1]['name']), pair[1]['customer_id']))
+    rows = [row for _, row in matches[:10]]
+    # Bind the explicit "create new" decision to these sender details and all matches,
+    # so a changed contact or a new matching account requires another review.
+    material = [{field: profile.get(field) or '' for field in MATCH_FIELDS},
+                [(row['customer_id'], row['match_reasons']) for _, row in matches]]
+    return {'rows': rows, 'total': len(matches),
+            'review_token': sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()}
 
 if __package__:
     from . import financials, imported_payments

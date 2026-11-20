@@ -48,9 +48,12 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .return-address { font-size: .9em; line-height: 1.18; }
 .destination { margin-top: .28in; font-size: 1.14em; line-height: 1.27; }
 .store, .driver { top: 3.62in; height: 4.55in; }
-.store { left: .32in; width: 8.75in; }
-.driver { left: 9.6in; width: 4in; }
-.driver-details { height: calc(100% - .55in); overflow: hidden; }
+.store { left: .32in; width: 8.75in; display: flex; flex-direction: column; justify-content: space-between; }
+.store > * { flex-shrink: 0; }
+.driver { left: 9.6in; width: 4in; font-size: var(--driver-size, 16pt); }
+.driver-details { height: calc(100% - .55in); overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; }
+.driver-details > * { flex-shrink: 0; }
+.shop-instructions, .driver-instructions { padding-top: .08in; border-top: .6pt solid #555; }
 .lines { white-space: pre-wrap; tab-size: 8; }
 .contacts { display: flex; gap: .2in; }
 .contacts > div { flex: 1; min-width: 0; }
@@ -70,7 +73,7 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .summary-box h3 { margin-top: 0; }
 .summary-finance { font-size: .84em; line-height: 1.18; text-align: right; }
 .summary-finance h3 { text-align: left; }
-.shop-instructions,.shop-design-notes { margin-top: .06in; }
+.shop-design-notes { margin-top: .06in; }
 .store .contact-address { font-style: normal; }
 .shop-notes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .2in; }
 .shop-notes > :only-child { grid-column: 1 / -1; }

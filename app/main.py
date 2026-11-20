@@ -1141,6 +1141,17 @@ async def customer_search(request: Request):
     return await run_in_threadpool(customer_contacts, request.query_params.get("q") or "")
 
 
+@app.get('/api/customers/matches')
+async def customer_matches(request: Request):
+    if denied := await guard(request):
+        return denied
+    profile = {field: request.query_params.get(field, '').strip()[:254] for field in customer_accounts.MATCH_FIELDS}
+    def lookup():
+        with CUSTOMER_CONTACTS.read(DB) as con:
+            return customer_accounts.possible_matches(CUSTOMER_CONTACTS.profiles(con), profile)
+    return await run_in_threadpool(lookup)
+
+
 def customer_contacts(term):
     with CUSTOMER_CONTACTS.read(DB) as con:
         accounts = CUSTOMER_CONTACTS.profiles(con)
@@ -1879,6 +1890,15 @@ async def create_order(request: Request):
             body["delivery_charge"] = route["charge"]
         elif route is None and delivery_routing.enabled(settings):
             body.setdefault("delivery_charge", 0)
+        if body.get('match_sender_customer') is True and not body.get('customer_id'):
+            profile = body.get('new_customer') or {}
+            if not isinstance(profile.get('name'), str) or not profile['name'].strip():
+                return JSONResponse({'error': 'Enter the sender name to create a customer account.'}, 400)
+            if any(value is not None and not isinstance(value, str) for value in profile.values()):
+                return JSONResponse({'error': 'Enter valid sender contact details.'}, 400)
+            review = customer_accounts.possible_matches(customer_accounts.Accounts(con), profile)
+            if review['total'] and body.get('customer_match_review') != review['review_token']:
+                return JSONResponse({'error': 'Possible customer matches found. Review the sender matches and select an account or continue creating a new account.'}, 409)
         result = insert_order(con, body, employee=employee,
                               estimated_round_trip_miles=route["round_trip_miles"] if route else None)
         if not isinstance(result, Response):

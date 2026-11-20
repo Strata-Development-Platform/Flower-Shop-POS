@@ -28,7 +28,8 @@ SETTINGS = {
     "ticket_offset_y_mm": ("0", "Vertical shift (mm)", "int"),
     "ticket_logo_height_mm": ("13", "Logo height (mm)", "int"),
     "ticket_shop_font": ("arial", "Shop copy, address and driver slip font", "text"),
-    "ticket_shop_size": ("12", "Shop copy, address and driver slip size (pt)", "int"),
+    "ticket_shop_size": ("12", "Shop copy and address size (pt)", "int"),
+    "ticket_driver_size": ("16", "Driver slip size (pt)", "int"),
     "ticket_ack_font": ("times", "Sympathy acknowledgment font", "text"),
     "ticket_ack_size": ("14", "Sympathy acknowledgment size (pt)", "int"),
     "ticket_message_font": ("times", "Font", "text"),
@@ -36,7 +37,7 @@ SETTINGS = {
     "ticket_message_weight": ("normal", "Weight", "text"),
 }
 RANGES = {"ticket_offset_x_mm": (-6, 6), "ticket_offset_y_mm": (-6, 6), "ticket_logo_height_mm": (6, 24),
-          "ticket_shop_size": (8, 18), "ticket_ack_size": (8, 20), "ticket_message_size": (8, 24)}
+          "ticket_shop_size": (8, 18), "ticket_driver_size": (12, 20), "ticket_ack_size": (8, 20), "ticket_message_size": (8, 24)}
 ACK_FIELD = "sympathy_acknowledgment"
 ACK_LIMIT = 1200
 PRINTED_SQL = "lower(trim(coalesce(ticket_printed,''))) IN ('yes','true','1','printed')"
@@ -199,7 +200,8 @@ def automatic_acknowledgment(order, sender, buyer_phone=None):
 def render(order, settings, *, calibration=False, fsn_details=None):
     prefs = validate_settings(settings)
     style = [f"left:{prefs['ticket_offset_x_mm']}mm", f"top:{prefs['ticket_offset_y_mm']}mm",
-             f"--logo-height:{prefs['ticket_logo_height_mm']}mm", f"--message-weight:{prefs['ticket_message_weight']}"]
+             f"--logo-height:{prefs['ticket_logo_height_mm']}mm", f"--message-weight:{prefs['ticket_message_weight']}",
+             f"--driver-size:{prefs['ticket_driver_size']}pt"]
     for panel in ("shop", "ack", "message"):
         style += [f"--{panel}-font:{FONTS[prefs[f'ticket_{panel}_font']][1]}",
                   f"--{panel}-size:{prefs[f'ticket_{panel}_size']}pt"]
@@ -310,6 +312,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     </section>
     <section class="panel enclosure" aria-label="Enclosure card" data-fit="customer message" data-min-size="8"><div class="card-content lines">{message}</div></section>
     <section class="panel store" data-fit="shop copy" data-min-size="10">
+      <div class="shop-content">
       <h2>Shop copy · {reference} · {shop_branding.shop_name(settings)}</h2><p>{order_details}</p>
       {f'<p>{staff}</p>' if staff else ''}
       <table><thead><tr><th scope="col">Qty</th><th scope="col">Description</th><th scope="col">Category</th>
@@ -324,12 +327,13 @@ def render(order, settings, *, calibration=False, fsn_details=None):
           {f'<div class="charges">{charges}</div>' if charges and not cancelled else ''}
           {f'<div class="totals">{totals}</div>' if not cancelled else '<p>Canceled ticket</p>'}</div>
       </div>
+      </div>
       {f'<div class="shop-instructions"><b>{instructions_heading}:</b> <span class="lines">{instructions}</span></div>' if instructions else ''}
     </section>
     <section class="panel driver">
-      <div class="driver-details" data-fit="{slip.lower()}" data-min-size="10">
-        <h2>{slip} · {reference}</h2><p>{delivery_details}</p>{recipient_block}
-        {f'<h3>{instructions_heading}</h3><div class="lines">{instructions}</div>' if instructions else ''}
+      <div class="driver-details" data-fit="{slip.lower()}" data-min-size="12">
+        <div class="driver-top"><h2>{slip} · {reference}</h2><p>{delivery_details}</p>{recipient_block}</div>
+        {f'<div class="driver-instructions"><h3>{instructions_heading}</h3><div class="lines">{instructions}</div></div>' if instructions else ''}
       </div>
       <div class="signature">{signature}</div>
     </section>
