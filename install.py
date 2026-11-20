@@ -19,7 +19,7 @@ RUNNER = '''#!/bin/sh
 set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 cd "$root/app"
-export POS_DB="$root/data/pos.sqlite"
+export POS_DB="${{POS_DB:-$root/data/pos.sqlite}}"
 export POS_SECRET="$root/data/session.key"
 export POS_HASH="$root/data/owner.hash"
 export POS_INITIAL_PASSWORD_FILE="$root/data/initial-password"

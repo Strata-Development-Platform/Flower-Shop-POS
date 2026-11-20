@@ -243,6 +243,7 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   assert.equal(saved.url, "/api/settings");
   assert.equal(saved.body.fsn_alert_sound, "bell");
   assert.equal(saved.body.fsn_alert_volume, "loud");
+  assert.equal(saved.body.fsn_environment, "development");
   environment.value = "production";
   environment.onchange();
   assert.equal(testButton.disabled, true);

@@ -4908,7 +4908,6 @@ async function renderWireServices() {
       <div class="bar">
         <label><input id="fsn-enabled" type="checkbox" disabled> Enable Flower Shop Network</label>
         <label>Environment <select id="fsn-environment" disabled>
-          <option value="">Use server default</option>
           <option value="development">Development</option>
           <option value="production">Production</option>
         </select></label>
@@ -4952,7 +4951,7 @@ async function bindFsnConnection() {
   let settings, busy = false;
 
   function updateControls() {
-    const unchanged = enabled.checked === settings.enabled && environment.value === settings.environment_override;
+    const unchanged = enabled.checked === settings.enabled && environment.value === settings.environment;
     const ready = settings.enabled && unchanged && !!settings.environment;
     enabled.disabled = environment.disabled = sound.disabled = alertVolume.disabled = liveWireOut.disabled = save.disabled = busy;
     preview.disabled = busy || sound.value === "silent" || typeof previewFsnSound !== "function";
@@ -4964,7 +4963,7 @@ async function bindFsnConnection() {
 
   function displaySettings() {
     enabled.checked = settings.enabled;
-    environment.value = settings.environment_override;
+    environment.value = settings.environment || "development";
     sound.replaceChildren(...Object.entries(settings.alert_sounds).map(([value, name]) => new Option(name, value)));
     sound.value = settings.alert_sound;
     alertVolume.replaceChildren(...Object.entries(settings.alert_volumes).map(([value, name]) => new Option(name, value)));
