@@ -227,8 +227,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     ack = card_text(order.get(ACK_FIELD))
     acknowledgment_brand = (f'<div class="ack-brand">{shop_branding.logo_markup(settings)}'
                             f'<div class="ack-shop-info">{shop_branding.imprint({**settings, "has_shop_logo": False})}</div></div>')
-    return_address = shop_branding.imprint({key: value for key, value in settings.items()
-                                            if key not in {"shop_phone", "shop_email", "shop_website"}})
+    return_address = shop_branding.imprint(settings)
     items = [item for item in order["items"] if not item.get("voided")]
     status = "Canceled ticket" if cancelled else order.get("detail_status") or order.get("status")
     order_details = labeled_values((("Ordered", order_date), fulfillment, ("Type", order_type),

@@ -135,8 +135,8 @@ class PrintingTest(unittest.TestCase):
         ack = ticket.split('class="panel acknowledgment"')[1].split("</section>")[0]
         self.assertIn('<div class="card-content"><div class="return-address">', envelope)
         self.assertIn("<div>12 Shop Lane</div><div>Example, SC 29115</div>", envelope)
-        self.assertNotIn("803-555-0100", envelope)
-        self.assertNotIn("shop.example.test", envelope)
+        self.assertIn("803-555-0100", envelope)
+        self.assertIn("shop.example.test", envelope)
         self.assertNotIn("<h2>", ack)
         self.assertIn("12 Shop Lane", ack)
         self.assertIn("803-555-0100", ack)
