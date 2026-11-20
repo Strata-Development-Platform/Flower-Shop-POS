@@ -56,6 +56,14 @@ def public_money(row):
             for key, value in row.items()}
 
 
+def record_type(entry):
+    """Display late-fee charges separately while retaining their billing behavior."""
+    kind = entry["kind"]
+    if kind == "Invoice" and str(entry.get("order_type") or "").strip().casefold() == "house account / late fee":
+        return "Late-Fee"
+    return kind
+
+
 def ledger_record(entry):
     if entry["kind"] == "Cancelled":
         return {**entry, **dict.fromkeys(("invoice_total", "tax", "paid", "refund", "due", "header_paid",
@@ -482,7 +490,8 @@ class OrderLedger:
             "entity_id": eid, "increment_id": order["increment_id"], "source": order["source"],
             "selling_location_id": order.get("selling_location_id") or 1,
             "business_date": day, "delivery_date": date_text(order["delivery_date"]),
-            "kind": kind, "included": currency == "USD", "currency": currency,
+            "kind": kind, "record_type": record_type({**order, "kind": kind}),
+            "included": currency == "USD", "currency": currency,
             "invoice_total": gross, "invoice_source": source if gross is not None else "Unknown",
             "tax": tax, "tax_source": tax_source if tax is not None else "Unknown", "paid": paid,
             "reported_refund": reported_refund,

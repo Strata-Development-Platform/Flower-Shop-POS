@@ -25,6 +25,18 @@ test("check-number field appears only for checks and preserves its textual refer
   assert.equal(input.disabled,true);
 });
 
+test("financial history displays Late-Fee separately from invoice accounting classification", () => {
+  const {context} = loadApp();
+  const rows = [{kind:"Invoice", record_type:"Late-Fee"}, {kind:"Invoice", record_type:"Invoice"},
+    {kind:"Cancelled", record_type:"Cancelled"}, {kind:"Invoice", record_type:"Late-Fee · Review"}];
+  const html = context.financeTable(rows, [["kind", "Record type"]], "History");
+  assert.match(html, /<td class="">Late-Fee<\/td>/);
+  assert.match(html, /<td class="">Invoice<\/td>/);
+  assert.match(html, /<td class="">Cancelled<\/td>/);
+  assert.match(html, /Late-Fee · Review/);
+  assert.equal(rows[0].kind, "Invoice");
+});
+
 test("history rows open their own invoice and keep embedded actions and text selection separate", () => {
   const {context} = loadApp();
   let clicked = 0, selected = "";

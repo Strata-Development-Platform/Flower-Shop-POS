@@ -1299,7 +1299,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   const accountingReview = !cancelled && mayOpen("ledger") && (orderFlags.length || resolvedFlags.length);
   const paymentSummary = cancelled ? `<section><h3>Canceled ticket</h3>
     <p class="sub">Retained in order history. Excluded from financial totals.</p></section>` : financial?.kind === "Wire service order" ? wireOrderPaymentSummary(financial) : financial ? `<section><h3>Billing and payments</h3>
-    <div class="bar"><span>${esc(financial.kind)}</span>${financial.invoice_total > 0 && financial.due === 0 && !financial.refund && !financial.written_off ? "<strong>Paid</strong>" : ""}<span>Invoiced <b>${money(financial.invoice_total) || "—"}</b></span>
+    <div class="bar"><span>${esc(financial.record_type || financial.kind)}</span>${financial.invoice_total > 0 && financial.due === 0 && !financial.refund && !financial.written_off ? "<strong>Paid</strong>" : ""}<span>Invoiced <b>${money(financial.invoice_total) || "—"}</b></span>
       <span>Recorded paid <b>${money(financial.paid) || "Unknown"}</b></span>
       <span>Refunds <b>${money(financial.refund) || "—"}</b></span>
       ${financial.collections ? `<span>Account collections <b>${money(financial.collections)}</b></span>` : ""}
@@ -3146,7 +3146,7 @@ function financeTable(rows, columns, label) {
   if (!rows.length) return '<p class="sub finance-empty">No matching records.</p>';
   const heading = columns.map(([, label]) => `<th scope="col">${esc(label)}</th>`).join("");
   const body = rows.map(row => `<tr>${columns.map(([key, , kind]) => {
-    const value = row[key];
+    const value = key === "kind" ? row.record_type || row.kind : row[key];
     let content = esc(value === "" || value == null ? "—" : value);
     if (kind === "num" && typeof value === "number") content = esc(formatCount(value));
     if (kind === "miles" && typeof value === "number") content = esc(mileageFormat.format(value));
@@ -3381,7 +3381,8 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
   const pages = Math.max(1, Math.ceil(c.history.total / c.history.pageSize));
   if (page > pages) return renderCustomerDetail(c.account_key, pages, goBack, restoreHistory);
   const name = c.name || "Customer account";
-  const billing = c.history.rows.map(row => ({...row, kind: row.included ? row.kind : row.kind + " · Review"}));
+  const billing = c.history.rows.map(row => ({...row,
+    record_type: (row.record_type || row.kind) + (row.included ? "" : " · Review")}));
   const sellingByOrder = new Map(billing.map(row => [row.entity_id, row.selling_location_id]));
   const house = c.house_account;
   const columns = INVOICE_COLUMNS.map(column => {
