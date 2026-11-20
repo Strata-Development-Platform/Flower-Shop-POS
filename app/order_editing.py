@@ -48,6 +48,9 @@ def snapshot(pos, db, eid):
             money_reason = "A payment has been recorded. Financial amounts are locked."
         elif any(evidence[table] for table in ("invoice_collections", "invoice_adjustments", "imported_payment_activity")):
             money_reason = "Account payment or adjustment evidence is recorded. Financial amounts are locked."
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='late_fee_assessments'").fetchone() and db.execute(
+            'SELECT 1 FROM late_fee_assessments WHERE fee_entity_id=?', (eid,)).fetchone():
+        money_reason = "Manage late-fee amounts and removals in Accounting → Late fees."
     charges = {}
     if money_reason is None:
         settings = pos.read_settings(db, location=order["selling_location_id"] or 1)

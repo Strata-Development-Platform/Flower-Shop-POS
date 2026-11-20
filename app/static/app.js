@@ -106,6 +106,7 @@ const WORKSPACE_RENDERERS = {
   "ledger-tax": () => showLedgerReport("sales-tax"),
   "ledger-house": () => showLedgerReport("house-account-activity"),
   "ledger-receivables": () => showLedgerReport("accounts-receivable"),
+  "late-fees": () => renderLateFees(),
   "ledger-review": () => showLedgerReport("flagged-for-review"),
   "ledger-gifts": () => renderWorkspacePanel("Gift cards", "gc-panel", renderGiftCardsPanel),
   settings: () => renderSettings(),
@@ -1275,7 +1276,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       <span>Refunds <b>${money(financial.refund) || "—"}</b></span>
       ${financial.collections ? `<span>Account collections <b>${money(financial.collections)}</b></span>` : ""}
       <span>${financial.balance_verified ? "Verified amount due" : "Amount due"} <b>${money(financial.due) || "—"}</b></span></div>
-    ${financial.house_account_due_date ? `<p>House account · Net 30 · Due ${esc(dateLabel(financial.house_account_due_date, "short"))}</p>` : ""}
+    ${financial.house_account_due_date ? `<p>House account · ${o.order_type === "House Account / Late Fee" ? "Late fee" : "Net 30"} · Due ${esc(dateLabel(financial.house_account_due_date, "short"))}</p>` : ""}
     </section>` : "";
   const accountLink = o.can_link_customer && activeStaff.admin ? `<section><details><summary>Link order to a customer account</summary>
     ${o.linked_customer ? `<p class="sub">Linked buyer ${esc(o.linked_customer.name)}</p>` : ""}
@@ -3286,12 +3287,13 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
         <h2 id="customer-balance-title">Known house-account balance</h2>
         <p class="customer-balance-value">${financeMoney(house.open_balance)}</p>
         <p class="sub">${formatCount(house.open_invoices)} open ${house.open_invoices === 1 ? "invoice" : "invoices"}
-          ${house.late_fees ? ` · Includes ${financeMoney(house.late_fees)} in imported late fees` : ""}</p>
+          ${house.late_fees ? ` · Includes ${financeMoney(house.late_fees)} in late fees` : ""}</p>
         ${house.current_review_count || house.archive_review_count ? `<div class="finance-note">
           ${house.current_review_count ? `<p>${formatCount(house.current_review_count)} current billing ${house.current_review_count === 1 ? "exception needs" : "exceptions need"} review.</p>` : ""}
           ${house.archive_review_count ? `<p>${formatCount(house.archive_review_count)} archived ${house.archive_review_count === 1 ? "invoice needs" : "invoices need"} balance verification.</p>` : ""}
         </div>` : ""}
         ${house.open_balance > 0 || canEmailLedger || c.account_key ? `<div class="heading-actions">
+          ${mayOpen("late-fees") ? '<button type="button" id="customer-late-fees" class="secondary">Manage late fees</button>' : ''}
           ${canPay ? actionButton("Apply payment", 'id="customer-apply-payment"', "primary") : ""}
           ${house.open_balance !== 0 ? `<a class="btn secondary" target="_blank" rel="noopener"
             href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables">Print statement</a>
@@ -3321,6 +3323,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
   $("#back").onclick = goBack;
   const title = view.querySelector("h1"), historyTitle = $("#customer-history-title");
   title.tabIndex = -1;
+  if ($("#customer-late-fees")) $("#customer-late-fees").onclick = () => {lateFeeAccountFilter = c.account_key; void show("late-fees");};
   if (canPay) $("#customer-apply-payment").onclick = () => openAccountCollection(c.account_key, async () => {
     state.tab = tab;
     await renderCustomerDetail(c.account_key, page, goBack);
@@ -3880,10 +3883,11 @@ function bindStatementReview(dialog, onSent) {
   let sending = false, revision = 0, previewTimer;
 
   async function review(label, scope) {
-    const documentLabel = {ledger: "account ledger", paid_invoice: "paid invoice"}[scope.document];
-    const single = Boolean(documentLabel) || scope.account_keys?.length === 1;
+    const documentLabel = scope.notice === "late_fee" ? "late-fee notice" : {ledger: "account ledger", paid_invoice: "paid invoice"}[scope.document];
+    const single = Boolean(scope.document) || scope.account_keys?.length === 1;
     const heading = documentLabel ? "Review " + documentLabel + " email" : "Review statement emails";
     const columns = [["name", "Account"], ["email", "Email"]];
+    if (scope.notice === "late_fee") columns.push(["late_fees", "Late fees", "money"]);
     if (scope.document === "paid_invoice") {
       columns.push(["invoice_reference", "Invoice"], ["paid_on", "Paid on", "date"]);
     } else {
@@ -3933,7 +3937,7 @@ function bindStatementReview(dialog, onSent) {
           [...columns, ["email_status", "Status"]], "Email recipients");
         status.textContent = `${formatCount(ready)} ready to send · ${formatCount(rows.length - ready)} skipped`;
         const missing = (scope.account_keys?.length ?? rows.length) - rows.length;
-        if (missing > 0) status.textContent += ` · ${formatCount(missing)} no longer have an open balance`;
+        if (missing > 0) status.textContent += ` · ${formatCount(missing)} ${scope.notice === "late_fee" ? "have no outstanding late fees" : "no longer have an open balance"}`;
         send.disabled = ready === 0;
         if (ready && !documentLabel) send.textContent = `Send ${formatCount(ready)} ${ready === 1 ? "statement" : "statements"}`;
         const request_key = uniquePaymentKey();
@@ -5503,4 +5507,95 @@ async function editOrderItems(eid, onSaved, focusLine = null) {
   } catch (failure) {
     if (dialog.isConnected) { dialog.querySelector("p").textContent = failure.message; }
   }
+}
+
+let lateFeeAccountFilter = "";
+let lateFeeShowHistory = false;
+async function renderLateFees(page = 1) {
+  const params = new URLSearchParams({page, pageSize: 100, account_key: lateFeeAccountFilter, history: lateFeeShowHistory ? "1" : "0"});
+  const data = await jget('/api/accounting/late-fees?' + params);
+  if (state.tab !== 'late-fees') return;
+  const policy = data.policy;
+  $('#view').innerHTML = `${pageHeading('Late fees')}
+    <section class="panel"><h2>Late-fee rules</h2>
+      <form id="late-fee-policy"><fieldset ${activeStaff.admin ? '' : 'disabled'}><div class="intake-fields">
+        <label><input name="enabled" type="checkbox" ${policy.enabled ? 'checked' : ''}> Automatically apply late fees</label>
+        <label>Fee per overdue invoice <select name="kind"><option value="fixed" ${policy.kind === 'fixed' ? 'selected' : ''}>Fixed amount</option><option value="percentage" ${policy.kind === 'percentage' ? 'selected' : ''}>Percentage of unpaid invoice</option></select></label>
+        <label>Amount / percentage <input name="value" type="number" min="0" step="any" value="${esc(policy.value)}" required></label>
+        <label>First fee: days after invoice due date <input name="days_overdue" type="number" min="1" max="3650" value="${policy.days_overdue}" required></label>
+        <label><input name="taxable" type="checkbox" ${policy.taxable ? 'checked' : ''}> Apply the location sales-tax rate to late fees</label>
+        <label>Repeat every N days (0 = once per invoice) <input name="repeat_days" type="number" min="0" max="3650" value="${policy.repeat_days}" required></label>
+      </div><button type="submit">Save late-fee rules</button></fieldset></form>
+      <p class="sub">Fees apply to verified unpaid invoices after their due date. Account credits reduce the amount subject to fees. Late fees never earn more late fees. Saving enabled rules can assess fees on currently overdue invoices. Repeat intervals charge the current period only, without backdating missed periods. Removing a fee keeps its history and prevents it returning in the same cycle.</p>
+      <p id="late-fee-policy-status" role="status"></p>
+    </section>
+    <section class="panel"><h2>Late-fee history and outstanding fees</h2>
+      <label><input id="late-fee-history" type="checkbox" ${lateFeeShowHistory ? "checked" : ""}> Show removed and paid fees</label>
+      <div class="bar"><label>Customer account <input id="late-fee-customer" type="search" placeholder="Find a customer"></label><div id="late-fee-customer-results"></div>
+        <button id="late-fee-clear-account" type="button" class="secondary" ${lateFeeAccountFilter ? '' : 'hidden'}>Show all accounts</button>
+        <button id="late-fee-assess" type="button" class="secondary">Assess due fees now</button></div>
+      <p>${lateFeeAccountFilter ? 'Account ' + esc(lateFeeAccountFilter) + ' · ' : ''}${formatCount(data.outstanding_count)} outstanding fees · ${money(data.outstanding_amount)}</p>
+      <div class="bar"><button id="late-fee-remove-selected" type="button" class="secondary">Remove selected fees</button>
+        <button id="late-fee-remove-all" type="button" class="secondary" ${data.outstanding_count ? '' : 'disabled'}>Remove all outstanding fees in this scope</button>
+        <button id="late-fee-notify-selected" type="button" class="secondary">Send notices for selected accounts</button>
+        <button id="late-fee-notify-all" type="button" class="secondary" ${data.account_keys?.length ? '' : 'disabled'}>Send all late-fee notices in this scope</button></div>
+      <div class="table-scroll"><table class="grid"><thead><tr><th><input id="late-fee-select-all" type="checkbox" aria-label="Select all fees on this page"></th><th>Customer</th><th>Date</th><th>Source</th><th>Fee</th><th>Outstanding</th><th>Status / removal reason</th><th>Actions</th></tr></thead><tbody>
+        ${data.rows.map(row => `<tr><td><input type="checkbox" data-late-fee="${esc(row.id)}" ${row.remaining_cents > 0 ? "" : "disabled"} aria-label="Select fee for ${esc(row.name)}"></td><td>${esc(row.name)}</td><td>${esc(dateLabel(row.date, 'short'))}</td><td>${esc(row.source)}${row.invoice_reference ? " · #" + esc(row.invoice_reference) : ""}</td>
+          <td class="num">${money(row.amount_cents / 100)}</td><td class="num">${money(row.remaining_cents / 100)}</td><td>${esc(row.status)}${row.reason ? " · " + esc(row.reason) : ""}${row.removed_by ? " · " + esc(row.removed_by) : ""}</td><td>
+          ${row.fee_invoice_id ? `<button type="button" class="mini" data-late-invoice="${row.fee_invoice_id}">View fee invoice</button>` : ''}
+          <button type="button" class="mini" data-late-remove="${esc(row.id)}" ${row.remaining_cents > 0 ? "" : "disabled"}>Remove fee</button>
+          <button type="button" class="mini" data-late-notify="${esc(row.account_key)}" ${row.remaining_cents > 0 ? "" : "disabled"}>Send notice</button></td></tr>`).join('') || '<tr><td colspan="8">No late fees in this scope.</td></tr>'}
+      </tbody></table></div>
+      <div class="bar"><button type="button" id="late-fee-prev" class="secondary" ${page <= 1 ? 'disabled' : ''}>Previous</button><span>Page ${page} · ${formatCount(data.total)} fees</span><button type="button" id="late-fee-next" class="secondary" ${page * data.pageSize >= data.total ? 'disabled' : ''}>Next</button></div>
+      <p class="sub">New POS late fees can be paid through Collect account payment. Imported fees remain part of their imported balance snapshot. Removed charges stay in the account ledger as adjustments.</p>
+      <p id="late-fee-status" role="status"></p>
+    </section>${statementReviewDialog()}
+    <dialog id="late-fee-remove-dialog"><h2>Remove late fees</h2><p data-removal-summary></p><form><label>Reason <textarea name="reason" required maxlength="500"></textarea></label>
+      <p data-removal-error role="alert"></p><div class="bar"><button type="submit">Remove fees</button><button type="button" data-cancel class="secondary">Cancel</button></div></form></dialog>`;
+  const selectedIds = () => [...$$('[data-late-fee]:checked')].map(input => input.dataset.lateFee);
+  const selectedRows = () => data.rows.filter(row => selectedIds().includes(row.id));
+  const review = bindStatementReview($('#statement-email-dialog'));
+  const notify = keys => keys.length ? review('Late-fee notice with updated account statement', {account_keys: [...new Set(keys)], notice: 'late_fee'}) : toast('Select at least one customer fee.', false);
+  bindAccountLookup($('#late-fee-customer'), $('#late-fee-customer-results'), profile => { lateFeeAccountFilter = profile.account_key || 'customer:' + profile.customer_id; void renderLateFees(); }, null, true);
+  $('#late-fee-clear-account').onclick = () => { lateFeeAccountFilter = ''; void renderLateFees(); };
+  $('#late-fee-history').onchange = event => {lateFeeShowHistory = event.target.checked; void renderLateFees();};
+  $('#late-fee-select-all').onchange = event => $$('[data-late-fee]:not(:disabled)').forEach(input => {input.checked = event.target.checked;});
+  $('#late-fee-prev').onclick = () => renderLateFees(page - 1);
+  $('#late-fee-next').onclick = () => renderLateFees(page + 1);
+  $('#late-fee-assess').onclick = async event => {
+    event.currentTarget.disabled = true;
+    try { const result = await jpost('/api/accounting/late-fees/assess', {}); toast(`${result.assessed} late fees assessed`); await renderLateFees(); }
+    catch (error) { $('#late-fee-status').textContent = error.message; event.target.disabled = false; }
+  };
+  $('#late-fee-policy').onsubmit = async event => {
+    event.preventDefault();
+    const form = event.currentTarget, button = form.querySelector('[type="submit"]'); button.disabled = true;
+    try {
+      const result = await jpost('/api/accounting/late-fees/policy', {enabled: form.elements.enabled.checked, taxable: form.elements.taxable.checked, kind: form.elements.kind.value, value: form.elements.value.value,
+        days_overdue: Number(form.elements.days_overdue.value), repeat_days: Number(form.elements.repeat_days.value)});
+      toast(`Late-fee rules saved · ${result.assessed} fees assessed`); await renderLateFees();
+    } catch (error) { $('#late-fee-policy-status').textContent = error.message; button.disabled = false; }
+  };
+  async function removeFees(rows, all = false) {
+    if (!rows.length && !all) { toast('Select at least one fee.', false); return; }
+    const dialog = $('#late-fee-remove-dialog'), form = dialog.querySelector('form'), error = dialog.querySelector('[data-removal-error]');
+    const count = all ? data.outstanding_count : rows.length;
+    const amount = all ? data.outstanding_amount : rows.reduce((sum, row) => sum + row.remaining_cents, 0) / 100;
+    dialog.querySelector('[data-removal-summary]').textContent = `Remove ${count} outstanding late fees totaling ${money(amount)}? Existing payments will stay recorded.`;
+    form.reset(); error.textContent = ''; dialog.showModal(); form.elements.reason.focus();
+    dialog.querySelector('[data-cancel]').onclick = () => dialog.close();
+    form.onsubmit = async event => {
+      event.preventDefault(); const buttons = [...form.querySelectorAll('button')]; buttons.forEach(button => {button.disabled = true;});
+      try { await jpost('/api/accounting/late-fees/remove', {...(all ? {all_outstanding: true, digest: data.digest} : {ids: rows.map(row => row.id)}), account_key: lateFeeAccountFilter, reason: form.elements.reason.value});
+        dialog.close(); toast('Late fees removed'); await renderLateFees(); }
+      catch (failure) { error.textContent = failure.message; buttons.forEach(button => {button.disabled = false;}); }
+    };
+  }
+  $('#late-fee-remove-selected').onclick = () => removeFees(selectedRows());
+  $('#late-fee-remove-all').onclick = () => removeFees([], true);
+  $('#late-fee-notify-selected').onclick = () => notify(selectedRows().map(row => row.account_key));
+  $('#late-fee-notify-all').onclick = () => notify(data.account_keys || []);
+  for (const button of $$('[data-late-remove]')) button.onclick = () => removeFees(data.rows.filter(row => row.id === button.dataset.lateRemove));
+  for (const button of $$('[data-late-notify]')) button.onclick = () => notify([button.dataset.lateNotify]);
+  for (const button of $$('[data-late-invoice]')) button.onclick = () => openOrder(Number(button.dataset.lateInvoice));
 }

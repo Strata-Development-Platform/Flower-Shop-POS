@@ -19,6 +19,7 @@ const WORKSPACES = {
   "event-galleries": ["events", "Events", "Galleries"],
   "event-calendar": ["events", "Events", "Calendar"],
   ledger: ["ledger", "Accounting", "Daily review"],
+  "late-fees": ["ledger", "Accounting", "Late fees"],
   "wire-ledger": ["ledger", "Accounting", "Wire Service ledger"],
   reports: ["ledger", "Accounting", "Reports"],
   "ledger-tax": ["ledger", "Accounting", "Sales tax"],
@@ -46,7 +47,7 @@ const WORKSPACE_MENUS = {
   counter: [["new", "Take Order"], ["orders", "Orders"], ["customers", "Customers"]],
   events: [["pipeline", "Pipeline"], ["proposals", "Proposals"], ["event-galleries", "Galleries"], ["event-calendar", "Calendar"]],
   ledger: [["ledger", "Daily review"], ["reports", "Reports"], ["ledger-tax", "Sales tax"],
-    ["ledger-receivables", "House accounts due"], ["collections", "Collect account payment"], ["branch-closeout", "Branch collections"],
+    ["ledger-receivables", "House accounts due"], ["late-fees", "Late fees"], ["collections", "Collect account payment"], ["branch-closeout", "Branch collections"],
     ["ledger-house", "House-account activity"], ["ledger-review", "Flagged for Review"],
     ["wire-ledger", "Wire Service ledger"], ["ledger-gifts", "Gift cards"], ["billing", "Vendor billing"]],
 };

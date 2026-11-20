@@ -122,7 +122,7 @@ def render(order, settings, view, *, show_sender=False, paid_on=None, email_copy
         secondary = recipient
         if order["financial"].get("house"):
             due_date = order["financial"].get("house_account_due_date")
-            metadata += details((("Billing", "House account"), ("Terms", "Net 30" if due_date else None),
+            metadata += details((("Billing", "House account"), ("Terms", ("Late fee · due on posting" if order.get("order_type") == "House Account / Late Fee" else "Net 30") if due_date else None),
                                  ("Due date", due_date)))
         if email_copy:
             metadata += details((("Paid on", paid_on),)) if paid_on else details((("Payment", "Paid · date unavailable"),))
@@ -186,7 +186,7 @@ def statement(rows, orders, items, profile, address, settings, day):
         notes = [escape(", ".join(descriptions))]
         if eid is not None:
             if row.get("house_account_due_date"):
-                notes.append(f'Due {escape(row["house_account_due_date"])} · Net 30')
+                notes.append(f'Due {escape(row["house_account_due_date"])} · {"Late fee" if order.get("order_type") == "House Account / Late Fee" else "Net 30"}')
             for role in ("sender", "recipient"):
                 fallback = row.get("name") if role == "sender" else None
                 identity = print_contacts.identity_lines(order, role, fallback)

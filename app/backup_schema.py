@@ -65,6 +65,7 @@ OPTIONAL = {
 }
 
 if __package__:
+    from .late_fees import SCHEMA as LATE_FEE_SCHEMA
     from .fsn import TOKEN_SCHEMA
     from .delivery_log import PAPER_SCHEMA
     from .fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
@@ -72,6 +73,7 @@ if __package__:
     from .payroll import SCHEMA as PAYROLL_SCHEMA
     from .wire_out import SCHEMA as WIRE_OUT_SCHEMA
 else:
+    from late_fees import SCHEMA as LATE_FEE_SCHEMA
     from fsn import TOKEN_SCHEMA
     from delivery_log import PAPER_SCHEMA
     from fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
@@ -87,3 +89,5 @@ OPTIONAL["fsn_orders"] = FSN_ORDERS_SCHEMA
 OPTIONAL["fsn_settlements"] = FSN_SETTLEMENTS_SCHEMA
 OPTIONAL["fsn_tokens"] = TOKEN_SCHEMA
 OPTIONAL["wire_out_orders"] = WIRE_OUT_SCHEMA
+
+OPTIONAL.update(LATE_FEE_SCHEMA)

@@ -69,6 +69,10 @@ def link_order(db, entity_id, customer_id):
     previous = db.execute("SELECT customer_id FROM customer_order_links WHERE entity_id=?", (entity_id,)).fetchone()
     db.execute("INSERT INTO customer_order_links(entity_id,customer_id) VALUES (?,?) "
                "ON CONFLICT(entity_id) DO UPDATE SET customer_id=excluded.customer_id", (entity_id, primary))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='late_fee_assessments'").fetchone():
+        for fee in db.execute('SELECT fee_entity_id FROM late_fee_assessments WHERE parent_entity_id=?', (entity_id,)).fetchall():
+            db.execute("""INSERT INTO customer_order_links(entity_id,customer_id) VALUES (?,?)
+                ON CONFLICT(entity_id) DO UPDATE SET customer_id=excluded.customer_id""", (fee[0], primary))
     return primary, previous["customer_id"] if previous else None
 
 
@@ -170,9 +174,11 @@ class Accounts:
                 by_product[row["fn_id"]].append(row)
         counts = defaultdict(set)
         suggestions = {}
+        fee_ids = {row[0] for row in self.db.execute("SELECT fee_entity_id FROM late_fee_assessments")} if self.db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='late_fee_assessments'").fetchone() else set()
         orders = sorted(self.orders[key], key=lambda order: (order["business_date"] or "", order["entity_id"]), reverse=True)
         for order in orders:
-            if not order["included"] or order["kind"] != "Invoice":
+            if not order["included"] or order["kind"] != "Invoice" or order["entity_id"] in fee_ids or order.get("order_type") == "House Account / Late Fee":
                 continue
             eid = order["entity_id"]
             for item in ledger.lines[eid]:

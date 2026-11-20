@@ -676,9 +676,10 @@ def register_collections(app, pos, data, user, audit):
             account = account_invoices(con, customer_id)
         if not account:
             return error("Customer account not found.", 404)
-        _, _, invoices, totals = account
+        report, key, invoices, totals = account
+        unallocated = sum(row["open_balance"] for row in report.late_fees.get(key, ()))
         fields = ("entity_id", "increment_id", "business_date", "house_account_due_date", "open_balance")
-        return {**financials.public_money(totals), "payable_balance": (totals["open_balance"] - totals["late_fees"]) / 100,
+        return {**financials.public_money(totals), "payable_balance": (totals["open_balance"] - unallocated) / 100,
                 "rows": [financials.public_money({field: row[field] for field in fields}) for row in invoices]}
 
     @app.get("/api/collections/accounts/{customer_id}")
@@ -702,7 +703,8 @@ def register_collections(app, pos, data, user, audit):
         if not account:
             return error("Customer account not found.", 404)
         report, key, invoices, totals = account
-        if amount > totals["open_balance"] - totals["late_fees"]:
+        unallocated = sum(row["open_balance"] for row in report.late_fees.get(key, ()))
+        if amount > totals["open_balance"] - unallocated:
             return error("Payment exceeds the verified invoice balance that can be collected here.", 409)
         settings = pos.read_settings(con, location=location, register=register)
         fee_rate = order_pricing.configured_credit_fee_rate(settings) if method == "credit_card" else order_pricing.ZERO

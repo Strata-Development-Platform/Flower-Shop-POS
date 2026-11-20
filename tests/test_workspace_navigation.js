@@ -1021,3 +1021,63 @@ test("previous card history supports empty and unavailable results without touch
   assert.equal(select.onchange, null);
   assert.equal(card.value, "Manual message");
 });
+
+test("late-fee notice review retains the stored recipient and statement scope for single and bulk sends", async () => {
+  const {context} = loadApp();
+  const fields = new Map();
+  const dialog = {open: false, showModal() {this.open = true;}, addEventListener() {},
+    querySelector(selector) {if (!fields.has(selector)) fields.set(selector, {validity: {valid: true}, replaceChildren() {}}); return fields.get(selector);}};
+  context.uniquePaymentKey = () => 'notice-key';
+  const requests = [];
+  context.jpost = async (path, body) => {
+    requests.push({path, body});
+    if (path.endsWith('/send')) return {sent: ['customer:1'], failed: [], uncertain: [], not_attempted: []};
+    return {digest: 'reviewed-fees', rows: [{account_key: 'customer:1', name: 'Buyer', email: 'buyer@example.test',
+      account_email: 'buyer@example.test', recipient_editable: true, open_balance: 26.4, late_fees: 5}]};
+  };
+  const review = context.bindStatementReview(dialog);
+  await review('Late-fee notice with statement', {account_keys: ['customer:1'], notice: 'late_fee'});
+  assert.equal(fields.get('#statement-email-address').value, 'buyer@example.test');
+  assert.equal(fields.get('#statement-email-recipient').hidden, false);
+  assert.match(fields.get('#statement-email-title').textContent, /late-fee notice/);
+  await fields.get('#statement-email-send').onclick();
+  assert.equal(requests.at(-1).body.notice, 'late_fee');
+  assert.equal(requests.at(-1).body.digest, 'reviewed-fees');
+  await review('Bulk notices', {account_keys: ['customer:1', 'customer:2'], notice: 'late_fee'});
+  assert.equal(fields.get('#statement-email-recipient').hidden, true);
+});
+
+test("late-fee workspace exposes rule timing, scoped removals and updated-statement notices", async () => {
+  const {context, view} = loadApp();
+  const nodes = new Map();
+  context.activeStaff = {admin: true};
+  context.URLSearchParams = URLSearchParams;
+  context.dateLabel = value => value;
+  context.money = value => "$" + Number(value).toFixed(2);
+  context.pageHeading = title => `<h1>${title}</h1>`;
+  context.bindAccountLookup = () => {};
+  context.bindStatementReview = () => async () => {};
+  context.document.querySelectorAll = () => [];
+  context.document.querySelector = selector => selector === '#view' ? view : (nodes.has(selector) ? nodes.get(selector) : (nodes.set(selector, {}), nodes.get(selector)));
+  context.jget = async () => ({rows: [{id: 'native:5', account_key: 'customer:1', name: 'Buyer', date: '2026-11-20',
+    source: 'POS', amount_cents: 500, remaining_cents: 500, status: 'Outstanding', fee_invoice_id: 5}],
+    pageSize: 100, total: 1, outstanding_count: 1, outstanding_amount: 5, account_keys: ['customer:1'],
+    policy: {enabled: false, kind: 'fixed', value: '5.00', days_overdue: 7, repeat_days: 30, taxable: false}});
+  vm.runInContext("state.tab = 'late-fees'", context);
+  await context.renderLateFees();
+  assert.match(view.innerHTML, /First fee: days after invoice due date/);
+  assert.match(view.innerHTML, /Percentage of unpaid invoice/);
+  assert.match(view.innerHTML, /Remove all outstanding fees in this scope/);
+  assert.match(view.innerHTML, /Send all late-fee notices in this scope/);
+  assert.match(view.innerHTML, /Show removed and paid fees/);
+  const posts = [];
+  context.jpost = async (path, body) => {posts.push({path, body}); return {assessed: 0};};
+  context.toast = () => {};
+  const form = {elements: {enabled: {checked: true}, taxable: {checked: true}, kind: {value: 'percentage'}, value: {value: '2'},
+    days_overdue: {value: '10'}, repeat_days: {value: '30'}}, querySelector: () => ({})};
+  await nodes.get('#late-fee-policy').onsubmit({preventDefault() {}, currentTarget: form});
+  assert.equal(posts[0].path, '/api/accounting/late-fees/policy');
+  assert.equal(posts[0].body.days_overdue, 10);
+  assert.equal(posts[0].body.repeat_days, 30);
+  assert.equal(posts[0].body.taxable, true);
+});

@@ -18,10 +18,10 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from .request_payloads import STANDARD_JSON_LIMIT, json_object
-    from . import account_documents, customer_email, financials, receivables, smtp_relay, print_documents
+    from . import late_fees, account_documents, customer_email, financials, receivables, smtp_relay, print_documents
 else:
     from request_payloads import STANDARD_JSON_LIMIT, json_object
-    import account_documents, customer_email, financials, receivables, smtp_relay, print_documents
+    import late_fees, account_documents, customer_email, financials, receivables, smtp_relay, print_documents
 
 
 def configuration(pos, settings):
@@ -94,6 +94,9 @@ def single_recipient(accounts, key, shared, override):
 
 
 def prepare_statement(pos, db, body, settings, relay, override):
+    notice = body.get("notice")
+    if notice not in (None, "late_fee"):
+        raise ValueError("Choose a supported statement notice.")
     selected = body.get("account_keys")
     if body.get("all_open") is True and "account_keys" not in body:
         selected = None
@@ -115,6 +118,8 @@ def prepare_statement(pos, db, body, settings, relay, override):
         key = account["account_key"]
         if selected is not None and key not in selected:
             continue
+        if notice == "late_fee" and (account["late_fees"] <= 0 or account["open_balance"] <= 0):
+            continue
         if single:
             addressing = single_recipient(report.accounts, key, shared, override)
         else:
@@ -122,13 +127,22 @@ def prepare_statement(pos, db, body, settings, relay, override):
             addressing = {"email": email, "reason": reason}
         contact = {"account_key": key, "name": account["name"], **addressing,
                    "open_balance": account["open_balance"]}
+        if notice:
+            contact["late_fees"] = account["late_fees"]
         preview.append(contact)
         if not contact["reason"]:
-            message, _ = customer_message(settings, relay, contact, "house-account statement")
+            message, _ = customer_message(settings, relay, contact, "late-fee notice and updated account statement" if notice else "house-account statement")
             source = account_documents.statement_html(pos, report, key, day)
+            if notice:
+                amount = account["late_fees"] / 100
+                intro = (f'<section class="late-fee-notice" style="border:1px solid #555;padding:12px;margin:12px 0">'
+                         f'<h2>Late-fee notice</h2><p>Your account includes outstanding late fees totaling ${amount:,.2f}. '
+                         'The updated statement below includes these charges and your current account balance. '
+                         'Please contact the shop with any questions.</p></section>')
+                source = source.replace('</header>', '</header>' + intro, 1)
             print_documents.set_email_document(message, source, "statement-" + key.replace(":", "-") + ".pdf")
             messages.append((contact, message))
-    return preview, messages, [selected is None, sorted(selected or ())]
+    return preview, messages, [selected is None, sorted(selected or ()), notice]
 
 
 def document_options(report, key, rows):
@@ -176,6 +190,8 @@ def prepare_document(pos, db, body, settings, relay, override):
 
 
 def prepare(pos, db, body, settings, relay):
+    if "notice" in body and "document" in body:
+        raise ValueError("Late-fee notices include an updated account statement.")
     builder = prepare_document if "document" in body else prepare_statement
     override = validate_recipient_email(body["recipient_email"]) if "recipient_email" in body else None
     preview, messages, scope = builder(pos, db, body, settings, relay, override)

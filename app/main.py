@@ -41,7 +41,7 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents
+    from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents
 else:
     import auth_throttle
     import backup_api
@@ -95,6 +95,7 @@ else:
     import print_documents
     import account_documents
     import pos_reports
+    import late_fees
     import site_search
     from request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
 
@@ -426,6 +427,7 @@ async def app_lifespan(_app):
     wire_orders = asyncio.create_task(fsn_orders.run(sys.modules[__name__]))
     phone_alerts = asyncio.create_task(phone_notifications.run(sys.modules[__name__]))
     outbound_orders = asyncio.create_task(wire_out.run(sys.modules[__name__]))
+    late_fee_worker = asyncio.create_task(late_fees.run(sys.modules[__name__]))
     try:
         yield
     finally:
@@ -433,6 +435,7 @@ async def app_lifespan(_app):
         wire_orders.cancel()
         phone_alerts.cancel()
         outbound_orders.cancel()
+        late_fee_worker.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
         with suppress(asyncio.CancelledError):
@@ -441,6 +444,8 @@ async def app_lifespan(_app):
             await phone_alerts
         with suppress(asyncio.CancelledError):
             await outbound_orders
+        with suppress(asyncio.CancelledError):
+            await late_fee_worker
         await run_in_threadpool(CUSTOMER_DIRECTORY.close)
         await run_in_threadpool(CUSTOMER_CONTACTS.close)
 
@@ -780,7 +785,7 @@ def order_list(p):
            f"selling_location_id, fulfillment_location_id, payment_method_print, has_invoice, has_ticket, has_workorder, source, "
            f"{order_ticket.PRINTED_SQL} AS ticket_is_printed "
            f"FROM orders WHERE 1=1 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals) "
-           f"AND NOT {fsn_orders.rejected_order()}")
+           f"AND NOT {fsn_orders.rejected_order()} AND coalesce(order_type,'') <> 'House Account / Late Fee'")
     args = []
     if branch_id() is not None:
         sql += " AND coalesce(selling_location_id,1)=?"
@@ -2150,6 +2155,9 @@ def has_recorded_financial_activity(con, eid):
     if order and any(value not in (None, 0, "0", "0.00", "") for value in order):
         return True
     tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if 'late_fee_assessments' in tables and con.execute(
+            'SELECT 1 FROM late_fee_assessments WHERE parent_entity_id=? OR fee_entity_id=? LIMIT 1', (eid, eid)).fetchone():
+        return True
     for table in ("payments", "invoice_collections", "invoice_adjustments", "imported_payment_activity"):
         if table in tables and con.execute(f"SELECT 1 FROM {table} WHERE entity_id=? LIMIT 1", (eid,)).fetchone():
             return True
@@ -4748,3 +4756,5 @@ async def browser_protections(request: Request, call_next):
     if not request.url.path.startswith("/static/"):
         headers.setdefault("Cache-Control", "private, no-store")
     return response
+
+late_fees.install(sys.modules[__name__])
