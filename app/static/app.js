@@ -1950,6 +1950,8 @@ async function renderNewOrder() {
         <datalist id="intake-occasions"></datalist>
         <label>Designer <select id="intake-designer">${designerOptions(designers, designers.default_id, "Unassigned")}</select></label>
         <label class="intake-wide" id="intake-instructions"><span id="intake-instructions-label">Delivery instructions</span><input id="f-instructions"></label>
+        <div class="intake-wide"><label>Previous card messages <select id="previous-card-message" disabled aria-describedby="previous-card-message-status"><option value="">Select a customer first</option></select></label>
+          <p id="previous-card-message-status" class="muted" role="status">Choose the sender's customer account to see previous card messages.</p></div>
         <label class="intake-wide" for="f-card">Customer card message<textarea id="f-card" rows="3"></textarea></label>
       </div>
       <details id="intake-acknowledgment"><summary>Sympathy acknowledgment</summary>
@@ -2284,8 +2286,9 @@ function fillSenderFromBuyer() {
 function showSelectedCustomer() {
   const selected = $("#cust-picked");
   selected.replaceChildren();
-  loadCommonItems(cust);
+  loadPreviousCardMessages(cust);
   loadPreviousRecipients(cust);
+  loadCommonItems(cust);
   if (chargingHouseAccount()) taxPreview();
   if (!cust) return;
   const newCustomer = $("#new-cust");
@@ -2302,6 +2305,42 @@ function showSelectedCustomer() {
     showSelectedCustomer();
   };
   selected.append(clear);
+}
+
+async function loadPreviousCardMessages(buyer) {
+  const select = $("#previous-card-message"), status = $("#previous-card-message-status");
+  if (!select || !status) return;
+  const revision = (select.messageRevision || 0) + 1;
+  select.messageRevision = revision;
+  select.disabled = true;
+  select.onchange = null;
+  select.replaceChildren(new Option(buyer ? "Loading previous card messages…" : "Select a customer first", ""));
+  status.textContent = buyer ? "Checking this customer's card messages…" : "Choose the sender's customer account to see previous card messages.";
+  if (!buyer) return;
+  const data = await jget(`/api/customers/${encodeURIComponent(buyer.customer_id)}/previous-card-messages`).catch(() => null);
+  if (!select.isConnected || cust !== buyer || select.messageRevision !== revision) return;
+  select.replaceChildren(new Option("Choose a previous card message", ""));
+  if (!Array.isArray(data?.rows)) {
+    status.textContent = "Previous card messages are unavailable. You can still write a message below.";
+    return;
+  }
+  const messages = data.rows;
+  status.textContent = messages.length ? "Most recent first. Choose a message, then check or edit it below."
+    : "No previous card messages on this account. Write a message below.";
+  messages.forEach((entry, index) => {
+    const preview = entry.message.replace(/\s+/g, " ").trim();
+    select.add(new Option(`${preview.slice(0, 120)}${preview.length > 120 ? "…" : ""} · Order ${entry.last_order} · ${entry.order_count} ${entry.order_count === 1 ? "use" : "uses"}`, String(index)));
+  });
+  select.disabled = !messages.length;
+  select.onchange = () => {
+    const entry = select.value === "" ? null : messages[Number(select.value)];
+    if (!entry) return;
+    const card = $("#f-card");
+    card.value = entry.message;
+    card.dispatchEvent(new Event("input", {bubbles: true}));
+    status.textContent = `Copied from order ${entry.last_order}. You can edit the message for this order.`;
+    card.focus();
+  };
 }
 
 async function loadPreviousRecipients(buyer) {

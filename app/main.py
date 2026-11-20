@@ -1201,29 +1201,35 @@ async def api_commonly_ordered(cid: int, request: Request):
     return redir or await run_in_threadpool(commonly_ordered_items, cid)
 
 
+def customer_order_history(con, cid, location, user):
+    directory = CUSTOMER_DIRECTORY.directory(con)
+    key = customer_accounts.account_key(directory.aliases.get(cid, cid))
+    if key not in directory.profiles:
+        return None
+    ids = CUSTOMER_DIRECTORY.order_ids(con, key)
+    orders = []
+    # Query only this account's tickets; chunk parameters for older SQLite builds.
+    for offset in range(0, len(ids), 400):
+        chunk = ids[offset:offset + 400]
+        orders.extend(dict(row) for row in con.execute(
+            "SELECT orders.* FROM orders WHERE entity_id IN (" + ",".join("?" for _ in chunk) + ")"
+            " AND (? IS NULL OR coalesce(selling_location_id,1)=?)"
+            " AND NOT coalesce(is_draft,0)"
+            " AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)"
+            " AND NOT " + fsn_orders.rejected_order(), (*chunk, location, location)))
+    return [order for order in sorted(orders, key=lambda row: (row.get("created_at") or "", row["entity_id"]), reverse=True)
+            if user.allows("sell", order.get("selling_location_id") or 1)
+            and not financials.is_cancelled(order.get("status"), order.get("detail_status"))
+            and str(order.get("order_type") or "").strip().casefold() not in financials.ACCOUNT_PAYMENT_TYPES]
+
+
 def previous_recipients(cid, location, user):
     with CUSTOMER_DIRECTORY.read(DB) as con:
-        directory = CUSTOMER_DIRECTORY.directory(con)
-        key = customer_accounts.account_key(directory.aliases.get(cid, cid))
-        if key not in directory.profiles:
+        orders = customer_order_history(con, cid, location, user)
+        if orders is None:
             return JSONResponse({"error": "Customer account not found."}, 404)
-        ids = CUSTOMER_DIRECTORY.order_ids(con, key)
-        orders = []
-        # Query only this account's tickets; chunk parameters for older SQLite builds.
-        for offset in range(0, len(ids), 400):
-            chunk = ids[offset:offset + 400]
-            orders.extend(dict(row) for row in con.execute(
-                "SELECT orders.* FROM orders WHERE entity_id IN (" + ",".join("?" for _ in chunk) + ")"
-                " AND (? IS NULL OR coalesce(selling_location_id,1)=?)"
-                " AND NOT coalesce(is_draft,0)"
-                " AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)"
-                " AND NOT " + fsn_orders.rejected_order(), (*chunk, location, location)))
         rows = {}
-        for order in sorted(orders, key=lambda row: (row.get("created_at") or "", row["entity_id"]), reverse=True):
-            if not user.allows("sell", order.get("selling_location_id") or 1):
-                continue
-            if financials.is_cancelled(order.get("status"), order.get("detail_status")):
-                continue
+        for order in orders:
             label = str(order.get("order_type") or "").strip().casefold()
             suffix = str(order.get("channel_suffix") or "").strip().casefold()
             if (not order_intake.needs_recipient(order) or suffix in {"pu", "pu-ha", "taken", "taken-ha"}
@@ -1262,6 +1268,35 @@ async def api_previous_recipients(cid: int, request: Request):
     if redir:
         return redir
     return await run_in_threadpool(previous_recipients, cid, branch_id(), staff.CURRENT.get())
+
+
+def previous_card_messages(cid, location, user):
+    with CUSTOMER_DIRECTORY.read(DB) as con:
+        orders = customer_order_history(con, cid, location, user)
+        if orders is None:
+            return JSONResponse({"error": "Customer account not found."}, 404)
+        messages = {}
+        for order in orders:
+            message = order.get("card_message")
+            if not isinstance(message, str) or not message.strip():
+                continue
+            # Match printed line endings while keeping every space, blank line and letter.
+            message = message.replace("\r\n", "\n").replace("\r", "\n")
+            if message in messages:
+                messages[message]["order_count"] += 1
+                continue
+            messages[message] = {"message": message, "order_count": 1,
+                                 "last_order": order.get("increment_id") or str(order["entity_id"]),
+                                 "last_order_at": order.get("created_at")}
+        return {"rows": list(messages.values())}
+
+
+@app.get("/api/customers/{cid}/previous-card-messages")
+async def api_previous_card_messages(cid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    return await run_in_threadpool(previous_card_messages, cid, branch_id(), staff.CURRENT.get())
 
 
 @app.get("/api/customers")
