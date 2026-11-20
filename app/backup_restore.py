@@ -23,7 +23,7 @@ CATEGORIES = {
     "records": ("Business and staff records",
                 "Orders, customers, payments, reports, deliveries, events, gift cards, timekeeping, locations and archived prints.",
                 """staff_accounts locations registers staff_locations staff_display_preferences customers
-                addresses orders order_items notes payments billing_invoices audit_log seq order_versions
+                addresses orders order_items notes payments billing_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
                 report_daily_sales report_sales report_sales_tax search checkout_requests receipt_dispatches
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts checkout_refunds refunded_order_removals customer_account_links customer_order_links receivable_reviews
@@ -38,7 +38,7 @@ CATEGORIES = {
     "catalog": ("Catalog and shortcuts", "Products, saved addresses, messages and product shortcuts.",
                 "catalog shortcut_addresses shortcut_messages shortcut_products".split()),
     "settings": ("Shop settings", "Checkout and delivery defaults, FSN tokens, payment types and terminal printer profiles.",
-                 "settings payment_types terminal_print_profiles delivery_charge_zip delivery_charge_distance fsn_tokens".split()),
+                 "settings late_fee_policy payment_types terminal_print_profiles delivery_charge_zip delivery_charge_distance fsn_tokens".split()),
     "branding": ("Branding and templates", "Shop logo, contact details, ticket layout, proposal templates and custom archive CSS.",
                  "shop_print_logo proposal_templates".split()),
     "galleries": ("Galleries and images", "Gallery descriptions, ordering and image files.",
@@ -54,6 +54,7 @@ BRANDING_KEYS = set(shop_branding.SETTINGS) | {
 PROTECTED_SETTINGS = {"access_mode"}
 ACCOUNT_COLUMNS = ["id", "username", "name"]
 STAFF_REFERENCES = {
+    "late_fee_assessments": {"waived_by"}, "late_fee_import_waivers": {"staff_id"},
     "time_profile_terms": ("worker",), "time_rates": ("worker",), "time_jobs": ("worker",),
     "time_cards": ("worker",), "time_corrections": ("worker", "reviewed_by"),
     "time_exports": ("actor",), "time_history": ("actor",),

@@ -19,7 +19,7 @@ const tabPermissions = {
   catalog: "catalog", new: "sell", deliveries: "dispatch", pipeline: "events",
   proposals: "events", "event-calendar": "events", ledger: "reports", reports: "reports",
   "ledger-tax": "reports", "ledger-house": "reports", "ledger-receivables": "companyReports",
-  "ledger-review": "companyReports", "ledger-gifts": "admin", billing: "admin",
+  "ledger-review": "companyReports", "late-fees": "companyReports", "ledger-gifts": "admin", billing: "admin",
   "event-galleries": "admin", search: "orders", settings: "admin", "wire-services": "admin",
   "staff-admin": "admin", "delivery-log-admin": "admin",
   "branch-settings": "branch_settings", production: "production", "driver-stops": "drive", "delivery-history": "any",
@@ -492,7 +492,7 @@ async function renderCollection() {
       const canAdjust = permissions("refund_collection") || permissions("write_off");
       account.innerHTML = `<div class="panel-heading"><h2>${esc(name || "Customer account")}</h2>
         <p class="collection-balance">Total due <strong>${money(open_balance)}</strong></p></div>
-        ${late_fees ? `<p class="sub">Includes ${money(late_fees)} in imported late fees. ${money(payable_balance)} can be applied to verified invoices here.</p>` : ""}
+        ${late_fees ? `<p class="sub">Includes ${money(late_fees)} in late fees. ${money(payable_balance)} can be applied to verified invoices here.</p>` : ""}
         ${payable_balance > 0 && permissions("collect") ? `<div class="collection-entry">
           <form id="account-payment" class="bar">
             <label>Payment type <select name="method">${options}</select></label>

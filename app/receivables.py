@@ -222,9 +222,19 @@ class Receivables:
         self.reviews = {}
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='receivable_reviews'").fetchone():
             self.reviews = {row["entity_id"]: dict(row) for row in db.execute("SELECT * FROM receivable_reviews")}
+        self.native_fee_ids = set()
+        self.native_fee_ids.update(eid for eid, row in self.raw_orders.items() if row.get("order_type") == "House Account / Late Fee")
+        self.fee_waivers = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='late_fee_assessments'").fetchone():
+            self.native_fee_ids.update(row[0] for row in db.execute('SELECT fee_entity_id FROM late_fee_assessments'))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='late_fee_import_waivers'").fetchone():
+            self.fee_waivers = {(row[0], row[1]): row[2] for row in db.execute('SELECT customer_id,charge_date,cents FROM late_fee_import_waivers')}
         self.late_fees = defaultdict(list)
         self.late_fee_as_of, fees = late_fee_snapshot(db)
         for customer_id, day, amount in fees:
+            amount = max(amount - self.fee_waivers.get((customer_id, day), 0), 0)
+            if not amount:
+                continue
             key = customer_accounts.account_key(self.accounts.aliases.get(customer_id, customer_id))
             self.late_fees[key].append({
                 "increment_id": "Imported late fee", "business_date": day, "entity_id": None,
@@ -311,7 +321,7 @@ class Receivables:
         name = invoices[0]["name"] if invoices else self.accounts.profiles[key]["name"]
         return {"name": name, "account_key": key,
                 "open_balance": sum(row["open_balance"] for row in invoices) + fees,
-                "open_invoices": len(invoices), "late_fees": fees}
+                "open_invoices": len(invoices), "late_fees": fees + sum(max(row["open_balance"],0) for row in invoices if row["entity_id"] in self.native_fee_ids)}
 
     def open_accounts(self, *, archived_only=False):
         open_invoices = defaultdict(list)
