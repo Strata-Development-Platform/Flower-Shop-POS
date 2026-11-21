@@ -17,6 +17,7 @@ From the server itself, open `http://127.0.0.1:8000/setup/network`. Use the temp
 - [Feature and workflow guide](docs/features.md)
 - [Practice scenarios and sample records](docs/sample-data.md)
 - [Windows printing and supported paper formats](docs/terminal-printing.md)
+- [Agent migration tools and Floranext specifications](migration-tools/README.md)
 
 One installation serves one business with one or more locations. For independent businesses, give each its own installation and database.
 

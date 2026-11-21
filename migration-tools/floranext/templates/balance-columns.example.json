@@ -1,0 +1,8 @@
+{
+  "account_id": "Source Account ID",
+  "customer_id": "Source Customer ID",
+  "due": "Amount Due Including Late Fees",
+  "credit": "Unapplied Credit",
+  "late_fees": "Unpaid Late Fees",
+  "due_basis": "gross_due_including_late_fees"
+}

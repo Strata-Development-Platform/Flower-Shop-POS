@@ -9,6 +9,25 @@ from src.package_clean import MANIFEST, REQUIRED, build
 
 
 class CleanPackageTest(unittest.TestCase):
+    def test_reviewed_migration_specs_and_templates_ship_without_raw_runs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / 'source'
+            extras = {'migration-tools/floranext/migrate.py',
+                      'migration-tools/floranext/specifications/inventory.csv',
+                      'migration-tools/floranext/templates/mapping.json'}
+            for name in REQUIRED | extras | {'migration-tools/floranext/raw/customers.csv'}:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('fictional fixture')
+            (root / MANIFEST).write_text('\n'.join(sorted(REQUIRED | extras)))
+            target = Path(temp) / 'migration-release.zip'
+            build(root, target)
+            with ZipFile(target) as archive:
+                self.assertEqual(set(archive.namelist()), REQUIRED | extras)
+            (root / MANIFEST).write_text('\n'.join(sorted(REQUIRED | extras | {'migration-tools/floranext/raw/customers.csv'})))
+            with self.assertRaisesRegex(ValueError, 'outside the source package'):
+                build(root, Path(temp) / 'bad.zip')
+
     def test_package_requires_scripts_referenced_by_html(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "source"
