@@ -945,8 +945,12 @@ def order_detail(eid):
             "discount,row_total,catalog_price,voided FROM order_items WHERE entity_id=? ORDER BY line_no", (eid,))]
         out["notes"] = [dict(r) for r in con.execute(
             "SELECT ts,kind,text,actor,source FROM notes WHERE entity_id=? ORDER BY source<>'archive',id", (eid,))]
-        out["payments"] = [{**row, "method_label": payment_types.label(con, row["method"])} for row in con.execute(
-            "SELECT method,amount,raw,note,check_number FROM payments WHERE entity_id=? ORDER BY id", (eid,))]
+        if __package__:
+            from . import payment_details
+        else:
+            import payment_details
+        out["payments"] = [payment_details.decorate_payment(con, {**row, "method_label": payment_types.label(con, row["method"])}) for row in con.execute(
+            "SELECT id,method,amount,raw,note,paid_at,check_number FROM payments WHERE entity_id=? ORDER BY id", (eid,))]
         out["checkout_refundable"] = []
         out["removed"] = removed
         out["can_delete"] = bool(user and user.admin and not removed and (

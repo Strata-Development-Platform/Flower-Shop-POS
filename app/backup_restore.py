@@ -27,7 +27,7 @@ CATEGORIES = {
                 report_daily_sales report_sales report_sales_tax search checkout_requests receipt_dispatches
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals customer_account_links customer_order_links receivable_reviews
-                imported_payment_activity imported_payment_snapshot imported_late_fees imported_late_fee_snapshot
+                imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_images proposal_payments
                 proposal_contracts delivery_assignments delivery_log_proof delivery_log_paper fsn_orders fsn_settlements
