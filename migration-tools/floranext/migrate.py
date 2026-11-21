@@ -520,7 +520,6 @@ def export_pos(package, database, confirmed_currency=None):
 
 
 def main(argv=None):
-    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     init = sub.add_parser('init', help='Create a private run package outside the repository')
@@ -547,6 +546,7 @@ def main(argv=None):
             cmd.add_argument('--confirm-frozen-cutoff-copy', action='store_true', required=True)
             cmd.add_argument('--confirm-target-currency', required=True)
     args = parser.parse_args(argv)
+    previous_mask = os.umask(0o077)
     try:
         if getattr(args, 'output', None) is not None:
             private_output(args.output)
@@ -575,6 +575,8 @@ def main(argv=None):
         print('Migration command stopped. Input, identity, coverage, policy or integrity validation failed. '
               'Check the documented contract and rerun against private files; no production changes were made.', file=sys.stderr)
         return 1
+    finally:
+        os.umask(previous_mask)
 
 
 if __name__ == '__main__':

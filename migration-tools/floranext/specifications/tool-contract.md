@@ -24,6 +24,8 @@ A target snapshot has schema_version, tenant_id, source_instance_key, currency, 
 
 ## Reconciliation and archive
 
+The current POS adapter supports two-decimal currencies only and requires `--confirm-target-currency` to match the business currency. Stored nonempty order currencies must agree. Missing stored currency requires an actual operator-confirmed business currency; the tool does not infer it from the source report. Other currency precisions need a separate target adapter.
+
 `reconcile` requires identical tenant, instance, cutoff, currency and precision. Identity uses an explicit one-to-one mapping or unambiguous imported-source customer IDs, never names/amounts. It compares due, credit, net and available fees separately. Extra/missing accounts fail even at zero; offsetting errors cannot pass. Reports bind source-manifest and target-snapshot digests and contain all accounts, totals and exception rows. No production data is changed.
 
 `stage` creates only a new preservation SQLite archive. Original bytes, full source rows, manifest and opening-balance evidence are retained. It validates integrity, refuses existing outputs and publishes atomically. It does not build an operational POS database, import customers/orders into production, post opening balances or replay payment events. Source validation/staging cannot establish that a live migration succeeded.
