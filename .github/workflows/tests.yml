@@ -36,6 +36,8 @@ jobs:
           node --test tests/test_account_collection.js
           node --test tests/test_statement_invoice_option.js
           node --check app/static/workspaces.js
+          node --check app/static/login.js
+          node --test tests/test_login_theme_updates.js
           node --check app/static/fsn-orders.js
           node --check app/static/wire-out.js
           node --test tests/test_workspace_navigation.js

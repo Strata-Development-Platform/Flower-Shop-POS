@@ -41,9 +41,11 @@ if __package__:
     from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
+    from . import login_themes
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api
 else:
     import auth_throttle
+    import login_themes
     import backup_api
     import payment_repair_api
     import backup_restore
@@ -163,7 +165,7 @@ CHECKOUT_SETTINGS = {
     "credit_card_fee_enabled": ("0", "Charge a credit-card fee", "bool"),
     "credit_card_fee_rate": ("0.00", "Credit-card fee (%)", "percent"),
 }
-SETTING_DEFAULTS = {**CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ticket.SETTINGS,
+SETTING_DEFAULTS = {**login_themes.SETTINGS, **CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ticket.SETTINGS,
                     **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS,
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
                     fsn.SETTING: ("0", "Enable Flower Shop Network", "bool"),
@@ -385,25 +387,7 @@ def with_credits(page):
     return page.replace("<!-- site-credits -->", CREDITS_FOOTER)
 
 
-LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Flower Shop POS</title>
-<link rel="stylesheet" href="/static/credits-footer.css">
-<style>
-*{box-sizing:border-box}
-body{font-family:system-ui,sans-serif;background:#15171c;color:#dde0e6;display:flex;
-flex-direction:column;min-height:100vh;margin:0;--credits-background:#15171c;--credits-border:#3a3f4b;
---credits-text:#b6bdc7;--credits-name:#eef0f4;--credits-link:#9bd8ba}
-.auth-main{flex:1;display:grid;place-items:center;padding:1rem}
-form{background:#1e2128;padding:clamp(1rem,5vw,2.5rem);border-radius:12px;
-box-shadow:0 8px 30px #0008;display:grid;gap:1rem;width:min(100%,26rem);min-width:0}
-h1{font-size:1.1rem;margin:0}label{display:grid;gap:.3rem;min-width:0}
-input{width:100%;min-width:0;background:#15171c;color:inherit;border:1px solid #3a3f4b;border-radius:8px;padding:.6rem;font-size:1rem}
-button{background:#3d7a5f;color:#fff;border:0;border-radius:8px;padding:.6rem;font-size:1rem;cursor:pointer}
-.err{color:#ff8080;font-size:.85rem;min-height:1em}</style></head><body><main class="auth-main">
-<form method="post" action="/login"><h1>Flower Shop POS</h1>
-<label>Username or email <input name="username" autocomplete="username" autocapitalize="none" maxlength="254" autofocus required></label>
-<label>Password <input type="password" name="password" autocomplete="current-password" required></label><div class="err">%%ERR%%</div>
-<button>Sign in</button></form></main><!-- site-credits --></body></html>"""
+LOGIN_PAGE = (APP / 'templates' / 'login.html').read_text(encoding='utf-8')
 
 def sweep_terminal_print_jobs():
     try:
@@ -630,22 +614,43 @@ async def network_setup_save(request: Request):
     return RedirectResponse("/login", 303)
 
 
-def account_page(page, error="", status=200):
-    return HTMLResponse(with_credits(page.replace("%%ERR%%", esc(error))), status,
-                        headers={"Content-Security-Policy": "frame-ancestors 'none'; form-action 'self'"})
+def login_appearance(preview=None):
+    with closing(get_db()) as con:
+        settings = read_settings(con)
+        zone = staff.location_time_zone(con, 1)
+    return login_themes.appearance(settings, zone=zone, preview=preview)
+
+
+def account_page(page, error="", status=200, *, preview=None):
+    theme = login_appearance(preview)
+    page = page.replace("%%ERR%%", esc(error)).replace("%%LOGIN_THEME%%", theme['theme']).replace(
+        "%%LOGIN_BACKGROUND%%", theme['background']).replace("%%LOGIN_LABEL%%", esc(theme['label']))
+    if isinstance(preview, str) and preview in login_themes.THEMES:
+        page = page.replace('data-theme-preview="false"', 'data-theme-preview="true"')
+    return HTMLResponse(with_credits(page), status,
+                        headers={"Content-Security-Policy": "frame-ancestors 'none'; default-src 'none'; "
+                                 "style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; "
+                                 "form-action 'self'; base-uri 'none'; object-src 'none'"})
+
+
+@app.get("/api/login-theme")
+async def public_login_theme():
+    # Public by design: this returns only a built-in appearance identifier and asset.
+    return await run_in_threadpool(login_appearance)
 
 
 @app.get("/login")
 async def login_form(request: Request):
     user = staff.CURRENT.get()
-    if user:
+    preview = request.query_params.get("theme")
+    if user and not (user.admin and preview in login_themes.THEMES):
         return RedirectResponse(PASSWORD_CHANGE_PATH if user.must_change_password else "/", 303)
     if DEMO_MODE:
         return account_page(LOGIN_PAGE[:LOGIN_PAGE.index('<form method="post"')] +
                             '<form method="post" action="/demo/start"><h1>Flower Shop POS Demo</h1>'
                             '<p>Explore fictional orders, customers, and reports in this read-only demo.</p>'
                             '<button>Open demo</button></form></main></body></html>')
-    return account_page(LOGIN_PAGE)
+    return account_page(LOGIN_PAGE, preview=request.query_params.get("theme"))
 
 
 def verify_staff_credentials(identifier, password):
@@ -2463,6 +2468,8 @@ async def api_settings_get(request: Request):
         rows[key] = {"key": key, "value": value, "label": label, "kind": kind}
         if key in order_ticket.SETTINGS:
             rows[key].update(order_ticket.setting_controls(key))
+        if key in login_themes.OPTIONS:
+            rows[key].update(options=login_themes.OPTIONS[key])
     mode = request.state.access_mode
     rows[network_access.KEY].update(value=mode, options=network_access.OPTIONS)
     rows["smtp_security"].update(options=smtp_relay.SECURITY, standard_ports=smtp_relay.STANDARD_PORTS,
@@ -2523,7 +2530,8 @@ async def api_settings_set(request: Request):
                 receipt_printing.configuration(settings)
             for keys, validate in ((order_ticket.SETTINGS, order_ticket.validate_settings),
                                    (smtp_relay.SETTINGS, smtp_relay.validated_settings),
-                                   (delivery_routing.SETTINGS, delivery_routing.preferences)):
+                                   (delivery_routing.SETTINGS, delivery_routing.preferences),
+                                   (login_themes.SETTINGS, login_themes.validated_settings)):
                 if keys.keys() & body.keys():
                     body.update({key: value for key, value in validate(settings).items() if key in body})
             if delivery_routing.enabled(settings) and body.keys() & (delivery_routing.SETTINGS.keys() | {"shop_addr1", "shop_addr2"}):

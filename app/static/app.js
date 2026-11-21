@@ -4734,8 +4734,9 @@ async function renderProposalTemplateSettings(selected = "event") {
     section.textContent = "Could not load event contract templates.";
   }
 }
+const loginThemeSettingKeys = ["login_theme", "login_theme_hemisphere", "login_theme_holidays"];
 const SETTINGS_PANELS = [
-  ["shop", "Shop"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["printing", "Printing"], ["delivery", "Delivery"],
+  ["shop", "Shop"], ["login", "Login screen"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["printing", "Printing"], ["delivery", "Delivery"],
   ["proposals", "Proposals"], ["connections", "Network & email"], ["reference", "Reference data"],
   ["backup", "Backup & restore"],
   ["payment-repairs", "Payment repairs"],
@@ -4935,7 +4936,7 @@ async function renderSettings() {
   if (state.tab !== "settings") return;
   const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
-  const sectionKeys = new Set([...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
+  const sectionKeys = new Set([...loginThemeSettingKeys, ...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
     ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "fsn_enabled", "fsn_environment",
     "fsn_alert_enabled", "fsn_alert_sound", "fsn_alert_volume", "fsn_live_wire_out"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
@@ -5024,6 +5025,15 @@ async function renderSettings() {
       <p class="sub">PNG, JPEG, or WebP up to 512 KB.</p></section>
     <section><h3>Shop settings</h3>${shopRows.map(settingField).join("")}
       <div class="bar"><button data-save-settings>Save shop settings</button></div></section></div>
+    <div id="settings-login" data-settings-panel="login" hidden>
+    <section><h3>Login screen appearance</h3>${fields(loginThemeSettingKeys)}
+      <p class="sub">Automatic rotation uses the main shop's local date. Holiday themes take priority over the season. Choose a fixed theme to keep it throughout the year, or Seasons only to skip US holidays.</p>
+      <p class="sub">Valentine's Day: February 1–14. Mother's Day: the two weeks before the second Sunday in May, through that Sunday. Thanksgiving: November 1 through the fourth Thursday. Christmas: the following day through December 31.</p>
+      <div class="bar"><button data-save-settings>Save login appearance</button></div>
+      <h4>Preview the themes</h4><p class="sub">Previews open separately and do not change your saved theme.</p>
+      <div class="login-theme-previews">${(byKey.login_theme?.options || []).filter(([key]) => key !== "auto").map(([key,label]) =>
+        `<a href="/login?theme=${encodeURIComponent(key)}" target="_blank" rel="noopener"><img loading="lazy" alt="" src="${key === "workshop" ? "/static/warm-florist-workshop.webp" : "/static/login-themes/" + encodeURIComponent(key) + ".webp"}"><span>${esc(label)}</span></a>`).join("")}</div>
+    </section></div>
     <div id="settings-connections" data-settings-panel="connections" hidden>
     <section><h3>Network access</h3>${fields(["access_mode"])}
       <p class="sub" id="invoice-links-policy">Future invoice payment links ${invoiceLinksAllowed ? "require this HTTPS mode" : "are blocked in local-network mode"}.</p>
