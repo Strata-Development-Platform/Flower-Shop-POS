@@ -318,6 +318,14 @@ def restore_rows(db, archive, entry, details, staff_ids):
     columns = [column for column in input_columns if table != "pos_users" or column != "timeclock_pincode"]
     expected = table_columns(db, table)
     if set(columns) != set(expected):
+        # Early archive imports had a reference-only gift-card table. An empty
+        # one has no financial data to migrate; validate the member rather than
+        # blocking an otherwise compatible records backup. Nonempty legacy
+        # cards still require an explicit migration, never invented balances.
+        if (table == "gift_cards" and details["rows"] == 0
+                and set(columns) == {"id", "name", "description", "status", "created_at"}):
+            list(rows_from(archive, entry, details))
+            return
         raise BackupError(f"The {table.replace('_', ' ')} table differs from this POS version.")
     names = ",".join(map(quoted, columns))
     params = ",".join("?" for _ in columns)

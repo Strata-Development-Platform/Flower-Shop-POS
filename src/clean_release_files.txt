@@ -97,6 +97,7 @@ docs/clean-install.md
 docs/features.md
 docs/fsn-capabilities.md
 docs/payroll.md
+docs/payment-detail-repair.md
 docs/sample-data.md
 docs/terminal-printing.md
 install.py
@@ -111,6 +112,7 @@ src/import_receivable_balances.py
 src/import_verified_invoice_tax.py
 src/init_clean.py
 src/package_clean.py
+src/preview_payment_details.py
 src/sample_data.py
 src/schema.sql
 src/schema_proposals.sql
