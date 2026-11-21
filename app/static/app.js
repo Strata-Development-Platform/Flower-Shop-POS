@@ -3585,16 +3585,7 @@ function bindAccountLookup(search, results, select, excludeId = null, clearOnSel
 
 /* ---------- vendor billing ---------- */
 async function renderBilling() {
-  const rows = await jget("/api/billing");
-  if (state.tab !== "billing") return;
-  $("#view").innerHTML = `<section><h2>Imported vendor invoices</h2>
-    <p class="sub">Service charges billed to the shop.</p>
-    ${financeTable(rows, [
-      ["number", "Invoice"], ["date", "Date", "date"], ["description", "Description"], ["status", "Status"],
-      ["total", "Invoice total", "money"], ["amount_paid", "Paid", "money"],
-      ["credits_applied", "Credits", "money"], ["amount_refunded", "Refunded", "money"],
-      ["amount_remaining", "Remaining", "money"], ["flags", "Review", "flags"],
-    ])}</section>`;
+  return renderVendorBilling();
 }
 
 /* ---------- catalog ---------- */

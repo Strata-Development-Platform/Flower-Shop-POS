@@ -3,14 +3,58 @@ from collections import Counter, defaultdict
 from datetime import date, datetime
 
 if __package__:
-    from . import financials, location_api, payment_types, receivables
+    from . import financials, location_api, payment_types, payment_type_report, receivables
 else:
-    import financials, location_api, payment_types, receivables
+    import financials, location_api, payment_types, payment_type_report, receivables
 
-REPORTS = {"pos-summary", "refunds-voids", "ar-aging"}
+REPORTS = {"pos-summary", "refunds-voids", "ar-aging", "recorded-activity"}
+
+
+def recorded_activity(db, ledger, params, location):
+    start, end = financials.date_bounds(params)
+    raw = {row["entity_id"]: row for row in ledger.raw_orders}
+    rows = []
+    for row in location_api.collection_activity(db, location):
+        if not financials.within(row["business_date"], start, end):
+            continue
+        order = raw.get(row["entity_id"], {})
+        entry = ledger.entries.get(row["entity_id"])
+        if entry and entry["currency"] != "USD":
+            continue
+        if row["activity"] == "Checkout payment" and (order.get("is_draft") or order.get("payment_method") == "fsn-provider"
+                or payment_types.tender_code(row["method"]) == payment_types.HOUSE
+                or order.get("order_type") == "Subscription / Standing Order" and row["method"] == "recorded"):
+            continue
+        rows.append({**row, "amount_cents": row["cents"] + row["fee_cents"] + row["fee_tax_cents"]})
+    for day, reference, method, activity, bucket, amount, check in payment_type_report.proposal_activity(db, start, end, location, recorded_only=True):
+        if payment_types.identity(method)[0] == payment_types.HOUSE:
+            continue
+        rows.append({"business_date": day, "increment_id": reference, "entity_id": None,
+                     "method": method, "activity": activity, "amount_cents": amount, "check_number": check,
+                     "fee_cents": 0, "fee_tax_cents": 0})
+    totals = Counter()
+    by_method = defaultdict(Counter)
+    for row in rows:
+        amount = row["amount_cents"]
+        method = payment_types.tender_code(row["method"])
+        label = payment_types.label(db, row["method"])
+        bucket = "store_credit_used" if method == "store_credit" else "payments" if amount >= 0 else "refunds"
+        value = -amount if bucket == "refunds" else amount
+        totals[bucket] += value
+        by_method[label][bucket] += value
+        row.update(method_label=label, amount=amount / 100)
+    totals["net_payments"] = totals["payments"] - totals["refunds"]
+    rows.sort(key=lambda r: (r["business_date"] or "", r.get("collected_at") or "", str(r["increment_id"])), reverse=True)
+    return {**financials.page_rows(rows, params), "from": start, "to": end,
+            "basis": "Payments use the date money was collected or returned in shop time, including collections on older invoices, proposal payments and funds retained as store credit. Store-credit redemption is shown separately from new money received. Invoice-date sales and tax remain separate.",
+            "totals": {key: totals[key] / 100 for key in ("payments", "refunds", "net_payments", "store_credit_used")},
+            "by_method": [{"method_label": label, **{key: values[key] / 100 for key in ("payments", "refunds", "store_credit_used")},
+                           "net_payments": (values["payments"] - values["refunds"]) / 100} for label, values in sorted(by_method.items())]}
 
 
 def report(db, ledger, name, params, location):
+    if name == "recorded-activity":
+        return recorded_activity(db, ledger, params, location)
     start, end = financials.date_bounds(params)
     selected = [entry for entry in ledger.selection(start, end)
                 if location is None or entry["selling_location_id"] == location]
