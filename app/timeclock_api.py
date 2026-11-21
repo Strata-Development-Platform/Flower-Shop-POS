@@ -12,13 +12,14 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from . import staff, timeclock as tc
-    from . import timeclock_sheet as sheet, timeclock_grid
+    from . import timeclock_sheet as sheet, timeclock_grid, timeclock_review
     from .request_payloads import json_object
 else:
     import staff
     import timeclock as tc
     import timeclock_sheet as sheet
     import timeclock_grid
+    import timeclock_review
     from request_payloads import json_object
 
 MAX_ATTEMPTS = 8
@@ -285,7 +286,10 @@ def apply_correction(db, actor, worker, location, changes, now, card=None):
     return result["id"]
 
 
-def dashboard(db, user, filters, now):
+def dashboard(db, user, filters, now, *, weekly=False):
+    if weekly:
+        # Comparison totals always include all punches, not an approval-status subset.
+        filters = {key: value for key, value in filters.items() if key not in ('period', 'review')}
     locations = managing_locations(db, user)
     if not locations:
         raise tc.TimeError("You do not have permission to view the Timeclock Dashboard.", 403)
@@ -319,6 +323,8 @@ def dashboard(db, user, filters, now):
         FROM time_periods p WHERE p.schedule=? ORDER BY p.start_day DESC""", (sid,)) if sid else []
     tz = schedule["zone"] if schedule else staff.location_settings(db, selection).get("timeclock_zone", "UTC")
     display_zone = staff.location_time_zone(db, selection if type(selection) is int else user.location)
+    if weekly and schedule is None:
+        tz = display_zone
     today = tc.local_time(now, tz).date()
     today_text = today.isoformat()
     suggestions = tc.previews(schedule, None, now) if schedule else []
@@ -331,9 +337,17 @@ def dashboard(db, user, filters, now):
                                                              "end_day": today_text})
     first = tc.day(filters.get("from") or defaults["start_day"])
     last = tc.day(filters.get("through") or defaults["end_day"])
+    if weekly:
+        first = timeclock_review.monday(tc.day(filters.get("week") or filters.get("from") or today_text))
+        last = first + timedelta(days=6)
+        if first > timeclock_review.monday(today):
+            raise tc.TimeError("Choose the current week or an earlier week.")
     if not 0 <= (last - first).days <= 366:
         raise tc.TimeError("Choose a date range up to one year.")
     start, end = tc.midnight(first, tz), tc.midnight(last + timedelta(days=1), tz)
+    if weekly:
+        workers = [{**item, **{key: value for key, value in profile(db, item['worker'], min(end - 1, now)).items()
+                               if key in ('relationship', 'schedule')}} for item in workers]
     cards = tc.rows(db, f"""SELECT c.*,a.name,l.name AS location_name FROM time_cards c
         JOIN staff_accounts a ON a.id=c.worker JOIN locations l ON l.id=c.location
         WHERE c.location IN ({marks}) AND c.started<? AND (c.ended IS NULL OR c.ended>?)
@@ -363,10 +377,14 @@ def dashboard(db, user, filters, now):
         tc.integer(worker, "worker")
     if relationship not in (None, "", "employee", "contractor"):
         raise tc.TimeError("Choose a worker type.")
+    worker_types = {item['worker']: item['relationship'] for item in workers}
     def matches(item):
-        return (not worker or item["worker"] == worker) and (not relationship or item.get("relationship") == relationship)
+        kind = worker_types.get(item['worker']) if weekly else item.get('relationship')
+        return (not worker or item["worker"] == worker) and (not relationship or kind == relationship)
     related = {item["worker"] for item in workers if matches(item) and (sid is None or item["schedule"] == sid)}
-    cards = [card_view(db, item, now, start, end) for item in cards if matches(item)]
+    cards = [card_view(db, item, now, start, end, clip=weekly) for item in cards if matches(item)]
+    if weekly:
+        related.update(item['worker'] for item in cards)
     reviews = filters.get("review")
     if reviews == "pending":
         cards = [item for item in cards if not item["is_approved"]]
@@ -389,9 +407,16 @@ def dashboard(db, user, filters, now):
         item["display_zone"] = staff.location_time_zone(db, item["location"]) if item.get("location") else display_zone
     grid = timeclock_grid.grids(cards, first.isoformat(), last.isoformat(), tz, now, start, end,
                                [item for item in workers if item["worker"] in related])
+    comparison = timeclock_review.summaries(db, [item for item in workers if item['worker'] in related],
+        first.isoformat(), last.isoformat(), tz, now, locations=allowed, schedule=sid) if weekly else []
     return {"now": now, "zone": tz, "display_zone": display_zone, "locale": schedule["locale"] if schedule else None,
             "weekly_grid": timeclock_grid.render(grid),
-            "current_week": (tc.workweek(schedule, now) if schedule else today - timedelta(days=today.weekday())).isoformat(),
+            "week_totals": comparison,
+            "comparison_html": timeclock_review.render(comparison, first.isoformat(), last.isoformat(), scoped=True) if weekly else '',
+            "current_week": timeclock_review.monday(today).isoformat(),
+            "today": today_text,
+            "previous_week": (first - timedelta(days=7)).isoformat(),
+            "next_week": (first + timedelta(days=7)).isoformat() if first + timedelta(days=7) <= today else None,
             "location": selection, "locations": locations, "workers": workers,
             "schedules": schedules, "schedule": sid, "periods": periods, "period": period,
             "from": first.isoformat(), "through": last.isoformat(), "previews": suggestions,
@@ -576,9 +601,9 @@ def my_time(db, user, now, query):
         historical = profile(db, user.id, focus)
         schedule = tc.get_schedule(db, historical["schedule"])
         focus = min(now, tc.midnight(requested + timedelta(days=1), schedule["zone"]) - 1)
-    first = tc.workweek(schedule, focus)
+    first = timeclock_review.monday(tc.local_time(focus, schedule['zone']).date())
     next_week = first + timedelta(days=7)
-    start, end = tc.week_boundary(schedule, first), tc.week_boundary(schedule, next_week)
+    start, end = tc.midnight(first, schedule['zone']), tc.midnight(next_week, schedule['zone'])
     last = tc.local_time(end - 1, schedule["zone"]).date()
     cards = [card_view(db, c, now, start, end, clip=True)
              for c in sheet.timecards(db, user.id, start, min(end, now))]
@@ -599,11 +624,14 @@ def my_time(db, user, now, query):
         (SELECT started FROM time_cards WHERE worker=? UNION ALL SELECT started FROM time_corrections WHERE worker=?)""",
                           (user.id, user.id)).fetchone()[0]
     week = {"start_day": first.isoformat(), "end_day": last.isoformat(),
-            "cutoff": end if schedule["week_time"] != "00:00" else None,
+            "cutoff": None,
             "previous": (first - timedelta(days=7)).isoformat() if earliest is not None and earliest < start else None,
             "next": next_week.isoformat() if end <= now else None,
             **{key: sum(card[key] for card in cards) for key in ("worked", "paid", "paid_break", "unpaid_break")}}
     selected_range = week
+    comparison = timeclock_review.summaries(db,
+        [{'worker': user.id, 'name': p['name'], 'schedule': schedule['id']}],
+        first.isoformat(), last.isoformat(), schedule['zone'], now)
     if mode == "period":
         today = tc.local_time(now, schedule["zone"]).date()
         day = tc.local_time(focus, schedule["zone"]).date()
@@ -642,12 +670,14 @@ def my_time(db, user, now, query):
                           (user.id, end, start, schedule["id"] if mode == "period" else None, (page - 1) * 25))
     for item in corrections:
         item["display_zone"] = staff.location_time_zone(db, item.pop("location"))
-    grid_first = tc.local_time(start, schedule["zone"]).date().isoformat()
-    grid_last = tc.local_time(end - 1, schedule["zone"]).date().isoformat()
+    grid_first = timeclock_review.monday(tc.local_time(start, schedule['zone']).date()).isoformat()
+    grid_last = (timeclock_review.monday(tc.local_time(end - 1, schedule['zone']).date()) + timedelta(days=6)).isoformat()
     grid = timeclock_grid.grids(cards, grid_first, grid_last, schedule["zone"], now, start, end,
                                [{"worker": user.id, "name": p["name"]}])
     return {"worker": p["name"], "relationship": p["relationship"], "locations": locations, "active": active,
             "weekly_grid": timeclock_grid.render(grid),
+            "week_totals": comparison,
+            "comparison_html": timeclock_review.render(comparison, first.isoformat(), last.isoformat()),
             "display_zone": staff.location_time_zone(db, active),
             "now": now, "zone": schedule["zone"], "locale": schedule["locale"], "schedule": schedule["id"],
             "week": week, "range": selected_range, "view": mode,
@@ -729,7 +759,7 @@ def dispatch(pos, operation, method, data, user, token, client):
                     cards = [card_view(db, card, now, start, end, clip=True)
                              for card in sheet.timecards(db, user.id, start, min(end, now), schedule["id"])]
                 return HTMLResponse(sheet.print_sheet(result, cards), headers={"Cache-Control": "private, no-store"})
-            if operation == "dashboard":
+            if operation in ("dashboard", "weekly", "weekly-print"):
                 for key in ("schedule", "period", "worker", "location"):
                     if data.get(key) and data[key] != "all":
                         try:
@@ -738,7 +768,10 @@ def dispatch(pos, operation, method, data, user, token, client):
                             raise tc.TimeError(f"Choose a valid {key}.") from None
                     elif data.get(key) != "all":
                         data.pop(key, None)
-                return dashboard(db, user, data, now)
+                result = dashboard(db, user, data, now, weekly=operation != 'dashboard')
+                if operation == 'weekly-print':
+                    return HTMLResponse(timeclock_review.printable(result), headers={"Cache-Control": "private, no-store"})
+                return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
             if operation == "history":
                 try:
                     card = get_card(db, int(data.get("card", "")))

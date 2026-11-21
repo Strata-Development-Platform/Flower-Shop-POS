@@ -560,3 +560,8 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .sheet-shift p{margin:.25rem 0}.sheet-bar{display:flex;height:10px;border:1px solid #647f73;border-radius:3px;overflow:hidden;margin:.5rem 0}.sheet-work{background:#258064}.sheet-paid{background:#d9a52a}.sheet-unpaid{background:#a36bbc}
 .sheet-break{border-left:3px solid #d9a52a;padding-left:.35rem}.sheet-break.unpaid{border-color:#a36bbc}.sheet-muted{font-size:.8rem;color:#52675d}.sheet-open{font-weight:700}.sheet-legend{display:flex;gap:1rem;flex-wrap:wrap;font-size:.9rem}.sheet-legend span:before{content:'';display:inline-block;width:.8rem;height:.8rem;margin-right:.3rem;background:#258064}.sheet-legend .paid:before{background:#d9a52a}.sheet-legend .unpaid:before{background:#a36bbc}
 @media print{.timesheet-scroll{overflow:visible}.timesheet-grid{min-width:0;font-size:8pt}.timesheet-grid th,.timesheet-grid td{padding:.25rem}.timesheet-grid .sheet-person{width:12%}.sheet-shift{font-size:8pt;padding:.25rem;break-inside:avoid}.sheet-bar{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
+
+/* Weekly timeclock comparison totals */
+.time-comparison th,.time-comparison td{vertical-align:top}
+.time-comparison .time-period-total+.time-period-total{border-top:1px solid var(--line);margin-top:.6rem;padding-top:.6rem}
+.time-comparison .time-period-total div{margin:.25rem 0}

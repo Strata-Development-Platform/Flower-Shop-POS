@@ -98,6 +98,7 @@ app/timeclock.py
 app/timeclock_api.py
 app/timeclock_sheet.py
 app/timeclock_grid.py
+app/timeclock_review.py
 app/wire_ledger.py
 app/wire_out.py
 docs/clean-install.md

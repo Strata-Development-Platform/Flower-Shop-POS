@@ -18,6 +18,13 @@ STYLE = """
 """
 
 
+def duration_label(seconds):
+    hours, rest = divmod(int(seconds), 3600)
+    minutes, seconds_part = divmod(rest, 60)
+    clock = f'{hours}:{minutes:02d}' + (f':{seconds_part:02d}' if seconds_part else '')
+    return f'{clock} ({seconds / 3600:.2f} h)'
+
+
 def grids(cards, first, last, zone, now, start, end, workers=()):
     """Clip visual slices to actual instants, including DST, overnight and open shifts."""
     first, last = tc.day(first), tc.day(last)
@@ -75,7 +82,7 @@ def grids(cards, first, last, zone, now, start, end, workers=()):
 
 def render(weeks):
     e = lambda value: escape(str(value))
-    hours = lambda seconds: f'{seconds / 3600:.2f} h'
+    hours = duration_label
     html = '<div class="sheet-legend" aria-label="Timesheet legend"><span>Working</span><span class="paid">Paid break</span><span class="unpaid">Unpaid break</span></div>'
     for week in weeks:
         clock = lambda seconds: tc.local_time(seconds, week['zone']).strftime('%I:%M %p %Z').lstrip('0')
