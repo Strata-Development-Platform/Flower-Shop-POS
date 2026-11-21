@@ -1,0 +1,82 @@
+const assert = require('node:assert/strict');
+const {readFileSync} = require('node:fs');
+const vm = require('node:vm');
+const test = require('node:test');
+const source = readFileSync('app/static/retail-register.js','utf8');
+class Element {
+  constructor(){this.value='';this.hidden=false;this.disabled=false;this.checked=false;this.children=[];this.dataset={};this.classList={toggle(){}};}
+  replaceChildren(...children){this.children=children;}
+  append(...children){this.children.push(...children);}
+  setAttribute(){}
+  focus(){}
+}
+function harness(fetch) {
+  const elements=new Map(); const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
+  el('payment-method').value='cash'; el('fulfillment-date').value='2026-11-21';el('pickup-time').value='12:00';
+  const document={getElementById:el,querySelector:()=>({value:'pickup'}),querySelectorAll:()=>[],createElement:()=>new Element()};
+  const context=vm.createContext({document,window:{addEventListener(){}},location:{origin:'https://pos.example.test'},Intl,crypto:require('node:crypto').webcrypto,fetch,setTimeout:()=>1,clearTimeout(){}});
+  const instrumented=source.replace('  boot();',`  window.testRegister={checkout,refreshQuote,changed,setPendingScans(value){pendingScans=value;lock();},init(){context={location:1,register:1,can_discount:true,can_collect:true};items=[{name:'Flowers',qty:'1',price:'10',discount:'0'}];quote={base_total:'10.70',credit_total:'11.04',delivery_pending:false};},state(){return {busy,frozen,completed,quote,revision};}};`);
+  vm.runInContext(instrumented,context);context.window.testRegister.init();
+  return {app:context.window.testRegister,el};
+}
+const response=(data,status=200)=>({ok:status<400,status,redirected:false,json:async()=>data});
+const saved={ok:true,entity_id:10,increment_id:'501-PU',receipt_url:'/print/10/receipt',grand_total:10.7,change:'0.00'};
+
+test('an unknown save result freezes the sale and retries exactly the same checkout key and payload', async()=>{
+  const calls=[];let fail=true;
+  const {app,el}=harness(async(url,options)=>{calls.push({url,body:options.body});if(fail){fail=false;throw new TypeError('Network response lost');}return response(saved);});
+  await app.checkout();assert.equal(app.state().completed,false);assert.ok(app.state().frozen);
+  assert.equal(el('register-entry').disabled,true);assert.equal(el('clear-sale').disabled,true);
+  assert.equal(el('complete-sale').textContent,'Retry same sale');
+  // Even if a field is changed outside normal disabled controls, retries reuse the frozen payload.
+  el('cash-given').value='999';await app.checkout();
+  assert.equal(calls.length,2);assert.equal(calls[0].body,calls[1].body);
+  assert.equal(app.state().completed,true);assert.equal(el('sale-result').hidden,false);
+  await app.checkout();assert.equal(calls.length,2);
+});
+
+test('concurrent completion taps cannot submit a second sale',async()=>{
+  let resolve;let calls=0;const {app}=harness(async()=>{calls++;await new Promise(r=>resolve=r);return response(saved);});
+  const first=app.checkout();await app.checkout();assert.equal(calls,1);resolve();await first;
+});
+
+test('explicit validation failures unlock the sale and retain the actionable error',async()=>{
+  const {app,el}=harness(async()=>response({error:'A manager must approve discounts.'},403));
+  await app.checkout();assert.equal(app.state().frozen,null);assert.equal(el('register-entry').disabled,false);
+  assert.match(el('register-status').textContent,/manager must approve/);assert.equal(el('complete-sale').disabled,true);
+});
+
+test('credit and house charges require terminal confirmation or a selected account',async()=>{
+  let calls=0;const {app,el}=harness(async()=>{calls++;return response(saved);});
+  el('payment-method').value='credit_card';await app.checkout();assert.equal(calls,0);assert.match(el('register-status').textContent,/terminal/);
+  el('payment-method').value='house_account';await app.checkout();assert.equal(calls,0);assert.match(el('register-status').textContent,/registered customer/);
+  el('payment-method').value='credit_card';el('card-confirmed').checked=true;await app.checkout();assert.equal(calls,1);
+});
+
+test('late pricing responses cannot restore stale checkout totals',async()=>{
+  let resolve;const {app,el}=harness(async()=>{await new Promise(r=>resolve=r);return response({base_total:'999',credit_total:'999',line_totals:{},delivery_pending:false});});
+  app.changed();const version=app.state().revision;const pending=app.refreshQuote(version);
+  app.changed();resolve();await pending;
+  assert.equal(app.state().quote,null);assert.equal(el('receipt-total').textContent,'—');assert.equal(el('complete-sale').disabled,true);
+});
+
+test('wire-out and collection handoffs accept messages only from the same-origin parent',async()=>{
+  const listeners={}, posts=[], fields=new Map();let tab,shows=0,draws=0;
+  const get=selector=>{if(!fields.has(selector))fields.set(selector,{value:'',options:[],classList:{add(){}},dispatchEvent(){}});return fields.get(selector);};
+  const parent={postMessage:msg=>posts.push(msg)};
+  const context=vm.createContext({URLSearchParams,location:{origin:'https://pos.test',search:'?register-workflow=wire-out&register-location=1&register-terminal=1'},window:{parent,addEventListener:(name,fn)=>listeners[name]=fn},activeStaff:{location:1,register:1,staff_id:1},mayOpen:()=>true,$:get,document:{body:{classList:{add(){}}}},show:async value=>{tab=value;shows++;},Event:class{},formItems:[],cust:null,drawItems:()=>draws++,fillIntakeAddress(){},savedIntakeAddress:x=>x,fillDeliveryLocation(){},taxPreview(){},fillSenderFromBuyer(){},showSelectedCustomer(){}});
+  vm.runInContext(readFileSync('app/static/retail-workflow.js','utf8'),context);await context.startRetailEmbeddedWorkflow();
+  assert.equal(tab,'new');assert.equal(get('#f-fulfillment').value,'Wire Out');assert.equal(posts[0].type,'retail-workflow-ready');
+  const data={type:'retail-workflow-fill',mode:'wire-out',draft:{items:[{name:'Safe item',qty:1,price:5}],sender:{},recipient:{},delivery_date:'2026-11-21'}};
+  await listeners.message({origin:'https://evil.test',source:parent,data});assert.equal(draws,0);
+  await listeners.message({origin:'https://pos.test',source:{},data});assert.equal(draws,0);
+  await listeners.message({origin:'https://pos.test',source:parent,data});assert.equal(draws,1);assert.equal(context.formItems[0].name,'Safe item');
+});
+
+
+test('checkout waits for all scanned SKU lookups to finish',async()=>{
+  let calls=0;const {app,el}=harness(async()=>{calls++;return response(saved);});
+  app.setPendingScans(2);assert.equal(el('complete-sale').disabled,true);await app.checkout();assert.equal(calls,0);
+  app.setPendingScans(1);await app.checkout();assert.equal(calls,0);
+  app.setPendingScans(0);assert.equal(el('complete-sale').disabled,false);await app.checkout();assert.equal(calls,1);
+});

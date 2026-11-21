@@ -1848,6 +1848,10 @@ async def create_order(request: Request):
     if redir:
         return redir
     body = await json_object(request, 1024 * 1024)
+    return await create_order_body(request, body)
+
+
+async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False):
     if not isinstance(body, dict) or type(body.get("print_receipt", False)) is not bool:
         return JSONResponse({"error": "Send a valid order with an on or off receipt option."}, 400)
     if body.get("new_customer") is not None and not isinstance(body.get("new_customer"), dict):
@@ -1917,8 +1921,14 @@ async def create_order(request: Request):
             if review['total'] and body.get('customer_match_review') != review['review_token']:
                 return JSONResponse({'error': 'Possible customer matches found. Review the sender matches and select an account or continue creating a new account.'}, 409)
         result = insert_order(con, body, employee=employee,
-                              estimated_round_trip_miles=route["round_trip_miles"] if route else None)
+                              estimated_round_trip_miles=route["round_trip_miles"] if route else None,
+                              require_contacts=not retail_pickup, require_full_payment=retail_checkout)
         if not isinstance(result, Response):
+            if retail_pickup:
+                previous = con.execute('SELECT detail_status FROM orders WHERE entity_id=?', (result['entity_id'],)).fetchone()[0]
+                con.execute("UPDATE orders SET detail_status='Taken/Delivered' WHERE entity_id=?", (result['entity_id'],))
+                audit(con, 'orders', result['entity_id'], 'detail_status', previous, 'Taken/Delivered')
+                save_version(con, result['entity_id'], staff.actor(), 'retail-checkout')
             if draft:
                 try:
                     wire_out.save_checkout(sys.modules[__name__], con, result["entity_id"], result["increment_id"], draft)
@@ -1934,7 +1944,8 @@ async def create_order(request: Request):
         return result
 
 
-def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, require_payment_type=True, require_contacts=True):
+def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, require_payment_type=True, require_contacts=True,
+                 require_full_payment=False):
     st = read_settings(con, location=branch_id())
     pickup = order_intake.is_pickup(body)
     omit_recipient = not order_intake.needs_recipient(body)
@@ -1955,6 +1966,11 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         for key, value in expected.items():
             if key in body and order_pricing.amount(body[key], "Quoted total") != value:
                 return JSONResponse({"error": "Totals changed. Review the updated quote before saving."}, 409)
+        if require_full_payment and not body.get('charge_to_house_account'):
+            if priced.payment_total != priced.total:
+                return JSONResponse({'error':'Record the full payment before completing this retail sale.'},400)
+            if body.get('payment',{}).get('method') == 'cash' and order_pricing.amount(body.get('retail_cash_given'),'Cash received') < priced.total:
+                return JSONResponse({'error':'Cash received is less than the total due.'},400)
     except (ValueError, DecimalException) as exc:
         return JSONResponse({"error": str(exc)}, 400)
     charge = body.get("charge_to_house_account", False)
@@ -4806,6 +4822,11 @@ async def print_receivable_statement(key: str, request: Request):
 
 
 location_api.install(sys.modules[__name__])
+if __package__:
+    from . import retail_register
+else:
+    import retail_register
+retail_register.install(sys.modules[__name__])
 vendor_billing.install(sys.modules[__name__])
 
 delivery_log.install(sys.modules[__name__])
@@ -4838,7 +4859,7 @@ async def browser_protections(request: Request, call_next):
     headers.setdefault("Referrer-Policy", "same-origin")
     if headers.get("content-type", "").startswith("text/html"):
         policy = "frame-ancestors 'self'; base-uri 'none'; object-src 'none'; form-action 'self'"
-        if request.url.path in {"/", "/static/", "/static/index.html", delivery_log.ROOT,
+        if request.url.path in {"/", "/register", "/static/retail-register.html", "/static/", "/static/index.html", delivery_log.ROOT,
                                 "/static/delivery-log/", "/static/delivery-log/index.html"}:
             policy += "; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:"
         headers.setdefault("Content-Security-Policy", policy)
@@ -4849,3 +4870,4 @@ async def browser_protections(request: Request, call_next):
     return response
 
 late_fees.install(sys.modules[__name__])
+
