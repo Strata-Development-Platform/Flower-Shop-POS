@@ -1,0 +1,458 @@
+﻿area_id,domain,field_or_field_group,area_evidence,field_verification_requirement,target_status,destination
+CUS01,Customers,customer ID,L,Discovery field set; verify each field against tenant source,Existing,customers; addresses
+CUS01,Customers,first/last/display name,L,Discovery field set; verify each field against tenant source,Existing,customers; addresses
+CUS01,Customers,company,L,Discovery field set; verify each field against tenant source,Existing,customers; addresses
+CUS01,Customers,email,L,Discovery field set; verify each field against tenant source,Existing,customers; addresses
+CUS01,Customers,phone,L,Discovery field set; verify each field against tenant source,Existing,customers; addresses
+CUS01,Customers,customer since,L,Discovery field set; verify each field against tenant source,Existing,customers; addresses
+CUS01,Customers,store view,L,Discovery field set; verify each field against tenant source,Existing,customers; addresses
+CUS02,Customers,customer notes,L,Discovery field set; verify each field against tenant source,Partial,proposed customer profile extensions
+CUS02,Customers,date of birth,L,Discovery field set; verify each field against tenant source,Partial,proposed customer profile extensions
+CUS02,Customers,active status,L,Discovery field set; verify each field against tenant source,Partial,proposed customer profile extensions
+CUS03,Customers,resale license number,L,Discovery field set; verify each field against tenant source,Partial,proposed tax profile and evidence attachments
+CUS03,Customers,tax exempt ID,L,Discovery field set; verify each field against tenant source,Partial,proposed tax profile and evidence attachments
+CUS03,Customers,tax exempt status,L,Discovery field set; verify each field against tenant source,Partial,proposed tax profile and evidence attachments
+CUS03,Customers,supporting certificate if available,L,Discovery field set; verify each field against tenant source,Partial,proposed tax profile and evidence attachments
+CUS04,Customers,POS discount value,L,Discovery field set; verify each field against tenant source,Partial,proposed customer discount policy
+CUS04,Customers,interpretation,L,Discovery field set; verify each field against tenant source,Partial,proposed customer discount policy
+CUS04,Customers,effective status,L,Discovery field set; verify each field against tenant source,Partial,proposed customer discount policy
+CUS05,Customers,subscribed to email marketing,L,Discovery field set; verify each field against tenant source,Preservation,proposed consent and suppression records
+CUS05,Customers,last date subscribed,L,Discovery field set; verify each field against tenant source,Preservation,proposed consent and suppression records
+CUS05,Customers,capture time,L,Discovery field set; verify each field against tenant source,Preservation,proposed consent and suppression records
+CUS06,Customers,enabled/disabled,L,Discovery field set; verify each field against tenant source,Partial,customer account configuration extensions
+CUS06,Customers,prefers bill by email,L,Discovery field set; verify each field against tenant source,Partial,customer account configuration extensions
+CUS07,Customers,address ID,L/D,Discovery field set; verify each field against tenant source,Partial,addresses plus proposed recipient relationships
+CUS07,Customers,owner,L/D,Discovery field set; verify each field against tenant source,Partial,addresses plus proposed recipient relationships
+CUS07,Customers,billing/shipping defaults,L/D,Discovery field set; verify each field against tenant source,Partial,addresses plus proposed recipient relationships
+CUS07,Customers,recipient,L/D,Discovery field set; verify each field against tenant source,Partial,addresses plus proposed recipient relationships
+CUS07,Customers,company,L/D,Discovery field set; verify each field against tenant source,Partial,addresses plus proposed recipient relationships
+CUS07,Customers,address lines,L/D,Discovery field set; verify each field against tenant source,Partial,addresses plus proposed recipient relationships
+CUS07,Customers,country,L/D,Discovery field set; verify each field against tenant source,Partial,addresses plus proposed recipient relationships
+CUS07,Customers,phones,L/D,Discovery field set; verify each field against tenant source,Partial,addresses plus proposed recipient relationships
+CUS07,Customers,labels,L/D,Discovery field set; verify each field against tenant source,Partial,addresses plus proposed recipient relationships
+CUS08,Customers,lifetime sales,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed source statistics snapshots
+CUS08,Customers,average sale,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed source statistics snapshots
+CUS08,Customers,last login,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed source statistics snapshots
+CUS08,Customers,created in store,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed source statistics snapshots
+CUS08,Customers,statistics basis,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed source statistics snapshots
+CUS09,Customers,cart ID if available,L,Discovery field set; verify each field against tenant source,Preservation,proposed historical cart records
+CUS09,Customers,items,L,Discovery field set; verify each field against tenant source,Preservation,proposed historical cart records
+CUS09,Customers,selected options,L,Discovery field set; verify each field against tenant source,Preservation,proposed historical cart records
+CUS09,Customers,quantity,L,Discovery field set; verify each field against tenant source,Preservation,proposed historical cart records
+CUS09,Customers,timestamp,L,Discovery field set; verify each field against tenant source,Preservation,proposed historical cart records
+CUS09,Customers,customer link,L,Discovery field set; verify each field against tenant source,Preservation,proposed historical cart records
+CUS10,Customers,points balance,D,Discovery field set; verify each field against tenant source,Preservation,proposed loyalty ledger and policy
+CUS10,Customers,earning/redemption history,D,Discovery field set; verify each field against tenant source,Preservation,proposed loyalty ledger and policy
+CUS10,Customers,conversion,D,Discovery field set; verify each field against tenant source,Preservation,proposed loyalty ledger and policy
+CUS10,Customers,expiry,D,Discovery field set; verify each field against tenant source,Preservation,proposed loyalty ledger and policy
+CUS10,Customers,adjustments,D,Discovery field set; verify each field against tenant source,Preservation,proposed loyalty ledger and policy
+CUS10,Customers,program terms,D,Discovery field set; verify each field against tenant source,Preservation,proposed loyalty ledger and policy
+ORD01,Orders,entity ID,H/L,Discovery field set; verify each field against tenant source,Existing,orders; proposed multi-source crosswalk
+ORD01,Orders,full order number,H/L,Discovery field set; verify each field against tenant source,Existing,orders; proposed multi-source crosswalk
+ORD01,Orders,channel suffix,H/L,Discovery field set; verify each field against tenant source,Existing,orders; proposed multi-source crosswalk
+ORD01,Orders,status,H/L,Discovery field set; verify each field against tenant source,Existing,orders; proposed multi-source crosswalk
+ORD01,Orders,customer ID,H/L,Discovery field set; verify each field against tenant source,Existing,orders; proposed multi-source crosswalk
+ORD01,Orders,store,H/L,Discovery field set; verify each field against tenant source,Existing,orders; proposed multi-source crosswalk
+ORD01,Orders,created/updated timestamps,H/L,Discovery field set; verify each field against tenant source,Existing,orders; proposed multi-source crosswalk
+ORD02,Orders,sender lines/email/phone,H,Discovery field set; verify each field against tenant source,Existing,orders; addresses
+ORD02,Orders,recipient lines/email/phone,H,Discovery field set; verify each field against tenant source,Existing,orders; addresses
+ORD02,Orders,billing/shipping raw,H,Discovery field set; verify each field against tenant source,Existing,orders; addresses
+ORD02,Orders,company,H,Discovery field set; verify each field against tenant source,Existing,orders; addresses
+ORD02,Orders,guest identity,H,Discovery field set; verify each field against tenant source,Existing,orders; addresses
+ORD03,Orders,line ID/position,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,SKU,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,product ID,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,name,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,variant,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,description,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,quantity,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,unit price,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,discounts,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,tax,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,total,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,void state,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD03,Orders,options,H/L,Discovery field set; verify each field against tenant source,Partial,order_items plus source option preservation
+ORD04,Orders,subtotal,H/L,Discovery field set; verify each field against tenant source,Partial,orders; report_sales_tax; invoice_tax_reviews
+ORD04,Orders,discounts,H/L,Discovery field set; verify each field against tenant source,Partial,orders; report_sales_tax; invoice_tax_reviews
+ORD04,Orders,taxable/nontaxable merchandise and delivery,H/L,Discovery field set; verify each field against tenant source,Partial,orders; report_sales_tax; invoice_tax_reviews
+ORD04,Orders,wire fee,H/L,Discovery field set; verify each field against tenant source,Partial,orders; report_sales_tax; invoice_tax_reviews
+ORD04,Orders,card fee,H/L,Discovery field set; verify each field against tenant source,Partial,orders; report_sales_tax; invoice_tax_reviews
+ORD04,Orders,tips,H/L,Discovery field set; verify each field against tenant source,Partial,orders; report_sales_tax; invoice_tax_reviews
+ORD04,Orders,gift card,H/L,Discovery field set; verify each field against tenant source,Partial,orders; report_sales_tax; invoice_tax_reviews
+ORD04,Orders,markup,H/L,Discovery field set; verify each field against tenant source,Partial,orders; report_sales_tax; invoice_tax_reviews
+ORD04,Orders,tax,H/L,Discovery field set; verify each field against tenant source,Partial,orders; report_sales_tax; invoice_tax_reviews
+ORD04,Orders,gross,H/L,Discovery field set; verify each field against tenant source,Partial,orders; report_sales_tax; invoice_tax_reviews
+ORD04,Orders,currency,H/L,Discovery field set; verify each field against tenant source,Partial,orders; report_sales_tax; invoice_tax_reviews
+ORD05,Orders,order date,L/H,Discovery field set; verify each field against tenant source,Partial,orders and delivery workflow
+ORD05,Orders,delivery/pickup date/time,L/H,Discovery field set; verify each field against tenant source,Partial,orders and delivery workflow
+ORD05,Orders,time precision,L/H,Discovery field set; verify each field against tenant source,Partial,orders and delivery workflow
+ORD05,Orders,priority,L/H,Discovery field set; verify each field against tenant source,Partial,orders and delivery workflow
+ORD05,Orders,status,L/H,Discovery field set; verify each field against tenant source,Partial,orders and delivery workflow
+ORD05,Orders,returned/not delivered,L/H,Discovery field set; verify each field against tenant source,Partial,orders and delivery workflow
+ORD05,Orders,instructions,L/H,Discovery field set; verify each field against tenant source,Partial,orders and delivery workflow
+ORD06,Orders,card message,H/D,Discovery field set; verify each field against tenant source,Existing,orders; order_acknowledgments
+ORD06,Orders,line breaks,H/D,Discovery field set; verify each field against tenant source,Existing,orders; order_acknowledgments
+ORD06,Orders,occasion,H/D,Discovery field set; verify each field against tenant source,Existing,orders; order_acknowledgments
+ORD06,Orders,acknowledgment text,H/D,Discovery field set; verify each field against tenant source,Existing,orders; order_acknowledgments
+ORD06,Orders,sender presentation,H/D,Discovery field set; verify each field against tenant source,Existing,orders; order_acknowledgments
+ORD07,Orders,timestamp,H,Discovery field set; verify each field against tenant source,Partial,notes; order_versions; proposed source history
+ORD07,Orders,actor,H,Discovery field set; verify each field against tenant source,Partial,notes; order_versions; proposed source history
+ORD07,Orders,status,H,Discovery field set; verify each field against tenant source,Partial,notes; order_versions; proposed source history
+ORD07,Orders,internal note,H,Discovery field set; verify each field against tenant source,Partial,notes; order_versions; proposed source history
+ORD07,Orders,customer-visible note,H,Discovery field set; verify each field against tenant source,Partial,notes; order_versions; proposed source history
+ORD07,Orders,printed flags,H,Discovery field set; verify each field against tenant source,Partial,notes; order_versions; proposed source history
+ORD07,Orders,original document links,H,Discovery field set; verify each field against tenant source,Partial,notes; order_versions; proposed source history
+ORD08,Orders,draft/cancel/refund state,H/V,Discovery field set; verify each field against tenant source,Partial,orders and proposed historical event model
+ORD08,Orders,cancellation reason,H/V,Discovery field set; verify each field against tenant source,Partial,orders and proposed historical event model
+ORD08,Orders,removed lines,H/V,Discovery field set; verify each field against tenant source,Partial,orders and proposed historical event model
+ORD08,Orders,refund evidence,H/V,Discovery field set; verify each field against tenant source,Partial,orders and proposed historical event model
+ORD08,Orders,revisions,H/V,Discovery field set; verify each field against tenant source,Partial,orders and proposed historical event model
+FIN01,Finance,native receipt ID if exposed,L/H,Discovery field set; verify each field against tenant source,Partial,payments; payment_detail_repairs; proposed receipt evidence
+FIN01,Finance,actual paid-on date,L/H,Discovery field set; verify each field against tenant source,Partial,payments; payment_detail_repairs; proposed receipt evidence
+FIN01,Finance,method label,L/H,Discovery field set; verify each field against tenant source,Partial,payments; payment_detail_repairs; proposed receipt evidence
+FIN01,Finance,check number,L/H,Discovery field set; verify each field against tenant source,Partial,payments; payment_detail_repairs; proposed receipt evidence
+FIN01,Finance,amount,L/H,Discovery field set; verify each field against tenant source,Partial,payments; payment_detail_repairs; proposed receipt evidence
+FIN01,Finance,description,L/H,Discovery field set; verify each field against tenant source,Partial,payments; payment_detail_repairs; proposed receipt evidence
+FIN01,Finance,source reference,L/H,Discovery field set; verify each field against tenant source,Partial,payments; payment_detail_repairs; proposed receipt evidence
+FIN02,Finance,receipt identity,L/H,Discovery field set; verify each field against tenant source,Partial,proposed receipt allocation records
+FIN02,Finance,invoice identity,L/H,Discovery field set; verify each field against tenant source,Partial,proposed receipt allocation records
+FIN02,Finance,applied amount,L/H,Discovery field set; verify each field against tenant source,Partial,proposed receipt allocation records
+FIN02,Finance,unapplied credit,L/H,Discovery field set; verify each field against tenant source,Partial,proposed receipt allocation records
+FIN02,Finance,allocation date if shown,L/H,Discovery field set; verify each field against tenant source,Partial,proposed receipt allocation records
+FIN03,Finance,invoice remaining,L/H,Discovery field set; verify each field against tenant source,Existing,receivable_reviews; account crosswalk
+FIN03,Finance,customer total,L/H,Discovery field set; verify each field against tenant source,Existing,receivable_reviews; account crosswalk
+FIN03,Finance,credit,L/H,Discovery field set; verify each field against tenant source,Existing,receivable_reviews; account crosswalk
+FIN03,Finance,aging buckets if shown,L/H,Discovery field set; verify each field against tenant source,Existing,receivable_reviews; account crosswalk
+FIN03,Finance,due date,L/H,Discovery field set; verify each field against tenant source,Existing,receivable_reviews; account crosswalk
+FIN03,Finance,as-of timestamp,L/H,Discovery field set; verify each field against tenant source,Existing,receivable_reviews; account crosswalk
+FIN04,Finance,source fee ID,L/H/M,Discovery field set; verify each field against tenant source,Partial,imported_late_fees; native fee model; proposed original lines
+FIN04,Finance,assessed date,L/H/M,Discovery field set; verify each field against tenant source,Partial,imported_late_fees; native fee model; proposed original lines
+FIN04,Finance,original amount,L/H/M,Discovery field set; verify each field against tenant source,Partial,imported_late_fees; native fee model; proposed original lines
+FIN04,Finance,unpaid amount,L/H/M,Discovery field set; verify each field against tenant source,Partial,imported_late_fees; native fee model; proposed original lines
+FIN04,Finance,waived/paid status,L/H/M,Discovery field set; verify each field against tenant source,Partial,imported_late_fees; native fee model; proposed original lines
+FIN04,Finance,rule and cycle,L/H/M,Discovery field set; verify each field against tenant source,Partial,imported_late_fees; native fee model; proposed original lines
+FIN05,Finance,kind,H/L,Discovery field set; verify each field against tenant source,Partial,imported_payment_activity; store_credit_entries; proposed typed source events
+FIN05,Finance,signed amount,H/L,Discovery field set; verify each field against tenant source,Partial,imported_payment_activity; store_credit_entries; proposed typed source events
+FIN05,Finance,date,H/L,Discovery field set; verify each field against tenant source,Partial,imported_payment_activity; store_credit_entries; proposed typed source events
+FIN05,Finance,reason,H/L,Discovery field set; verify each field against tenant source,Partial,imported_payment_activity; store_credit_entries; proposed typed source events
+FIN05,Finance,method,H/L,Discovery field set; verify each field against tenant source,Partial,imported_payment_activity; store_credit_entries; proposed typed source events
+FIN05,Finance,parent receipt/invoice,H/L,Discovery field set; verify each field against tenant source,Partial,imported_payment_activity; store_credit_entries; proposed typed source events
+FIN05,Finance,account-level status,H/L,Discovery field set; verify each field against tenant source,Partial,imported_payment_activity; store_credit_entries; proposed typed source events
+FIN06,Finance,date basis,L/M/D,Discovery field set; verify each field against tenant source,Partial,report_daily_sales; report_sales; report_sales_tax; preserved report files
+FIN06,Finance,filters,L/M/D,Discovery field set; verify each field against tenant source,Partial,report_daily_sales; report_sales; report_sales_tax; preserved report files
+FIN06,Finance,transaction type,L/M/D,Discovery field set; verify each field against tenant source,Partial,report_daily_sales; report_sales; report_sales_tax; preserved report files
+FIN06,Finance,taxable/non-taxable amounts,L/M/D,Discovery field set; verify each field against tenant source,Partial,report_daily_sales; report_sales; report_sales_tax; preserved report files
+FIN06,Finance,tips,L/M/D,Discovery field set; verify each field against tenant source,Partial,report_daily_sales; report_sales; report_sales_tax; preserved report files
+FIN06,Finance,fees,L/M/D,Discovery field set; verify each field against tenant source,Partial,report_daily_sales; report_sales; report_sales_tax; preserved report files
+FIN06,Finance,totals,L/M/D,Discovery field set; verify each field against tenant source,Partial,report_daily_sales; report_sales; report_sales_tax; preserved report files
+FIN06,Finance,category,L/M/D,Discovery field set; verify each field against tenant source,Partial,report_daily_sales; report_sales; report_sales_tax; preserved report files
+FIN06,Finance,original headers,L/M/D,Discovery field set; verify each field against tenant source,Partial,report_daily_sales; report_sales; report_sales_tax; preserved report files
+FIN07,Finance,cash disbursements,L/V,Discovery field set; verify each field against tenant source,Preservation,proposed source cash events and report archive
+FIN07,Finance,cash adjustments,L/V,Discovery field set; verify each field against tenant source,Preservation,proposed source cash events and report archive
+FIN07,Finance,register/day reference,L/V,Discovery field set; verify each field against tenant source,Preservation,proposed source cash events and report archive
+FIN07,Finance,reason,L/V,Discovery field set; verify each field against tenant source,Preservation,proposed source cash events and report archive
+FIN07,Finance,actor,L/V,Discovery field set; verify each field against tenant source,Preservation,proposed source cash events and report archive
+FIN07,Finance,tender counts if exposed,L/V,Discovery field set; verify each field against tenant source,Preservation,proposed source cash events and report archive
+FIN08,Finance,network,L/M/H,Discovery field set; verify each field against tenant source,Partial,fsn_orders; fsn_settlements; wire_out_orders plus crosswalk
+FIN08,Finance,direction,L/M/H,Discovery field set; verify each field against tenant source,Partial,fsn_orders; fsn_settlements; wire_out_orders plus crosswalk
+FIN08,Finance,native network ID,L/M/H,Discovery field set; verify each field against tenant source,Partial,fsn_orders; fsn_settlements; wire_out_orders plus crosswalk
+FIN08,Finance,florist,L/M/H,Discovery field set; verify each field against tenant source,Partial,fsn_orders; fsn_settlements; wire_out_orders plus crosswalk
+FIN08,Finance,fill value,L/M/H,Discovery field set; verify each field against tenant source,Partial,fsn_orders; fsn_settlements; wire_out_orders plus crosswalk
+FIN08,Finance,fee,L/M/H,Discovery field set; verify each field against tenant source,Partial,fsn_orders; fsn_settlements; wire_out_orders plus crosswalk
+FIN08,Finance,commission,L/M/H,Discovery field set; verify each field against tenant source,Partial,fsn_orders; fsn_settlements; wire_out_orders plus crosswalk
+FIN08,Finance,expected/received settlement,L/M/H,Discovery field set; verify each field against tenant source,Partial,fsn_orders; fsn_settlements; wire_out_orders plus crosswalk
+FIN08,Finance,status,L/M/H,Discovery field set; verify each field against tenant source,Partial,fsn_orders; fsn_settlements; wire_out_orders plus crosswalk
+FIN08,Finance,messages,L/M/H,Discovery field set; verify each field against tenant source,Partial,fsn_orders; fsn_settlements; wire_out_orders plus crosswalk
+FIN09,Finance,provider invoice number,H/V,Discovery field set; verify each field against tenant source,Preservation,billing_invoices as historical service billing
+FIN09,Finance,date,H/V,Discovery field set; verify each field against tenant source,Preservation,billing_invoices as historical service billing
+FIN09,Finance,line items,H/V,Discovery field set; verify each field against tenant source,Preservation,billing_invoices as historical service billing
+FIN09,Finance,tax,H/V,Discovery field set; verify each field against tenant source,Preservation,billing_invoices as historical service billing
+FIN09,Finance,paid/refunded/due,H/V,Discovery field set; verify each field against tenant source,Preservation,billing_invoices as historical service billing
+FIN09,Finance,currency,H/V,Discovery field set; verify each field against tenant source,Preservation,billing_invoices as historical service billing
+FIN10,Finance,processor name,M/V,Discovery field set; verify each field against tenant source,Reconnect,new processor connection; restricted masked reference history
+FIN10,Finance,business transaction reference,M/V,Discovery field set; verify each field against tenant source,Reconnect,new processor connection; restricted masked reference history
+FIN10,Finance,masked card description if necessary,M/V,Discovery field set; verify each field against tenant source,Reconnect,new processor connection; restricted masked reference history
+FIN10,Finance,settlement reference,M/V,Discovery field set; verify each field against tenant source,Reconnect,new processor connection; restricted masked reference history
+GFT01,Gift cards,source ID if available,L/D,Discovery field set; verify each field against tenant source,Partial,gift_cards plus proposed balance-import adapter
+GFT01,Gift cards,code,L/D,Discovery field set; verify each field against tenant source,Partial,gift_cards plus proposed balance-import adapter
+GFT01,Gift cards,customer first/last name,L/D,Discovery field set; verify each field against tenant source,Partial,gift_cards plus proposed balance-import adapter
+GFT01,Gift cards,sale value,L/D,Discovery field set; verify each field against tenant source,Partial,gift_cards plus proposed balance-import adapter
+GFT01,Gift cards,remaining,L/D,Discovery field set; verify each field against tenant source,Partial,gift_cards plus proposed balance-import adapter
+GFT01,Gift cards,created at,L/D,Discovery field set; verify each field against tenant source,Partial,gift_cards plus proposed balance-import adapter
+GFT01,Gift cards,status,L/D,Discovery field set; verify each field against tenant source,Partial,gift_cards plus proposed balance-import adapter
+GFT02,Gift cards,issue/redeem/adjust/void event,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed gift-card event ledger
+GFT02,Gift cards,date,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed gift-card event ledger
+GFT02,Gift cards,amount,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed gift-card event ledger
+GFT02,Gift cards,order,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed gift-card event ledger
+GFT02,Gift cards,card link,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed gift-card event ledger
+GFT02,Gift cards,expiry/terms if exposed,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed gift-card event ledger
+CAT01,Catalog,native ID,L,Discovery field set; verify each field against tenant source,Existing,catalog plus proposed active flag
+CAT01,Catalog,text SKU,L,Discovery field set; verify each field against tenant source,Existing,catalog plus proposed active flag
+CAT01,Catalog,name,L,Discovery field set; verify each field against tenant source,Existing,catalog plus proposed active flag
+CAT01,Catalog,price,L,Discovery field set; verify each field against tenant source,Existing,catalog plus proposed active flag
+CAT01,Catalog,wholesale cost,L,Discovery field set; verify each field against tenant source,Existing,catalog plus proposed active flag
+CAT01,Catalog,type,L,Discovery field set; verify each field against tenant source,Existing,catalog plus proposed active flag
+CAT01,Catalog,status,L,Discovery field set; verify each field against tenant source,Existing,catalog plus proposed active flag
+CAT01,Catalog,last updated,L,Discovery field set; verify each field against tenant source,Existing,catalog plus proposed active flag
+CAT02,Catalog,HTML/plain description,L,Discovery field set; verify each field against tenant source,Partial,proposed catalog assets and rich descriptions
+CAT02,Catalog,product label,L,Discovery field set; verify each field against tenant source,Partial,proposed catalog assets and rich descriptions
+CAT02,Catalog,image files,L,Discovery field set; verify each field against tenant source,Partial,proposed catalog assets and rich descriptions
+CAT02,Catalog,captions,L,Discovery field set; verify each field against tenant source,Partial,proposed catalog assets and rich descriptions
+CAT02,Catalog,order,L,Discovery field set; verify each field against tenant source,Partial,proposed catalog assets and rich descriptions
+CAT02,Catalog,ownership/license/source,L,Discovery field set; verify each field against tenant source,Partial,proposed catalog assets and rich descriptions
+CAT03,Catalog,base price,L,Discovery field set; verify each field against tenant source,Preservation,proposed product variants and option sets
+CAT03,Catalog,tier label/details,L,Discovery field set; verify each field against tenant source,Preservation,proposed product variants and option sets
+CAT03,Catalog,upgrade amount,L,Discovery field set; verify each field against tenant source,Preservation,proposed product variants and option sets
+CAT03,Catalog,absolute-vs-increment meaning,L,Discovery field set; verify each field against tenant source,Preservation,proposed product variants and option sets
+CAT03,Catalog,options and dependencies if exposed,L,Discovery field set; verify each field against tenant source,Preservation,proposed product variants and option sets
+CAT04,Catalog,category ID/name/parent,L/M,Discovery field set; verify each field against tenant source,Partial,reporting_categories plus proposed website taxonomy
+CAT04,Catalog,product membership/order,L/M,Discovery field set; verify each field against tenant source,Partial,reporting_categories plus proposed website taxonomy
+CAT04,Catalog,reporting category,L/M,Discovery field set; verify each field against tenant source,Partial,reporting_categories plus proposed website taxonomy
+CAT04,Catalog,POS/web availability,L/M,Discovery field set; verify each field against tenant source,Partial,reporting_categories plus proposed website taxonomy
+CAT04,Catalog,add-on grouping,L/M,Discovery field set; verify each field against tenant source,Partial,reporting_categories plus proposed website taxonomy
+CAT04,Catalog,featured products,L/M,Discovery field set; verify each field against tenant source,Partial,reporting_categories plus proposed website taxonomy
+CAT05,Catalog,quantity,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed inventory snapshot and opening movements
+CAT05,Catalog,manage stock,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed inventory snapshot and opening movements
+CAT05,Catalog,stock status,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed inventory snapshot and opening movements
+CAT05,Catalog,native ID,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed inventory snapshot and opening movements
+CAT05,Catalog,SKU,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed inventory snapshot and opening movements
+CAT05,Catalog,unit price,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed inventory snapshot and opening movements
+CAT05,Catalog,source cutoff,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed inventory snapshot and opening movements
+CAT06,Catalog,recipe ID,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed recipes components varieties and units
+CAT06,Catalog,component,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed recipes components varieties and units
+CAT06,Catalog,variety,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed recipes components varieties and units
+CAT06,Catalog,units,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed recipes components varieties and units
+CAT06,Catalog,quantity,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed recipes components varieties and units
+CAT06,Catalog,cost,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed recipes components varieties and units
+CAT06,Catalog,floral/supply class,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed recipes components varieties and units
+CAT06,Catalog,markup,L/D,Discovery field set; verify each field against tenant source,Preservation,proposed recipes components varieties and units
+CAT07,Catalog,holiday dates,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed time-bound pricing and availability rules
+CAT07,Catalog,price adjustments,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed time-bound pricing and availability rules
+CAT07,Catalog,unavailable dates,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed time-bound pricing and availability rules
+CAT07,Catalog,pickup-only flag,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed time-bound pricing and availability rules
+CAT07,Catalog,order limits if exposed,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed time-bound pricing and availability rules
+REC01,Recurring,rule ID,L/D,Discovery field set; verify each field against tenant source,Partial,standing_orders plus proposed calendar rule extensions
+REC01,Recurring,sender,L/D,Discovery field set; verify each field against tenant source,Partial,standing_orders plus proposed calendar rule extensions
+REC01,Recurring,recipient,L/D,Discovery field set; verify each field against tenant source,Partial,standing_orders plus proposed calendar rule extensions
+REC01,Recurring,product,L/D,Discovery field set; verify each field against tenant source,Partial,standing_orders plus proposed calendar rule extensions
+REC01,Recurring,schedule detail,L/D,Discovery field set; verify each field against tenant source,Partial,standing_orders plus proposed calendar rule extensions
+REC01,Recurring,end date,L/D,Discovery field set; verify each field against tenant source,Partial,standing_orders plus proposed calendar rule extensions
+REC01,Recurring,amount,L/D,Discovery field set; verify each field against tenant source,Partial,standing_orders plus proposed calendar rule extensions
+REC01,Recurring,next occurrence,L/D,Discovery field set; verify each field against tenant source,Partial,standing_orders plus proposed calendar rule extensions
+REC01,Recurring,exceptions if available,L/D,Discovery field set; verify each field against tenant source,Partial,standing_orders plus proposed calendar rule extensions
+REC02,Recurring,rule link,L/D,Discovery field set; verify each field against tenant source,Partial,proposed occurrence ledger and existing orders
+REC02,Recurring,scheduled delivery,L/D,Discovery field set; verify each field against tenant source,Partial,proposed occurrence ledger and existing orders
+REC02,Recurring,processed order link,L/D,Discovery field set; verify each field against tenant source,Partial,proposed occurrence ledger and existing orders
+REC02,Recurring,status,L/D,Discovery field set; verify each field against tenant source,Partial,proposed occurrence ledger and existing orders
+REC02,Recurring,edited card/message/payment terms,L/D,Discovery field set; verify each field against tenant source,Partial,proposed occurrence ledger and existing orders
+REC03,Recurring,package,M/D,Discovery field set; verify each field against tenant source,Preservation,proposed subscription package and terms snapshots
+REC03,Recurring,price tiers,M/D,Discovery field set; verify each field against tenant source,Preservation,proposed subscription package and terms snapshots
+REC03,Recurring,frequency,M/D,Discovery field set; verify each field against tenant source,Preservation,proposed subscription package and terms snapshots
+REC03,Recurring,duration,M/D,Discovery field set; verify each field against tenant source,Preservation,proposed subscription package and terms snapshots
+REC03,Recurring,images,M/D,Discovery field set; verify each field against tenant source,Preservation,proposed subscription package and terms snapshots
+REC03,Recurring,descriptions,M/D,Discovery field set; verify each field against tenant source,Preservation,proposed subscription package and terms snapshots
+REC03,Recurring,accepted terms/version if available,M/D,Discovery field set; verify each field against tenant source,Preservation,proposed subscription package and terms snapshots
+REC03,Recurring,pause/cancel state if exposed,M/D,Discovery field set; verify each field against tenant source,Preservation,proposed subscription package and terms snapshots
+PRO01,Proposals,ID,L,Discovery field set; verify each field against tenant source,Existing,proposals
+PRO01,Proposals,title,L,Discovery field set; verify each field against tenant source,Existing,proposals
+PRO01,Proposals,type,L,Discovery field set; verify each field against tenant source,Existing,proposals
+PRO01,Proposals,status,L,Discovery field set; verify each field against tenant source,Existing,proposals
+PRO01,Proposals,active/archive,L,Discovery field set; verify each field against tenant source,Existing,proposals
+PRO01,Proposals,customer,L,Discovery field set; verify each field against tenant source,Existing,proposals
+PRO01,Proposals,notes,L,Discovery field set; verify each field against tenant source,Existing,proposals
+PRO01,Proposals,special instructions,L,Discovery field set; verify each field against tenant source,Existing,proposals
+PRO01,Proposals,location,L,Discovery field set; verify each field against tenant source,Existing,proposals
+PRO01,Proposals,date/time,L,Discovery field set; verify each field against tenant source,Existing,proposals
+PRO02,Proposals,section names/order,L,Discovery field set; verify each field against tenant source,Partial,proposal_sections; proposal_items; proposal_contracts plus extensions
+PRO02,Proposals,item title/description,L,Discovery field set; verify each field against tenant source,Partial,proposal_sections; proposal_items; proposal_contracts plus extensions
+PRO02,Proposals,quantity,L,Discovery field set; verify each field against tenant source,Partial,proposal_sections; proposal_items; proposal_contracts plus extensions
+PRO02,Proposals,unit price,L,Discovery field set; verify each field against tenant source,Partial,proposal_sections; proposal_items; proposal_contracts plus extensions
+PRO02,Proposals,line total,L,Discovery field set; verify each field against tenant source,Partial,proposal_sections; proposal_items; proposal_contracts plus extensions
+PRO02,Proposals,setup/delivery/custom charges,L,Discovery field set; verify each field against tenant source,Partial,proposal_sections; proposal_items; proposal_contracts plus extensions
+PRO02,Proposals,taxability,L,Discovery field set; verify each field against tenant source,Partial,proposal_sections; proposal_items; proposal_contracts plus extensions
+PRO02,Proposals,totals,L,Discovery field set; verify each field against tenant source,Partial,proposal_sections; proposal_items; proposal_contracts plus extensions
+PRO03,Proposals,location ID/name/address,L/D,Discovery field set; verify each field against tenant source,Partial,proposed proposal locations and event timeline
+PRO03,Proposals,event date/time,L/D,Discovery field set; verify each field against tenant source,Partial,proposed proposal locations and event timeline
+PRO03,Proposals,setup/strike/contact roles where exposed,L/D,Discovery field set; verify each field against tenant source,Partial,proposed proposal locations and event timeline
+PRO04,Proposals,item component/variety,D,Discovery field set; verify each field against tenant source,Preservation,proposed proposal component hierarchy and estimate snapshots
+PRO04,Proposals,quantity,D,Discovery field set; verify each field against tenant source,Preservation,proposed proposal component hierarchy and estimate snapshots
+PRO04,Proposals,unit cost,D,Discovery field set; verify each field against tenant source,Preservation,proposed proposal component hierarchy and estimate snapshots
+PRO04,Proposals,markup,D,Discovery field set; verify each field against tenant source,Preservation,proposed proposal component hierarchy and estimate snapshots
+PRO04,Proposals,labor,D,Discovery field set; verify each field against tenant source,Preservation,proposed proposal component hierarchy and estimate snapshots
+PRO04,Proposals,shopping totals,D,Discovery field set; verify each field against tenant source,Preservation,proposed proposal component hierarchy and estimate snapshots
+PRO04,Proposals,worksheets,D,Discovery field set; verify each field against tenant source,Preservation,proposed proposal component hierarchy and estimate snapshots
+PRO05,Proposals,item/section links,L/M/D,Discovery field set; verify each field against tenant source,Partial,proposal_images; galleries; gallery_images plus asset links
+PRO05,Proposals,image,L/M/D,Discovery field set; verify each field against tenant source,Partial,proposal_images; galleries; gallery_images plus asset links
+PRO05,Proposals,caption,L/M/D,Discovery field set; verify each field against tenant source,Partial,proposal_images; galleries; gallery_images plus asset links
+PRO05,Proposals,inspiration description,L/M/D,Discovery field set; verify each field against tenant source,Partial,proposal_images; galleries; gallery_images plus asset links
+PRO05,Proposals,image order,L/M/D,Discovery field set; verify each field against tenant source,Partial,proposal_images; galleries; gallery_images plus asset links
+PRO05,Proposals,gallery metadata,L/M/D,Discovery field set; verify each field against tenant source,Partial,proposal_images; galleries; gallery_images plus asset links
+PRO06,Proposals,payment ID/date/method/amount,L/D,Discovery field set; verify each field against tenant source,Partial,proposal_payments plus proposed schedule and receipt crosswalk
+PRO06,Proposals,deposit terms,L/D,Discovery field set; verify each field against tenant source,Partial,proposal_payments plus proposed schedule and receipt crosswalk
+PRO06,Proposals,due milestones,L/D,Discovery field set; verify each field against tenant source,Partial,proposal_payments plus proposed schedule and receipt crosswalk
+PRO06,Proposals,refund links,L/D,Discovery field set; verify each field against tenant source,Partial,proposal_payments plus proposed schedule and receipt crosswalk
+PRO06,Proposals,remaining,L/D,Discovery field set; verify each field against tenant source,Partial,proposal_payments plus proposed schedule and receipt crosswalk
+PRO06,Proposals,note-only payment claims,L/D,Discovery field set; verify each field against tenant source,Partial,proposal_payments plus proposed schedule and receipt crosswalk
+PRO07,Proposals,terms,D/V,Discovery field set; verify each field against tenant source,Partial,proposal_contracts plus proposed signed original archive
+PRO07,Proposals,original accepted document,D/V,Discovery field set; verify each field against tenant source,Partial,proposal_contracts plus proposed signed original archive
+PRO07,Proposals,version,D/V,Discovery field set; verify each field against tenant source,Partial,proposal_contracts plus proposed signed original archive
+PRO07,Proposals,signer,D/V,Discovery field set; verify each field against tenant source,Partial,proposal_contracts plus proposed signed original archive
+PRO07,Proposals,signature evidence/time if available,D/V,Discovery field set; verify each field against tenant source,Partial,proposal_contracts plus proposed signed original archive
+PRO07,Proposals,acceptance state,D/V,Discovery field set; verify each field against tenant source,Partial,proposal_contracts plus proposed signed original archive
+DEL01,Delivery,priority,L,Discovery field set; verify each field against tenant source,Existing,orders; delivery_log
+DEL01,Delivery,order ID,L,Discovery field set; verify each field against tenant source,Existing,orders; delivery_log
+DEL01,Delivery,recipient,L,Discovery field set; verify each field against tenant source,Existing,orders; delivery_log
+DEL01,Delivery,address,L,Discovery field set; verify each field against tenant source,Existing,orders; delivery_log
+DEL01,Delivery,instruction,L,Discovery field set; verify each field against tenant source,Existing,orders; delivery_log
+DEL01,Delivery,requested time,L,Discovery field set; verify each field against tenant source,Existing,orders; delivery_log
+DEL01,Delivery,status,L,Discovery field set; verify each field against tenant source,Existing,orders; delivery_log
+DEL01,Delivery,returned/not delivered,L,Discovery field set; verify each field against tenant source,Existing,orders; delivery_log
+DEL02,Delivery,route ID,M/D/L,Discovery field set; verify each field against tenant source,Partial,delivery_log plus proposed route history
+DEL02,Delivery,assigned date/driver,M/D/L,Discovery field set; verify each field against tenant source,Partial,delivery_log plus proposed route history
+DEL02,Delivery,stop order/count,M/D/L,Discovery field set; verify each field against tenant source,Partial,delivery_log plus proposed route history
+DEL02,Delivery,distance,M/D/L,Discovery field set; verify each field against tenant source,Partial,delivery_log plus proposed route history
+DEL02,Delivery,units,M/D/L,Discovery field set; verify each field against tenant source,Partial,delivery_log plus proposed route history
+DEL02,Delivery,calculation basis,M/D/L,Discovery field set; verify each field against tenant source,Partial,delivery_log plus proposed route history
+DEL02,Delivery,optimized/group type,M/D/L,Discovery field set; verify each field against tenant source,Partial,delivery_log plus proposed route history
+DEL03,Delivery,photo bytes,D/V,Discovery field set; verify each field against tenant source,Partial,proposed original delivery evidence links; existing delivery_log
+DEL03,Delivery,delivery time,D/V,Discovery field set; verify each field against tenant source,Partial,proposed original delivery evidence links; existing delivery_log
+DEL03,Delivery,recipient confirmation,D/V,Discovery field set; verify each field against tenant source,Partial,proposed original delivery evidence links; existing delivery_log
+DEL03,Delivery,signature where exposed,D/V,Discovery field set; verify each field against tenant source,Partial,proposed original delivery evidence links; existing delivery_log
+DEL03,Delivery,failed attempt notes,D/V,Discovery field set; verify each field against tenant source,Partial,proposed original delivery evidence links; existing delivery_log
+DEL03,Delivery,actor,D/V,Discovery field set; verify each field against tenant source,Partial,proposed original delivery evidence links; existing delivery_log
+DEL04,Delivery,ZIP/postal prefixes,M/D,Discovery field set; verify each field against tenant source,Partial,delivery_charge_zip; settings plus proposed regional and calendar rules
+DEL04,Delivery,distance bands,M/D,Discovery field set; verify each field against tenant source,Partial,delivery_charge_zip; settings plus proposed regional and calendar rules
+DEL04,Delivery,units,M/D,Discovery field set; verify each field against tenant source,Partial,delivery_charge_zip; settings plus proposed regional and calendar rules
+DEL04,Delivery,region,M/D,Discovery field set; verify each field against tenant source,Partial,delivery_charge_zip; settings plus proposed regional and calendar rules
+DEL04,Delivery,prices,M/D,Discovery field set; verify each field against tenant source,Partial,delivery_charge_zip; settings plus proposed regional and calendar rules
+DEL04,Delivery,active status,M/D,Discovery field set; verify each field against tenant source,Partial,delivery_charge_zip; settings plus proposed regional and calendar rules
+DEL04,Delivery,cutoff/blocked days,M/D,Discovery field set; verify each field against tenant source,Partial,delivery_charge_zip; settings plus proposed regional and calendar rules
+DEL04,Delivery,delivery/pickup calendar,M/D,Discovery field set; verify each field against tenant source,Partial,delivery_charge_zip; settings plus proposed regional and calendar rules
+MKT01,Marketing,campaign ID/name,M,Discovery field set; verify each field against tenant source,Partial,email_campaigns plus proposed campaign archive
+MKT01,Marketing,subject,M,Discovery field set; verify each field against tenant source,Partial,email_campaigns plus proposed campaign archive
+MKT01,Marketing,preheader,M,Discovery field set; verify each field against tenant source,Partial,email_campaigns plus proposed campaign archive
+MKT01,Marketing,HTML,M,Discovery field set; verify each field against tenant source,Partial,email_campaigns plus proposed campaign archive
+MKT01,Marketing,status,M,Discovery field set; verify each field against tenant source,Partial,email_campaigns plus proposed campaign archive
+MKT01,Marketing,sent date/count,M,Discovery field set; verify each field against tenant source,Partial,email_campaigns plus proposed campaign archive
+MKT01,Marketing,audience,M,Discovery field set; verify each field against tenant source,Partial,email_campaigns plus proposed campaign archive
+MKT01,Marketing,analytics where exposed,M,Discovery field set; verify each field against tenant source,Partial,email_campaigns plus proposed campaign archive
+MKT02,Marketing,phone,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed communication preferences and suppression
+MKT02,Marketing,channel,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed communication preferences and suppression
+MKT02,Marketing,opt-in/out,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed communication preferences and suppression
+MKT02,Marketing,date,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed communication preferences and suppression
+MKT02,Marketing,source,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed communication preferences and suppression
+MKT02,Marketing,message history,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed communication preferences and suppression
+MKT02,Marketing,suppressed/bounced/complaint state if exposed,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed communication preferences and suppression
+MKT03,Marketing,customer,M/D/H,Discovery field set; verify each field against tenant source,Partial,order event fields plus proposed reminder records
+MKT03,Marketing,order,M/D/H,Discovery field set; verify each field against tenant source,Partial,order event fields plus proposed reminder records
+MKT03,Marketing,occasion,M/D/H,Discovery field set; verify each field against tenant source,Partial,order event fields plus proposed reminder records
+MKT03,Marketing,event date,M/D/H,Discovery field set; verify each field against tenant source,Partial,order event fields plus proposed reminder records
+MKT03,Marketing,lead days,M/D/H,Discovery field set; verify each field against tenant source,Partial,order event fields plus proposed reminder records
+MKT03,Marketing,email/SMS status,M/D/H,Discovery field set; verify each field against tenant source,Partial,order event fields plus proposed reminder records
+MKT03,Marketing,sent/queued/suppressed state,M/D/H,Discovery field set; verify each field against tenant source,Partial,order event fields plus proposed reminder records
+MKT04,Marketing,rule/code,M,Discovery field set; verify each field against tenant source,Preservation,proposed promotion policies and redemption history
+MKT04,Marketing,dates,M,Discovery field set; verify each field against tenant source,Preservation,proposed promotion policies and redemption history
+MKT04,Marketing,amount/percent,M,Discovery field set; verify each field against tenant source,Preservation,proposed promotion policies and redemption history
+MKT04,Marketing,customer/product restrictions,M,Discovery field set; verify each field against tenant source,Preservation,proposed promotion policies and redemption history
+MKT04,Marketing,usage limits/counts,M,Discovery field set; verify each field against tenant source,Preservation,proposed promotion policies and redemption history
+MKT04,Marketing,exclusions,M,Discovery field set; verify each field against tenant source,Preservation,proposed promotion policies and redemption history
+MKT05,Marketing,message,M/D,Discovery field set; verify each field against tenant source,Partial,feedback_messages plus proposed review extensions
+MKT05,Marketing,rating/outcome if exposed,M/D,Discovery field set; verify each field against tenant source,Partial,feedback_messages plus proposed review extensions
+MKT05,Marketing,order/customer,M/D,Discovery field set; verify each field against tenant source,Partial,feedback_messages plus proposed review extensions
+MKT05,Marketing,review date,M/D,Discovery field set; verify each field against tenant source,Partial,feedback_messages plus proposed review extensions
+MKT05,Marketing,reviewed state,M/D,Discovery field set; verify each field against tenant source,Partial,feedback_messages plus proposed review extensions
+MKT05,Marketing,allow-reply preference,M/D,Discovery field set; verify each field against tenant source,Partial,feedback_messages plus proposed review extensions
+MKT05,Marketing,response,M/D,Discovery field set; verify each field against tenant source,Partial,feedback_messages plus proposed review extensions
+MKT06,Marketing,sender contact,M/D,Discovery field set; verify each field against tenant source,Preservation,preserved marketing reports and searchable history
+MKT06,Marketing,order/delivery date,M/D,Discovery field set; verify each field against tenant source,Preservation,preserved marketing reports and searchable history
+MKT06,Marketing,product ID/name/price,M/D,Discovery field set; verify each field against tenant source,Preservation,preserved marketing reports and searchable history
+MKT06,Marketing,recipient,M/D,Discovery field set; verify each field against tenant source,Preservation,preserved marketing reports and searchable history
+MKT06,Marketing,occasion,M/D,Discovery field set; verify each field against tenant source,Preservation,preserved marketing reports and searchable history
+MKT06,Marketing,filters,M/D,Discovery field set; verify each field against tenant source,Preservation,preserved marketing reports and searchable history
+WEB01,Website,page ID/title/path,M,Discovery field set; verify each field against tenant source,Partial,cms_pages plus proposed link/SEO/source metadata
+WEB01,Website,body,M,Discovery field set; verify each field against tenant source,Partial,cms_pages plus proposed link/SEO/source metadata
+WEB01,Website,links,M,Discovery field set; verify each field against tenant source,Partial,cms_pages plus proposed link/SEO/source metadata
+WEB01,Website,FAQ,M,Discovery field set; verify each field against tenant source,Partial,cms_pages plus proposed link/SEO/source metadata
+WEB01,Website,delivery localities,M,Discovery field set; verify each field against tenant source,Partial,cms_pages plus proposed link/SEO/source metadata
+WEB01,Website,publication state,M,Discovery field set; verify each field against tenant source,Partial,cms_pages plus proposed link/SEO/source metadata
+WEB01,Website,metadata where exposed,M,Discovery field set; verify each field against tenant source,Partial,cms_pages plus proposed link/SEO/source metadata
+WEB02,Website,banners,M,Discovery field set; verify each field against tenant source,Preservation,proposed website configuration archive
+WEB02,Website,top bar,M,Discovery field set; verify each field against tenant source,Preservation,proposed website configuration archive
+WEB02,Website,navigation tree,M,Discovery field set; verify each field against tenant source,Preservation,proposed website configuration archive
+WEB02,Website,footer,M,Discovery field set; verify each field against tenant source,Preservation,proposed website configuration archive
+WEB02,Website,front-page widgets,M,Discovery field set; verify each field against tenant source,Preservation,proposed website configuration archive
+WEB02,Website,theme settings,M,Discovery field set; verify each field against tenant source,Preservation,proposed website configuration archive
+WEB02,Website,product placement,M,Discovery field set; verify each field against tenant source,Preservation,proposed website configuration archive
+WEB03,Website,original filename,M/L,Discovery field set; verify each field against tenant source,Partial,galleries; gallery_images; proposed asset inventory
+WEB03,Website,bytes,M/L,Discovery field set; verify each field against tenant source,Partial,galleries; gallery_images; proposed asset inventory
+WEB03,Website,alt text/caption,M/L,Discovery field set; verify each field against tenant source,Partial,galleries; gallery_images; proposed asset inventory
+WEB03,Website,usage links,M/L,Discovery field set; verify each field against tenant source,Partial,galleries; gallery_images; proposed asset inventory
+WEB03,Website,sort,M/L,Discovery field set; verify each field against tenant source,Partial,galleries; gallery_images; proposed asset inventory
+WEB03,Website,license,M/L,Discovery field set; verify each field against tenant source,Partial,galleries; gallery_images; proposed asset inventory
+WEB03,Website,checksum,M/L,Discovery field set; verify each field against tenant source,Partial,galleries; gallery_images; proposed asset inventory
+WEB04,Website,old URL/path,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed content metadata and redirect map
+WEB04,Website,title,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed content metadata and redirect map
+WEB04,Website,meta description,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed content metadata and redirect map
+WEB04,Website,canonical,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed content metadata and redirect map
+WEB04,Website,sitemap,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed content metadata and redirect map
+WEB04,Website,blog/local page content,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed content metadata and redirect map
+WEB04,Website,redirect target,D/V,Discovery field set; verify each field against tenant source,Preservation,proposed content metadata and redirect map
+WEB05,Website,public social URLs,M/D,Discovery field set; verify each field against tenant source,Reconnect,public link settings plus new external authorization
+WEB05,Website,analytics property/tag ID,M/D,Discovery field set; verify each field against tenant source,Reconnect,public link settings plus new external authorization
+WEB05,Website,business listing ownership,M/D,Discovery field set; verify each field against tenant source,Reconnect,public link settings plus new external authorization
+WEB05,Website,ad account association,M/D,Discovery field set; verify each field against tenant source,Reconnect,public link settings plus new external authorization
+WEB06,Website,submission ID/date,M,Discovery field set; verify each field against tenant source,Preservation,feedback_messages or proposed contact-message archive
+WEB06,Website,name/contact,M,Discovery field set; verify each field against tenant source,Preservation,feedback_messages or proposed contact-message archive
+WEB06,Website,subject/body,M,Discovery field set; verify each field against tenant source,Preservation,feedback_messages or proposed contact-message archive
+WEB06,Website,read/reply state,M,Discovery field set; verify each field against tenant source,Preservation,feedback_messages or proposed contact-message archive
+WEB06,Website,popup copy,M,Discovery field set; verify each field against tenant source,Preservation,feedback_messages or proposed contact-message archive
+WEB06,Website,opt-in wording,M,Discovery field set; verify each field against tenant source,Preservation,feedback_messages or proposed contact-message archive
+CFG01,Configuration,shop identity,M,Discovery field set; verify each field against tenant source,Existing/Partial,settings; locations; shop_print_logo
+CFG01,Configuration,addresses,M,Discovery field set; verify each field against tenant source,Existing/Partial,settings; locations; shop_print_logo
+CFG01,Configuration,phones,M,Discovery field set; verify each field against tenant source,Existing/Partial,settings; locations; shop_print_logo
+CFG01,Configuration,timezone,M,Discovery field set; verify each field against tenant source,Existing/Partial,settings; locations; shop_print_logo
+CFG01,Configuration,locale,M,Discovery field set; verify each field against tenant source,Existing/Partial,settings; locations; shop_print_logo
+CFG01,Configuration,currency,M,Discovery field set; verify each field against tenant source,Existing/Partial,settings; locations; shop_print_logo
+CFG01,Configuration,hours,M,Discovery field set; verify each field against tenant source,Existing/Partial,settings; locations; shop_print_logo
+CFG01,Configuration,logo,M,Discovery field set; verify each field against tenant source,Existing/Partial,settings; locations; shop_print_logo
+CFG01,Configuration,branding,M,Discovery field set; verify each field against tenant source,Existing/Partial,settings; locations; shop_print_logo
+CFG02,Configuration,rates,M/L,Discovery field set; verify each field against tenant source,Partial,settings; payment_types; proposed tax rule mapping
+CFG02,Configuration,taxability,M/L,Discovery field set; verify each field against tenant source,Partial,settings; payment_types; proposed tax rule mapping
+CFG02,Configuration,delivery/card/wire fees,M/L,Discovery field set; verify each field against tenant source,Partial,settings; payment_types; proposed tax rule mapping
+CFG02,Configuration,tips behavior,M/L,Discovery field set; verify each field against tenant source,Partial,settings; payment_types; proposed tax rule mapping
+CFG02,Configuration,custom tender labels,M/L,Discovery field set; verify each field against tenant source,Partial,settings; payment_types; proposed tax rule mapping
+CFG02,Configuration,effective dates if available,M/L,Discovery field set; verify each field against tenant source,Partial,settings; payment_types; proposed tax rule mapping
+CFG03,Configuration,source staff ID/name,M/D,Discovery field set; verify each field against tenant source,Partial,staff_accounts; designers; proposed source staff crosswalk
+CFG03,Configuration,designer/driver role,M/D,Discovery field set; verify each field against tenant source,Partial,staff_accounts; designers; proposed source staff crosswalk
+CFG03,Configuration,active state,M/D,Discovery field set; verify each field against tenant source,Partial,staff_accounts; designers; proposed source staff crosswalk
+CFG03,Configuration,sales attribution,M/D,Discovery field set; verify each field against tenant source,Partial,staff_accounts; designers; proposed source staff crosswalk
+CFG03,Configuration,commissions if exposed,M/D,Discovery field set; verify each field against tenant source,Partial,staff_accounts; designers; proposed source staff crosswalk
+CFG04,Configuration,shortcut ID/type,M/H,Discovery field set; verify each field against tenant source,Partial,shortcut_messages; shortcut_products; address_shortcuts
+CFG04,Configuration,message,M/H,Discovery field set; verify each field against tenant source,Partial,shortcut_messages; shortcut_products; address_shortcuts
+CFG04,Configuration,product/category,M/H,Discovery field set; verify each field against tenant source,Partial,shortcut_messages; shortcut_products; address_shortcuts
+CFG04,Configuration,venue address/state/phone,M/H,Discovery field set; verify each field against tenant source,Partial,shortcut_messages; shortcut_products; address_shortcuts
+CFG04,Configuration,status,M/H,Discovery field set; verify each field against tenant source,Partial,shortcut_messages; shortcut_products; address_shortcuts
+CFG04,Configuration,sort if available,M/H,Discovery field set; verify each field against tenant source,Partial,shortcut_messages; shortcut_products; address_shortcuts
+CFG05,Configuration,template name,M/D,Discovery field set; verify each field against tenant source,Partial,settings; proposal_templates; preserved original documents
+CFG05,Configuration,subject/body,M/D,Discovery field set; verify each field against tenant source,Partial,settings; proposal_templates; preserved original documents
+CFG05,Configuration,trigger,M/D,Discovery field set; verify each field against tenant source,Partial,settings; proposal_templates; preserved original documents
+CFG05,Configuration,ticket/card layout,M/D,Discovery field set; verify each field against tenant source,Partial,settings; proposal_templates; preserved original documents
+CFG05,Configuration,fonts,M/D,Discovery field set; verify each field against tenant source,Partial,settings; proposal_templates; preserved original documents
+CFG05,Configuration,logos,M/D,Discovery field set; verify each field against tenant source,Partial,settings; proposal_templates; preserved original documents
+CFG05,Configuration,page size,M/D,Discovery field set; verify each field against tenant source,Partial,settings; proposal_templates; preserved original documents
+CFG05,Configuration,footer,M/D,Discovery field set; verify each field against tenant source,Partial,settings; proposal_templates; preserved original documents
+CFG06,Configuration,nonsecret integration identifiers,M,Discovery field set; verify each field against tenant source,Reconnect,"new credentials, integration setup and explicit role mapping"
+CFG06,Configuration,role descriptions,M,Discovery field set; verify each field against tenant source,Reconnect,"new credentials, integration setup and explicit role mapping"
+CFG06,Configuration,enabled capabilities,M,Discovery field set; verify each field against tenant source,Reconnect,"new credentials, integration setup and explicit role mapping"
+EXT01,External systems,external timeclock provider,D/V,Discovery field set; verify each field against tenant source,External,separate import to timeclock/payroll after source audit
+EXT01,External systems,employees,D/V,Discovery field set; verify each field against tenant source,External,separate import to timeclock/payroll after source audit
+EXT01,External systems,pay periods,D/V,Discovery field set; verify each field against tenant source,External,separate import to timeclock/payroll after source audit
+EXT01,External systems,rates,D/V,Discovery field set; verify each field against tenant source,External,separate import to timeclock/payroll after source audit
+EXT01,External systems,hours,D/V,Discovery field set; verify each field against tenant source,External,separate import to timeclock/payroll after source audit
+EXT01,External systems,documents as authorized,D/V,Discovery field set; verify each field against tenant source,External,separate import to timeclock/payroll after source audit
+EXT02,External systems,QuickBooks reconciliation,V,Discovery field set; verify each field against tenant source,External,separate accounting/vendor archives and integration projects
+EXT02,External systems,supplier invoices,V,Discovery field set; verify each field against tenant source,External,separate accounting/vendor archives and integration projects
+EXT02,External systems,purchase orders,V,Discovery field set; verify each field against tenant source,External,separate accounting/vendor archives and integration projects
+EXT02,External systems,bank settlements,V,Discovery field set; verify each field against tenant source,External,separate accounting/vendor archives and integration projects
+EXT02,External systems,disputes,V,Discovery field set; verify each field against tenant source,External,separate accounting/vendor archives and integration projects
+EXT02,External systems,external attachments,V,Discovery field set; verify each field against tenant source,External,separate accounting/vendor archives and integration projects

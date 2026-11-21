@@ -124,3 +124,17 @@ src/schema.sql
 src/schema_proposals.sql
 src/schema_reference.sql
 src/schema_writes.sql
+migration-tools/README.md
+migration-tools/floranext/AGENTS.md
+migration-tools/floranext/README.md
+migration-tools/floranext/migrate.py
+migration-tools/floranext/specifications/Floranext-Data-Inventory-2026-11-20.csv
+migration-tools/floranext/specifications/Floranext-Evidence-Register-2026-11-20.csv
+migration-tools/floranext/specifications/Floranext-Field-Discovery-2026-11-20.csv
+migration-tools/floranext/specifications/migration-specification.md
+migration-tools/floranext/specifications/tool-contract.md
+migration-tools/floranext/templates/Account-Balance-Reconciliation-Template.csv
+migration-tools/floranext/templates/Customer-Migration-Coverage-Worksheet.csv
+migration-tools/floranext/templates/Customer-Migration-Exceptions-Template.csv
+migration-tools/floranext/templates/account-crosswalk.example.json
+migration-tools/floranext/templates/balance-columns.example.json

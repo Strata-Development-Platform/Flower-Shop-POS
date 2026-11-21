@@ -1,0 +1,8 @@
+work/
+private/
+runs/
+reports/
+*.sqlite*
+*.db
+*.zip
+__pycache__/
