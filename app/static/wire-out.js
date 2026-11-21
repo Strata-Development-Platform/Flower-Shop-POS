@@ -313,6 +313,7 @@ function highlightCheckoutRequirements() {
     button.className = "text-button";
     button.textContent = message;
     button.onclick = () => {
+      if (typeof revealRetailWorkflowField === "function") revealRetailWorkflowField(element);
       for (let parent = element.parentElement; parent; parent = parent.parentElement) if (parent.tagName === "DETAILS") parent.open = true;
       element.scrollIntoView({behavior: "smooth", block: "center"});
       element.focus({preventScroll: true});

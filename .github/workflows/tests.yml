@@ -25,6 +25,8 @@ jobs:
           node --test tests/test_ticket_layout.js
           node --check app/static/app.js
           node --check app/static/retail-register.js
+          node --check app/static/pos-touch-keyboard.js
+          node --test tests/test_pos_touch_keyboard.js
           node --check app/static/retail-workflow.js
           node --test tests/test_retail_register.js
           node --check app/static/staff.js

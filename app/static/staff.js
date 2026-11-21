@@ -521,12 +521,15 @@ function openAccountCollection(key, goBack, backLabel) {
 
 async function renderCollection() {
   const shortcut = pendingCollection;
+  const inRegister = typeof retailWorkflowMode !== "undefined" && retailWorkflowMode === "house-payment";
+  let accountPicker = null;
   pendingCollection = null;
   const types = await jget("/api/payment-types");
   if (state.tab !== "collections") return;
   const options = paymentOptions(types);
   const returnAction = shortcut?.goBack ? actionButton(esc(shortcut.backLabel), 'id="collection-back"') : "";
   $("#view").innerHTML = `${pageHeading("Collect account payment", "", returnAction)}
+    ${inRegister ? '<div class="retail-account-layout"><aside id="retail-account-picker"></aside><div class="retail-account-workspace"><button type="button" id="retail-back-accounts" class="secondary">Accounts</button>' : ""}
     <div id="collection-result" class="panel payment-result" aria-live="polite" tabindex="-1" hidden></div>
     <section class="panel" id="collection-invoices" aria-live="polite" hidden></section>
     <details class="panel" ${shortcut ? "" : "open"}>
@@ -539,7 +542,7 @@ async function renderCollection() {
       <summary>Find an invoice by number</summary>
       <form id="collection-lookup" class="bar"><label>Invoice number <input name="invoice" maxlength="100" required></label><button>Find invoice</button></form>
     </details>
-    <div id="collection-details"></div>`;
+    <div id="collection-details"></div>${inRegister ? "</div></div>" : ""}`;
   const account = $("#collection-invoices"), details = $("#collection-details");
   const receipt = $("#collection-result");
   if (shortcut?.goBack) $("#collection-back").onclick = () => {
@@ -599,6 +602,7 @@ async function renderCollection() {
   }
 
   function showPayment(result) {
+    accountPicker?.refresh();
     receipt.innerHTML = `<p><strong>Payment recorded.</strong>${result.cents == null ? "" :
       ` ${money((result.applied_cents ?? result.cents) / 100)} applied · ${money(result.balance_cents / 100)} total due`}</p>
       ${result.store_credit_cents ? `<p><strong>Store credit issued ${money(result.store_credit_cents / 100)}</strong></p>` : ""}
@@ -750,6 +754,16 @@ async function renderCollection() {
       if (selectedCustomer != null) loadAccount(selectedCustomer);
     });
   };
+  if (inRegister) {
+    document.body.dataset.accountView = shortcut ? "detail" : "list";
+    $("#retail-back-accounts").onclick=()=>{window.POSTouchKeyboard?.close();document.body.dataset.accountView="list";};
+    accountPicker=createRetailAccountPicker($("#retail-account-picker"), customerId=>{
+      if(paymentInProgress)return false;
+      selectedCustomer=customerId;++invoiceRevision;details.replaceChildren();receipt.hidden=true;
+      account.textContent="Loading open invoices…";loadAccount(customerId);
+      return true;
+    });
+  }
   if (shortcut) {
     selectedCustomer = shortcut.account;
     await loadAccount(selectedCustomer);

@@ -24,14 +24,30 @@
   function locked() { return busy || frozen !== null || completed; }
   function lock() {
     const disabled = locked();
+    $("register-contact-fields").disabled = disabled;
     $("register-entry").disabled = disabled; $("register-tender").disabled = disabled;
     for (const id of ["clear-sale","open-catalog","wire-out","house-payment"]) $(id).disabled = disabled || (id === "house-payment" && !context?.can_collect);
     document.querySelectorAll("#receipt-lines input,#receipt-lines button").forEach(el => el.disabled = disabled || (el.dataset.discount === "true" && !context.can_discount));
     $("complete-sale").disabled = busy || completed || pendingScans > 0 || (!frozen && (!quote || !items.length || quote.delivery_pending));
     $("complete-sale").textContent = frozen && !busy ? "Retry same sale" : busy ? "Saving sale…" : $("payment-method").value === "house_account" ? "Charge house account" : "Complete sale";
   }
+  function syncContactSummary() {
+    $("customer-picked").textContent = customer?.name || $("sender-name").value.trim() || "Walk-in customer";
+    $("recipient-picked").textContent = $("recipient-name").value.trim() || "No recipient selected";
+  }
+  function openContact(role) {
+    if (locked()) return;
+    window.POSTouchKeyboard?.close();
+    $("sender-details").hidden = role !== "sender";
+    $("recipient-details").hidden = role !== "recipient";
+    $("delivery-note-section").hidden = role !== "delivery";
+    $("contact-title").textContent = role === "sender" ? "Customer details" : role === "recipient" ? "Recipient details" : "Delivery instructions";
+    if (role !== "delivery") $(role === "sender" ? "sender-details" : "recipient-details").open = true;
+    $("contact-dialog").showModal();
+  }
   function changed(keepError = false) {
     if (locked()) return;
+    syncContactSummary();
     if (!keepError) lastError = null;
     revision++; quote = null; totals(null); lock(); clearTimeout(quoteTimer);
     if (!items.length) { totals(null); return; }
@@ -119,12 +135,12 @@
       if(method==="credit_card"&&!$("card-confirmed").checked){status("Complete the card payment on the terminal, then confirm it here.",true);return;}
       frozen={...draft(),method,payment_amount:quote.base_total,cash_given:$("cash-given").value || quote.base_total,check_number:$("check-number").value,card_confirmed:$("card-confirmed").checked,expected_total:method==="credit_card"?quote.credit_total:quote.base_total,expected_payment_total:method==="house_account"?"0":method==="credit_card"?quote.credit_total:quote.base_total,request_key:crypto.randomUUID()};
     }
-    busy=true;lock();status("Saving sale…");
+    window.POSTouchKeyboard?.close();busy=true;lock();status("Saving sale…");
     try {const result=await api("/api/register/checkout",frozen);completed=true;frozen=null;const area=$("sale-result");area.replaceChildren();area.hidden=false;const p=document.createElement("p");p.textContent=`Sale ${result.increment_id} saved.${Number(result.change)>0?" Change: "+money(result.change):""}`;const receipt=document.createElement("a");receipt.href=result.receipt_url;receipt.target="_blank";receipt.rel="noopener";receipt.textContent="Print receipt";const ticket=document.createElement("a");ticket.href=`/?register-ticket=${result.entity_id}`;ticket.textContent="Open ticket";const next=document.createElement("button");next.type="button";next.textContent="New sale";next.onclick=reset;area.append(p,receipt,ticket,next);status(p.textContent);
     }catch(e){if(!e.uncertain){frozen=null;lastError=e.message;status(e.message,true);}else status("The save result is unknown. Retry the same sale to check it safely. "+e.message,true);}
     finally{busy=false;lock();if(!frozen&&!completed)changed(true);}
   }
-  function openWorkflow(type) {if(locked())return;workflow=type;$("workflow-title").textContent=type==="wire-out"?"Wire out":"House account payment";$("workflow-frame").src="/?register-workflow="+type+"&register-location="+context.location+"&register-terminal="+context.register;$("workflow-dialog").showModal();}
+  function openWorkflow(type) {if(locked())return;window.POSTouchKeyboard?.close();workflow=type;$("workflow-title").textContent=type==="wire-out"?"Wire out":"House account payment";$("workflow-frame").src="/?register-workflow="+type+"&register-location="+context.location+"&register-terminal="+context.register;$("workflow-dialog").showModal();}
   window.addEventListener("message",event=>{if(event.origin!==location.origin||event.source!==$("workflow-frame").contentWindow)return;const msg=event.data;
     if(msg?.type==="retail-workflow-ready"&&msg.mode===workflow)event.source.postMessage({type:"retail-workflow-fill",mode:workflow,draft:{...draft(),customer}},location.origin);
     if(msg?.type==="retail-wire-out-saved"&&workflow==="wire-out"){$("workflow-dialog").close();$("workflow-frame").src="about:blank";workflow=null;reset();status(`Wire out ${msg.increment_id} saved. Open Orders to review or print it.`);}
@@ -138,7 +154,11 @@
       $("delivery-fee").readOnly=context.delivery_routing;
       $("manual-item").onsubmit=e=>{e.preventDefault();if(locked())return;const f=e.currentTarget.elements;items.push({name:f.name.value.trim(),qty:f.qty.value,price:f.price.value,discount:f.discount.value||"0"});renderItems();changed();f.name.value="";f.price.value="";f.qty.value="1";f.discount.value="0";f.name.focus();};
       let scans=Promise.resolve();$("sku-form").onsubmit=e=>{e.preventDefault();if(locked())return;const sku=$("register-sku").value.trim();if(!sku)return;$("register-sku").value="";pendingScans++;lock();scans=scans.then(async()=>{try{const r=await api("/api/register/sku?sku="+encodeURIComponent(sku));addProduct(r.product);}catch(err){status(err.message,true);}finally{pendingScans--;lock();}});};
-      for(const id of ["open-catalog","catalog-shortcut"])$(id).onclick=()=>{if(!locked()){$("catalog-dialog").showModal();catalog(true);}};
+      for(const id of ["open-catalog","catalog-shortcut"])$(id).onclick=()=>{if(!locked()){window.POSTouchKeyboard?.close();$("catalog-dialog").showModal();catalog(true);}};
+      $("show-keyboard").onclick=()=>window.POSTouchKeyboard?.toggle();
+      document.querySelectorAll("[data-edit-contact]").forEach(button=>button.onclick=()=>openContact(button.dataset.editContact));
+      $("close-contact").onclick=()=>{window.POSTouchKeyboard?.close();$("contact-dialog").close();syncContactSummary();};
+      document.querySelectorAll(".register-panes [data-register-pane]").forEach(button=>button.onclick=()=>{window.POSTouchKeyboard?.close();document.body.dataset.registerPane=button.dataset.registerPane;document.querySelectorAll(".register-panes [data-register-pane]").forEach(tab=>tab.setAttribute("aria-pressed",String(tab===button)));});
       $("close-catalog").onclick=()=>$("catalog-dialog").close();$("catalog-search-form").onsubmit=e=>{e.preventDefault();catalog(true);};$("catalog-more").onclick=()=>{catalogPage++;catalog();};
       bindLookup("customer");bindLookup("recipient");
       $("clear-customer").onclick=()=>{customer=null;fill("sender",{});$("customer-picked").textContent="Walk-in customer";$("clear-customer").hidden=true;$("previous-recipient-label").hidden=true;};
@@ -150,7 +170,7 @@
       $("payment-method").onchange=tender;$("complete-sale").onclick=checkout;
       $("clear-sale").onclick=()=>{if(!locked()&&(!items.length||confirm("Clear this unsaved sale?")))reset();};
       $("wire-out").onclick=()=>openWorkflow("wire-out");$("house-payment").onclick=()=>openWorkflow("house-payment");
-      $("close-workflow").onclick=()=>{if(confirm("Return to the register? Unsaved changes in this workflow will be discarded.")){$("workflow-dialog").close();$("workflow-frame").src="about:blank";workflow=null;}};
+      $("close-workflow").onclick=()=>{window.POSTouchKeyboard?.close();if(confirm("Return to the register? Unsaved changes in this workflow will be discarded.")){$("workflow-dialog").close();$("workflow-frame").src="about:blank";workflow=null;}};
       $("workflow-dialog").addEventListener("cancel",e=>{e.preventDefault();$("close-workflow").click();});
       $("full-screen").onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{status("This browser uses the full-window register view.");}};
       window.addEventListener("beforeunload",e=>{if(items.length&&!completed){e.preventDefault();e.returnValue="";}});
