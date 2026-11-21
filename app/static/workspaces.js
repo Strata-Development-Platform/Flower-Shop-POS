@@ -27,7 +27,7 @@ const WORKSPACES = {
   "ledger-receivables": ["ledger", "Accounting", "House accounts due"],
   "ledger-review": ["ledger", "Accounting", "Flagged for Review"],
   "ledger-gifts": ["ledger", "Accounting", "Gift cards"],
-  billing: ["ledger", "Accounting", "Vendor billing"],
+  billing: ["ledger", "Accounting", "Vendor invoices"],
   search: ["garden", "Shop", "Search results"],
   "delivery-history": ["dispatch", "Deliveries", "Delivery Log"],
   "delivery-log-admin": ["dispatch", "Administration", "Driver access & locations"],
@@ -49,7 +49,7 @@ const WORKSPACE_MENUS = {
   ledger: [["ledger", "Daily review"], ["reports", "Reports"], ["ledger-tax", "Sales tax"],
     ["ledger-receivables", "House accounts due"], ["late-fees", "Late fees"], ["collections", "Collect account payment"], ["branch-closeout", "Branch collections"],
     ["ledger-house", "House-account activity"], ["ledger-review", "Flagged for Review"],
-    ["wire-ledger", "Wire Service ledger"], ["ledger-gifts", "Gift cards"], ["billing", "Vendor billing"]],
+    ["wire-ledger", "Wire Service ledger"], ["ledger-gifts", "Gift cards"], ["billing", "Vendor invoices"]],
 };
 
 function setMenu(open) {
@@ -431,52 +431,67 @@ function renderWorkspacePanel(title, id, renderPanel) {
 }
 
 let ledgerDate = null;
+let ledgerActivityPage = 1;
 async function renderLedger() {
   const day = ledgerDate || businessDay();
   $("#view").innerHTML = `${pageHeading("Daily close review", dateLabel(day),
     actionButton("Download CSV", 'id="ledger-export" disabled'))}
-    <form id="ledger-date-form" class="bar ledger-date"><label>Order date <input id="ledger-date" type="date" required value="${esc(day)}"></label>
+    <form id="ledger-date-form" class="bar ledger-date"><label>Business date <input id="ledger-date" type="date" required value="${esc(day)}"></label>
       <button type="submit" class="secondary">View date</button></form>
     <div id="ledger-content" aria-live="polite"><p class="loading">Loading recorded activity…</p></div>`;
   $("#ledger-date-form").onsubmit = event => {
     event.preventDefault();
     ledgerDate = $("#ledger-date").value;
+    ledgerActivityPage = 1;
     renderLedger();
   };
   const target = $("#ledger-content");
   const range = new URLSearchParams({from: day, to: day, pageSize: 8});
   try {
-    const data = await jget(`/api/reports/reconciliation?${range}`);
+    const [data, activity] = await Promise.all([jget(`/api/reports/reconciliation?${range}`),
+      jget("/api/reports/recorded-activity?" + new URLSearchParams({from: day, to: day, page: ledgerActivityPage, pageSize: 100}))]);
     if (!target.isConnected) return;
-    if (!data.totals) throw new Error(data.error || "Reconciliation is unavailable.");
+    if (!data.totals || !activity.totals) throw new Error(data.error || activity.error || "Daily activity is unavailable.");
     const totals = data.totals;
+    const payments = activity.totals;
     target.innerHTML = `<div class="metric-grid">
-      ${metric("Net recorded payments", financeMoney(totals.net_payments))}
-      ${metric("Recorded sales tax", financeMoney(totals.tax))}
+      ${metric("Net payments received", financeMoney(payments.net_payments))}
+      ${metric("Invoice sales tax", financeMoney(totals.tax))}
       ${metric("Orders to review", data.total, data.total ? "warn" : "")}</div>
       <div class="today-layout ledger-layout">
         <section class="panel"><div class="panel-heading"><h2>Recorded activity</h2>
           ${actionButton("Payment types ›", 'data-ledger-report="payment-types"', "text-button")}</div>
-          <p class="sub">Amounts grouped by order date. Use your till count and terminal batch totals to verify the close.</p>
+          <p class="sub">${esc(activity.basis)}</p>
           ${financeTable([
-            {name: "Net invoices", amount: totals.net_invoiced}, {name: "Payments recorded", amount: totals.payments},
-            {name: "Refunds recorded", amount: totals.refunds}, {name: "Known amount due", amount: totals.known_due}
-          ], [["name", "Activity"], ["amount", "Amount", "money"]])}</section>
+            {name: "Money received", amount: payments.payments}, {name: "Money returned", amount: payments.refunds},
+            {name: "Store credit used (separate from new money)", amount: payments.store_credit_used}
+          ], [["name", "Activity"], ["amount", "Amount", "money"]])}
+          ${financeTable(activity.by_method, [["method_label", "Payment type"], ["payments", "Received", "money"],
+            ["refunds", "Returned", "money"], ["net_payments", "Net", "money"], ["store_credit_used", "Store credit used", "money"]])}</section>
         <section class="panel"><div class="panel-heading"><h2>Exceptions</h2></div>
           ${Object.keys(data.issues).length ? `<ul class="attention-list">${Object.entries(data.issues).slice(0, 5)
             .map(([label, count]) => `<li>${esc(label)} <strong>${count}</strong></li>`).join("")}</ul>`
             : '<p class="sub">No reconciliation exceptions for this date.</p>'}
-          ${actionButton("Review reconciliation ›", 'data-ledger-report="reconciliation"', "text-button")}</section>
-      </div>`;
+          ${actionButton("Review reconciliation ›", 'data-ledger-report="reconciliation"', "text-button")}
+          <p class="sub">Invoice-date totals: ${financeMoney(totals.net_invoiced)} invoiced, ${financeMoney(totals.known_due)} known due.</p></section>
+      </div><section class="panel"><h2>Payments and refunds · ${activity.total} records</h2>
+        ${financeTable(activity.rows, [["business_date", "Date collected / returned", "date"], ["increment_id", "Invoice / reference", "order"],
+          ["activity", "Activity"], ["method_label", "Payment type"], ["check_number", "Check #"], ["amount", "Amount", "money"]])}
+        <div class="bar"><button id="ledger-payments-prev" class="secondary" ${activity.page <= 1 ? "disabled" : ""}>Previous</button>
+        <span>Page ${activity.page}</span><button id="ledger-payments-next" class="secondary" ${activity.page * activity.pageSize >= activity.total ? "disabled" : ""}>Next</button></div></section>`;
+    $("#ledger-payments-prev").onclick = () => {ledgerActivityPage--; return renderLedger();};
+    $("#ledger-payments-next").onclick = () => {ledgerActivityPage++; return renderLedger();};
+    bindFinance(target, {goBack: renderLedger});
     target.querySelectorAll("[data-ledger-report]").forEach(button => button.onclick = () => {
       Object.assign(reportState, {type: button.dataset.ledgerReport, from: day, to: day, page: 1});
       show("reports");
     });
     $("#ledger-export").disabled = false;
     $("#ledger-export").onclick = () => {
-      const fields = [["Order date", day], ["Invoices", totals.invoices], ["Net invoices", totals.net_invoiced],
-        ["Recorded tax", totals.tax], ["Recorded payments", totals.payments], ["Recorded refunds", totals.refunds],
-        ["Net payments", totals.net_payments], ["Known due", totals.known_due], ["Orders to review", data.total]];
+      const fields = [["Business date", day], ["Invoices dated this day", totals.invoices], ["Net invoices dated this day", totals.net_invoiced],
+        ["Invoice sales tax", totals.tax], ["Money received on this day", payments.payments], ["Money returned on this day", payments.refunds],
+        ["Net payments on this day", payments.net_payments], ["Store credit used", payments.store_credit_used],
+        ["Known due on invoices dated this day", totals.known_due], ["Orders to review", data.total]];
       const url = URL.createObjectURL(new Blob(["Metric,Value\r\n" + fields.map(row => row.join(",")).join("\r\n")],
         {type: "text/csv;charset=utf-8"}));
       const link = document.createElement("a");

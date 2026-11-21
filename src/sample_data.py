@@ -138,6 +138,11 @@ def seed(db):
     db.execute("""INSERT INTO billing_invoices(number,date,description,status,currency,subtotal,tax,total,
         amount_paid,amount_due,closed,lines) VALUES ('SAMPLE-VENDOR-1',?,'Fictional supplies','Open','USD',30,0,30,10,20,0,'[]')""",
         (today.isoformat(),))
+    vendor_id = db.execute("INSERT INTO vendors(name,name_key,contact,created_at,updated_at) VALUES('Sample Floral Supplies','sample floral supplies','Sample supplier',?,?)",
+                           (timestamp, timestamp)).lastrowid
+    db.execute("""INSERT INTO vendor_invoices(vendor_id,location_id,number,number_key,invoice_date,description,total_cents,paid_cents,request_key,created_at,updated_at)
+        VALUES(?,1,'SAMPLE-SUPPLIES-1','sample-supplies-1',?,'Fictional supplies, tax and shipping included',3000,1000,'sample-vendor-invoice-0001',?,?)""",
+        (vendor_id, today.isoformat(), timestamp, timestamp))
     db.execute("INSERT INTO feedback_messages(customer_name,customer_email,message,created_at) VALUES ('Sample Customer','customer@example.invalid','Sample delivery feedback',?)", (timestamp,))
     db.execute("INSERT INTO cms_pages(title,slug,content,updated_at,updated_by) VALUES ('Sample shop care guide','sample-care','Trim stems and refresh the water.',?,'sample')", (timestamp,))
     payment_types.add(db, "Sample gift certificate")

@@ -33,6 +33,8 @@ jobs:
           node --check app/static/wire-out.js
           node --test tests/test_workspace_navigation.js
           node --check app/static/backup.js
+          node --check app/static/vendor-billing.js
+          node --test tests/test_vendor_billing.js
           node --check app/static/terminal-print.js
           node --check app/static/delivery-log/delivery.js
           node --check app/static/phone-app.js

@@ -83,6 +83,8 @@ app/static/timeclock.js
 app/static/wire-out.js
 app/static/workspaces.js
 app/store_credit.py
+app/vendor_billing.py
+app/static/vendor-billing.js
 app/templates/credits-footer.html
 app/templates/network-setup.html
 app/terminal_print_api.py

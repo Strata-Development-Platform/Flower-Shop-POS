@@ -128,6 +128,10 @@ assert client.get("/api/admin/backup").status_code == 303
 assert client.post("/login", data={"username": "admin", "password": password}).status_code == 303
 assert client.get("/api/admin/backup").status_code == 200
 assert client.get("/api/settings/shop-logo").content.startswith(b"RIFF")
+assert client.get("/api/vendor-billing/vendors").json()[0]["name"] == "Sample Floral Supplies"
+vendor_report = client.get("/api/vendor-billing/invoices?period=yearly").json()
+assert vendor_report["totals"]["total_cents"] == 3000, vendor_report
+assert vendor_report["totals"]["paid_cents"] == 1000
 original = client.get("/print/9/invoice?format=original")
 assert original.status_code == 200 and "Sample original print" in original.text and "color: blue" in original.text, original.text[:300]
 with closing(main.get_db()) as db:

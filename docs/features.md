@@ -82,9 +82,17 @@ An administrator can remove an eligible order after all of its recorded payments
 
 Use the report date filters and drill down from order links. Financial reports cover recorded data. A blank or flagged amount can mean evidence was unavailable. Reconcile cash and external processor results when closing.
 
-### Imported data and vendor invoices
+### Vendor invoices and spending
 
-Authorized users can view stored imported vendor invoice records separately from customer sales. The installation never includes a shop archive. Historical imports require existing order references and shop-approved mapping. For existing mapped records, change to the directory containing the installed copy of `install.sh` and use the installation's Python interpreter to preview changes:
+**Accounting → Vendor invoices** replaces the old imported service-billing view with administrator-managed vendor profiles and invoices. Record the vendor, invoice number, invoice date, optional due date, full total including tax and shipping, amount paid, and notes. Invoice statuses show Unpaid, Part paid, Paid or Voided. Corrections and voids retain audit history, and stale edits cannot overwrite newer changes. Duplicate active invoice numbers for the same vendor are rejected; network retries do not create a second invoice.
+
+Choose **Daily**, **Monthly**, **Quarterly** or **Yearly** and a date within that period to see total invoiced spend, paid amounts and outstanding balances for each vendor. Quarters use the calendar year. Filters follow the selected shop location, with all-location reporting available at company scope. Spending uses **invoice date**; paid/outstanding amounts describe those invoices and are not a payment-date cash-out report. CSV exports include all matching invoices across pages. Voided invoices remain available for review and are excluded from spending totals. Vendor profiles and invoices are included in business-record backups; older backups remain compatible. Imported service-billing records are retained separately and never included as new vendor spending.
+
+**Daily review → Recorded activity** uses the local date money was collected or returned, including payments received today on older invoices, proposal payments and overpayments retained as store credit. Credit redemption is separate from new receipts. It shows payment-type totals and clickable invoice records, with check numbers and pagination. Its CSV uses the same payment-date totals. Invoice-date sales, tax and reconciliation exceptions are displayed separately.
+
+### Historical imports
+
+The installation never includes a shop archive. Historical imports require existing order references and shop-approved mapping. For existing mapped records, change to the directory containing the installed copy of `install.sh` and use the installation's Python interpreter to preview changes:
 
 ```sh
 ../.venv/bin/python -m src.import_payment_activity ../data/pos.sqlite /private/payments.csv --from YYYY-MM-DD --through YYYY-MM-DD

@@ -83,9 +83,10 @@ def ensure_gallery_images(con):
 
 def initialize(con):
     if __package__:
-        from . import store_credit
+        from . import store_credit, vendor_billing
     else:
         import store_credit
+        import vendor_billing
     con.execute(proposal_contracts.SCHEMA.read_text())
     con.execute(address_shortcuts.SCHEMA)
     proposal_images.migrate(con)
@@ -102,6 +103,7 @@ def initialize(con):
         if column not in columns:
             con.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
     staff.migrate(con)
+    vendor_billing.migrate(con)
     store_credit.migrate(con)
     if "check_number" not in {row[1] for row in con.execute("PRAGMA table_info(payments)")}:
         con.execute("ALTER TABLE payments ADD COLUMN check_number TEXT")

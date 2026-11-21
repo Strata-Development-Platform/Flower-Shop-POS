@@ -23,7 +23,7 @@ CATEGORIES = {
     "records": ("Business and staff records",
                 "Orders, customers, payments, reports, deliveries, events, gift cards, timekeeping, locations and archived prints.",
                 """staff_accounts locations registers staff_locations staff_display_preferences customers
-                addresses orders order_items notes payments billing_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
+                addresses orders order_items notes payments billing_invoices vendors vendor_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
                 report_daily_sales report_sales report_sales_tax search checkout_requests receipt_dispatches
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals customer_account_links customer_order_links receivable_reviews
