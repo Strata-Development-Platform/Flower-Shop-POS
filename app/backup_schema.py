@@ -2,12 +2,16 @@
 
 if __package__:
     from .store_credit import SCHEMA as STORE_CREDIT_SCHEMA
+    from .vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from .payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
 else:
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
+    from vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
 
 OPTIONAL = {
+    "vendors": VENDORS_SCHEMA,
+    "vendor_invoices": INVOICES_SCHEMA,
     "payment_detail_repairs": PAYMENT_DETAILS_SCHEMA,
     "store_credit_entries": STORE_CREDIT_SCHEMA,
     "customer_account_links": """CREATE TABLE IF NOT EXISTS customer_account_links (

@@ -21,7 +21,7 @@ function playFsnTone(sound, alertVolume = "loud") {
   const shop = sound === "shop-bell" || sound === "shop-alarm";
   const step = shop ? .52 : .19, duration = shop ? .43 : .17;
   const peak = FSN_GAIN[alertVolume] ?? FSN_GAIN.loud;
-  for (const [index, frequency] of (FSN_TONES[sound] ?? FSN_TONES.chime).entries()) {
+  for (const [index, frequency] of (FSN_TONES[sound] ?? FSN_TONES.urgent).entries()) {
     const time = start + index * step;
     const tone = fsnAudio.createOscillator();
     const volume = fsnAudio.createGain();
@@ -38,22 +38,29 @@ function playFsnTone(sound, alertVolume = "loud") {
 }
 
 function playFsnAlert() {
-  if (fsnAlertState?.alerts.length) playFsnTone(fsnAlertState.alert_sound, fsnAlertState.alert_volume);
+  if (fsnAlertState?.alert_enabled !== false && fsnAlertState?.alerts.length) {
+    playFsnTone(fsnAlertState.alert_sound, fsnAlertState.alert_volume);
+  }
 }
 
 function updateFsnSoundButtons() {
-  const hide = fsnAudio?.state === "running" || fsnAlertState?.alert_sound === "silent";
+  const hide = fsnAudio?.state === "running" || fsnAlertState?.alert_enabled === false || fsnAlertState?.alert_sound === "silent";
   for (const button of $$("#fsn-enable-sound, #fsn-inbox-sound")) button.hidden = hide;
 }
 
-async function enableFsnSound() {
+async function enableFsnSound(quiet = false) {
   try {
     fsnAudio ||= new AudioContext();
     await fsnAudio.resume();
     updateFsnSoundButtons();
   } catch {
-    toast("The browser could not enable the FSN alert sound.", false);
+    if (!quiet) toast("The browser could not enable the FSN alert sound.", false);
   }
+}
+
+function armFsnSound() {
+  if (fsnAlertState?.alert_enabled === false || fsnAlertState?.alert_sound === "silent" || fsnAudio?.state === "running") return;
+  void enableFsnSound(true);
 }
 
 async function previewFsnSound(sound, volume) {
@@ -62,9 +69,11 @@ async function previewFsnSound(sound, volume) {
 }
 
 function displayFsnAlerts(data) {
+  const wasMuted = fsnAlertState?.alert_enabled === false || fsnAlertState?.alert_sound === "silent";
   const previous = new Set((fsnAlertState && fsnAlertState.environment === data.environment ? fsnAlertState.alerts : [])
     .map(row => row.order_id + ":" + row.revision));
   fsnAlertState = data;
+  if (globalThis.navigator?.userActivation?.hasBeenActive) armFsnSound();
   const banner = $("#fsn-order-alert");
   const menu = $("#nav-wire-services");
   menu.querySelector('[data-wire-provider="fsn"]').hidden = !data.enabled;
@@ -78,7 +87,7 @@ function displayFsnAlerts(data) {
   const heading = $("#fsn-order-alert-message");
   const label = data.environment === "development" ? "Test inbox · " + message : message;
   if (!banner.hidden && heading.textContent !== label) heading.textContent = label;
-  if (!banner.hidden && data.alerts.some(row => !previous.has(row.order_id + ":" + row.revision))) playFsnAlert();
+  if (!banner.hidden && (wasMuted || data.alerts.some(row => !previous.has(row.order_id + ":" + row.revision)))) playFsnAlert();
 }
 
 async function pollFsnAlerts() {
@@ -100,6 +109,9 @@ async function pollFsnAlerts() {
 
 function startFsnOrderAlerts() {
   if (!mayOpen("fsn-orders")) return;
+  document.addEventListener("pointerdown", armFsnSound, {capture: true, passive: true});
+  document.addEventListener("keydown", armFsnSound, {capture: true, passive: true});
+  if (globalThis.navigator?.userActivation?.hasBeenActive) armFsnSound();
   $("#fsn-enable-sound").onclick = async () => { await enableFsnSound(); playFsnAlert(); };
   $("#fsn-acknowledge").onclick = async event => {
     const button = event.currentTarget;

@@ -127,12 +127,14 @@ def has_proposals(db):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='proposals'").fetchone() is not None
 
 
-def proposal_activity(db, start, end, location):
+def proposal_activity(db, start, end, location, *, recorded_only=False):
     if not has_proposals(db):
         return
     for row in db.execute("""SELECT a.proposal_id,a.amount,a.method,a.kind,a.paid_on,a.created_at,a.source,a.check_number
             FROM proposal_payments a JOIN proposals p ON p.entity_id=a.proposal_id
             WHERE (? IS NULL OR coalesce(p.location_id,1)=?)""", (location, location)):
+        if recorded_only and row["source"] != "clone":
+            continue
         day = financials.date_text(row["paid_on"] or row["created_at"], utc=row["source"] == "clone")
         amount = financials.cents(row["amount"])
         if financials.within(day, start, end) and amount and amount > 0:

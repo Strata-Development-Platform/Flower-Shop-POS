@@ -82,9 +82,17 @@ An administrator can remove an eligible order after all of its recorded payments
 
 Use the report date filters and drill down from order links. Financial reports cover recorded data. A blank or flagged amount can mean evidence was unavailable. Reconcile cash and external processor results when closing.
 
-### Imported data and vendor invoices
+### Vendor invoices and spending
 
-Authorized users can view stored imported vendor invoice records separately from customer sales. The installation never includes a shop archive. Historical imports require existing order references and shop-approved mapping. For existing mapped records, change to the directory containing the installed copy of `install.sh` and use the installation's Python interpreter to preview changes:
+**Accounting → Vendor invoices** replaces the old imported service-billing view with administrator-managed vendor profiles and invoices. Record the vendor, invoice number, invoice date, optional due date, full total including tax and shipping, amount paid, and notes. Invoice statuses show Unpaid, Part paid, Paid or Voided. Corrections and voids retain audit history, and stale edits cannot overwrite newer changes. Duplicate active invoice numbers for the same vendor are rejected; network retries do not create a second invoice.
+
+Choose **Daily**, **Monthly**, **Quarterly** or **Yearly** and a date within that period to see total invoiced spend, paid amounts and outstanding balances for each vendor. Quarters use the calendar year. Filters follow the selected shop location, with all-location reporting available at company scope. Spending uses **invoice date**; paid/outstanding amounts describe those invoices and are not a payment-date cash-out report. CSV exports include all matching invoices across pages. Voided invoices remain available for review and are excluded from spending totals. Vendor profiles and invoices are included in business-record backups; older backups remain compatible. Imported service-billing records are retained separately and never included as new vendor spending.
+
+**Daily review → Recorded activity** uses the local date money was collected or returned, including payments received today on older invoices, proposal payments and overpayments retained as store credit. Credit redemption is separate from new receipts. It shows payment-type totals and clickable invoice records, with check numbers and pagination. Its CSV uses the same payment-date totals. Invoice-date sales, tax and reconciliation exceptions are displayed separately.
+
+### Historical imports
+
+The installation never includes a shop archive. Historical imports require existing order references and shop-approved mapping. For existing mapped records, change to the directory containing the installed copy of `install.sh` and use the installation's Python interpreter to preview changes:
 
 ```sh
 ../.venv/bin/python -m src.import_payment_activity ../data/pos.sqlite /private/payments.csv --from YYYY-MM-DD --through YYYY-MM-DD
@@ -129,7 +137,7 @@ Tokens obtained through **Get and save token** and the FSN account name are save
 
 When FSN is enabled, authorized staff can open **Wire Services → Flower Shop Network**. **Find florists** searches the connected FSN directory by city and state or postal code, with an optional order amount. **Order history** searches POS records by FSN number, POS ticket, sender, or recipient. Production history includes older FSN tickets saved in the POS. Development history shows test inbox records.
 
-With a configured token, the server checks the inbox every 30 seconds. The POS shows a flashing banner for orders awaiting approval. Select **Enable alert sound** once per open terminal tab to allow the browser to play the alert. Acknowledging the banner silences the current alerts and leaves the orders available in the provider’s **Inbox**.
+With a configured token, the server checks the inbox every 30 seconds. The POS shows a flashing banner for orders awaiting approval. New-order sound alerts default to enabled with the **Urgent** sound. **Administration → Wire Services → FSN** saves the enabled state, sound and volume for all users and terminals; other open sessions pick up changes on their next five-second poll. Saved administrator choices survive sign-out, restarts and source updates. Sound prepares automatically after an ordinary click or key press in each tab, as browsers require user interaction before audio playback; **Enable alert sound** remains available if needed. Turning sound off keeps the flashing banner visible. Acknowledging the banner silences the current alerts and leaves the orders available in the provider’s **Inbox**.
 
 Review the order and select **Accept at** the location that will fulfill it, or select **Reject** and enter a reason. Confirmed refusals appear in **Wire Services → Order history** with a crossed-out reference, the rejection reason, and the staff member who rejected the order. FSN must confirm acceptance before the order appears in POS production and delivery. Record delivery through the regular POS delivery workflow. The server retries outstanding confirmations and the inbox displays when FSN confirms delivery.
 

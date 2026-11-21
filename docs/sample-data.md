@@ -13,7 +13,7 @@ Dates are relative to the installation day. The main shop and Sample Design Stud
 | Imported history | Order 1009-HA is a fictional archived ticket with an imported check activity record. Use Accounting to compare recorded tender with the separate archive evidence. The imported register also has an unlinked refund for review. |
 | Events | Open **Sample reception flowers** at Example Hall. Review the reception section, three centerpieces, deposit, and client-visible color swatch. |
 | Recurring orders | Generate a draft from **Weekly lobby flowers** and verify the next scheduled date advances. |
-| Catalog and shop references | Review gift card **DEMO-GIFT-0001**, sample customer feedback, Sample Collections, the sample care guide, the sample ZIP delivery charge, the draft campaign, and a sample vendor invoice. |
+| Catalog and shop references | Review gift card **DEMO-GIFT-0001**, sample customer feedback, Sample Collections, the sample care guide, the sample ZIP delivery charge, the draft campaign, and **Sample Floral Supplies** invoice **SAMPLE-SUPPLIES-1** ($30 invoiced, $10 paid) in Accounting → Vendor invoices. |
 | Roles and timekeeping | Use Morgan Sample for management, Riley Sample for sales, Casey Sample for design, Jamie Sample for delivery, Taylor Sample for bookkeeping, and Jordan Sample as the contractor. The sample weekly time schedule includes rates, jobs, completed cards, and an unpaid break. |
 | Print setup | Review **Sample Counter** in printer settings. Open a ticket, invoice, proposal, account statement, and receipt in browser preview before pairing a Windows terminal. |
 

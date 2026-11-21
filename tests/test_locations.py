@@ -2085,7 +2085,7 @@ class LocationTest(unittest.TestCase):
                                      "POS_FSN_DEVELOPMENT_API_TOKEN": "", "POS_FSN_PRODUCTION_API_TOKEN": ""}):
             settings = self.get(self.owner, "/api/settings/fsn")
             self.assertEqual(settings, {"enabled": False, "configured": True, "environment": "development",
-                                        "environment_override": "", "alert_sound": "chime",
+                                        "environment_override": "", "alert_enabled": True, "alert_sound": "urgent",
                                         "alert_sounds": fsn.ALERT_SOUNDS, "alert_volume": "loud",
                                         "alert_volumes": fsn.ALERT_VOLUMES, "live_wire_out": False, "username": None})
             client = fsn.Client.from_environment(self.main.get_db)

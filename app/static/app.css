@@ -540,3 +540,9 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .order-catalog-picker form label:first-child {flex:1;min-width:12rem}
 .order-catalog-picker .grid th,.order-catalog-picker .grid td {white-space:normal}
 .order-catalog-picker [data-catalog-added] {font-weight:700;color:var(--fg)}
+/* Vendor invoice entry follows the application's native dialog controls. */
+.vendor-editor { width: min(42rem, 94vw); max-height: 90vh; overflow: auto; }
+.vendor-editor label { display: grid; gap: .35rem; margin-block: .8rem; }
+.vendor-editor input, .vendor-editor select, .vendor-editor textarea { width: 100%; box-sizing: border-box; }
+.vendor-editor fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.vendor-editor details { margin-top: 1.25rem; }

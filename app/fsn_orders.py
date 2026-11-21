@@ -506,11 +506,12 @@ def install(pos):
             return denied
         environment, enabled = connection(pos)
         response = {"environment": environment, "enabled": enabled, "alerts": [], "rows": []}
-        if not enabled:
-            return response
         with closing(pos.get_db()) as db:
+            response["alert_enabled"] = fsn.alert_enabled(db)
             response["alert_sound"] = fsn.alert_sound(db)
             response["alert_volume"] = fsn.alert_volume(db)
+            if not enabled:
+                return response
             summary = db.execute("SELECT last_check,error FROM fsn_worker WHERE environment=?", (environment,)).fetchone()
             response["last_check"] = summary["last_check"] if summary else None
             response["error"] = summary["error"] if summary else None
