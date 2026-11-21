@@ -172,7 +172,9 @@ def install(pos):
                     body[key]=raw[key]
                 body['check_number']=raw.get('check_number')
         except (ValueError,ArithmeticError) as exc: return fail(str(exc))
-        result=await pos.create_order_body(request,body,retail_checkout=True,retail_pickup=raw.get('fulfillment','pickup')=='pickup')
+        pickup=raw.get('fulfillment','pickup')=='pickup'
+        taken=pickup and (str(body['delivery_date']),str(body['pickup_time'])) <= (now.date().isoformat(),now.strftime('%H:%M'))
+        result=await pos.create_order_body(request,body,retail_checkout=True,retail_pickup=pickup,retail_taken=taken)
         if isinstance(result,Response): return result
         change=order_pricing.ZERO
         if method=='cash': change=order_pricing.amount(body['retail_cash_given'],'Cash received')-Decimal(str(result['grand_total']))

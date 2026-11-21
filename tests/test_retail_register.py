@@ -19,7 +19,7 @@ class RetailRegisterTest(unittest.TestCase):
 
     def cart(self, **changes):
         return {'items':[{'name':'Counter flowers','qty':'2','price':'10','discount':'0'}],
-                'fulfillment':'pickup','delivery_date':'2026-11-21','pickup_time':'12:00',
+                'fulfillment':'pickup','delivery_date':'2026-11-21','pickup_time':'00:00',
                 'sender':{},'recipient':{},'delivery_charge':'999',**changes}
 
     def payload(self, cart=None, method='cash', client=None, **changes):
@@ -124,5 +124,11 @@ class RetailRegisterTest(unittest.TestCase):
         detail=self.get(self.owner,f"/api/order/{result['entity_id']}")
         self.assertEqual(detail['delivery_charge'],5)
         self.assertNotEqual(detail['detail_status'],'Taken/Delivered')
-        normal=self.owner.post('/api/orders',json={'items':[{'name':'Item','price':'5'}],'payment':{'method':'cash','amount':'5.35'},'delivery_charge':'0','delivery_date':'2026-11-21','order_type':'Walk-In / Pickup','pickup_time':'12:00'})
+        normal=self.owner.post('/api/orders',json={'items':[{'name':'Item','price':'5'}],'payment':{'method':'cash','amount':'5.35'},'delivery_charge':'0','delivery_date':'2026-11-21','order_type':'Walk-In / Pickup','pickup_time':'00:00'})
         self.assertEqual(normal.status_code,400)
+
+    def test_future_pickup_remains_scheduled(self):
+        self.setup_register()
+        saved=self.post(self.owner,'/api/register/checkout',self.payload(self.cart(delivery_date='2099-11-21')))
+        detail=self.get(self.owner,f"/api/order/{saved['entity_id']}")
+        self.assertNotEqual(detail['detail_status'],'Taken/Delivered')

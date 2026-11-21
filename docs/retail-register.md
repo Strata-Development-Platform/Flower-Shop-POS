@@ -11,7 +11,7 @@ Open **Retail register** from Daily work after selecting a location and register
 - The right receipt shows subtotal, line discounts, tax, delivery when applicable, total, and a red credit-card total including any configured fee and fee tax. Both quotes and checkout use the authoritative decimal pricing calculation. Stale quotes cannot complete a sale.
 - Choose Cash, Credit, Check, House Account, or a configured custom payment type. Cash received may exceed the total; the sale records the exact amount due and displays change. Checks keep their reference as text, including leading zeroes. Credit is recorded only after the operator confirms payment was completed on the external card terminal. The register does not itself charge a card.
 - House-account charges require a selected registered customer and use the normal Net 30 ledger. They create receivables rather than recording cash received.
-- Successful sales offer the receipt, ticket, and a new-sale action. Counter purchases are marked Taken/Delivered; delivery orders retain their normal fulfillment workflow.
+- Successful sales offer the receipt, ticket, and a new-sale action. Counter purchases due now are marked Taken/Delivered; future pickups remain scheduled, and delivery orders retain their normal fulfillment workflow.
 
 ## Wire-outs and account payments
 

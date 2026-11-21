@@ -1851,7 +1851,7 @@ async def create_order(request: Request):
     return await create_order_body(request, body)
 
 
-async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False):
+async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False):
     if not isinstance(body, dict) or type(body.get("print_receipt", False)) is not bool:
         return JSONResponse({"error": "Send a valid order with an on or off receipt option."}, 400)
     if body.get("new_customer") is not None and not isinstance(body.get("new_customer"), dict):
@@ -1924,7 +1924,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                               estimated_round_trip_miles=route["round_trip_miles"] if route else None,
                               require_contacts=not retail_pickup, require_full_payment=retail_checkout)
         if not isinstance(result, Response):
-            if retail_pickup:
+            if retail_taken:
                 previous = con.execute('SELECT detail_status FROM orders WHERE entity_id=?', (result['entity_id'],)).fetchone()[0]
                 con.execute("UPDATE orders SET detail_status='Taken/Delivered' WHERE entity_id=?", (result['entity_id'],))
                 audit(con, 'orders', result['entity_id'], 'detail_status', previous, 'Taken/Delivered')
