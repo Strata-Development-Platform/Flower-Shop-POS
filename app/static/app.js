@@ -3115,6 +3115,7 @@ async function saveOrder(printReceipt) {
   try {
     const r = await jpost("/api/orders", body);
     if (!r.ok) throw new Error("Sign in again to save orders.");
+    if (typeof retailWireOutSaved === "function") retailWireOutSaved(r);
     toast(r.wire_out_queued ? `Paid · Order ${r.increment_id} is sending to FSN automatically`
       : body.charge_to_house_account ? `Charged to House Account · Order ${r.increment_id}` : `Saved as ${r.increment_id}`);
     formItems.length = 0; cust = null; pendingCheckout = null;
@@ -5822,3 +5823,4 @@ async function renderLateFees(page = 1) {
   for (const button of $$('[data-late-notify]')) button.onclick = () => notify([button.dataset.lateNotify]);
   for (const button of $$('[data-late-invoice]')) button.onclick = () => openOrder(Number(button.dataset.lateInvoice));
 }
+

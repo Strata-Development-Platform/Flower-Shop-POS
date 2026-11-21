@@ -1,0 +1,3 @@
+body.register-workflow .sidebar,body.register-workflow .workspace-header,body.register-workflow #workspace-tabs,body.register-workflow .site-credits,body.register-workflow .skip-link{display:none!important}
+body.register-workflow .pos-shell{display:block;min-height:100dvh}body.register-workflow .workspace{margin:0;width:100%;max-width:none}body.register-workflow #view{padding:1rem;max-width:none}
+body.register-workflow button,body.register-workflow input:not([type=checkbox]):not([type=radio]),body.register-workflow select{min-height:48px;font-size:16px}

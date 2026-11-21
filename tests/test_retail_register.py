@@ -1,0 +1,134 @@
+"""Retail checkout must share the authoritative order and account balances."""
+from decimal import Decimal
+from uuid import uuid4
+import unittest
+import test_locations as fixtures
+
+
+class RetailRegisterTest(unittest.TestCase):
+    setUp = fixtures.LocationTest.setUp
+    client = fixtures.LocationTest.client
+    sign_in_temporary = fixtures.LocationTest.sign_in_temporary
+    change_temporary_password = fixtures.LocationTest.change_temporary_password
+    post = fixtures.LocationTest.post
+    get = fixtures.LocationTest.get
+    add_staff = fixtures.LocationTest.add_staff
+
+    def setup_register(self, client=None):
+        self.post(client or self.owner, '/api/staff/register', {'register_id':1})
+
+    def cart(self, **changes):
+        return {'items':[{'name':'Counter flowers','qty':'2','price':'10','discount':'0'}],
+                'fulfillment':'pickup','delivery_date':'2026-11-21','pickup_time':'00:00',
+                'sender':{},'recipient':{},'delivery_charge':'999',**changes}
+
+    def payload(self, cart=None, method='cash', client=None, **changes):
+        client=client or self.owner
+        cart=cart or self.cart()
+        quote=self.post(client,'/api/register/quote',cart)
+        total=quote['credit_total'] if method=='credit_card' else quote['base_total']
+        return {**cart,'method':method,'payment_amount':quote['base_total'],'cash_given':quote['base_total'],
+                'expected_total':total,'expected_payment_total':'0' if method=='house_account' else total,
+                'request_key':uuid4().hex,'card_confirmed':method=='credit_card',**changes}
+
+    def test_guest_cash_sale_change_and_idempotency_preserve_totals(self):
+        self.setup_register()
+        body=self.payload(cash_given='30')
+        saved=self.post(self.owner,'/api/register/checkout',body)
+        self.assertEqual(Decimal(saved['change']),Decimal('8.60'))
+        self.assertEqual(saved['grand_total'],21.4)
+        detail=self.get(self.owner,f"/api/order/{saved['entity_id']}")
+        self.assertEqual(detail['detail_status'],'Taken/Delivered')
+        self.assertFalse(detail['customer_id'])
+        self.assertEqual(detail['delivery_charge'],0)
+        self.post(self.owner,'/api/settings',{'tax_rate':'10'})
+        self.assertEqual(self.post(self.owner,'/api/register/checkout',body),saved)
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM payments WHERE entity_id=?',(saved['entity_id'],)).fetchone()[0],1)
+        self.assertEqual(self.owner.get(saved['receipt_url']).status_code,200)
+
+    def test_card_fee_and_tax_match_saved_payment_and_check_reference(self):
+        self.setup_register()
+        self.post(self.owner,'/api/settings',{'credit_card_fee_enabled':'1','credit_card_fee_rate':'3'})
+        cart=self.cart(items=[{'name':'Arrangement','qty':'2','price':'10','discount':'2'}])
+        quote=self.post(self.owner,'/api/register/quote',cart)
+        self.assertEqual(quote['line_totals']['1'],'18.00')
+        self.assertEqual(quote['base_total'],'19.26')
+        body=self.payload(cart,'credit_card')
+        self.post(self.owner,'/api/register/checkout',{**body,'card_confirmed':False},400)
+        saved=self.post(self.owner,'/api/register/checkout',body)
+        self.assertEqual(Decimal(str(saved['grand_total'])),Decimal(quote['credit_total']))
+        check=self.post(self.owner,'/api/register/checkout',self.payload(method='check',check_number='00129'))
+        with self.main.get_db() as db:
+            payment=db.execute('SELECT * FROM payments WHERE entity_id=?',(check['entity_id'],)).fetchone()
+            self.assertEqual(payment['check_number'],'00129')
+
+    def test_underpayment_missing_price_stale_quote_and_permissions(self):
+        self.setup_register()
+        self.post(self.owner,'/api/register/checkout',self.payload(cash_given='1'),400)
+        self.post(self.owner,'/api/register/checkout',self.payload(payment_amount='1',expected_payment_total='1'),400)
+        self.post(self.owner,'/api/register/quote',self.cart(items=[{'name':'Unpriced','price':None}]),400)
+        body=self.payload()
+        self.post(self.owner,'/api/settings',{'tax_rate':'10'})
+        self.post(self.owner,'/api/register/checkout',body,409)
+        sales,_,_=self.add_staff('register-cashier',[(1,'sales')]);self.setup_register(sales)
+        discounted=self.cart(items=[{'name':'Flowers','price':'10','discount':'1'}])
+        self.post(sales,'/api/register/checkout',self.payload(discounted,client=sales),403)
+        driver,_,_=self.add_staff('register-driver',[(1,'driver')])
+        for path in ['/api/register/context','/api/register/sku?sku=0012','/register']:
+            self.assertEqual(driver.get(path).status_code,403)
+        self.post(driver,'/api/register/quote',self.cart(),403)
+        self.post(driver,'/api/register/checkout',body,403)
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM orders WHERE source='pos'").fetchone()[0],0)
+
+    def test_exact_sku_lookup_and_touch_register_assets(self):
+        self.setup_register()
+        with self.main.get_rw() as db:
+            db.execute("INSERT INTO catalog(fn_id,sku,name,price) VALUES('sample','000123','Sample',5)")
+        self.assertEqual(self.get(self.owner,'/api/register/sku?sku=000123')['product']['sku'],'000123')
+        self.get(self.owner,'/api/register/sku?sku=123',404)
+        with self.main.get_rw() as db:
+            db.execute("INSERT INTO catalog(fn_id,sku,name,price) VALUES('sample-2','abc001','Other',6)")
+            db.execute("INSERT INTO catalog(fn_id,sku,name,price) VALUES('sample-3','ABC001','Other',6)")
+        self.get(self.owner,'/api/register/sku?sku=abc001',409)
+        page=self.owner.get('/register');self.assertEqual(page.status_code,200)
+        self.assertIn('script-src',page.headers['Content-Security-Policy'])
+        self.assertIn('retail-register.js',page.text)
+        for name in ['retail-register.js','retail-register.css','retail-workflow.js','retail-workflow.css']:
+            self.assertEqual(self.owner.get('/static/'+name).status_code,200)
+
+    def test_house_charge_and_account_payment_leave_exact_balance(self):
+        self.setup_register()
+        self.post(self.owner,'/api/register/checkout',self.payload(method='house_account'),400)
+        created=self.post(self.owner,'/api/orders',{'new_customer':{'name':'Retail Account','street':'10 Buyer St','city':'Example','state':'SC','zip':'29115'},'items':[{'name':'Starter','price':'10'}],'delivery_charge':'0','charge_to_house_account':True,'order_type':'Walk-In / Taken'})
+        cid=self.get(self.owner,f"/api/order/{created['entity_id']}")['customer_id']
+        saved=self.post(self.owner,'/api/register/checkout',self.payload(self.cart(customer_id=cid),method='house_account'))
+        root=f'/api/collections/accounts/{cid}'
+        # Use the same collection endpoints as the embedded register workflow.
+        account=self.get(self.owner,root)
+        self.assertEqual(account['payable_balance'],32.1)
+        control={'amount':'32.10','method':'check','check_number':'0099'}
+        quote=self.post(self.owner,root+'/quote',control)
+        result=self.post(self.owner,root,{**control,'quote_hash':quote['quote_hash'],'request_key':'retail-account-payment-test'})
+        self.assertTrue(result['ok'])
+        self.assertEqual(self.get(self.owner,root)['open_balance'],0)
+        with self.main.get_db() as db:
+            self.assertAlmostEqual(db.execute('SELECT sum(amount) FROM payments WHERE entity_id=?',(saved['entity_id'],)).fetchone()[0],21.4)
+
+    def test_delivery_and_standard_intake_keep_contact_validation(self):
+        self.setup_register()
+        self.post(self.owner,'/api/register/checkout',self.payload(self.cart(fulfillment='delivery',delivery_charge='5')),400)
+        cart=self.cart(fulfillment='delivery',delivery_charge='5',sender={'name':'Sender','address':'1 Main St','phone':'8035550100'},recipient={'name':'Recipient','address':'2 Main St, Example, SC 29115','phone':'8035550101'})
+        result=self.post(self.owner,'/api/register/checkout',self.payload(cart))
+        detail=self.get(self.owner,f"/api/order/{result['entity_id']}")
+        self.assertEqual(detail['delivery_charge'],5)
+        self.assertNotEqual(detail['detail_status'],'Taken/Delivered')
+        normal=self.owner.post('/api/orders',json={'items':[{'name':'Item','price':'5'}],'payment':{'method':'cash','amount':'5.35'},'delivery_charge':'0','delivery_date':'2026-11-21','order_type':'Walk-In / Pickup','pickup_time':'00:00'})
+        self.assertEqual(normal.status_code,400)
+
+    def test_future_pickup_remains_scheduled(self):
+        self.setup_register()
+        saved=self.post(self.owner,'/api/register/checkout',self.payload(self.cart(delivery_date='2099-11-21')))
+        detail=self.get(self.owner,f"/api/order/{saved['entity_id']}")
+        self.assertNotEqual(detail['detail_status'],'Taken/Delivered')

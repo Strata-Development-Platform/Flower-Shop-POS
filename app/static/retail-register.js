@@ -1,0 +1,161 @@
+/* Full-viewport counter sales. All financial writes use the shared POS checkout. */
+(() => {
+  "use strict";
+  const $ = id => document.getElementById(id);
+  const money = value => new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(Number(value || 0));
+  let context, items = [], customer = null, quote = null, routeToken = null;
+  let lastError = null, pendingScans = 0;
+  let revision = 0, quoteTimer, frozen = null, busy = false, completed = false, workflow = null, catalogPage = 1, catalogQuery = "";
+  const previous = [];
+  function status(message, error = false) { $("register-status").textContent = message; $("register-status").classList.toggle("error", error); }
+  async function api(url, body) {
+    const headers = context ? {"X-POS-Location":String(context.location), "X-POS-Register":String(context.register)} : {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    let response;
+    try { response = await fetch(url, {method:body === undefined ? "GET" : "POST", credentials:"same-origin", headers, body:body === undefined ? undefined : JSON.stringify(body)}); } catch (e) { e.uncertain = true; throw e; }
+    let data;
+    try { data = await response.json(); } catch { const e = new Error("The POS response could not be read. Check your connection and retry."); e.uncertain = true; throw e; }
+    if (!response.ok || response.redirected) { const e = new Error(data.error || "Sign in again or check your register selection."); e.uncertain = response.status >= 500; e.status = response.status; throw e; }
+    return data;
+  }
+  function contact(role) { return Object.fromEntries(["name","phone","address","email"].map(key => [key,$(`${role}-${key}`).value.trim()])); }
+  function mode() { return document.querySelector('input[name="fulfillment"]:checked').value; }
+  function draft() { return {items:items.map(x => ({...x})), customer_id:customer?.customer_id ?? null, sender:contact("sender"), recipient:contact("recipient"), fulfillment:mode(), delivery_date:$("fulfillment-date").value, pickup_time:$("pickup-time").value, delivery_charge:$("delivery-fee").value, delivery_route_quote:routeToken, delivery_instructions:$("delivery-instructions").value}; }
+  function locked() { return busy || frozen !== null || completed; }
+  function lock() {
+    const disabled = locked();
+    $("register-entry").disabled = disabled; $("register-tender").disabled = disabled;
+    for (const id of ["clear-sale","open-catalog","wire-out","house-payment"]) $(id).disabled = disabled || (id === "house-payment" && !context?.can_collect);
+    document.querySelectorAll("#receipt-lines input,#receipt-lines button").forEach(el => el.disabled = disabled || (el.dataset.discount === "true" && !context.can_discount));
+    $("complete-sale").disabled = busy || completed || pendingScans > 0 || (!frozen && (!quote || !items.length || quote.delivery_pending));
+    $("complete-sale").textContent = frozen && !busy ? "Retry same sale" : busy ? "Saving sale…" : $("payment-method").value === "house_account" ? "Charge house account" : "Complete sale";
+  }
+  function changed(keepError = false) {
+    if (locked()) return;
+    if (!keepError) lastError = null;
+    revision++; quote = null; totals(null); lock(); clearTimeout(quoteTimer);
+    if (!items.length) { totals(null); return; }
+    const version = revision; quoteTimer = setTimeout(() => refreshQuote(version), 180);
+  }
+  async function refreshQuote(version) {
+    try {
+      const result = await api("/api/register/quote", draft());
+      if (version !== revision || locked()) return;
+      quote = result; totals(result); lock(); status(lastError || (result.delivery_pending ? "Calculate delivery before completing the sale." : "Ready for item entry or checkout."), Boolean(lastError));
+    } catch (e) { if (version === revision) { totals(null); status(e.message,true); } }
+  }
+  function totals(value) {
+    const q = value || {};
+    for (const [id,key] of [["subtotal","subtotal"],["discount","discount"],["tax","tax"],["delivery","delivery_charge"],["total","base_total"],["credit-total","credit_total"]]) $("receipt-"+id).textContent = value ? money(q[key]) : items.length ? "—" : "$0.00";
+    $("receipt-discount-row").hidden = !Number(q.discount);
+    $("receipt-delivery-row").hidden = mode() !== "delivery";
+    $("card-fee-note").textContent = Number(q.credit_card_fee) ? `Card total includes ${money(q.credit_card_fee)} fee${Number(q.credit_tax) ? " and "+money(q.credit_tax)+" fee tax" : ""}.` : "Card payments are recorded after completion on your payment terminal.";
+    document.querySelectorAll("[data-line-total]").forEach(el => el.textContent = value ? money(q.line_totals[Number(el.dataset.lineTotal)+1]) : "—");
+  }
+  function renderItems() {
+    const area = $("receipt-lines"); area.replaceChildren();
+    if (!items.length) { const p=document.createElement("p"); p.className="empty-cart"; p.textContent="Add an item to start a sale."; area.append(p); }
+    items.forEach((item,index) => {
+      const row=document.createElement("section"); row.className="receipt-line";
+      const title=document.createElement("div"); title.className="line-title";
+      const name=document.createElement("input"); name.value=item.name; name.maxLength=250; name.setAttribute("aria-label",`Item ${index+1} name`);
+      name.onchange=()=>{item.name=name.value;changed();};
+      const remove=document.createElement("button"); remove.type="button"; remove.className="remove-line"; remove.textContent="Remove"; remove.setAttribute("aria-label",`Remove ${item.name}`);
+      remove.onclick=()=>{if(!locked()){items.splice(index,1);renderItems();changed();}}; title.append(name,remove); row.append(title);
+      const edit=document.createElement("div"); edit.className="line-edit";
+      for(const [key,label] of [["qty","Qty"],["price","Unit price"],["discount","Discount ($)"]]) {
+        const wrap=document.createElement("label"); wrap.textContent=label;
+        const input=document.createElement("input"); input.type="number"; input.inputMode="decimal"; input.min=key==="qty"?"0.01":"0"; input.step="0.01"; input.value=item[key] ?? ""; input.setAttribute("aria-label",`${label} for item ${index+1}`);
+        if(key==="discount"){input.dataset.discount="true";input.disabled=!context.can_discount;}
+        input.onchange=()=>{item[key]=input.value;changed();}; wrap.append(input);edit.append(wrap);
+      }
+      const total=document.createElement("p"); total.className="line-total"; total.dataset.lineTotal=String(index); total.textContent="—";
+      row.append(edit,total); area.append(row);
+    }); lock();
+  }
+  function addProduct(product) {
+    if (locked()) return;
+    const existing = items.find(x=>x.sku && x.sku===product.sku && x.product_id===product.fn_id && Number(x.discount)===0 && String(x.price)===String(product.price));
+    if(existing) existing.qty=String(Number(existing.qty)+1);
+    else items.push({name:product.name || product.sku,qty:"1",price:product.price == null ? "" : String(product.price),discount:"0",sku:product.sku || "",product_id:product.fn_id ?? null,category:product.category || ""});
+    renderItems();changed();status(product.price == null ? "Enter the product's unit price in the receipt before checkout." : `${product.name} added.`);
+  }
+  function fill(role,value) { for(const key of ["name","phone","address","email"]) $(`${role}-${key}`).value=value[key] || ""; $(role==="sender"?"sender-details":"recipient-details").open=true; routeToken=null; changed(); }
+  function address(profile,recipient=false) { return (recipient ? profile.delivery_address : profile.billing_address) || [profile.street,[profile.city,profile.state,profile.zip].filter(Boolean).join(" ")].filter(Boolean).join("\n"); }
+  async function selectCustomer(profile) {
+    customer=profile;fill("sender",{...profile,address:address(profile)});$("customer-picked").textContent=profile.name;$("clear-customer").hidden=false;$("customer-results").replaceChildren();$("customer-lookup").value="";
+    previous.length=0; $("previous-recipient-label").hidden=true;
+    try {const result=await api(`/api/customers/${profile.customer_id}/previous-recipients`);if(customer!==profile)return;previous.push(...result.rows);$("previous-recipient").replaceChildren(new Option("Choose a previous recipient",""),...previous.map((p,i)=>new Option(p.name+(p.address?" · "+p.address:""),String(i))));$("previous-recipient-label").hidden=!previous.length;}catch(e){status(e.message,true);}
+  }
+  function bindLookup(role) {
+    let timer, searchRevision=0;
+    $(role+"-lookup").oninput=()=>{const version=++searchRevision;clearTimeout(timer);const term=$(role+"-lookup").value.trim();$(role+"-results").replaceChildren();if(term.length<2)return;
+      timer=setTimeout(async()=>{try {const result=await api("/api/customers/search?q="+encodeURIComponent(term));if(version!==searchRevision)return;const area=$(role+"-results");area.replaceChildren();for(const profile of result){const button=document.createElement("button");button.type="button";button.textContent=profile.name;const details=document.createElement("small");details.textContent=[profile.phone,address(profile,role==="recipient")].filter(Boolean).join(" · ");button.append(details);button.onclick=()=>{if(locked())return;if(role==="customer")selectCustomer(profile);else{fill("recipient",{...profile,address:address(profile,true)});area.replaceChildren();$(role+"-lookup").value="";}};area.append(button);}if(!result.length)area.textContent="No matching customers.";}catch(e){if(version===searchRevision)status(e.message,true);}},250);
+    };
+  }
+  async function catalog(reset=false) {
+    if(reset){catalogPage=1;catalogQuery=$("catalog-search").value.trim();$("catalog-products").replaceChildren();}
+    const page=catalogPage, query=catalogQuery;$("catalog-more").disabled=true;
+    try {const data=await api(`/api/catalog?page=${page}&q=${encodeURIComponent(query)}`);if(query!==catalogQuery||page!==catalogPage)return;
+      for(const product of data.rows){const button=document.createElement("button");button.type="button";const name=document.createElement("strong");name.textContent=product.name;const sku=document.createElement("small");sku.textContent=product.sku?"SKU "+product.sku:product.category||"";const price=document.createElement("span");price.className="catalog-price";price.textContent=product.price==null?"Enter price":money(product.price);button.append(name,sku,price);button.onclick=()=>addProduct(product);$("catalog-products").append(button);}
+      if(!data.total)$("catalog-products").textContent="No products found.";$("catalog-more").hidden=page*data.pageSize>=data.total;
+    }catch(e){status(e.message,true);}finally{$("catalog-more").disabled=false;}
+  }
+  function reset() {
+    items=[];customer=null;quote=null;routeToken=null;frozen=null;completed=false;revision++;
+    for(const role of ["sender","recipient"])for(const key of ["name","phone","address","email"])$(`${role}-${key}`).value="";
+    $("customer-picked").textContent="Walk-in customer";$("clear-customer").hidden=true;$("previous-recipient-label").hidden=true;
+    $("cash-given").value="";$("check-number").value="";$("card-confirmed").checked=false;$("sale-result").hidden=true;
+    document.querySelector('input[name="fulfillment"][value="pickup"]').checked=true;$("fulfillment-date").value=context.today;$("pickup-time").value=context.time;$("delivery-instructions").value="";$("delivery-fee").value=context.delivery_default;$("payment-method").value="cash";
+    fulfillment();tender();renderItems();totals(null);lock();status("Ready for a new sale.");$("register-sku").focus();
+  }
+  function fulfillment() {const delivery=mode()==="delivery";$("delivery-fee-label").hidden=!delivery;$("delivery-details").hidden=!delivery;$("pickup-time-label").hidden=delivery;$("calculate-delivery").hidden=!context.delivery_routing;if(delivery)$("recipient-details").open=true;changed();}
+  function tender() {const method=$("payment-method").value;$("cash-given-label").hidden=method!=="cash";$("check-number-label").hidden=method!=="check";$("card-confirmation").hidden=method!=="credit_card";$("house-charge-note").hidden=method!=="house_account";lock();}
+  async function checkout() {
+    if(busy||completed||pendingScans>0||(!quote&&!frozen))return;
+    const method=$("payment-method").value;
+    if(!frozen){
+      if(method==="house_account"&&!customer){status("Choose a registered customer before charging a house account.",true);return;}
+      if(method==="credit_card"&&!$("card-confirmed").checked){status("Complete the card payment on the terminal, then confirm it here.",true);return;}
+      frozen={...draft(),method,payment_amount:quote.base_total,cash_given:$("cash-given").value || quote.base_total,check_number:$("check-number").value,card_confirmed:$("card-confirmed").checked,expected_total:method==="credit_card"?quote.credit_total:quote.base_total,expected_payment_total:method==="house_account"?"0":method==="credit_card"?quote.credit_total:quote.base_total,request_key:crypto.randomUUID()};
+    }
+    busy=true;lock();status("Saving sale…");
+    try {const result=await api("/api/register/checkout",frozen);completed=true;frozen=null;const area=$("sale-result");area.replaceChildren();area.hidden=false;const p=document.createElement("p");p.textContent=`Sale ${result.increment_id} saved.${Number(result.change)>0?" Change: "+money(result.change):""}`;const receipt=document.createElement("a");receipt.href=result.receipt_url;receipt.target="_blank";receipt.rel="noopener";receipt.textContent="Print receipt";const ticket=document.createElement("a");ticket.href=`/?register-ticket=${result.entity_id}`;ticket.textContent="Open ticket";const next=document.createElement("button");next.type="button";next.textContent="New sale";next.onclick=reset;area.append(p,receipt,ticket,next);status(p.textContent);
+    }catch(e){if(!e.uncertain){frozen=null;lastError=e.message;status(e.message,true);}else status("The save result is unknown. Retry the same sale to check it safely. "+e.message,true);}
+    finally{busy=false;lock();if(!frozen&&!completed)changed(true);}
+  }
+  function openWorkflow(type) {if(locked())return;workflow=type;$("workflow-title").textContent=type==="wire-out"?"Wire out":"House account payment";$("workflow-frame").src="/?register-workflow="+type+"&register-location="+context.location+"&register-terminal="+context.register;$("workflow-dialog").showModal();}
+  window.addEventListener("message",event=>{if(event.origin!==location.origin||event.source!==$("workflow-frame").contentWindow)return;const msg=event.data;
+    if(msg?.type==="retail-workflow-ready"&&msg.mode===workflow)event.source.postMessage({type:"retail-workflow-fill",mode:workflow,draft:{...draft(),customer}},location.origin);
+    if(msg?.type==="retail-wire-out-saved"&&workflow==="wire-out"){$("workflow-dialog").close();$("workflow-frame").src="about:blank";workflow=null;reset();status(`Wire out ${msg.increment_id} saved. Open Orders to review or print it.`);}
+  });
+  async function boot() {
+    try {
+      context=await api("/api/register/context");$("register-shop").textContent=context.shop_name;$("register-operator").textContent=`${context.staff} · ${context.register_name}`;
+      if(context.has_logo){$("register-logo").src="/api/settings/shop-logo";$("register-logo").hidden=false;}
+      $("payment-method").replaceChildren(...context.payment_types.rows.map(row=>new Option(row.name,row.code)));
+      $("manual-item").elements.discount.disabled=!context.can_discount;$("discount-permission").hidden=context.can_discount;
+      $("delivery-fee").readOnly=context.delivery_routing;
+      $("manual-item").onsubmit=e=>{e.preventDefault();if(locked())return;const f=e.currentTarget.elements;items.push({name:f.name.value.trim(),qty:f.qty.value,price:f.price.value,discount:f.discount.value||"0"});renderItems();changed();f.name.value="";f.price.value="";f.qty.value="1";f.discount.value="0";f.name.focus();};
+      let scans=Promise.resolve();$("sku-form").onsubmit=e=>{e.preventDefault();if(locked())return;const sku=$("register-sku").value.trim();if(!sku)return;$("register-sku").value="";pendingScans++;lock();scans=scans.then(async()=>{try{const r=await api("/api/register/sku?sku="+encodeURIComponent(sku));addProduct(r.product);}catch(err){status(err.message,true);}finally{pendingScans--;lock();}});};
+      for(const id of ["open-catalog","catalog-shortcut"])$(id).onclick=()=>{if(!locked()){$("catalog-dialog").showModal();catalog(true);}};
+      $("close-catalog").onclick=()=>$("catalog-dialog").close();$("catalog-search-form").onsubmit=e=>{e.preventDefault();catalog(true);};$("catalog-more").onclick=()=>{catalogPage++;catalog();};
+      bindLookup("customer");bindLookup("recipient");
+      $("clear-customer").onclick=()=>{customer=null;fill("sender",{});$("customer-picked").textContent="Walk-in customer";$("clear-customer").hidden=true;$("previous-recipient-label").hidden=true;};
+      $("previous-recipient").onchange=()=>{const p=previous[$("previous-recipient").value];if(p)fill("recipient",p);};
+      document.querySelectorAll('input[name="fulfillment"]').forEach(el=>el.onchange=fulfillment);
+      for(const role of ["sender","recipient"])for(const key of ["name","phone","address","email"])$(`${role}-${key}`).oninput=()=>{if(role==="recipient"&&key==="address"){routeToken=null;$("delivery-status").textContent="Address changed. Calculate delivery again.";}changed();};
+      for(const id of ["fulfillment-date","pickup-time","delivery-fee","delivery-instructions"])$(id).onchange=changed;
+      $("calculate-delivery").onclick=async()=>{const destination=contact("recipient").address;try{const result=await api("/api/delivery/quote",{address:destination});if(destination!==contact("recipient").address)return;routeToken=result.token;$("delivery-fee").value=result.charge;$("delivery-status").textContent=result.warning||`Delivery fee ${money(result.charge)}`;changed();}catch(e){routeToken=null;status(e.message,true);}};
+      $("payment-method").onchange=tender;$("complete-sale").onclick=checkout;
+      $("clear-sale").onclick=()=>{if(!locked()&&(!items.length||confirm("Clear this unsaved sale?")))reset();};
+      $("wire-out").onclick=()=>openWorkflow("wire-out");$("house-payment").onclick=()=>openWorkflow("house-payment");
+      $("close-workflow").onclick=()=>{if(confirm("Return to the register? Unsaved changes in this workflow will be discarded.")){$("workflow-dialog").close();$("workflow-frame").src="about:blank";workflow=null;}};
+      $("workflow-dialog").addEventListener("cancel",e=>{e.preventDefault();$("close-workflow").click();});
+      $("full-screen").onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{status("This browser uses the full-window register view.");}};
+      window.addEventListener("beforeunload",e=>{if(items.length&&!completed){e.preventDefault();e.returnValue="";}});
+      reset();
+    }catch(e){status(e.message+" Return to the POS to sign in and select a register.",true);}
+  }
+  boot();
+})();

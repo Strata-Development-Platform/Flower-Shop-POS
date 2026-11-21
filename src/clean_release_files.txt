@@ -142,3 +142,10 @@ migration-tools/floranext/templates/Customer-Migration-Coverage-Worksheet.csv
 migration-tools/floranext/templates/Customer-Migration-Exceptions-Template.csv
 migration-tools/floranext/templates/account-crosswalk.example.json
 migration-tools/floranext/templates/balance-columns.example.json
+app/retail_register.py
+app/static/retail-register.html
+app/static/retail-register.css
+app/static/retail-register.js
+app/static/retail-workflow.css
+app/static/retail-workflow.js
+docs/retail-register.md

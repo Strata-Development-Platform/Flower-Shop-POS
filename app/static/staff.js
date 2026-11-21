@@ -153,6 +153,7 @@ async function startStaffWorkspace() {
   if (typeof bindTimeclockTerminal === "function") bindTimeclockTerminal();
   for (const button of $$("[data-tab]")) button.hidden = !mayOpen(button.dataset.tab);
   for (const provider of $$("[data-wire-provider]")) provider.hidden = true;
+  $("#retail-register-link").hidden = !permissions("sell") || activeStaff.location == null;
   $("#driver-delivery-log").hidden = !permissions("drive");
   for (const group of $$("#tabs > .nav-group:not(#nav-admin)")) {
     group.hidden = !group.querySelector("[data-tab]:not([hidden])");
@@ -165,6 +166,7 @@ async function startStaffWorkspace() {
   $("#shop-brand-home").dataset.tab = Object.keys(tabPermissions).find(mayOpen) || "profile";
   $("#shop-brand-home").hidden = false;
   loadWorkspaceBrand();
+  if (typeof startRetailEmbeddedWorkflow === "function" && await startRetailEmbeddedWorkflow()) return;
   const tab = location.hash.slice(1);
   await show(adminTab(tab) && mayOpen(tab) ? tab : $("#shop-brand-home").dataset.tab);
 }

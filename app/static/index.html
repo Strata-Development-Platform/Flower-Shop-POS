@@ -10,6 +10,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/credits-footer.css">
+  <link rel="stylesheet" href="/static/retail-workflow.css">
 </head>
 <body data-workspace="garden" data-page="today">
   <a class="skip-link" href="#view">Skip to workspace</a>
@@ -23,6 +24,7 @@
         <div class="nav-group">
           <span>Daily work</span>
           <button class="tab active" data-tab="today" aria-current="page"><span aria-hidden="true">▦</span> Today</button>
+          <a class="tab" id="retail-register-link" href="/register" hidden>Retail register</a>
           <button class="tab" data-tab="orders"><span aria-hidden="true">▤</span> Orders</button>
           <button class="tab nav-child" data-tab="production">Production</button>
           <button class="tab" data-tab="deliveries"><span aria-hidden="true">➝</span> Deliveries</button>
@@ -153,6 +155,8 @@
     <button id="phone-install-close" type="button" class="secondary">Close</button>
   </dialog>
   <script src="/static/phone-app.js"></script>
+  <script src="/static/retail-workflow.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
+
