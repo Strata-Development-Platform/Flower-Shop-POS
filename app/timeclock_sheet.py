@@ -122,9 +122,10 @@ def print_sheet(data, period_cards=None):
     {cutoff}
     <button type="button" onclick="window.print()">Print or save as PDF</button>
     <dl><dt>Weekly paid hours</dt><dd>{hours(weekly['paid'])}</dd>
-    <dt>Pay period paid hours</dt><dd>{hours(period['paid']) if period else 'Unavailable'}</dd>
+    <dt>Selected pay period paid hours{f" · {escape(period['start_day'])} – {escape(period['end_day'])}" if period else ''}</dt><dd>{hours(period['paid']) if period else 'Unavailable'}</dd>
     <dt>Pay rate</dt><dd>{escape(rates)}</dd><dt>Estimated gross earnings for the pay period</dt>
     <dd>{escape(earnings)}</dd></dl>
+    {data.get('comparison_html', '') if period_cards is None else ''}
     {data.get('weekly_grid', '') if period_cards is None else ''}
     <table><thead><tr><th>Location</th><th>Start</th><th>End</th><th>Worked</th><th>Paid break</th>
     <th>Unpaid break</th><th>Paid hours</th></tr></thead><tbody>{rows}</tbody></table></main></html>"""

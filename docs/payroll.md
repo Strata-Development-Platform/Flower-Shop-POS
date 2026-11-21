@@ -19,3 +19,11 @@ The provider makes final payroll calculations, issues payments and pay statement
 ## Browse your own timecards
 
 Sign in and open **My Timeclock**. Use **Week** or **Pay period**, then **Previous**, **Next**, **Current**, or **Jump to date**. The selected range controls your cards, totals, correction requests, and printout. Use **History** on a card for the recorded changes. Use **Flag for payroll review** when a closed card needs attention.
+
+The weekly grid always runs **Monday through Sunday**, independent of the payroll schedule's workweek boundary. It shows clock-in/out times, paid and unpaid break intervals, continued overnight shifts and open punches. **Week and pay-period totals** shows paid time, time worked, and both break totals in hours/minutes (including seconds when present) and decimal hours. No punch rounding is added. Each pay-period date range shows the worker's full recorded paid time for that period through the last refresh, including time outside the displayed week. A week spanning two periods lists both separately. The selected pay-period estimate below is identified by its dates.
+
+## Compare weekly timecards as a reviewer
+
+**Timeclock Dashboard** opens on **Weekly timesheets**. Use **Previous week**, **Next week**, **Current week**, or **Week containing** to review any historical Monday–Sunday week. Choose a worker, authorized location, worker type or pay schedule, then **Review week**. Worker type selects profiles as of the selected week; the selected worker's punches are retained across any midweek profile change. The comparison includes all punches, regardless of approval status. Corrections, approvals and history remain below the grid; **Needs review** retains its separate filters.
+
+Reviewers' weekly and full-period totals include only the selected authorized locations and schedule. Employees see only their own records. Use **Print week** to print or save the same comparison and grid as a PDF. Reviewing history or generating a pay-period preview does not create periods, change punches, or change the configured payroll workday, workweek and overtime rules.
