@@ -4,6 +4,19 @@
 const deliveryHistoryApi = "/api/delivery-history";
 const deliveryManageApi = "/api/admin/delivery-history";
 
+function deliveryHistoryDay(date, offset) {
+  const value = new Date(date + "T00:00:00Z");
+  value.setUTCDate(value.getUTCDate() + offset);
+  return value.toISOString().slice(0, 10);
+}
+
+window.addEventListener("message", event => {
+  if (event.origin !== location.origin || event.data?.type !== "delivery-report-deleted" || state.tab !== "delivery-history") return;
+  const form = $("#history-filters");
+  if (form) renderDeliveryHistory({date:form.elements.date.value,scope:form.elements.scope.value,q:form.elements.q.value})
+    .catch(error => toast(error.message, false));
+});
+
 function historyProofLinks(row) {
   const report = `<a class="btn secondary" href="${deliveryHistoryApi}/report/${row.source}/${row.record_id}" target="_blank" rel="noopener">Delivery report</a>`;
   const proof = ["photo", "signature"].filter(kind => row["has_" + kind]).map(kind =>
@@ -21,6 +34,10 @@ async function renderDeliveryHistory(restore = {}) {
       <p class="sub">Combined delivery log for all drivers and shop locations. Open a delivery report for the collected details, delivery location, photo, signature, and linked ticket.</p>
       <form class="bar" id="history-filters">
         <label>Delivered on <input type="date" name="date"></label>
+        <button type="button" class="secondary" id="history-day-back" aria-label="Previous delivery day" title="Previous delivery day">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <button type="button" class="secondary" id="history-day-forward" aria-label="Next delivery day" title="Next delivery day">
+          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></button>
         <label>Show <select name="scope"><option value="day">Deliveries on this date</option>
           <option value="unlinked">Unlinked paper tickets, all dates</option></select></label>
         <label>Search <input type="search" name="q" maxlength="120" placeholder="Ticket, recipient or driver"></label>
@@ -35,6 +52,7 @@ async function renderDeliveryHistory(restore = {}) {
   const filters = $("#history-filters"), body = $("#history-rows");
   const previous = $("#history-previous"), next = $("#history-next");
   const pages = $("#history-pages");
+  const dayBack = $("#history-day-back"), dayForward = $("#history-day-forward");
   let page = restore.page || 1, request = 0, today = "";
   filters.elements.date.value = restore.date || "";
   filters.elements.scope.value = restore.scope || "day";
@@ -72,6 +90,7 @@ async function renderDeliveryHistory(restore = {}) {
               <td>${esc(row.driver)}</td><td>${esc(row.delivered_local || "—")}</td>
               <td>${historyProofLinks(row) || "—"}</td>
               ${admin ? `<td><div class="heading-actions"><button type="button" class="secondary" data-edit="${i}">Edit</button>
+                <button type="button" class="secondary" data-delete="${i}">Delete report</button>
                 ${row.source === "paper" ? `<button type="button" class="secondary" data-match="${i}">${order ? "Manage link" : "Link order"}</button>` : ""}
               </div></td>` : ""}</tr>`;
           }).join("")}</tbody>
@@ -87,6 +106,8 @@ async function renderDeliveryHistory(restore = {}) {
       bindInvoiceHistoryRows(body, "[data-delivery-history-invoice]");
       previous.disabled = page <= 1;
       next.disabled = !data.has_more;
+      dayBack.disabled = filters.elements.scope.value === "unlinked";
+      dayForward.disabled = dayBack.disabled || filters.elements.date.value >= data.today;
       pages.hidden = previous.disabled && next.disabled;
     } catch (error) {
       if (body.isConnected && version === request) {
@@ -106,14 +127,32 @@ async function renderDeliveryHistory(restore = {}) {
   };
   previous.onclick = () => { page--; load(); };
   next.onclick = () => { page++; load(); };
+  for (const [button,offset] of [[dayBack,-1],[dayForward,1]]) button.onclick = () => {
+    filters.elements.date.value = deliveryHistoryDay(filters.elements.date.value || today, offset);
+    page = 1;
+    load();
+  };
   if (admin) {
     const dialog = $("#delivery-history-dialog");
     $("#history-create").onclick = () => editDeliveryHistory(dialog, null, today || filters.elements.date.value, load);
-    body.onclick = event => {
+    body.onclick = async event => {
       const button = event.target.closest("button");
       if (!button) return;
       if ("edit" in button.dataset) editDeliveryHistory(dialog, rows[button.dataset.edit], today, load);
       if ("match" in button.dataset) matchDeliveryOrder(dialog, rows[button.dataset.match], load);
+      if ("delete" in button.dataset) {
+        const row = rows[button.dataset.delete];
+        if (!confirm("Delete this delivery report from history? The order, ticket, and completed-delivery status will be kept.")) return;
+        button.disabled = true;
+        try {
+          await jpost(deliveryManageApi + "/" + row.source + "/" + row.record_id, {confirmed:true}, "DELETE");
+          toast("Delivery report deleted.");
+          await load();
+        } catch (error) {
+          if (button.isConnected) button.disabled = false;
+          toast(error.message, false);
+        }
+      }
     };
   }
   await load();
@@ -173,7 +212,7 @@ async function editDeliveryHistory(dialog, row, today, reload) {
         ${row?.["has_" + kind] ? `<label class="delivery-history-check"><input type="checkbox" name="remove_${kind}"> Remove current ${kind}</label>` : ""}
       `).join("")}
       <div class="heading-actions"><button type="submit">Save delivery</button>
-        ${row?.source === "paper" ? '<button type="button" class="secondary" data-remove-paper>Delete paper delivery</button>' : ""}
+        ${row ? '<button type="button" class="secondary" data-remove-paper>Delete delivery report</button>' : ""}
       </div></form>`;
     const form = body.querySelector("form"), fields = form.elements;
     for (const worker of options.staff.filter(worker => worker.active || worker.id === row?.driver_id)) {
@@ -210,10 +249,10 @@ async function editDeliveryHistory(dialog, row, today, reload) {
     };
     const remove = body.querySelector("[data-remove-paper]");
     if (remove) remove.onclick = () => {
-      if (!confirm("Delete this paper delivery and its photo and signature?")) return;
+      if (!confirm("Delete this delivery report from history? The order, ticket, and completed-delivery status will be kept.")) return;
       saveHistoryDialog(dialog, async () => {
-        await jpost(deliveryManageApi + "/paper/" + row.record_id, {remove: true}, "PUT");
-        return "Paper delivery deleted.";
+        await jpost(deliveryManageApi + "/" + row.source + "/" + row.record_id, {confirmed:true}, "DELETE");
+        return "Delivery report deleted.";
       }, reload);
     };
   } catch (error) {

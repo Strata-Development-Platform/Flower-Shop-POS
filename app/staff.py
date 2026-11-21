@@ -421,6 +421,7 @@ ROUTES = {
     "order_audit": "approvals", "order_delivery_proof": "orders",
     "delivery_history_list": "authenticated", "delivery_history_proof": "authenticated",
     "delivery_history_report": "authenticated", "delivery_history_ticket": "authenticated",
+    "delivery_history_delete": "admin",
     "api_catalog": "catalog", "categories_list": "catalog", "catalog_by_category": "catalog",
     "customer_search": "customer_lookup", "customer_matches": "sell", "api_commonly_ordered": "sell", "api_previous_recipients": "sell", "api_previous_card_messages": "sell",
     "api_customers": "account_history", "api_customer": "account_history", "api_customer_account": "account_history",
