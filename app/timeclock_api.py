@@ -12,12 +12,13 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from . import staff, timeclock as tc
-    from . import timeclock_sheet as sheet
+    from . import timeclock_sheet as sheet, timeclock_grid
     from .request_payloads import json_object
 else:
     import staff
     import timeclock as tc
     import timeclock_sheet as sheet
+    import timeclock_grid
     from request_payloads import json_object
 
 MAX_ATTEMPTS = 8
@@ -386,7 +387,11 @@ def dashboard(db, user, filters, now):
                          "workweek_crosses_period": tc.workweek(schedule, period_end - 1) == tc.workweek(schedule, period_end)}
     for item in roster + corrections:
         item["display_zone"] = staff.location_time_zone(db, item["location"]) if item.get("location") else display_zone
+    grid = timeclock_grid.grids(cards, first.isoformat(), last.isoformat(), tz, now, start, end,
+                               [item for item in workers if item["worker"] in related])
     return {"now": now, "zone": tz, "display_zone": display_zone, "locale": schedule["locale"] if schedule else None,
+            "weekly_grid": timeclock_grid.render(grid),
+            "current_week": (tc.workweek(schedule, now) if schedule else today - timedelta(days=today.weekday())).isoformat(),
             "location": selection, "locations": locations, "workers": workers,
             "schedules": schedules, "schedule": sid, "periods": periods, "period": period,
             "from": first.isoformat(), "through": last.isoformat(), "previews": suggestions,
@@ -637,7 +642,12 @@ def my_time(db, user, now, query):
                           (user.id, end, start, schedule["id"] if mode == "period" else None, (page - 1) * 25))
     for item in corrections:
         item["display_zone"] = staff.location_time_zone(db, item.pop("location"))
+    grid_first = tc.local_time(start, schedule["zone"]).date().isoformat()
+    grid_last = tc.local_time(end - 1, schedule["zone"]).date().isoformat()
+    grid = timeclock_grid.grids(cards, grid_first, grid_last, schedule["zone"], now, start, end,
+                               [{"worker": user.id, "name": p["name"]}])
     return {"worker": p["name"], "relationship": p["relationship"], "locations": locations, "active": active,
+            "weekly_grid": timeclock_grid.render(grid),
             "display_zone": staff.location_time_zone(db, active),
             "now": now, "zone": schedule["zone"], "locale": schedule["locale"], "schedule": schedule["id"],
             "week": week, "range": selected_range, "view": mode,

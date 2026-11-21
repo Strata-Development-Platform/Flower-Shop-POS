@@ -11,6 +11,7 @@ app/customer_accounts.py
 app/customer_email.py
 app/db_schema.py
 app/delivery_log.py
+app/delivery_reports.py
 app/delivery_routing.py
 app/demo.py
 app/financials.py
@@ -96,6 +97,7 @@ app/terminal_print_queue.py
 app/timeclock.py
 app/timeclock_api.py
 app/timeclock_sheet.py
+app/timeclock_grid.py
 app/wire_ledger.py
 app/wire_out.py
 docs/clean-install.md

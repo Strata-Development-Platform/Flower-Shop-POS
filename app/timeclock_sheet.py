@@ -5,9 +5,10 @@ from decimal import Decimal, ROUND_HALF_UP
 from html import escape
 
 if __package__:
-    from . import timeclock as tc
+    from . import timeclock as tc, timeclock_grid
 else:
     import timeclock as tc
+    import timeclock_grid
 
 
 SALARY_PERIODS = {"weekly": 52, "biweekly": 26, "semimonthly": 24, "monthly": 12}
@@ -115,7 +116,8 @@ def print_sheet(data, period_cards=None):
     h1 {{margin-bottom:.2rem}} dt {{font-weight:bold}} dd {{margin:0 0 .6rem}}
     table {{border-collapse:collapse;width:100%;margin:1rem 0}} th,td {{padding:.45rem;text-align:left;border-bottom:1px solid #b8c5c1}}
     tr {{break-inside:avoid}} thead {{display:table-header-group}}
-    @media print {{body {{margin:0}} button {{display:none}}}}</style>
+    @media print {{body {{margin:0}} button {{display:none}}}}
+    {timeclock_grid.STYLE}</style>
     <main><h1>{title}</h1><p>{escape(data['worker'])} · {escape(start)} through {escape(end)}</p>
     {cutoff}
     <button type="button" onclick="window.print()">Print or save as PDF</button>
@@ -123,5 +125,6 @@ def print_sheet(data, period_cards=None):
     <dt>Pay period paid hours</dt><dd>{hours(period['paid']) if period else 'Unavailable'}</dd>
     <dt>Pay rate</dt><dd>{escape(rates)}</dd><dt>Estimated gross earnings for the pay period</dt>
     <dd>{escape(earnings)}</dd></dl>
+    {data.get('weekly_grid', '') if period_cards is None else ''}
     <table><thead><tr><th>Location</th><th>Start</th><th>End</th><th>Worked</th><th>Paid break</th>
     <th>Unpaid break</th><th>Paid hours</th></tr></thead><tbody>{rows}</tbody></table></main></html>"""

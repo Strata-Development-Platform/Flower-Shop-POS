@@ -550,3 +550,13 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .payment-repair-scroll { max-width: 100%; overflow-x: auto; margin-block: 1rem; }
 .payment-repair-scroll th, .payment-repair-scroll td { vertical-align: top; }
 .payment-repair-scroll td a { display: inline-block; margin-top: .4rem; }
+
+
+/* Weekly staff and management timesheets */
+
+.timesheet-scroll{overflow-x:auto;margin:1rem 0}.timesheet-grid{border-collapse:separate;border-spacing:0;width:100%;min-width:1050px;table-layout:fixed}
+.timesheet-grid caption{text-align:left;font-weight:700;padding:.6rem 0}.timesheet-grid th,.timesheet-grid td{border:1px solid #c6d4ce;padding:.6rem;vertical-align:top;text-align:left;overflow-wrap:anywhere}
+.timesheet-grid th{background:#edf5f1;color:#183d2f}.timesheet-grid .sheet-person{width:140px}.sheet-shift{border-left:4px solid #258064;background:#f0f7f4;color:#183d2f;padding:.5rem;margin:.3rem 0 .7rem;border-radius:4px;font-size:.85rem}
+.sheet-shift p{margin:.25rem 0}.sheet-bar{display:flex;height:10px;border:1px solid #647f73;border-radius:3px;overflow:hidden;margin:.5rem 0}.sheet-work{background:#258064}.sheet-paid{background:#d9a52a}.sheet-unpaid{background:#a36bbc}
+.sheet-break{border-left:3px solid #d9a52a;padding-left:.35rem}.sheet-break.unpaid{border-color:#a36bbc}.sheet-muted{font-size:.8rem;color:#52675d}.sheet-open{font-weight:700}.sheet-legend{display:flex;gap:1rem;flex-wrap:wrap;font-size:.9rem}.sheet-legend span:before{content:'';display:inline-block;width:.8rem;height:.8rem;margin-right:.3rem;background:#258064}.sheet-legend .paid:before{background:#d9a52a}.sheet-legend .unpaid:before{background:#a36bbc}
+@media print{.timesheet-scroll{overflow:visible}.timesheet-grid{min-width:0;font-size:8pt}.timesheet-grid th,.timesheet-grid td{padding:.25rem}.timesheet-grid .sheet-person{width:12%}.sheet-shift{font-size:8pt;padding:.25rem;break-inside:avoid}.sheet-bar{print-color-adjust:exact;-webkit-print-color-adjust:exact}}

@@ -5,9 +5,11 @@ const deliveryHistoryApi = "/api/delivery-history";
 const deliveryManageApi = "/api/admin/delivery-history";
 
 function historyProofLinks(row) {
-  return ["photo", "signature"].filter(kind => row["has_" + kind]).map(kind =>
+  const report = `<a class="btn secondary" href="${deliveryHistoryApi}/report/${row.source}/${row.record_id}" target="_blank" rel="noopener">Delivery report</a>`;
+  const proof = ["photo", "signature"].filter(kind => row["has_" + kind]).map(kind =>
     `<a href="${deliveryHistoryApi}/proof/${row.source}/${row.record_id}/${kind}" target="_blank" rel="noopener">${kind === "photo" ? "Photo" : "Signature"}</a>`
   ).join(" · ");
+  return report + (proof ? `<div class="sub">${proof}</div>` : "");
 }
 
 async function renderDeliveryHistory(restore = {}) {
@@ -16,6 +18,7 @@ async function renderDeliveryHistory(restore = {}) {
     ${pageHeading("Delivery Log", "", admin ? '<button type="button" id="history-create">Log paper-ticket delivery</button>' :
       permissions("drive") ? '<a class="btn primary" href="/delivery-log">Open driver screen</a>' : "")}
     <section class="panel">
+      <p class="sub">Combined delivery log for all drivers and shop locations. Open a delivery report for the collected details, delivery location, photo, signature, and linked ticket.</p>
       <form class="bar" id="history-filters">
         <label>Delivered on <input type="date" name="date"></label>
         <label>Show <select name="scope"><option value="day">Deliveries on this date</option>
