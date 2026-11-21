@@ -546,3 +546,7 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .vendor-editor input, .vendor-editor select, .vendor-editor textarea { width: 100%; box-sizing: border-box; }
 .vendor-editor fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .vendor-editor details { margin-top: 1.25rem; }
+/* Reviewed payment details remain usable on smaller administration screens. */
+.payment-repair-scroll { max-width: 100%; overflow-x: auto; margin-block: 1rem; }
+.payment-repair-scroll th, .payment-repair-scroll td { vertical-align: top; }
+.payment-repair-scroll td a { display: inline-block; margin-top: .4rem; }
