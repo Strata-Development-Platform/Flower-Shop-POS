@@ -47,6 +47,10 @@ POSITION_SCHEMA = """CREATE TABLE IF NOT EXISTS delivery_log_delivery_locations 
     driver_id INTEGER NOT NULL REFERENCES staff_accounts(id), latitude REAL NOT NULL, longitude REAL NOT NULL,
     accuracy REAL, recorded_at TEXT NOT NULL, captured_at TEXT NOT NULL,
     CHECK ((entity_id IS NULL) != (paper_id IS NULL)))"""
+REPORT_REMOVAL_SCHEMA = """CREATE TABLE IF NOT EXISTS delivery_log_report_removals (
+    source TEXT NOT NULL CHECK(source IN ('paper','order')), record_id INTEGER NOT NULL,
+    removed_by INTEGER NOT NULL REFERENCES staff_accounts(id), removed_at TEXT NOT NULL,
+    PRIMARY KEY(source,record_id))"""
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS delivery_log_codes (
@@ -64,6 +68,7 @@ SCHEMA = (
         delivered_at TEXT NOT NULL, recipient TEXT, note TEXT, photo BLOB, signature BLOB)""",
     PAPER_SCHEMA,
     POSITION_SCHEMA,
+    REPORT_REMOVAL_SCHEMA,
     "CREATE INDEX IF NOT EXISTS idx_delivery_log_paper_day ON delivery_log_paper(delivery_day,location_id)",
 )
 
@@ -83,6 +88,15 @@ def migrate(con):
 
 def error(message, status=400):
     return JSONResponse({"error": message}, status)
+
+
+def report_removed(con, source, record_id):
+    if source == 'order':
+        paper = con.execute('SELECT id FROM delivery_log_paper WHERE entity_id=?', (record_id,)).fetchone()
+        if paper:
+            source, record_id = 'paper', paper[0]
+    return con.execute('SELECT 1 FROM delivery_log_report_removals WHERE source=? AND record_id=?',
+                       (source, record_id)).fetchone() is not None
 
 
 def capture_delivery_location(con, source, record_id, driver_id, stamp):
@@ -206,6 +220,9 @@ def driver_stops(con, pos, driver_id, *, day=None, eid=None):
         paper.id AS paper_id,paper.ticket_reference,
         CASE WHEN paper.id IS NOT NULL THEN paper.photo ELSE p.photo END IS NOT NULL AS has_photo,
         CASE WHEN paper.id IS NOT NULL THEN paper.signature ELSE p.signature END IS NOT NULL AS has_signature,
+        EXISTS (SELECT 1 FROM delivery_log_report_removals x
+            WHERE x.source=CASE WHEN paper.id IS NULL THEN 'order' ELSE 'paper' END
+            AND x.record_id=coalesce(paper.id,o.entity_id)) AS report_deleted,
         CASE WHEN {completed} THEN a.name END AS delivered_by,
         d.outcome AS assignment_outcome
         FROM orders o
@@ -234,6 +251,8 @@ def stop_view(row, zone, driver_id):
     row["delivered_local"] = (paper_time_label(paper_day, paper_time) if paper_day else
                               local_time.timestamp_label(row["delivered_at"], zone))
     row["can_add_proof"] = row.pop("proof_driver") == driver_id and not (row["has_photo"] and row["has_signature"])
+    if row['report_deleted']:
+        row.update(has_photo=False, has_signature=False, can_add_proof=False)
     for key in ("shipping_name", "recipient_text", "recipient_lines", "recipient_email", "assignment_outcome"):
         row.pop(key, None)
     return row
@@ -328,6 +347,8 @@ def save_delivery(pos, digest, eid, data):
 
 
 def delivery_record(con, eid):
+    if report_removed(con, 'order', eid):
+        return None
     paper = con.execute("""SELECT p.delivery_day,p.delivery_time,p.recipient,p.note,a.name AS driver,
         p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature,p.actual_miles,p.location_id,
         p.ticket_reference FROM delivery_log_paper p JOIN staff_accounts a ON a.id=p.driver_id
@@ -357,6 +378,8 @@ def proof_file(pos, eid, kind, *, include_removed=True):
     if kind not in ("photo", "signature"):
         return error("Delivery proof was not found.", 404)
     with closing(pos.get_db()) as con:
+        if report_removed(con, 'order', eid):
+            return error("Delivery proof was not found.", 404)
         if not include_removed and order_refunds.removed(con, eid):
             return error("Delivery proof was not found.", 404)
         row = con.execute(f"""SELECT {kind} FROM delivery_log_paper WHERE entity_id=?
@@ -484,6 +507,8 @@ def add_driver_proof(pos, digest, source, record_id, data):
         if not driver:
             return error("Enter your delivery code again.", 401)
         driver_id = driver["id"]
+        if report_removed(con, source, record_id):
+            return error("Delivery record unavailable.", 404)
         if source == "paper":
             row = con.execute("SELECT driver_id,location_id FROM delivery_log_paper WHERE id=?", (record_id,)).fetchone()
             if not row or row["driver_id"] != driver_id or row["location_id"] not in {
@@ -518,7 +543,9 @@ def paper_driver_stops(con, driver_id, day, scheduled_ids, locations):
         p.delivery_time,p.note,p.actual_miles,p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature,
         o.increment_id FROM delivery_log_paper p JOIN locations l ON l.id=p.location_id
         JOIN staff_accounts a ON a.id=p.driver_id LEFT JOIN orders o USING(entity_id)
-        WHERE p.delivery_day=? AND p.location_id IN ({slots}) ORDER BY p.delivery_time,p.id""", (day, *locations))
+        WHERE p.delivery_day=? AND p.location_id IN ({slots})
+        AND NOT EXISTS (SELECT 1 FROM delivery_log_report_removals x WHERE x.source='paper' AND x.record_id=p.id)
+        ORDER BY p.delivery_time,p.id""", (day, *locations))
     results = []
     for row in rows:
         if row["entity_id"] in scheduled_ids:
@@ -531,7 +558,7 @@ def paper_driver_stops(con, driver_id, day, scheduled_ids, locations):
     return results
 
 
-HISTORY_SQL = """WITH records AS (
+HISTORY_SQL = """WITH raw_records AS (
     SELECT 'paper' AS source,p.id AS record_id,p.entity_id,p.location_id,p.driver_id,p.delivery_day,p.delivery_time,
         p.recorded_at,NULL AS delivered_at,p.ticket_reference,p.destination,p.address,p.recipient,p.note,p.actual_miles,
         p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature
@@ -545,7 +572,8 @@ HISTORY_SQL = """WITH records AS (
     LEFT JOIN delivery_assignments d ON d.entity_id=o.entity_id AND d.outcome='delivered'
     WHERE (p.entity_id IS NOT NULL OR d.entity_id IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM delivery_log_paper paper WHERE paper.entity_id=o.entity_id)
-)
+), records AS (SELECT * FROM raw_records r WHERE NOT EXISTS (
+    SELECT 1 FROM delivery_log_report_removals x WHERE x.source=r.source AND x.record_id=r.record_id))
 SELECT r.*,a.name AS driver,l.name AS location_name,o.increment_id,coalesce(o.selling_location_id,1) AS selling_location_id,
     coalesce(r.delivery_day,log_local_day(r.delivered_at,r.location_id)) AS log_day,
     coalesce(r.delivery_time,log_local_clock(r.delivered_at,r.location_id)) AS log_clock
@@ -576,7 +604,7 @@ def delivery_history(pos, requested_day, unlinked, query, page):
             params.append(query)
         rows = con.execute(HISTORY_SQL + " WHERE " + " AND ".join(conditions) + """
             ORDER BY log_day DESC, coalesce(r.delivery_time,log_local_clock(r.delivered_at,r.location_id),'') DESC,
-            r.recorded_at DESC,r.record_id DESC LIMIT 51 OFFSET ?""", (*params, (page - 1) * 50)).fetchall()
+            r.recorded_at DESC,r.record_id DESC,r.source DESC LIMIT 51 OFFSET ?""", (*params, (page - 1) * 50)).fetchall()
         result = []
         for row in rows[:50]:
             item = dict(row)
@@ -594,6 +622,8 @@ def history_proof(pos, source, record_id, kind):
     if source != "paper":
         return error("Delivery proof was not found.", 404)
     with closing(pos.get_db()) as con:
+        if report_removed(con, source, record_id):
+            return error("Delivery proof was not found.", 404)
         row = con.execute(f"SELECT {kind} FROM delivery_log_paper WHERE id=?", (record_id,)).fetchone()
     return proof_response(row, kind)
 
@@ -865,6 +895,8 @@ def install(pos):
             driver = driver_session(con, session_digest(request))
             if not driver:
                 return error("Enter your delivery code again.", 401)
+            if report_removed(con, source, record_id):
+                return error("Delivery proof was not found.", 404)
             if source == "paper":
                 row = con.execute(f"""SELECT p.{kind} FROM delivery_log_paper p
                     JOIN staff_locations g ON g.staff_id=? AND g.location_id=p.location_id AND g.grant_name='driver'
@@ -961,6 +993,19 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         return await run_in_threadpool(edit_history, pos, source, record_id, await json_object(request, MAX_BODY))
+
+    @app.delete("/api/admin/delivery-history/{source}/{record_id}")
+    async def delivery_history_delete(source: str, record_id: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        data = await json_object(request)
+        if data.get('confirmed') is not True:
+            return error('Confirm deletion of this delivery report.', 409)
+        if __package__:
+            from . import delivery_reports
+        else:
+            import delivery_reports
+        return await run_in_threadpool(delivery_reports.delete_report, pos, source, record_id)
 
     @app.get("/api/admin/delivery-log")
     async def delivery_log_admin(request: Request):

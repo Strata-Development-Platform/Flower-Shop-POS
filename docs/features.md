@@ -254,6 +254,10 @@ Delivery/pickup instructions sit at the bottom of the shop copy and driver slip,
 
 Every signed-in POS user can open **Deliveries → Delivery Log** to browse the combined history across drivers and shop locations. Each row has a **Delivery report** with driver name, shop, delivery and recording times, destination, address, received-by name, notes, reported mileage, photo and signature. Print the report or save it as a PDF. Linked deliveries include a link to the actual current ticket; unlinked paper deliveries explain that an administrator must link an order first. Staff without sales access receive a fulfillment ticket without sales amounts or sender account details.
 
+Delivery reports use a compact, single-page print layout with the delivering shop's logo, address and contact information. The photo and signature appear side by side at reduced size. Previous/next arrows browse older and newer reports across dates; day arrows on the Delivery Log move the selected date backward or forward. Report navigation and administration controls stay off the printed page.
+
+Administrators can **Delete delivery report** after confirmation, either on the report or in the Delivery Log. Deleted reports and their proof are removed from report/history views; the completed delivery, order, ticket and financial records remain unchanged. Original evidence is retained for the audit trail. Business-record backups preserve the deletion markers so a restore does not make deleted reports reappear.
+
 Mobile submissions freeze the driver's device-reported coordinates, accuracy, location timestamp and submission timestamp with the delivery. Tracking updates, logout, code changes, later proof uploads, paper-ticket linking and records backup/restore preserve this snapshot. It identifies the device position at submission, rather than verifying a street address. Older records and office-entered deliveries show that no delivery location was captured. Administrators retain the existing edit and linking controls.
 
 ### Visual weekly timesheets
