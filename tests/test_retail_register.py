@@ -132,3 +132,47 @@ class RetailRegisterTest(unittest.TestCase):
         saved=self.post(self.owner,'/api/register/checkout',self.payload(self.cart(delivery_date='2099-11-21')))
         detail=self.get(self.owner,f"/api/order/{saved['entity_id']}")
         self.assertNotEqual(detail['detail_status'],'Taken/Delivered')
+
+    def test_open_account_list_matches_collection_balances_and_refreshes_after_payment(self):
+        self.setup_register()
+        first=self.post(self.owner,'/api/orders',{'new_customer':{'name':'Zeta Open Account'},'items':[{'name':'Flowers','price':'20'}],'delivery_charge':'0','charge_to_house_account':True,'order_type':'Walk-In / Taken'})
+        second=self.post(self.owner,'/api/orders',{'new_customer':{'name':'Alpha Open Account'},'items':[{'name':'Flowers','price':'10'}],'delivery_charge':'0','charge_to_house_account':True,'order_type':'Walk-In / Taken'})
+        paid=self.post(self.owner,'/api/orders',{'new_customer':{'name':'Paid Retail Customer'},'items':[{'name':'Flowers','price':'10'}],'delivery_charge':'0','payment':{'method':'cash','amount':'10.70'},'order_type':'Walk-In / Taken'})
+        cid=self.get(self.owner,f"/api/order/{second['entity_id']}")['customer_id']
+        result=self.get(self.owner,'/api/register/open-accounts')
+        self.assertEqual([row['name'] for row in result['rows']],['Alpha Open Account','Zeta Open Account'])
+        self.assertEqual(result['balance_cents'],3210)
+        for row in result['rows']:
+            detail=self.get(self.owner,f"/api/collections/accounts/{row['customer_id']}")
+            self.assertEqual(Decimal(row['balance_cents'])/100,Decimal(str(detail['open_balance'])))
+            self.assertEqual(Decimal(row['payable_cents'])/100,Decimal(str(detail['payable_balance'])))
+        root=f'/api/collections/accounts/{cid}'
+        quote=self.post(self.owner,root+'/quote',{'method':'cash','amount':'10.70'})
+        self.post(self.owner,root,{'method':'cash','amount':'10.70','quote_hash':quote['quote_hash'],'request_key':'register-account-list-payment'})
+        result=self.get(self.owner,'/api/register/open-accounts')
+        self.assertEqual(result['total'],1)
+        self.assertEqual(result['rows'][0]['balance_cents'],2140)
+        self.assertNotEqual(result['rows'][0]['customer_id'],cid)
+
+    def test_open_account_list_requires_collection_permission(self):
+        self.setup_register()
+        sales,_,_=self.add_staff('list-sales',[(1,'sales')])
+        driver,_,_=self.add_staff('list-driver',[(1,'driver')])
+        collector,_,_=self.add_staff('list-collector',[(1,'sales'),(1,'collect')])
+        self.get(sales,'/api/register/open-accounts',403)
+        self.get(driver,'/api/register/open-accounts',403)
+        self.assertEqual(self.get(collector,'/api/register/open-accounts')['rows'],[])
+
+    def test_open_account_list_keeps_imported_fees_separate_from_collectable_invoices(self):
+        from app import receivables
+        self.setup_register()
+        created=self.post(self.owner,'/api/orders',{'new_customer':{'name':'Account With Imported Fee'},'items':[{'name':'Flowers','price':'10'}],'delivery_charge':'0','charge_to_house_account':True,'order_type':'Walk-In / Taken'})
+        cid=self.get(self.owner,f"/api/order/{created['entity_id']}")['customer_id']
+        with self.main.get_rw() as db:
+            receivables.save_late_fee_snapshot(db, '2026-11-21', {(f'customer:{cid}', '2026-10-31'): 250})
+        detail=self.get(self.owner,f'/api/collections/accounts/{cid}')
+        row=self.get(self.owner,'/api/register/open-accounts')['rows'][0]
+        self.assertEqual(row['balance_cents'],1320)
+        self.assertEqual(row['payable_cents'],1070)
+        self.assertEqual(Decimal(row['balance_cents'])/100,Decimal(str(detail['open_balance'])))
+        self.assertEqual(Decimal(row['payable_cents'])/100,Decimal(str(detail['payable_balance'])))

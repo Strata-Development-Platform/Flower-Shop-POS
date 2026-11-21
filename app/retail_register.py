@@ -10,10 +10,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import delivery_routing, order_pricing, payment_types, staff
+    from . import delivery_routing, financials, order_pricing, payment_types, receivables, staff
     from .request_payloads import json_object
 else:
-    import delivery_routing, order_pricing, payment_types, staff
+    import delivery_routing, financials, order_pricing, payment_types, receivables, staff
     from request_payloads import json_object
 
 
@@ -123,6 +123,27 @@ def install(pos):
                 'payment_types':payment_types.choices(db),'delivery_default':settings.get('delivery_default','0'),
                 'delivery_routing':delivery_routing.enabled(settings),'can_discount':user.allows('approvals'),
                 'can_collect':user.allows('collect') or user.admin},headers={'Cache-Control':'private, no-store'})
+
+    @pos.app.get('/api/register/open-accounts')
+    async def retail_register_open_accounts(request: Request):
+        if denied:=await pos.guard(request): return denied
+        def collect_accounts():
+            with closing(pos.get_db()) as db:
+                db.execute('BEGIN')
+                report=receivables.Receivables(db, financials.OrderLedger(db))
+                accounts,_=report.open_accounts()
+                rows=[]
+                for account in accounts:
+                    profile=report.accounts.profiles.get(account['account_key'],{})
+                    customer_id=profile.get('customer_id')
+                    if customer_id is None or account['open_balance']<=0: continue
+                    unallocated=sum(row['open_balance'] for row in report.late_fees.get(account['account_key'],()))
+                    rows.append({'customer_id':customer_id,'name':account['name'] or 'Customer account',
+                        'company':profile.get('company') or '', 'balance_cents':account['open_balance'],
+                        'payable_cents':account['open_balance']-unallocated,'open_invoices':account['open_invoices']})
+                rows.sort(key=lambda row: (row['name'].casefold(),row['customer_id']))
+                return {'rows':rows,'total':len(rows),'balance_cents':sum(row['balance_cents'] for row in rows)}
+        return await run_in_threadpool(collect_accounts)
 
     @pos.app.get('/api/register/sku')
     async def retail_register_sku(request: Request, sku: str=''):

@@ -15,7 +15,9 @@ async function startRetailEmbeddedWorkflow() {
     $("#view").textContent = "The selling location or register changed. Close this screen and reopen the register."; return true;
   }
   retailWorkflowMode = mode; document.body.classList.add("register-workflow");
+  window.POSTouchKeyboard?.enable(document);
   await show(tab);
+  if (mode === "wire-out") compactRetailWireOut();
   if (mode === "wire-out") {
     $("#f-request").value="Walk-In";$("#f-request").dispatchEvent(new Event("change"));
     $("#f-fulfillment").value="Wire Out";$("#f-fulfillment").dispatchEvent(new Event("change"));
@@ -45,4 +47,62 @@ async function startRetailEmbeddedWorkflow() {
 }
 function retailWireOutSaved(result) {
   if(retailWorkflowMode==="wire-out" && result.ok) window.parent.postMessage({type:"retail-wire-out-saved",entity_id:result.entity_id,increment_id:result.increment_id},location.origin);
+}
+
+let retailWirePanels = [];
+function revealRetailWorkflowField(input) {
+  const section=retailWirePanels.find(panel=>panel.contains(input));
+  if(section) section.retailShow?.();
+  if(input.closest?.("#counter-checkout")) document.body.dataset.flowPane="payment";
+}
+function compactRetailWireOut() {
+  const fields=document.querySelector(".counter-fields"), checkout=document.getElementById("counter-checkout");
+  if(!fields || !checkout)return;
+  retailWirePanels=[...fields.children].filter(child=>child.tagName==="SECTION");
+  const labels=["Order","Customer","Recipient","Items","Message"];
+  const tabs=document.createElement("nav");tabs.className="retail-wire-tabs";tabs.setAttribute("aria-label","Wire-out sections");
+  const buttons=[];
+  retailWirePanels.forEach((panel,index)=>{
+    const button=document.createElement("button");button.type="button";button.textContent=labels[index] || "Details";
+    button.setAttribute("aria-pressed",String(index===0));buttons.push(button);
+    panel.classList.toggle("retail-wire-active",index===0);
+    panel.retailShow=()=>{window.POSTouchKeyboard?.close();retailWirePanels.forEach((other,i)=>{other.classList.toggle("retail-wire-active",other===panel);buttons[i]?.setAttribute("aria-pressed",String(other===panel));});document.body.dataset.flowPane="details";};
+    button.onclick=panel.retailShow;tabs.append(button);
+  });fields.prepend(tabs);
+  const actions=checkout.querySelector(".counter-actions");
+  const scroll=document.createElement("div");scroll.className="retail-checkout-scroll";
+  for(const child of [...checkout.children])if(child!==actions)scroll.append(child);
+  checkout.prepend(scroll);
+  const modes=document.createElement("nav");modes.className="retail-flow-modes";modes.setAttribute("aria-label","Wire-out panels");
+  for(const [key,label] of [["details","Order details"],["payment","Payment"]]){const button=document.createElement("button");button.type="button";button.textContent=label;button.onclick=()=>{window.POSTouchKeyboard?.close();document.body.dataset.flowPane=key;};modes.append(button);}
+  document.getElementById("view").insertBefore(modes,document.querySelector(".counter-intake"));document.body.dataset.flowPane="details";
+}
+
+function createRetailAccountPicker(root, choose) {
+  root.innerHTML='<h2>Accounts with open balances</h2><label>Find an open account<input type="search" autocomplete="off" maxlength="120" data-account-filter placeholder="Customer or company name"></label><div class="retail-account-tools"><label>Sort<select data-account-sort><option value="name">Name</option><option value="amount">Balance: highest first</option></select></label><button type="button" data-account-refresh>Refresh</button></div><p role="status" data-account-count>Loading balances…</p><div class="retail-account-list" data-account-list role="list"></div>';
+  const filter=root.querySelector('[data-account-filter]'), sort=root.querySelector('[data-account-sort]'), list=root.querySelector('[data-account-list]'), status=root.querySelector('[data-account-count]');
+  let rows=[],revision=0,selected=null;
+  function draw() {
+    const term=filter.value.trim().toLocaleLowerCase();
+    const matches=rows.filter(row=>(row.name+" "+row.company).toLocaleLowerCase().includes(term));
+    matches.sort(sort.value==="amount"?(a,b)=>b.balance_cents-a.balance_cents || a.name.localeCompare(b.name):(a,b)=>a.name.localeCompare(b.name));
+    list.replaceChildren();status.textContent=`${matches.length} of ${rows.length} open accounts`;
+    if(!matches.length){const empty=document.createElement("p");empty.textContent=rows.length?"No matching open accounts.":"No house accounts currently have an open balance.";list.append(empty);return;}
+    for(const row of matches){
+      const item=document.createElement("div");item.setAttribute("role","listitem");
+      const button=document.createElement("button");button.type="button";button.className="retail-account-choice";button.setAttribute("aria-pressed",String(row.customer_id===selected));
+      const name=document.createElement("strong");name.textContent=row.name;
+      const balance=document.createElement("strong");balance.textContent=money(row.balance_cents/100);balance.className="retail-account-balance";
+      const detail=document.createElement("small");detail.textContent=`${row.open_invoices} open invoice${row.open_invoices===1?"":"s"}${row.company?" · "+row.company:""}`;
+      button.append(name,balance,detail);button.onclick=()=>{if(choose(row.customer_id)!==false){selected=row.customer_id;draw();document.body.dataset.accountView="detail";}};item.append(button);list.append(item);
+    }
+  }
+  async function refresh() {
+    const current=++revision;status.textContent="Updating balances…";root.setAttribute("aria-busy","true");
+    try{const data=await jget("/api/register/open-accounts");if(!root.isConnected || current!==revision)return;rows=data.rows;draw();}
+    catch(error){if(root.isConnected && current===revision){list.replaceChildren();status.textContent="Balances could not be loaded. "+error.message+" Use Refresh to try again.";}}
+    finally{if(root.isConnected && current===revision)root.setAttribute("aria-busy","false");}
+  }
+  filter.oninput=draw;sort.onchange=draw;root.querySelector('[data-account-refresh]').onclick=refresh;
+  void refresh();return {refresh};
 }
