@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#142b20">
+  <title>Sign in · Flower Shop POS</title>
+  <link rel="preload" as="image" href="%%LOGIN_BACKGROUND%%">
+  <link rel="stylesheet" href="/static/credits-footer.css">
+  <link rel="stylesheet" href="/static/login.css">
+  <script src="/static/login.js" defer></script>
+</head>
+<body data-login-theme="%%LOGIN_THEME%%" data-theme-preview="false">
+  <aside class="theme-preview" aria-label="Theme preview">Preview: %%LOGIN_LABEL%% <a href="/">Return to POS</a></aside>
+  <main class="auth-main">
+    <form method="post" action="/login" class="auth-card" aria-labelledby="login-title">
+      <header class="auth-brand">
+        <svg class="botanical-mark" viewBox="0 0 96 64" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M19 57c11-20 23-31 47-43M33 40c-13 1-20-4-22-15 11 0 20 5 22 15Zm11-11c-1-13 3-21 13-25 4 11 0 20-13 25Zm5 5c9-10 18-12 29-7-6 9-16 13-29 7Zm13-16c1-10 6-15 14-16 0 9-4 15-14 16ZM27 48c4-9 12-13 24-11-3 10-12 15-24 11Z"/>
+          <path d="M53 51c7-8 16-10 25-6-5 8-14 10-25 6ZM48 54c-4-10-2-17 5-22 5 8 3 15-5 22Z"/>
+        </svg>
+        <p class="product-name">Flower Shop POS</p>
+        <span class="brand-rule" aria-hidden="true"></span>
+        <h1 id="login-title">Welcome back</h1>
+        <p class="auth-intro">Your shop starts here</p>
+      </header>
+      <div class="auth-fields">
+        <label for="login-username">Username or email</label>
+        <input id="login-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="254" autofocus required>
+        <label for="login-password">Password</label>
+        <div class="password-field">
+          <input id="login-password" type="password" name="password" autocomplete="current-password" maxlength="256" required>
+          <button id="toggle-password" type="button" class="password-toggle" aria-label="Show password" aria-controls="login-password" aria-pressed="false" hidden>
+            <svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true" focusable="false"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="err" role="alert" id="login-error">%%ERR%%</div>
+      <button type="submit" class="sign-in">Sign in</button>
+    </form>
+  </main>
+  <!-- site-credits -->
+</body>
+</html>

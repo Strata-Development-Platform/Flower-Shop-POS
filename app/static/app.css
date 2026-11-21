@@ -1,3 +1,5 @@
+.login-theme-previews{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:1rem;max-width:1000px}.login-theme-previews a{display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--line,#cbd9d1);border-radius:12px;background:var(--panel,#fff);color:inherit;text-decoration:none}.login-theme-previews img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover}.login-theme-previews span{padding:.75rem;font-weight:650}.login-theme-previews a:focus-visible{outline:3px solid currentColor;outline-offset:3px}
+
 :root {
   --bg:#f6f5ef; --panel:#fff; --soft:#edf2eb; --line:#dbe4d9; --fg:#17342a; --dim:#52665d;
   --acc:#215940; --acc2:#286047; --bad:#9b382b; --hover:#f1f5ef;
