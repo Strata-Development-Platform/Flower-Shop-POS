@@ -105,6 +105,8 @@ def browser_receipt(settings, *, order=None, activity=None):
         reference = activity["increment_id"]
         items = ""
         method = activity["method"]
+        if activity.get("check_number"):
+            method += " · Check # " + activity["check_number"]
         amounts = [("Amount applied to this invoice", activity["amount_cents"] / 100)]
     else:
         finance = order["financial"]

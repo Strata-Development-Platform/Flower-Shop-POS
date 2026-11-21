@@ -1299,7 +1299,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     .filter(([, v]) => o.financial?.kind !== "Cancelled" && moneyAmount(v) !== null).map(([k, v]) =>
       `<tr class="${k === "Grand Total" ? "grand" : ""}"><td>${k}</td><td class="num">${money(v)}</td></tr>`).join("");
   const notes = (o.notes || []).map(n => `<div class="note"><span class="who">${esc(n.kind)} · ${esc(dateTimeLabel(n.ts, (n.source ?? o.source) === "clone", o.selling_location_id ?? 1))}${n.actor && n.actor !== "archive" ? ` · ${esc(n.actor)}` : ""}</span> ${esc(n.text)}</div>`).join("");
-  const pays = (o.payments || []).map(p => `<div class="note contact-lines">${esc(p.method_label || p.method || "Method unavailable")}${moneyAmount(p.amount) !== null ? ` · <b>${money(p.amount)}</b>` : ""}${p.check_number ? `<div>Check # ${esc(p.check_number)}</div>` : ""}${p.raw ? `<div class="sub">Original payment note: ${esc(p.raw)}</div>` : ""}</div>`).join("");
+  const pays = (o.payments || []).map(p => `<div class="note contact-lines">${esc(p.method_label || p.method || "Method unavailable")}${moneyAmount(p.amount) !== null ? ` · <b>${money(p.amount)}</b>` : ""}${p.business_date ? `<div>Paid on ${esc(dateLabel(p.business_date, "short"))}</div>` : ""}${p.check_number ? `<div>Check # ${esc(p.check_number)}</div>` : ""}${p.detail_source ? `<div class="sub">${esc(p.detail_source)}</div>` : ""}${p.raw ? `<div class="sub">Original payment note: ${esc(p.raw)}</div>` : ""}</div>`).join("");
   const financial = o.financial;
   const cancelled = financial?.kind === "Cancelled";
   const resolvedFlags = financial?.resolved_flags || [];
@@ -3499,7 +3499,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
     ${c.imported_activity?.length ? `<section class="panel customer-history"><h2>Imported payment activity</h2>
       ${financeTable(c.imported_activity.map(row => ({...row, selling_location_id: sellingByOrder.get(row.entity_id)})),
         [["business_date", "Posted date", "date"], ["kind", "Activity"], ["increment_id", "Invoice", "customer-order"],
-         ["method", "Method"], ["amount", "Amount", "money"], ["review", "Review"],
+         ["method", "Method"], ["check_number", "Check #"], ["amount", "Amount", "money"], ["review", "Review"],
          ["payment_record_url", "Print", "payment-record"]], "Imported payment activity")}</section>` : ""}
     ${canEmail || canEmailLedger ? statementReviewDialog() : ""}`;
   $("#back").onclick = goBack;
@@ -4426,7 +4426,7 @@ function reportBody(type, data) {
         Net imported activity excluding canceled tickets totals ${financeMoney(data.net_activity)}. This includes billing reversals and is not a cash-refund total.
         Review status and source references appear beside each entry.</p>
       ${financeTable(rows, [["business_date", "Posted date", "date"], ["kind", "Activity"], ["linked_order", "Order", "order"],
-        ["increment_id", "Source reference"], ["method", "Method"], ["amount", "Amount", "money"],
+        ["increment_id", "Source reference"], ["method", "Method"], ["check_number", "Check #"], ["amount", "Amount", "money"],
         ["review", "Review"], ["payment_record_url", "Print", "payment-record"]])}${financePager(data)}</section>`;
   }
   if (type === "reconciliation") return renderReconciliation(data);

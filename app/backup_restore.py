@@ -27,7 +27,7 @@ CATEGORIES = {
                 report_daily_sales report_sales report_sales_tax search checkout_requests receipt_dispatches
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals customer_account_links customer_order_links receivable_reviews
-                imported_payment_activity imported_payment_snapshot imported_late_fees imported_late_fee_snapshot
+                imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_images proposal_payments
                 proposal_contracts delivery_assignments delivery_log_proof delivery_log_paper fsn_orders fsn_settlements
@@ -318,6 +318,14 @@ def restore_rows(db, archive, entry, details, staff_ids):
     columns = [column for column in input_columns if table != "pos_users" or column != "timeclock_pincode"]
     expected = table_columns(db, table)
     if set(columns) != set(expected):
+        # Early archive imports had a reference-only gift-card table. An empty
+        # one has no financial data to migrate; validate the member rather than
+        # blocking an otherwise compatible records backup. Nonempty legacy
+        # cards still require an explicit migration, never invented balances.
+        if (table == "gift_cards" and details["rows"] == 0
+                and set(columns) == {"id", "name", "description", "status", "created_at"}):
+            list(rows_from(archive, entry, details))
+            return
         raise BackupError(f"The {table.replace('_', ' ')} table differs from this POS version.")
     names = ",".join(map(quoted, columns))
     params = ",".join("?" for _ in columns)

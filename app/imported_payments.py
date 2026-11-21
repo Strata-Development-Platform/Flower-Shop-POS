@@ -11,11 +11,12 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import financials, historical_review
+    from . import financials, historical_review, payment_details
     from .request_payloads import json_object
 else:
     import financials
     import historical_review
+    import payment_details
     from request_payloads import json_object
 
 
@@ -123,14 +124,18 @@ def payment_record(db, source_key):
         return None
     rows = db.execute(f"""SELECT p.*,o.increment_id,o.customer_name,{ORDER_STATUS} FROM imported_payment_activity p
         JOIN orders o USING (entity_id) WHERE p.source_key=? LIMIT 2""", (source_key,)).fetchall()
-    return rows[0] if len(rows) == 1 and receipt_eligible(rows[0]) else None
+    if len(rows) != 1 or not receipt_eligible(rows[0]):
+        return None
+    result = dict(rows[0])
+    payment_details.decorate_event(db, result, source_key)
+    return result
 
 
 def account_events(db, entity_ids):
     if not entity_ids or not report_exists(db):
         return []
     placeholders = ",".join("?" for _ in entity_ids)
-    return [public_event(row) for row in db.execute(f"""SELECT p.*,o.increment_id,{ORDER_STATUS}
+    return [payment_details.decorate_event(db, public_event(row), row["source_key"]) for row in db.execute(f"""SELECT p.*,o.increment_id,{ORDER_STATUS}
         FROM imported_payment_activity p JOIN orders o USING (entity_id)
         WHERE p.entity_id IN ({placeholders}) ORDER BY p.payment_date DESC,p.id DESC""", entity_ids)]
 
@@ -187,7 +192,7 @@ def report(db, start, end, params, *, flagged_only=False):
     show_resolved = params.get("review_status") == "resolved"
     for row, flags, key, decision in payment_rows(
             db, start or snapshot["from_day"], end or snapshot["through_day"], flagged_only=flagged_only):
-        event = public_event(row)
+        event = payment_details.decorate_event(db, public_event(row), row["source_key"])
         if decision:
             event.update(review="Resolved administratively", resolution_note=decision["explanation"])
         if flagged_only:

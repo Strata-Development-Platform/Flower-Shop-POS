@@ -101,7 +101,8 @@ class AccountDocuments:
         eid = entry["entity_id"]
         order = self.report.raw_orders[eid]
         imported = self.imported.get(eid, ())
-        rows = [(event["business_date"], event.get("activity_label", event["kind"]), event["method"], financials.cents(event["amount"]))
+        rows = [(event["business_date"], event.get("activity_label", event["kind"]),
+                 event["method"] + (" · Check # " + event["check_number"] if event.get("check_number") else ""), financials.cents(event["amount"]))
                 for event in imported]
         paid = entry["paid"]
         if (entry["kind"] == "Invoice" and paid and not financials.house_tender(order)
