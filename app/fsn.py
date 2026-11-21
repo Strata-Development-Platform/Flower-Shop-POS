@@ -24,9 +24,10 @@ else:
 SETTING = "fsn_enabled"
 ENVIRONMENT_SETTING = "fsn_environment"
 ALERT_SOUND_SETTING = "fsn_alert_sound"
+ALERT_ENABLED_SETTING = "fsn_alert_enabled"
 ALERT_SOUNDS = {"chime": "Chime", "bell": "Bell", "urgent": "Urgent",
                 "shop-bell": "Busy shop bell (long)", "shop-alarm": "Busy shop alarm (long)", "silent": "Silent"}
-DEFAULT_ALERT_SOUND = "chime"
+DEFAULT_ALERT_SOUND = "urgent"
 ALERT_VOLUME_SETTING = "fsn_alert_volume"
 ALERT_VOLUMES = {"standard": "Standard", "loud": "Loud", "maximum": "Maximum (busy shop)"}
 DEFAULT_ALERT_VOLUME = "loud"
@@ -65,6 +66,11 @@ def enabled(get_db):
 def alert_sound(db):
     row = db.execute("SELECT value FROM settings WHERE key=?", (ALERT_SOUND_SETTING,)).fetchone()
     return row[0] if row and row[0] in ALERT_SOUNDS else DEFAULT_ALERT_SOUND
+
+
+def alert_enabled(db):
+    row = db.execute("SELECT value FROM settings WHERE key=?", (ALERT_ENABLED_SETTING,)).fetchone()
+    return row is None or row[0] != "0"
 
 
 def alert_volume(db):
@@ -271,7 +277,7 @@ def install(pos):
         result = {"enabled": enabled(pos.get_db), "environment_override": override,
                   "environment": environment if environment in HOSTS else None}
         with closing(pos.get_db()) as db:
-            result.update(alert_sound=alert_sound(db), alert_sounds=ALERT_SOUNDS,
+            result.update(alert_enabled=alert_enabled(db), alert_sound=alert_sound(db), alert_sounds=ALERT_SOUNDS,
                           alert_volume=alert_volume(db), alert_volumes=ALERT_VOLUMES,
                           live_wire_out=pos.wire_out.production_enabled(db))
             account = db.execute("SELECT username FROM fsn_tokens WHERE environment=?", (environment,)).fetchone()
