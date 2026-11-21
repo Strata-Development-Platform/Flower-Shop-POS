@@ -166,6 +166,7 @@ SETTING_DEFAULTS = {**CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ti
                     **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS,
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
                     fsn.SETTING: ("0", "Enable Flower Shop Network", "bool"),
+                    fsn.ALERT_ENABLED_SETTING: ("1", "Enable new wire-order alert sound for all users", "bool"),
                     fsn.ALERT_SOUND_SETTING: (fsn.DEFAULT_ALERT_SOUND, "FSN notification sound", "text"),
                     fsn.ALERT_VOLUME_SETTING: (fsn.DEFAULT_ALERT_VOLUME, "FSN notification volume", "text"),
                     wire_out.LIVE_SETTING: ("0", "Enable live FSN Wire-Out", "bool"),
@@ -2468,7 +2469,7 @@ async def api_settings_set(request: Request):
     body = await json_object(request, STANDARD_JSON_LIMIT)
     try:
         for key in ("tax_delivery", "credit_card_fee_enabled", "receipt_cut", "smtp_enabled", "delivery_distance_enabled",
-                    fsn.SETTING, wire_out.LIVE_SETTING):
+                    fsn.SETTING, fsn.ALERT_ENABLED_SETTING, wire_out.LIVE_SETTING):
             if key in body:
                 body[key] = order_pricing.checkbox(body[key])
         if fsn.ENVIRONMENT_SETTING in body:

@@ -23,7 +23,7 @@ class FsnPersistenceTest(unittest.TestCase):
                      'POS_SECRET': str(self.root / 'old-source' / 'session.key')}
         self.enterContext(patch.dict(os.environ, self.host))
         self.pos.post(self.owner, '/api/settings', {'fsn_enabled': True, 'fsn_environment': '',
-            'fsn_alert_sound': 'shop-alarm', 'fsn_alert_volume': 'maximum', 'fsn_live_wire_out': True})
+            'fsn_alert_enabled': False, 'fsn_alert_sound': 'shop-alarm', 'fsn_alert_volume': 'maximum', 'fsn_live_wire_out': True})
 
     def restart(self, **environment):
         changed = {**self.host, 'POS_FSN_ENVIRONMENT': 'development',
@@ -43,6 +43,7 @@ class FsnPersistenceTest(unittest.TestCase):
         self.assertTrue(result['enabled'])
         self.assertTrue(result['live_wire_out'])
         self.assertEqual(result['alert_sound'], 'shop-alarm')
+        self.assertFalse(result['alert_enabled'])
         self.assertEqual(result['alert_volume'], 'maximum')
         self.assertEqual(fsn.token_for_environment('production', self.main.get_db), 'fixture-persistent-token')
         self.assertNotIn('fixture-persistent-token', str(result))

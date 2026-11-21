@@ -129,7 +129,9 @@ class FsnOrdersTest(unittest.TestCase):
 
     def test_saved_notification_sound_is_applied_to_the_inbox(self):
         route = "/api/settings/fsn"
-        self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "chime")
+        self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "urgent")
+        self.assertTrue(self.pos.get(self.owner, route)["alert_enabled"])
+        self.assertEqual((self.inbox()["alert_enabled"], self.inbox()["alert_sound"]), (True, "urgent"))
         self.assertEqual(self.pos.get(self.owner, route)["alert_volume"], "loud")
         self.assertEqual(self.inbox()["alert_volume"], "loud")
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_volume": "extreme"}, 400)
@@ -143,6 +145,32 @@ class FsnOrdersTest(unittest.TestCase):
         self.assertEqual(self.inbox()["alert_volume"], "standard")
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": "shop-alarm", "fsn_alert_volume": "maximum"})
         self.assertEqual((self.inbox()["alert_sound"], self.inbox()["alert_volume"]), ("shop-alarm", "maximum"))
+
+    def test_admin_alert_choices_are_shared_by_users_and_survive_new_sessions_and_migration(self):
+        first, _, _ = self.pos.add_staff("wire-alert-first", [(1, "sales")])
+        second, _, _ = self.pos.add_staff("wire-alert-second", [(1, "sales")])
+        route = "/api/fsn/inbox?alerts=1"
+        for client in (first, second):
+            self.assertTrue(self.pos.get(client, route)["alert_enabled"])
+            self.assertEqual(self.pos.get(client, route)["alert_sound"], "urgent")
+            self.pos.post(client, "/api/settings", {"fsn_alert_enabled": False}, 403)
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_enabled": "invalid"}, 400)
+        self.queue["4510"] = incoming("4510")
+        self.discover()
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_enabled": False, "fsn_alert_sound": "bell", "fsn_alert_volume": "standard"})
+        with closing(self.main.get_rw()) as db, db:
+            self.main.db_schema.initialize(db)
+            self.main.db_schema.initialize(db)
+        fresh = self.pos.client()
+        self.assertEqual(fresh.post("/login", data={"username": "wire-alert-first", "password": "staff permanent password"}).status_code, 303)
+        for client in (first, second, fresh):
+            saved = self.pos.get(client, route)
+            self.assertEqual((saved["alert_enabled"], saved["alert_sound"], saved["alert_volume"]), (False, "bell", "standard"))
+            self.assertEqual(saved["alerts"], [{"order_id": "4510", "revision": 1}])
+        self.pos.post(self.owner, "/api/settings", {"fsn_alert_enabled": True})
+        for client in (first, second, fresh):
+            self.assertTrue(self.pos.get(client, route)["alert_enabled"])
+            self.assertEqual(self.pos.get(client, route)["alert_sound"], "bell")
 
     def test_approval_alerts_create_one_order_and_delivery_sync_survives_lost_response(self):
         self.queue["4100"] = incoming("4100")
