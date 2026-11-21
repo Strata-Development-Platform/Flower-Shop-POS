@@ -249,3 +249,15 @@ Use **Send notice**, selected-account notices, or all notices in the current sco
 Take Order uses sender contact details for both the order and a new customer account, removing the separate new-customer form. As staff type, possible registered customer matches appear by name, email, phone or address, including linked profiles. Staff choose an existing account or explicitly continue creating a new one; editing the sender invalidates that decision, and checkout rechecks matching accounts before creating a profile. Lookup failures offer a retry and keep the entered order.
 
 Delivery/pickup instructions sit at the bottom of the shop copy and driver slip, above the delivery signature. Driver slips default to 16-point text with a separate 12–20 point administrator setting under ticket printing. Fit checks can reduce crowded slips to 12 points, and printing remains blocked if the content cannot fit safely.
+
+### Combined delivery log and delivery reports
+
+Every signed-in POS user can open **Deliveries → Delivery Log** to browse the combined history across drivers and shop locations. Each row has a **Delivery report** with driver name, shop, delivery and recording times, destination, address, received-by name, notes, reported mileage, photo and signature. Print the report or save it as a PDF. Linked deliveries include a link to the actual current ticket; unlinked paper deliveries explain that an administrator must link an order first. Staff without sales access receive a fulfillment ticket without sales amounts or sender account details.
+
+Mobile submissions freeze the driver's device-reported coordinates, accuracy, location timestamp and submission timestamp with the delivery. Tracking updates, logout, code changes, later proof uploads, paper-ticket linking and records backup/restore preserve this snapshot. It identifies the device position at submission, rather than verifying a street address. Older records and office-entered deliveries show that no delivery location was captured. Administrators retain the existing edit and linking controls.
+
+### Visual weekly timesheets
+
+**Time & Payroll → My Timeclock** shows a calendar grid with clock-in/out times, locations, paid and unpaid break intervals, daily paid time and continued overnight shifts. Open shifts and breaks are clearly marked through the last refresh. Use the existing week/date controls and **Print week** to print the same grid.
+
+In **Timeclock Dashboard → Timecards**, authorized reviewers see the weekly grid for selected workers and locations, with previous/next/current-week controls. Date filters can show several consecutive weekly grids. Existing corrections, approval and history controls remain below the grid. Staff see only their own timesheets; reviewers see only authorized locations. Grid timestamps use the displayed time zone and account for daylight-saving transitions. Calendar-day visual totals do not change payroll workday, overtime or pay-period calculations.

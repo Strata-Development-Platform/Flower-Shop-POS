@@ -314,6 +314,7 @@ async function renderMyTimeclock() {
       ${byPeriod && !period ? '<p class="sub">No pay period covers the selected date.</p>' : ""}
       <div class="metric-grid">${metric("Paid hours", timeHours(shown.paid))}
         ${metric("Hours worked", timeHours(shown.worked))}</div>` +
+      data.weekly_grid +
       timeTable(["Location", "Start", "End", "Paid breaks", "Unpaid breaks", "Paid hours", "Status", "Actions"], data.cards.map(card => [
         esc(card.location_name), esc(timeLocal(card.visible_start, card.display_zone)), esc(timeLocal(card.visible_end, card.display_zone)),
         timeHours(card.paid_break), timeHours(card.unpaid_break), timeHours(card.paid), esc(timeCardState(card)),
@@ -401,7 +402,12 @@ function timeLive(data) {
 }
 
 function timeManagementCards(data) {
-  return `<div class="bar"><button id="time-add-entry">Add missing time</button>
+  return `<div class="bar" aria-label="Weekly timesheet navigation">
+    <button class="secondary" data-time-week="-7">Previous week</button>
+    <button class="secondary" data-time-week="0">Show one week</button>
+    <button class="secondary" data-time-week="7">Next week</button>
+    <button class="secondary" data-time-week="current">Current week</button></div>` + data.weekly_grid +
+    `<div class="bar"><button id="time-add-entry">Add missing time</button>
     <button id="time-approve-all" class="secondary">Approve selected</button></div>
     <p id="time-approval-result" role="status"></p>` + timeTotals(data.cards) +
     timeTable(["Select","Worker","Location","Start","End","Paid time","Status","Actions"], data.cards.map(card => [
@@ -448,6 +454,17 @@ async function renderTimeclockDashboard() {
     refresh();
   };
   $("#time-refresh").onclick = refresh;
+  for (const button of root.querySelectorAll("[data-time-week]")) button.onclick = () => {
+    const offset = button.dataset.timeWeek;
+    const first = new Date((offset === "current" ? data.current_week : data.from) + "T00:00:00Z");
+    if (offset !== "current") first.setUTCDate(first.getUTCDate() + Number(offset));
+    const last = new Date(first);
+    last.setUTCDate(last.getUTCDate() + 6);
+    timeFilters.from = first.toISOString().slice(0, 10);
+    timeFilters.through = last.toISOString().slice(0, 10);
+    delete timeFilters.period;
+    refresh();
+  };
   const filters = $("#time-filters");
   if (filters) {
     for (const key of ["schedule","period"]) filters.elements[key].onchange = () => {

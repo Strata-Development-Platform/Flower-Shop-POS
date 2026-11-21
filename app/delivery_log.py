@@ -41,6 +41,12 @@ PAPER_SCHEMA = """CREATE TABLE IF NOT EXISTS delivery_log_paper (
     ticket_reference TEXT, destination TEXT NOT NULL, address TEXT, recipient TEXT, note TEXT,
     actual_miles REAL CHECK(actual_miles>=0), photo BLOB, signature BLOB)"""
 PAPER_LINK = "EXISTS (SELECT 1 FROM delivery_log_paper paper WHERE paper.entity_id=orders.entity_id)"
+POSITION_SCHEMA = """CREATE TABLE IF NOT EXISTS delivery_log_delivery_locations (
+    id INTEGER PRIMARY KEY, entity_id INTEGER UNIQUE REFERENCES delivery_log_proof(entity_id) ON DELETE CASCADE,
+    paper_id INTEGER UNIQUE REFERENCES delivery_log_paper(id) ON DELETE CASCADE,
+    driver_id INTEGER NOT NULL REFERENCES staff_accounts(id), latitude REAL NOT NULL, longitude REAL NOT NULL,
+    accuracy REAL, recorded_at TEXT NOT NULL, captured_at TEXT NOT NULL,
+    CHECK ((entity_id IS NULL) != (paper_id IS NULL)))"""
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS delivery_log_codes (
@@ -57,6 +63,7 @@ SCHEMA = (
         entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id), driver_id INTEGER NOT NULL REFERENCES staff_accounts(id),
         delivered_at TEXT NOT NULL, recipient TEXT, note TEXT, photo BLOB, signature BLOB)""",
     PAPER_SCHEMA,
+    POSITION_SCHEMA,
     "CREATE INDEX IF NOT EXISTS idx_delivery_log_paper_day ON delivery_log_paper(delivery_day,location_id)",
 )
 
@@ -76,6 +83,19 @@ def migrate(con):
 
 def error(message, status=400):
     return JSONResponse({"error": message}, status)
+
+
+def capture_delivery_location(con, source, record_id, driver_id, stamp):
+    """Freeze the validated phone position in the same transaction as completion.
+
+    Later tracking updates, edits, proof uploads and logout never change this evidence.
+    Legacy and office-entered records deliberately have no invented delivery position.
+    """
+    key = "entity_id" if source == "order" else "paper_id"
+    con.execute(f"""INSERT INTO delivery_log_delivery_locations
+        ({key},driver_id,latitude,longitude,accuracy,recorded_at,captured_at)
+        SELECT ?,driver_id,latitude,longitude,accuracy,recorded_at,?
+        FROM delivery_log_locations WHERE driver_id=?""", (record_id, stamp, driver_id))
 
 
 def require_shared_location(con, driver_id, digest, key):
@@ -291,6 +311,7 @@ def save_delivery(pos, digest, eid, data):
         note = note.strip() or None
         con.execute("INSERT INTO delivery_log_proof VALUES (?,?,?,?,?,?,?)",
                     (eid, driver_id, stamp, name.strip() or None, note, photo, signature))
+        capture_delivery_location(con, "order", eid, driver_id, stamp)
         con.execute("""INSERT INTO delivery_assignments(entity_id,driver_id,outcome,note,updated_at,actual_miles)
             VALUES (?,?,'delivered',?,?,?) ON CONFLICT(entity_id) DO UPDATE SET
             driver_id=excluded.driver_id,outcome='delivered',note=excluded.note,
@@ -431,6 +452,8 @@ def create_paper(pos, data, *, digest=None):
         fields.update(location_id=location, driver_id=driver_id, created_by=creator, request_key=key, recorded_at=pos.now_iso())
         cursor = con.execute(f"INSERT INTO delivery_log_paper({','.join(fields)}) VALUES ({','.join('?' for _ in fields)})",
                              tuple(fields.values()))
+        if digest is not None:
+            capture_delivery_location(con, "paper", cursor.lastrowid, driver_id, fields["recorded_at"])
         pos.audit(con, "delivery_log_paper", cursor.lastrowid, "create", None, fields["delivery_day"], actor=actor)
     return {"ok": True, "id": cursor.lastrowid}
 
@@ -882,6 +905,26 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         return await run_in_threadpool(history_proof, pos, source, record_id, kind)
+
+    @app.get("/api/delivery-history/report/{source}/{record_id}")
+    async def delivery_history_report(source: str, record_id: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        if __package__:
+            from . import delivery_reports
+        else:
+            import delivery_reports
+        return await run_in_threadpool(delivery_reports.report, pos, source, record_id)
+
+    @app.get("/api/delivery-history/ticket/{source}/{record_id}")
+    async def delivery_history_ticket(source: str, record_id: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        if __package__:
+            from . import delivery_reports
+        else:
+            import delivery_reports
+        return await run_in_threadpool(delivery_reports.ticket, pos, source, record_id)
 
     @app.get("/api/admin/delivery-history/options")
     async def delivery_history_options(request: Request):
