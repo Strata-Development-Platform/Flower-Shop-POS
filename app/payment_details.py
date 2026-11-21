@@ -122,7 +122,7 @@ def audit(db, key, action, old, new, actor, stamp):
                 canonical(old) if old is not None else None, canonical(new)))
 
 
-def apply(db, plan, reviewed_digest, actor):
+def apply(db, plan, reviewed_digest, actor, *, authorize=None, before_commit=None):
     actor = actor_text(actor)
     if digest(plan) != reviewed_digest:
         raise ValueError("The reviewed plan changed; regenerate and review it.")
@@ -131,6 +131,8 @@ def apply(db, plan, reviewed_digest, actor):
         raise ValueError("Start the repair on an idle database connection.")
     try:
         db.execute("BEGIN IMMEDIATE")
+        if authorize:
+            authorize(db)
         db.execute(SCHEMA)
         previous = db.execute("SELECT * FROM payment_detail_repairs WHERE repair_key=?", (key,)).fetchone()
         if previous:
@@ -150,6 +152,8 @@ def apply(db, plan, reviewed_digest, actor):
                 event["method"], event.get("check_number"), event["account_source_id"], event.get("source_event_id"),
                 digest(plan["evidence"]), plan["anchor_sha256"], canonical(plan), stamp, actor))
         audit(db, key, "apply", None, plan, actor, stamp)
+        if before_commit:
+            before_commit(db, key, stamp)
         if financial_digest(db) != before:
             raise ValueError("Financial records changed during a metadata repair; rolled back.")
         db.commit()
@@ -159,12 +163,14 @@ def apply(db, plan, reviewed_digest, actor):
         raise
 
 
-def reverse(db, key, actor):
+def reverse(db, key, actor, *, authorize=None, before_commit=None):
     actor = actor_text(actor)
     if db.in_transaction:
         raise ValueError("Start the reversal on an idle database connection.")
     try:
         db.execute("BEGIN IMMEDIATE")
+        if authorize:
+            authorize(db)
         row = db.execute("SELECT * FROM payment_detail_repairs WHERE repair_key=?", (key,)).fetchone() if exists(db, "payment_detail_repairs") else None
         if not row:
             raise ValueError("Repair was not found.")
@@ -176,6 +182,8 @@ def reverse(db, key, actor):
         db.execute("UPDATE payment_detail_repairs SET active_slot=NULL,reversed_at=?,reversed_by=? WHERE repair_key=?",
                    (stamp, actor, key))
         audit(db, key, "reverse", dict(row), {"reversed_at": stamp, "reversed_by": actor}, actor, stamp)
+        if before_commit:
+            before_commit(db, key, stamp)
         if financial_digest(db) != before:
             raise ValueError("Financial records changed during reversal; rolled back.")
         db.commit()

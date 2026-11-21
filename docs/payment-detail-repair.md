@@ -1,9 +1,10 @@
 # Historical payment detail comparison
 
 Production payments must never be re-posted merely to recover a date, method,
-or check number. The comparison command remains read-only. A separate operator
-command can apply and reverse a reviewed metadata link with a fresh backup.
-There are no application write routes or startup migrations for this feature.
+or check number. The comparison command remains read-only. Administrators can
+preview, apply and reverse reviewed metadata links through the POS, with a
+validated safety backup before each change. The operator command remains
+available. No repair is applied automatically at startup or on file upload.
 
 1. Download a Business and staff records backup through administrator Settings.
    Validate its ZIP members and restore it into a new isolated database using
@@ -55,6 +56,52 @@ The preview also matches existing imported payment-report evidence; existing
 dated receipt activity must be linked rather than imported a second time.
 
 ## Reviewed metadata repair
+
+### Administrator screen
+
+Open **Administration → Settings → Payment repairs**. Select the reviewed
+repair JSON file produced by the comparison/review workflow. This contains
+`reviewed_sha256` and `plan`; it is not a POS backup ZIP. The screen accepts
+one reviewed payment at a time, up to 64 KB.
+
+1. Select **Preview repair**. The POS checks the file against the current live
+   payment and report records, then shows the invoice, customer, existing
+   payment amount, original details and exact proposed date/method/check number.
+   Uploading or previewing a file does not apply it or create a backup.
+2. Review the source verification and choose **Apply reviewed details**. The
+   server creates and validates a consistent SQLite safety backup, rechecks
+   administrator access and the original records under its write lock, then
+   commits the metadata, audit entry and backup reference together. A failed
+   backup or stale record prevents the repair. Retry does not duplicate it.
+3. In **Recent payment detail repairs**, choose **Review reversal** to see the
+   added details and original values, then **Reverse these details**. Another
+   safety backup is created. Only that repair is disabled; newer orders and
+   payments remain intact. Source details marked **Needs review** can also be
+   reversed without reusing damaged source evidence.
+
+Each preview expires after ten minutes and is bound to the current signed-in
+administrator, session, action and exact reviewed data. Changed files require
+a fresh preview. Staff, bookkeepers and demo sessions cannot use these routes
+or download the safety backups. Browser requests use the normal same-origin
+protections. Files are parsed as bounded JSON and never executed or followed
+as URLs. The API does not accept a database path, backup path, actor or SQL.
+
+Safety backups are private SQLite files on the POS host, with administrator-only
+downloads linked in the history. Keep copies for recovery; do not upload these
+files to the normal ZIP restore screen. They contain private shop data. Their
+default location is `payment-repair-backups` beside the service database; a host
+operator can set `POS_PAYMENT_REPAIR_BACKUPS` to another private directory.
+The UI never shows filesystem paths. Backup files have mode 0600 in a mode
+0700 directory. Missing or modified files cannot be downloaded as verified
+safety backups. A busy or failed backup aborts before the metadata change.
+
+Business-record ZIP backups retain repair metadata and its audit trail. They
+do not copy the host-local SQLite safety files or their download registry onto
+another server. Preserve those files separately when moving the whole service.
+Restoring a ZIP continues to replace selected categories; it is not the payment
+repair mechanism.
+
+### Operator command
 
 The separate `src.repair_payment_details` command only links one existing
 archived payment to one existing dated source-report row. It never changes

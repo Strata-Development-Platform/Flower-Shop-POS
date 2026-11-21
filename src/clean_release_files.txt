@@ -36,6 +36,7 @@ app/order_refunds.py
 app/order_ticket.py
 app/payment_type_report.py
 app/payment_details.py
+app/payment_repair_api.py
 app/payment_types.py
 app/payroll.py
 app/phone_notifications.py
@@ -57,6 +58,7 @@ app/statement_email.py
 app/static/app.css
 app/static/app.js
 app/static/backup.js
+app/static/payment-repairs.js
 app/static/credits-footer.css
 app/static/delivery-history.js
 app/static/delivery-log/delivery.css

@@ -48,6 +48,8 @@ Use proposal attachments for reference images, captions, and client-visible sele
 
 **Payment types** starts with Cash, Credit, Check, and House Account. Add shop-specific types in Settings and disable custom entries that should no longer appear in checkout. Historical reports retain previous payment types. Credit is offline recording, and House Account creates a receivable rather than a cash or card collection. Hardware or payment-provider transactions happen separately.
 
+Administrators can open **Settings → Payment repairs** to preview and apply a reviewed file that restores missing historical payment details. The screen shows the exact date, method and check reference before any change, creates a validated safety backup automatically, and records an audit trail. **Review reversal** removes only the added details and preserves newer orders and payments. Original payment amounts and account balances remain unchanged. Repair files are separate from full POS backup/restore.
+
 ### House accounts and collection
 
 1. In **Accounting → Accounts receivable**, all matching open accounts appear in one list. Sort by name or amount due in either direction. Review invoice detail, known balances, payments, fee history, and issues that need verification. Open an account's printable statement.
