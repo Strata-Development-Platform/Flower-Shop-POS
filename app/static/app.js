@@ -1396,6 +1396,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       ${o.credit_memo_note ? `<span class="sub">Credit memo · ${esc(o.credit_memo_note)}</span>` : ""}
     </section>
     ${o.wire_out ? wireOutOrderPanel(o) : ""}
+    ${o.fsn_reference ? fsnReferencePanel(o) : ""}
     <div class="cols">
       <section><h3>Sender</h3>${orderText(o.contact_display?.sender ?? o.sender_text, "sender_text", "Sender details unavailable")}</section>
       ${o.pickup_schedule ? "" : `<section><h3>Recipient</h3>${orderText(o.contact_display?.recipient ?? o.recipient_text, "recipient_text", "Recipient details unavailable")}
@@ -1516,6 +1517,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   if ($("#collect-ticket-payment")) $("#collect-ticket-payment").onclick = () => openAccountCollection(o.billing_account_key,
     () => openOrder(eid, goBack), "Back to ticket");
   if (o.wire_out) bindWireOutOrder(o, () => openOrder(eid, goBack));
+  if (o.fsn_reference) bindFsnReference(o);
   if (o.fulfillment_location_id === activeStaff.location) bindFulfillmentTransfer($("#order-controls"), o, goBack);
   const receivable = $("#receivable-review");
   if (receivable) receivable.ontoggle = () => {

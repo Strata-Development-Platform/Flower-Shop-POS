@@ -41,6 +41,8 @@ jobs:
           node --check app/static/login.js
           node --test tests/test_login_theme_updates.js
           node --check app/static/fsn-orders.js
+          node --check app/static/fsn-reference.js
+          node --test tests/test_fsn_reference.js
           node --check app/static/wire-out.js
           node --test tests/test_workspace_navigation.js
           node --check app/static/backup.js

@@ -7,10 +7,10 @@ import re
 from fastapi import Request
 
 if __package__:
-    from . import financials, fsn_orders, staff
+    from . import financials, fsn_orders, fsn_reference, staff
     from .request_payloads import json_object
 else:
-    import financials, fsn_orders, staff
+    import financials, fsn_orders, fsn_reference, staff
     from request_payloads import json_object
 
 PROVIDERS = {"fsn": "Flower Shop Network"}
@@ -47,7 +47,8 @@ def ledger(db, environment, page):
             **{key: order[key] for key in ("order_id", "entity_id", "reference", "received_at", "delivered_day", "confirmed_at")},
             **{key: details[key] for key in ("currency", "fill_cents", "payout_cents", "delivery_cents", "taxes", "discount_cents")},
             "received_cents": received, "remaining_cents": payout - received if payout is not None else None,
-            "payments": payments,
+            "payments": payments, "split_percent": details.get("split_percent"),
+            "provider_reference": fsn_reference.ledger_reference(db, order["entity_id"]) if order["entity_id"] else None,
         })
     wire_filter = "provider='fsn' AND environment=? AND state='sent'"
     outbound_total = db.execute(f"SELECT count(*) FROM wire_out_orders WHERE {wire_filter}", (environment,)).fetchone()[0]
