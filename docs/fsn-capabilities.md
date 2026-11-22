@@ -1,6 +1,6 @@
 # Flower Shop Network API coverage and useful next steps
 
-Reviewed November 19, 2026 against the shop-provided **FSN JSON API Documentation, last updated April 5, 2023** (13 pages). This is the available contract, not a claim that FSN has published no newer functions. FSN's public [POS integration page](https://florist.flowershopnetwork.com/pos-systems/) directs developers to request its API development kit. Confirm additions with FSN before implementing undocumented calls.
+Reviewed November 22, 2026 against the shop-provided **FSN JSON API Documentation, last updated April 5, 2023** (13 pages). This is the available contract, not a claim that FSN has published no newer functions. FSN's public [POS integration page](https://florist.flowershopnetwork.com/pos-systems/) directs developers to request its API development kit. Confirm additions with FSN before implementing undocumented calls.
 
 ## Florist delivery-area lookup
 
@@ -20,19 +20,24 @@ FSN does not document a street-address, radius, delivery-date, real-time capacit
 | `API/Token.apiCheck` | Check token validity | Implemented connection test. A future health panel could expose the last successful check and actionable failures without showing the token. |
 | `RelayUtil.apiSearchFlorists` | Potential filling florists, contacts, locations, preferred/blocked flags and minimum-order filtering | Implemented directory and Wire-Out selection; full results retained. Preferred and blocked flags are read-only in this contract. |
 | `RelayOrder.apiReceiveOrders` | Orders waiting for acceptance/refusal, including resend and contact messages | Implemented polling, persistent alerts and inbox review. Resend/contact messages already appear in review. This is an incoming queue, not a complete historical export. |
-| `RelayOrder.apiGetOrder` | A known sent/received order's details, status, completion date, fill value, charge/payout, currency, split, products and optional product metadata | Used for order verification/status recovery and hourly outbound status refresh, with delivered notifications and Orders list status. Useful expansion: a refreshable provider detail panel and status/problem queue for all known FSN references, with clear differences from the POS record. |
+| `RelayOrder.apiGetOrder` | A known sent/received order's details, status, completion date, fill value, charge/payout, currency, split, products and optional product metadata | Used for order verification/status recovery and hourly outbound status refresh, with delivered notifications and Orders list status. The order detail now includes a refreshable FSN reference panel for known inbound, archived FSN-Web/FSN-In, and sent outbound references. Provider status, completion date, alternate consumer phone, filling-florist contact, split and provider amounts are retained separately from the saved POS ticket. Problem/cancelled states and amount differences show review notices. |
 | `RelayOrder.apiAcceptOrder` | Accept queued order with accepting person's name | Implemented approval and audit trail. |
 | `RelayOrder.apiRefuseOrder` | Refuse queued order with person's name and reason | Implemented provider refusal and rejection history. This is not a documented cancellation method for an already accepted or sent order. |
 | `RelayOrder.apiSendOrder` | Send order with optional receiving florist; omit it for provider routing | Implemented automatic dispatch after full payment, automatic or selected-florist routing, provider amount, duplicate-send protection and verification of uncertain results. |
-| `RelayOrder.apiConfirmDelivery` | Delivery confirmation with optional recipient/signature text, date/time range, internal comment, sending-florist comment and email flag | Current synchronization submits order ID, delivery date/time and `send_email=0`. Useful expansion: staff-reviewed recipient name and separate internal/sending-florist notes, with an explicit email choice. Photos and signature images have no documented upload parameter. |
-| `MyfsnProduct.apiLoadProductData` | Website product name, description, image URL, arrangement recipe and up to three prices | Allowed by the transport but no dedicated lookup/UI. Incoming `fsnProductData` is currently not retained in the sanitized item projection. Highest-value expansion: designer reference panel showing recipe and photo, preserving the order's actual agreed price. |
+| `RelayOrder.apiConfirmDelivery` | Delivery confirmation with optional recipient/signature text, date/time range, internal comment, sending-florist comment and email flag | Current synchronization submits order ID, delivery date/time and `send_email=0`. Delivery confirmation is intentionally unchanged at the shop’s request; no extra recipient names, notes or emails are sent. Photos and signature images have no documented upload parameter. |
+| `MyfsnProduct.apiLoadProductData` | Website product name, description, image URL, arrangement recipe and up to three prices | Incoming `fsnProductData` is retained and displayed in inbox/order references. Order refresh can fill missing metadata through exact product-ID lookup. Recipes preserve line breaks; photos are cached locally when viewed. Website prices never replace the agreed price. |
 
-## Recommended sequence (planning only)
+## FSN reference enrichment
 
-1. **Designer product references.** Retain only documented product ID/name/recipe/image/prices from incoming `fsnProductData`; use product lookup when the ID is known and embedded data is absent. Show image and recipe beside order items. Cache safe metadata, validate image URLs and avoid server-side arbitrary URL fetches. Never overwrite charged prices with current catalog prices.
-2. **FSN order health and status.** Refresh known references, surface provider `Problem`/`Cancelled` states and completion dates, and retain a change trail. Provider cancellation must not automatically issue a customer refund or overwrite a staff-edited POS ticket. The existing local order history is not an API-wide FSN history search.
-3. **Richer delivery confirmations.** Review recipient name, actual time and two distinct comment fields before submission. Explain that the internal comment is not sent to the sending florist. Keep notification email opt-in and retries idempotent. Preserve actual photos/signatures as POS proof; the documented API accepts signature text, not image uploads.
-4. **Settlement review.** Extend existing separate FSN ledgers with `orderSplit` and current provider charge/payout details. Compare recorded expected amounts with statements or manually entered settlements. The supplied contract has no settlement-statement download or payout-transaction endpoint; order details alone do not establish that money was received.
+Open a linked POS order and use **Refresh FSN details**. New incoming orders retain product metadata and alternate phone numbers automatically. Older orders require an unambiguous saved numeric FSN reference; the selected FSN environment must match. The API does not provide an API-wide order-history search.
+
+The reference shows provider status and completion date, filling-florist contact/phone, alternate customer phone, fill value, expected payout, provider charge and split. Product ID, description, recipe and up to three website prices appear beside the arrangement photo. Unsupported/custom products explicitly show missing data. Product lookup requires an exact ID; the POS does not guess by name or scale recipe quantities by price tier.
+
+The first saved designer reference is preserved. Later refreshes fill blank product fields, and signal changed product references without replacing a known recipe/photo. Latest provider amounts appear alongside the original expected payout in the Wire Service ledger. Refresh never changes orders, prices, invoices, payments, account balances, settlement receipts, delivery status, or acceptance/refusal decisions. Provider `Cancelled`/`Problem` states require staff review.
+
+Photos use an authenticated same-origin endpoint, with HTTPS downloads restricted to the documented `cdn.atwilltech.com` image host; redirects and arbitrary URLs are not followed. Only verified PNG/JPEG/WebP images up to 4 MiB and 12 million pixels are cached. Missing or unsupported photos leave the recipe visible. Once loaded, photos and reference metadata are included in **Business and staff records** backups and remain viewable without an FSN connection. A photo that was never loaded cannot be recovered offline.
+
+No extra delivery-confirmation information is sent. The existing delivery-confirmation synchronization remains unchanged. The new enrichment uses only order/product lookup operations, never delivery, email, send, acceptance or refusal calls.
 
 ## Items to confirm with FSN
 
@@ -42,6 +47,10 @@ FSN does not document a street-address, radius, delivery-date, real-time capacit
 
 Canadian web orders can include uncaptured payment-card data in provider responses. Continue discarding raw card/CVV fields and retaining only the existing external-payment-required indicator; do not include provider payloads in logs, tickets or new reference panels.
 
-## Validation for this change
+## Directory validation
 
 Automated fixtures cover more than 100 florist results, invalid/duplicate IDs, blocked flags, US/Canadian address parameters, combined relay amount, stale asynchronous results, address/amount invalidation, saved-selection rechecks, and sending to a florist past the old cutoff. These are contract-based tests; no real provider order was sent or customer email triggered. A development-environment test with FSN is still needed to verify actual network coverage for representative recipient addresses.
+
+## Enrichment validation
+
+Fixtures cover incoming recipe/phone/split retention, rejection of sensitive/unknown payload fields, preservation of original financial rows and designer recipes during refresh, exact-ID fallback, legacy references, environment and location/role boundaries, authenticated image caching, allowed host/type/size checks, and records backup/restore. Browser review uses fictional records and a stubbed provider. No live FSN customer order is changed by these checks; live product availability remains dependent on FSN supplying the documented optional metadata.

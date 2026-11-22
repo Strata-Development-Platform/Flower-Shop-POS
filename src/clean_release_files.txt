@@ -18,6 +18,7 @@ app/demo.py
 app/financials.py
 app/fsn.py
 app/fsn_orders.py
+app/fsn_reference.py
 app/fsn_workspace.py
 app/google_keys.py
 app/historical_review.py
@@ -85,6 +86,8 @@ app/static/delivery-proof.js
 app/static/flowers/counter.webp
 app/static/flowers/events.webp
 app/static/fsn-orders.js
+app/static/fsn-reference.js
+app/static/fsn-reference.css
 app/static/index.html
 app/static/order-print.css
 app/static/order-ticket.css

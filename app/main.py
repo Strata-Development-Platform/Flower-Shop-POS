@@ -42,7 +42,7 @@ if __package__:
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
     from . import login_themes
-    from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api
+    from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api
 else:
     import auth_throttle
     import login_themes
@@ -65,6 +65,7 @@ else:
     import imported_payments
     import fsn
     import fsn_orders
+    import fsn_reference
     import fsn_workspace
     import google_keys
     import network_access
@@ -900,6 +901,7 @@ def order_detail(eid):
         credit = con.execute("SELECT coalesce(sum(cents),0) FROM store_credit_entries WHERE source_key=?", (f"order:{eid}",)).fetchone()[0]
         out["store_credit_issued"] = credit / 100
         out["wire_out"] = wire_out.public(con, eid)
+        out["fsn_reference"] = fsn_reference.public(con, o)
         if out["payment_method"] == "fsn-provider":
             delivery_sync = con.execute("SELECT delivered_day,confirmed_at FROM fsn_orders WHERE entity_id=?", (eid,)).fetchone()
             out["fsn_delivery_status"] = ("Confirmed in FSN" if delivery_sync and delivery_sync["confirmed_at"] else
@@ -4843,6 +4845,7 @@ timeclock_api.install(sys.modules[__name__])
 fsn.install(sys.modules[__name__])
 fsn_orders.install(sys.modules[__name__])
 fsn_workspace.install(sys.modules[__name__])
+fsn_reference.install(sys.modules[__name__])
 wire_ledger.install(sys.modules[__name__])
 order_editing.install(sys.modules[__name__])
 wire_out.install(sys.modules[__name__])

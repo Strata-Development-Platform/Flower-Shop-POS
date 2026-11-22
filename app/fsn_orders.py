@@ -14,10 +14,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_email, financials, fsn, order_numbers, staff
+    from . import customer_email, financials, fsn, fsn_reference, order_numbers, staff
     from .request_payloads import json_object
 else:
-    import customer_email, financials, fsn, order_numbers, staff
+    import customer_email, financials, fsn, fsn_reference, order_numbers, staff
     from request_payloads import json_object
 
 POLL_SECONDS = 30
@@ -150,6 +150,7 @@ def contact(value):
         "address": plain(value.get("address")), "city": plain(value.get("city"), 100),
         "state": plain(value.get("state"), 50), "zip": plain(value.get("zip"), 25),
         "phone": plain(value.get("phone") or value.get("phoneNumber"), 50),
+        "alternate_phone": plain(value.get("dayPhone"), 50),
         "email": customer_email.without_placeholder(plain(value.get("email"), 254)) or "",
     }
 
@@ -166,6 +167,8 @@ def order_details(order):
             description = plain(item.get("description"), 4000)
             if name or description:
                 items.append({"name": name, "description": description, "price_cents": cents(item.get("price"))})
+                if product := fsn_reference.product_data(item.get("fsnProductData")):
+                    items[-1]["product"] = product
     currency = plain(order.get("currency"), 3).upper()
     tax_list = order.get("taxes")
     taxes = [{"label": plain(tax.get("label"), 80), "cents": cents(tax.get("amount"))}
@@ -182,6 +185,10 @@ def order_details(order):
         "fill_cents": cents(order.get("orderValue")), "payout_cents": cents(order.get("payOut")),
         "delivery_cents": cents(order.get("deliveryCharge")), "taxes": taxes,
         "discount_cents": cents(discount.get("amount")) if isinstance(discount, dict) else None,
+        "completed_on": day(order.get("dateCompleted")), "charge_cents": cents(order.get("charge")),
+        "split_percent": fsn_reference.split_percent(order.get("orderSplit")),
+        "filler": {"contact": plain(order.get("filler", {}).get("contact"), 200),
+                   "phone": plain(order.get("filler", {}).get("local"), 50)} if isinstance(order.get("filler"), dict) else None,
         "currency": currency if re.fullmatch(r"[A-Z]{3}", currency) else None,
         "items": items, "requires_external_payment": isinstance(order.get("creditCard"), dict),
     }

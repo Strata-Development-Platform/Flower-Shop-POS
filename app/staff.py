@@ -412,6 +412,7 @@ ROUTES = {
     "phone_push_status": "sell", "phone_push_subscribe": "sell", "phone_push_test": "sell",
     "phone_push_unsubscribe": "authenticated",
     "fsn_inbox": "sell", "fsn_acknowledge": "sell", "fsn_decision": "sell",
+    "fsn_reference_refresh": "orders", "fsn_reference_image": "orders",
     "fsn_florist_search": "sell", "fsn_order_history": "sell",
     "wire_ledger": "company_receivables",
     "late_fee_list": "company_receivables", "late_fee_assess": "company_receivables",

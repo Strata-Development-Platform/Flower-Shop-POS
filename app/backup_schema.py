@@ -79,6 +79,7 @@ OPTIONAL = {
 
 if __package__:
     from .late_fees import SCHEMA as LATE_FEE_SCHEMA
+    from .fsn_reference import SCHEMA as FSN_REFERENCE_SCHEMA
     from .fsn import TOKEN_SCHEMA
     from .delivery_log import PAPER_SCHEMA, POSITION_SCHEMA, REPORT_REMOVAL_SCHEMA
     from .fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
@@ -87,6 +88,7 @@ if __package__:
     from .wire_out import SCHEMA as WIRE_OUT_SCHEMA
 else:
     from late_fees import SCHEMA as LATE_FEE_SCHEMA
+    from fsn_reference import SCHEMA as FSN_REFERENCE_SCHEMA
     from fsn import TOKEN_SCHEMA
     from delivery_log import PAPER_SCHEMA, POSITION_SCHEMA, REPORT_REMOVAL_SCHEMA
     from fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
@@ -94,6 +96,7 @@ else:
     from payroll import SCHEMA as PAYROLL_SCHEMA
     from wire_out import SCHEMA as WIRE_OUT_SCHEMA
 
+OPTIONAL.update(FSN_REFERENCE_SCHEMA)
 OPTIONAL.update(PAYROLL_SCHEMA)
 
 OPTIONAL["refunded_order_removals"] = REMOVAL_SCHEMA

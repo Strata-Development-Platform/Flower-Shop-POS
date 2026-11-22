@@ -139,7 +139,7 @@ const FSN_ORDER_STATES = {
 
 function fsnContact(person) {
   return [person.name, person.attention, person.address, [person.city, person.state, person.zip].filter(Boolean).join(" "),
-    person.phone].filter(Boolean).map(esc).join("<br>");
+    person.phone, person.alternate_phone ? "Alternate phone: " + person.alternate_phone : ""].filter(Boolean).map(esc).join("<br>");
 }
 
 function showFsnRows(target, data) {
@@ -171,6 +171,7 @@ function showFsnRows(target, data) {
         <ul>${order.items.map(item => `<li><strong>${esc(item.name || item.description)}</strong>
           ${item.name && item.description ? `<div class="fsn-multiline">${esc(item.description)}</div>` : ""}
           ${item.price_cents == null ? "" : `<span class="sub">${esc(wireMoney(item.price_cents, order.currency))}</span>`}</li>`).join("")}</ul>
+        ${fsnReferenceProducts(order.items, row.entity_id, order.currency)}
         <p>Fill value ${esc(wireMoney(order.fill_cents, order.currency))} · Expected payout ${esc(wireMoney(order.payout_cents, order.currency))}</p>
         ${[["Occasion", order.occasion], ["Card message", order.card], ["Instructions", order.instructions],
             ["FSN resend", order.resend], ["FSN contact", order.contact_message]].filter(([, value]) => value)
@@ -187,6 +188,7 @@ function showFsnRows(target, data) {
         ${row.reference ? `<button type="button" class="secondary" data-fsn-local="${row.entity_id}">Open POS order ${esc(row.reference)}</button>` : ""}
       </details>`;
     }).join("")}`;
+  bindFsnReferenceImages(target);
   for (const section of target.querySelectorAll("[data-fsn-order]")) {
     const row = rows.find(item => item.order_id === section.dataset.fsnOrder);
     const link = section.querySelector("[data-fsn-local]");
@@ -248,12 +250,18 @@ async function renderWireLedger(environment = "production", page = 1) {
         ${row.unknown_payouts ? "· Payout unavailable on " + row.unknown_payouts + " order(s)" : ""}</p>`).join("")}
       <div class="table-scroll"><table class="grid">
         <thead><tr><th>FSN order</th><th>POS order</th><th>Fill value</th><th>Expected payout</th>
-          <th>Received</th><th>Remaining</th><th>Settlements</th></tr></thead>
+          <th>Received</th><th>Remaining</th><th>FSN reference</th><th>Settlements</th></tr></thead>
         <tbody>${data.rows.map(row => `<tr><td>${esc(row.order_id)}</td><td>${row.reference && mayOpen("orders")
               ? `<button type="button" class="text-button" data-wire-order="${row.entity_id}">${esc(row.reference)}</button>`
               : esc(row.reference || "—")}</td>
             <td>${displays(row, "fill_cents")}</td><td>${displays(row, "payout_cents")}</td>
             <td>${displays(row, "received_cents")}</td><td>${displays(row, "remaining_cents")}</td>
+            <td>${row.split_percent != null ? 'Original split ' + esc(row.split_percent) + '%' : 'Split not supplied'}
+              ${row.provider_reference?.checked_at ? `<details><summary>Latest provider reference</summary>
+                <p>Split ${row.provider_reference.split_percent == null ? 'Not supplied' : esc(row.provider_reference.split_percent) + '%'} ·
+                Expected payout ${esc(wireMoney(row.provider_reference.payout_cents, row.provider_reference.currency))} ·
+                Provider charge ${esc(wireMoney(row.provider_reference.charge_cents, row.provider_reference.currency))}</p>
+                <p class="sub">As of ${esc(new Date(row.provider_reference.checked_at).toLocaleString())}. Reference only; recorded balances are unchanged.</p></details>` : ''}</td>
             <td><details><summary>${row.payments.length} recorded</summary>
               ${row.payments.length ? `<ul>${row.payments.map(payment =>
                 `<li>${esc(payment.received_on)} · ${esc(wireMoney(payment.cents, row.currency))} · ${esc(payment.reference)}</li>`).join("")}</ul>` : ""}
@@ -263,7 +271,7 @@ async function renderWireLedger(environment = "production", page = 1) {
                 <label>Deposit reference <input name="reference" maxlength="150" required></label>
                 <button type="submit">Record settlement</button>
               </form>` : ""}
-            </details></td></tr>`).join("") || '<tr><td colspan="7">No accepted orders for this environment.</td></tr>'}</tbody></table></div>
+            </details></td></tr>`).join("") || '<tr><td colspan="8">No accepted orders for this environment.</td></tr>'}</tbody></table></div>
       <h3>Outbound provider charges</h3>
       ${data.outbound.length ? searchTable(["FSN order", "POS ticket", "Fill value", "Provider charge", "Status"], data.outbound.map(row =>
         `<tr><td>${esc(row.remote_id)}</td><td>${row.entity_id && mayOpen("orders")
