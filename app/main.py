@@ -787,13 +787,15 @@ async def api_orders(request: Request):
     return redir or await run_in_threadpool(order_list, request.query_params)
 
 
-def order_list(p):
+def order_list_query(p):
     sql = (f"SELECT entity_id, increment_id, channel_suffix, {DISPLAY_ORDER_STATUS_SQL} AS detail_status, created_at, "
            "delivery_date, customer_name, customer_email, shipping_name AS recipient_name, order_type, employee, designer, "
            "CASE WHEN source = 'clone' THEN COALESCE(pos_cents(grand_total),pos_cents(base_grand_total)) "
            "ELSE COALESCE(pos_cents(base_grand_total),pos_cents(grand_total)) END / 100.0 AS grand_total, "
            f"selling_location_id, fulfillment_location_id, payment_method_print, has_invoice, has_ticket, has_workorder, source, "
-           f"{order_ticket.PRINTED_SQL} AS ticket_is_printed "
+           f"{order_ticket.PRINTED_SQL} AS ticket_is_printed, status AS stored_status, "
+           "orders.detail_status AS stored_detail_status, "
+           "coalesce((SELECT max(v.id) FROM order_versions v WHERE v.entity_id=orders.entity_id),0) AS status_version_id "
            f"FROM orders WHERE 1=1 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals) "
            f"AND NOT {fsn_orders.rejected_order()} AND coalesce(order_type,'') <> 'House Account / Late Fee'")
     args = []
@@ -825,6 +827,20 @@ def order_list(p):
         like = f"%{p['q']}%"
         sql += " AND (increment_id LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR shipping_name LIKE ? OR card_message LIKE ?)"
         args += [like, like, like, like, like]
+    return sql, args
+
+
+def order_status_revision(status, detail_status, version):
+    return hashlib.sha256(jdump([status, detail_status, version]).encode()).hexdigest()
+
+
+def add_status_revision(row):
+    row["status_revision"] = order_status_revision(
+        row.pop("stored_status"), row.pop("stored_detail_status"), row.pop("status_version_id"))
+
+
+def order_list(p):
+    sql, args = order_list_query(p)
     sort_map = {"order": "CAST(substr(increment_id,1,11) AS INTEGER)", "created": "created_at",
                 "delivery": "delivery_date", "customer": "customer_name COLLATE NOCASE",
                 "recipient": "shipping_name COLLATE NOCASE",
@@ -851,10 +867,37 @@ def order_list(p):
             customer_accounts.add_order_account_links(con, rows)
         states = wire_out.list_states(con, [row["entity_id"] for row in rows])
         for row in rows:
+            add_status_revision(row)
             row["wire_out_status"] = states.get(row["entity_id"])
     finally:
         con.close()
     return {"total": total, "page": page, "pageSize": size, "rows": rows, "column_preferences": column_preferences}
+
+
+BULK_ORDER_LIMIT = 10000
+
+
+@app.get("/api/orders/status-selection")
+async def order_status_selection(request: Request):
+    if denied := await guard(request):
+        return denied
+    return await run_in_threadpool(matching_order_status_selection, request.query_params)
+
+
+def matching_order_status_selection(params):
+    # Use the exact list filters and exclusions; pagination never narrows "all".
+    sql, args = order_list_query(params)
+    with closing(get_db()) as con:
+        con.execute("BEGIN")
+        con.create_function("pos_cents", 1, financials.cents, deterministic=True)
+        rows = [dict(row) for row in con.execute(
+            sql + " ORDER BY entity_id LIMIT ?", (*args, BULK_ORDER_LIMIT + 1))]
+        if len(rows) > BULK_ORDER_LIMIT:
+            return JSONResponse({"error": "More than 10,000 orders match. Narrow the filters before selecting all."}, 400)
+        for row in rows:
+            add_status_revision(row)
+        return {"rows": [{key: row[key] for key in ("entity_id", "increment_id", "status_revision")} for row in rows],
+                "total": len(rows)}
 
 
 @app.get("/api/filters")
@@ -2296,6 +2339,29 @@ async def delete_order(eid: int, request: Request):
     return {"ok": True}
 
 
+def status_change_error(con, row, new, user):
+    if new.casefold() in financials.CANCELLED:
+        if not user.allows("approvals"):
+            return "A manager must approve cancellation changes.", 403
+        if has_recorded_financial_activity(con, row["entity_id"]) and not order_refunds.can_cancel(con, row):
+            return "Record any outstanding refunds before canceling. Review imported payments in Accounting.", 409
+    if (row["detail_status"] or "").casefold() in financials.CANCELLED and not user.allows("approvals"):
+        return "A manager must approve reopening the order.", 403
+    return None
+
+
+def write_order_status(con, row, new):
+    eid = row["entity_id"]
+    if row["detail_status"] == new:
+        return False
+    con.execute("UPDATE orders SET detail_status=? WHERE entity_id=?", (new, eid))
+    if new.casefold() in fsn_orders.DELIVERED and (row["detail_status"] or "").casefold() not in fsn_orders.DELIVERED:
+        fsn_orders.queue_delivery(con, eid, now_iso())
+    audit(con, "orders", eid, "detail_status", row["detail_status"], new)
+    save_version(con, eid, staff.actor(), "status")
+    return True
+
+
 @app.post("/api/order/{eid}/status")
 async def set_status(eid: int, request: Request):
     redir = await guard(request)
@@ -2312,22 +2378,64 @@ async def set_status(eid: int, request: Request):
         if not isinstance(new, str) or not new.strip():
             return JSONResponse({"error": "status required"}, 400)
         new = new.strip()
-        if new.casefold() in financials.CANCELLED:
-            if not staff.CURRENT.get().allows("approvals"):
-                return JSONResponse({"error": "A manager must approve cancellation changes."}, 403)
-            if has_recorded_financial_activity(con, eid) and not order_refunds.can_cancel(con, row):
-                return JSONResponse({"error": "Record any outstanding refunds before canceling. Review imported payments in Accounting."}, 409)
-        if (row["detail_status"] or "").casefold() in financials.CANCELLED and not staff.CURRENT.get().allows("approvals"):
-            return JSONResponse({"error": "A manager must approve reopening the order."}, 403)
-        con.execute("UPDATE orders SET detail_status=? WHERE entity_id=?", (new, eid))
-        if new.casefold() in fsn_orders.DELIVERED and (row["detail_status"] or "").casefold() not in fsn_orders.DELIVERED:
-            fsn_orders.queue_delivery(con, eid, now_iso())
-        audit(con, "orders", eid, "detail_status", row["detail_status"], new)
-        save_version(con, eid, staff.actor(), "status")
+        if error := status_change_error(con, row, new, staff.CURRENT.get()):
+            return JSONResponse({"error": error[0]}, error[1])
+        write_order_status(con, row, new)
         con.commit()
         return {"ok": True, "status": new}
     finally:
         con.close()
+
+
+@app.post("/api/orders/bulk-status")
+async def bulk_order_status(request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, 2 * 1024 * 1024)
+    return await run_in_threadpool(change_order_statuses, body)
+
+
+def change_order_statuses(body):
+    selected, new = body.get("orders"), body.get("status")
+    if (set(body) != {"orders", "status"} or not isinstance(new, str)
+            or new not in STATUSES_DEFAULT.split("|")):
+        return JSONResponse({"error": "Choose a supported order status."}, 400)
+    if not isinstance(selected, list) or not 1 <= len(selected) <= BULK_ORDER_LIMIT:
+        return JSONResponse({"error": "Select between 1 and 10,000 orders."}, 400)
+    ids = set()
+    for item in selected:
+        if (not isinstance(item, dict) or set(item) != {"entity_id", "status_revision"}
+                or type(item["entity_id"]) is not int or item["entity_id"] in ids
+                or not isinstance(item["status_revision"], str)
+                or not re.fullmatch(r"[a-f0-9]{64}", item["status_revision"])):
+            return JSONResponse({"error": "The selection is invalid. Refresh the orders and select them again."}, 400)
+        ids.add(item["entity_id"])
+    user = staff.CURRENT.get()
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        rows = []
+        for item in selected:
+            row = con.execute("""SELECT *,coalesce((SELECT max(v.id) FROM order_versions v
+                WHERE v.entity_id=orders.entity_id),0) AS status_version_id FROM orders WHERE entity_id=?
+                AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
+                AND coalesce(order_type,'') <> 'House Account / Late Fee'
+                AND NOT """ + fsn_orders.rejected_order(), (item["entity_id"],)).fetchone()
+            # Match the single-order selling-location permission for every submitted ID.
+            location = (row["selling_location_id"] or 1) if row else None
+            if (not row or not user.allows("orders", location)
+                    or user.location is not None and user.location != location
+                    or user.location is None and not user.admin):
+                return JSONResponse({"error": "No orders updated. A selected order is unavailable for this role or location. Refresh the selection."}, 403)
+            revision = order_status_revision(row["status"], row["detail_status"], row["status_version_id"])
+            if not hmac.compare_digest(item["status_revision"], revision):
+                return JSONResponse({"error": f"No orders updated. Order {row['increment_id'] or row['entity_id']} changed. Refresh the orders and select them again."}, 409)
+            if error := status_change_error(con, row, new, user):
+                return JSONResponse({"error": f"No orders updated. Order {row['increment_id'] or row['entity_id']}: {error[0]}"}, error[1])
+            rows.append(row)
+        # Validate the frozen selection before the first write or existing FSN queue update.
+        changed = sum(write_order_status(con, row, new) for row in rows)
+        return {"ok": True, "status": new, "selected": len(rows), "updated": changed,
+                "unchanged": len(rows) - changed}
 
 
 @app.post("/api/order/{eid}/note")
