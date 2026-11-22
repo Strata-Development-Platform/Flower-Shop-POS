@@ -21,6 +21,14 @@ Menu items vary with staff permissions. Select your active location and register
 
 The status selector supports routine production and fulfillment updates. Manager permissions apply to corrections, voids, cancellation, and reopening. Orders with recorded payments stay in the accounting ledger. Admins can use **Delete order** to remove an eligible, fully refunded order from the order list, search, and fulfillment. An eligible unpaid order can still be permanently deleted by an admin.
 
+### Update several order statuses at once
+
+In **Orders**, check individual rows or use the header checkbox to select the current page. **Select all matching orders** selects the current filtered results across every page. Selections survive sorting, paging and column changes; changing the search or filters clears them. The selected count includes orders on other pages. Uncheck any orders you want to leave out, choose **New status**, then use **Update selected orders** and confirm the count and status.
+
+The server freezes the selected IDs and checks every order before changing any of them. A later edit, unavailable record, location/access restriction or outstanding-refund restriction stops the whole batch, with no partial status updates. Use **Refresh selection**, then select the refreshed orders again. Managers still approve cancellation and reopening. Changed orders receive the same audit/version records and existing FSN delivery synchronization as an individual status change; no extra delivery-confirmation fields, payments or refunds are created. Orders already at the chosen saved status are counted separately without another audit/queue action.
+
+Select-all covers the current location and applied filters, not every shop or hidden order. An administrator viewing All locations can select that authorized scope. A batch supports up to 10,000 orders; narrow filters for a larger result. If the connection is lost while saving, refresh and check the current statuses before retrying, since the response may have been lost after a successful save.
+
 ### Delivery and mobile proof
 
 Open **Deliveries** to review day and month views, addresses, routes, and driver assignments. Assign eligible drivers at the fulfillment location, add stop instructions, and use the directions button to open a map. Authorized staff can transfer fulfillment between locations subject to the order's restrictions. Street address validation checks the recorded fields. Google Routes can supply mileage and configured local, per-mile, or cutoff rules. Shop settings may also contain ZIP-based delivery charges.

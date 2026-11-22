@@ -432,6 +432,7 @@ ROUTES = {
     "print_view": "order_print", "print_receipt": "sell", "print_index": "orders",
     "confirm_ticket_printed": "order_print",
     "quote_order": "sell", "quote_delivery": "sell", "create_order": "sell", "order_address_lookup": "sell",
+    "order_status_selection": "orders", "bulk_order_status": "orders",
     "set_status": "orders", "add_note": "orders", "correct_order": "approvals",
     "void_item": "approvals", "queue_email_receipt": "sell", "record_credit_memo": "approvals",
     "set_design_notes": "production", "set_photo_refs": "production",

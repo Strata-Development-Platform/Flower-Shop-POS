@@ -1363,3 +1363,158 @@ test('sender match requests ignore stale responses and require retry after looku
   nodes.get('f-sender-address-unit').value = 'Suite 4';
   assert.equal(context.senderCustomerProfile().street, '12 Example Lane\nSuite 4');
 });
+
+test("bulk order selection spans pages and freezes the selected revisions", () => {
+  const {context} = loadApp();
+  const selection = context.createOrderSelection();
+  const rows = Array.from({length: 125}, (_, index) => ({entity_id: index+1, status_revision: 'revision-'+index}));
+  selection.page(rows.slice(0,50), true);
+  selection.page(rows.slice(50,100), true);
+  selection.select(rows[124], true);
+  assert.equal(selection.size,101);
+  assert.equal(selection.has('125'),true);
+  assert.equal(selection.has(120),false);
+  rows[0].status_revision = 'changed-after-selection';
+  assert.equal(selection.payload()[0].status_revision,'revision-0');
+  const payload = selection.payload();
+  payload[0].status_revision = 'payload-was-edited';
+  assert.equal(selection.payload()[0].status_revision,'revision-0');
+  selection.page(rows.slice(50,100),false);
+  assert.equal(selection.size,51);
+  selection.replace(rows);
+  assert.equal(selection.size,125);
+  selection.select(rows[2],false);
+  assert.equal(selection.size,124);
+  assert.equal(selection.has(3),false);
+  selection.clear();
+  assert.equal(selection.size,0);
+});
+
+test("order result checkboxes are independent of optional columns and escape references", () => {
+  const {context} = loadApp();
+  context.dateLabel = value => value || '—';
+  context.dateTimeLabel = value => value || '—';
+  context.financeMoney = value => '$'+value.toFixed(2);
+  context.statusBadge = value => value;
+  context.ticketPrintBadge = () => 'Not printed';
+  const rows = [{entity_id: 42,increment_id:'42 <Test> "order"',status_revision:'v1'},
+                {entity_id:43,increment_id:'43',status_revision:'v2'}];
+  const selected = context.createOrderSelection();
+  selected.select(rows[0],true);
+  const html = context.orderResultTable(rows,{columns:['order']},selected);
+  assert.match(html,/data-select-order-page aria-label="Select all orders on this page"/);
+  assert.match(html,/data-select-order="42"[\s\S]*?aria-label="Select order 42 &lt;Test&gt; &quot;order&quot;" checked/);
+  assert.match(html,/data-select-order="43"[\s\S]*?aria-label="Select order 43">/);
+  assert.match(html,/data-open-order="42"/);
+  assert.equal((html.match(/<th scope="col"/g)||[]).length,2);
+});
+
+function bulkOrdersFixture() {
+  const {context} = loadApp();
+  const rows = Array.from({length:125}, (_, index) => ({entity_id:index+1,increment_id:'B-'+(index+1),
+    detail_status:'Order Received',status_revision:String(index).padStart(64,'0')}));
+  const node = () => ({value:'',isConnected:true,disabled:false,hidden:false,dataset:{},classList:{toggle(){}},
+    focus(){},setCustomValidity(){},setAttribute(){},querySelectorAll:()=>[],querySelector:()=>null});
+  const nodes = new Map();
+  const get = selector => { if(!nodes.has(selector))nodes.set(selector,node()); return nodes.get(selector); };
+  context.document.querySelector = get;
+  const fields = Object.fromEntries(['q','status','type','channel','employee','designer','date_from','date_to'].map(key=>[key,node()]));
+  get('#order-filters').elements=fields;
+  get('#order-filters').reportValidity=()=>true;
+  get('#order-sort').value='order';get('#order-direction').value='DESC';
+  const results = get('#order-result-table');
+  let html='',checks=[],tableRows=[],pagers=[];
+  const header=node(),table={scrollLeft:0};
+  Object.defineProperty(results,'innerHTML',{get:()=>html,set:value=>{
+    html=value;
+    checks=[...value.matchAll(/data-select-order="(\d+)"/g)].map(m=>{
+      const row={...node(),dataset:{eid:m[1]}};
+      tableRows.push(row);
+      return {...node(),dataset:{selectOrder:m[1]},closest:()=>row};
+    });
+    pagers=[...value.matchAll(/data-order-page="(\d+)"/g)].map(m=>({...node(),dataset:{orderPage:m[1]}}));
+  }});
+  results.replaceChildren=()=>{html='';checks=[];tableRows=[];pagers=[];};
+  results.querySelector=selector=>selector==='[data-select-order-page]'?(checks.length?header:null):
+    selector==='.order-table-scroll'?table:selector==='[data-open-order]'?node():null;
+  results.querySelectorAll=selector=>selector==='[data-select-order]'?checks:selector==='tr[data-eid]'?tableRows:
+    selector==='[data-order-page]'?pagers:[];
+  context.URLSearchParams=URLSearchParams;
+  context.permissions=()=>true;
+  context.pageHeading=()=>'<h1>Orders</h1>';
+  context.formatCount=String;
+  context.dateLabel=context.dateTimeLabel=value=>value||'—';
+  context.financeMoney=value=>'$'+value.toFixed(2);
+  context.statusBadge=value=>value;
+  context.ticketPrintBadge=()=>'';
+  context.confirm=()=>true;
+  let getAll=async()=>({rows,total:rows.length});
+  context.jget=async url=>{
+    if(url==='/api/filters')return{};
+    if(url.startsWith('/api/orders/status-selection?'))return getAll(url);
+    const p=new URL(url,'http://fixture.test').searchParams;
+    const filtered=p.get('q')==='one'?rows.slice(0,1):rows;
+    const page=Number(p.get('page')||1),pageSize=50;
+    return{rows:filtered.slice((page-1)*pageSize,page*pageSize),total:filtered.length,page,pageSize};
+  };
+  const posts=[];
+  context.jpost=async(url,body)=>{posts.push({url,body});return{updated:body.orders.length,unchanged:0,status:body.status};};
+  return{context,get,fields,rows,header,checks:()=>checks,pagers:()=>pagers,posts,setAll:fn=>{getAll=fn;}};
+}
+const bulkTick=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('Orders page preserves selection through pagination, selects all matches and submits only selected IDs',async()=>{
+  const f=bulkOrdersFixture();await f.context.renderOrders();
+  f.header.checked=true;f.header.onchange();
+  assert.equal(f.get('#order-selection-count').textContent,'50 selected across pages');
+  f.pagers().find(b=>b.dataset.orderPage==='2').onclick();await bulkTick();
+  assert.equal(f.get('#order-selection-count').textContent,'50 selected across pages');
+  const check=f.checks()[0];let stopped=false;
+  check.onclick({stopPropagation(){stopped=true;}});check.checked=true;check.onchange();
+  assert.equal(stopped,true);
+  assert.equal(f.get('#order-selection-count').textContent,'51 selected across pages');
+  await f.get('#order-select-all').onclick();
+  assert.equal(f.get('#order-selection-count').textContent,'125 selected across pages');
+  check.checked=false;check.onchange();
+  const status=f.get('#order-bulk-status');status.value='In Progress';status.onchange();
+  f.context.confirm=()=>false;
+  await f.get('#order-bulk-status-form').onsubmit({preventDefault(){}});
+  assert.equal(f.posts.length,0);
+  f.context.confirm=()=>true;
+  await f.get('#order-bulk-status-form').onsubmit({preventDefault(){}});
+  assert.equal(f.posts.length,1);
+  assert.equal(f.posts[0].url,'/api/orders/bulk-status');
+  assert.equal(f.posts[0].body.orders.length,124);
+  assert.equal(f.posts[0].body.orders.some(o=>o.entity_id===51),false);
+  assert.equal(f.get('#order-selection-count').textContent,'0 selected');
+  assert.match(f.get('#order-bulk-feedback').textContent,/124 orders updated/);
+});
+
+test('filter changes discard stale select-all responses and clear the selected scope',async()=>{
+  const f=bulkOrdersFixture();await f.context.renderOrders();
+  f.header.checked=true;f.header.onchange();
+  let finish;f.setAll(()=>new Promise(resolve=>{finish=resolve;}));
+  const pending=f.get('#order-select-all').onclick();
+  f.fields.q.value='one';f.get('#order-filters').onsubmit({preventDefault(){}});await bulkTick();
+  finish({rows:f.rows,total:f.rows.length});await pending;
+  assert.equal(f.get('#order-selection-count').textContent,'0 selected');
+  assert.equal(f.get('#order-select-all').textContent,'Select all 1 matching orders');
+  assert.equal(f.checks().length,1);
+  assert.equal(f.get('#order-apply-status').disabled,true);
+});
+
+test('bulk submit prevents duplicate requests and retains selection after a rejected save',async()=>{
+  const f=bulkOrdersFixture();await f.context.renderOrders();
+  f.header.checked=true;f.header.onchange();
+  f.get('#order-bulk-status').value='In Progress';f.get('#order-bulk-status').onchange();
+  let reject,calls=0;
+  f.context.jpost=()=>{calls++;return new Promise((resolve,failed)=>{reject=failed;});};
+  const first=f.get('#order-bulk-status-form').onsubmit({preventDefault(){}});
+  await f.get('#order-bulk-status-form').onsubmit({preventDefault(){}});
+  assert.equal(calls,1);
+  assert.equal(f.get('#order-apply-status').disabled,true);
+  reject(new Error('No orders updated. Order changed.'));await first;
+  assert.equal(f.get('#order-selection-count').textContent,'50 selected across pages');
+  assert.match(f.get('#order-bulk-feedback').textContent,/No orders updated/);
+  assert.equal(f.get('#order-refresh-selection').disabled,false);
+});

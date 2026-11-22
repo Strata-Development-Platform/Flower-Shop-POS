@@ -831,6 +831,22 @@ const ORDER_FILTERS = {
   date_to: ["Order date through"],
 };
 
+function createOrderSelection() {
+  const items = new Map();
+  return {
+    get size() { return items.size; },
+    has(id) { return items.has(Number(id)); },
+    clear() { items.clear(); },
+    select(row, checked) {
+      if (checked) items.set(Number(row.entity_id), {entity_id: Number(row.entity_id), status_revision: row.status_revision});
+      else items.delete(Number(row.entity_id));
+    },
+    page(rows, checked) { rows.forEach(row => this.select(row, checked)); },
+    replace(rows) { this.clear(); this.page(rows, true); },
+    payload() { return [...items.values()].map(item => ({...item})); },
+  };
+}
+
 async function renderOrders(returnTo) {
   const view = $("#view");
   const select = key => {
@@ -876,6 +892,19 @@ async function renderOrders(returnTo) {
       </div>
       <div id="order-column-settings"></div>
       <div id="order-active-filters" class="order-active-filters" role="group" aria-label="Active filters"></div>
+      <section id="order-bulk-actions" class="order-bulk-actions" aria-label="Update selected order statuses">
+        <div class="bar"><strong id="order-selection-count" role="status">0 selected</strong>
+          <button type="button" class="secondary" id="order-select-all" disabled>Select all matching orders</button>
+          <button type="button" class="secondary" id="order-clear-selection" disabled>Clear selection</button>
+          <button type="button" class="secondary" id="order-refresh-selection" disabled>Refresh selection</button></div>
+        <form id="order-bulk-status-form" class="bar">
+          <label>New status <select id="order-bulk-status"><option value="">Choose status</option>${STATUSES.map(status =>
+            `<option${status === "Cancelled" && !permissions("approvals") ? " disabled" : ""}>${status}</option>`).join("")}</select></label>
+          <button type="submit" id="order-apply-status" disabled>Update selected orders</button>
+        </form>
+        <p class="sub">Select orders on this page, or all matching orders across pages. Changing filters clears the selection.</p>
+        <p id="order-bulk-feedback" role="status" hidden></p>
+      </section>
       <div id="order-result-table"></div>
     </section>`;
   const form = $("#order-filters"), fields = form.elements, feedback = $("#order-filter-feedback");
@@ -885,6 +914,77 @@ async function renderOrders(returnTo) {
   const activeFilters = $("#order-active-filters"), clear = $("#order-clear-filters");
   const sort = $("#order-sort"), direction = $("#order-direction");
   let request = 0, columnPreferences = null, columnSignature = "";
+  const selection = createOrderSelection();
+  const bulkForm = $("#order-bulk-status-form"), bulkStatus = $("#order-bulk-status");
+  const selectAll = $("#order-select-all"), clearSelection = $("#order-clear-selection");
+  const refreshSelection = $("#order-refresh-selection"), applyStatus = $("#order-apply-status");
+  const selectionCount = $("#order-selection-count"), bulkFeedback = $("#order-bulk-feedback");
+  let pageRows = [], matchingTotal = 0, selectionScope = "", bulkBusy = false, loadingOrders = false;
+  function updateSelectionControls() {
+    selectionCount.textContent = `${formatCount(selection.size)} selected${selection.size ? " across pages" : ""}`;
+    selectAll.textContent = `Select all ${formatCount(matchingTotal)} matching orders`;
+    selectAll.disabled = bulkBusy || loadingOrders || !matchingTotal;
+    clearSelection.disabled = refreshSelection.disabled = bulkBusy || !selection.size;
+    bulkStatus.disabled = bulkBusy || loadingOrders;
+    applyStatus.disabled = bulkBusy || loadingOrders || !selection.size || !bulkStatus.value;
+    applyStatus.textContent = bulkBusy ? "Working…" : `Update ${formatCount(selection.size)} selected orders`;
+    const selectedHere = pageRows.filter(row => selection.has(row.entity_id)).length;
+    const header = results.querySelector("[data-select-order-page]");
+    if (header) {
+      header.checked = pageRows.length > 0 && selectedHere === pageRows.length;
+      header.indeterminate = selectedHere > 0 && selectedHere < pageRows.length;
+      header.disabled = bulkBusy || loadingOrders;
+    }
+    for (const checkbox of results.querySelectorAll("[data-select-order]")) {
+      checkbox.checked = selection.has(checkbox.dataset.selectOrder);
+      checkbox.disabled = bulkBusy || loadingOrders;
+      checkbox.closest("tr").classList.toggle("order-selected", checkbox.checked);
+    }
+  }
+  function bulkMessage(message, error = false) {
+    bulkFeedback.textContent = message;
+    bulkFeedback.hidden = !message;
+    bulkFeedback.className = error ? "err" : "";
+    bulkFeedback.setAttribute("role", error ? "alert" : "status");
+  }
+  clearSelection.onclick = () => { selection.clear(); updateSelectionControls(); bulkMessage(""); };
+  bulkStatus.onchange = updateSelectionControls;
+  selectAll.onclick = async () => {
+    if (bulkBusy || loadingOrders) return;
+    bulkBusy = true;
+    const current = request;
+    updateSelectionControls();
+    bulkMessage("Selecting all matching orders…");
+    try {
+      const data = await jget("/api/orders/status-selection?" + filterParams());
+      if (!results.isConnected || current !== request) return;
+      selection.replace(data.rows);
+      matchingTotal = data.total;
+      bulkMessage(`All ${formatCount(data.total)} matching orders selected, including other pages.`);
+    } catch (error) {
+      if (results.isConnected && current === request) bulkMessage(error.message, true);
+    } finally { bulkBusy = false; if (results.isConnected) updateSelectionControls(); }
+  };
+  refreshSelection.onclick = () => { selection.clear(); bulkMessage("Selection cleared. Select the refreshed orders again."); return loadOrders(); };
+  bulkForm.onsubmit = async event => {
+    event.preventDefault();
+    if (bulkBusy || loadingOrders || !selection.size || !bulkStatus.value) return;
+    const status = bulkStatus.value, orders = selection.payload();
+    if (!confirm(`Update ${formatCount(orders.length)} selected orders to “${status}”? This includes selected orders on other pages. No orders will change if any selected order fails validation.`)) return;
+    bulkBusy = true;
+    updateSelectionControls();
+    bulkMessage("Updating selected orders…");
+    try {
+      const data = await jpost("/api/orders/bulk-status", {orders, status});
+      if (!results.isConnected) return;
+      selection.clear();
+      bulkStatus.value = "";
+      bulkMessage(`${formatCount(data.updated)} orders updated to ${data.status}. ${formatCount(data.unchanged)} already had that status.`);
+      await loadOrders();
+    } catch (error) {
+      if (results.isConnected) bulkMessage(error.message + " If the connection was lost, refresh and check the current statuses before retrying.", true);
+    } finally { bulkBusy = false; if (results.isConnected) updateSelectionControls(); }
+  };
   const columnSettings = $("#order-column-settings");
   function showColumnSettings(preferences) {
     columnPreferences = preferences;
@@ -944,6 +1044,11 @@ async function renderOrders(returnTo) {
 
   async function loadOrders(restore) {
     const current = ++request;
+    const scope = JSON.stringify([state.q, state.filters]);
+    if (scope !== selectionScope) { selection.clear(); selectionScope = scope; bulkMessage(""); }
+    loadingOrders = true;
+    pageRows = [];
+    updateSelectionControls();
     orderDetailRequest++;
     const active = [["q", state.q], ...Object.entries(state.filters)].filter(([, value]) => value);
     updateClearButton();
@@ -973,6 +1078,8 @@ async function renderOrders(returnTo) {
       const query = filterParams();
       const r = await jget("/api/orders?" + query);
       if (!results.isConnected || current !== request) return;
+      pageRows = r.rows;
+      matchingTotal = r.total;
       showColumnSettings(r.column_preferences);
       const pages = Math.max(1, Math.ceil(r.total / r.pageSize));
       if (r.page > pages) {
@@ -983,11 +1090,22 @@ async function renderOrders(returnTo) {
       const to = Math.min(r.total, r.page * r.pageSize);
       const label = r.total === 1 ? "order" : "orders";
       count.textContent = r.total ? `Showing ${formatCount(from)}–${formatCount(to)} of ${formatCount(r.total)} ${label}` : "0 orders";
-      results.innerHTML = r.rows.length ? orderResultTable(r.rows, columnPreferences) + `<div class="pager order-pager">
+      results.innerHTML = r.rows.length ? orderResultTable(r.rows, columnPreferences, selection) + `<div class="pager order-pager">
         <button type="button" class="secondary" data-order-page="${r.page - 1}"${r.page <= 1 ? " disabled" : ""}>Previous</button>
         <span>Page ${formatCount(r.page)} of ${formatCount(pages)}</span>
         <button type="button" class="secondary" data-order-page="${r.page + 1}"${r.page >= pages ? " disabled" : ""}>Next</button>
       </div>` : '<p class="empty-state">No orders match these filters.</p>';
+
+      const pageCheckbox = results.querySelector("[data-select-order-page]");
+      if (pageCheckbox) pageCheckbox.onchange = () => { selection.page(pageRows, pageCheckbox.checked); updateSelectionControls(); };
+      for (const checkbox of results.querySelectorAll("[data-select-order]")) {
+        checkbox.onclick = event => event.stopPropagation();
+        checkbox.onchange = () => {
+          const row = pageRows.find(row => String(row.entity_id) === checkbox.dataset.selectOrder);
+          selection.select(row, checkbox.checked);
+          updateSelectionControls();
+        };
+      }
 
       for (const button of results.querySelectorAll("[data-sort]")) button.onclick = () => {
         const key = button.dataset.sort;
@@ -1042,6 +1160,8 @@ async function renderOrders(returnTo) {
       count.textContent = "Orders could not load.";
       results.innerHTML = `<p class="err">${esc(error.message)}</p><button type="button" class="secondary">Retry</button>`;
       results.querySelector("button").onclick = () => loadOrders(restore);
+    } finally {
+      if (results.isConnected && current === request) { loadingOrders = false; updateSelectionControls(); }
     }
   }
 
@@ -1126,7 +1246,7 @@ function bindSearchCustomerReferences(container, goBack) {
   };
 }
 
-function orderResultTable(rows, preferences) {
+function orderResultTable(rows, preferences, selection) {
   const columns = visibleOrderColumns(preferences);
   const headings = columns.map(key => {
     const label = ORDER_COLUMN_LABELS[key];
@@ -1148,10 +1268,12 @@ function orderResultTable(rows, preferences) {
       type: esc(row.order_type || "—"), total: money(row.grand_total) || "—",
       employee: esc(row.employee || "—"), designer: esc(row.designer || "—"), ticket: ticketPrintBadge(row), prints: prints || "—",
     };
-    return `<tr data-eid="${row.entity_id}">` + columns.map(key => `<td${key === "total" ? ' class="num"' : ""}${key === "status" ? ` data-wire-status="${row.entity_id}" data-local-status="${esc(row.detail_status || "")}"` : ""}>${cells[key]}</td>`).join("") + "</tr>";
+    const checkbox = selection ? `<td class="order-select-cell"><input type="checkbox" data-select-order="${row.entity_id}"
+      aria-label="Select order ${esc(reference)}"${selection.has(row.entity_id) ? " checked" : ""}></td>` : "";
+    return `<tr data-eid="${row.entity_id}">` + checkbox + columns.map(key => `<td${key === "total" ? ' class="num"' : ""}${key === "status" ? ` data-wire-status="${row.entity_id}" data-local-status="${esc(row.detail_status || "")}"` : ""}>${cells[key]}</td>`).join("") + "</tr>";
   }).join("");
   return `<div class="table-scroll order-table-scroll" style="--order-table-min-width:${Math.max(18, columns.length * 5)}rem" tabindex="0" role="region" aria-label="Orders table">
-    <table class="grid"><thead><tr>${headings}</tr></thead><tbody>${body}</tbody></table></div>`;
+    <table class="grid"><thead><tr>${selection ? '<th scope="col" class="order-select-cell"><input type="checkbox" data-select-order-page aria-label="Select all orders on this page"></th>' : ""}${headings}</tr></thead><tbody>${body}</tbody></table></div>`;
 }
 
 function filterParams() {

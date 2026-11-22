@@ -567,3 +567,19 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .time-comparison th,.time-comparison td{vertical-align:top}
 .time-comparison .time-period-total+.time-period-total{border-top:1px solid var(--line);margin-top:.6rem;padding-top:.6rem}
 .time-comparison .time-period-total div{margin:.25rem 0}
+
+/* Bulk order selection shares the list's filters and survives page navigation. */
+.order-bulk-actions { border:1px solid var(--line); border-radius:9px; background:var(--soft); padding:.7rem .9rem; margin:.7rem 0; }
+.order-bulk-actions .bar { gap:.6rem .85rem; }
+.order-bulk-actions :is(button,select) { min-height:44px; }
+.order-bulk-actions p { margin:.35rem 0; }
+.order-bulk-actions strong { margin-inline-end:.3rem; }
+.order-select-cell { width:3.25rem; text-align:center; }
+.order-select-cell input { width:28px; height:28px; vertical-align:middle; cursor:pointer; accent-color:var(--acc); }
+.order-table-scroll tr.order-selected { background:var(--hover); }
+@media(max-width:600px) {
+  .order-bulk-actions { padding:.6rem; }
+  .order-bulk-actions form label { width:100%; justify-content:space-between; }
+  .order-bulk-actions form select { flex:1; }
+  .order-select-cell { min-width:3rem; }
+}
