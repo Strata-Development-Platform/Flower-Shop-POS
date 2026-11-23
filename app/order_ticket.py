@@ -214,6 +214,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     order_type = order.get("order_type")
     pickup = order_intake.is_pickup(order)
     fulfillment = ("In-Store Pickup", order_intake.pickup_schedule(order)) if pickup else ("Delivery / pickup", delivery)
+    heading_date = labeled_values((("Pickup" if pickup else "Delivery", delivery or "Not recorded"),))
     instructions_heading = "Pickup instructions" if pickup else "Delivery instructions"
     sender = print_contacts.order_contact(order, "sender")
     if pickup:
@@ -221,7 +222,9 @@ def render(order, settings, *, calibration=False, fsn_details=None):
         recipient_block = ""
     else:
         recipient = print_contacts.order_contact(order, "recipient")
-        destination = f'<address class="contact-address destination">{recipient.html()}</address>'
+        recipient_phones = tuple(value for value in recipient.channels if print_contacts.PHONE.fullmatch(value))
+        first_card_recipient = print_contacts.Contact(recipient.postal, recipient_phones)
+        destination = f'<address class="contact-address destination">{first_card_recipient.html(include_channels=True)}</address>'
         recipient_block = f'<h3>Recipient</h3><address class="contact-address">{recipient.html(include_channels=True)}</address>'
     instructions = field(order.get("delivery_instructions"))
     design_notes = field(str(order.get("design_notes") or "").strip())
@@ -234,7 +237,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     return_address = shop_branding.imprint(settings)
     items = [item for item in order["items"] if not item.get("voided")]
     status = "Canceled ticket" if cancelled else order.get("detail_status") or order.get("status")
-    order_details = labeled_values((("Ordered", order_date), fulfillment, ("Type", order_type),
+    order_details = labeled_values((("Ordered", order_date), fulfillment if pickup else ("", None), ("Type", order_type),
                                     ("Status", status)))
     staff = labeled_values((("Taken by", order.get("employee")), ("Designer", order.get("designer")),
                             ("Occasion", order.get("occasion")), ("Wire service ref", order.get("fsn_number"))))
@@ -266,7 +269,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
         totals = boxed_values((("FSN fill value", fsn_money(fsn_details.get("fill_cents"), currency)),
                                  ("Payment method", method)))
     amount_columns = "".join(f'<th scope="col">{heading}</th>' for heading in amount_headings)
-    delivery_details = labeled_values((fulfillment, ("Type", None if pickup else order_type)))
+    delivery_details = labeled_values((fulfillment if pickup else ("", None), ("Type", None if pickup else order_type)))
     slip = "Pickup slip" if pickup else "Driver slip"
     signature = "Pickup signature" if pickup else "Delivery signature"
     work_order = (f'<a href="/print/{int(order["entity_id"])}/workorder" target="_blank" rel="noopener">'
@@ -315,7 +318,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     <section class="panel enclosure" aria-label="Enclosure card" data-fit="customer message" data-min-size="8"><div class="card-content lines">{message}</div></section>
     <section class="panel store" data-fit="shop copy" data-min-size="10">
       <div class="shop-content">
-      <h2>Shop copy · {reference} · {shop_branding.shop_name(settings)}</h2><p>{order_details}</p>
+      <h2 class="ticket-heading"><span class="ticket-reference">{reference}</span><span class="ticket-date">{heading_date}</span></h2><p><b>Shop copy · {shop_branding.shop_name(settings)}</b> · {order_details}</p>
       {f'<p>{staff}</p>' if staff else ''}
       <table><thead><tr><th scope="col">Qty</th><th scope="col">Description</th><th scope="col">Category</th>
         {amount_columns}</tr></thead><tbody>{rows}</tbody></table>
@@ -334,7 +337,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     </section>
     <section class="panel driver">
       <div class="driver-details" data-fit="{slip.lower()}" data-min-size="12">
-        <div class="driver-top"><h2>{slip} · {reference}</h2><p>{delivery_details}</p>{recipient_block}</div>
+        <div class="driver-top"><h2 class="ticket-heading"><span class="ticket-reference">{reference}</span><span class="ticket-date">{heading_date}</span></h2><p><b>{slip}</b>{' · ' + delivery_details if delivery_details else ''}</p>{recipient_block}</div>
         {f'<div class="driver-instructions"><h3>{instructions_heading}</h3><div class="lines">{instructions}</div></div>' if instructions else ''}
       </div>
       <div class="signature">{signature}</div>

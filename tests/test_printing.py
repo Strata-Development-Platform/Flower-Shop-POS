@@ -156,7 +156,7 @@ class PrintingTest(unittest.TestCase):
                  "recipient_lines": recipient}
         ticket = order_ticket.render(order, self.settings)
         address = ticket.split('class="contact-address destination">', 1)[1].split("</address>", 1)[0]
-        self.assertEqual(address, "Taylor Example<br>Magnolia &amp; Sons<br>55 Venue Avenue<br>Suite 4<br>Example, SC 29115")
+        self.assertEqual(address, "Taylor Example<br>Magnolia &amp; Sons<br>55 Venue Avenue<br>Suite 4<br>Example, SC 29115<br>803-555-0145")
         self.assertIn("Example, SC 29115<br>803-555-0145", ticket)
         self.assertIn("Jordan Example<br>Willow &amp; Co.<br>12 Shop Lane", ticket)
         self.assertIn("sender@example.test", ticket)
@@ -219,7 +219,7 @@ class PrintingTest(unittest.TestCase):
         self.assertIn(f'<div class="lines" data-shop-message>{formatted}</div>', store)
         self.assertIn("<td>2</td><td>Lilies</td><td>Sympathy</td><td>$25.00</td><td>$3.50</td><td>$53.50</td>", store)
         self.assertIn("Ordered</b> 2026-11-10", store)
-        self.assertIn("Delivery / pickup</b> 2026-11-15", store)
+        self.assertIn("Delivery</b> 2026-11-15", store)
         self.assertIn("Payment method</b> Cash", store)
         with self.assertRaises(ValueError):
             order_ticket.validate_settings({"ticket_shop_font": "sans-serif;display:none"})

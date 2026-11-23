@@ -60,6 +60,10 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .contacts > div { flex: 1; min-width: 0; }
 .panel h2, .panel h3, .panel p { margin: 0 0 .045in; }
 .panel h2 { font-size: 1.2em; }
+.ticket-heading { display: flex; align-items: baseline; justify-content: space-between; gap: .12in; }
+.ticket-reference { flex-shrink: 0; white-space: nowrap; }
+.ticket-date { flex-shrink: 0; white-space: nowrap; }
+.driver .ticket-heading { font-size: .9em; }
 .panel h3 { margin-top: .065in; font-size: 1em; }
 .panel table { width: 100%; margin-top: .08in; border-collapse: collapse; text-align: left; }
 .panel th, .panel td { border-bottom: 1px solid #bbb; padding: .02in .035in; }
