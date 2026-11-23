@@ -1,5 +1,6 @@
 /* FSN evidence supplements the saved ticket; refreshing never edits the sale. */
 function fsnReferenceProducts(items, eid, currency) {
+  const priceLabels = {'1': 'Standard (Price 1)', '2': 'Premium (Price 2)', '3': 'Deluxe (Price 3)'};
   return items.map((item, index) => {
     const product = item.product;
     if (!product) return '';
@@ -14,7 +15,7 @@ function fsnReferenceProducts(items, eid, currency) {
         ${product.description ? `<p class="fsn-reference-text">${esc(product.description)}</p>` : ''}
         <h5>Floral recipe</h5><div class="fsn-reference-text fsn-recipe">${esc(product.recipe || 'FSN has not supplied a floral recipe for this product.')}</div>
         ${prices.length ? `<details><summary>Website price references</summary><ul>${prices.map(([tier, value]) =>
-          `<li>Price ${esc(tier)}: ${esc(currency ? wireMoney(Math.round(Number(value) * 100), currency) : value + ' (currency unspecified)')}</li>`).join('')}</ul>
+          `<li>${esc(priceLabels[tier] || 'Price ' + tier)}: ${esc(currency ? wireMoney(Math.round(Number(value) * 100), currency) : value + ' (currency unspecified)')}</li>`).join('')}</ul>
           <p class="sub">Website reference prices do not change the ticket. FSN supplies one recipe; quantities are not automatically scaled by price.</p></details>` : ''}
       </div></article>`;
   }).join('');
