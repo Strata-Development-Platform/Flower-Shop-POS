@@ -318,7 +318,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     <section class="panel enclosure" aria-label="Enclosure card" data-fit="customer message" data-min-size="8"><div class="card-content lines">{message}</div></section>
     <section class="panel store" data-fit="shop copy" data-min-size="10">
       <div class="shop-content">
-      <h2 class="ticket-heading"><span class="ticket-reference">{reference}</span><span class="ticket-date">{heading_date}</span></h2><p><b>Shop copy · {shop_branding.shop_name(settings)}</b> · {order_details}</p>
+      <h2 class="ticket-heading"><span class="ticket-date">{heading_date}</span><span class="ticket-reference">{reference}</span></h2><p><b>Shop copy · {shop_branding.shop_name(settings)}</b> · {order_details}</p>
       {f'<p>{staff}</p>' if staff else ''}
       <table><thead><tr><th scope="col">Qty</th><th scope="col">Description</th><th scope="col">Category</th>
         {amount_columns}</tr></thead><tbody>{rows}</tbody></table>

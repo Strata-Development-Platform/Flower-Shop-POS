@@ -1781,6 +1781,11 @@ def checkout_price(body, settings, con, *, require_payment_type=False):
     charge = body.get("charge_to_house_account", False)
     if not isinstance(charge, bool):
         raise ValueError("Choose whether to charge this order to a house account.")
+    override = body.get('delivery_fee_override', False)
+    if type(override) is not bool:
+        raise ValueError('Choose whether to override the delivery fee.')
+    if override and body.get('delivery_charge') in (None, ''):
+        raise ValueError('Enter the manual delivery charge, including zero for no charge.')
     payment = body.get("payment")
     if charge and payment is not None:
         raise ValueError("Remove the payment before charging this order to a house account.")
@@ -1927,6 +1932,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
     if branch_id() is None:
         return JSONResponse({"error": "Select a selling location."}, 400)
     user = staff.CURRENT.get()
+    if type(body.get('delivery_fee_override', False)) is not bool:
+        return JSONResponse({'error':'Choose whether to override the delivery fee.'},400)
     if "employee_id" in body and not user.admin:
         return JSONResponse({"error": "Only administrators can assign another order taker."}, 403)
     items = body.get("items")
@@ -1973,7 +1980,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 employee = order_intake.selected_taker(order_intake.taker_choices(con, user), body["employee_id"])["name"]
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
-        if route and route["charge"] is not None:
+        if route and route["charge"] is not None and not body.get("delivery_fee_override"):
             body["delivery_charge"] = route["charge"]
         elif route is None and delivery_routing.enabled(settings):
             body.setdefault("delivery_charge", 0)
@@ -2001,6 +2008,10 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, 400)
                 result["wire_out_queued"] = wire_out.fully_paid(con, result["entity_id"])
+            if body.get('delivery_fee_override'):
+                audit(con, 'orders', result['entity_id'], 'delivery_fee_override',
+                      route['charge'] if route else settings.get('delivery_default'),
+                      str(order_pricing.amount(body.get('delivery_charge'), 'Delivery charge')))
             if route and route["requires_override"]:
                 audit(con, "orders", result["entity_id"], "delivery_area_override", None, route["override_reason"])
             if request_key:
