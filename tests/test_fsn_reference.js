@@ -7,10 +7,13 @@ vm.runInContext(readFileSync('app/static/fsn-orders.js','utf8'),context);
 vm.runInContext(readFileSync('app/static/fsn-reference.js','utf8'),context);
 test('provider text is escaped and photos always use the authenticated POS endpoint',()=>{
   const html=context.fsnReferenceProducts([{name:'Arrangement',product:{id:'va1',name:'<img onerror=alert(1)>',
-    description:'<script>bad</script>',recipe:'Vase\n2 roses\n4 lilies',image_url:'https://cdn.atwilltech.com/x.jpg',prices:{1:'50'}}}],42,'USD');
+    description:'<script>bad</script>',recipe:'Vase\n2 roses\n4 lilies',image_url:'https://cdn.atwilltech.com/x.jpg',prices:{1:'50',2:'65',3:'80'}}}],42,'USD');
   assert.match(html,/&lt;img onerror/);assert.doesNotMatch(html,/<script>|src="https:/);
   assert.match(html,/src="\/api\/order\/42\/fsn-reference\/image\/1"/);
   assert.match(html,/Vase\n2 roses\n4 lilies/);assert.match(html,/\$50.00/);
+  assert.match(html,/Standard \(Price 1\): \$50.00/);
+  assert.match(html,/Premium \(Price 2\): \$65.00/);
+  assert.match(html,/Deluxe \(Price 3\): \$80.00/);
   assert.match(html,/do not change the ticket/);
 });
 test('provider cancellation and amount differences are surfaced as reference warnings',()=>{
