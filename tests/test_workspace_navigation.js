@@ -1623,3 +1623,33 @@ test('cached florist popup cancellation preserves the chosen florist and changes
   f.setAddress({postal:'29201'});f.controller.refresh();
   assert.equal(f.controller.value().florist_id,undefined);
 });
+
+test('a manual delivery fee remains editable when a pending route quote returns', async () => {
+  const {context}=loadApp(), nodes=new Map();
+  context.document.querySelector=selector=>{
+    if(!nodes.has(selector))nodes.set(selector,{isConnected:true,value:'',readOnly:false});
+    return nodes.get(selector);
+  };
+  context.isLocalDelivery=()=>true;context.completeDeliveryAddress=()=>true;
+  context.intakeAddressValues=()=>({street:'20 Recipient Street',city:'Example',state:'SC',postal:'29115'});
+  context.setOrderSaveDisabled=()=>{};context.routeRequired=()=>true;
+  context.wireOutSuggestion=()=>{};context.clearTimeout=()=>{};context.taxPreview=()=>{};
+  let resolve;
+  context.jpost=()=>new Promise(done=>{resolve=done;});
+  const pending=context.refreshDeliveryRoute();
+  nodes.get('#f-delivery') || context.document.querySelector('#f-delivery');
+  nodes.get('#f-delivery').value='4.25';
+  vm.runInContext('deliveryFeeOverride = true',context);
+  resolve({charge:10,token:'signed-route',one_way_miles:1,round_trip_miles:2,requires_override:false});
+  await pending;
+  assert.equal(nodes.get('#f-delivery').value,'4.25');
+  assert.equal(nodes.get('#f-delivery').readOnly,false);
+  assert.match(nodes.get('#delivery-fee-status').textContent,/Manual delivery fee.*\$10.00/);
+  assert.equal(nodes.get('#delivery-fee-reset').hidden,false);
+  vm.runInContext('deliveryFeeOverride = false',context);
+  context.jpost=async()=>({charge:12,token:'new-signed-route',one_way_miles:1,round_trip_miles:2,requires_override:false});
+  await context.refreshDeliveryRoute();
+  assert.equal(nodes.get('#f-delivery').value,'12.00');
+  assert.equal(nodes.get('#f-delivery').readOnly,false);
+  assert.equal(nodes.get('#delivery-fee-status').hidden,true);
+});

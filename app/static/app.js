@@ -2013,6 +2013,7 @@ let quoteRevision = 0;
 let savingOrder = false;
 let pendingCheckout = null;
 let deliveryRoute = null;
+let deliveryFeeOverride = false;
 let deliveryRevision = 0;
 let deliveryTimer;
 let deliveryPending = false;
@@ -2048,6 +2049,7 @@ async function renderNewOrder() {
   if (state.tab !== "new") return;
   shopSettings = Object.fromEntries(settings.map(setting => [setting.key, setting.value]));
   deliveryRoute = null;
+  deliveryFeeOverride = false;
   deliveryPending = false;
   wireOutIntake = null;
   deliveryRevision++;
@@ -2061,7 +2063,7 @@ async function renderNewOrder() {
       <div class="intake-fields">
         <label>Order source <select id="f-request"><option value="Phone">Phone</option><option value="Walk-In">Walk-in</option></select></label>
         <label>Fulfillment method <select id="f-fulfillment"><option selected>Delivery</option><option value="Pickup">In-Store Pickup</option><option value="Taken">Taken (in store)</option><option>Wire Out</option></select></label>
-        <label id="intake-date"><span id="intake-date-label">Fulfillment date</span><input id="f-ddate" type="date" required></label>
+        <label id="intake-date"><span id="intake-date-label">Fulfillment date</span><input id="f-ddate" type="date" value="${esc(businessDay(appTimeZone(activeStaff?.location)))}" required></label>
         <label id="intake-pickup-time" hidden>Pickup time <input id="f-pickup-time" type="time" disabled></label>
         <label id="intake-wire" hidden>Wire service reference <input id="f-fsn"></label>
         ${takers ? `<label>Order taken by <select id="intake-employee" required aria-describedby="intake-employee-status">
@@ -2164,6 +2166,8 @@ async function renderNewOrder() {
         <label id="intake-wire-charge" hidden>Wire service fee
           <input id="f-wireoutfee" type="number" min="0" step="0.01"></label>
       </div>
+      <p id="delivery-fee-status" class="sub" role="status" hidden></p>
+      <button id="delivery-fee-reset" type="button" class="text-button" hidden>Use calculated delivery fee</button>
       <p id="wire-charge-help" class="sub" hidden>FSN receives Product total + Delivery + Tax. The wire service fee is a separate customer charge.</p>
       <div class="intake-fields"><label>Tip <input id="f-tip" type="number" step="0.01"></label></div>
       <dl class="counter-amounts" id="counter-amounts"></dl>
@@ -2260,6 +2264,7 @@ async function renderNewOrder() {
     if (fulfillment.value === "Pickup") suffix.value = billingSuffix ? "PU-HA" : "PU";
     else if (fulfillment.value === "Wire Out") suffix.value = billingSuffix ? "Wire Out-HA" : "Wire Out";
     else if (/^(PU|Wire Out)(-|$)/.test(suffix.value)) suffix.value = billingSuffix;
+    deliveryFeeOverride = false;
     $("#f-delivery").value = fulfillment.value === "Delivery" ? shopSettings.delivery_default || "" : "0";
     suffix.dispatchEvent(new Event("change"));
   };
@@ -2283,16 +2288,26 @@ async function renderNewOrder() {
       automaticFee = false;
       taxPreview();
     };
-    fee.addEventListener("input", () => { automaticFee = false; });
+    fee.addEventListener("input", () => {
+      automaticFee = false; ++feeRevision;
+      deliveryFeeOverride = isLocalDelivery();
+      syncDeliveryFeeOverride();
+    });
+    $("#delivery-fee-reset").onclick = () => {
+      deliveryFeeOverride = false; automaticFee = false; ++feeRevision;
+      fee.value = deliveryRoute?.charge != null ? deliveryRoute.charge.toFixed(2) : shopSettings.delivery_default || "";
+      syncDeliveryFeeOverride(); taxPreview();
+      if (!routeRequired()) refreshFee();
+    };
     let feeRevision = 0;
     const lookupFee = debounce(async (revision, field) => {
-      if (revision !== feeRevision || !field.isConnected || routeRequired() || !isLocalDelivery()) return;
+      if (revision !== feeRevision || !field.isConnected || routeRequired() || deliveryFeeOverride || !isLocalDelivery()) return;
       const {postal, country} = intakeAddressValues("f-address");
       const zip = postal.match(/^(\d{5})(?:-\d{4})?$/)?.[1];
       if (!zip || country && !usIntakeCountry.test(country)) return;
       const oldFee = fee.value;
       const result = await jget("/api/delivery-charges/lookup?zip=" + zip).catch(() => null);
-      if (result?.found && field.isConnected && revision === feeRevision && oldFee === fee.value && isLocalDelivery()) {
+      if (result?.found && field.isConnected && revision === feeRevision && oldFee === fee.value && !deliveryFeeOverride && isLocalDelivery()) {
         fee.value = result.price;
         automaticFee = true;
         taxPreview();
@@ -2945,7 +2960,9 @@ function syncFulfillmentCharges(mode) {
   $("#intake-delivery-charge").hidden = mode !== "Delivery" && !wire;
   $("#delivery-charge-label").textContent = wire ? "Wire-Out delivery charge" : "Delivery charge";
   $("#wire-charge-help").hidden = !wire;
-  if (mode !== "Delivery") $("#f-delivery").readOnly = false;
+  $("#f-delivery").readOnly = false;
+  if (mode !== "Delivery") deliveryFeeOverride = false;
+  syncDeliveryFeeOverride();
   if (!wire && mode !== "Delivery") $("#f-delivery").value = "0";
 }
 function wireOutRelayAmount() {
@@ -2977,10 +2994,11 @@ function queueDeliveryMileage() {
   $("#delivery-route-warning").hidden = $("#delivery-route-confirm").hidden = true;
   $("#delivery-route-override").checked = false;
   $("#f-delivery").readOnly = false;
-  if (routeRequired()) {
+  if (routeRequired() && !deliveryFeeOverride) {
     $("#f-delivery").value = shopSettings.delivery_default || "";
     taxPreview();
   }
+  syncDeliveryFeeOverride();
   setOrderSaveDisabled(!orderQuote || savingOrder);
   if (panel.hidden) return;
   if (!routeRequired() && shopSettings.delivery_routing_configured !== "1") {
@@ -3041,10 +3059,9 @@ async function refreshDeliveryRoute() {
     warning.textContent = (route.warning || "") + (route.requires_override && !permissions("approvals") ? " Ask a manager to approve this delivery." : "");
     warning.hidden = !route.warning;
     $("#delivery-route-confirm").hidden = !route.requires_override || !permissions("approvals");
-    if (route.charge != null) {
-      $("#f-delivery").value = route.charge.toFixed(2);
-      $("#f-delivery").readOnly = true;
-    }
+    if (route.charge != null && !deliveryFeeOverride) $("#f-delivery").value = route.charge.toFixed(2);
+    $("#f-delivery").readOnly = false;
+    syncDeliveryFeeOverride();
     if (routeRequired()) taxPreview();
   } catch (err) {
     if (button.isConnected && revision === deliveryRevision) {
@@ -3074,6 +3091,7 @@ function orderPriceInputs() {
     items: formItems,
     channel_suffix: $("#f-suffix").value,
     delivery_charge: $("#f-delivery").value,
+    delivery_fee_override: deliveryFeeOverride && isLocalDelivery(),
     wire_out_fee: $("#f-fulfillment").value === "Wire Out" ? $("#f-wireoutfee").value : "0",
     tips: $("#f-tip").value,
     payment_method: $("#p-method").value,
@@ -6089,4 +6107,12 @@ function cashChangeText(result) {
 
 function cashTenderSummary(result) {
   return result.cash_received_cents == null ? "" : `<p class="sub">Cash received ${money(result.cash_received_cents / 100)} · Change ${money(result.cash_change_cents / 100)}</p>`;
+}
+
+
+function syncDeliveryFeeOverride() {
+  const status = $("#delivery-fee-status"), reset = $("#delivery-fee-reset");
+  if (!status || !reset) return;
+  status.hidden = reset.hidden = !deliveryFeeOverride;
+  status.textContent = deliveryFeeOverride ? "Manual delivery fee" + (deliveryRoute?.charge != null ? " · Calculated fee " + money(deliveryRoute.charge) : "") : "";
 }

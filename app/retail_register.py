@@ -73,6 +73,7 @@ def order_body(raw, settings, now):
         'delivery_date':raw.get('delivery_date') or now.date().isoformat(),
         'pickup_time':raw.get('pickup_time') or now.strftime('%H:%M'),
         'delivery_charge':'0' if mode=='pickup' else raw.get('delivery_charge',settings.get('delivery_default','0')),
+        'delivery_fee_override':False if mode=='pickup' else raw.get('delivery_fee_override',False),
         'delivery_route_quote':raw.get('delivery_route_quote'),
         'delivery_instructions':instructions,
         'discount_total':'0','wire_out_fee':'0','tips':'0'}
@@ -89,7 +90,7 @@ def preview(pos, raw):
         if raw.get('fulfillment')=='delivery' and delivery_routing.enabled(settings):
             if body['delivery_route_quote']:
                 route=delivery_routing.checkout_quote(body,settings,pos.SECRET,location=user.location,allow_estimate=True)
-                if route and route['charge'] is not None:
+                if route and route['charge'] is not None and not body['delivery_fee_override']:
                     body['delivery_charge']=route['charge']
             else:
                 route_pending=True
