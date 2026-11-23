@@ -36,6 +36,8 @@ jobs:
           node --check app/static/timeclock.js
           node --test tests/test_timeclock_review.js
           node --test tests/test_account_collection.js
+          node --check app/static/customer-duplicates.js
+          node --test tests/test_customer_duplicates.js
           node --test tests/test_statement_invoice_option.js
           node --check app/static/workspaces.js
           node --check app/static/login.js

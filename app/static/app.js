@@ -109,6 +109,7 @@ const WORKSPACE_RENDERERS = {
   "late-fees": () => renderLateFees(),
   "ledger-review": () => showLedgerReport("flagged-for-review"),
   "ledger-gifts": () => renderWorkspacePanel("Gift cards", "gc-panel", renderGiftCardsPanel),
+  "customer-duplicates": () => renderCustomerDuplicates(),
   settings: () => renderSettings(),
   "wire-services": () => renderWireServices(),
   "staff-admin": () => renderStaffAdmin(),
@@ -3630,8 +3631,9 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
           <div><dt>Mailing address</dt><dd class="contact-lines">${esc(address)}</dd></div>
         </dl>
         ${c.ambiguous_email ? '<p class="finance-note">This email belongs to multiple profiles. Review the buyer before linking the records.</p>' : ""}
-        ${c.linked_profiles > 1 ? `<p class="sub">${formatCount(c.linked_profiles)} linked profiles</p>` : ""}
-        ${c.customer_id != null && activeStaff.admin ? `<details><summary>Link a duplicate profile</summary>
+        ${c.linked_profiles > 1 ? `<p class="sub">${formatCount(c.linked_profiles)} linked profiles</p>
+          <details><summary>Retained contact profiles</summary>${(c.members || []).map(member => `<div class="panel"><strong>${esc(member.name)} (#${member.customer_id})</strong><p class="contact-lines">${esc([member.email, member.phone, member.phone_home && 'Home: '+member.phone_home, member.phone_cell && 'Cell: '+member.phone_cell, member.company, member.street, member.city, member.state, member.zip, member.billing_raw, member.shipping_raw].filter(Boolean).join('\n'))}</p></div>`).join('')}</details>` : ""}
+        ${c.customer_id != null && activeStaff.admin ? `<details><summary>Review a duplicate profile</summary>
           <div class="bar"><label for="duplicate-search">Find the other customer profile</label>
             <input id="duplicate-search" type="search"></div><div id="duplicate-results"></div>
         </details>` : ""}
@@ -3719,11 +3721,8 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
 
 function bindDuplicateProfiles(account, goBack) {
   bindAccountLookup($("#duplicate-search"), $("#duplicate-results"), async profile => {
-    if (!confirm(`Link ${profile.name} (#${profile.customer_id}) to ${account.name} (#${account.customer_id})?`)) return;
-    try {
-      const result = await jpost("/api/customer/" + account.customer_id + "/link-profile", {customer_id: profile.customer_id});
-      await renderCustomerDetail(result.account_key, 1, goBack);
-    } catch (err) { toast(err.message, false); }
+    await show('customer-duplicates');
+    if (state.tab === 'customer-duplicates') await openCustomerMerge(account.customer_id, profile.customer_id);
   }, account.customer_id);
 }
 

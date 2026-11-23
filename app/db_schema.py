@@ -1,10 +1,10 @@
 """Create and upgrade POS tables shared by the installer and application."""
 if __package__:
-    from . import (address_shortcuts, customer_email, delivery_log, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake,
+    from . import (address_shortcuts, customer_duplicates, customer_email, delivery_log, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake,
                    order_refunds, payment_types, proposal_contracts, proposal_images, staff,
                    statement_email, terminal_print_queue, timeclock, wire_out)
 else:
-    import address_shortcuts, customer_email, delivery_log, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake
+    import address_shortcuts, customer_duplicates, customer_email, delivery_log, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake
     import order_refunds, payment_types, proposal_contracts, proposal_images, staff
     import statement_email, terminal_print_queue, timeclock, wire_out
 
@@ -112,6 +112,8 @@ def initialize(con):
             if key not in existing:
                 con.execute(f'ALTER TABLE {table} ADD COLUMN {key} {definition}')
     staff.migrate(con)
+    con.execute(customer_duplicates.SCHEMA)
+    con.execute(customer_duplicates.CONTACT_SCHEMA)
     vendor_billing.migrate(con)
     store_credit.migrate(con)
     if "check_number" not in {row[1] for row in con.execute("PRAGMA table_info(payments)")}:

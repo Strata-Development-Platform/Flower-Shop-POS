@@ -158,6 +158,22 @@ class Accounts:
             self.members[key].append(customer)
             if email := financials.buyer_email(customer["email"]):
                 emails[email].add(key)
+        # Retain earlier contact values when an administrator chooses a different
+        # primary value during a merge. They remain searchable and keep guest
+        # history associated with its original account.
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='customer_contact_versions'").fetchone():
+            for row in db.execute('SELECT customer_id,profile FROM customer_contact_versions ORDER BY id'):
+                cid = row['customer_id']
+                primary = self.aliases.get(cid, cid)
+                if primary not in profiles:
+                    continue
+                contact = json.loads(row['profile'])
+                key = account_key(primary)
+                if any(all(member.get(field) == contact.get(field) for field in ('name','email','phone','phone_home','phone_cell','street','city','state','zip','company','billing_raw','shipping_raw')) for member in self.members[key]):
+                    continue
+                self.members[key].append(contact)
+                if email := financials.buyer_email(contact.get('email')):
+                    emails[email].add(key)
         if ledger is not None:
             order_rows = reversed(ledger.raw_orders)
         if order_rows is None:
@@ -225,7 +241,7 @@ class Accounts:
             **{field: profile.get(field) for field in ("customer_id", "name", "email", "phone", "phone_home", "phone_cell", "city", "state", "street", "zip")},
             "account_key": key, "order_count": totals["invoices"], "lifetime_value": totals["net_invoiced"] / 100,
             "last_order_at": max(dates, default=None),
-            "linked_profiles": len(self.members.get(key, [])), **totals,
+            "linked_profiles": len({member["customer_id"] for member in self.members.get(key, [])}), **totals,
         })
 
     def commonly_ordered(self, key, ledger):
@@ -308,7 +324,7 @@ class Accounts:
             "store_credit_history": [{**row, "amount":row["cents"] / 100} for row in credits],
             "company": profile.get("company"), "billing_raw": profile.get("billing_raw"),
             "since": profile.get("since"), "ambiguous_email": profile.get("ambiguous_email", False),
-            "members": [{field: member.get(field) for field in ("customer_id", "name", "email")}
+            "members": [{field: member.get(field) for field in ("customer_id", "name", "email", "phone", "phone_home", "phone_cell", "company", "street", "city", "state", "zip", "billing_raw", "shipping_raw")}
                         for member in self.members.get(key, [])],
             "history": history,
             "collections": financials.page_rows(collections, params),

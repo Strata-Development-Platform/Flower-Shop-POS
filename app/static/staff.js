@@ -21,7 +21,7 @@ const tabPermissions = {
   "ledger-tax": "reports", "ledger-house": "reports", "ledger-receivables": "companyReports",
   "ledger-review": "companyReports", "late-fees": "companyReports", "ledger-gifts": "admin", billing: "admin",
   "event-galleries": "admin", search: "orders", settings: "admin", "wire-services": "admin",
-  "staff-admin": "admin", "delivery-log-admin": "admin",
+  "customer-duplicates": "admin", "staff-admin": "admin", "delivery-log-admin": "admin",
   "branch-settings": "branch_settings", production: "production", "driver-stops": "drive", "delivery-history": "any",
   collections: "accountActions", "branch-closeout": "reports", "timeclock-dashboard": "time_approve",
   "timeclock-mine": "time_self", payroll: "payroll_view", profile: "any",
