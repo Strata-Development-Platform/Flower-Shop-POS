@@ -170,3 +170,5 @@ app/static/retail-workflow.js
 docs/retail-register.md
 app/cash_tender.py
 app/customer_updates.py
+app/customer_duplicates.py
+app/static/customer-duplicates.js

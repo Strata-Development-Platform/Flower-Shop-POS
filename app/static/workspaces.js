@@ -10,6 +10,7 @@ const WORKSPACES = {
   standing: ["garden", "Daily work", "Standing orders"],
   customers: ["garden", "Shop", "Customers"],
   catalog: ["garden", "Shop", "Catalog"],
+  "customer-duplicates": ["garden", "Administration", "Merge duplicate customers"],
   settings: ["garden", "Administration", "Settings"],
   "wire-services": ["garden", "Administration", "Wire Service settings"],
   new: ["counter", "Counter", "Take Order"],

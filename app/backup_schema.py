@@ -1,15 +1,19 @@
 """Trusted definitions for optional tables restored before first use."""
 
 if __package__:
+    from .customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from .store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from .vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from .payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
 else:
+    from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
 
 OPTIONAL = {
+    "customer_merge_history": CUSTOMER_MERGE_SCHEMA,
+    "customer_contact_versions": CUSTOMER_CONTACT_SCHEMA,
     "vendors": VENDORS_SCHEMA,
     "vendor_invoices": INVOICES_SCHEMA,
     "payment_detail_repairs": PAYMENT_DETAILS_SCHEMA,
