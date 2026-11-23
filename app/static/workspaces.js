@@ -100,7 +100,8 @@ function setWorkspace(tab, page = tab) {
   $("#workspace-name").textContent = title;
   $("#page-name").textContent = label;
   const sidebarButtons = [...$$("#tabs [data-tab]")];
-  const sidebarTab = sidebarButtons.some(button => button.dataset.tab === tab) ? tab :
+  const sidebarTab = tab === "collections" && mayOpen("ledger-receivables") ? "ledger-receivables" :
+    sidebarButtons.some(button => button.dataset.tab === tab) ? tab :
     workspace === "events" ? "proposals" : workspace === "ledger" ? "ledger" :
       workspace === "wire" ? "fsn-orders" : tab;
   const wireMenu = $("#nav-wire-services");
@@ -121,10 +122,10 @@ function setWorkspace(tab, page = tab) {
   }
   if (!inAdmin) $("#admin-toggle").removeAttribute("aria-current");
   const menu = $("#workspace-tabs");
-  const entries = (WORKSPACE_MENUS[workspace] || []).filter(([key]) => mayOpen(key));
+  const entries = (WORKSPACE_MENUS[workspace] || []).filter(([key]) => mayNavigate(key));
   menu.hidden = !entries.length;
   menu.innerHTML = entries.map(([key, name]) =>
-    `<button type="button" class="tab${key === tab ? " active" : ""}" data-tab="${key}"${key === tab ? ' aria-current="page"' : ""}>${name}</button>`).join("");
+    `<button type="button" class="tab${key === tab || tab === "collections" && key === "ledger-receivables" ? " active" : ""}" data-tab="${key}"${key === tab || tab === "collections" && key === "ledger-receivables" ? ' aria-current="page"' : ""}>${name}</button>`).join("");
 }
 
 async function loadWorkspaceBrand() {

@@ -1,4 +1,4 @@
-"""Explicit, optimistic contact edits made while taking an order."""
+"""Explicit, optimistic customer contact edits for order intake and profile management."""
 from hashlib import sha256
 import json
 
@@ -50,3 +50,74 @@ def apply(pos, con, cid, update):
         con.execute("DELETE FROM addresses WHERE owner_kind='customer' AND owner_id=? AND kind='billing'", (str(cid),))
         con.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw,street,city,state,zip) VALUES('customer',?,'billing',?,?,?,?,?)",
                     (str(cid), address, current['street'], current['city'], current['state'], current['zip']))
+
+
+PROFILE_FIELDS = (*FIELDS, 'shipping_raw')
+
+
+class StaleProfile(ValueError):
+    pass
+
+
+def profile(db, cid):
+    """Read the current primary profile, including an optimistic save revision."""
+    if __package__:
+        from . import customer_accounts
+    else:
+        import customer_accounts
+    cid = customer_accounts.links(db).get(cid, cid)
+    row = db.execute('SELECT * FROM customers WHERE customer_id=?', (cid,)).fetchone()
+    if row is None:
+        raise LookupError('Customer profile not found.')
+    record = dict(row)
+    return {**{key: record.get(key) for key in PROFILE_FIELDS}, 'customer_id': cid,
+            'billing_raw': record.get('billing_raw'), 'account_key': customer_accounts.account_key(cid),
+            'record_revision': sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()}
+
+
+def save_profile(pos, db, cid, body):
+    if __package__:
+        from . import customer_accounts
+    else:
+        import customer_accounts
+    if not isinstance(body, dict) or set(body) != {'expected_revision', 'fields'}:
+        raise ValueError('Review the customer profile before saving.')
+    current = profile(db, cid)
+    if current['customer_id'] != cid or current['record_revision'] != body['expected_revision']:
+        raise StaleProfile('This profile changed or was merged. Close and reopen Edit profile to review the saved details. Your edits have not been saved.')
+    fields = body['fields']
+    if not isinstance(fields, dict) or set(fields) - set(PROFILE_FIELDS):
+        raise ValueError('Enter valid customer contact fields.')
+    contact = clean({key: value for key, value in fields.items() if key in FIELDS})
+    if 'shipping_raw' in fields:
+        shipping = fields['shipping_raw']
+        if shipping is None:
+            shipping = ''
+        if not isinstance(shipping, str) or '\0' in shipping or len(shipping) > 4000:
+            raise ValueError('Enter a valid saved delivery address.')
+        contact['shipping_raw'] = shipping.strip()
+    changes = {key: value for key, value in contact.items() if value != (current.get(key) or '')}
+    if not changes:
+        return current
+    previous = dict(db.execute('SELECT * FROM customers WHERE customer_id=?', (cid,)).fetchone())
+    # Keep prior contact evidence so archived guest orders stay attached to this
+    # account when its email or address is corrected.
+    db.execute('INSERT INTO customer_contact_versions(customer_id,profile,created_at) VALUES(?,?,?)',
+               (cid, json.dumps(previous), pos.now_iso()))
+    order_rows = list(db.execute('SELECT * FROM orders')) if 'email' in changes else None
+    before = customer_accounts.Accounts(db, order_rows=order_rows).order_accounts if order_rows is not None else None
+    basic = {key: value for key, value in changes.items() if key in FIELDS}
+    apply(pos, db, cid, {'expected_revision': metadata(db, cid)['record_revision'], 'fields': basic})
+    if 'shipping_raw' in changes:
+        value = changes['shipping_raw']
+        db.execute('UPDATE customers SET shipping_raw=? WHERE customer_id=?', (value, cid))
+        pos.audit(db, 'customers', cid, 'shipping_raw', previous.get('shipping_raw'), value)
+        db.execute("DELETE FROM addresses WHERE owner_kind='customer' AND owner_id=? AND kind='shipping'", (str(cid),))
+        if value:
+            db.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw) VALUES('customer',?,'shipping',?)", (str(cid), value))
+    saved = profile(db, cid)
+    if previous.get('billing_raw') != saved.get('billing_raw'):
+        pos.audit(db, 'customers', cid, 'billing_raw', previous.get('billing_raw'), saved.get('billing_raw'))
+    if before is not None and customer_accounts.Accounts(db, order_rows=order_rows).order_accounts != before:
+        raise StaleProfile('This email would move existing guest orders between accounts. Review and link those orders before saving. Your edits have not been saved.')
+    return saved

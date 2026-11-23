@@ -1417,6 +1417,39 @@ async def api_customer(cid: int, request: Request):
     return await run_in_threadpool(customer_history, request.query_params, cid=cid)
 
 
+@app.get("/api/customer/{cid}/profile")
+async def customer_profile(cid: int, request: Request):
+    if denied := await guard(request):
+        return denied
+    def load():
+        with closing(get_db()) as con:
+            try:
+                return customer_updates.profile(con, cid)
+            except LookupError as exc:
+                return JSONResponse({"error": str(exc)}, 404)
+    return await run_in_threadpool(load)
+
+
+@app.post("/api/customer/{cid}/profile")
+async def save_customer_profile(cid: int, request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    def save():
+        try:
+            with closing(get_rw()) as con, con:
+                con.execute("BEGIN IMMEDIATE")
+                saved = customer_updates.save_profile(sys.modules[__name__], con, cid, body)
+            return {"ok": True, "profile": saved, "account_key": saved["account_key"]}
+        except LookupError as exc:
+            return JSONResponse({"error": str(exc)}, 404)
+        except customer_updates.StaleProfile as exc:
+            return JSONResponse({"error": str(exc)}, 409)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+    return await run_in_threadpool(save)
+
+
 @app.post("/api/customer/{cid}/link-profile")
 async def link_customer_profile(cid: int, request: Request):
     redir = await guard(request)

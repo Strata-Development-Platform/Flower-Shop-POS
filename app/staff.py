@@ -429,6 +429,7 @@ ROUTES = {
     "delivery_history_delete": "admin",
     "api_catalog": "catalog", "categories_list": "catalog", "catalog_by_category": "catalog",
     "customer_search": "customer_lookup", "customer_matches": "sell", "api_commonly_ordered": "sell", "api_previous_recipients": "sell", "api_previous_card_messages": "sell",
+    "customer_profile": "customer_edit", "save_customer_profile": "customer_edit",
     "api_customers": "account_history", "api_customer": "account_history", "api_customer_account": "account_history",
     "print_view": "order_print", "print_receipt": "sell", "print_index": "orders",
     "confirm_ticket_printed": "order_print",
@@ -489,6 +490,8 @@ def authorized(user, permission):
         return user.location is not None and (user.allows("refund_collection") or user.allows("write_off"))
     if permission == "global_lookup":
         return user.allows("orders") or user.allows("account_history") or authorized(user, "customer_lookup")
+    if permission == "customer_edit":
+        return user.admin or user.company_role == "bookkeeper" or user.allows("sell")
     if permission == "customer_lookup":
         return user.allows("sell") or user.allows("events")
     if permission == "catalog":

@@ -27,6 +27,11 @@ const tabPermissions = {
   "timeclock-mine": "time_self", payroll: "payroll_view", profile: "any",
 };
 
+// Navigation can omit a redundant entry without denying its contextual action.
+function mayNavigate(tab) {
+  return mayOpen(tab) && !(tab === "collections" && mayOpen("ledger-receivables"));
+}
+
 function mayOpen(tab) {
   if (!activeStaff) return false;
   const permission = tabPermissions[tab];
@@ -151,7 +156,7 @@ async function startStaffWorkspace() {
   };
   $("#current-staff").textContent = activeStaff.name;
   if (typeof bindTimeclockTerminal === "function") bindTimeclockTerminal();
-  for (const button of $$("[data-tab]")) button.hidden = !mayOpen(button.dataset.tab);
+  for (const button of $$("[data-tab]")) button.hidden = !mayNavigate(button.dataset.tab);
   for (const provider of $$("[data-wire-provider]")) provider.hidden = true;
   $("#retail-register-link").hidden = !permissions("sell") || activeStaff.location == null;
   $("#driver-delivery-log").hidden = !permissions("drive");

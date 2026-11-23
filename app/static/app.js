@@ -3627,6 +3627,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
   if (billing.some(row => row.house_account_due_date)) columns.push(["house_account_due_date", "House account due date", "date"]);
   const address = [c.street, [[c.city, c.state].filter(Boolean).join(", "), c.zip].filter(Boolean).join(" ")]
     .filter(Boolean).join("\n") || c.billing_raw || "Address unavailable";
+  const canEditProfile = c.customer_id != null && (permissions("sell") || activeStaff.company_reports);
   const canPay = house?.open_invoices > 0 && permissions("collect") && mayOpen("collections");
   const canEmail = c.statement_email_available && !c.ambiguous_email;
   const canEmailLedger = c.account_email_available && !c.ambiguous_email;
@@ -3638,7 +3639,8 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
   $("#page-name").textContent = name;
   view.innerHTML = `
     ${pageHeading(esc(name), c.company && c.company !== c.name ? esc(c.company) : "",
-      actionButton("‹ Back", 'id="back"', "text-button"))}
+      actionButton("‹ Back", 'id="back"', "text-button") +
+      (canEditProfile ? actionButton("Edit profile", 'id="customer-edit-profile"', "primary") : ""))}
     <div class="customer-overview">
       <section class="panel" aria-labelledby="customer-contact-title"><h2 id="customer-contact-title">Contact details</h2>
         <dl class="account-contact">
@@ -3661,7 +3663,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
       ${house ? `<section class="panel customer-balance-panel" aria-labelledby="customer-balance-title">
         <h2 id="customer-balance-title">Known house-account balance</h2>
         <p class="customer-balance-value">${financeMoney(house.open_balance)}</p>
-        ${c.store_credit_balance ? `<p><strong>Store credit available ${financeMoney(c.store_credit_balance)}</strong></p><p class="sub">Use Collect Account Payment to apply credit to house-account invoices.</p>` : ""}
+        ${c.store_credit_balance ? `<p><strong>Store credit available ${financeMoney(c.store_credit_balance)}</strong></p><p class="sub">Choose Apply payment to apply credit to house-account invoices.</p>` : ""}
         <p class="sub">${formatCount(house.open_invoices)} open ${house.open_invoices === 1 ? "invoice" : "invoices"}
           ${house.late_fees ? ` · Includes ${financeMoney(house.late_fees)} in late fees` : ""}</p>
         ${house.current_review_count || house.archive_review_count ? `<div class="finance-note">
@@ -3697,6 +3699,10 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
          ["payment_record_url", "Print", "payment-record"]], "Imported payment activity")}</section>` : ""}
     ${canEmail || canEmailLedger ? statementReviewDialog() : ""}`;
   $("#back").onclick = goBack;
+  if (canEditProfile) $("#customer-edit-profile").onclick = event => openCustomerProfileEditor(c.customer_id, async () => {
+    await renderCustomerDetail(c.account_key, page, goBack);
+    $("#customer-edit-profile")?.focus();
+  }, event.currentTarget);
   const title = view.querySelector("h1"), historyTitle = $("#customer-history-title");
   title.tabIndex = -1;
   if ($("#customer-late-fees")) $("#customer-late-fees").onclick = () => {lateFeeAccountFilter = c.account_key; void show("late-fees");};
@@ -3735,6 +3741,77 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
   else if (restoreHistory) restoreCustomerPosition(orderButtons.find(b => b.dataset.financeOrder === restoreHistory.key), historyTitle, restoreHistory);
   else title.focus();
   if (c.customer_id != null && activeStaff.admin) bindDuplicateProfiles(c, goBack);
+}
+
+const CUSTOMER_PROFILE_FIELDS = [
+  ["name", "Customer name", "text"], ["company", "Company", "text"], ["email", "Email", "email"],
+  ["phone", "Primary phone", "tel"], ["phone_home", "Home phone", "tel"], ["phone_cell", "Cell phone", "tel"],
+  ["street", "Street / mailing address", "textarea"], ["city", "City", "text"], ["state", "State / province", "text"],
+  ["zip", "ZIP / postal code", "text"], ["country", "Country", "text"],
+  ["shipping_raw", "Other saved delivery address", "textarea"],
+];
+
+function customerProfileEditorMarkup(profile) {
+  return `<form><h2 id="customer-profile-editor-title">Edit customer profile</h2>
+    <p>Update the saved contact details used for future orders and account documents.</p>
+    ${profile.billing_raw ? `<details><summary>Current mailing address</summary><p class="contact-lines">${esc(profile.billing_raw)}</p></details>` : ""}
+    <div class="customer-profile-fields">${CUSTOMER_PROFILE_FIELDS.map(([key, label, type]) => {
+      const attrs = `name="${key}" maxlength="${type === "textarea" ? (key === "street" ? 2000 : 4000) : 254}"${key === "name" ? " required" : ""}`;
+      return `<label${type === "textarea" ? ' class="profile-wide"' : ""}>${label}${type === "textarea"
+        ? `<textarea ${attrs} rows="3">${esc(profile[key] || "")}</textarea>`
+        : `<input ${attrs} type="${type}" value="${esc(profile[key] || "")}">`}</label>`;
+    }).join("")}</div>
+    <p class="err" role="alert" data-profile-error></p>
+    <div class="bar"><button type="submit" class="primary">Save profile</button><button type="button" data-profile-cancel>Cancel</button></div>
+  </form>`;
+}
+
+async function openCustomerProfileEditor(id, onSaved, opener) {
+  let profile;
+  if (opener) opener.disabled = true;
+  try {
+    profile = await jget(`/api/customer/${encodeURIComponent(id)}/profile`);
+  } catch (error) {
+    toast(error.message, false); return;
+  } finally {
+    if (opener) opener.disabled = false;
+  }
+  if (opener && !opener.isConnected) return;
+  const dialog = document.createElement("dialog");
+  dialog.className = "customer-update-dialog customer-profile-editor";
+  dialog.setAttribute("aria-labelledby", "customer-profile-editor-title");
+  dialog.innerHTML = customerProfileEditorMarkup(profile);
+  document.body.append(dialog);
+  const form = dialog.querySelector("form"), error = dialog.querySelector("[data-profile-error]");
+  let saving = false;
+  const close = () => {dialog.close();dialog.remove();opener?.focus();};
+  dialog.addEventListener("cancel", event => {event.preventDefault();if (!saving) close();});
+  dialog.querySelector("[data-profile-cancel]").onclick = () => {if (!saving) close();};
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (saving || !form.reportValidity()) return;
+    const fields = Object.fromEntries(CUSTOMER_PROFILE_FIELDS.map(([key]) => [key, form.elements[key].value.trim()])
+      .filter(([key, value]) => value !== (profile[key] || "")));
+    if (!Object.keys(fields).length) {close();return;}
+    saving = true;error.textContent = "";
+    const controls = [...form.querySelectorAll("input,textarea,button")];
+    controls.forEach(control => control.disabled = true);
+    let saved;
+    try {
+      saved = await jpost(`/api/customer/${profile.customer_id}/profile`, {expected_revision:profile.record_revision, fields});
+    } catch (failure) {
+      error.textContent = failure.message;
+    } finally {
+      saving = false;
+      controls.forEach(control => control.disabled = false);
+    }
+    if (saved) {
+      close();toast("Customer profile saved");
+      try {await onSaved?.(saved);} catch (failure) {toast("Profile saved. " + failure.message, false);}
+    }
+  };
+  dialog.showModal();
+  form.elements.name.focus();
 }
 
 function bindDuplicateProfiles(account, goBack) {
@@ -5971,7 +6048,7 @@ async function renderLateFees(page = 1) {
           <button type="button" class="mini" data-late-notify="${esc(row.account_key)}" ${row.remaining_cents > 0 ? "" : "disabled"}>Send notice</button></td></tr>`).join('') || '<tr><td colspan="8">No late fees in this scope.</td></tr>'}
       </tbody></table></div>
       <div class="bar"><button type="button" id="late-fee-prev" class="secondary" ${page <= 1 ? 'disabled' : ''}>Previous</button><span>Page ${page} · ${formatCount(data.total)} fees</span><button type="button" id="late-fee-next" class="secondary" ${page * data.pageSize >= data.total ? 'disabled' : ''}>Next</button></div>
-      <p class="sub">New POS late fees can be paid through Collect account payment. Imported fees remain part of their imported balance snapshot. Removed charges stay in the account ledger as adjustments.</p>
+      <p class="sub">New POS late fees can be paid from House accounts due using Apply payment. Imported fees remain part of their imported balance snapshot. Removed charges stay in the account ledger as adjustments.</p>
       <p id="late-fee-status" role="status"></p>
     </section>${statementReviewDialog()}
     <dialog id="late-fee-remove-dialog"><h2>Remove late fees</h2><p data-removal-summary></p><form><label>Reason <textarea name="reason" required maxlength="500"></textarea></label>
