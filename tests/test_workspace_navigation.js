@@ -239,7 +239,7 @@ test("ticket payment correction requires an explicit type and reason and refresh
   let closeHandler, posted, refreshed = false;
   const status = {}, close = {}, help = {}, picker = {value: "", focus() {}, addEventListener() {}}, reason = {value: ""};
   const checkNumber = {value: "", closest: () => ({hidden:true})};
-  const markPaid = {checked: false};
+  const markPaid = {checked: false, addEventListener() {}};
   const form = {elements: {method: picker, reason, check_number: checkNumber, mark_paid: markPaid}, reportValidity: () => Boolean(picker.value && reason.value.trim()),
     querySelector: () => status, querySelectorAll: () => [picker, reason, close]};
   const dialog = {isConnected: false, setAttribute() {}, showModal() {}, querySelectorAll: () => [],
@@ -823,6 +823,7 @@ function wireRoutingFixture(draft = null) {
       ({id: String(i + 1), name: `Florist ${i + 1}`})), {id: "999", name: "Blocked", blocked: true}]}; },
   });
   vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);
+  context.openWireFloristPicker = () => ({close(){},setChoices(){},setStatus(){}});
   const controller = context.bindWireRouting(panel, () => address, () => "8035550100", () => amount, () => {}, draft);
   return {nodes, panel, context, controller, request: () => requested,
     setAmount: value => { amount = value; }, setAddress: value => { address = {...address, ...value}; }};
@@ -1517,4 +1518,108 @@ test('bulk submit prevents duplicate requests and retains selection after a reje
   assert.equal(f.get('#order-selection-count').textContent,'50 selected across pages');
   assert.match(f.get('#order-bulk-feedback').textContent,/No orders updated/);
   assert.equal(f.get('#order-refresh-selection').disabled,false);
+});
+
+
+test("editing a selected sender retains the buyer and reviews only changed contact fields", async () => {
+  const {context, section, nodes, flush} = senderMatchFixture();
+  await flush();
+  const baseline = JSON.parse(JSON.stringify(context.senderCustomerProfile()));
+  context.selected = {customer_id:90,name:"Jordan Example",record_revision:"current",intakeBaseline:baseline};
+  vm.runInContext("cust = selected", context);
+  nodes.get("f-sender-phone").value = "8035550999";
+  section.input();
+  assert.equal(vm.runInContext("cust.customer_id", context),90);
+  assert.equal(section.customerMatches.issue(),"");
+  assert.deepEqual(JSON.parse(JSON.stringify(context.customerProfileChanges())),{phone:"8035550999"});
+  const choices = new Map(["update","order","cancel"].map(choice => [choice,{dataset:{choice}}]));
+  let dialog, cancel;
+  context.document.body = {append(value) {dialog=value;}};
+  context.document.createElement = () => ({setAttribute(){}, addEventListener(type, handler) {if(type==="cancel")cancel=handler;},
+    querySelectorAll: () => [...choices.values()],showModal(){},close(){},remove(){}});
+  let pending = context.reviewCustomerUpdate();
+  assert.match(dialog.innerHTML,/Update the customer record/);
+  assert.match(dialog.innerHTML,/8035550999/);
+  choices.get("update").onclick();
+  const accepted = await pending;
+  assert.equal(accepted.customer_update.expected_revision,"current");
+  assert.equal(accepted.customer_update.fields.phone,"8035550999");
+  pending = context.reviewCustomerUpdate();choices.get("order").onclick();
+  assert.equal(Object.keys(await pending).length,0);
+  pending = context.reviewCustomerUpdate();cancel({preventDefault(){}});
+  assert.equal(await pending,null);
+});
+
+test("cash tender shows live change, validates short cash and never adds change to payment", () => {
+  const {context} = loadApp();
+  const events = {}, output = {}, label = {querySelector:()=>output};
+  const method = {value:"cash",addEventListener(type, fn){events.method=fn;}};
+  const input = {value:"50",closest:()=>label,addEventListener(type,fn){events.input=fn;},setCustomValidity(value){this.error=value;}};
+  let applied = 40;
+  context.bindCashTender(method,input,()=>applied);
+  assert.equal(output.textContent,"Change expected: $10.00");
+  assert.equal(context.cashPaymentData("cash",input,40).cash_received,"50.00");
+  assert.equal(Object.keys(context.cashPaymentData("cash",input,40)).length,1);
+  applied = 12.35;events.input();
+  assert.equal(output.textContent,"Change expected: $37.65");
+  input.value="10";events.input();
+  assert.match(input.error,/less than/);
+  assert.throws(()=>context.cashPaymentData("cash",input,40),/less than/);
+  input.value="";events.input();
+  assert.equal(output.textContent,"Change expected: $0.00");
+  method.value="credit_card";events.method();
+  assert.equal(label.hidden,true);assert.equal(input.disabled,true);assert.equal(input.error,"");
+  assert.equal(Object.keys(context.cashPaymentData("check",input,40)).length,0);
+  assert.match(context.cashTenderFields("cash"),/name="cash_received"/);
+  assert.match(context.cashTenderSummary({cash_received_cents:5000,cash_change_cents:1000}),/Cash received \$50.00.*Change \$10.00/);
+});
+
+test('receiving florist popup selects a shop, filters all results and closes without changing selection on Escape', () => {
+  const nodes = new Map();
+  const make = () => ({value:'',children:[],textContent:'',setAttribute(name,value){this[name]=value;},
+    append(...children){this.children.push(...children);},replaceChildren(){this.children=[];}});
+  let dialog, closed = 0, selected;
+  const document = {body:{append(value){dialog=value;}},createElement(tag){
+    if(tag !== 'dialog') return make();
+    const events = {};
+    return {open:false,setAttribute(){},querySelector(selector){if(!nodes.has(selector))nodes.set(selector,make());return nodes.get(selector);},
+      addEventListener(name,fn){events[name]=fn;},showModal(){this.open=true;},remove(){this.removed=true;},
+      close(){this.open=false;events.close?.();}};
+  }};
+  const context = vm.createContext({document});
+  vm.runInContext(readFileSync(path.join(__dirname,'../app/static/wire-out.js'),'utf8'),context);
+  const florists = [{id:'1',name:'<Garden & Gate>',city:'Orangeburg',state:'SC',phoneNumber:'8035550100'},
+    {id:'2',name:'Second Shop',preferred:true}];
+  context.openWireFloristPicker(florists,'2',value=>{selected=value;},()=>closed++,()=>{});
+  assert.equal(dialog.open,true);
+  const buttons = nodes.get('[data-choices]').children;
+  assert.equal(buttons.length,2);
+  assert.equal(buttons[0].textContent,'<Garden & Gate> · Orangeburg · SC · 8035550100');
+  assert.equal(buttons[1]['aria-pressed'],'true');
+  nodes.get('[data-filter]').value='8035550100';nodes.get('[data-filter]').oninput();
+  assert.equal(nodes.get('[data-choices]').children.length,1);
+  nodes.get('[data-choices]').children[0].onclick();
+  assert.equal(selected.id,'1');assert.equal(dialog.open,false);assert.equal(closed,1);
+  nodes.get('[data-filter]').value='';
+  context.openWireFloristPicker(florists,'1',value=>{selected=value;},()=>closed++,()=>{});
+  // Escape invokes the native dialog close behavior; there is no cancelled selection callback.
+  dialog.close();
+  assert.equal(selected.id,'1');assert.equal(closed,2);assert.equal(dialog.removed,true);
+});
+
+test('cached florist popup cancellation preserves the chosen florist and changes invalidate it', async () => {
+  const f = wireRoutingFixture();
+  let choose, cancel, count = 0;
+  f.context.openWireFloristPicker = (choices,selected,onChoose,onClose) => {
+    count++;choose = value => {onChoose(value);onClose();};cancel=onClose;
+    return {close:onClose,setChoices(){},setStatus(){}};
+  };
+  await f.nodes.search.onclick();
+  choose({id:'150',name:'Florist 150'});
+  assert.equal(f.controller.value().florist_id,'150');
+  await f.nodes.search.onclick();
+  cancel();
+  assert.equal(count,2);assert.equal(f.controller.value().florist_id,'150');
+  f.setAddress({postal:'29201'});f.controller.refresh();
+  assert.equal(f.controller.value().florist_id,undefined);
 });

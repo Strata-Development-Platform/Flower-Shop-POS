@@ -105,7 +105,7 @@ def invoice_totals(order):
     return f'<dl class="invoice-totals" aria-label="Invoice totals">{rows}</dl>{note}'
 
 
-def render(order, settings, view, *, show_sender=False, paid_on=None, email_copy=False):
+def render(order, settings, view, *, show_sender=False, paid_on=None, confirmed_paid=False, email_copy=False):
     invoice = view == "invoice"
     cancelled = order["financial"].get("kind") == "Cancelled"
     title = "Canceled ticket" if cancelled else "Invoice" if invoice else "Work order"
@@ -124,7 +124,7 @@ def render(order, settings, view, *, show_sender=False, paid_on=None, email_copy
             due_date = order["financial"].get("house_account_due_date")
             metadata += details((("Billing", "House account"), ("Terms", ("Late fee · due on posting" if order.get("order_type") == "House Account / Late Fee" else "Net 30") if due_date else None),
                                  ("Due date", due_date)))
-        if email_copy and order["financial"].get("due") == 0:
+        if (confirmed_paid or paid_on is not None) and order["financial"].get("due") == 0:
             metadata += details((("Paid on", paid_on),)) if paid_on else details((("Payment", "Paid · date unavailable"),))
         body = invoice_totals(order) + text_block("Card message", order.get("card_message"))
     else:
@@ -137,7 +137,10 @@ def render(order, settings, view, *, show_sender=False, paid_on=None, email_copy
             ("Design notes", order.get("design_notes")),
             ("Card message", order.get("card_message")),
         ))
-    content = f"""<header class="masthead">
+    stamp = ''
+    if invoice and not cancelled and (confirmed_paid or paid_on is not None) and order['financial'].get('due') == 0:
+        stamp = '<div class="paid-stamp"><strong>PAID</strong><span>' + ('Paid on ' + escape(paid_on) if paid_on else 'Payment date unavailable') + '</span></div>'
+    content = f"""{stamp}<header class="masthead">
       <div class="imprint">{shop_branding.imprint(settings)}</div>
       <div class="document-heading"><h1>{title}</h1><div class="reference">#{reference}</div>{metadata}</div>
     </header>

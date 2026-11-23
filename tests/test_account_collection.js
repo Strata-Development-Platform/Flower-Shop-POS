@@ -118,3 +118,31 @@ test("invoice expansion escapes recipient and items and distinguishes missing co
   assert.match(html, /Account payments collected/);
   assert.doesNotMatch(html, /NaN|<script>/);
 });
+
+test('paid invoice prompt follows a confirmed payment, supports declining and ignores partial payments', async () => {
+  const calls = [];let prompts = 0;
+  const context = app({jget:async url=>{calls.push(url);return {invoice_ids:[42],invoices:[{invoice_reference:'501'}],name:'Jordan'};},
+    confirm:message=>{prompts++;assert.match(message,/paid invoice copy/);assert.match(message,/#501/);return false;}});
+  await context.offerPaidInvoiceCopies({collection_id:7});
+  assert.equal(prompts,1);assert.equal(calls[0],'/api/collections/receipt/7/paid-invoices');
+  context.jget = async()=>({invoice_ids:[],invoices:[]});
+  await context.offerPaidInvoiceCopies({collection_id:8});
+  assert.equal(prompts,1);
+  context.jget = async()=>({invoice_ids:[42],invoices:[{invoice_reference:'501'}],name:'Jordan'});
+  await context.offerPaidInvoiceCopies({collection_id:9},{isConnected:false});
+  assert.equal(prompts,1);
+});
+
+test('accepting paid copies opens review with the receipt-scoped endpoint and confirmed invoice IDs', async () => {
+  let reviewed, appended;
+  const events = {}, dialog = {addEventListener(type,fn){events[type]=fn;},remove(){this.removed=true;}};
+  const context = app({jget:async()=>({account_key:'customer:3',invoice_ids:[42,43],invoices:[{invoice_reference:'501'},{invoice_reference:'502'}],name:'Jordan'}),
+    confirm:()=>true, statementEmailDialog:()=>'<dialog></dialog>',
+    document:{createElement:()=>({firstElementChild:dialog}),body:{append(value){appended=value;}}},
+    bindStatementReview:(target,onSent,endpoint)=>async(heading,scope)=>{reviewed={target,endpoint,heading,scope};}});
+  await context.offerPaidInvoiceCopies({collection_id:7});
+  assert.equal(appended,dialog);assert.equal(reviewed.endpoint,'/api/collections/receipt/7/paid-invoices');
+  assert.equal(reviewed.scope.document,'paid_invoices');
+  assert.deepEqual(Array.from(reviewed.scope.invoice_ids),[42,43]);
+  events.close();assert.equal(dialog.removed,true);
+});

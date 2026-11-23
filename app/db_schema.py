@@ -98,10 +98,19 @@ def initialize(con):
         "is_draft": "INTEGER NOT NULL DEFAULT 0", "design_notes": "TEXT", "photo_refs": "TEXT",
         "house_account_due_date": "TEXT", "estimated_round_trip_miles": "REAL",
         "address_validated": "INTEGER NOT NULL DEFAULT 0", "pickup_time": "TEXT",
-        "email_receipt_queued": "INTEGER NOT NULL DEFAULT 0", "credit_memo_note": "TEXT",
+        "email_receipt_queued": "INTEGER NOT NULL DEFAULT 0", "credit_memo_note": "TEXT", "sender_phone_home": "TEXT", "sender_phone_cell": "TEXT",
     }.items():
         if column not in columns:
             con.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
+    for table, definitions in {
+        'customers': {'phone_home': 'TEXT', 'phone_cell': 'TEXT'},
+        'payments': {key: 'INTEGER' for key in ('cash_received_cents', 'cash_tender_cents', 'cash_change_cents')},
+        'proposal_payments': {key: 'INTEGER' for key in ('cash_received_cents', 'cash_tender_cents', 'cash_change_cents')},
+    }.items():
+        existing = {row[1] for row in con.execute(f'PRAGMA table_info({table})')}
+        for key, definition in definitions.items():
+            if key not in existing:
+                con.execute(f'ALTER TABLE {table} ADD COLUMN {key} {definition}')
     staff.migrate(con)
     vendor_billing.migrate(con)
     store_credit.migrate(con)

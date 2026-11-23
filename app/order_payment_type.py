@@ -94,8 +94,10 @@ def correct(pos, eid, body):
             if not db.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active=1",
                               (staff.CURRENT.get().register, staff.CURRENT.get().location)).fetchone():
                 return JSONResponse({"error": "Select an active register before recording payment."}, 400)
+        cash = {}
         if mark_paid:
             try:
+                cash = pos.cash_tender.quote(method, view['due_cents'], body.get('cash_received'))
                 pos.wire_out.payment_check(pos, db, eid)
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, 400)
@@ -131,6 +133,7 @@ def correct(pos, eid, body):
             payment_id = db.execute("""INSERT INTO payments(entity_id,method,amount,note,source,collection_location_id,register_id,paid_at,check_number)
                 VALUES (?,?,?,?,'clone',?,?,?,?)""", (eid, method, amount / 100, reason.strip(),
                     staff.CURRENT.get().location, staff.CURRENT.get().register, paid_at, check_number)).lastrowid
+            pos.cash_tender.save(db, 'payments', payment_id, cash)
             db.execute("UPDATE orders SET total_paid=? WHERE entity_id=?", ((entry["paid"] + amount) / 100, eid))
             pos.audit(db, "payments", payment_id, "ticket_payment_received", None,
                       json.dumps({"entity_id": eid, "cents": amount, "method": method, "paid_at": paid_at, "reason": reason.strip(), "check_number": check_number}))
@@ -150,7 +153,7 @@ def correct(pos, eid, body):
         db.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,'clone')",
                    (eid, pos.now_iso(), "Payment type correction", f"{label}: {reason.strip()}", staff.actor()))
         pos.save_version(db, eid, staff.actor(), "payment_type_correction")
-    return {"ok": True, "marked_paid": mark_paid, "house_charged": method == payment_types.HOUSE,
+    return {"ok": True, **cash, "marked_paid": mark_paid, "house_charged": method == payment_types.HOUSE,
             "buyer_name": view["buyer_name"], "account_key": view["account_key"]}
 
 

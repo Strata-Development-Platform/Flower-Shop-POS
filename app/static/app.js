@@ -497,6 +497,7 @@ async function openProposal(pid, initialPanel = "design") {
   const paymentButton = $("#p-pay-add");
   if (!paymentButton) return;
   bindCheckNumber($("#pp-method"), $("#pp-check-number"));
+  bindCashTender($("#pp-method"), $("#pp-cash"), () => $("#pp-amount").value, $("#pp-amount"));
   let pendingPayment;
   paymentButton.onclick = async () => {
     const kind = $("#pp-kind")?.value || "payment";
@@ -504,6 +505,8 @@ async function openProposal(pid, initialPanel = "design") {
                   check_number: $("#pp-method").value === "check" ? $("#pp-check-number").value.trim() : null,
                   paid_on: $("#pp-date").value, notes: $("#pp-notes").value, kind,
                   expected_credit: kind === "payment" ? null : Boolean(contract.deposit?.apply_to_total)};
+    try {Object.assign(body, cashPaymentData(body.method, $("#pp-cash"), body.amount));}
+    catch (err) {toast(err.message, false); return;}
     let due = null;
     const applies = kind === "payment" || Boolean(contract.deposit?.apply_to_total);
     if (applies && Number(p.grand_total) > 0) due = Math.max(Math.round(Number(p.grand_total)*100) - Math.round(Number(p.total_paid_amount || 0)*100),0);
@@ -522,7 +525,7 @@ async function openProposal(pid, initialPanel = "design") {
       const result = await jpost(`/api/proposal/${pid}/payments`, {...body, request_id: pendingPayment.id});
       if (!result.ok) throw new Error("Sign in again to record a payment.");
       recorded = true;
-      toast("Payment recorded");
+      toast("Payment recorded" + cashChangeText(result));
       if (paymentButton.isConnected) await openProposal(pid, "payments");
     } catch (err) { toast(err.message, false); }
     finally { if (!recorded) paymentButton.disabled = false; }
@@ -630,11 +633,12 @@ async function renderProposalPayments(pid, grand, recordedTotal, deposit) {
     <table class="grid"><thead><tr><th>Date</th><th>Type</th><th>Method</th><th>Amount</th><th>Applied to total</th><th>Notes</th></tr></thead>
     <tbody>${(d.rows || []).map(r => `<tr><td>${esc(dateLabel(r.paid_on, "short"))}</td>
       <td>${r.kind === "retainer" ? "Retainer" : r.kind === "deposit" ? "Deposit" : "Proposal payment"}</td><td>${esc(r.method_label || r.method || "")}${r.check_number ? `<br>Check # ${esc(r.check_number)}` : ""}</td>
-      <td class="num">${money(r.amount)}</td><td>${r.applied_to_total === 0 ? "Separate" : "Yes"}</td><td class="sub">${esc(r.notes || "")}</td></tr>`).join("") || "<tr><td colspan=6>No payments recorded.</td></tr>"}</tbody></table>
+      <td class="num">${money(r.amount)}${cashTenderSummary(r)}</td><td>${r.applied_to_total === 0 ? "Separate" : "Yes"}</td><td class="sub">${esc(r.notes || "")}</td></tr>`).join("") || "<tr><td colspan=6>No payments recorded.</td></tr>"}</tbody></table>
     <div class="bar">${deposit ? `<label>Type <select id="pp-kind"><option value="payment">Proposal payment</option>
       <option value="${esc(deposit.kind)}">${deposit.kind === "retainer" ? "Retainer" : "Deposit"}</option></select></label>` : ""}
       <input id="pp-date" type="date" aria-label="Payment date"><label>Payment type <select id="pp-method">${paymentOptions(types)}</select></label>${checkNumberField("pp-check-number")}
       <input id="pp-amount" type="number" step="0.01" placeholder="amount *">
+      ${cashTenderFields("pp-cash")}
       <input id="pp-notes" placeholder="notes" style="flex:1"><button id="p-pay-add">Record payment</button></div>
     ${types.credit_mode === "offline" ? '<p class="sub">Run Credit payments on your terminal before recording them.</p>' : ""}
     ${openingPaid > 0 ? `<p class="sub">Previously recorded payments ${money(openingPaid / 100)}</p>` : ""}
@@ -1421,7 +1425,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     .filter(([, v]) => o.financial?.kind !== "Cancelled" && moneyAmount(v) !== null).map(([k, v]) =>
       `<tr class="${k === "Grand Total" ? "grand" : ""}"><td>${k}</td><td class="num">${money(v)}</td></tr>`).join("");
   const notes = (o.notes || []).map(n => `<div class="note"><span class="who">${esc(n.kind)} · ${esc(dateTimeLabel(n.ts, (n.source ?? o.source) === "clone", o.selling_location_id ?? 1))}${n.actor && n.actor !== "archive" ? ` · ${esc(n.actor)}` : ""}</span> ${esc(n.text)}</div>`).join("");
-  const pays = (o.payments || []).map(p => `<div class="note contact-lines">${esc(p.method_label || p.method || "Method unavailable")}${moneyAmount(p.amount) !== null ? ` · <b>${money(p.amount)}</b>` : ""}${p.business_date ? `<div>Paid on ${esc(dateLabel(p.business_date, "short"))}</div>` : ""}${p.check_number ? `<div>Check # ${esc(p.check_number)}</div>` : ""}${p.detail_source ? `<div class="sub">${esc(p.detail_source)}</div>` : ""}${p.raw ? `<div class="sub">Original payment note: ${esc(p.raw)}</div>` : ""}</div>`).join("");
+  const pays = (o.payments || []).map(p => `<div class="note contact-lines">${esc(p.method_label || p.method || "Method unavailable")}${moneyAmount(p.amount) !== null ? ` · <b>${money(p.amount)}</b>` : ""}${p.business_date ? `<div>Paid on ${esc(dateLabel(p.business_date, "short"))}</div>` : ""}${p.check_number ? `<div>Check # ${esc(p.check_number)}</div>` : ""}${cashTenderSummary(p)}${p.detail_source ? `<div class="sub">${esc(p.detail_source)}</div>` : ""}${p.raw ? `<div class="sub">Original payment note: ${esc(p.raw)}</div>` : ""}</div>`).join("");
   const financial = o.financial;
   const cancelled = financial?.kind === "Cancelled";
   const resolvedFlags = financial?.resolved_flags || [];
@@ -1943,6 +1947,7 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
           <p class="sub" data-payment-help>Records the remaining balance as received at this register now. Confirm that payment was received; this does not charge a card.</p>` : ""}
         <p class="sub" data-house-help hidden>Bill ${money(data.due_cents / 100)} to ${esc(data.buyer_name || "the linked customer")}’s House Account, due 30 days from the ticket date. This remains unpaid until an account payment is collected.</p>
         ${data.wire_issue ? `<p class="checkout-requirements" role="alert"><strong>Complete Wire-Out details before recording payment</strong><br>${esc(data.wire_issue)}</p>` : ""}
+        ${data.can_mark_paid ? cashTenderFields("ticket-cash") : ""}
         <label>Correction reason <textarea name="reason" maxlength="500" required></textarea></label>
         <p role="status" class="err"></p><div class="bar"><button type="submit">Save payment type</button>
           <button type="button" data-close class="secondary">Cancel</button></div></form>`;
@@ -1950,6 +1955,15 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
     picker.value = data.types.rows.some(row => row.code === data.method) ? data.method : "";
     form.elements.check_number.value = data.check_number || "";
     bindCheckNumber(picker, form.elements.check_number);
+    const cashInput = form.elements.cash_received;
+    const refreshCash = cashInput ? bindCashTender(picker, cashInput, () => data.due_cents / 100) : null;
+    const refreshPaymentCash = () => {
+      refreshCash?.();
+      if (cashInput && !form.elements.mark_paid?.checked) {cashInput.closest('label').hidden = true;cashInput.disabled = true;cashInput.setCustomValidity('');}
+    };
+    form.elements.mark_paid?.addEventListener('change', refreshPaymentCash);
+    picker.addEventListener('change', refreshPaymentCash);
+    refreshPaymentCash();
     picker.onchange = () => {
       const house = picker.value === "house_account";
       dialog.querySelector("[data-house-help]").hidden = !house;
@@ -1967,11 +1981,12 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       const status = form.querySelector('[role="status"]');
       status.textContent = "Saving payment type…";
       try {
-        const result = await jpost(`/api/order/${eid}/payment-type`, {method: picker.value,
+        const cashData = form.elements.mark_paid?.checked ? cashPaymentData(picker.value, cashInput, data.due_cents / 100) : {};
+        const result = await jpost(`/api/order/${eid}/payment-type`, {...cashData, method: picker.value,
           check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
           reason: form.elements.reason.value, digest: data.digest, mark_paid: Boolean(form.elements.mark_paid?.checked)});
         dialog.close();
-        toast(result.marked_paid ? "Payment recorded · ticket paid" : result.house_charged ?
+        toast(result.marked_paid ? "Payment recorded · ticket paid" + cashChangeText(result) : result.house_charged ?
           `Charged to ${result.buyer_name}’s House Account statement` : "Payment type corrected");
         await onSaved();
       } catch (error) {
@@ -2068,7 +2083,11 @@ async function renderNewOrder() {
       <details id="intake-sender" open><summary>Sender contact for this order</summary>
         <div class="intake-fields"><label>Sender name (required) <input id="f-sender" autocomplete="off" required></label>
           <label>Sender phone (required) <input id="f-sender-phone" type="tel" required></label>
-          <label>Sender email <input id="f-sender-email" type="email"></label></div>
+          <label>Sender email <input id="f-sender-email" type="email"></label>
+          <label>Add another phone number<select id="f-add-phone"><option value="">Choose phone type…</option><option value="home">Home</option><option value="cell">Cell</option></select></label>
+          <label id="f-phone-home-label" hidden>Home phone<input id="f-phone-home" type="tel" maxlength="100"></label>
+          <label id="f-phone-cell-label" hidden>Cell phone<input id="f-phone-cell" type="tel" maxlength="100"></label></div>
+          <p id="customer-edit-notice" class="sub" role="status"></p>
         ${intakeAddressInputs("f-sender-address", "Sender")}
       </details>
     </section>
@@ -2157,6 +2176,7 @@ async function renderNewOrder() {
         ${checkNumberField("p-check-number")}
         <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
+        ${cashTenderFields("p-cash")}
         <button id="use-full-balance" class="text-button" type="button" disabled>Use full balance</button>
         <p id="credit-offline-help" class="sub" hidden>Run the card on your terminal, then record the approved amount here.</p>
         <p id="house-charge-help" class="sub" hidden>The full total goes on the buyer’s house account and is due in 30 days.</p>
@@ -2303,6 +2323,14 @@ async function renderNewOrder() {
   };
   ["#f-delivery", "#f-wireoutfee", "#f-tip", "#p-amount"].forEach(id => $(id).addEventListener("input", taxPreview));
   bindCheckNumber($("#p-method"), $("#p-check-number"));
+  bindCashTender($("#p-method"), $("#p-cash"), () => orderQuote?.payment_total);
+  $("#f-add-phone").onchange = event => {
+    const type = event.target.value;
+    if (!type) return;
+    $("#f-phone-" + type + "-label").hidden = false;
+    $("#f-phone-" + type).focus();
+    event.target.value = "";
+  };
   $("#p-method").addEventListener("change", () => {
     const charge = chargingHouseAccount();
     $("#p-amount-field").hidden = charge;
@@ -2431,7 +2459,7 @@ function intakeSenderContact() {
 
 function senderCustomerProfile() {
   const address = senderAddressValues();
-  return {name: $("#f-sender").value.trim(), email: $("#f-sender-email").value.trim(), phone: $("#f-sender-phone").value.trim(),
+  return {phone_home: $("#f-phone-home")?.value.trim() || "", phone_cell: $("#f-phone-cell")?.value.trim() || "", name: $("#f-sender").value.trim(), email: $("#f-sender-email").value.trim(), phone: $("#f-sender-phone").value.trim(),
     street: [address.street, address.unit].filter(Boolean).join("\n"), city: address.city, state: address.state,
     zip: address.postal, country: address.country, company: address.company};
 }
@@ -2509,11 +2537,12 @@ function bindSenderCustomerMatches() {
   section.customerMatches = controller;
   section.addEventListener("input", () => {
     if (cust) {
-      const profile = senderCustomerProfile();
-      const same = (a, b) => String(a || "").trim().toLowerCase() === String(b || "").trim().toLowerCase();
-      if (!["name", "phone", "email"].every(key => same(profile[key], cust[key]))) {
-        cust = null; showSelectedCustomer();
-      }
+      const notice = $("#customer-edit-notice");
+      if (notice) notice.textContent = Object.keys(customerProfileChanges()).length
+        ? "Customer details changed. At checkout, choose whether to update the saved customer or use these details for this order only." : "";
+      setOrderSaveDisabled(!orderQuote || savingOrder);
+      if (chargingHouseAccount()) taxPreview();
+      return;
     }
     controller.refresh();
     if (chargingHouseAccount()) taxPreview();
@@ -2538,6 +2567,12 @@ function fillSenderFromBuyer() {
   fillIntakeAddress("f-sender-address", savedIntakeAddress(cust?.billing_address, profileAddressFields(cust)));
   $("#f-sender-phone").value = cust?.phone || "";
   $("#f-sender-email").value = cust?.email || "";
+  for (const type of ["home", "cell"]) {
+    const input = $("#f-phone-" + type);
+    if (input) {input.value = cust?.["phone_" + type] || ""; $("#f-phone-" + type + "-label").hidden = !input.value;}
+  }
+  if (cust) cust.intakeBaseline = senderCustomerProfile();
+  if ($("#customer-edit-notice")) $("#customer-edit-notice").textContent = "";
   syncIntakeAcknowledgment();
 }
 
@@ -3105,6 +3140,7 @@ function taxPreview() {
   clearTimeout(quoteTimer);
   const revision = ++quoteRevision;
   orderQuote = null;
+  $("#p-cash")?.refreshCash?.();
   showCounterTotal("—");
   $("#counter-amounts").replaceChildren();
   setOrderSaveDisabled(true);
@@ -3126,6 +3162,7 @@ function taxPreview() {
       if (!el.isConnected || revision !== quoteRevision) return;
       if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
       orderQuote = q;
+      $("#p-cash")?.refreshCash?.();
       showCounterTotal(money(q.grand_total));
       const breakdown = [["Subtotal", q.subtotal], ["Discount", q.discount ? -q.discount : 0],
         ["Delivery", Number(inputs.delivery_charge)], ["Wire service fee", Number(inputs.wire_out_fee)],
@@ -3178,6 +3215,12 @@ async function saveOrder(printReceipt) {
   setOrderSaveDisabled(!orderQuote || savingOrder);
   if (!orderQuote || savingOrder || $("#save-order").disabled) return;
   const status = $("#save-msg");
+  const quoteSnapshot = orderQuote;
+  const customerUpdate = await reviewCustomerUpdate();
+  if (customerUpdate === null || orderQuote !== quoteSnapshot || savingOrder) return;
+  let cashData;
+  try {cashData = cashPaymentData($("#p-method").value, $("#p-cash"), orderQuote.payment_total);}
+  catch (err) {status.textContent = err.message; return;}
   const mode = $("#f-fulfillment").value;
   const taken = mode === "Taken";
   const pickup = mode === "Pickup";
@@ -3191,6 +3234,8 @@ async function saveOrder(printReceipt) {
   if (creditApproval === null) return;
   const body = {
     ...creditApproval,
+    ...cashData,
+    ...customerUpdate,
     ...orderPriceInputs(),
     expected_total: orderQuote.grand_total,
     expected_payment_total: orderQuote.payment_total ?? 0,
@@ -3199,8 +3244,8 @@ async function saveOrder(printReceipt) {
     new_customer: cust ? null : senderCustomerProfile(),
     match_sender_customer: true,
     customer_match_review: cust ? null : senderMatchController()?.token() || null,
-    customer_name: cust ? cust.name : sender.name,
-    customer_email: cust ? cust.email : $("#f-sender-email").value.trim() || null,
+    customer_name: sender.name,
+    customer_email: $("#f-sender-email").value.trim() || null,
     ...(employee ? {employee_id: Number(employee.value)} : {}),
     order_type: `${$("#f-request").value} / ${mode}`,
     delivery_date: $("#f-ddate").value || null,
@@ -3209,6 +3254,8 @@ async function saveOrder(printReceipt) {
     sender_address: formattedIntakeAddress(senderAddress),
     sender_company: senderCompany || null,
     sender_phone: sender.phone,
+    sender_phone_home: $("#f-phone-home").value.trim(),
+    sender_phone_cell: $("#f-phone-cell").value.trim(),
     sender_email: $("#f-sender-email").value.trim() || null,
     recipient_name: recipient || null,
     recipient_phone: needsRecipient ? $("#f-recipient-phone").value.trim() : null,
@@ -3241,7 +3288,7 @@ async function saveOrder(printReceipt) {
     if (!r.ok) throw new Error("Sign in again to save orders.");
     if (typeof retailWireOutSaved === "function") retailWireOutSaved(r);
     toast(r.wire_out_queued ? `Paid · Order ${r.increment_id} is sending to FSN automatically`
-      : body.charge_to_house_account ? `Charged to House Account · Order ${r.increment_id}` : `Saved as ${r.increment_id}`);
+      : body.charge_to_house_account ? `Charged to House Account · Order ${r.increment_id}` : `Saved as ${r.increment_id}${cashChangeText(r)}`);
     formItems.length = 0; cust = null; pendingCheckout = null;
     let receiptFeedback = null;
     if (printReceipt) {
@@ -3576,7 +3623,9 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
     <div class="customer-overview">
       <section class="panel" aria-labelledby="customer-contact-title"><h2 id="customer-contact-title">Contact details</h2>
         <dl class="account-contact">
-          <div><dt>Phone</dt><dd>${esc(c.phone || "—")}</dd></div>
+          <div><dt>Primary phone</dt><dd>${esc(c.phone || "—")}</dd></div>
+          ${c.phone_home ? `<div><dt>Home phone</dt><dd>${esc(c.phone_home)}</dd></div>` : ""}
+          ${c.phone_cell ? `<div><dt>Cell phone</dt><dd>${esc(c.phone_cell)}</dd></div>` : ""}
           <div><dt>Email</dt><dd>${esc(c.email || "—")}</dd></div>
           <div><dt>Mailing address</dt><dd class="contact-lines">${esc(address)}</dd></div>
         </dl>
@@ -4186,7 +4235,7 @@ function statementReviewDialog() {
 </dialog>`;
 }
 
-function bindStatementReview(dialog, onSent) {
+function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email") {
   const title = dialog.querySelector("#statement-email-title");
   const preview = dialog.querySelector("#statement-email-preview");
   const scopeLabel = dialog.querySelector("#statement-email-reviewed-scope");
@@ -4201,12 +4250,12 @@ function bindStatementReview(dialog, onSent) {
   let sending = false, revision = 0, previewTimer;
 
   async function review(label, scope) {
-    const documentLabel = scope.notice === "late_fee" ? "late-fee notice" : {ledger: "account ledger", paid_invoice: "paid invoice"}[scope.document];
+    const documentLabel = scope.notice === "late_fee" ? "late-fee notice" : {ledger: "account ledger", paid_invoice: "paid invoice", paid_invoices: "paid invoices"}[scope.document];
     const single = Boolean(scope.document) || scope.account_keys?.length === 1;
     const heading = documentLabel ? "Review " + documentLabel + " email" : "Review statement emails";
     const columns = [["name", "Account"], ["email", "Email"]];
     if (scope.notice === "late_fee") columns.push(["late_fees", "Late fees", "money"]);
-    if (scope.document === "paid_invoice") {
+    if (["paid_invoice", "paid_invoices"].includes(scope.document)) {
       columns.push(["invoice_reference", "Invoice"], ["paid_on", "Paid on", "date"]);
     } else {
       columns.push(["open_balance", "Balance due", "money"]);
@@ -4259,7 +4308,7 @@ function bindStatementReview(dialog, onSent) {
       const previewColumns = [...columns, ...(reviewedScope.include_unpaid_invoices
         ? [["unpaid_invoice_count", "Unpaid invoices attached", "num"]] : [])];
       try {
-        const {rows, digest} = await jpost("/api/receivables/email/preview", reviewedScope);
+        const {rows, digest} = await jpost(endpoint + "/preview", reviewedScope);
         if (!dialog.open || current !== revision) return;
         if (single && rows[0]) {
           const row = rows[0];
@@ -4285,7 +4334,7 @@ function bindStatementReview(dialog, onSent) {
           send.disabled = close.disabled = true;
           status.textContent = documentLabel ? "Sending email…" : "Sending statements…";
           try {
-            const result = await jpost("/api/receivables/email/send", {...reviewedScope, digest, request_key});
+            const result = await jpost(endpoint + "/send", {...reviewedScope, digest, request_key});
             if (!documentLabel) for (const key of result.sent) selectedStatements.delete(key);
             onSent?.();
             close.textContent = "Done";
@@ -5958,3 +6007,87 @@ async function renderLateFees(page = 1) {
   for (const button of $$('[data-late-invoice]')) button.onclick = () => openOrder(Number(button.dataset.lateInvoice));
 }
 
+
+
+function customerProfileChanges() {
+  if (!cust?.intakeBaseline) return {};
+  return Object.fromEntries(Object.entries(senderCustomerProfile()).filter(([key, value]) => value !== cust.intakeBaseline[key]));
+}
+
+async function reviewCustomerUpdate() {
+  const fields = customerProfileChanges();
+  if (!Object.keys(fields).length) return {};
+  const buyer = cust;
+  const labels = {name:"Name", email:"Email", phone:"Primary phone", phone_home:"Home phone", phone_cell:"Cell phone",
+    street:"Street", city:"City", state:"State", zip:"ZIP / postal code", country:"Country", company:"Company"};
+  const dialog = document.createElement("dialog");
+  dialog.className = "customer-update-dialog";
+  dialog.setAttribute("aria-labelledby", "customer-update-title");
+  dialog.innerHTML = `<h2 id="customer-update-title">Update the customer record?</h2>
+    <p>You changed the contact details for ${esc(buyer.name)}. Choose whether to save them to this customer’s record.</p>
+    <div class="table-scroll"><table class="grid"><thead><tr><th>Field</th><th>Saved details</th><th>New details</th></tr></thead>
+    <tbody>${Object.entries(fields).map(([key, value]) => `<tr><th>${esc(labels[key] || key)}</th><td>${esc(buyer.intakeBaseline[key] || "—")}</td><td>${esc(value || "Cleared")}</td></tr>`).join("")}</tbody></table></div>
+    <p class="bar"><button type="button" data-choice="update" class="primary">Update customer &amp; save order</button>
+    <button type="button" data-choice="order">Use for this order only</button><button type="button" data-choice="cancel">Return to editing</button></p>`;
+  document.body.append(dialog);
+  return new Promise(resolve => {
+    let finished = false;
+    const finish = choice => {
+      if (finished) return;
+      finished = true; dialog.close(); dialog.remove();
+      resolve(choice === "update" ? {customer_update:{expected_revision:buyer.record_revision, fields}}
+        : choice === "order" ? {} : null);
+    };
+    dialog.addEventListener("cancel", event => {event.preventDefault();finish("cancel");});
+    dialog.querySelectorAll("[data-choice]").forEach(button => button.onclick = () => finish(button.dataset.choice));
+    dialog.showModal();
+  });
+}
+
+function cashTenderFields(id) {
+  return `<label hidden>Cash received<input id="${id}" name="cash_received" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Exact payment amount" disabled>
+    <output class="sub" data-cash-change aria-live="polite"></output></label>`;
+}
+
+function cashPaymentData(method, input, total) {
+  if (method !== "cash") return {};
+  const raw = input.value.trim();
+  if (total === null || total === undefined || total === "") {
+    if (raw) throw new Error("Enter the payment amount before entering cash received.");
+    return {};
+  }
+  const cents = Math.round(Number(total || 0) * 100);
+  const received = raw ? Math.round(Number(raw) * 100) : cents;
+  if (!Number.isFinite(received) || received < cents || received < 0) throw new Error("Cash received is less than the payment amount.");
+  if (!cents && received) throw new Error("Enter the payment amount before entering cash received.");
+  return {cash_received:(received / 100).toFixed(2)};
+}
+
+function bindCashTender(method, input, getTotal, amountInput = null) {
+  const label = input.closest("label"), output = label.querySelector("[data-cash-change]");
+  const update = () => {
+    const cash = method.value === "cash";
+    label.hidden = !cash; input.disabled = !cash;
+    input.setCustomValidity(""); output.textContent = "";
+    if (!cash) return;
+    const total = getTotal();
+    if (total === null || total === undefined || total === "") {output.textContent = "Enter a payment amount to calculate change.";return;}
+    try {
+      const data = cashPaymentData(method.value, input, total);
+      output.textContent = "Change expected: " + money((Math.round(Number(data.cash_received)*100) - Math.round(Number(total)*100)) / 100);
+    } catch (err) {output.textContent = err.message; input.setCustomValidity(err.message);}
+  };
+  input.refreshCash = update;
+  method.addEventListener("change", update); input.addEventListener("input", update);
+  amountInput?.addEventListener("input", update);
+  update();
+  return update;
+}
+
+function cashChangeText(result) {
+  return result.cash_change_cents == null ? "" : " · Change " + money(result.cash_change_cents / 100);
+}
+
+function cashTenderSummary(result) {
+  return result.cash_received_cents == null ? "" : `<p class="sub">Cash received ${money(result.cash_received_cents / 100)} · Change ${money(result.cash_change_cents / 100)}</p>`;
+}

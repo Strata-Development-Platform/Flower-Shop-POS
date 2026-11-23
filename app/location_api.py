@@ -850,7 +850,8 @@ def register_collections(app, pos, data, user, audit):
                         return error("This collection reference is already in use.", 409)
                     response = json.loads(previous["response"])
                     pos.store_credit.confirmed(body, response.get("store_credit_cents", 0))
-                    if response.get("check_number") != check_number:
+                    cash = pos.cash_tender.quote(method, response['total_cents'], body.get('cash_received')) if response.get('cash_received_cents') is not None or body.get('cash_received') not in (None, '') else {}
+                    if any(response.get(field) != cash.get(field) for field in pos.cash_tender.FIELDS) or response.get("check_number") != check_number:
                         return error("This collection reference is already in use.", 409)
                     count = con.execute("SELECT count(*) FROM invoice_collections WHERE account_request_key=?", (key,)).fetchone()[0]
                     if count != len(response["allocations"]):
@@ -862,6 +863,7 @@ def register_collections(app, pos, data, user, audit):
                 if quote["quote_hash"] != quoted:
                     return error("The account balance or payment total changed. Review the updated amounts before recording.", 409)
                 pos.store_credit.confirmed(body, quote["store_credit_cents"])
+                cash = pos.cash_tender.quote(method, quote['total_cents'], body.get('cash_received'))
                 con.execute("INSERT INTO account_collection_requests VALUES(?,?,?,?,?,?,?,?,'{}')", (key,*fingerprint))
                 ids = [record_invoice_payment(con, row["entity_id"], row["cents"], method, u,
                                               "account:" + sha256(f"{key}:{row['entity_id']}".encode()).hexdigest(),
@@ -872,7 +874,8 @@ def register_collections(app, pos, data, user, audit):
                 if quote["store_credit_cents"]:
                     pos.store_credit.post(pos, con, quote["credit_customer"], quote["store_credit_cents"],
                         source_key="account:" + key, reference="Account payment", method=method, check_number=check_number)
-                result.update(ok=True, collection_id=ids[0])
+                pos.cash_tender.collection_save(con, ids[0], cash)
+                result.update(ok=True, collection_id=ids[0], **cash)
                 con.execute("UPDATE account_collection_requests SET response=? WHERE request_key=?", (json.dumps(result),key))
             return result
         except (ValueError, pos.DecimalException) as exc:
@@ -927,7 +930,10 @@ def register_collections(app, pos, data, user, audit):
                     pos.store_credit.confirmed(body, issued)
                     if tuple(previous[field] for field in ("entity_id","location_id","staff_id","cents","method","register_id","check_number")) != (eid,location,u.id,amount-issued,method,u.register,check_number):
                         return error("This collection reference is already in use.", 409)
-                    return {"ok": True, "collection_id": previous["id"], "replayed": True}
+                    cash, matches = pos.cash_tender.replay(con, 'payments', previous['payment_id'], method, amount, body.get('cash_received'))
+                    if not matches:
+                        return error('This collection reference is already in use.', 409)
+                    return {"ok": True, "collection_id": previous["id"], "replayed": True, **cash}
                 payment_types.validate_tender(con, method)
                 ledger = financials.OrderLedger(con)
                 invoice = pos.receivables.Receivables(con, ledger).invoice(eid)
@@ -943,14 +949,16 @@ def register_collections(app, pos, data, user, audit):
                     return error("Link a registered customer and verify the open balance before issuing store credit.", 409)
                 if u.register is None:
                     return error("Select an active collecting register.")
+                cash = pos.cash_tender.quote(method, amount, body.get('cash_received'))
                 collection_id = record_invoice_payment(con, eid, amount - excess, method, u, key, check_number=check_number)
+                pos.cash_tender.collection_save(con, collection_id, cash)
                 if excess:
                     pos.store_credit.post(pos, con, credit_customer, excess, source_key=f"invoice:{collection_id}",
                         reference=invoice["increment_id"], entity_id=eid, method=method, check_number=check_number)
                 con.execute("INSERT INTO collection_receipts(collection_id,status) VALUES(?,'pending')", (collection_id,))
         except (ValueError, pos.DecimalException) as exc:
             return error(str(exc))
-        return {"ok": True, "collection_id": collection_id}
+        return {"ok": True, "collection_id": collection_id, **cash}
 
     @app.get("/api/collections/{eid}/adjustments")
     async def collection_adjustments(eid: int, request: Request):
@@ -1050,6 +1058,37 @@ def register_collections(app, pos, data, user, audit):
             return denied
         return await run_in_threadpool(send_collection_receipt, pos, collection_id)
 
+    @app.get('/api/collections/receipt/{collection_id}/paid-invoices')
+    async def collection_paid_invoice_options(collection_id: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        def load():
+            with closing(pos.get_db()) as con, con:
+                con.execute('BEGIN')
+                return paid_collection_invoices(pos, con, collection_id, user())
+        return await run_in_threadpool(load)
+
+    @app.post('/api/collections/receipt/{collection_id}/paid-invoices/{operation}')
+    async def collection_paid_invoice_email(collection_id: int, operation: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await data(request)
+        def process():
+            if operation not in ('preview', 'send'):
+                return error('Choose an email operation.', 404)
+            with closing(pos.get_db()) as con, con:
+                con.execute('BEGIN')
+                options = paid_collection_invoices(pos, con, collection_id, user())
+            if isinstance(options, Response):
+                return options
+            scope = {key:options[key] for key in ('account_key', 'invoice_ids')}
+            scope['document'] = 'paid_invoices'
+            if (not options['invoice_ids'] or any(body.get(key) != value for key,value in scope.items())
+                    or set(body) - set(scope) - {'recipient_email','digest','request_key'}):
+                return error('The paid invoices changed. Review the payment copies again.', 409)
+            return pos.statement_email.process(pos, user().id, body, send=operation == 'send')
+        return await run_in_threadpool(process)
+
     @app.get("/api/collections")
     async def branch_collections(request: Request):
         if denied := await pos.guard(request):
@@ -1115,6 +1154,14 @@ def collection_receipt_record(con, collection_id, u):
     return row
 
 
+def cash_receipt_values(con, row):
+    if __package__:
+        from . import cash_tender
+    else:
+        import cash_tender
+    return cash_tender.read(con, 'payments', row['payment_id'])
+
+
 def collection_receipt_order(con, row):
     account_payment = json.loads(row["response"]) if row["response"] else None
     if account_payment and con.execute("SELECT count(*) FROM invoice_collections WHERE account_request_key=?",
@@ -1126,6 +1173,7 @@ def collection_receipt_order(con, row):
              "store_credit_issued": (account_payment.get("store_credit_cents", 0) if account_payment else con.execute("SELECT coalesce(sum(cents),0) FROM store_credit_entries WHERE source_key=?", (f"invoice:{row['id']}",)).fetchone()[0]) / 100,
              "payment_method": row["method"], "payment_method_print": payment_types.label(con, row["method"]),
              "check_number": row["check_number"],
+             **cash_receipt_values(con, row),
              "financial": {"kind": "Account payment", "invoice_total": amount, "paid": amount,
                            "tax": None, "refund": None, "due": None,
                            "business_date": financials.date_text(row["collected_at"], utc=True)}}
@@ -1179,3 +1227,19 @@ def collection_tax_days(con, rows, start, end, location):
         row = by_day.setdefault(day, {"business_date": day, "invoices": 0, "tax": 0, "missing_tax": 0})
         row["collection_fee_tax"] = row.get("collection_fee_tax", 0) + record["amount"]
     return sorted(by_day.values(), key=lambda row: row["business_date"])
+
+
+def paid_collection_invoices(pos, con, collection_id, operator):
+    row = collection_receipt_record(con, collection_id, operator)
+    if isinstance(row, Response):
+        return row
+    ids = [record[0] for record in con.execute('SELECT entity_id FROM invoice_collections WHERE account_request_key=? ORDER BY id',
+        (row['account_request_key'],))] if row['account_request_key'] else [row['entity_id']]
+    report = receivables.Receivables(con, financials.OrderLedger(con))
+    key = report.accounts.order_accounts.get(row['entity_id'])
+    if not key:
+        return {'account_key':None, 'invoice_ids':[], 'invoices':[]}
+    documents = pos.account_documents.AccountDocuments(report, key, set(ids))
+    invoices = [{'entity_id':eid, **paid} for eid in ids if (paid := documents.paid_invoice(eid))]
+    return {'account_key':key, 'invoice_ids':[invoice['entity_id'] for invoice in invoices], 'invoices':invoices,
+            'name':documents.profile.get('name') or 'Customer'}

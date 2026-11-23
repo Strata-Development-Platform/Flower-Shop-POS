@@ -168,3 +168,5 @@ app/static/pos-touch-keyboard.css
 app/static/retail-workflow.css
 app/static/retail-workflow.js
 docs/retail-register.md
+app/cash_tender.py
+app/customer_updates.py

@@ -106,3 +106,5 @@ td small { display: block; color: #4c5954; font-size: 9pt; margin-top: 2pt; }
 .report-sheet th, .report-sheet td { font-size: 8pt; padding: 5pt 3pt; }
 .report-sheet .num { text-align: right; }
 .report-sheet .finance-pager, .report-sheet dialog, .report-sheet button, .report-sheet input, .report-sheet form, .report-sheet nav { display: none; }
+
+.paid-stamp{display:block;width:max-content;max-width:100%;margin:0 0 12pt auto;padding:7pt 13pt;border:3pt double #225342;color:#225342;text-align:center;break-inside:avoid}.paid-stamp strong{display:block;font:bold 24pt/1 Arial,sans-serif;letter-spacing:3pt}.paid-stamp span{display:block;font-size:10pt;margin-top:4pt}

@@ -317,7 +317,16 @@ def restore_rows(db, archive, entry, details, staff_ids):
     # Older product backups included reference PINs. Accept their schema and discard the PINs.
     columns = [column for column in input_columns if table != "pos_users" or column != "timeclock_pincode"]
     expected = table_columns(db, table)
-    if set(columns) != set(expected):
+    # These additions are nullable evidence fields. Older backups restore them as
+    # unknown; never synthesize phone labels or cash received from payment totals.
+    additions = {
+        'customers': {'phone_home', 'phone_cell'},
+        'orders': {'sender_phone_home', 'sender_phone_cell'},
+        'payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
+        'proposal_payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
+    }
+    compatible = set(columns) <= set(expected) and set(expected) - set(columns) <= additions.get(table, set())
+    if not compatible:
         # Early archive imports had a reference-only gift-card table. An empty
         # one has no financial data to migrate; validate the member rather than
         # blocking an otherwise compatible records backup. Nonempty legacy

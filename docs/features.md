@@ -273,3 +273,29 @@ Mobile submissions freeze the driver's device-reported coordinates, accuracy, lo
 **Time & Payroll → My Timeclock** shows a calendar grid with clock-in/out times, locations, paid and unpaid break intervals, daily paid time and continued overnight shifts. Open shifts and breaks are clearly marked through the last refresh. Use the existing week/date controls and **Print week** to print the same grid.
 
 **Timeclock Dashboard** opens on **Weekly timesheets**, always Monday through Sunday. Reviewers can navigate previous/next/current weeks or jump to a historical date, and filter workers, authorized locations and schedules. Employees have the same Monday–Sunday review in **My Timeclock**. Both views show weekly paid time, worked time and break totals in hours/minutes and decimal hours, plus full paid-time totals for the pay periods overlapping the week. A week crossing a period boundary lists both full periods with their dates. Print the comparison and grid using **Print week**. Existing corrections, approval and history controls remain below the grid. Staff see only their own timesheets; reviewers' totals stay within selected authorized locations and schedules. Grid timestamps account for daylight-saving transitions. The calendar layout adds no punch rounding and leaves configured payroll workday, workweek and overtime calculations unchanged.
+
+
+### Updating a customer while taking an order
+
+Choose an existing buyer in **Take Order**, then edit the sender's name, email, primary phone or mailing address. The buyer stays linked to the same account. **Add another phone number** offers **Home** and **Cell**; both numbers are saved separately and can be used to find the customer. The customer detail page displays the saved phone labels.
+
+At checkout, a review shows each changed field with its saved and new value. Choose **Update customer & save order**, **Use for this order only**, or **Return to editing**. Updating changes contact information only and records an audit trail. Existing orders and account balances retain their history. If someone else changed the customer in the meantime, select the customer again and review the edits before saving. New customers save their entered contact details with their first order. Home and Cell numbers are also captured on the order when the saved customer is left unchanged.
+
+### Cash received and change
+
+Cash payments distinguish the **payment amount** applied to the order or account from **cash received** handed over at the counter. Enter the payment amount first, then cash received; **Change expected** updates immediately. Leaving cash received blank assumes exact cash. Insufficient cash blocks recording the payment. A $40 payment with $50 received records $40 paid and $10 change; it does not create customer credit.
+
+This applies to Take Order, the Retail POS Register, account/invoice collections, unpaid ticket payments and proposal/deposit payments. Receipts show cash received and change; proposal payment history retains both amounts. For an account payment spanning several invoices, the cash evidence is recorded once for the entire payment. An intentionally larger payment retained as store credit still requires the existing overpayment confirmation; cash received and change remain separate. Old payments without cash evidence stay unknown, and older backups can be restored without inventing cash amounts.
+
+
+### Choosing the receiving florist
+
+For a Wire Out, choose **Choose a florist** as the routing method and select **Find florists**. A popup shows the existing FSN florist results: shop name, city/state, preferred status and phone. Filter by those details or refresh the FSN results. Selecting a shop closes the popup and shows the selected shop on the order. **Escape** or **Close** dismisses the popup without changing an existing selection. Changing the recipient address or order amount requires another eligibility search. No additional florist enrichment is requested.
+
+### Paid invoice copies after an account payment
+
+After recording a house-account payment, the POS asks whether to email copies of the invoices that payment fully settled. A partial payment does not mark an invoice paid or offer it as a paid copy. For a payment covering several invoices, one email includes a PDF for each invoice paid in full; partially paid invoices stay out of that email.
+
+Accepting the prompt opens the normal recipient/document review. Confirm or correct the email address before sending. Declining leaves the payment recorded. SMTP/PDF errors affect only the email action, and retrying the same email request does not resend a confirmed email. The account's saved email is not changed by an address entered for one email.
+
+Paid copies and current invoice prints show a **PAID** stamp with the final recorded payment date in the shop's local time zone. Historical payments without a provable date show **Payment date unavailable**. Canceled, refunded, written-off and unverified invoices are not stamped paid. Archived original documents remain available as their original snapshots. Collectors may send only eligible invoice copies tied to their own collection receipt at the active location/register; company-wide statement permissions are unchanged.
