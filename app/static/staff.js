@@ -570,6 +570,7 @@ async function renderCollection() {
           <form id="account-payment" class="bar">
             <label>Payment type <select name="method">${options}${store_credit_balance > 0 ? '<option value="store_credit">Store credit</option>' : ""}</select></label>${checkNumberField("account-check-number")}
             <label>Payment amount (before fees) <input name="amount" type="number" inputmode="decimal" min=".01" step=".01" required></label>
+            ${cashTenderFields("account-cash")}
             <button type="button" data-pay-full class="secondary">Use full invoice balance</button><button type="submit">Review payment</button>
           </form><div id="account-card-total" class="collection-card-total" role="status" hidden></div>
           <div id="account-payment-review" aria-live="polite"></div></div>` : ""}
@@ -592,6 +593,7 @@ async function renderCollection() {
       bindCollectionInvoiceDetails(account, customerId);
       if (form) {
         bindCheckNumber(form.elements.method, form.elements.check_number);
+        bindCashTender(form.elements.method, form.elements.cash_received, () => form.elements.amount.value, form.elements.amount);
         bindAccountPayment(form, account.querySelector("#account-payment-review"), customerId, payable_balance);
         bindCollectionCardTotal(form, account.querySelector("#account-card-total"),
           `/api/collections/accounts/${encodeURIComponent(customerId)}`, payable_balance, open_balance > payable_balance);
@@ -602,11 +604,13 @@ async function renderCollection() {
   }
 
   function showPayment(result) {
+    if (result.cash_change_cents != null) toast("Payment recorded" + cashChangeText(result));
     accountPicker?.refresh();
+    void offerPaidInvoiceCopies(result, receipt);
     receipt.innerHTML = `<p><strong>Payment recorded.</strong>${result.cents == null ? "" :
       ` ${money((result.applied_cents ?? result.cents) / 100)} applied · ${money(result.balance_cents / 100)} total due`}</p>
       ${result.store_credit_cents ? `<p><strong>Store credit issued ${money(result.store_credit_cents / 100)}</strong></p>` : ""}
-      <button type="button" class="secondary">Print payment receipt</button>`;
+      ${cashTenderSummary(result)}<button type="button" class="secondary">Print payment receipt</button>`;
     receipt.hidden = false;
     receipt.focus();
     const print = receipt.querySelector("button");
@@ -630,6 +634,7 @@ async function renderCollection() {
     form.onchange = invalidate;
     form.querySelector("[data-pay-full]").onclick = () => {
       form.elements.amount.value = balance.toFixed(2);
+      form.elements.cash_received.refreshCash();
       invalidate();
     };
     form.onsubmit = async event => {
@@ -641,6 +646,7 @@ async function renderCollection() {
       try {
         const quote = await jpost(endpoint + "/quote", payment);
         if (!review.isConnected || current !== revision) return;
+        Object.assign(payment, cashPaymentData(payment.method, form.elements.cash_received, quote.total_cents / 100));
         review.innerHTML = `<h3 tabindex="-1">Review payment for ${esc(quote.name)}</h3>
           ${quote.check_number ? `<p>Check # <strong>${esc(quote.check_number)}</strong></p>` : ""}
           ${quote.store_credit_cents ? `<p class="finance-note" role="alert">Overpayment ${money(quote.store_credit_cents / 100)}. Confirmation is required to keep this as store credit.</p>` : ""}
@@ -648,6 +654,7 @@ async function renderCollection() {
           ${quote.fee_cents ? `<dt>Credit-card fee</dt><dd>${money(quote.fee_cents / 100)}</dd>` : ""}
           ${quote.fee_tax_cents ? `<dt>Tax on card fee</dt><dd>${money(quote.fee_tax_cents / 100)}</dd>` : ""}
           <dt>Total to collect</dt><dd><strong>${money(quote.total_cents / 100)}</strong></dd>
+          ${payment.method === "cash" ? `<dt>Cash received</dt><dd>${money(payment.cash_received)}</dd><dt>Change expected</dt><dd>${money(Number(payment.cash_received) - quote.total_cents / 100)}</dd>` : ""}
           <dt>Due after payment</dt><dd>${money(quote.balance_cents / 100)}</dd></dl>
           <p>Applies oldest first to ${quote.allocations.map(row =>
             `${esc(row.increment_id)} (${money(row.cents / 100)})`).join(", ")}.</p>
@@ -656,7 +663,7 @@ async function renderCollection() {
           <button type="button">Record payment</button><p data-payment-error role="alert"></p>`;
         review.querySelector("h3").focus();
         const button = review.querySelector("button");
-        const fingerprint = JSON.stringify([payment.method, payment.amount, quote.quote_hash]);
+        const fingerprint = JSON.stringify([payment, quote.quote_hash]);
         if (pendingPayment?.fingerprint !== fingerprint) pendingPayment = {fingerprint, key: uniquePaymentKey()};
         const request_key = pendingPayment.key;
         button.onclick = async () => {
@@ -679,6 +686,7 @@ async function renderCollection() {
           } finally {
             paymentInProgress = false;
             for (const input of form.elements) input.disabled = false;
+            form.elements.cash_received.refreshCash();
           }
         };
       } catch (error) {
@@ -699,7 +707,7 @@ async function renderCollection() {
         <p>${esc(invoice.name)} · ${invoice.open_balance == null ? esc(invoice.review_reason) : money(invoice.open_balance) + " due"}</p>
         ${invoice.open_balance > 0 && permissions("collect") && !invoice.customer_id ? `<form id="collection-payment" class="bar"><label>Amount <input name="amount" type="number" min=".01" step=".01" required></label>
           <label>Payment type <select name="method">${options}</select></label>${checkNumberField("invoice-check-number")}
-          <button>Record payment</button></form>` : ""}</section>`;
+          ${cashTenderFields("invoice-cash")}<button>Record payment</button></form>` : ""}</section>`;
       if (permissions("refund_collection") || permissions("write_off")) {
         bindAccountAdjustment(panel, invoice, refreshAccount).catch(error => {
           if (panel.isConnected) toast(error.message, false);
@@ -715,6 +723,7 @@ async function renderCollection() {
       const form = panel.querySelector("#collection-payment");
       if (!form) return;
       bindCheckNumber(form.elements.method, form.elements.check_number);
+      bindCashTender(form.elements.method, form.elements.cash_received, () => form.elements.amount.value, form.elements.amount);
       const request_key = uniquePaymentKey();
       form.onsubmit = async action => {
         action.preventDefault();
@@ -905,4 +914,23 @@ async function renderDeliveryLogAdmin() {
     else if (!document.hidden) load();
   }, 15000);
   await load();
+}
+
+
+async function offerPaidInvoiceCopies(result, anchor = null) {
+  if (!result.collection_id) return;
+  let options;
+  const endpoint = `/api/collections/receipt/${result.collection_id}/paid-invoices`;
+  try {options = await jget(endpoint);}
+  catch (error) {toast("Payment recorded. Could not check paid invoice copies: " + error.message, false);return;}
+  if (anchor && !anchor.isConnected || !options.invoice_ids.length) return;
+  const references = options.invoices.map(invoice => "#" + invoice.invoice_reference).join(", ");
+  if (!confirm(`Payment recorded. Would you like to email ${options.invoice_ids.length === 1 ? "a paid invoice copy" : "paid invoice copies"} (${references}) to ${options.name}?`)) return;
+  const holder = document.createElement('div');
+  holder.innerHTML = statementEmailDialog();
+  const dialog = holder.firstElementChild;
+  document.body.append(dialog);
+  dialog.addEventListener('close', () => dialog.remove());
+  const review = bindStatementReview(dialog, null, endpoint);
+  await review('Paid invoice copies for ' + options.name, {document:'paid_invoices', account_key:options.account_key, invoice_ids:options.invoice_ids});
 }

@@ -464,6 +464,7 @@ ROUTES = {
     "delivery_drivers": "dispatch", "assign_delivery": "dispatch", "update_stop_instructions": "dispatch",
     "driver_stops": "drive", "driver_outcome": "drive",
     "transfer_fulfillment": "approvals", "preview_transfer": "approvals",
+    "collection_paid_invoice_options": "collect", "collection_paid_invoice_email": "collect",
     "collection_receipt": "collect", "collect_invoice": "collect", "invoice_for_collection": "collect", "lookup_collection": "invoice_lookup", "branch_collections": "reports",
     "search_collection_accounts": "invoice_lookup", "collection_account_invoices": "invoice_lookup",
     "collection_account_invoice_details": "invoice_lookup",

@@ -17,7 +17,7 @@ function wireRouteMarkup(providers, draft = null) {
       <option value="florist" ${draft?.routing === "florist" ? "selected" : ""}>Choose a florist</option>
     </select></label>
     <button type="button" class="secondary" data-wire-search hidden>Find florists</button></div>
-    <div data-wire-florists hidden><label>Filling florist <select data-wire-florist-list></select></label></div>
+    <div data-wire-florists hidden><p data-wire-selected>Choose a filling florist.</p><select data-wire-florist-list hidden aria-hidden="true" tabindex="-1"></select></div>
     <p class="sub" data-wire-route-status role="status"></p>`;
 }
 
@@ -34,13 +34,28 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
     if (current > 0) lastAmount = current.toFixed(2);
     return JSON.stringify([provider.value, route.value, address(), lastAmount]);
   };
-  let choices = [], resultsKey = null, revision = 0;
+  let choices = [], resultsKey = null, revision = 0, picker = null;
+  function openPicker() {
+    picker?.close();
+    picker = openWireFloristPicker(choices, list.value, florist => {
+      if (resultsKey !== keyFor() || !choices.some(item => item.id === florist.id)) return;
+      list.value = florist.id;
+      selectedSummary(); changed();
+    }, () => {picker = null;}, () => {resultsKey = null; void search.onclick();});
+  }
+  function selectedSummary() {
+    const selected = choices.find(item => item.id === list.value);
+    const summary = panel.querySelector('[data-wire-selected]');
+    if (summary) summary.textContent = selected ? 'Filling florist: ' + wireFloristLabel(selected) : 'Choose a filling florist.';
+  }
   if (draft?.florist_id) {
     choices = [{id: draft.florist_id, name: draft.florist_name || "FSN #" + draft.florist_id}];
     // A saved selection still needs a fresh eligibility search.
     list.replaceChildren(new Option("Search to recheck " + choices[0].name, ""));
   }
   function update() {
+    selectedSummary();
+    search.textContent = choices.length ? "Choose florist" : "Find florists";
     const manual = Boolean(provider.value) && route.value === "florist";
     panel.querySelector("[data-wire-route-label]").hidden = !provider.value;
     search.hidden = !manual;
@@ -49,20 +64,23 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
   function refresh() {
     if (resultsKey && resultsKey !== keyFor()) {
       ++revision;
+      picker?.close();
       choices = [];
       resultsKey = null;
       list.replaceChildren();
       status.textContent = "";
       search.disabled = false;
     }
-    update();
+    selectedSummary(); update();
   }
   function changedAddress() { refresh(); changed(); }
   provider.onchange = route.onchange = changedAddress;
-  list.onchange = changed;
+  list.onchange = () => {selectedSummary();changed();};
   search.onclick = async () => {
     const destination = address();
-    const key = keyFor(), request = ++revision;
+    const key = keyFor();
+    if (resultsKey === key && choices.length) {openPicker();return;}
+    const request = ++revision;
     search.disabled = true;
     choices = [];
     resultsKey = key;
@@ -70,6 +88,8 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
     update();
     changed();
     status.textContent = "Searching FSN for the recipient delivery area…";
+    openPicker();
+    picker?.setStatus(status.textContent);
     try {
       const value = amount();
       if (!(value > 0)) throw new Error("Wait for a positive order total before finding florists.");
@@ -78,16 +98,19 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
       if (!panel.isConnected || request !== revision || key !== keyFor()) return;
       choices = data.rows.filter(florist => !florist.blocked);
       list.replaceChildren(new Option("Choose a florist", ""), ...choices.map(florist =>
-        new Option([florist.name || "FSN #" + florist.id, florist.city, florist.state,
-          florist.preferred ? "Preferred" : "", florist.phoneNumber].filter(Boolean).join(" · "), florist.id)));
+        new Option(wireFloristLabel(florist), florist.id)));
       const blocked = data.rows.length - choices.length;
       status.textContent = (choices.length
         ? `${choices.length} eligible ${choices.length === 1 ? "florist" : "florists"} returned by FSN for this delivery area and order amount. Choose a florist.`
         : "No eligible florists returned by FSN for this delivery area and order amount.")
         + (blocked ? ` ${blocked} blocked ${blocked === 1 ? "florist was" : "florists were"} excluded.` : "")
         + " Final delivery availability is confirmed by FSN.";
+      picker?.setChoices(choices);
+      picker?.setStatus(status.textContent);
     } catch (error) {
-      if (panel.isConnected && request === revision) status.textContent = error.message;
+      if (panel.isConnected && request === revision) {
+        status.textContent = error.message; picker?.setStatus(error.message);
+      }
     } finally {
       if (request === revision) {
         search.disabled = false;
@@ -107,7 +130,7 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
       if (provider.selectedOptions?.[0]?.dataset.sendEnabled === "0") issues.push({element: provider, message: "Enable live Wire-Out in Wire Service settings before payment"});
       if (!route.value) issues.push({element: route, message: "Choose Wire-Out routing"});
       if (route.value === "florist" && (resultsKey !== keyFor() || !list.value)) {
-        issues.push({element: choices.length ? list : search, message: "Find and select an eligible filling florist"});
+        issues.push({element: search, message: "Find and select an eligible filling florist"});
       }
       return issues;
     },
@@ -376,4 +399,43 @@ function startWireOutUpdates() {
   if (!mayOpen("orders")) return;
   void pollWireOutUpdates();
   setInterval(pollWireOutUpdates, 30000);
+}
+
+
+function wireFloristLabel(florist) {
+  return [florist.name || "FSN #" + florist.id, florist.city, florist.state,
+    florist.preferred ? "Preferred" : "", florist.phoneNumber].filter(Boolean).join(" · ");
+}
+
+function openWireFloristPicker(initial, selected, choose, onClose, refresh) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "wire-florist-picker";
+  dialog.setAttribute("aria-label", "Choose receiving florist");
+  dialog.innerHTML = `<div class="bar"><h2>Choose receiving florist</h2><button type="button" data-close>Close</button></div>
+    <label>Filter florists<input type="search" data-filter placeholder="Name, city, state or phone" autocomplete="off" autofocus></label>
+    <p data-status class="sub" role="status"></p><div data-choices class="wire-florist-choices"></div>
+    <button type="button" data-refresh class="secondary">Refresh FSN results</button>`;
+  const filter = dialog.querySelector('[data-filter]'), results = dialog.querySelector('[data-choices]');
+  let choices = initial, closed = false;
+  function draw() {
+    results.replaceChildren();
+    const term = filter.value.trim().toLocaleLowerCase();
+    const shown = choices.filter(florist => wireFloristLabel(florist).toLocaleLowerCase().includes(term));
+    for (const florist of shown) {
+      const button = document.createElement('button');
+      button.type = 'button'; button.textContent = wireFloristLabel(florist);
+      button.setAttribute('aria-pressed', String(florist.id === selected));
+      button.onclick = () => {choose(florist); dialog.close();};
+      results.append(button);
+    }
+    if (choices.length && !shown.length) results.textContent = 'No matching florists. Clear the filter to see all results.';
+  }
+  dialog.addEventListener('close', () => {if (!closed) {closed = true;dialog.remove();onClose();}});
+  // Native dialog cancellation handles Escape and leaves the chosen florist intact.
+  dialog.querySelector('[data-close]').onclick = () => dialog.close();
+  dialog.querySelector('[data-refresh]').onclick = () => {dialog.close();refresh();};
+  filter.oninput = draw;
+  document.body.append(dialog); draw(); dialog.showModal();
+  return {close: () => dialog.close(), setChoices(value) {choices = value;draw();},
+    setStatus(value) {dialog.querySelector('[data-status]').textContent = value;}};
 }

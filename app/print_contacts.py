@@ -10,7 +10,7 @@ BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
 EMAIL = re.compile(r"(?:e-?mail\s*:\s*)?[^\s@]+@[^\s@]+\.[^\s@]+", re.IGNORECASE)
 PHONE_NUMBER = (r"(?:\+?1[ .-]?)?(?:\(\d{3}\)[ .-]?|\d{3}[ .-]?)?\d{3}[ .-]?\d{4}"
                 r"(?:\s*(?:ext\.?|x|#)\s*\d+)?")
-PHONE = re.compile(r"(?:phone|tel|telephone|mobile|cell|fax)\s*:\s*.+|"
+PHONE = re.compile(r"(?:phone|tel|telephone|mobile|home|cell|fax)\s*:\s*.+|"
                    + PHONE_NUMBER + r"(?:\s*[-–]\s*[^\d]+)?", re.IGNORECASE)
 CARD_NUMBER = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
 ZIP = re.compile(r"\d{5}(?:-\d{4})?")

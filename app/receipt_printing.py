@@ -158,6 +158,8 @@ def browser_receipt(settings, *, order=None, activity=None):
             info += f"<p>Total received {money((finance.get('paid') or 0) + credit)}</p>"
     if order and order.get("check_number"):
         info += f"<p>Check # {e(order['check_number'])}</p>"
+    if order and order.get('cash_received_cents') is not None:
+        info += f"<p>Cash received {money(order['cash_received_cents']/100)}</p><p><strong>Change {money(order['cash_change_cents']/100)}</strong></p>"
     width = settings.get("receipt_width")
     width = width if width in {"58", "80"} else "80"
     footer = f"<p>Paid by {e(method)}</p>" if method and (activity is not None or (cents(finance["paid"]) or 0) > 0) else ""
@@ -289,6 +291,9 @@ def format_receipt(printer, settings, order=None, *, copy=False, cash_drawer=Fal
             amount_line("Total received", (order["financial"].get("paid") or 0) + order["store_credit_issued"])
     if order is not None and order.get("check_number"):
         add(f"Check # {order['check_number']}")
+    if order is not None and order.get('cash_received_cents') is not None:
+        amount_line('Cash received', order['cash_received_cents']/100)
+        amount_line('Change', order['cash_change_cents']/100)
     lines.append("-" * width)
     add("Thank you", center=True)
     payload = b"\x1b@\x1bt\x00" + logo_commands(logo, width) + ("\n".join(lines) + "\n\n\n\n").encode("cp437", "replace")

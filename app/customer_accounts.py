@@ -34,7 +34,7 @@ def possible_matches(accounts, profile):
             other = words(contact.get('name'))
             if email and email == financials.buyer_email(contact.get('email')):
                 reasons.add('Same email'); score = max(score, 100)
-            if number and number == phone(contact.get('phone')):
+            if number and number in {phone(contact.get(field)) for field in ('phone', 'phone_home', 'phone_cell')}:
                 reasons.add('Same phone'); score = max(score, 100)
             if len(name) >= 3 and name == other:
                 reasons.add('Same name'); score = max(score, 95)
@@ -209,8 +209,8 @@ class Accounts:
                 continue
             contacts = self.members.get(key) or [profile]
             if term and not any(
-                any(term in str(contact.get(field) or "").casefold() for field in ("name", "company", "email", "phone"))
-                or (len(phone) >= 3 and phone in re.sub(r"\D", "", str(contact.get("phone") or "")))
+                any(term in str(contact.get(field) or "").casefold() for field in ("name", "company", "email", "phone", "phone_home", "phone_cell"))
+                or (len(phone) >= 3 and any(phone in re.sub(r"\D", "", str(contact.get(field) or "")) for field in ("phone", "phone_home", "phone_cell")))
                 for contact in contacts
             ):
                 continue
@@ -222,7 +222,7 @@ class Accounts:
         totals = financials.summarize(entries)
         dates = [row["business_date"] for row in entries if row["business_date"] and row["included"] and row["kind"] == "Invoice"]
         return financials.public_money({
-            **{field: profile.get(field) for field in ("customer_id", "name", "email", "phone", "city", "state", "street", "zip")},
+            **{field: profile.get(field) for field in ("customer_id", "name", "email", "phone", "phone_home", "phone_cell", "city", "state", "street", "zip")},
             "account_key": key, "order_count": totals["invoices"], "lifetime_value": totals["net_invoiced"] / 100,
             "last_order_at": max(dates, default=None),
             "linked_profiles": len(self.members.get(key, [])), **totals,

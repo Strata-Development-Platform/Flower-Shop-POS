@@ -583,3 +583,7 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
   .order-bulk-actions form select { flex:1; }
   .order-select-cell { min-width:3rem; }
 }
+
+.customer-update-dialog{width:min(760px,94vw);max-height:90dvh;overflow:auto;border:0;border-radius:12px;padding:24px}.customer-update-dialog::backdrop{background:#0008}.customer-update-dialog .table-scroll{overflow:auto}.customer-update-dialog td{white-space:pre-wrap;overflow-wrap:anywhere} [data-cash-change]{display:block;margin-top:.35rem}
+
+.wire-florist-picker{box-sizing:border-box;width:min(760px,94vw);max-height:90dvh;overflow:auto;border:0;border-radius:12px;padding:20px}.wire-florist-picker::backdrop{background:#0008}.wire-florist-picker .bar{justify-content:space-between}.wire-florist-choices{display:grid;gap:8px;max-height:52dvh;overflow:auto;margin:12px 0}.wire-florist-choices button{min-height:52px;text-align:left;white-space:normal}.wire-florist-choices button[aria-pressed=true]{border:2px solid var(--accent,#225f49)}

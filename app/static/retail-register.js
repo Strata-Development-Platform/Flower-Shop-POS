@@ -62,6 +62,7 @@
   }
   function totals(value) {
     const q = value || {};
+    cashChange(value);
     for (const [id,key] of [["subtotal","subtotal"],["discount","discount"],["tax","tax"],["delivery","delivery_charge"],["total","base_total"],["credit-total","credit_total"]]) $("receipt-"+id).textContent = value ? money(q[key]) : items.length ? "—" : "$0.00";
     $("receipt-discount-row").hidden = !Number(q.discount);
     $("receipt-delivery-row").hidden = mode() !== "delivery";
@@ -126,7 +127,16 @@
     fulfillment();tender();renderItems();totals(null);lock();status("Ready for a new sale.");$("register-sku").focus();
   }
   function fulfillment() {const delivery=mode()==="delivery";$("delivery-fee-label").hidden=!delivery;$("delivery-details").hidden=!delivery;$("pickup-time-label").hidden=delivery;$("calculate-delivery").hidden=!context.delivery_routing;if(delivery)$("recipient-details").open=true;changed();}
-  function tender() {const method=$("payment-method").value;$("cash-given-label").hidden=method!=="cash";$("check-number-label").hidden=method!=="check";$("card-confirmation").hidden=method!=="credit_card";$("house-charge-note").hidden=method!=="house_account";lock();}
+  function cashChange(value = quote) {
+    const output = $("cash-change");
+    if (!output) return;
+    output.hidden = $("payment-method").value !== "cash";
+    const total = Math.round(Number(value?.base_total || 0)*100);
+    const received = $("cash-given").value === "" ? total : Math.round(Number($("cash-given").value)*100);
+    output.textContent = !value ? "Waiting for total…" : received < total ? "Cash received is less than the total due." : "Change expected: " + money((received-total)/100);
+  }
+  $("cash-given").oninput = () => cashChange();
+  function tender() {cashChange();const method=$("payment-method").value;$("cash-given-label").hidden=method!=="cash";$("check-number-label").hidden=method!=="check";$("card-confirmation").hidden=method!=="credit_card";$("house-charge-note").hidden=method!=="house_account";lock();}
   async function checkout() {
     if(busy||completed||pendingScans>0||(!quote&&!frozen))return;
     const method=$("payment-method").value;

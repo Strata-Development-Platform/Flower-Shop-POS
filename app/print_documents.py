@@ -114,11 +114,11 @@ def email_html(source):
     return serialize(root), images
 
 
-def set_email_document(message, source, filename, *, plain=None, additional_documents=()):
+def set_email_document(message, source, filename, *, plain=None, additional_documents=(), additional_label="unpaid invoice copies with their current balances"):
     html, images = email_html(source)
     introduction = "Please find your document below. A matching PDF is attached for your records."
     if additional_documents:
-        introduction += f" Also attached: {len(additional_documents)} unpaid invoice copies with their current balances."
+        introduction += f" Also attached: {len(additional_documents)} {additional_label}."
     message.set_content(introduction + "\n\n" + (plain or text_content(source)))
     root = parse(html)
     body = root.find("body")

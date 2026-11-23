@@ -38,12 +38,14 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import (auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
+    from . import (cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
     from . import login_themes
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api
 else:
+    import cash_tender
+    import customer_updates
     import auth_throttle
     import login_themes
     import backup_api
@@ -147,7 +149,7 @@ ORDER_COLS = [
     "report_tax_rate", "tax_reported", "tips", "gift_card", "product_markup",
     "nontaxable_delivery", "product_total_reported", "grand_total_reported",
     "source", "selling_location_id", "fulfillment_location_id", "register_id", "house_account_due_date",
-    "estimated_round_trip_miles", "pickup_time",
+    "estimated_round_trip_miles", "pickup_time", "sender_phone_home", "sender_phone_cell",
 ]
 INSERT_ORDER_SQL = (
     "INSERT INTO orders (%s) VALUES (%s)"
@@ -272,6 +274,8 @@ def create_customer_record(con, profile):
                 (cid, profile.get("name"), norm_email(profile.get("email")), profile.get("phone"),
                  profile.get("street"), profile.get("city"), profile.get("state"), profile.get("zip"),
                  profile.get("company"), profile.get("country")))
+    phones = customer_updates.clean({key: profile.get(key) for key in ('phone_home', 'phone_cell')})
+    con.execute('UPDATE customers SET phone_home=?,phone_cell=? WHERE customer_id=?', (phones['phone_home'],phones['phone_cell'],cid))
     if profile.get("street"):
         con.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw,street,city,state,zip) "
                     "VALUES ('customer',?,'billing',?,?,?,?,?)",
@@ -941,6 +945,9 @@ def order_detail(eid):
         out["fulfillment_date"] = financials.date_text(out["delivery_date"]) or financials.date_text(out["delivery_date_disp"])
         checks = con.execute("SELECT DISTINCT check_number FROM payments WHERE entity_id=? AND source='clone' AND amount>0 AND check_number IS NOT NULL ORDER BY id", (eid,)).fetchall()
         out["check_number"] = ", ".join(row[0] for row in checks) or None
+        cash_row = con.execute("SELECT sum(cash_received_cents),sum(cash_tender_cents),sum(cash_change_cents) FROM payments WHERE entity_id=? AND source='clone' AND cash_received_cents IS NOT NULL", (eid,)).fetchone()
+        if cash_row[0] is not None:
+            out.update(zip(cash_tender.FIELDS, cash_row))
         credit = con.execute("SELECT coalesce(sum(cents),0) FROM store_credit_entries WHERE source_key=?", (f"order:{eid}",)).fetchone()[0]
         out["store_credit_issued"] = credit / 100
         out["wire_out"] = wire_out.public(con, eid)
@@ -1003,7 +1010,7 @@ def order_detail(eid):
         else:
             import payment_details
         out["payments"] = [payment_details.decorate_payment(con, {**row, "method_label": payment_types.label(con, row["method"])}) for row in con.execute(
-            "SELECT id,method,amount,raw,note,paid_at,check_number FROM payments WHERE entity_id=? ORDER BY id", (eid,))]
+            "SELECT id,method,amount,raw,note,paid_at,check_number,cash_received_cents,cash_tender_cents,cash_change_cents FROM payments WHERE entity_id=? ORDER BY id", (eid,))]
         out["checkout_refundable"] = []
         out["removed"] = removed
         out["can_delete"] = bool(user and user.admin and not removed and (
@@ -1213,7 +1220,10 @@ async def customer_matches(request: Request):
     profile = {field: request.query_params.get(field, '').strip()[:254] for field in customer_accounts.MATCH_FIELDS}
     def lookup():
         with CUSTOMER_CONTACTS.read(DB) as con:
-            return customer_accounts.possible_matches(CUSTOMER_CONTACTS.profiles(con), profile)
+            result = customer_accounts.possible_matches(CUSTOMER_CONTACTS.profiles(con), profile)
+            for row in result['rows']:
+                row.update(customer_updates.metadata(con, row['customer_id']))
+            return result
     return await run_in_threadpool(lookup)
 
 
@@ -1227,6 +1237,7 @@ def customer_contacts(term):
             delivery = shipping or (billing if profile.get("street") else profile.get("billing_raw"))
             matches.append({**{field: profile.get(field) for field in
                                ("customer_id", "name", "email", "phone", "street", "city", "state", "zip", "country", "company")},
+                            **customer_updates.metadata(con, profile["customer_id"]),
                             "account_key": key, "billing_address": billing,
                             "delivery_address": (delivery or "").strip() or None})
         return matches
@@ -1600,8 +1611,12 @@ async def print_view(eid: int, view: str, request: Request):
     location_field = "selling_location_id" if view == "invoice" else "fulfillment_location_id"
     can_view_sale = staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1)
     fsn_details = None
+    paid_invoice = None
     with closing(get_db()) as con:
         settings = read_settings(con, branding=True, location=data[location_field] or 1)
+        if view == 'invoice':
+            report = receivables.Receivables(con, financials.OrderLedger(con))
+            paid_invoice = account_documents.confirmed_paid_invoice(report, eid)
         if view == "ticket" and can_view_sale and data["payment_method"] == "fsn-provider":
             snapshot = con.execute("SELECT details FROM fsn_orders WHERE entity_id=? AND state='accepted'", (eid,)).fetchone()
             if snapshot:
@@ -1619,7 +1634,7 @@ async def print_view(eid: int, view: str, request: Request):
             data["items"] = [{key: item[key] for key in ("name", "variant", "qty", "voided")} for item in data["items"]]
         return HTMLResponse(order_ticket.render(data, settings, fsn_details=fsn_details))
     show_sender = view == "workorder" and can_view_sale
-    return HTMLResponse(order_prints.render(data, settings, view, show_sender=show_sender),
+    return HTMLResponse(order_prints.render(data, settings, view, show_sender=show_sender, confirmed_paid=bool(paid_invoice), paid_on=paid_invoice["paid_on"] if paid_invoice else None),
                         headers={"Cache-Control": "private, no-store"})
 
 
@@ -2030,6 +2045,10 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     check_number = payment_types.check_number(body.get("check_number"), payment_method)
     recorded_payment = float(priced.payment_total) if priced.payment_total is not None else None
     total_paid = recorded_payment
+    try:
+        cash = cash_tender.quote(payment_method, financials.cents(priced.payment_total), body.get('cash_received', body.get('retail_cash_given')))
+    except (ValueError, DecimalException) as exc:
+        return JSONResponse({'error': str(exc)}, 400)
     if recorded_payment and not staff.CURRENT.get().register:
         return JSONResponse({"error": "Select a register before taking payment."}, 400)
     excess = max(financials.cents((priced.payment_total or order_pricing.ZERO) - priced.total), 0)
@@ -2052,6 +2071,10 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     newc = body.get("new_customer") or {}
     if not isinstance(newc, dict):
         return JSONResponse({"error": "Enter a valid customer profile."}, 400)
+    try:
+        customer_updates.clean({key: newc.get(key) for key in ('phone_home', 'phone_cell')})
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, 400)
     if charge and not cid:
         name = newc.get("name") if isinstance(newc, dict) else None
         if not isinstance(name, str) or not name.strip():
@@ -2064,6 +2087,11 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
             contacts = order_intake.checkout_contacts(body, buyer_contact, body.get("billing_address") or customer_address(buyer_contact))
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
+    if body.get('customer_update') is not None:
+        try:
+            customer_updates.apply(sys.modules[__name__], con, cid, body['customer_update'])
+        except ValueError as exc:
+            return JSONResponse({'error': str(exc)}, 409)
     if not cid and newc.get("name"):
         cid = create_customer_record(con, newc)
     if excess and not cid:
@@ -2106,6 +2134,12 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
                 "shipping_address": contacts["recipient"]["address"],
                 "recipient_text": order_intake.contact_text(contacts["recipient"])}
 
+    try:
+        extra_phones = customer_updates.clean({key: body.get('sender_' + key) for key in ('phone_home', 'phone_cell')})
+    except ValueError as exc:
+        return JSONResponse({'error': str(exc)}, 400)
+    sender_text = "\n".join([sender_text or '', *[label + ': ' + extra_phones[key]
+        for key, label in (('phone_home', 'Home'), ('phone_cell', 'Cell')) if extra_phones[key]]]).strip() or None
     grand = float(priced.total)
     status0 = (st.get("statuses") or STATUSES_DEFAULT).split("|")[0].strip()
 
@@ -2135,6 +2169,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         "card_message": body.get("card_message"),
         "sender_lines": jdump(body.get("sender_lines")),
         "sender_email": sender_email, "sender_text": sender_text,
+        "sender_phone_home": extra_phones["phone_home"], "sender_phone_cell": extra_phones["phone_cell"],
         "recipient_lines": None if omit_recipient else jdump(body.get("recipient_lines")),
         "recipient_email": None if omit_recipient else customer_email.without_placeholder(body.get("recipient_email")),
         "recipient_text": None if omit_recipient else body.get("recipient_text"),
@@ -2159,9 +2194,11 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
              float(line.quantity), float(line.price), float(line.subtotal), float(line.tax),
              float(line.discount), float(line.total), money(item.get("catalog_price")), "clone"))
     if recorded_payment is not None:
-        con.execute("INSERT INTO payments(entity_id,method,amount,raw,note,source,collection_location_id,register_id,check_number) VALUES (?,?,?,?,?,'clone',?,?,?)",
+        payment_row = con.execute("INSERT INTO payments(entity_id,method,amount,raw,note,source,collection_location_id,register_id,check_number) VALUES (?,?,?,?,?,'clone',?,?,?)",
                     (eid, payment_method, recorded_payment,
                      payment.get("raw"), payment.get("note"), branch_id(), staff.CURRENT.get().register, check_number))
+    if recorded_payment is not None:
+        cash_tender.save(con, 'payments', payment_row.lastrowid, cash)
     if excess:
         store_credit.post(sys.modules[__name__], con, cid, excess, source_key=f"order:{eid}",
             reference=inc, entity_id=eid, method=payment_method, check_number=check_number)
@@ -2185,7 +2222,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     save_version(con, eid, staff.actor(), "create")
     con.execute("UPDATE seq SET next=next+1 WHERE name='entity_id'")
     con.execute("UPDATE seq SET next=next+1 WHERE name='increment_id'")
-    return {"ok": True, "entity_id": eid, "increment_id": inc, "grand_total": grand}
+    return {"ok": True, "entity_id": eid, "increment_id": inc, "grand_total": grand, **cash}
 
 
 @app.post("/api/order/{eid}/refund")
@@ -4213,7 +4250,7 @@ async def proposal_payments_list(pid: int, request: Request):
         return redir
     with closing(get_db()) as con:
         rows = [{**row, "method_label": payment_types.label(con, row["method"])} for row in con.execute(
-            "SELECT id, amount, method, paid_on, notes, kind, applied_to_total, check_number, "
+            "SELECT id, amount, method, paid_on, notes, kind, applied_to_total, check_number, cash_received_cents, cash_tender_cents, cash_change_cents, "
             "coalesce((SELECT cents FROM store_credit_entries WHERE source_key='proposal:'||proposal_payments.id),0)/100.0 AS store_credit_issued FROM proposal_payments "
             "WHERE proposal_id = ? ORDER BY id", (pid,))]
     return {"total": len(rows), "rows": rows}
@@ -4239,6 +4276,7 @@ async def proposal_payments_add(pid: int, request: Request):
         if method == store_credit.METHOD:
             raise ValueError("Apply store credit through Collect Account Payment on the customer account.")
         check_number = payment_types.check_number(body.get("check_number"), method)
+        cash = cash_tender.quote(method, financials.cents(amount), body.get('cash_received'))
         notes = proposal_contracts.text(body.get("notes"), "Payment notes", 4000) or None
         paid_on = proposal_contracts.text(body.get("paid_on"), "Payment date", 40)
         request_id = proposal_contracts.text(body.get("request_id"), "Payment request reference", 80) or None
@@ -4258,9 +4296,10 @@ async def proposal_payments_add(pid: int, request: Request):
                 store_credit.confirmed(body, issued)
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, 409)
-            if tuple(existing)[1:] != ((financials.cents(amount) - issued) / 100, method, paid_on or existing["paid_on"], notes, kind, check_number):
+            saved_cash, same_cash = cash_tender.replay(con, 'proposal_payments', existing['id'], method, financials.cents(amount), body.get('cash_received'))
+            if not same_cash or tuple(existing)[1:] != ((financials.cents(amount) - issued) / 100, method, paid_on or existing["paid_on"], notes, kind, check_number):
                 return JSONResponse({"error": "This payment reference has already been used."}, 409)
-            return {"ok": True, "id": existing["id"], "total_paid_amount": row["total_paid_amount"]}
+            return {"ok": True, "id": existing["id"], "total_paid_amount": row["total_paid_amount"], **saved_cash}
         try:
             payment_types.validate_tender(con, method)
         except ValueError as exc:
@@ -4296,6 +4335,7 @@ async def proposal_payments_add(pid: int, request: Request):
                VALUES (?,?,?,?,?,'clone',?,?,?,?,?)""",
             (pid, amount, method, paid_on or financials.date_text(posted_at, utc=True), notes,
              posted_at, kind, applies, request_id, check_number))
+        cash_tender.save(con, 'proposal_payments', cur.lastrowid, cash)
         if excess:
             store_credit.post(sys.modules[__name__], con, row["primary_customer_id"], excess,
                 source_key=f"proposal:{cur.lastrowid}", reference=f"Proposal {pid}", method=method, check_number=check_number)
@@ -4305,7 +4345,7 @@ async def proposal_payments_add(pid: int, request: Request):
         if applies:
             total_paid = ((financials.cents(total_paid) or 0) + financials.cents(amount)) / 100
             con.execute("UPDATE proposals SET total_paid_amount = ? WHERE entity_id = ?", (total_paid, pid))
-    return {"ok": True, "id": cur.lastrowid, "total_paid_amount": total_paid}
+    return {"ok": True, "id": cur.lastrowid, "total_paid_amount": total_paid, **cash}
 
 
 @app.put("/api/proposal/{pid}")

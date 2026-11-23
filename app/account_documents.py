@@ -178,7 +178,7 @@ class AccountDocuments:
         order = {**self.report.raw_orders[eid], "items": self.report.ledger.lines[eid], "financial": finance,
                  "billing_company": self.profile.get("company")}
         settings = pos.read_settings(self.report.db, branding=True, location=entry["selling_location_id"])
-        source = order_prints.render(order, settings, "invoice", paid_on=paid["paid_on"] if paid else None, email_copy=True)
+        source = order_prints.render(order, settings, "invoice", paid_on=paid["paid_on"] if paid else None, confirmed_paid=bool(paid), email_copy=True)
         return print_documents.printable_html(self.report.db, source)
 
     def ledger_html(self, pos, day, summary):
@@ -233,3 +233,26 @@ class AccountDocuments:
           <th class="number">Charges / refunds</th><th class="number">Payments / credits</th><th class="number">Invoice balance</th></tr></thead>
           <tbody>{table_rows}</tbody></table>'''
         return print_documents.printable_html(self.report.db, order_prints.document("Account ledger", "ledger", content))
+
+
+def confirmed_paid_invoice(report, eid):
+    key = report.accounts.order_accounts.get(eid)
+    if key:
+        return AccountDocuments(report, key, {eid}).paid_invoice(eid)
+    entry = report.ledger.entries.get(eid)
+    if (not entry or entry['kind'] != 'Invoice' or not entry['included'] or entry['flags']
+            or entry['invoice_total'] <= 0 or entry['due'] != 0 or entry['refund']):
+        return None
+    payments = list(report.db.execute("SELECT amount,paid_at,collection_location_id FROM payments WHERE entity_id=? AND source='clone' AND amount>0", (eid,)))
+    if sum(financials.cents(row['amount']) for row in payments) != entry['invoice_total']:
+        return None
+    dates = []
+    for row in payments:
+        stamp = row['paid_at'] or report.raw_orders[eid]['created_at']
+        try:
+            parsed = datetime.fromisoformat(str(stamp).replace('Z', '+00:00'))
+            zone = ZoneInfo(staff.location_time_zone(report.db, row['collection_location_id'] or entry['selling_location_id']))
+            dates.append((parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).astimezone(zone).date().isoformat())
+        except (ValueError, TypeError):
+            dates.append(None)
+    return {'invoice_reference': entry['increment_id'] or str(eid), 'paid_on':max(dates) if dates and all(dates) else None}

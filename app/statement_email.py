@@ -163,40 +163,47 @@ def document_options(report, key, rows):
 
 
 def prepare_document(pos, db, body, settings, relay, override):
-    kind = body["document"]
-    key = body.get("account_key")
-    eid = body.get("invoice_id")
-    if (kind not in ("ledger", "paid_invoice") or "account_keys" in body or "all_open" in body
-            or not isinstance(key, str) or not re.fullmatch(r"(?:customer:[0-9]+|guest:[a-f0-9]{24})", key)
-            or (kind == "paid_invoice" and type(eid) is not int)
-            or (kind == "ledger" and "invoice_id" in body)):
-        raise ValueError("Choose a customer account and a document to email.")
+    kind = body['document']
+    key, eid = body.get('account_key'), body.get('invoice_id')
+    ids = body.get('invoice_ids') if kind == 'paid_invoices' else [eid] if kind == 'paid_invoice' else []
+    if (kind not in ('ledger', 'paid_invoice', 'paid_invoices') or 'account_keys' in body or 'all_open' in body
+            or not isinstance(key, str) or not re.fullmatch(r'(?:customer:[0-9]+|guest:[a-f0-9]{24})', key)
+            or not isinstance(ids, list) or any(type(value) is not int or value <= 0 for value in ids)
+            or len(ids) != len(set(ids)) or len(ids) > 1000
+            or kind.startswith('paid_invoice') and not ids
+            or kind == 'ledger' and ('invoice_id' in body or 'invoice_ids' in body)
+            or kind == 'paid_invoice' and 'invoice_ids' in body
+            or kind == 'paid_invoices' and 'invoice_id' in body):
+        raise ValueError('Choose a customer account and a document to email.')
     report = receivables.Receivables(db, financials.OrderLedger(db))
     if key not in report.accounts.profiles:
-        raise ValueError("Customer account not found.")
+        raise ValueError('Customer account not found.')
     profile = report.accounts.profiles[key]
     summary, _ = report.customer_summary(key)
     addressing = single_recipient(report.accounts, key, email_counts(report.accounts), override)
-    documents = account_documents.AccountDocuments(report, key, {eid} if kind == "paid_invoice" else None)
-    paid = documents.paid_invoice(eid) if kind == "paid_invoice" else None
-    if kind == "paid_invoice" and not paid:
-        raise ValueError("This invoice is not a confirmed paid invoice for this account.")
-    contact = {"account_key": key, "name": profile.get("name") or "Customer", **addressing,
-               "open_balance": financials.cents(summary["open_balance"]),
-               **(paid or {})}
+    documents = account_documents.AccountDocuments(report, key, set(ids) if ids else None)
+    paid = [documents.paid_invoice(value) for value in ids]
+    if ids and not all(paid):
+        raise ValueError('This invoice is not a confirmed paid invoice for this account.')
+    invoice_info = ({'invoice_reference': ', '.join(value['invoice_reference'] for value in paid),
+                     'paid_on': max(value['paid_on'] for value in paid) if all(value['paid_on'] for value in paid) else None}
+                    if paid else {})
+    contact = {'account_key':key, 'name':profile.get('name') or 'Customer', **addressing,
+               'open_balance':financials.cents(summary['open_balance']), **invoice_info}
     messages = []
-    if not contact["reason"]:
+    if not contact['reason']:
         if paid:
-            message, shop = customer_message(settings, relay, contact, "paid invoice")
-            source = documents.invoice_html(pos, eid, paid)
-            print_documents.set_email_document(message, source, f"invoice-{eid}.pdf")
+            message, _ = customer_message(settings, relay, contact, 'paid invoices' if len(ids) > 1 else 'paid invoice')
+            sources = [(documents.invoice_html(pos, value, proof), f'invoice-{value}.pdf') for value, proof in zip(ids, paid)]
+            print_documents.set_email_document(message, *sources[0], additional_documents=sources[1:],
+                additional_label='paid invoice copies stamped with their payment dates')
         else:
-            message, shop = customer_message(settings, relay, contact, "account ledger")
+            message, _ = customer_message(settings, relay, contact, 'account ledger')
             day = datetime.now(financials.SHOP_TIME).date().isoformat()
             source = documents.ledger_html(pos, day, summary)
-            print_documents.set_email_document(message, source, "ledger-" + key.replace(":", "-") + ".pdf")
+            print_documents.set_email_document(message, source, 'ledger-' + key.replace(':', '-') + '.pdf')
         messages.append((contact, message))
-    return [contact], messages, [kind, key, eid]
+    return [contact], messages, [kind, key, ids if kind == 'paid_invoices' else eid]
 
 
 def prepare(pos, db, body, settings, relay):
