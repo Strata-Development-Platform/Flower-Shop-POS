@@ -1,10 +1,10 @@
 """Create and upgrade POS tables shared by the installer and application."""
 if __package__:
-    from . import (address_shortcuts, customer_duplicates, customer_email, delivery_log, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake,
+    from . import (address_shortcuts, customer_duplicates, customer_email, delivery_log, imported_payments, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake,
                    order_refunds, payment_types, proposal_contracts, proposal_images, staff,
                    statement_email, terminal_print_queue, timeclock, wire_out)
 else:
-    import address_shortcuts, customer_duplicates, customer_email, delivery_log, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake
+    import address_shortcuts, customer_duplicates, customer_email, delivery_log, imported_payments, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake
     import order_refunds, payment_types, proposal_contracts, proposal_images, staff
     import statement_email, terminal_print_queue, timeclock, wire_out
 
@@ -128,6 +128,7 @@ def initialize(con):
     con.execute("CREATE INDEX IF NOT EXISTS idx_catalog_name_sku ON catalog(name COLLATE NOCASE, sku)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_invoice_collections_order ON invoice_collections(entity_id)")
     con.execute("CREATE INDEX IF NOT EXISTS idx_invoice_adjustments_order ON invoice_adjustments(entity_id)")
+    imported_payments.index_activity(con)
     order_refunds.migrate(con)
     order_intake.migrate(con)
     order_designers.migrate(con)

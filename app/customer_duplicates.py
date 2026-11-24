@@ -103,7 +103,7 @@ def pair_evidence(left, right):
     return sorted(evidence), score
 
 
-def candidates(db, term='', page=1):
+def candidates(db, term='', page=1, page_size=50):
     accounts = customer_accounts.Accounts(db)
     profiles = accounts.profiles
     indexes = defaultdict(set)
@@ -137,7 +137,9 @@ def candidates(db, term='', page=1):
                      'reasons':reasons, 'score':score,
                      'confidence':'Strong match' if score >= 65 else 'Possible match'})
     rows.sort(key=lambda row:(-row['score'],normalized(row['primary']['name']),row['primary']['customer_id'],row['duplicate']['customer_id']))
-    return {'rows':rows[(page-1)*25:page*25], 'total':len(rows), 'page':page, 'page_size':25}
+    size = max(1, len(rows)) if page_size == 'all' else page_size
+    page = min(page, max(1, (len(rows) + size - 1) // size))
+    return {'rows':rows[(page-1)*size:page*size], 'total':len(rows), 'page':page, 'page_size':size}
 
 
 def field_value(profile, key):
@@ -148,10 +150,14 @@ def field_value(profile, key):
 
 
 def ids_from(body):
-    values = body.get('primary_id'), body.get('duplicate_id')
-    if any(type(value) is not int or value <= 0 for value in values) or values[0] == values[1]:
-        raise ValueError('Choose two different registered customer accounts.')
-    return values
+    primary = body.get('primary_id')
+    duplicates = body.get('duplicate_ids', [body.get('duplicate_id')])
+    if (type(primary) is not int or primary <= 0 or not isinstance(duplicates, list)
+            or not 1 <= len(duplicates) <= 249
+            or any(type(cid) is not int or cid <= 0 for cid in duplicates)
+            or len(set(duplicates)) != len(duplicates) or primary in duplicates):
+        raise ValueError('Choose a main account and up to 249 different duplicate accounts.')
+    return primary, duplicates
 
 
 def summary(db, report, cid):
@@ -167,7 +173,7 @@ def summary(db, report, cid):
             'proposal_count':len(proposals), 'profile_count':len(members)}
 
 
-def merge_contacts(pos, db, primary, duplicate, profiles, choices):
+def merge_contacts(pos, db, primary, duplicates, profiles, choices):
     selected = {key:next(profile for profile in profiles if profile['customer_id'] == source) for key,source in choices.items()}
     updates = {key:profile.get(key) for key,profile in selected.items() if key not in ('billing_address','shipping_address')}
     billing = selected['billing_address']
@@ -180,18 +186,20 @@ def merge_contacts(pos, db, primary, duplicate, profiles, choices):
     if changes:
         db.execute('INSERT INTO customer_contact_versions(customer_id,profile,created_at) VALUES(?,?,?)', (primary,json.dumps(previous),pos.now_iso()))
         db.execute('UPDATE customers SET '+','.join(key+'=?' for key in changes)+' WHERE customer_id=?',(*changes.values(),primary))
-    customer_accounts.merge(db,primary,duplicate)
+    for duplicate in duplicates:
+        customer_accounts.merge(db,primary,duplicate)
 
 
-def preview(pos, db, body):
-    primary, duplicate = ids_from(body)
+def preview(pos, db, body, *, ledger=None):
+    primary, duplicates = ids_from(body)
+    roots = [primary, *duplicates]
     aliases = customer_accounts.links(db)
-    if primary in aliases or duplicate in aliases:
+    if any(cid in aliases for cid in roots):
         raise StaleMerge('These accounts have already been linked. Refresh the duplicate search.')
     raw = {row['customer_id']:dict(row) for row in db.execute('SELECT * FROM customers')}
-    if primary not in raw or duplicate not in raw: raise ValueError('Customer account not found.')
-    members = [cid for cid in raw if aliases.get(cid,cid) in (primary,duplicate)]
-    members.sort(key=lambda cid:(cid != primary,cid != duplicate,cid))
+    if any(cid not in raw for cid in roots): raise ValueError('Customer account not found.')
+    members = [cid for cid in raw if aliases.get(cid,cid) in roots]
+    members.sort(key=lambda cid:(cid != primary,cid not in duplicates,cid))
     profiles = [raw[cid] for cid in members]
     requested = body.get('choices', {})
     if not isinstance(requested,dict) or set(requested)-set(FIELDS) or any(type(value) is not int or value not in members for value in requested.values()):
@@ -205,16 +213,16 @@ def preview(pos, db, body):
     fields = [{'key':key,'label':label,'source_id':choices[key],
                'values':[{'customer_id':row['customer_id'],'value':field_value(row,key)} for row in profiles],
                'conflict':len({normalized(field_value(row,key)) for row in profiles if field_value(row,key)})>1} for key,label in FIELDS.items()]
-    ledger = financials.OrderLedger(db)
+    ledger = financials.OrderLedger(db) if ledger is None else ledger
     before = receivables.Receivables(db,ledger)
-    summaries = [summary(db,before,cid) for cid in (primary,duplicate)]
+    summaries = [summary(db,before,cid) for cid in roots]
     expected = {key:sum(row[key] for row in summaries) for key in summaries[0]}
     addresses = [dict(row) for row in db.execute("SELECT * FROM addresses WHERE owner_kind='customer' AND owner_id IN (SELECT CAST(value AS TEXT) FROM json_each(?)) ORDER BY id", (json.dumps(members),))]
-    expected_orders = {eid:customer_accounts.account_key(primary) if key == customer_accounts.account_key(duplicate) else key
+    expected_orders = {eid:customer_accounts.account_key(primary) if key in {customer_accounts.account_key(cid) for cid in duplicates} else key
                        for eid,key in before.accounts.order_accounts.items()}
     db.execute('SAVEPOINT customer_merge_preview')
     try:
-        merge_contacts(pos,db,primary,duplicate,profiles,choices)
+        merge_contacts(pos,db,primary,duplicates,profiles,choices)
         after = receivables.Receivables(db,ledger)
         combined = summary(db,after,primary)
         changed_orders = sorted(eid for eid in expected_orders.keys() | after.accounts.order_accounts.keys()
@@ -225,13 +233,13 @@ def preview(pos, db, body):
     blockers = []
     if expected != combined: blockers.append('The combined balances or record counts do not match. Review the accounts before merging.')
     if changed_orders: blockers.append('This merge would also reassign guest or unrelated orders. Link and review those orders before merging.')
-    ids = [row['entity_id'] for key in (customer_accounts.account_key(primary),customer_accounts.account_key(duplicate)) for row in before.accounts.orders[key]]
+    ids = [row['entity_id'] for key in map(customer_accounts.account_key, roots) for row in before.accounts.orders[key]]
     evidence = {}
     for table in ('orders','payments','invoice_collections','invoice_adjustments'):
         column = 'entity_id'
         evidence[table] = [dict(row) for row in db.execute(f'SELECT * FROM {table} WHERE {column} IN (SELECT value FROM json_each(?)) ORDER BY rowid',(json.dumps(ids),))]
-    evidence['credit'] = [store_credit.history(db,cid) for cid in (primary,duplicate)]
-    result = {'primary_id':primary, 'duplicate_id':duplicate, 'profiles':profiles, 'fields':fields, 'choices':choices,
+    evidence['credit'] = [store_credit.history(db,cid) for cid in roots]
+    result = {'primary_id':primary, 'duplicate_id':duplicates[0], 'duplicate_ids':duplicates, 'profiles':profiles, 'fields':fields, 'choices':choices,
               'before':summaries, 'combined':combined, 'expected':expected, 'blockers':blockers,
               'additional_order_ids':changed_orders[:50], 'addresses':addresses}
     material = json.dumps([result,aliases,evidence,expected_orders],sort_keys=True,default=str)
@@ -239,8 +247,7 @@ def preview(pos, db, body):
     return result
 
 
-def merge(pos, db, body):
-    primary, duplicate = ids_from(body)
+def previous_merge(pos, db, body):
     key = body.get('request_key')
     if not isinstance(key,str) or not re.fullmatch(r'[a-f0-9]{32}',key) or body.get('confirmed') is not True:
         raise ValueError('Review and confirm the merge with a unique request reference.')
@@ -250,20 +257,78 @@ def merge(pos, db, body):
     if previous:
         if previous['payload_hash'] != payload or previous['staff_id'] != actor:
             raise StaleMerge('This merge reference has already been used.')
-        return {**json.loads(previous['result']), 'replayed':True}
+        return payload, {**json.loads(previous['result']), 'replayed':True}
+    return payload, None
+
+
+def apply_review(pos, db, review, request_key, payload, result):
+    primary, duplicates = review['primary_id'], review['duplicate_ids']
+    merge_contacts(pos,db,primary,duplicates,review['profiles'],review['choices'])
+    snapshot = {'profiles':review['profiles'],'addresses':review['addresses'],'choices':review['choices'],
+                'before':review['before'],'combined':review['combined']}
+    for index, duplicate in enumerate(duplicates):
+        key = request_key if index == 0 else sha256(f'{request_key}:{index}'.encode()).hexdigest()[:32]
+        saved = db.execute('INSERT INTO customer_merge_history(request_key,payload_hash,primary_customer_id,duplicate_customer_id,staff_id,created_at,snapshot,result) VALUES(?,?,?,?,?,?,?,?)',
+                   (key,payload,primary,duplicate,pos.staff.CURRENT.get().id,pos.now_iso(),json.dumps(snapshot),json.dumps(result)))
+        pos.audit(db,'customer_account_links',duplicate,'primary_customer_id',None,primary)
+        pos.audit(db,'customer_merge_history',saved.lastrowid,'reviewed_merge',None,json.dumps(result))
+
+
+def merge(pos, db, body):
+    ids_from(body)
+    payload, previous = previous_merge(pos, db, body)
+    if previous: return previous
     review = preview(pos,db,body)
     if not isinstance(body.get('digest'),str) or not hmac.compare_digest(body['digest'],review['digest']):
         raise StaleMerge('Customer accounts or balances changed. Review the merge again.')
     if review['blockers']: raise StaleMerge(' '.join(review['blockers']))
-    merge_contacts(pos,db,primary,duplicate,review['profiles'],review['choices'])
-    result = {'ok':True,'account_key':customer_accounts.account_key(primary),'primary_id':primary,
-              'duplicate_id':duplicate,'combined':review['combined']}
-    snapshot = {'profiles':review['profiles'],'addresses':review['addresses'],'choices':review['choices'],
-                'before':review['before'],'combined':review['combined']}
-    saved = db.execute('INSERT INTO customer_merge_history(request_key,payload_hash,primary_customer_id,duplicate_customer_id,staff_id,created_at,snapshot,result) VALUES(?,?,?,?,?,?,?,?)',
-               (key,payload,primary,duplicate,actor,pos.now_iso(),json.dumps(snapshot),json.dumps(result)))
-    pos.audit(db,'customer_account_links',duplicate,'primary_customer_id',None,primary)
-    pos.audit(db,'customer_merge_history',saved.lastrowid,'reviewed_merge',None,json.dumps(result))
+    result = {'ok':True,'account_key':customer_accounts.account_key(review['primary_id']),
+              'primary_id':review['primary_id'], 'duplicate_id':review['duplicate_id'],
+              'duplicate_ids':review['duplicate_ids'],'combined':review['combined']}
+    apply_review(pos,db,review,body['request_key'],payload,result)
+    return result
+
+
+def batch_preview(pos, db, body):
+    groups = body.get('groups')
+    if not isinstance(groups,list) or not 1 <= len(groups) <= 250 or any(not isinstance(group,dict) for group in groups):
+        raise ValueError('Select between 1 and 250 duplicate groups.')
+    seen = set()
+    for group in groups:
+        primary, duplicates = ids_from(group)
+        ids = {primary, *duplicates}
+        if seen & ids: raise ValueError('Each account can belong to only one selected merge group.')
+        seen.update(ids)
+    ledger = financials.OrderLedger(db)
+    reviews = []
+    db.execute('SAVEPOINT customer_batch_preview')
+    try:
+        for group in groups:
+            review = preview(pos,db,group,ledger=ledger)
+            reviews.append(review)
+            if not review['blockers']:
+                merge_contacts(pos,db,review['primary_id'],review['duplicate_ids'],review['profiles'],review['choices'])
+    finally:
+        db.execute('ROLLBACK TO customer_batch_preview')
+        db.execute('RELEASE customer_batch_preview')
+    digest = hmac.new(pos.SECRET,json.dumps(reviews,sort_keys=True,default=str).encode(),sha256).hexdigest()
+    return {'groups':reviews,'digest':digest,'blocked':any(review['blockers'] for review in reviews),
+            'merge_count':sum(len(review['duplicate_ids']) for review in reviews)}
+
+
+def batch_merge(pos, db, body):
+    payload, previous = previous_merge(pos,db,body)
+    if previous: return previous
+    review = batch_preview(pos,db,body)
+    if not isinstance(body.get('digest'),str) or not hmac.compare_digest(body['digest'],review['digest']):
+        raise StaleMerge('Customer accounts or balances changed. Review the selected merges again.')
+    if review['blocked']: raise StaleMerge('A selected group needs review. No accounts have been merged.')
+    result = {'ok':True,'merge_count':review['merge_count'],'groups':[
+        {'account_key':customer_accounts.account_key(group['primary_id']),'primary_id':group['primary_id'],
+         'duplicate_ids':group['duplicate_ids'],'combined':group['combined']} for group in review['groups']]}
+    for index, group in enumerate(review['groups']):
+        key = body['request_key'] if index == 0 else sha256(f"{body['request_key']}:group:{index}".encode()).hexdigest()[:32]
+        apply_review(pos,db,group,key,payload,result)
     return result
 
 
@@ -283,24 +348,28 @@ def install(pos):
         try:
             page = max(1,int(request.query_params.get('page','1')))
             term = request.query_params.get('q','').strip()[:254]
+            size = request.query_params.get('page_size','50')
+            size = 'all' if size == 'all' else int(size)
+            if size != 'all' and size not in (25,50,100,250): raise ValueError()
         except ValueError: return JSONResponse({'error':'Choose a valid page.'},400)
         def load():
             with closing(pos.get_db()) as db, db:
                 db.execute('BEGIN')
-                return candidates(db,term,page)
+                return candidates(db,term,page,size)
         return await run_in_threadpool(load)
 
     @pos.app.post('/api/admin/customer-duplicates/{operation}')
     async def customer_duplicate_action(operation: str, request: Request):
         if denied := await pos.guard(request): return denied
         body = await json_object(request,STANDARD_JSON_LIMIT)
-        if operation not in ('preview','merge'): return JSONResponse({'error':'Unknown merge action.'},404)
+        if operation not in ('preview','merge','batch-preview','batch-merge'): return JSONResponse({'error':'Unknown merge action.'},404)
         def process():
             with closing(pos.get_rw()) as db:
                 db.execute('BEGIN IMMEDIATE')
                 try:
-                    result = preview(pos,db,body) if operation == 'preview' else merge(pos,db,body)
-                    if operation == 'merge': db.commit()
+                    handler = {'preview':preview,'merge':merge,'batch-preview':batch_preview,'batch-merge':batch_merge}[operation]
+                    result = handler(pos,db,body)
+                    if operation in ('merge','batch-merge'): db.commit()
                     return result
                 except StaleMerge as exc: return JSONResponse({'error':str(exc)},409)
                 except ValueError as exc: return JSONResponse({'error':str(exc)},400)

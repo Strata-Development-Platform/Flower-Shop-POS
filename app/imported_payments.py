@@ -37,6 +37,13 @@ def report_exists(db):
     ).fetchone() is not None
 
 
+def index_activity(db):
+    """Index customer history and receipt evidence without changing imported rows."""
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='imported_payment_activity'").fetchone():
+        db.execute("CREATE INDEX IF NOT EXISTS idx_imported_payment_order_date ON imported_payment_activity(entity_id,payment_date DESC,id DESC)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_imported_payment_source ON imported_payment_activity(source_key)")
+
+
 def save_snapshot(db, ledger, rows, start, end, digest):
     events = []
     stats = Counter()
@@ -77,6 +84,7 @@ def save_snapshot(db, ledger, rows, start, end, digest):
         amount_cents INTEGER NOT NULL, order_reference TEXT NOT NULL, entity_id INTEGER REFERENCES orders(entity_id),
         method TEXT NOT NULL, raw TEXT NOT NULL, requires_review INTEGER NOT NULL
     )""")
+    index_activity(db)
     previous = db.execute("SELECT * FROM imported_payment_snapshot WHERE id=1").fetchone()
     if previous and (start > previous["from_day"] or end < previous["through_day"]):
         raise ValueError("Use the same or a wider payment report date range than the last import.")

@@ -8,7 +8,7 @@ import unittest
 from zipfile import ZipFile
 
 import test_locations
-from app import backup_restore, customer_duplicates, db_schema
+from app import backup_restore, customer_duplicates, customer_accounts, db_schema
 
 
 class CustomerDuplicatesTest(unittest.TestCase):
@@ -37,6 +37,81 @@ class CustomerDuplicatesTest(unittest.TestCase):
         with closing(self.main.get_db()) as db:
             return {table:[dict(row) for row in db.execute(f'SELECT * FROM {table} ORDER BY rowid')] for table in
                     ('orders','payments','invoice_collections','invoice_adjustments','store_credit_entries','proposal_payments')}
+
+    def batch_preview(self, groups):
+        return self.pos.post(self.owner,self.endpoint+'/batch-preview',{'groups':groups})
+
+    def test_bulk_merge_preserves_separate_groups_all_balances_and_idempotent_retry(self):
+        ids=[self.account({'name':name,'email':f'person{i}@example.test'})[0] for i,name in enumerate(
+            ('Alpha One','Alpha Two','Alpha Three','Beta One','Beta Two'))]
+        groups=[{'primary_id':ids[0],'duplicate_ids':ids[1:3],'choices':{'name':ids[2]}},
+                {'primary_id':ids[4],'duplicate_ids':[ids[3]],'choices':{}}]
+        original=self.source_rows()
+        review=self.batch_preview(groups)
+        self.assertFalse(review['blocked'])
+        self.assertEqual(review['merge_count'],3)
+        self.assertEqual([group['combined']['open_balance_cents'] for group in review['groups']],[3210,2140])
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(customer_accounts.links(db),{})
+            self.assertEqual(db.execute('SELECT count(*) FROM customer_merge_history').fetchone()[0],0)
+        body={'groups':groups,'digest':review['digest'],'confirmed':True,'request_key':uuid4().hex}
+        result=self.pos.post(self.owner,self.endpoint+'/batch-merge',body)
+        self.assertEqual(result['merge_count'],3)
+        self.assertEqual(original,self.source_rows())
+        self.assertTrue(self.pos.post(self.owner,self.endpoint+'/batch-merge',body)['replayed'])
+        self.assertEqual(self.pos.get(self.owner,f'/api/customer/{ids[2]}')['customer_id'],ids[0])
+        self.assertEqual(self.pos.get(self.owner,f'/api/customer/{ids[3]}')['customer_id'],ids[4])
+        self.assertEqual(self.pos.get(self.owner,f'/api/customer/{ids[0]}')['name'],'Alpha Three')
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM customer_merge_history').fetchone()[0],3)
+
+    def test_bulk_merge_rejects_changed_balances_and_rolls_back_entire_selection(self):
+        pairs=[self.account({'name':f'Account {i}'}) for i in range(4)]
+        groups=[{'primary_id':pairs[i][0],'duplicate_ids':[pairs[i+1][0]]} for i in (0,2)]
+        review=self.batch_preview(groups)
+        self.pos.post(self.owner,f'/api/collections/{pairs[-1][1]}',{'method':'cash','amount':'1','request_key':uuid4().hex})
+        body={'groups':groups,'digest':review['digest'],'confirmed':True,'request_key':uuid4().hex}
+        self.pos.post(self.owner,self.endpoint+'/batch-merge',body,409)
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(customer_accounts.links(db),{})
+            self.assertEqual(db.execute('SELECT count(*) FROM customer_merge_history').fetchone()[0],0)
+        # A later group failure cannot leave earlier groups linked.
+        invalid=[groups[0],{'primary_id':pairs[2][0],'duplicate_ids':[999999]}]
+        self.pos.post(self.owner,self.endpoint+'/batch-preview',{'groups':invalid},400)
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(customer_accounts.links(db),{})
+
+    def test_bulk_validation_blockers_and_nonadmins_never_merge_any_accounts(self):
+        ids=[self.account({'name':f'Person {i}','email':'shared@example.test' if i>1 else ''})[0] for i in range(4)]
+        self.pos.post(self.owner,'/api/orders',{'payment_method':'cash','customer_name':'Guest',
+            'customer_email':'shared@example.test','items':[{'name':'Flowers','price':'5'}]})
+        groups=[{'primary_id':ids[i],'duplicate_ids':[ids[i+1]]} for i in (0,2)]
+        review=self.batch_preview(groups)
+        self.assertTrue(review['blocked'])
+        self.pos.post(self.owner,self.endpoint+'/batch-merge',{'groups':groups,'digest':review['digest'],
+            'confirmed':True,'request_key':uuid4().hex},409)
+        self.pos.post(self.owner,self.endpoint+'/batch-preview',{'groups':[groups[0],groups[0]]},400)
+        for duplicates in ([],[ids[0]],[ids[1],ids[1]],[True],'all'):
+            self.pos.post(self.owner,self.endpoint+'/preview',{'primary_id':ids[0],'duplicate_ids':duplicates},400)
+        client,_,_=self.pos.add_staff('bulk-sales',[(1,'sales')])
+        for operation in ('batch-preview','batch-merge'):
+            self.pos.post(client,self.endpoint+'/'+operation,{'groups':groups},403)
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(customer_accounts.links(db),{})
+
+    def test_larger_pages_and_all_matching_pairs_are_available(self):
+        with closing(self.main.get_rw()) as db,db:
+            db.executemany('INSERT INTO customers(customer_id,name,phone) VALUES(?,?,?)',
+                [(i+100,'Duplicate Person','8035550100') for i in range(12)])
+        default=self.pos.get(self.owner,self.endpoint)
+        self.assertEqual((len(default['rows']),default['total'],default['page_size']),(50,66,50))
+        page=self.pos.get(self.owner,self.endpoint+'?page_size=25&page=2')
+        self.assertEqual((len(page['rows']),page['page']),(25,2))
+        for size in ('100','250','all'):
+            rows=self.pos.get(self.owner,self.endpoint+'?page_size='+size)
+            self.assertEqual(len(rows['rows']),66)
+        self.pos.get(self.owner,self.endpoint+'?page_size=bad',400)
+        self.pos.get(self.owner,self.endpoint+'?page_size=999999',400)
 
     def test_normalized_names_home_cell_phones_and_addresses_find_candidates_but_separate_units_do_not(self):
         profiles=[{'name':'Jordan Éxample','phone_cell':'+1 (803) 555-0123','street':'12 Main Street\nSuite 4','city':'Orangeburg','state':'SC','zip':'29115-1234'},

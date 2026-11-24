@@ -1477,6 +1477,8 @@ class LocationTest(unittest.TestCase):
         customer_id = self.get(self.owner, f"/api/order/{entity_id}")["customer_id"]
         route = "/api/customers?q="
         contacts = "/api/customers/search?q="
+        # Ticket opening now warms the same account cache; explicitly test a cold directory.
+        self.main.CUSTOMER_DIRECTORY.close()
         ledger = self.main.financials.OrderLedger
         with patch.object(self.main.financials, "OrderLedger", wraps=ledger) as build:
             self.assertEqual(self.get(self.owner, contacts + "first")[0]["customer_id"], customer_id)
