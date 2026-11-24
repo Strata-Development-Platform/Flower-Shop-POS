@@ -1,6 +1,6 @@
 # Order removal, refunds and House Account reversals
 
-Status: planning only. No application behavior, balances or historical records are changed by this document.
+Status: implementation specification. The product implements guided removal for verified native orders with original-tender refunds, explicit House Account reversals and restored redeemed store credit. Imported/provider-paid evidence, cross-branch payments, write-offs and unresolved linked late fees remain blocked for Accounting review. Processor refunds are completed externally and recorded with references; no automatic processor refund calls are included.
 
 Reviewed against product main `6acbad7a8acfcbed95aae6e09eecfd0f2ffc99be` on November 24, 2026.
 

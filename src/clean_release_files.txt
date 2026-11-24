@@ -36,6 +36,7 @@ app/order_payment_type.py
 app/order_pricing.py
 app/order_prints.py
 app/order_refunds.py
+app/order_removal.py
 app/order_ticket.py
 app/payment_type_report.py
 app/payment_details.py
@@ -102,6 +103,7 @@ app/static/staff.js
 app/static/terminal-print.js
 app/static/timeclock.js
 app/static/wire-out.js
+app/static/order-removal.js
 app/static/workspaces.js
 app/store_credit.py
 app/vendor_billing.py
@@ -121,6 +123,7 @@ app/wire_ledger.py
 app/wire_out.py
 docs/clean-install.md
 docs/features.md
+docs/order-removal-refund-plan.md
 docs/login-themes.md
 docs/fsn-capabilities.md
 docs/payroll.md

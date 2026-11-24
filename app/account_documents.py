@@ -51,7 +51,7 @@ class AccountDocuments:
             import store_credit
         self.credit_history = store_credit.history(report.db, self.profile.get("customer_id"))
         self.entries = {entry["entity_id"]: entry for entry in report.accounts.orders.get(key, ())
-                        if entry["included"] and entry["kind"] in {"Invoice", "Account payment", "Credit", "Balance forward"}
+                        if not entry.get('order_reversal') and entry["included"] and entry["kind"] in {"Invoice", "Account payment", "Credit", "Balance forward"}
                         and (entity_ids is None or entry["entity_id"] in entity_ids)}
         self.invoices = {eid: invoice for eid in self.entries if (invoice := report.invoice(eid))}
         self.activity = defaultdict(list)
@@ -85,6 +85,9 @@ class AccountDocuments:
         for event in imports.account_events(db, list(self.entries)):
             if not event["review"]:
                 self.imported[event["entity_id"]].append(event)
+        for eid, reversal in report.ledger.reversals.items():
+            if eid in self.entries:
+                self.activity[eid].append((reversal['business_date'],reversal['record_type'],'',-reversal['invoice_total']))
 
     def local_day(self, stamp, location):
         if location not in self.zones:
@@ -126,7 +129,7 @@ class AccountDocuments:
 
     def paid_invoice(self, eid):
         entry = self.entries.get(eid)
-        if not entry or entry["kind"] != "Invoice" or entry["invoice_total"] <= 0:
+        if not entry or entry.get('removed') or entry["kind"] != "Invoice" or entry["invoice_total"] <= 0:
             return None
         invoice = self.invoices.get(eid)
         due = invoice["open_balance"] if invoice else entry["due"]
@@ -240,7 +243,7 @@ def confirmed_paid_invoice(report, eid):
     if key:
         return AccountDocuments(report, key, {eid}).paid_invoice(eid)
     entry = report.ledger.entries.get(eid)
-    if (not entry or entry['kind'] != 'Invoice' or not entry['included'] or entry['flags']
+    if (not entry or entry.get('removed') or entry['kind'] != 'Invoice' or not entry['included'] or entry['flags']
             or entry['invoice_total'] <= 0 or entry['due'] != 0 or entry['refund']):
         return None
     payments = list(report.db.execute("SELECT amount,paid_at,collection_location_id FROM payments WHERE entity_id=? AND source='clone' AND amount>0", (eid,)))

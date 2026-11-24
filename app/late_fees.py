@@ -113,7 +113,7 @@ def assess(pos, *, as_of=None, force=False):
         fees = {row['fee_entity_id'] for row in db.execute('SELECT fee_entity_id FROM late_fee_assessments')}
         last = dict(db.execute('SELECT parent_entity_id,max(assessed_on) FROM late_fee_assessments GROUP BY parent_entity_id'))
         invoices = [report.invoice(eid) for eid in report.ledger.entries if eid not in fees and report.raw_orders[eid].get('order_type') != TYPE]
-        invoices = [row for row in invoices if row and row['open_balance'] is not None and row['account_key']]
+        invoices = [row for row in invoices if row and not row.get('removal_pending') and row['open_balance'] is not None and row['account_key']]
         credits = defaultdict(int)
         for row in invoices:
             if row['open_balance'] < 0:

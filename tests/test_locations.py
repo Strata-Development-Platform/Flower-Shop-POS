@@ -2372,15 +2372,15 @@ class LocationTest(unittest.TestCase):
             self.assertIsNotNone(db.execute("SELECT 1 FROM delivery_log_proof WHERE entity_id=?", (eid,)).fetchone())
             self.assertEqual(list(db.execute("PRAGMA foreign_key_check")), [])
 
-    def test_admin_deleting_unpaid_archive_order_records_source_tombstone(self):
+    def test_admin_cannot_bypass_review_by_deleting_unpaid_archive_order(self):
         with self.main.get_rw() as db:
             db.execute("CREATE TABLE imported_order_ids(source_id INTEGER PRIMARY KEY, entity_id INTEGER REFERENCES orders(entity_id))")
             db.execute("INSERT INTO imported_order_ids VALUES (8,1)")
             db.execute("DELETE FROM payments WHERE entity_id=1")
-        self.assertEqual(self.owner.request("DELETE", "/api/order/1", json={"confirmed": True}).status_code, 200)
-        self.assertEqual(self.owner.get("/print/1/ticket").status_code, 404)
+        self.assertEqual(self.owner.request("DELETE", "/api/order/1", json={"confirmed": True}).status_code, 409)
         with self.main.get_rw() as db:
-            self.assertEqual(self.main.order_numbers.deleted_archived_ids(db), {8})
+            self.assertEqual(db.execute('SELECT entity_id FROM orders WHERE entity_id=1').fetchone()[0],1)
+            self.assertEqual(self.main.order_numbers.deleted_archived_ids(db), set())
             self.assertEqual(list(db.execute("PRAGMA foreign_key_check")), [])
 
     def test_house_account_order_and_report_use_verified_statement_balance(self):

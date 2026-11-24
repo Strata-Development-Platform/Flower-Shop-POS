@@ -83,10 +83,11 @@ def ensure_gallery_images(con):
 
 def initialize(con):
     if __package__:
-        from . import store_credit, vendor_billing
+        from . import store_credit, vendor_billing, order_removal
     else:
         import store_credit
         import vendor_billing
+        import order_removal
     con.execute(proposal_contracts.SCHEMA.read_text())
     con.execute(address_shortcuts.SCHEMA)
     proposal_images.migrate(con)
@@ -130,6 +131,7 @@ def initialize(con):
     con.execute("CREATE INDEX IF NOT EXISTS idx_invoice_adjustments_order ON invoice_adjustments(entity_id)")
     imported_payments.index_activity(con)
     order_refunds.migrate(con)
+    order_removal.migrate(con)
     order_intake.migrate(con)
     order_designers.migrate(con)
     con.execute(payment_types.SCHEMA)

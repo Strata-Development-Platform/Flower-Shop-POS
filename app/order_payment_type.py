@@ -73,6 +73,8 @@ def correct(pos, eid, body):
         return JSONResponse({"error": "Choose whether payment has been received."}, 400)
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        if pos.order_removal.pending(db,eid):
+            return JSONResponse({'error':'Complete or cancel the pending removal before changing billing.'},409)
         order, payments, view = snapshot(db, eid)
         if view["blocked"]:
             return JSONResponse({"error": view["blocked"]}, 409)
@@ -104,6 +106,13 @@ def correct(pos, eid, body):
         label = payment_types.label(db, method)
         due = order["house_account_due_date"]
         if method == payment_types.HOUSE:
+            relay=pos.wire_out.row_for(db,eid)
+            if relay and relay['state']!='sent':
+                try:
+                    pos.wire_out.require_house_confirmation(db,eid,body.get('wire_house_confirmation'),customer_id=view['buyer_id'])
+                    pos.wire_out.validate_payment(pos,db,eid)
+                except ValueError as exc:
+                    return JSONResponse({'error':str(exc)},409)
             day = financials.date_text(order["created_at"], utc=True)
             if not day:
                 return JSONResponse({"error": "Review the ticket date before charging a house account."}, 409)
@@ -144,17 +153,24 @@ def correct(pos, eid, body):
             if not invoice or invoice["account_key"] != view["account_key"] or invoice["open_balance"] != view["due_cents"]:
                 db.rollback()
                 return JSONResponse({"error": "This ticket cannot be added to the customer’s statement. Review its buyer and balance in Accounting."}, 409)
+        wire_queued=False
+        if method==payment_types.HOUSE and pos.wire_out.row_for(db,eid):
+            try:
+                wire_queued=pos.wire_out.authorize_house_send(pos,db,eid,body.get('wire_house_confirmation'))
+            except ValueError as exc:
+                db.rollback()
+                return JSONResponse({'error':str(exc)},409)
         if unchanged and not mark_paid and all(
                 "check_number" not in body or payment["check_number"] == check_number for payment in payments):
             return {"ok": True, "unchanged": True, "account_key": view["account_key"], "buyer_name": view["buyer_name"],
-                    "house_charged": method == payment_types.HOUSE}
+                    "house_charged": method == payment_types.HOUSE,"wire_out_queued":wire_queued}
         after = {"method": method, "label": label, "house_account_due_date": due, "reason": reason.strip()}
         pos.audit(db, "orders", eid, "payment_type_correction", json.dumps(before), json.dumps(after))
         db.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,'clone')",
                    (eid, pos.now_iso(), "Payment type correction", f"{label}: {reason.strip()}", staff.actor()))
         pos.save_version(db, eid, staff.actor(), "payment_type_correction")
     return {"ok": True, **cash, "marked_paid": mark_paid, "house_charged": method == payment_types.HOUSE,
-            "buyer_name": view["buyer_name"], "account_key": view["account_key"]}
+            "buyer_name": view["buyer_name"], "account_key": view["account_key"],"wire_out_queued":wire_queued}
 
 
 def install(pos):
@@ -165,6 +181,9 @@ def install(pos):
         with closing(pos.get_db()) as db:
             db.execute("BEGIN")
             _, _, view = snapshot(db, eid)
+            relay=pos.wire_out.row_for(db,eid)
+            view['wire_house_send_confirmation_required']=bool(relay and relay['state']!='sent')
+            view['total_cents']=financials.cents(db.execute('SELECT grand_total FROM orders WHERE entity_id=?',(eid,)).fetchone()[0])
             try:
                 pos.wire_out.validate_payment(pos, db, eid)
                 view["wire_issue"] = None

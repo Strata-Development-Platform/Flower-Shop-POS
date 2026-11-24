@@ -835,6 +835,8 @@ def register_collections(app, pos, data, user, audit):
             return error(str(exc))
 
     def record_invoice_payment(con, eid, amount, method, u, key, *, account_request_key=None, fee=0, fee_tax=0, check_number=None):
+        if pos.order_removal.pending(con,eid):
+            raise ValueError('This order has a removal pending. Complete or cancel it before collecting payment.')
         pos.wire_out.payment_check(pos, con, eid)
         payment_id = con.execute("""INSERT INTO payments(entity_id,method,amount,note,source,collection_location_id,register_id,check_number)
             VALUES(?,?,?,'House-account collection','pos-collection',?,?,?)""", (eid,method,amount/100,u.location,u.register,check_number)).lastrowid
@@ -1042,6 +1044,8 @@ def register_collections(app, pos, data, user, audit):
                             return error("This adjustment reference is already in use.", 409)
                     return {"ok":True,"id":previous["id"],"replayed":True}
                 invoice = pos.receivables.Receivables(con, financials.OrderLedger(con)).invoice(eid)
+                if pos.order_removal.pending(con,eid):
+                    return error('Complete or cancel the pending removal before adjusting the invoice.',409)
                 if not invoice or invoice["open_balance"] is None:
                     return error("Verify the invoice balance before adjusting it.", 409)
                 fee_refund = tax_refund = 0
@@ -1073,10 +1077,8 @@ def register_collections(app, pos, data, user, audit):
                     (request_key,entity_id,collection_id,location_id,register_id,staff_id,kind,cents,reason,posted_at,fee_cents,fee_tax_cents)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                     (key,eid,collection_id,u.location,u.register,u.id,kind,amount,reason.strip(),pos.now_iso(),fee_refund,tax_refund)).lastrowid
-                if kind == "refund" and payment["method"] == pos.store_credit.METHOD:
-                    credit_customer = int(invoice["account_key"].split(":")[1]) if str(invoice["account_key"]).startswith("customer:") else None
-                    pos.store_credit.post(pos, con, credit_customer, amount, source_key=f"refund:{adjustment}",
-                        reference=invoice["increment_id"], entity_id=eid, method=pos.store_credit.METHOD)
+                if kind == "refund":
+                    order_refunds.restore_collection_credit(pos,con,eid,adjustment,amount)
                 audit(con, "orders", eid, kind, None, json.dumps({"id":adjustment,"cents":amount,"reason":reason.strip(),
                       "fee_cents":fee_refund,"fee_tax_cents":tax_refund}))
         except (ValueError,pos.DecimalException) as exc:

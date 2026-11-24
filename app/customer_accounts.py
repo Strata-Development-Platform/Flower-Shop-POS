@@ -206,6 +206,8 @@ class Accounts:
                 self.order_accounts[eid] = key
                 if ledger is not None:
                     self.orders[key].append(ledger.entries[eid])
+                    if eid in ledger.reversals:
+                        self.orders[key].append(ledger.reversals[eid])
 
     def with_ledger(self, ledger):
         accounts = copy(self)
@@ -214,6 +216,8 @@ class Accounts:
             eid = order["entity_id"]
             if key := self.order_accounts.get(eid):
                 accounts.orders[key].append(ledger.entries[eid])
+                if eid in ledger.reversals:
+                    accounts.orders[key].append(ledger.reversals[eid])
         return accounts
 
     def search(self, term, *, registered_only=False):

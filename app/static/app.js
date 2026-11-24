@@ -1427,7 +1427,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       <td>${esc(i.category || "")}</td><td class="num">${i.qty ?? ""}</td>
       <td class="num">${money(i.price)}</td><td class="num">${money(i.discount)}</td>
       <td class="num">${money(i.row_total)}</td>
-      <td class="act">${!i.voided && permissions("approvals") ? `<button class="mini" data-edit-item="${i.line_no}">Edit</button>` : ""}</td></tr>`).join("");
+      <td class="act">${!o.removed && !o.removal_pending && !i.voided && permissions("approvals") ? `<button class="mini" data-edit-item="${i.line_no}">Edit</button>` : ""}</td></tr>`).join("");
   const totalsRows = [["Subtotal", o.subtotal], ["Delivery Charge", o.delivery_charge],
     ["Credit Card Fee", o.cc_fee], ["Wire Out Fee", o.wire_out_fee], ["Tax", bestTax(o)], ["Tips", o.tips],
     ["POS Discount", o.pos_discount], ["Grand Total", bestGrand(o)]]
@@ -1436,13 +1436,13 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   const notes = (o.notes || []).map(n => `<div class="note"><span class="who">${esc(n.kind)} · ${esc(dateTimeLabel(n.ts, (n.source ?? o.source) === "clone", o.selling_location_id ?? 1))}${n.actor && n.actor !== "archive" ? ` · ${esc(n.actor)}` : ""}</span> ${esc(n.text)}</div>`).join("");
   const pays = (o.payments || []).map(p => `<div class="note contact-lines">${esc(p.method_label || p.method || "Method unavailable")}${moneyAmount(p.amount) !== null ? ` · <b>${money(p.amount)}</b>` : ""}${p.business_date ? `<div>Paid on ${esc(dateLabel(p.business_date, "short"))}</div>` : ""}${p.check_number ? `<div>Check # ${esc(p.check_number)}</div>` : ""}${cashTenderSummary(p)}${p.detail_source ? `<div class="sub">${esc(p.detail_source)}</div>` : ""}${p.raw ? `<div class="sub">Original payment note: ${esc(p.raw)}</div>` : ""}</div>`).join("");
   const financial = o.financial;
-  const cancelled = financial?.kind === "Cancelled";
+  const cancelled = financial?.kind === "Cancelled" || o.removed;
   const resolvedFlags = financial?.resolved_flags || [];
   const orderFlags = (financial?.flags || []).filter(flag => !resolvedFlags.includes(flag));
   const accountingReview = !cancelled && mayOpen("ledger") && (orderFlags.length || resolvedFlags.length);
-  const paymentSummary = cancelled ? `<section><h3>Canceled ticket</h3>
+  const paymentSummary = o.removal_receipt ? '<section><h3>Reversed order</h3><p>The original sale and its dated reversal remain in Accounting. This ticket has no amount due.</p></section>' : cancelled ? `<section><h3>Canceled ticket</h3>
     <p class="sub">Retained in order history. Excluded from financial totals.</p></section>` : financial?.kind === "Wire service order" ? wireOrderPaymentSummary(financial) : financial ? `<section><h3>Billing and payments</h3>
-    <div class="bar"><span>${esc(financial.record_type || financial.kind)}</span>${financial.invoice_total > 0 && financial.due === 0 && !financial.refund && !financial.written_off ? "<strong>Paid</strong>" : ""}<span>Invoiced <b>${money(financial.invoice_total) || "—"}</b></span>
+    <div class="bar"><span>${esc(financial.record_type || financial.kind)}</span>${!o.removed && financial.invoice_total > 0 && financial.due === 0 && !financial.refund && !financial.written_off ? "<strong>Paid</strong>" : ""}<span>Invoiced <b>${money(financial.invoice_total) || "—"}</b></span>
       <span>Recorded paid <b>${money(financial.paid) || "Unknown"}</b></span>
       <span>Refunds <b>${money(financial.refund) || "—"}</b></span>
       ${financial.collections ? `<span>Account collections <b>${money(financial.collections)}</b></span>` : ""}
@@ -1508,15 +1508,15 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
             <div class="order-menu-panel">
               <button id="btn-validate" class="secondary" title="Check the order’s postal address fields">Validate address${o.address_validated ? " ✓" : ""}</button>
               <button id="btn-draft" class="secondary">${o.is_draft ? "Publish draft" : "Mark as draft"}</button>
-              ${activeStaff.admin ? `<button id="btn-delete-order" type="button" class="secondary" ${o.can_delete ? "" :
-                'disabled title="Refund all recorded payments before deleting."'}>Delete order…</button>` : ""}
+              ${o.can_request_removal ? `<button id="btn-delete-order" type="button" class="secondary">${o.removal_pending ? 'Resume removal…' : 'Delete order…'}</button>` : ""}
             </div>
           </details>` : ""}
         </div>
       </div>
       <p class="order-print-feedback sub" id="order-print-feedback" role="status"></p>
       ${receiptStatus ? `<p class="${receiptFeedback?.ok ? "sub" : "err"}" role="status">${esc(receiptStatus)}</p>` : ""}
-      ${o.removed ? '<p><strong>Removed after refund · retained in Accounting</strong></p>' : ""}
+      ${o.removed ? (o.removal_receipt ? removalReceiptMarkup(o.removal_receipt) : '<p><strong>Removed after refund · retained in Accounting</strong></p>') : ""}
+      ${o.removal_pending ? '<p class="notice"><strong>Removal pending.</strong> Resume removal from More actions. Completed refunds are saved; payment and order changes are locked until this is completed or canceled.</p>' : ''}
     </div>
     <section class="bar actions" id="order-controls" aria-label="Order information">
       <label>Status <select id="set-status">${statusOpts}</select></label>
@@ -1575,8 +1575,8 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       </form>` : o.design_notes ? `<div><h3>Design notes</h3><pre>${esc(o.design_notes)}</pre></div>` : ""}
     </section>
     ${paymentSummary}
-    ${!o.removed ? `<section class="panel" aria-labelledby="ticket-financial-actions"><h3 id="ticket-financial-actions">Payment and correction actions</h3><p class="sub">Record payment, refund money, or correct evidence using the named action. Status changes do not record a refund.</p><div class="bar"><button id="btn-issue-refund" type="button" class="secondary">Issue refund…</button><button id="btn-credit-memo" class="secondary" title="Reference note; does not issue a cash refund">Record credit memo note</button></div></section>` : ""}
-    ${permissions("sell") && !cancelled && !o.removed ? `<section id="ticket-payment-type"><div class="bar">
+    ${!o.removed && !o.removal_pending ? `<section class="panel" aria-labelledby="ticket-financial-actions"><h3 id="ticket-financial-actions">Payment and correction actions</h3><p class="sub">Record payment, refund money, or correct evidence using the named action. Status changes do not record a refund.</p><div class="bar"><button id="btn-issue-refund" type="button" class="secondary">Issue refund…</button><button id="btn-credit-memo" class="secondary" title="Reference note; does not issue a cash refund">Record credit memo note</button></div></section>` : ""}
+    ${permissions("sell") && !cancelled && !o.removed && !o.removal_pending ? `<section id="ticket-payment-type"><div class="bar">
       <span>Payment type: <strong>${esc(financial?.house_account_due_date ? "House Account" : !o.payment_method || o.payment_method === "recorded" ? "Not selected" : o.payment_method_print || o.payment_method)}</strong></span>
       <button id="correct-payment-type" type="button" class="secondary">Correct payment type</button>
       ${o.source === "clone" && !o.is_draft && !financial?.house && financial?.due > 0 && !financial?.flags?.length ?
@@ -1717,19 +1717,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   };
   $("#btn-issue-refund")?.addEventListener("click", () => issueOrderRefund(o, () => openOrder(eid, goBack)));
   const deleteOrder = $("#btn-delete-order");
-  if (deleteOrder) deleteOrder.onclick = async () => {
-    if (!confirm(`Delete order ${o.increment_id}? Any recorded payments and refunds will stay in Accounting.`)) return;
-    deleteOrder.disabled = true;
-    try {
-      await jpost(`/api/order/${eid}`, {confirmed: true}, "DELETE");
-      toast(`Deleted order ${o.increment_id}`);
-      if (deleteOrder.isConnected) await goBack();
-    } catch (err) {
-      toast(err.message, false);
-    } finally {
-      deleteOrder.disabled = false;
-    }
-  };
+  if (deleteOrder) deleteOrder.onclick = () => openOrderRemoval(o, () => activeStaff.admin ? openOrder(eid,goBack) : show('orders'));
   $("#set-status").onchange = async e => {
     try { await jpost(`/api/order/${eid}/status`, {status: e.target.value}); toast("status saved"); }
     catch (err) { toast(err.message, false); }
@@ -1980,6 +1968,11 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
     form.onsubmit = async event => {
       event.preventDefault();
       if (saving || !form.reportValidity()) return;
+      let wireHouseConfirmation;
+      if(picker.value==='house_account' && data.wire_house_send_confirmation_required) {
+        wireHouseConfirmation=confirmHouseWireSend(data.buyer_name,data.total_cents);
+        if(!wireHouseConfirmation)return;
+      }
       saving = true;
       const controls = [...form.querySelectorAll("button,input,select,textarea")];
       controls.forEach(control => { control.disabled = true; });
@@ -1989,9 +1982,10 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
         const cashData = form.elements.mark_paid?.checked ? cashPaymentData(picker.value, cashInput, data.due_cents / 100) : {};
         const result = await jpost(`/api/order/${eid}/payment-type`, {...cashData, method: picker.value,
           check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
-          reason: form.elements.reason.value, digest: data.digest, mark_paid: Boolean(form.elements.mark_paid?.checked)});
+          reason: form.elements.reason.value, digest: data.digest, mark_paid: Boolean(form.elements.mark_paid?.checked),
+          ...(wireHouseConfirmation ? {wire_house_confirmation:wireHouseConfirmation} : {})});
         dialog.close();
-        toast(result.marked_paid ? "Payment recorded · ticket paid" + cashChangeText(result) : result.house_charged ?
+        toast(result.wire_out_queued ? `Charged to ${result.buyer_name}’s House Account · Wire-Out queued to send` : result.marked_paid ? "Payment recorded · ticket paid" + cashChangeText(result) : result.house_charged ?
           `Charged to ${result.buyer_name}’s House Account statement` : "Payment type corrected");
         await onSaved();
       } catch (error) {
@@ -2180,7 +2174,7 @@ async function renderNewOrder() {
       <div class="counter-payment">
         <h3>Payment</h3>
         <div id="checkout-required-fields" class="checkout-requirements" role="status" hidden></div>
-        <p id="wire-auto-send-help" class="notice" hidden>After full payment, this order sends to FSN automatically. Complete all highlighted fields before recording payment. This does not charge a card.</p>
+        <p id="wire-auto-send-help" class="notice" hidden>After full payment, or confirmation of a House Account charge and send, this order queues for FSN automatically. Complete all highlighted routing fields first. This does not charge a card.</p>
         <label>Payment type <select id="p-method" required><option value="" selected disabled>Select payment type</option>${paymentOptions(types, true)}</select></label>
         ${checkNumberField("p-check-number")}
         <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
@@ -3299,8 +3293,13 @@ async function saveOrder(printReceipt) {
     }),
     print_receipt: printReceipt,
   };
-  const fingerprint = JSON.stringify(body);
-  if (pendingCheckout?.fingerprint !== fingerprint) pendingCheckout = {fingerprint, key: uniquePaymentKey()};
+  if(wireDraft && body.charge_to_house_account) {
+    const confirmation=confirmHouseWireSend(body.customer_update?.fields?.name || cust?.name || sender.name,Math.round(orderQuote.grand_total*100));
+    if(!confirmation)return;
+    body.wire_house_confirmation=confirmation;
+  }
+  const confirmedFingerprint=JSON.stringify(body);
+  if (pendingCheckout?.fingerprint !== confirmedFingerprint) pendingCheckout = {fingerprint:confirmedFingerprint, key: uniquePaymentKey()};
   body.request_key = pendingCheckout.key;
   savingOrder = true;
   status.textContent = "Saving order…";
@@ -3311,7 +3310,7 @@ async function saveOrder(printReceipt) {
     const r = await jpost("/api/orders", body);
     if (!r.ok) throw new Error("Sign in again to save orders.");
     if (typeof retailWireOutSaved === "function") retailWireOutSaved(r);
-    toast(r.wire_out_queued ? `Paid · Order ${r.increment_id} is sending to FSN automatically`
+    toast(r.wire_out_queued ? `${body.charge_to_house_account ? 'Charged to House Account' : 'Paid'} · Order ${r.increment_id} queued to send through FSN`
       : body.charge_to_house_account ? `Charged to House Account · Order ${r.increment_id}` : `Saved as ${r.increment_id}${cashChangeText(r)}`);
     formItems.length = 0; cust = null; pendingCheckout = null;
     let receiptFeedback = null;
