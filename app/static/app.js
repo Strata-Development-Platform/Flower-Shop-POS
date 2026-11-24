@@ -41,7 +41,9 @@ async function jpost(url, body, method = "POST", signal) {
   const d = await r.json().catch(() => null);
   if (!r.ok || d === null) {
     const message = [d?.error, d?.detail].find(value => typeof value === "string" && value.trim());
-    throw new Error(message || "The POS could not save your changes. Try again.");
+    const error = new Error(message || "The POS could not save your changes. Try again.");
+    error.details = d;
+    throw error;
   }
   return d;
 }
@@ -2192,7 +2194,7 @@ async function renderNewOrder() {
         <p id="checkout-blocker" class="sub" role="status" hidden></p>
         <button id="save-order" class="primary" type="button" aria-describedby="checkout-blocker" disabled>Complete order</button>
         ${(["network", "cups"].includes(shopSettings.receipt_mode) || terminalPrint.hasReceipt()) ? '<button id="save-print-receipt" class="secondary" type="button" disabled>Complete &amp; print receipt</button>' : ""}
-        <p id="save-msg" class="sub" role="status"></p>
+        <div id="save-msg" class="sub" role="status"></div>
       </div>
     </section>
     <div class="counter-mobile-bar"><span>Total <strong id="counter-mobile-total">—</strong></span>
@@ -3247,7 +3249,9 @@ async function saveOrder(printReceipt) {
   const needsRecipient = !taken && !pickup;
   const employee = $("#intake-employee");
   const recipient = needsRecipient ? $("#f-recipient").value.trim() : "";
-  const address = mode === "Delivery" || mode === "Wire Out" ? formattedIntakeAddress(intakeAddressValues("f-address")) : "";
+  const wireDraft = mode === "Wire Out" && wireOutIntake?.hasProvider() ? wireOutIntake.value() : null;
+  const address = mode === "Delivery" || mode === "Wire Out"
+    ? formattedIntakeAddress(wireDraft?.address || intakeAddressValues("f-address")) : "";
   const sender = intakeSenderContact();
   const {company: senderCompany, ...senderAddress} = senderAddressValues();
   const creditApproval = storeCreditConfirmation(orderQuote.store_credit_cents, cust?.name || sender.name || "this customer");
@@ -3290,7 +3294,7 @@ async function saveOrder(printReceipt) {
     sympathy_acknowledgment: $("#f-ack").value || null,
     designer_id: Number($("#intake-designer").value) || null,
     occasion: $("#f-occasion").value || null,
-    ...((mode === "Wire Out" && wireOutIntake?.hasProvider()) ? {wire_out: wireOutIntake.value()} : {
+    ...(wireDraft ? {wire_out: wireDraft} : {
       fsn_number: mode === "Wire Out" || $("#f-suffix").value.startsWith("FSN-") ? $("#f-fsn").value.trim() || null : null,
     }),
     print_receipt: printReceipt,
@@ -3326,7 +3330,7 @@ async function saveOrder(printReceipt) {
     }
   } catch (err) {
     if (status.isConnected) {
-      status.textContent = err.message;
+      if (!showWireAddressError(err, status)) status.textContent = err.message;
       status.classList.add("err");
       if (err.message.includes("Possible customer matches found")) senderMatchController()?.refresh();
       if (err.message === "Calculate the delivery route again before saving this order.") refreshDeliveryRoute();
