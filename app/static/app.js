@@ -2069,7 +2069,6 @@ async function renderNewOrder() {
             `<option value="${id}" ${id === takers.selected_id ? "selected" : ""}>${esc(name)}</option>`).join("")}</select></label>
           <p class="sub" id="intake-employee-status" role="status">${takers.selected_id ? "" : "Choose the employee taking this order."}</p>` : ""}
       </div>
-      <div id="wire-out-intake" hidden>${wireServices.rows.length ? wireRouteMarkup(wireServices.rows) : ""}</div>
       <details><summary>Order reference options</summary>
         <label>Reference suffix <select id="f-suffix"><option value="">None</option><option>PU</option><option>HA</option><option>FSN-Web</option><option>FSN-In</option><option>Wire Out</option><option>Wire Out-HA</option><option>Web-HA</option><option>PU-HA</option></select></label>
       </details>
@@ -2121,7 +2120,7 @@ async function renderNewOrder() {
       </div>
       </div>
     </section>
-    <section class="panel" aria-labelledby="intake-items-title">
+    <section class="panel" id="counter-items" aria-labelledby="intake-items-title">
       <div class="panel-heading"><h2 id="intake-items-title">Order items</h2><span class="pill" id="counter-count">0 items</span></div>
       <div class="bar intake-item-entry">
         <button id="add-line" class="secondary" type="button">Add custom arrangement</button>
@@ -2140,7 +2139,14 @@ async function renderNewOrder() {
         <thead><tr><th>Item or description</th><th>Qty</th><th>Price</th><th>Discount</th><th>Total</th><th aria-label="Remove"></th></tr></thead>
         <tbody id="item-rows"></tbody></table></div>
     </section>
-    <section class="panel"><h2>Card message and instructions</h2>
+    <section class="panel" id="wire-out-intake" aria-labelledby="intake-routing-title" hidden>
+      <h2 id="intake-routing-title">Wire-Out routing</h2>
+      <p id="wire-out-readiness" class="sub" role="status">Add a priced product to the ticket before choosing Wire-Out routing.</p>
+      <fieldset id="wire-out-controls" class="wire-route-controls" aria-label="Wire-Out routing choices" aria-describedby="wire-out-readiness" disabled>
+        ${wireServices.rows.length ? wireRouteMarkup(wireServices.rows) : ""}
+      </fieldset>
+    </section>
+    <section class="panel" id="counter-message"><h2>Card message and instructions</h2>
       <div class="intake-fields">
         <label>Occasion <input id="f-occasion" list="intake-occasions" autocomplete="off"></label>
         <datalist id="intake-occasions"></datalist>
@@ -2236,7 +2242,10 @@ async function renderNewOrder() {
   $("#switch-wire-out").onclick = () => {
     fulfillment.value = "Wire Out";
     fulfillment.dispatchEvent(new Event("change"));
-    wirePanel.querySelector("[data-wire-route]")?.focus();
+    const target = $(wireOutRelayAmount() > 0 ? "#wire-out-intake" : "#counter-items");
+    if (typeof revealRetailWorkflowField === "function") revealRetailWorkflowField(target);
+    target.scrollIntoView({behavior: "smooth", block: "start"});
+    target.querySelector(wireOutRelayAmount() > 0 ? "[data-wire-route]" : "#add-line")?.focus();
   };
   const syncFulfillment = () => {
     const mode = fulfillment.value;
@@ -2963,8 +2972,18 @@ function syncFulfillmentCharges(mode) {
   if (!wire && mode !== "Delivery") $("#f-delivery").value = "0";
 }
 function wireOutRelayAmount() {
-  if (!orderQuote) return 0;
+  if (!orderQuote || !(orderQuote.subtotal - orderQuote.discount > 0)) return 0;
   return orderQuote.subtotal - orderQuote.discount + Number($("#f-delivery").value || 0) + orderQuote.tax;
+}
+function syncWireOutReadiness() {
+  const controls = $("#wire-out-controls"), status = $("#wire-out-readiness");
+  if (!controls || !status) return;
+  const amount = wireOutRelayAmount();
+  controls.disabled = !(amount > 0);
+  if (amount > 0) status.textContent = `Amount sent to FSN: ${money(amount)} (products after discounts + delivery + tax). Choose routing below. Wire service fees, tips and card fees are separate.`;
+  else if (!formItems.some(item => item.name.trim() && Number(item.price) > 0)) status.textContent = "Add a priced product to the ticket before choosing Wire-Out routing.";
+  else if (formItems.some(item => item.name.trim() && item.price === "")) status.textContent = "Enter a price for each product before choosing Wire-Out routing.";
+  else status.textContent = orderQuote ? "Products must have a positive total after discounts before choosing Wire-Out routing." : "Waiting for current ticket totals. Routing becomes available when a positive product total is ready.";
 }
 function isLocalDelivery() {
   return $("#f-fulfillment").value === "Delivery";
@@ -3114,6 +3133,7 @@ function requiredContactIssue() {
   return "";
 }
 function setOrderSaveDisabled(disabled) {
+  syncWireOutReadiness();
   wireOutIntake?.refresh();
   const missingFields = highlightCheckoutRequirements();
   const employee = $("#intake-employee");

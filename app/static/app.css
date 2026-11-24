@@ -12,6 +12,8 @@
 }
 * { box-sizing:border-box; }
 [hidden] { display:none !important; }
+.wire-route-controls { border:0; padding:0; margin:0; min-width:0; }
+.wire-route-controls:disabled { opacity:.65; }
 body { margin:0; background:var(--bg); color:var(--fg); font:1rem/1.5 var(--sans); }
 button, input, select, textarea { font:inherit; }
 button, .btn { cursor:pointer; }

@@ -81,3 +81,37 @@ test('checkout waits for all scanned SKU lookups to finish',async()=>{
   app.setPendingScans(1);await app.checkout();assert.equal(calls,0);
   app.setPendingScans(0);assert.equal(el('complete-sale').disabled,false);await app.checkout();assert.equal(calls,1);
 });
+
+test('Take Order and the full-screen wire-out place Routing after Items and can reveal it',()=>{
+  const appSource=readFileSync('app/static/app.js','utf8');
+  const markup=appSource.slice(appSource.indexOf('<div class="counter-fields">'), appSource.indexOf('<section id="counter-checkout"'));
+  const ids=[...markup.matchAll(/<section class="panel"([^>]*)>/g)].map(match=>match[1].match(/id="([^"]+)"/)?.[1] || 'fulfillment');
+  assert.deepEqual(ids,['fulfillment','counter-customer','counter-recipient','counter-items','wire-out-intake','counter-message']);
+  class Node extends Element {
+    constructor(){super();this.attributes={};this.tagName='SECTION';}
+    setAttribute(key,value){this.attributes[key]=value;}
+    prepend(child){this.children.unshift(child);}
+    contains(input){return input===this;}
+    closest(){return null;}
+  }
+  const panels=ids.map(id=>{const panel=new Node();panel.id=id;return panel;});
+  const fields=new Node();fields.children=panels.slice();
+  const actions=new Node(),checkout=new Node();checkout.children=[actions];checkout.querySelector=()=>actions;
+  const view={insertBefore(){}};
+  let closed=0;
+  const context=vm.createContext({window:{POSTouchKeyboard:{close(){closed++;}}},document:{body:{dataset:{}},
+    querySelector:selector=>selector==='.counter-fields'?fields:{},getElementById:id=>id==='counter-checkout'?checkout:view,createElement:()=>new Node()}});
+  vm.runInContext(readFileSync('app/static/retail-workflow.js','utf8'),context);
+  context.compactRetailWireOut();
+  const buttons=fields.children[0].children;
+  assert.deepEqual(buttons.map(button=>button.textContent),['Order','Customer','Recipient','Items','Routing','Message']);
+  context.revealRetailWorkflowField(panels[4]);
+  assert.equal(buttons[4].attributes['aria-pressed'],'true');
+  assert.equal(buttons[3].attributes['aria-pressed'],'false');
+  assert.equal(context.document.body.dataset.flowPane,'details');
+  assert.equal(closed,1);
+  panels[4].hidden=true; // No enabled Wire-Out provider: do not offer an empty Routing tab.
+  fields.children=panels.slice();
+  context.compactRetailWireOut();
+  assert.equal(fields.children[0].children[4].hidden,true);
+});
