@@ -330,3 +330,9 @@ The Retail POS delivery-fee field supports the same manual override. Selecting *
 - **Documents and payments:** ticket document/email actions, account statements/invoices/ledger actions and proposal documents are grouped by task. Payment, classification correction, credit-memo notes, refunds and deletion retain their distinct permissions and effects.
 
 Direct customer-linking requests to the old `/api/customer/{cid}/link-profile` endpoint now return a retired-route message. Use the administrator reviewed merge utility; it preserves the account-history and balance checks.
+
+### Configure tax on credit-card fees
+
+In **Administration → Settings → Checkout**, use **Apply sales tax to credit-card fees** to control whether new card fees include sales tax. Leave **Charge a credit-card fee** enabled to keep charging the fee while its tax is disabled. The setting applies to Take Order, the Retail POS card total and checkout, and new house-account card payments. Product and delivery taxes keep their existing settings.
+
+The toggle defaults to on to preserve existing behavior. An administrator can override it in **Location settings**, or choose **Use shop default** to inherit the shop setting. Staff and location managers cannot change this tax toggle. Changing it does not recalculate saved invoices, posted payments, receipts or refunds. A house-account payment quoted before the setting changes must be reviewed again before it can be posted.

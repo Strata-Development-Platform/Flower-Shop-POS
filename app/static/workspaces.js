@@ -673,8 +673,16 @@ function openAccountingReviewQueue(key) {
   if(queue[2])reportState.receivableView=queue[2];
   return renderReports();
 }
-function reportBasisLabel(type) {
-  const basis={"accounts-receivable":"Current verified open balances; exceptions are shown separately.","ar-aging":"Current verified balances aged by due date; not a historical balance reconstruction.",
+function reportDescription(type, view, scope) {
+  const description=reportBasisLabel(type,view);
+  return type==="accounts-receivable" ? description : `${description} Scope: ${scope}.`;
+}
+function reportBasisLabel(type, view="open") {
+  if(type==="accounts-receivable")return {open:"Customer accounts with an outstanding balance.",
+    current:"Invoices that need review before payment can be collected.",
+    archive:"Older invoices that need balance review.",
+    archive_resolved:"Previous balance review decisions."}[view] || "Customer accounts with an outstanding balance.";
+  const basis={"ar-aging":"Current verified balances aged by due date; not a historical balance reconstruction.",
     "payment-types":"Payment date and collecting location; imported payment evidence remains distinct from POS receipts.","payments":"Invoice-date payment totals attached to the listed invoices; use Branch collections for payment-date receipts.",
     "imported-payments":"Imported payment activity date and source evidence.","flagged-for-review":"Imported payment activity date and review status.","house-account-activity":"Recorded house-account activity; distinguish invoices from dated payments and adjustments.",
     "refunds-voids":"Refund date for returned money; cancellations and credit records remain separate.","pos-summary":"Invoice-date sales and payment-date receipts are reported separately.","reconciliation":"Invoice and payment-source evidence; use the selected review status."};

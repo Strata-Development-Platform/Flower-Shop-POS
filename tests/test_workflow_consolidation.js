@@ -114,3 +114,13 @@ test('an old employee payroll lookup cannot switch sections after a newer naviga
   button.dataset.employeeSection='identity';await button.onclick();pending[0]({profiles:[{worker:9,schedule:3}]});await old;
   assert.deepEqual(opened,['staff-admin']);
 });
+
+
+test('house accounts use a plain description for each view and other reports keep their scope',()=>{
+  const app=workspace();
+  assert.equal(app.reportDescription('accounts-receivable','open','Company'),'Customer accounts with an outstanding balance.');
+  assert.match(app.reportDescription('accounts-receivable','current','Company'),/review before payment/);
+  assert.match(app.reportDescription('accounts-receivable','archive','Company'),/Older invoices/);
+  assert.match(app.reportDescription('accounts-receivable','archive_resolved','Company'),/Previous balance review/);
+  assert.match(app.reportDescription('payments','open','West Shop'),/Scope: West Shop\./);
+});

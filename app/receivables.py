@@ -35,7 +35,7 @@ class CustomerDirectory:
     def _reset(self, version=None):
         self._version = version
         self._profiles = self._directory = self._reference_index = None
-        self._company_ledger = self._company_report = None
+        self._company_ledger = self._company_report = self._receivables_overview = None
         self._reports = OrderedDict()
         self._order_ids = defaultdict(list)
         self._list_rows = {}
@@ -110,6 +110,13 @@ class CustomerDirectory:
             self._company_report = self._make_report(db, self.company_ledger(db))
             self._reports.clear()
         return self._company_report
+
+    def receivables_page(self, db, params):
+        """Reuse balance/review classification; project fresh rows for each request."""
+        report = self.company_report(db)
+        if self._receivables_overview is None:
+            self._receivables_overview = report.report_overview()
+        return report.report(params, overview=self._receivables_overview)
 
     def _make_report(self, db, ledger):
         report = Receivables(db, ledger, accounts=self.directory(db).with_ledger(ledger))
@@ -435,12 +442,16 @@ class Receivables:
         summary["archive_review_count"] = len(archive)
         return financials.public_money(summary), {row["entity_id"]: row for row in invoices}
 
-    def report(self, params):
+    def report_overview(self):
         accounts, review = self.open_accounts()
         resolved = []
         current, archive = self.review_queues(review, resolved=resolved)
         resolved_ids = {row["entity_id"] for row in resolved}
         pending = [row for row in review if row["entity_id"] not in resolved_ids]
+        return accounts, review, pending, current, archive, resolved
+
+    def report(self, params, *, overview=None):
+        accounts, review, pending, current, archive, resolved = self.report_overview() if overview is None else overview
         view = params.get("view")
         rows = {"review": pending, "current": current, "archive": archive, "archive_resolved": resolved}.get(view)
         query = (params.get("q") or "").strip().casefold()

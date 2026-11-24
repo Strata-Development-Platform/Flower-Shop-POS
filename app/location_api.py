@@ -387,7 +387,7 @@ def install(pos):
                 if not isinstance(value, str) or len(value) > 500:
                     raise ValueError("Location settings must be text of up to 500 characters.")
                 values[key] = value.strip()
-            for key in values.keys() & {"tax_delivery", "credit_card_fee_enabled", "delivery_distance_enabled", "receipt_cut"}:
+            for key in values.keys() & {"tax_delivery", "credit_card_fee_enabled", "tax_credit_card_fee", "delivery_distance_enabled", "receipt_cut"}:
                 values[key] = order_pricing.checkbox(values[key])
             if "display_time_zone" in values:
                 values["display_time_zone"] = local_time.zone_name(values["display_time_zone"])
@@ -776,6 +776,7 @@ def register_collections(app, pos, data, user, audit):
         applied = amount - excess
         settings = pos.read_settings(con, location=location, register=register)
         fee_rate = order_pricing.configured_credit_fee_rate(settings) if method == "credit_card" else order_pricing.ZERO
+        tax_card_fee = method == "credit_card" and order_pricing.configured_credit_fee_tax(settings)
         fee = financials.cents(order_pricing.credit_card_fee(Decimal(amount) / 100, fee_rate))
         remaining, allocations = applied, []
         for invoice in invoices:
@@ -786,7 +787,7 @@ def register_collections(app, pos, data, user, audit):
             fee_part = fee * (applied - remaining + principal) // applied - fee * (applied - remaining) // applied
             remaining -= principal
             fee_tax = 0
-            if fee_part:
+            if fee_part and tax_card_fee:
                 if invoice["tax"] is None:
                     return error("The invoice tax is unverified. Verify it before recording a credit-card fee, or use another payment method.", 409)
                 if invoice["tax"] > 0:
@@ -809,7 +810,7 @@ def register_collections(app, pos, data, user, audit):
                   "applied_cents": applied, "store_credit_cents": excess, "credit_customer": credit_customer,
                   "available_credit_cents": available_credit,
                   "allocations": allocations}
-        evidence = (customer_id, key, location, register, method, str(fee_rate), result,
+        evidence = (customer_id, key, location, register, method, str(fee_rate), tax_card_fee, result,
                     [(row["entity_id"], row["revision"], row["open_balance"]) for row in invoices])
         return {**result, "quote_hash": sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()}
 
