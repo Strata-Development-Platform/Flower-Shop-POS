@@ -139,6 +139,7 @@ function loadApp() {
     setWorkspace() {},
     setMenu() {},
   });
+  vm.runInContext(readFileSync(path.join(__dirname,"../app/static/pos-common.js"),"utf8"), context);
   vm.runInContext(source, context, {filename: "app.js"});
   context.renderToday = () => { view.innerHTML = "Today dashboard"; };
   context.renderNewOrder = () => { view.innerHTML = "Take Order"; };
@@ -1716,4 +1717,18 @@ test("conflicting profile edits retain typed values, show errors, and cancel wit
   await untouched.context.openCustomerProfileEditor(7,()=>{},untouched.opener);
   await untouched.form.onsubmit({preventDefault(){}});
   assert.equal(untouched.dialog.removed,true);
+});
+
+test("legacy collection navigation opens the due home but account shortcuts and retail keep their payment flow", async () => {
+  const {context}=loadApp();const opened=[];
+  context.pendingCollection=null;context.retailWorkflowMode=null;
+  context.renderReports=async()=>opened.push('due');context.renderCollection=async()=>opened.push('payment');
+  await context.show('collections');
+  assert.equal(vm.runInContext('state.tab',context),'ledger-receivables');
+  context.pendingCollection={account:'customer:7'};
+  await context.show('collections');
+  assert.equal(vm.runInContext('state.tab',context),'collections');
+  context.pendingCollection=null;context.retailWorkflowMode='house-payment';
+  await context.show('collections');
+  assert.deepEqual(opened,['due','payment','payment']);
 });

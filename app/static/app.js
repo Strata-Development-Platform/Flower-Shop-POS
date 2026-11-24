@@ -94,6 +94,7 @@ const WORKSPACE_RENDERERS = {
   standing: () => renderStandingOrders(),
   new: () => renderNewOrder(),
   customers: () => renderCustomers(),
+  search: () => renderGlobalSearch($("#q").value.trim()),
   billing: () => renderBilling(),
   catalog: () => renderCatalog(),
   reports: () => renderReports(),
@@ -105,9 +106,11 @@ const WORKSPACE_RENDERERS = {
   "wire-ledger": () => renderWireLedger(),
   "ledger-tax": () => showLedgerReport("sales-tax"),
   "ledger-house": () => showLedgerReport("house-account-activity"),
+  "ledger-house-invoices": () => showLedgerReport("house-account"),
+  "ledger-aging": () => showLedgerReport("ar-aging"),
   "ledger-receivables": () => showLedgerReport("accounts-receivable"),
   "late-fees": () => renderLateFees(),
-  "ledger-review": () => showLedgerReport("flagged-for-review"),
+  "ledger-review": () => renderAccountingReview(),
   "ledger-gifts": () => renderWorkspacePanel("Gift cards", "gc-panel", renderGiftCardsPanel),
   "customer-duplicates": () => renderCustomerDuplicates(),
   settings: () => renderSettings(),
@@ -132,6 +135,8 @@ const WORKSPACE_RENDERERS = {
 };
 
 async function show(tab) {
+  if (tab === "collections" && typeof pendingCollection !== "undefined" && !pendingCollection &&
+      (typeof retailWorkflowMode === "undefined" || !retailWorkflowMode) && mayOpen("ledger-receivables")) tab = "ledger-receivables";
   if (!mayOpen(tab)) return;
   orderDetailRequest++;
   state.tab = tab;
@@ -412,10 +417,10 @@ async function openProposal(pid, initialPanel = "design") {
         <p class="sub">${esc([contract.name || p.type, p.event_date && dateLabel(p.event_date, "short"), p.location_name].filter(Boolean).join(" · "))}</p>
         ${statusBadge(p.status_name)}
         <div class="heading-actions"><button id="p-edit" class="secondary">Edit proposal</button>
-          <a class="btn" target="_blank" rel="noopener" href="/print/proposal/${pid}/contract">Print contract / PDF</a>
+          <details class="order-action-menu"><summary>Proposal documents</summary><div class="order-menu-panel"><a class="btn" target="_blank" rel="noopener" href="/print/proposal/${pid}/contract">Print contract / PDF</a>
           <a class="btn secondary" target="_blank" rel="noopener" href="/print/proposal/${pid}/itemized">Itemized list</a>
           <a class="btn secondary" target="_blank" rel="noopener" href="/print/proposal/${pid}/worksheet">Worksheet</a>
-          <a class="btn secondary" target="_blank" rel="noopener" href="/print/proposal/${pid}/shopping-list">Shopping list</a></div>
+          <a class="btn secondary" target="_blank" rel="noopener" href="/print/proposal/${pid}/shopping-list">Shopping list</a></div></details></div>
       </div><img src="/static/flowers/events.webp" alt="" width="876" height="306">
     </div>
     <section id="p-editform" style="display:none"><h3>Edit proposal</h3>
@@ -474,7 +479,8 @@ async function openProposal(pid, initialPanel = "design") {
   selectPanel(initialPanel);
   renderProposalImages($("#p-images"), pid, p.images || []);
   bindProposalDeposit("pe");
-  $("#p-back").onclick = () => show("proposals");
+  $("#p-back").textContent = "‹ " + (["pipeline","event-calendar"].includes(tab) ? WORKSPACES[tab][2] : "Proposals");
+  $("#p-back").onclick = () => show(["pipeline","event-calendar"].includes(tab) ? tab : "proposals");
   $("#p-edit").onclick = () => {
     const f = $("#p-editform");
     f.style.display = f.style.display === "none" ? "block" : "none";
@@ -1468,10 +1474,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   const canEditDesign = !o.removed && permissions("production") &&
     (o.fulfillment_location_id === activeStaff.location || activeStaff.admin);
   const completion = o.delivery_completion;
-  const proof = completion ? [["photo", "Delivery photo"], ["signature", "Signature"]]
-    .filter(([kind]) => completion["has_" + kind])
-    .map(([kind, label]) => `<a class="btn secondary" target="_blank" rel="noopener"
-      href="/api/order/${encodeURIComponent(eid)}/delivery-proof/${kind}">${label}</a>`).join("") : "";
+  const proof = POSCommon.proofLinks(completion, kind=>`/api/order/${encodeURIComponent(eid)}/delivery-proof/${kind}`, "btn secondary", {photo:"Delivery photo",signature:"Signature"});
   $("#view").innerHTML = `
     <div class="order-detail-header">
       <button id="back" type="button" class="text-button">‹ Back</button>
@@ -1490,21 +1493,19 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
             data-print-options-target="order-ticket-printer-options" href="/print/${eid}/ticket?format=current">Print ticket</a>
           ${!o.pickup_schedule && o.directions_destination ? '<button id="order-directions" class="secondary" type="button">Directions ↗</button>' : ""}
           <details class="order-action-menu" name="order-actions">
-            <summary>Print options</summary>
+            <summary>Documents &amp; email</summary>
             <div class="order-menu-panel">
               <div id="order-ticket-printer-options" hidden></div>
               <a class="btn secondary" target="_blank" rel="noopener" data-browser-print href="/print/${eid}/ticket?format=current">Open ticket preview</a>
               ${printBtns} ${browserReceipt} ${receiptBtns} ${originalPrints}
+              ${!o.removed ? `<button id="btn-email-rcpt" class="secondary" title="queue the receipt; follow up manually">Queue receipt email${o.email_receipt_queued ? " ✓" : ""}</button>` : ""}
             </div>
           </details>
           ${!o.removed ? `<details class="order-action-menu" name="order-actions">
             <summary>More actions</summary>
             <div class="order-menu-panel">
-              <button id="btn-email-rcpt" class="secondary" title="queue the receipt; follow up manually">Queue receipt email${o.email_receipt_queued ? " ✓" : ""}</button>
-              <button id="btn-credit-memo" class="secondary" title="record a credit memo (apply manually if needed)">Record credit memo</button>
               <button id="btn-validate" class="secondary" title="Check the order’s postal address fields">Validate address${o.address_validated ? " ✓" : ""}</button>
               <button id="btn-draft" class="secondary">${o.is_draft ? "Publish draft" : "Mark as draft"}</button>
-              <button id="btn-issue-refund" type="button" class="secondary">Issue refund…</button>
               ${activeStaff.admin ? `<button id="btn-delete-order" type="button" class="secondary" ${o.can_delete ? "" :
                 'disabled title="Refund all recorded payments before deleting."'}>Delete order…</button>` : ""}
             </div>
@@ -1572,13 +1573,14 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       </form>` : o.design_notes ? `<div><h3>Design notes</h3><pre>${esc(o.design_notes)}</pre></div>` : ""}
     </section>
     ${paymentSummary}
+    ${!o.removed ? `<section class="panel" aria-labelledby="ticket-financial-actions"><h3 id="ticket-financial-actions">Payment and correction actions</h3><p class="sub">Record payment, refund money, or correct evidence using the named action. Status changes do not record a refund.</p><div class="bar"><button id="btn-issue-refund" type="button" class="secondary">Issue refund…</button><button id="btn-credit-memo" class="secondary" title="Reference note; does not issue a cash refund">Record credit memo note</button></div></section>` : ""}
     ${permissions("sell") && !cancelled && !o.removed ? `<section id="ticket-payment-type"><div class="bar">
       <span>Payment type: <strong>${esc(financial?.house_account_due_date ? "House Account" : !o.payment_method || o.payment_method === "recorded" ? "Not selected" : o.payment_method_print || o.payment_method)}</strong></span>
       <button id="correct-payment-type" type="button" class="secondary">Correct payment type</button>
       ${o.source === "clone" && !o.is_draft && !financial?.house && financial?.due > 0 && !financial?.flags?.length ?
         '<button id="record-ticket-payment" type="button">Record payment / Mark paid</button>' : ""}
       ${financial?.house && financial?.due > 0 && o.billing_account_key && permissions("collect") ?
-        '<button id="collect-ticket-payment" type="button">Collect account payment</button>' : ""}
+        '<button id="collect-ticket-payment" type="button">Apply account payment</button>' : ""}
       </div>${financial?.house ? `<p class="sub">Billed to ${esc(o.billing_account_name || "customer account")}
         ${o.billing_review_reason ? ` · ${esc(o.billing_review_reason)}` : ` · Statement balance for this ticket: ${money(financial.due)}`}</p>` : ""}</section>` : ""}
     ${permissions("balance_review") && financial?.house && financial.included && financial.kind === "Invoice" && financial.invoice_total > 0
@@ -1638,7 +1640,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     for (const button of $$(".void, #btn-credit-memo, #btn-validate, #btn-draft, [data-card-field]")) button.hidden = true;
     for (const option of $("#set-status").options) if (/cancel|void/i.test(option.value)) option.disabled = true;
   }
-  $("#btn-email-rcpt").hidden = !permissions("sell");
+  if ($("#btn-email-rcpt")) $("#btn-email-rcpt").hidden = !permissions("sell");
   if ($("#correct-payment-type")) $("#correct-payment-type").onclick = () => openPaymentTypeCorrection(eid, () => openOrder(eid, goBack));
   if ($("#record-ticket-payment")) $("#record-ticket-payment").onclick = () => openPaymentTypeCorrection(eid, () => openOrder(eid, goBack), true);
   if ($("#collect-ticket-payment")) $("#collect-ticket-payment").onclick = () => openAccountCollection(o.billing_account_key,
@@ -1740,7 +1742,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   const receiptEmail = $("#receipt-email-dialog"), receiptEmailForm = $("#receipt-email-form");
   const receiptEmailClose = receiptEmail.querySelector("[data-receipt-email-close]");
   const receiptEmailSubmit = receiptEmailForm.querySelector("button[type=submit]");
-  $("#btn-email-rcpt").onclick = () => receiptEmail.showModal();
+  if ($("#btn-email-rcpt")) $("#btn-email-rcpt").onclick = () => receiptEmail.showModal();
   receiptEmailClose.onclick = () => receiptEmail.close();
   receiptEmail.addEventListener("cancel", event => { if (receiptEmailSubmit.disabled) event.preventDefault(); });
   receiptEmailForm.onsubmit = async event => {
@@ -1755,7 +1757,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     } catch (err) { toast(err.message, false); }
     finally { receiptEmailSubmit.disabled = receiptEmailClose.disabled = false; }
   };
-  $("#btn-credit-memo").onclick = async () => {
+  if ($("#btn-credit-memo")) $("#btn-credit-memo").onclick = async () => {
     const note = prompt("credit memo note (apply manually if needed):");
     if (!note) return;
     try { await jpost(`/api/order/${eid}/credit-memo`, {note}); toast("credit memo recorded"); openOrder(eid, goBack); }
@@ -2746,8 +2748,7 @@ function senderAddressValues() {
 }
 
 function formattedIntakeAddress({company, street, unit, city, state, postal, country}) {
-  const locality = [[city, state].filter(Boolean).join(", "), postal].filter(Boolean).join(" ");
-  return [company, street, unit, locality, country].filter(Boolean).join("\n");
+  return POSCommon.postalAddress({company,street,unit,city,state,postal,country});
 }
 function formattedRoutingAddress(fields) {
   return formattedIntakeAddress({...fields, company: "", unit: ""});
@@ -3673,6 +3674,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
         ${house.open_balance > 0 || canEmailLedger || c.account_key ? `<div class="heading-actions">
           ${mayOpen("late-fees") ? '<button type="button" id="customer-late-fees" class="secondary">Manage late fees</button>' : ''}
           ${canPay ? actionButton("Apply payment", 'id="customer-apply-payment"', "primary") : ""}
+          <details class="account-document-menu"><summary>Statements, invoices &amp; ledger</summary><div class="bar">
           ${house.open_balance !== 0 ? `<a class="btn secondary" target="_blank" rel="noopener"
             href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables">Print statement</a>
             <a class="btn secondary" href="/print/accounts/${encodeURIComponent(c.account_key)}/receivables?format=pdf">Save statement PDF</a>` : ""}
@@ -3680,6 +3682,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
           ${c.account_key ? `<a class="btn secondary" target="_blank" rel="noopener" href="/print/accounts/${encodeURIComponent(c.account_key)}/document?kind=ledger">Print ledger</a>
             <a class="btn secondary" href="/print/accounts/${encodeURIComponent(c.account_key)}/document?kind=ledger&format=pdf">Save ledger PDF</a>` : ""}
           ${canEmailLedger ? actionButton("Email account ledger", 'id="customer-email-ledger"') : ""}
+          </div></details>
         </div>` : ""}
         ${c.statement_email_issue ? `<p class="sub">${esc(c.statement_email_issue)}</p>` : ""}
       </section>` : ""}
@@ -4099,7 +4102,7 @@ const REPORT_TYPES = [
   ["summary", "Historical invoice summary"], ["daily-sales", "Daily sales"], ["invoices", "Invoices"],
   ["payment-types", "Payment types"], ["payments", "Payments by invoice"], ["imported-payments", "Imported payment activity"], ["sales-tax", "Sales tax"],
   ["by-product", "Products"], ["by-category", "Categories"], ["by-item", "Line items"], ["by-employee", "Employees"],
-  ["accounts-receivable", "Accounts receivable"], ["flagged-for-review", "Flagged for Review"],
+  ["accounts-receivable", "House accounts due"], ["flagged-for-review", "Flagged for Review"],
   ["house-account", "House invoices"], ["house-account-activity", "House-account activity"],
   ["wire-out", "Wire-out"], ["cancelled-tickets", "Canceled tickets"], ["reconciliation", "Reconciliation"],
   ["occasion-reminders", "Occasion reminders"], ["mileage", "Mileage"],
@@ -4157,9 +4160,11 @@ function reportDateRange(period, today) {
 
 async function renderReports() {
   const houseAccounts = state.tab === "ledger-receivables";
-  $("#view").innerHTML = `${pageHeading(WORKSPACES[state.tab]?.[2] || "Reports", "", actionButton("Print current report page", 'id="print-current-report"'))}
+  const reviewing = state.tab === "ledger-review";
+  $("#view").innerHTML = `${pageHeading(WORKSPACES[state.tab]?.[2] || "Reports", "", actionButton("Print current report page", 'id="print-current-report"') + (reviewing ? actionButton("‹ Review queues", 'id="back-review-queues"', "secondary") : ""))}
+    <p class="finance-note">${esc(reportBasisLabel(reportState.type))} Scope: ${esc(activeStaff.company_reports && ["accounts-receivable","flagged-for-review","imported-payments"].includes(reportState.type) ? "Company" : activeStaff.location == null ? "All authorized locations" : activeStaff.locations.find(loc => loc.id === activeStaff.location)?.name || "Active location")}.</p>
     <section class="finance-controls">
-      ${houseAccounts ? "" : `<nav class="bar" aria-label="Report sections">${[["Sales & operations", ["pos-summary", "daily-sales", "invoices", "by-product", "by-category", "by-item", "by-employee", "sales-tax", "wire-out", "occasion-reminders", "mileage"]],
+      ${houseAccounts || reviewing ? "" : `<nav class="bar" aria-label="Report sections">${[["Sales & operations", ["pos-summary", "daily-sales", "invoices", "by-product", "by-category", "by-item", "by-employee", "sales-tax", "wire-out", "occasion-reminders", "mileage"]],
         ["Payments & balances", ["payment-types", "refunds-voids", "ar-aging", "accounts-receivable", "house-account", "house-account-activity"]],
         ["Historical records & review", ["summary", "payments", "imported-payments", "cancelled-tickets", "flagged-for-review", "reconciliation"]]].map(([group, keys]) =>
           `<div class="report-group"><h3>${group}</h3><div class="bar">${REPORT_TYPES.filter(([key]) => keys.includes(key) && (!COMPANY_REPORTS.has(key) || activeStaff.company_reports)).map(([key, label]) =>
@@ -4195,6 +4200,7 @@ async function renderReports() {
           `<button class="tab" data-payment-review="${id}" aria-pressed="${reportState.paymentReview === id}">${label}</button>`).join("")}
       </nav>` : ""}
     </section><div id="report-body" aria-live="polite"><section class="sub">Loading report…</section></div>`;
+  if (reviewing) $("#back-review-queues").onclick = renderAccountingReview;
   $("#print-current-report").onclick = () => terminalPrint.report($("#report-body"), REPORT_TYPES.find(([key]) => key === reportState.type)?.[1] || "Report");
   $$("[data-report-period]").forEach(button => button.onclick = () => {
     const {from, to} = reportDateRange(button.dataset.reportPeriod, businessDay());
@@ -4203,7 +4209,9 @@ async function renderReports() {
   });
   $("#view").querySelectorAll("[data-rt]").forEach(button => {
     button.onclick = () => {
-      if (button.dataset.rt === "accounts-receivable") return show("ledger-receivables");
+      const destination={"accounts-receivable":"ledger-receivables","sales-tax":"ledger-tax","house-account-activity":"ledger-house","house-account":"ledger-house-invoices","ar-aging":"ledger-aging"}[button.dataset.rt];
+      if(destination && mayOpen(destination))return show(destination);
+      if(button.dataset.rt === "flagged-for-review" && mayOpen("ledger-review"))return show("ledger-review");
       reportState.type = button.dataset.rt; reportState.page = 1; renderReports();
     };
   });
@@ -4658,7 +4666,7 @@ function reportBody(type, data) {
     return `<section><h3>${heading}</h3>
       ${resolved ? '<p class="sub">Each entry shows the original flag and the reason the review was closed.</p>' : `
         <p class="sub">Review these entries against the original receipts or account statements. Use
-          <button type="button" class="text-button" data-tab="ledger-receivables">Accounts receivable</button> for verified open balances.</p>`}
+          <button type="button" class="text-button" data-tab="ledger-receivables">House accounts due</button> for verified open balances.</p>`}
       ${canResolve ? `<div class="bar" role="group" aria-label="Bulk resolutions">
         <label><input type="checkbox" id="review-select-page"> Select this page</label>
         <button type="button" id="resolve-selected-reviews" disabled>Resolve selected</button>
@@ -5212,6 +5220,7 @@ async function renderSettings() {
   const smtpPresets = byKey.smtp_host?.presets || {};
   const invoiceLinksAllowed = byKey.invoice_payment_links_allowed?.value === "1";
   $("#view").innerHTML = `${pageHeading("Settings")}
+    <p class="sub">Shop defaults apply unless a location or register overrides them. Review effective values and use inherited defaults in Location settings.</p>
     <p class="sub">Running build <code>${esc(byKey.build_revision?.value || "Unavailable")}</code></p>
     <nav class="bar settings-nav" aria-label="Settings panels">${SETTINGS_PANELS.map(([key, label]) =>
       `<button type="button" class="tab" data-settings-tab="${key}" aria-controls="settings-${key}">${esc(label)}</button>`).join("")}</nav>
@@ -5707,17 +5716,15 @@ async function renderSettingsReference(refData, importedSettings) {
       <section><h3>Email campaigns (${(ec.rows || []).length})</h3>
         ${(ec.rows || []).map(c => `<div class="note">${esc(c.name)} — ${esc(c.status)} — ${c.emails_sent} sent</div>`).join("") || '<p class="sub">No matching records.</p>'}
         <div class="sub">Imported campaign history is read-only</div></section>
-      <section><h3>Gift cards</h3><div id="gc-panel"><div class="sub">loading…</div></div></section>
+      <section><h3>Gift cards</h3><p>View balances, issue and redeem gift cards in Accounting.</p><button type="button" data-tab="ledger-gifts">Open gift cards</button></section>
     </div>
     <div class="cols">
-      <section><h3>Galleries</h3><div id="gal-panel"><div class="sub">loading…</div></div></section>
+      <section><h3>Galleries</h3><p>Manage event gallery images in Events.</p><button type="button" data-tab="event-galleries">Open galleries</button></section>
       <section><h3>Customer feedback</h3><div id="fb-panel"><div class="sub">loading…</div></div></section>
     </div>
     ${importedSettings.length ? `<section><details><summary>Imported settings</summary>
       ${importedSettings.map(settingField).join("")}<div class="bar"><button type="button" data-save-settings>
         Save imported settings</button></div></details></section>` : ""}`;
-  renderGiftCardsPanel();
-  renderGalleriesPanel();
   renderFeedbackPanel();
 }
 
@@ -6145,16 +6152,8 @@ function cashTenderFields(id) {
 
 function cashPaymentData(method, input, total) {
   if (method !== "cash") return {};
-  const raw = input.value.trim();
-  if (total === null || total === undefined || total === "") {
-    if (raw) throw new Error("Enter the payment amount before entering cash received.");
-    return {};
-  }
-  const cents = Math.round(Number(total || 0) * 100);
-  const received = raw ? Math.round(Number(raw) * 100) : cents;
-  if (!Number.isFinite(received) || received < cents || received < 0) throw new Error("Cash received is less than the payment amount.");
-  if (!cents && received) throw new Error("Enter the payment amount before entering cash received.");
-  return {cash_received:(received / 100).toFixed(2)};
+  const quote = POSCommon.cashQuote(total, input.value);
+  return quote ? {cash_received:(quote.received_cents / 100).toFixed(2)} : {};
 }
 
 function bindCashTender(method, input, getTotal, amountInput = null) {

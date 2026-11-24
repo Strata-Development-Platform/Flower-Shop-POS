@@ -39,6 +39,16 @@ def apply(pos, con, cid, update):
     if not fields:
         return
     old = dict(con.execute('SELECT * FROM customers WHERE customer_id=?', (cid,)).fetchone())
+    fields = {key:value for key,value in fields.items() if value != (old.get(key) or '')}
+    if not fields:
+        return
+    if __package__:
+        from . import customer_accounts
+    else:
+        import customer_accounts
+    order_rows = list(con.execute('SELECT * FROM orders')) if 'email' in fields else None
+    before = customer_accounts.Accounts(con, order_rows=order_rows).order_accounts if order_rows is not None else None
+    remember(pos, con, cid, old)
     con.execute('UPDATE customers SET ' + ','.join(key + '=?' for key in fields) + ' WHERE customer_id=?', (*fields.values(), cid))
     for key, value in fields.items():
         if (old.get(key) or '') != value:
@@ -50,6 +60,14 @@ def apply(pos, con, cid, update):
         con.execute("DELETE FROM addresses WHERE owner_kind='customer' AND owner_id=? AND kind='billing'", (str(cid),))
         con.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw,street,city,state,zip) VALUES('customer',?,'billing',?,?,?,?,?)",
                     (str(cid), address, current['street'], current['city'], current['state'], current['zip']))
+
+    if before is not None and customer_accounts.Accounts(con, order_rows=order_rows).order_accounts != before:
+        raise StaleProfile('This email would move existing guest orders between accounts. Review and link those orders before saving. Your edits have not been saved.')
+
+
+def remember(pos, db, cid, record):
+    db.execute('INSERT INTO customer_contact_versions(customer_id,profile,created_at) VALUES(?,?,?)',
+               (cid, json.dumps(record), pos.now_iso()))
 
 
 PROFILE_FIELDS = (*FIELDS, 'shipping_raw')
@@ -100,13 +118,9 @@ def save_profile(pos, db, cid, body):
     if not changes:
         return current
     previous = dict(db.execute('SELECT * FROM customers WHERE customer_id=?', (cid,)).fetchone())
-    # Keep prior contact evidence so archived guest orders stay attached to this
-    # account when its email or address is corrected.
-    db.execute('INSERT INTO customer_contact_versions(customer_id,profile,created_at) VALUES(?,?,?)',
-               (cid, json.dumps(previous), pos.now_iso()))
-    order_rows = list(db.execute('SELECT * FROM orders')) if 'email' in changes else None
-    before = customer_accounts.Accounts(db, order_rows=order_rows).order_accounts if order_rows is not None else None
     basic = {key: value for key, value in changes.items() if key in FIELDS}
+    if not basic:
+        remember(pos, db, cid, previous)
     apply(pos, db, cid, {'expected_revision': metadata(db, cid)['record_revision'], 'fields': basic})
     if 'shipping_raw' in changes:
         value = changes['shipping_raw']
@@ -118,6 +132,4 @@ def save_profile(pos, db, cid, body):
     saved = profile(db, cid)
     if previous.get('billing_raw') != saved.get('billing_raw'):
         pos.audit(db, 'customers', cid, 'billing_raw', previous.get('billing_raw'), saved.get('billing_raw'))
-    if before is not None and customer_accounts.Accounts(db, order_rows=order_rows).order_accounts != before:
-        raise StaleProfile('This email would move existing guest orders between accounts. Review and link those orders before saving. Your edits have not been saved.')
     return saved

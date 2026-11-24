@@ -131,19 +131,9 @@ def install(pos):
         def collect_accounts():
             with closing(pos.get_db()) as db:
                 db.execute('BEGIN')
-                report=receivables.Receivables(db, financials.OrderLedger(db))
-                accounts,_=report.open_accounts()
-                rows=[]
-                for account in accounts:
-                    profile=report.accounts.profiles.get(account['account_key'],{})
-                    customer_id=profile.get('customer_id')
-                    if customer_id is None or account['open_balance']<=0: continue
-                    unallocated=sum(row['open_balance'] for row in report.late_fees.get(account['account_key'],()))
-                    rows.append({'customer_id':customer_id,'name':account['name'] or 'Customer account',
-                        'company':profile.get('company') or '', 'balance_cents':account['open_balance'],
-                        'payable_cents':account['open_balance']-unallocated,'open_invoices':account['open_invoices']})
-                rows.sort(key=lambda row: (row['name'].casefold(),row['customer_id']))
-                return {'rows':rows,'total':len(rows),'balance_cents':sum(row['balance_cents'] for row in rows)}
+                user=staff.CURRENT.get()
+                return receivables.collection_accounts(db, location=user.location,
+                    company=staff.authorized(user, 'company_receivables'))
         return await run_in_threadpool(collect_accounts)
 
     @pos.app.get('/api/register/sku')

@@ -29,11 +29,14 @@
           <a class="tab" id="retail-register-link" href="/register" hidden>Retail register</a>
           <button class="tab" data-tab="orders"><span aria-hidden="true">▤</span> Orders</button>
           <button class="tab nav-child" data-tab="production">Production</button>
+          <button class="tab" data-tab="standing"><span aria-hidden="true">▣</span> Standing orders</button>
+        </div>
+        <div class="nav-group">
+          <span>Deliveries</span>
           <button class="tab" data-tab="deliveries"><span aria-hidden="true">➝</span> Deliveries</button>
           <button class="tab" data-tab="delivery-history">Delivery Log</button>
           <a class="tab nav-child" id="driver-delivery-log" href="/delivery-log" hidden>Shared Delivery Log</a>
           <button class="tab" data-tab="driver-stops">My delivery stops</button>
-          <button class="tab" data-tab="standing"><span aria-hidden="true">▣</span> Standing orders</button>
         </div>
         <div class="nav-group">
           <span>Shop</span>
@@ -43,7 +46,7 @@
           <button class="tab" data-tab="ledger"><span aria-hidden="true">▥</span> Accounting</button>
           <button class="tab nav-child" data-tab="wire-ledger" hidden>Wire Service ledger</button>
           <button class="tab nav-child" data-tab="ledger-receivables">House accounts due</button>
-          <button class="tab nav-child" data-tab="collections">Collect account payment</button>
+          <button class="tab nav-child" data-tab="collections">House accounts due</button>
           <button class="tab nav-child" data-tab="branch-closeout">Branch collections</button>
         </div>
         <details id="nav-wire-services" class="nav-group" hidden>
@@ -130,6 +133,7 @@
       <!-- site-credits -->
     </div>
   </div>
+  <script src="/static/pos-common.js"></script>
   <script src="/static/workspaces.js"></script>
   <dialog id="timeclock-dialog" aria-labelledby="timeclock-title">
     <h2 id="timeclock-title">Timeclock</h2>

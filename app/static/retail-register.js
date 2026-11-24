@@ -98,7 +98,7 @@
     renderItems();changed();status(product.price == null ? "Enter the product's unit price in the receipt before checkout." : `${product.name} added.`);
   }
   function fill(role,value) { for(const key of ["name","phone","address","email"]) $(`${role}-${key}`).value=value[key] || ""; $(role==="sender"?"sender-details":"recipient-details").open=true; routeToken=null; changed(); }
-  function address(profile,recipient=false) { return (recipient ? profile.delivery_address : profile.billing_address) || [profile.street,[profile.city,profile.state,profile.zip].filter(Boolean).join(" ")].filter(Boolean).join("\n"); }
+  function address(profile,recipient=false) { return (recipient ? profile.delivery_address : profile.billing_address) || POSCommon.postalAddress(profile); }
   async function selectCustomer(profile) {
     customer=profile;fill("sender",{...profile,address:address(profile)});$("customer-picked").textContent=profile.name;$("clear-customer").hidden=false;$("customer-results").replaceChildren();$("customer-lookup").value="";
     previous.length=0; $("previous-recipient-label").hidden=true;
@@ -131,9 +131,9 @@
     const output = $("cash-change");
     if (!output) return;
     output.hidden = $("payment-method").value !== "cash";
-    const total = Math.round(Number(value?.base_total || 0)*100);
-    const received = $("cash-given").value === "" ? total : Math.round(Number($("cash-given").value)*100);
-    output.textContent = !value ? "Waiting for total…" : received < total ? "Cash received is less than the total due." : "Change expected: " + money((received-total)/100);
+    if (!value) {output.textContent="Waiting for total…";return;}
+    try {output.textContent="Change expected: " + money(POSCommon.cashQuote(value.base_total,$("cash-given").value).change_cents/100);}
+    catch (error) {output.textContent=error.message;}
   }
   $("cash-given").oninput = () => cashChange();
   function tender() {cashChange();const method=$("payment-method").value;$("cash-given-label").hidden=method!=="cash";$("check-number-label").hidden=method!=="check";$("card-confirmation").hidden=method!=="credit_card";$("house-charge-note").hidden=method!=="house_account";lock();}

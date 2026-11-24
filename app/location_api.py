@@ -311,7 +311,9 @@ def install(pos):
         with closing(pos.get_db()) as con:
             rows = [{**dict(row), "settings": json.loads(row["settings"])} for row in con.execute(
                 "SELECT id,name,active,settings FROM registers WHERE location_id=? ORDER BY id", (user().location,))]
-        return {"rows": rows}
+            effective = pos.read_settings(con, location=user().location)
+            inherited = {key: effective.get(key, value[0]) for key,value in receipt_printing.SETTINGS.items()}
+        return {"rows": rows, "inherited": inherited}
 
     @app.post("/api/admin/registers")
     async def save_register(request: Request):
@@ -358,13 +360,26 @@ def install(pos):
             with closing(pos.get_db()) as con:
                 values = pos.read_settings(con, location=location)
                 values["display_time_zone"] = values["time_zone"]
+                overrides = staff.location_settings(con, location)
+                inherited = pos.read_settings(con)
+                if location != 1:
+                    for key in ("shop_addr1","shop_addr2","shop_phone","receipt_address","receipt_queue"):
+                        inherited[key] = ""
+                    inherited["receipt_mode"] = "disabled"
+                inherited["display_time_zone"] = overrides.get("timeclock_zone") or local_time.DEFAULT_ZONE
             defaults = {**pos.SETTING_DEFAULTS, "display_time_zone": ("", "Local time zone (IANA)", "text"), "hours": ("", "Business hours", "text"),
                         "manager_discount_limit": ("", "Manager discount limit per order ($)", "money"),
                         "manager_refund_limit": ("", "Manager refund limit per collection ($)", "money")}
             return {key: {"value": values.get(key, defaults.get(key, ("",))[0]),
-                          "label": defaults.get(key, ("", key, ""))[1]} for key in sorted(keys)}
+                          "label": defaults.get(key, ("", key, ""))[1],
+                          "source": "location" if key in overrides else "inherited",
+                          "inherited_value": inherited.get(key, defaults.get(key, ("",))[0])} for key in sorted(keys)}
         try:
             body = await data(request)
+            inherit = body.pop("_inherit", [])
+            if (not isinstance(inherit,list) or any(not isinstance(key,str) for key in inherit)
+                    or set(inherit) - keys or set(inherit) & body.keys()):
+                return error("Choose valid inherited settings for this role.", 403)
             if body.keys() - keys:
                 return error("This role cannot change those settings.", 403)
             values = {}
@@ -386,15 +401,18 @@ def install(pos):
                     values["credit_card_fee_rate"], "Credit-card fee", order_pricing.MAX_CREDIT_FEE_RATE, order_pricing.CENT))
             with closing(pos.get_rw()) as con, con:
                 con.execute("BEGIN IMMEDIATE")
-                effective = {**pos.read_settings(con, location=location), **values}
+                old = staff.location_settings(con, location)
+                updated = {key:value for key,value in old.items() if key not in inherit}
+                updated.update(values)
+                con.execute("UPDATE locations SET settings=? WHERE id=?", (json.dumps(updated), location))
+                effective = pos.read_settings(con, location=location)
                 delivery_routing.preferences(effective)
                 if delivery_routing.enabled(effective):
                     delivery_routing.shop_address(effective)
-                if values.keys() & receipt_printing.SETTINGS.keys():
+                if (values.keys() | set(inherit)) & receipt_printing.SETTINGS.keys():
                     receipt_printing.configuration(effective)
-                old = staff.location_settings(con, location)
-                con.execute("UPDATE locations SET settings=? WHERE id=?", (json.dumps({**old, **values}), location))
-                for key, value in values.items():
+                for key in values.keys() | set(inherit):
+                    value = updated.get(key)
                     if old.get(key) != value:
                         audit(con, "locations", location, key, old.get(key), value)
         except (ValueError, pos.DecimalException) as exc:
@@ -656,6 +674,18 @@ def register_collections(app, pos, data, user, audit):
             return None
         invoices = report.open_invoices(key)
         return report, key, invoices, report.account_totals(key, invoices)
+
+    @app.get("/api/collections/open-accounts")
+    async def collection_due_accounts(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        def load():
+            with closing(pos.get_db()) as con, con:
+                con.execute("BEGIN")
+                actor = user()
+                return receivables.collection_accounts(con, location=actor.location,
+                    company=staff.authorized(actor, "company_receivables"))
+        return await run_in_threadpool(load)
 
     @app.get("/api/collections/accounts")
     async def search_collection_accounts(request: Request):

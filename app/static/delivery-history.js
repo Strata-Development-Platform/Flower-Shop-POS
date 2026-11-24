@@ -19,9 +19,7 @@ window.addEventListener("message", event => {
 
 function historyProofLinks(row) {
   const report = `<a class="btn secondary" href="${deliveryHistoryApi}/report/${row.source}/${row.record_id}" target="_blank" rel="noopener">Delivery report</a>`;
-  const proof = ["photo", "signature"].filter(kind => row["has_" + kind]).map(kind =>
-    `<a href="${deliveryHistoryApi}/proof/${row.source}/${row.record_id}/${kind}" target="_blank" rel="noopener">${kind === "photo" ? "Photo" : "Signature"}</a>`
-  ).join(" · ");
+  const proof = POSCommon.proofLinks(row, kind=>`${deliveryHistoryApi}/proof/${row.source}/${row.record_id}/${kind}`);
   return report + (proof ? `<div class="sub">${proof}</div>` : "");
 }
 

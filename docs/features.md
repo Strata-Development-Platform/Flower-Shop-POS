@@ -60,13 +60,13 @@ Administrators can open **Settings → Payment repairs** to preview and apply a 
 
 ### House accounts and collection
 
-1. In **Accounting → Accounts receivable**, all matching open accounts appear in one list. Sort by name or amount due in either direction. Review invoice detail, known balances, payments, fee history, and issues that need verification. Open an account's printable statement.
-2. Open **House accounts due** and choose **Apply payment** for the account. The payment screen retains customer and invoice lookup and confirms the active collecting location and register. The separate **Collect account payment** menu entry is hidden for users who have House accounts due; staff with collection permission but without company receivables access retain their collection entry.
+1. In **House accounts due**, all matching open accounts appear in one list. Sort by name or amount due in either direction. Review invoice detail, known balances, payments, fee history, and issues that need verification. Open an account's printable statement.
+2. Open **House accounts due** and choose **Apply payment** for the account. The payment screen retains customer and invoice lookup and confirms the active collecting location and register. Collection staff use the same **House accounts due** entry with balances limited to invoices sold at their active location. Company administrators/bookkeepers can review company receivables. Use the expandable customer lookup for other accounts and zero-balance store-credit work.
 3. Expand an open invoice to see its recipient, items, recorded costs, and balance. Enter the amount to apply to invoices before fees and choose the method. Selecting Credit displays the full card-payment total with the configured fee and any fee tax. An account-level payment lists the oldest eligible invoice allocations first and previews the exact total tender, including partial payments. Verify the quote before confirming. Unverified invoices cannot be collected until reviewed.
 4. Send the receipt from the collecting staff account and register. The initial receipt uses the saved payment record. A successful receipt retry reports that the request was already sent.
    Click a linked invoice number or its history row to open the actual order and invoice detail. Customer, collection, report, FSN, and linked delivery history retain their own action buttons. Invoice access follows the staff role and active location.
 5. For statements by email, configure SMTP first. Preview a single account, selected accounts, or all eligible accounts. Select **Include unpaid invoices** to attach PDF copies of that customer's verified unpaid and partially paid invoices, with their current balances. Review the attachment counts, recipients, and balances before sending. Accounts lacking an eligible address are called out for review.
-6. If a checkout, account payment, or proposal payment exceeds its known balance, review the overpayment warning. Confirm the exact excess to retain it as **store credit**, or cancel and correct the payment. Credit is saved to the registered customer separately from invoice charges and appears in receipts, account history, ledgers, and statements. To use it on a later purchase, charge the order to that customer's house account, then select **Store credit** in Collect account payment. Credit-funded refunds restore credit; cash reports exclude redeemed credit from new money received.
+6. If a checkout, account payment, or proposal payment exceeds its known balance, review the overpayment warning. Confirm the exact excess to retain it as **store credit**, or cancel and correct the payment. Credit is saved to the registered customer separately from invoice charges and appears in receipts, account history, ledgers, and statements. To use it on a later purchase, charge the order to that customer's house account, then select **Store credit** from **House accounts due → Apply payment**. Credit-funded refunds restore credit; cash reports exclude redeemed credit from new money received.
 
 ### Refunds and adjustments
 
@@ -85,7 +85,7 @@ An administrator can remove an eligible order after all of its recorded payments
 | Sales tax | Recorded invoice tax, tax requiring review, and tax on qualifying account collection fees |
 | Products, categories, line items, employees | Sales detail by product/SKU, category, billed line, or staff member |
 | House invoices and house-account activity | Invoices billed to accounts and the activity used to understand balances |
-| Accounts receivable | Verified open balances, printable statements, and email review and send selections |
+| House accounts due | Verified open balances, printable statements, and email review and send selections |
 | Imported payment activity and flagged records | Dated imported evidence and issues such as missing or ambiguous matches |
 | Reconciliation | Review discrepancies in imported totals, balances, payments, tax, or account links and record review decisions |
 | Wire-out, canceled tickets, occasion reminders, mileage | Channel activity, canceled order references, upcoming occasions, and estimated or completed delivery miles |
@@ -195,7 +195,7 @@ House-account statements, account ledgers and paid invoices use the same printab
 
 Use **Save statement PDF**, **Save ledger PDF** or the paid invoice’s **Save PDF** link to download the matching copy. Printing and emailing share the same information and PDF renderer. PDF generation follows preview confirmation and runs outside the database write transaction. A PDF failure prevents that customer’s email from being sent. Emails keep a complete plain-text alternative and inline logo for mail clients.
 
-Ticket payment corrections can explicitly record the remaining balance as received and mark the ticket paid. The receipt date, register and staff member are retained. House Account corrections identify the linked customer and verify that the unpaid invoice appears on that customer’s statement before committing. Collect Account Payment is available directly from a house-account ticket.
+Ticket payment corrections can explicitly record the remaining balance as received and mark the ticket paid. The receipt date, register and staff member are retained. House Account corrections identify the linked customer and verify that the unpaid invoice appears on that customer’s statement before committing. **Apply account payment** is available directly from a house-account ticket.
 
 
 ## POS reporting and customer documents
@@ -317,3 +317,16 @@ Review each account's known amount due, store credit, order/payment counts, prop
 In **Take Order**, type the desired charge directly into **Delivery charge** to override the calculated fee. The field stays editable after route lookup, and a lookup finishing in the background does not replace a typed amount. Totals and delivery tax recalculate from the manual fee. Enter **0** explicitly for free delivery; a blank or negative manual fee cannot complete checkout. **Use calculated delivery fee** restores the current route/ZIP/default calculation.
 
 The Retail POS delivery-fee field supports the same manual override. Selecting **Calculate delivery** starts a fresh calculation; a fee typed while that calculation is running is retained. Delivery-area limits, signed route validation and existing manager approval for out-of-area deliveries still apply. Saved manual overrides are recorded in the order audit trail.
+
+
+## Consolidated workspaces
+
+- **House accounts:** open balances, invoice/activity/aging views, late fees and Accounting review. Apply payment opens the existing collection workflow and returns to its origin. Ordinary collectors see a location-scoped due list; this does not grant company-report access. Verify the current account total and allocations on the payment review before collecting.
+- **Accounting → Review:** current billing exceptions, historical archive review, resolved decisions, imported-payment review and reconciliation have separate queues. Administrators can open the existing Payment repairs preview from this hub. Reports label invoice-date sales separately from payment-date receipts and collecting-location totals.
+- **Events:** List, Pipeline, Calendar and Galleries. The calendar is a Monday–Sunday month grid with previous/next month navigation, multiple events per day, and unscheduled proposals. Opening an event returns to its originating list, pipeline or month. Gift cards and Galleries have one operational editor; imported-reference Settings link to those editors.
+- **Deliveries:** Board, Production, History and My stops remain role-specific views. Drivers retain their dedicated mobile capture application; Driver access remains administrative. Photos/signatures reuse protected proof links and the existing one-page report generator.
+- **Employee profiles:** select an employee under Staff & locations, then use Identity & access, Time & pay and Payroll setup. Each section edits its existing authoritative record for the same staff ID. Payroll setup requires a time/pay profile. Payroll links to the existing time-review screen for corrections; employee and manager grids still share Monday–Sunday calculations.
+- **Settings:** shop values are defaults. Location settings show each effective source and inherited value; select **Use inherited default after saving** to remove an override. Register printing fields show their effective source; blank fields or **Use location defaults** remove register overrides when saved. Terminal document-printer routing remains separate, with Standard printing available as the browser-print fallback.
+- **Documents and payments:** ticket document/email actions, account statements/invoices/ledger actions and proposal documents are grouped by task. Payment, classification correction, credit-memo notes, refunds and deletion retain their distinct permissions and effects.
+
+Direct customer-linking requests to the old `/api/customer/{cid}/link-profile` endpoint now return a retired-route message. Use the administrator reviewed merge utility; it preserves the account-history and balance checks.
