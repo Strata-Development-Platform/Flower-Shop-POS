@@ -519,6 +519,7 @@ def install(pos):
             response["alert_enabled"] = fsn.alert_enabled(db)
             response["alert_sound"] = fsn.alert_sound(db)
             response["alert_volume"] = fsn.alert_volume(db)
+            response["alert_volume_percent"] = fsn.alert_volume_percent(db)
             if not enabled:
                 return response
             summary = db.execute("SELECT last_check,error FROM fsn_worker WHERE environment=?", (environment,)).fetchone()

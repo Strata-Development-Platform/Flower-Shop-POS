@@ -139,7 +139,7 @@ SMTP is used for account statement email. Configure credentials privately and us
 
 ### Flower Shop Network connection
 
-Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Choose Chime, Bell, Urgent, a long Busy shop bell or alarm, or Silent for notifications. **Notification volume** offers **Standard**, **Loud** and **Maximum (busy shop)**. Loud is the default. Use **Play preview** to hear the selected tone and volume before saving.
+Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Notification options include a resonant **Counter bell**, **Double ring**, **Doorbell (ding-dong)**, **Garden chimes** and three spoken announcements: **You've got a new order**, **New order received** and **Attention, a new order is waiting**. Classic tones, long Busy shop alerts and Silent remain available. Every sound uses the **Notification volume** slider from **0% (muted) to 100%**, adjustable in 1% steps. Use **Play preview** at the selected level, or **Stop preview**, before saving. Spoken options use the device's English speech voice and include a bell; devices without speech support still play that bell. Previous Standard/Loud/Maximum settings remain supported and appear at approximately 14%/55%/100%. The default remains Loud (55%).
 
 Set `POS_FSN_DEVELOPMENT_API_TOKEN` for Development or `POS_FSN_PRODUCTION_API_TOKEN` for Production on the POS server. Existing deployments can continue to use `POS_FSN_API_TOKEN` for the environment set by `POS_FSN_ENVIRONMENT`, which defaults to Development. The server uses that credential only for its configured environment. Select **Use server default** to follow `POS_FSN_ENVIRONMENT`.
 
@@ -189,7 +189,7 @@ Refunded tickets, split or imported payments, legacy house-account references, a
 
 Wire-Out checkout shows editable **Wire-Out delivery charge** and **Wire service fee** beside the order total. FSN receives one combined **Product total + Delivery + Tax** amount. The product total reflects discounts. Wire service fees, tips and card fees remain separate customer charges. The order’s Wire-Out details show the components, and the FSN product description preserves the arrangement details and included delivery/tax breakdown. The combined FSN product price equals its total order value.
 
-For stronger in-app alerts, choose **Administration → Wire Services → FSN → Busy shop alarm (long)** and **Maximum (busy shop)** volume, then preview it. The existing Loud setting is stronger, and the original sounds and Standard setting remain available. Busy-shop alarms use six longer pulses. Phone push notification sound remains controlled by the phone’s operating system.
+For stronger in-app alerts, choose **Administration → Wire Services → FSN → Busy shop alarm (long)** or **Counter bell (double ring)** and raise **Notification volume**, then preview it. Busy-shop alarms use six longer pulses. The slider applies to classic tones, resonant bells and spoken alerts. Setting it to 0% silences the audio while keeping the flashing banner visible. Acknowledging, disabling or muting an active alert stops its ringing and speech. Browser previews do not change the saved shop setting until you save. Phone push notification sound remains controlled by the phone’s operating system.
 
 ## Matching printed and emailed customer documents
 

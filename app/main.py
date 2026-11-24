@@ -2699,10 +2699,11 @@ async def api_settings_set(request: Request):
                 body[key] = order_pricing.checkbox(body[key])
         if fsn.ENVIRONMENT_SETTING in body:
             body[fsn.ENVIRONMENT_SETTING] = fsn.validate_environment(body[fsn.ENVIRONMENT_SETTING])
-        for key, choices, label in ((fsn.ALERT_SOUND_SETTING, fsn.ALERT_SOUNDS, "sound"),
-                                    (fsn.ALERT_VOLUME_SETTING, fsn.ALERT_VOLUMES, "volume")):
+        for key, choices, label in ((fsn.ALERT_SOUND_SETTING, fsn.ALERT_SOUNDS, "sound"),):
             if key in body and (not isinstance(body[key], str) or body[key] not in choices):
                 raise ValueError(f"Choose an available FSN notification {label}.")
+        if fsn.ALERT_VOLUME_SETTING in body:
+            body[fsn.ALERT_VOLUME_SETTING] = fsn.validate_alert_volume(body[fsn.ALERT_VOLUME_SETTING])
         if "tax_rate" in body:
             body["tax_rate"] = format(order_pricing.rate(body["tax_rate"], "Shop sales tax rate"), "f")
         if "credit_card_fee_rate" in body:
