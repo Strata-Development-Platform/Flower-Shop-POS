@@ -33,8 +33,8 @@ function payrollForm(action, label, fields = "") {
 
 function payrollSettings(data) {
   if (!data.admin) return "";
-  const workerOptions = data.workers.map(worker => timeOption(worker.worker,worker.name)).join("");
-  return `<details class="panel"><summary>Payroll settings</summary>
+  const workerOptions = data.workers.map(worker => timeOption(worker.worker,worker.name,employeeContext.worker)).join("");
+  return `${employeeProfileTabs(employeeContext.worker,"payroll")}<details class="panel" ${employeeContext.worker ? "open" : ""}><summary>Payroll settings</summary><p class="sub">Employee IDs and overtime eligibility belong to Payroll. Pay basis, schedules, jobs and effective pay rates belong to Time &amp; pay.</p>
     ${payrollForm("configure","Save payroll policy",`
       <label>Employer ID <input name="employer_key" value="${esc(data.policy.employer_key)}" maxlength="80" required></label>
       <label>Overtime policy <select name="overtime">${timeMapOptions({provider:"Calculated by provider",
@@ -166,6 +166,12 @@ async function renderPayroll() {
        ${timePanel("Contractors",payrollTable(captured.workers.filter(w => w.relationship === "contractor"),schedule))}`}`
       : payrollSettings(data));
 
+  bindEmployeeProfileTabs(root);
+  const workerForm=root.querySelector('[data-payroll-action="worker"]');
+  if(workerForm){
+    const fill=()=>{const worker=data.workers.find(row=>String(row.worker)===workerForm.elements.worker.value);workerForm.elements.external_id.value=worker?.external_id||"";workerForm.elements.overtime_eligible.value=String(worker?.overtime_eligible ?? -1);};
+    workerForm.elements.worker.onchange=()=>{employeeContext={worker:Number(workerForm.elements.worker.value)};for(const tab of root.querySelectorAll("[data-employee-id]"))tab.dataset.employeeId=String(employeeContext.worker);fill();};fill();
+  }
   const reload = () => renderPayroll().catch(error => toast(error.message,false));
   const jump = date => {
     const {run:_,date:ignored,...rest} = payrollQuery;
@@ -191,7 +197,8 @@ async function renderPayroll() {
     reload();
   });
   root.querySelector("[data-payroll-time]")?.addEventListener("click",() => {
-    timeFilters = {schedule:schedule.id, from:period.start_day, through:period.end_day, location:"all"};
+    timeFilters = {schedule:schedule.id, from:period.start_day, through:period.end_day, location:data.location || "all"};
+    timeDashboardSection="review";
     show("timeclock-dashboard");
   });
   const employeeTable = $("#payroll-employee-table");

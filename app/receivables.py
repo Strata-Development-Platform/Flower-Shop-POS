@@ -466,3 +466,37 @@ class Receivables:
             return []
         return sorted([*self.open_invoices(key), *self.late_fees.get(key, ())],
                       key=lambda row: (row["business_date"] or "", row["entity_id"] or 0))
+
+
+def collection_accounts(db, *, location=None, company=False):
+    """One due-list projection for collection and register entry points.
+
+    Collection-only staff see invoices sold at their active location. Account
+    review/payment retains its established authorization and allocation rules.
+    """
+    if not company and location is None:
+        return {'rows': [], 'total': 0, 'balance_cents': 0, 'review_count': 0,
+                'scope': 'location', 'location_id': None}
+    report = Receivables(db, financials.OrderLedger(db))
+    accounts, review = report.open_accounts()
+    in_scope = lambda eid: company or (report.raw_orders.get(eid, {}).get('selling_location_id') or 1) == location
+    rows = []
+    for account in accounts:
+        key = account['account_key']
+        profile = report.accounts.profiles.get(key, {})
+        if not profile:
+            continue
+        invoices = [row for row in report.open_invoices(key) if in_scope(row['entity_id'])]
+        fees = sum(row['open_balance'] for row in report.late_fees.get(key, ())) if company else 0
+        payable = sum(row['open_balance'] for row in invoices)
+        balance = payable + fees
+        if balance <= 0:
+            continue
+        rows.append({'account_key': key, 'customer_id': profile.get('customer_id'),
+                     'name': account['name'] or 'Customer account', 'company': profile.get('company') or '',
+                     'email': profile.get('email') or '', 'phone': profile.get('phone') or '',
+                     'balance_cents': balance, 'payable_cents': payable, 'open_invoices': len(invoices)})
+    rows.sort(key=lambda row: (row['name'].casefold(), row['account_key']))
+    return {'rows': rows, 'total': len(rows), 'balance_cents': sum(row['balance_cents'] for row in rows),
+            'review_count': sum(in_scope(row['entity_id']) for row in review),
+            'scope': 'company' if company else 'location', 'location_id': location}

@@ -139,6 +139,7 @@ function loadApp() {
     setWorkspace() {},
     setMenu() {},
   });
+  vm.runInContext(readFileSync(path.join(__dirname,"../app/static/pos-common.js"),"utf8"), context);
   vm.runInContext(source, context, {filename: "app.js"});
   context.renderToday = () => { view.innerHTML = "Today dashboard"; };
   context.renderNewOrder = () => { view.innerHTML = "Take Order"; };
@@ -1652,4 +1653,82 @@ test('a manual delivery fee remains editable when a pending route quote returns'
   assert.equal(nodes.get('#f-delivery').value,'12.00');
   assert.equal(nodes.get('#f-delivery').readOnly,false);
   assert.equal(nodes.get('#delivery-fee-status').hidden,true);
+});
+
+test("customer profile editor escapes contacts and includes independent home/cell and saved addresses", () => {
+  const {context} = loadApp();
+  const html = context.customerProfileEditorMarkup({name:'<script>bad</script>', email:'" onfocus="bad',
+    phone_home:'8035550100', phone_cell:'8035550200', shipping_raw:'</textarea><script>bad</script>'});
+  assert.doesNotMatch(html, /<script>|onfocus="bad/);
+  for (const key of ['name','company','email','phone','phone_home','phone_cell','street','city','state','zip','country','shipping_raw']) {
+    assert.ok(html.includes(`name="${key}"`), key);
+  }
+  assert.match(html, /&lt;\/textarea&gt;/);
+});
+
+function profileEditorApp() {
+  const {context} = loadApp();
+  const profile={customer_id:7,record_revision:'saved-revision',name:'Saved Buyer',email:'old@example.test',street:'10 Road'};
+  const elements=Object.fromEntries(['name','company','email','phone','phone_home','phone_cell','street','city','state','zip','country','shipping_raw']
+    .map(key=>[key,{value:profile[key]||'',focus(){}}]));
+  const cancel={},error={},submit={};
+  const controls=[...Object.values(elements),cancel,submit];
+  const form={elements,reportValidity:()=>true,querySelectorAll:()=>controls};
+  const handlers={};
+  const dialog={setAttribute(){},addEventListener:(name,handler)=>handlers[name]=handler,
+    querySelector:selector=>selector==='form'?form:selector==='[data-profile-error]'?error:cancel,
+    showModal(){this.open=true;},close(){this.open=false;},remove(){this.removed=true;}};
+  const opener={isConnected:true,focus(){this.focused=true;}};
+  context.document.createElement=()=>dialog;
+  context.document.body={append(){}};
+  context.jget=async()=>profile;
+  context.toast=()=>{};
+  return {context,profile,elements,controls,form,error,dialog,opener,handlers};
+}
+
+test("profile save submits only changed contacts with the reviewed revision and refreshes on success", async () => {
+  const ui=profileEditorApp();let sent,refresh=0,finish;
+  ui.context.jpost=(url,body)=>{sent={url,body};return new Promise(resolve=>finish=resolve);};
+  await ui.context.openCustomerProfileEditor(7,()=>refresh++,ui.opener);
+  ui.elements.phone_cell.value='8035550100';
+  const saving=ui.form.onsubmit({preventDefault(){}});
+  assert.equal(sent.url,'/api/customer/7/profile');
+  assert.equal(sent.body.expected_revision,'saved-revision');
+  assert.equal(JSON.stringify(sent.body.fields),JSON.stringify({phone_cell:'8035550100'}));
+  assert.ok(ui.controls.every(control=>control.disabled));
+  ui.handlers.cancel({preventDefault(){}});
+  assert.equal(ui.dialog.open,true);
+  finish({ok:true});await saving;
+  assert.equal(refresh,1);assert.equal(ui.dialog.removed,true);assert.equal(ui.opener.focused,true);
+});
+
+test("conflicting profile edits retain typed values, show errors, and cancel without a write", async () => {
+  const ui=profileEditorApp();let calls=0;
+  ui.context.jpost=async()=>{calls++;throw new Error('Profile changed. Reopen the editor.');};
+  await ui.context.openCustomerProfileEditor(7,()=>assert.fail('Must not refresh a failed save'),ui.opener);
+  ui.elements.name.value='Typed correction';
+  await ui.form.onsubmit({preventDefault(){}});
+  assert.equal(ui.dialog.open,true);assert.match(ui.error.textContent,/Profile changed/);
+  assert.equal(ui.elements.name.value,'Typed correction');assert.ok(ui.controls.every(control=>!control.disabled));
+  ui.handlers.cancel({preventDefault(){}});
+  assert.equal(ui.dialog.removed,true);assert.equal(calls,1);
+  const untouched=profileEditorApp();
+  untouched.context.jpost=async()=>assert.fail('No changes must not write');
+  await untouched.context.openCustomerProfileEditor(7,()=>{},untouched.opener);
+  await untouched.form.onsubmit({preventDefault(){}});
+  assert.equal(untouched.dialog.removed,true);
+});
+
+test("legacy collection navigation opens the due home but account shortcuts and retail keep their payment flow", async () => {
+  const {context}=loadApp();const opened=[];
+  context.pendingCollection=null;context.retailWorkflowMode=null;
+  context.renderReports=async()=>opened.push('due');context.renderCollection=async()=>opened.push('payment');
+  await context.show('collections');
+  assert.equal(vm.runInContext('state.tab',context),'ledger-receivables');
+  context.pendingCollection={account:'customer:7'};
+  await context.show('collections');
+  assert.equal(vm.runInContext('state.tab',context),'collections');
+  context.pendingCollection=null;context.retailWorkflowMode='house-payment';
+  await context.show('collections');
+  assert.deepEqual(opened,['due','payment','payment']);
 });

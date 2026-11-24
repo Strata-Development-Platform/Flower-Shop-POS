@@ -18,7 +18,7 @@ const tabPermissions = {
   today: "orders", orders: "orders", standing: "standing", customers: "account_history",
   catalog: "catalog", new: "sell", deliveries: "dispatch", pipeline: "events",
   proposals: "events", "event-calendar": "events", ledger: "reports", reports: "reports",
-  "ledger-tax": "reports", "ledger-house": "reports", "ledger-receivables": "companyReports",
+  "ledger-tax": "reports", "ledger-house": "reports", "ledger-house-invoices": "reports", "ledger-aging": "reports", "ledger-receivables": "companyReports",
   "ledger-review": "companyReports", "late-fees": "companyReports", "ledger-gifts": "admin", billing: "admin",
   "event-galleries": "admin", search: "orders", settings: "admin", "wire-services": "admin",
   "customer-duplicates": "admin", "staff-admin": "admin", "delivery-log-admin": "admin",
@@ -26,6 +26,11 @@ const tabPermissions = {
   collections: "accountActions", "branch-closeout": "reports", "timeclock-dashboard": "time_approve",
   "timeclock-mine": "time_self", payroll: "payroll_view", profile: "any",
 };
+
+// Navigation can omit a redundant entry without denying its contextual action.
+function mayNavigate(tab) {
+  return mayOpen(tab) && !(tab === "collections" && mayOpen("ledger-receivables"));
+}
 
 function mayOpen(tab) {
   if (!activeStaff) return false;
@@ -151,7 +156,7 @@ async function startStaffWorkspace() {
   };
   $("#current-staff").textContent = activeStaff.name;
   if (typeof bindTimeclockTerminal === "function") bindTimeclockTerminal();
-  for (const button of $$("[data-tab]")) button.hidden = !mayOpen(button.dataset.tab);
+  for (const button of $$("[data-tab]")) button.hidden = !mayNavigate(button.dataset.tab);
   for (const provider of $$("[data-wire-provider]")) provider.hidden = true;
   $("#retail-register-link").hidden = !permissions("sell") || activeStaff.location == null;
   $("#driver-delivery-log").hidden = !permissions("drive");
@@ -168,7 +173,31 @@ async function startStaffWorkspace() {
   loadWorkspaceBrand();
   if (typeof startRetailEmbeddedWorkflow === "function" && await startRetailEmbeddedWorkflow()) return;
   const tab = location.hash.slice(1);
-  await show(adminTab(tab) && mayOpen(tab) ? tab : $("#shop-brand-home").dataset.tab);
+  await show(WORKSPACES[tab] && mayOpen(tab) ? tab : $("#shop-brand-home").dataset.tab);
+}
+
+let employeeContext = {worker:null};
+let employeeNavigation = 0;
+function employeeProfileTabs(worker, section) {
+  if(!activeStaff?.admin || !worker)return "";
+  return `<nav class="bar employee-profile-tabs" aria-label="Employee profile sections">${[["identity","Identity & access"],["time","Time & pay"],["payroll","Payroll setup"]].map(([id,label])=>`<button type="button" data-employee-section="${id}" data-employee-id="${Number(worker)}" aria-current="${id===section?"page":"false"}">${label}</button>`).join("")}</nav>`;
+}
+function bindEmployeeProfileTabs(root) {
+  for(const button of root.querySelectorAll("[data-employee-section]"))button.onclick=async()=>{
+    const navigation=++employeeNavigation, worker=Number(button.dataset.employeeId);
+    employeeContext={worker};
+    const section=button.dataset.employeeSection;
+    if(section==="identity")return show("staff-admin");
+    selectedTimeWorker=employeeContext.worker;
+    if(section==="time") {timeDashboardSection="workers";return show("timeclock-dashboard");}
+    try {
+      const settings=await timeRead("settings");
+      if(navigation!==employeeNavigation || employeeContext.worker!==worker || button.isConnected===false)return;
+      const person=settings.profiles.find(p=>p.worker===worker);
+      if(!person){toast("Set up this employee’s Time & pay profile before payroll settings.",false);timeDashboardSection="workers";return show("timeclock-dashboard");}
+      payrollQuery={schedule:person.schedule};payrollView="process";return show("payroll");
+    }catch(error){toast(error.message,false);}
+  };
 }
 
 async function renderStaffAdmin() {
@@ -215,8 +244,12 @@ async function renderStaffAdmin() {
         ${editable && activeStaff.owner ? "" : "disabled"}> ${esc(staffRoles[role])}</label>`).join("")}</div></details>
       </fieldset>`).join("");
   };
-  pick.onchange = showGrants;
-  showGrants();
+  const profileSections=document.createElement("div");
+  pick.parentElement.after(profileSections);
+  const selectEmployee=()=>{employeeContext={worker:pick.value?Number(pick.value):null};showGrants();profileSections.innerHTML=employeeProfileTabs(employeeContext.worker,"identity");bindEmployeeProfileTabs(profileSections);};
+  if(rows.some(row=>row.id===employeeContext.worker))pick.value=String(employeeContext.worker);
+  pick.onchange = selectEmployee;
+  selectEmployee();
   form.onsubmit = async event => {
     event.preventDefault();
     try {
@@ -250,19 +283,23 @@ async function renderBranchSettings() {
   const settings = await jget("/api/location/settings");
   if (state.tab !== "branch-settings") return;
   $("#view").innerHTML = `${pageHeading("Location settings")}<form id="branch-settings" class="panel">
-    ${Object.entries(settings).map(([key, field]) => `<div class="bar"><label>${esc(field.label)}
+    ${Object.entries(settings).map(([key, field]) => `<div class="setting-scope"><div class="bar"><label>${esc(field.label)}
       ${key === "delivery_mileage_basis"
         ? `<select name="${esc(key)}">${settingOptions(settingChoices[key], field.value)}</select>`
-        : `<input name="${esc(key)}" value="${esc(field.value)}" maxlength="500">`}</label></div>`).join("")}
+        : `<input name="${esc(key)}" value="${esc(field.value)}" maxlength="500">`}</label></div><p class="sub">Effective source: ${field.source === "location" ? "Location override" : "Inherited default"} · Default: ${esc(field.inherited_value || "Empty / not configured")}</p>${field.source === "location" ? `<label><input type="checkbox" data-inherit-setting="${esc(key)}"> Use inherited default after saving</label>` : ""}</div>`).join("")}
     <button type="submit">Save location settings</button></form><div id="register-settings"></div>`;
   if (activeStaff.admin) await renderRegisterSettings($("#register-settings"));
   if (state.tab !== "branch-settings") return;
+  for (const toggle of $("#branch-settings").querySelectorAll("[data-inherit-setting]")) toggle.onchange = () => {
+    $("#branch-settings").elements[toggle.dataset.inheritSetting].disabled = toggle.checked;
+  };
   $("#branch-settings").onsubmit = async event => {
     event.preventDefault();
     try {
       const values = Object.fromEntries(new FormData(event.currentTarget));
-      await jpost("/api/location/settings", Object.fromEntries(Object.entries(values).filter(([key,value]) => value !== settings[key].value)));
-      if (values.display_time_zone !== settings.display_time_zone.value) activeStaff = await jget("/api/staff/session");
+      const inherit = [...event.currentTarget.querySelectorAll("[data-inherit-setting]:checked")].map(input => input.dataset.inheritSetting);
+      await jpost("/api/location/settings", {...Object.fromEntries(Object.entries(values).filter(([key,value]) => value !== settings[key].value)), _inherit:inherit});
+      if (inherit.includes("display_time_zone") || values.display_time_zone !== settings.display_time_zone.value) activeStaff = await jget("/api/staff/session");
       toast("Location settings saved");
       await renderBranchSettings();
     } catch (error) { toast(error.message, false); }
@@ -270,7 +307,7 @@ async function renderBranchSettings() {
 }
 
 async function renderRegisterSettings(panel) {
-  const {rows} = await jget("/api/admin/registers");
+  const {rows, inherited = {}} = await jget("/api/admin/registers");
   if (!panel.isConnected) return;
   const fields = {receipt_mode:"Connection", receipt_address:"LAN printer address", receipt_queue:"CUPS queue",
     receipt_width:"Paper width", receipt_drawer:"Drawer connector", receipt_cut:"Cut paper"};
@@ -279,6 +316,8 @@ async function renderRegisterSettings(panel) {
     <form><label>Register name <input name="name" maxlength="100" required></label>
     <label><input name="active" type="checkbox" checked> Active</label>
     ${Object.entries(fields).map(([key,label]) => `<label>${label} <input name="${key}" maxlength="200" placeholder="Use location setting"></label>`).join("")}
+    <p class="sub">Blank fields inherit the location value. Saving a blank field removes its register override.</p>
+    <p class="sub" data-register-scope></p><button type="button" class="secondary" data-reset-register>Use location defaults for all printer fields</button>
     <button>Save register</button></form></section>`;
   const pick = panel.querySelector("select"), form = panel.querySelector("form");
   pick.onchange = () => {
@@ -286,7 +325,10 @@ async function renderRegisterSettings(panel) {
     form.elements.name.value = row?.name || "";
     form.elements.active.checked = row ? Boolean(row.active) : true;
     for (const key of Object.keys(fields)) form.elements[key].value = row?.settings[key] ?? "";
+    panel.querySelector("[data-register-scope]").textContent=Object.entries(fields).map(([key,label])=>`${label}: ${row?.settings[key] || inherited[key] || "Not configured"} (${row?.settings[key] ? "register override" : "location default"})`).join(" · ");
   };
+  panel.querySelector("[data-reset-register]").onclick=()=>{for(const key of Object.keys(fields))form.elements[key].value="";panel.querySelector("[data-register-scope]").textContent="Will use location defaults after saving.";};
+  pick.onchange();
   form.onsubmit = async event => {
     event.preventDefault();
     try {
@@ -528,12 +570,13 @@ async function renderCollection() {
   if (state.tab !== "collections") return;
   const options = paymentOptions(types);
   const returnAction = shortcut?.goBack ? actionButton(esc(shortcut.backLabel), 'id="collection-back"') : "";
-  $("#view").innerHTML = `${pageHeading("Collect account payment", "", returnAction)}
+  $("#view").innerHTML = `${pageHeading(shortcut || inRegister ? "Apply account payment" : "House accounts due", "", returnAction)}
     ${inRegister ? '<div class="retail-account-layout"><aside id="retail-account-picker"></aside><div class="retail-account-workspace"><button type="button" id="retail-back-accounts" class="secondary">Accounts</button>' : ""}
+    ${!inRegister && !shortcut ? '<section class="panel" id="collection-account-picker"></section>' : ""}
     <div id="collection-result" class="panel payment-result" aria-live="polite" tabindex="-1" hidden></div>
     <section class="panel" id="collection-invoices" aria-live="polite" hidden></section>
-    <details class="panel" ${shortcut ? "" : "open"}>
-      <summary>${shortcut ? "Find a different customer account" : "Find a customer account"}</summary>
+    <details class="panel">
+      <summary>${shortcut ? "Find a different customer account" : "Find any customer account, including zero balances"}</summary>
       <label for="collection-customer">Name, company, email or phone</label>
       <input id="collection-customer" type="search" maxlength="120" autocomplete="off">
       <div id="collection-customers" class="bar" aria-live="polite"></div>
@@ -773,6 +816,12 @@ async function renderCollection() {
       return true;
     });
   }
+  if (!inRegister && !shortcut) accountPicker=createRetailAccountPicker($("#collection-account-picker"), customerId=>{
+    if(paymentInProgress)return false;
+    selectedCustomer=customerId;++invoiceRevision;details.replaceChildren();receipt.hidden=true;
+    account.textContent="Loading open invoices…";loadAccount(customerId);
+    return true;
+  }, {endpoint:"/api/collections/open-accounts"});
   if (shortcut) {
     selectedCustomer = shortcut.account;
     await loadAccount(selectedCustomer);
@@ -821,7 +870,7 @@ async function bindAccountAdjustment(panel, invoice, refreshAccount) {
 
 async function renderBranchCloseout() {
   const today = businessDay();
-  $("#view").innerHTML = `${pageHeading("Collections by location")}
+  $("#view").innerHTML = `${pageHeading("Collections by location")}<p class="finance-note">Payment date and collecting location/register. Includes receipts against older invoices; sale-date totals are shown in Reports.</p>
     <form id="closeout-filter" class="bar"><label>From <input name="from" type="date" value="${today}"></label>
     <label>Through <input name="to" type="date" value="${today}"></label><button>Show collections</button></form>
     <div id="closeout-data"></div>`;

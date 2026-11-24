@@ -593,11 +593,13 @@ async function renderTimeWorkers(root, refresh) {
   const today = businessDay();
   root.innerHTML = timePanel("Timeclock workers", `<div class="bar">
     <label>Worker <select id="time-worker-select">${timeOptions(data.staff, selectedTimeWorker)}</select></label>
-    <button type="button" class="secondary" data-tab="staff-admin">Staff &amp; locations</button></div>
+    </div>${employeeProfileTabs(selectedTimeWorker,"time")}
     ${worker ? `<p><strong>Timeclock locations</strong> · ${esc(worker.clock_locations.map(loc => loc.name).join(", ") || "None assigned")}
       ${worker.active ? "" : " · Staff account inactive"}</p>` : ""}
     <p class="sub">Assign Use Timeclock alongside shop permissions, or choose Timeclock Only for a dedicated account.</p>`);
   if (!worker) return;
+  employeeContext={worker:selectedTimeWorker};
+  bindEmployeeProfileTabs(root);
   $("#time-worker-select").onchange = event => {
     selectedTimeWorker = Number(event.target.value);
     renderTimeWorkers(root, refresh).catch(error => toast(error.message, false));

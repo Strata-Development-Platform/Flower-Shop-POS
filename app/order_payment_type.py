@@ -90,7 +90,7 @@ def correct(pos, eid, body):
             return JSONResponse({"error": str(exc)}, 400)
         if mark_paid:
             if method == payment_types.HOUSE or not view["can_mark_paid"]:
-                return JSONResponse({"error": "Only a confirmed unpaid sale can be marked paid. Collect house-account payments through Collect Account Payment."}, 409)
+                return JSONResponse({"error": "Only a confirmed unpaid sale can be marked paid. Collect house-account payments from House accounts due using Apply payment."}, 409)
             if not db.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active=1",
                               (staff.CURRENT.get().register, staff.CURRENT.get().location)).fetchone():
                 return JSONResponse({"error": "Select an active register before recording payment."}, 400)

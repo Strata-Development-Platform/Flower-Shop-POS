@@ -78,28 +78,28 @@ function compactRetailWireOut() {
   document.getElementById("view").insertBefore(modes,document.querySelector(".counter-intake"));document.body.dataset.flowPane="details";
 }
 
-function createRetailAccountPicker(root, choose) {
-  root.innerHTML='<h2>Accounts with open balances</h2><label>Find an open account<input type="search" autocomplete="off" maxlength="120" data-account-filter placeholder="Customer or company name"></label><div class="retail-account-tools"><label>Sort<select data-account-sort><option value="name">Name</option><option value="amount">Balance: highest first</option></select></label><button type="button" data-account-refresh>Refresh</button></div><p role="status" data-account-count>Loading balances…</p><div class="retail-account-list" data-account-list role="list"></div>';
+function createRetailAccountPicker(root, choose, {endpoint="/api/register/open-accounts"} = {}) {
+  root.innerHTML='<h2>Accounts with open balances</h2><label>Find an open account<input type="search" autocomplete="off" maxlength="120" data-account-filter placeholder="Customer or company name"></label><div class="retail-account-tools"><label>Sort<select data-account-sort><option value="name">Name: A–Z</option><option value="name_desc">Name: Z–A</option><option value="amount">Balance: highest first</option><option value="amount_asc">Balance: lowest first</option></select></label><button type="button" data-account-refresh>Refresh</button></div><p class="sub" data-account-scope></p><p role="status" data-account-count>Loading balances…</p><div class="retail-account-list" data-account-list role="list"></div>';
   const filter=root.querySelector('[data-account-filter]'), sort=root.querySelector('[data-account-sort]'), list=root.querySelector('[data-account-list]'), status=root.querySelector('[data-account-count]');
   let rows=[],revision=0,selected=null;
   function draw() {
     const term=filter.value.trim().toLocaleLowerCase();
-    const matches=rows.filter(row=>(row.name+" "+row.company).toLocaleLowerCase().includes(term));
-    matches.sort(sort.value==="amount"?(a,b)=>b.balance_cents-a.balance_cents || a.name.localeCompare(b.name):(a,b)=>a.name.localeCompare(b.name));
+    const matches=rows.filter(row=>[row.name,row.company,row.email,row.phone].filter(Boolean).join(" ").toLocaleLowerCase().includes(term));
+    matches.sort((a,b)=>sort.value==="amount"?b.balance_cents-a.balance_cents || a.name.localeCompare(b.name):sort.value==="amount_asc"?a.balance_cents-b.balance_cents || a.name.localeCompare(b.name):sort.value==="name_desc"?b.name.localeCompare(a.name):a.name.localeCompare(b.name));
     list.replaceChildren();status.textContent=`${matches.length} of ${rows.length} open accounts`;
     if(!matches.length){const empty=document.createElement("p");empty.textContent=rows.length?"No matching open accounts.":"No house accounts currently have an open balance.";list.append(empty);return;}
     for(const row of matches){
       const item=document.createElement("div");item.setAttribute("role","listitem");
-      const button=document.createElement("button");button.type="button";button.className="retail-account-choice";button.setAttribute("aria-pressed",String(row.customer_id===selected));
+      const button=document.createElement("button");button.type="button";button.className="retail-account-choice";button.setAttribute("aria-pressed",String((row.customer_id ?? row.account_key)===selected));
       const name=document.createElement("strong");name.textContent=row.name;
       const balance=document.createElement("strong");balance.textContent=money(row.balance_cents/100);balance.className="retail-account-balance";
       const detail=document.createElement("small");detail.textContent=`${row.open_invoices} open invoice${row.open_invoices===1?"":"s"}${row.company?" · "+row.company:""}`;
-      button.append(name,balance,detail);button.onclick=()=>{if(choose(row.customer_id)!==false){selected=row.customer_id;draw();document.body.dataset.accountView="detail";}};item.append(button);list.append(item);
+      button.append(name,balance,detail);button.onclick=()=>{if(choose(row.customer_id ?? row.account_key)!==false){selected=row.customer_id ?? row.account_key;draw();document.body.dataset.accountView="detail";}};item.append(button);list.append(item);
     }
   }
   async function refresh() {
     const current=++revision;status.textContent="Updating balances…";root.setAttribute("aria-busy","true");
-    try{const data=await jget("/api/register/open-accounts");if(!root.isConnected || current!==revision)return;rows=data.rows;draw();}
+    try{const data=await jget(endpoint);if(!root.isConnected || current!==revision)return;rows=data.rows;const scope=root.querySelector('[data-account-scope]');if(scope)scope.textContent=(data.scope==="location"?"Balances below include invoices sold at the active location. Payment review uses the account’s current eligible invoices.":"Balances include all locations and verified imported late fees.")+(data.review_count?` ${data.review_count} invoice(s) need review before collection.`:"");draw();}
     catch(error){if(root.isConnected && current===revision){list.replaceChildren();status.textContent="Balances could not be loaded. "+error.message+" Use Refresh to try again.";}}
     finally{if(root.isConnected && current===revision)root.setAttribute("aria-busy","false");}
   }

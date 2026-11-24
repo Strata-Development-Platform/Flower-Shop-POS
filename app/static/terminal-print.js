@@ -250,7 +250,7 @@ const terminalPrint = (() => {
 
   function editor() {
     return `<section id="terminal-printer-settings"><h3>This computer</h3>
-      <p class="sub">Pair a Windows computer once. Everyone using this POS browser shares its printer settings.</p>
+      <p class="sub">Pair a Windows computer once. Everyone using this POS browser shares its printer settings. Assigned document printers belong to this terminal. ESC/POS connection, cutter and drawer values use register overrides, then location settings, then shop defaults. Choose Standard printing to clear direct routing without deleting the terminal profile.</p>
       <p><a class="btn secondary" href="${root}/installer">Download Windows connector</a></p>
       <form class="bar" data-terminal-name hidden>
         <label>Terminal <select name="terminal"></select></label>

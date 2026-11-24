@@ -20,36 +20,41 @@ const WORKSPACES = {
   "event-galleries": ["events", "Events", "Galleries"],
   "event-calendar": ["events", "Events", "Calendar"],
   ledger: ["ledger", "Accounting", "Daily review"],
-  "late-fees": ["ledger", "Accounting", "Late fees"],
+  "late-fees": ["house", "House accounts", "Late fees"],
   "wire-ledger": ["ledger", "Accounting", "Wire Service ledger"],
   reports: ["ledger", "Accounting", "Reports"],
   "ledger-tax": ["ledger", "Accounting", "Sales tax"],
-  "ledger-house": ["ledger", "Accounting", "House-account activity"],
-  "ledger-receivables": ["ledger", "Accounting", "House accounts due"],
-  "ledger-review": ["ledger", "Accounting", "Flagged for Review"],
+  "ledger-house": ["house", "House accounts", "Activity"],
+  "ledger-house-invoices": ["house", "House accounts", "Invoices"],
+  "ledger-aging": ["house", "House accounts", "Aging"],
+  "ledger-receivables": ["house", "House accounts", "House accounts due"],
+  "ledger-review": ["ledger", "Accounting", "Review"],
   "ledger-gifts": ["ledger", "Accounting", "Gift cards"],
   billing: ["ledger", "Accounting", "Vendor invoices"],
   search: ["garden", "Shop", "Search results"],
   "delivery-history": ["dispatch", "Deliveries", "Delivery Log"],
   "delivery-log-admin": ["dispatch", "Administration", "Driver access & locations"],
-  "staff-admin": ["garden", "Administration", "Staff & locations"],
+  "staff-admin": ["people", "Employees", "Identity & access"],
   "branch-settings": ["garden", "Administration", "Location settings"],
   profile: ["garden", "Staff", "My account"],
-  production: ["garden", "Orders", "Production"],
+  production: ["dispatch", "Deliveries", "Production"],
   "driver-stops": ["dispatch", "Deliveries", "My delivery stops"],
-  collections: ["ledger", "Accounting", "Collect account payment"],
+  collections: ["house", "House accounts", "House accounts due"],
   "branch-closeout": ["ledger", "Accounting", "Branch collections"],
   payroll: ["timeclock", "Administration", "Payroll"],
   "timeclock-dashboard": ["timeclock", "Administration", "Timeclock Dashboard"],
   "timeclock-mine": ["timeclock", "Staff", "My Timeclock"],
 };
 const WORKSPACE_MENUS = {
+  people: [["staff-admin","Employees & locations"],["timeclock-dashboard","Time review"],["payroll","Payroll"]],
+  dispatch: [["deliveries","Board"],["production","Production"],["delivery-history","History"],["driver-stops","My stops"],["delivery-log-admin","Driver access"]],
+  house: [["ledger-receivables","House accounts due"],["collections","House accounts due"],["ledger-house","Activity"],["ledger-house-invoices","Invoices"],["ledger-aging","Aging"],["late-fees","Late fees"],["ledger-review","Review"]],
   wire: [["fsn-orders", "Inbox"], ["fsn-florists", "Find florists"], ["fsn-history", "Order history"]],
   counter: [["new", "Take Order"], ["orders", "Orders"], ["customers", "Customers"]],
-  events: [["pipeline", "Pipeline"], ["proposals", "Proposals"], ["event-galleries", "Galleries"], ["event-calendar", "Calendar"]],
+  events: [["proposals", "List"], ["pipeline", "Pipeline"], ["event-galleries", "Galleries"], ["event-calendar", "Calendar"]],
   ledger: [["ledger", "Daily review"], ["reports", "Reports"], ["ledger-tax", "Sales tax"],
-    ["ledger-receivables", "House accounts due"], ["late-fees", "Late fees"], ["collections", "Collect account payment"], ["branch-closeout", "Branch collections"],
-    ["ledger-house", "House-account activity"], ["ledger-review", "Flagged for Review"],
+    ["ledger-receivables", "House accounts due"], ["collections", "House accounts due"], ["branch-closeout", "Branch collections"],
+    ["ledger-review", "Review"],
     ["wire-ledger", "Wire Service ledger"], ["ledger-gifts", "Gift cards"], ["billing", "Vendor invoices"]],
 };
 
@@ -100,8 +105,9 @@ function setWorkspace(tab, page = tab) {
   $("#workspace-name").textContent = title;
   $("#page-name").textContent = label;
   const sidebarButtons = [...$$("#tabs [data-tab]")];
-  const sidebarTab = sidebarButtons.some(button => button.dataset.tab === tab) ? tab :
-    workspace === "events" ? "proposals" : workspace === "ledger" ? "ledger" :
+  const sidebarTab = tab === "collections" && mayOpen("ledger-receivables") ? "ledger-receivables" :
+    sidebarButtons.some(button => button.dataset.tab === tab) ? tab :
+    workspace === "events" ? "proposals" : workspace === "house" ? (mayOpen("ledger-receivables") ? "ledger-receivables" : "collections") : workspace === "ledger" ? "ledger" :
       workspace === "wire" ? "fsn-orders" : tab;
   const wireMenu = $("#nav-wire-services");
   if (workspace === "wire" && wireMenu) wireMenu.open = true;
@@ -121,10 +127,10 @@ function setWorkspace(tab, page = tab) {
   }
   if (!inAdmin) $("#admin-toggle").removeAttribute("aria-current");
   const menu = $("#workspace-tabs");
-  const entries = (WORKSPACE_MENUS[workspace] || []).filter(([key]) => mayOpen(key));
+  const entries = (WORKSPACE_MENUS[workspace] || []).filter(([key]) => mayNavigate(key));
   menu.hidden = !entries.length;
   menu.innerHTML = entries.map(([key, name]) =>
-    `<button type="button" class="tab${key === tab ? " active" : ""}" data-tab="${key}"${key === tab ? ' aria-current="page"' : ""}>${name}</button>`).join("");
+    `<button type="button" class="tab${key === tab || tab === "collections" && key === "ledger-receivables" ? " active" : ""}" data-tab="${key}"${key === tab || tab === "collections" && key === "ledger-receivables" ? ' aria-current="page"' : ""}>${name}</button>`).join("");
 }
 
 async function loadWorkspaceBrand() {
@@ -395,10 +401,11 @@ function renderDispatchBoard(data) {
 }
 
 async function renderEventOverview(calendar = false) {
+  if (calendar) return renderEventCalendar();
   const heading = calendar ? "Event calendar" : "Event pipeline";
   $("#view").innerHTML = `${pageHeading(heading, "", actionButton("+ New proposal", 'id="studio-new"', "primary"))}
     <div id="event-overview"><p class="loading">Loading events…</p></div>`;
-  $("#studio-new").onclick = () => { show("proposals"); renderNewProposal(); };
+  $("#studio-new").onclick = newEventProposal;
   const target = $("#event-overview");
   try {
     const data = await jget("/api/proposals");
@@ -612,4 +619,64 @@ function openOrderCatalogPicker(addItem, opener, query = "") {
     for (const row of rows) form.elements.category.append(new Option(row.category, row.category));
   }).catch(() => {});
   void load();
+}
+
+async function newEventProposal() {await show("proposals");if(state.tab === "proposals")return renderNewProposal();}
+
+let eventCalendarMonth = "";
+function eventMonthGrid(month) {
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new Error("Choose a valid calendar month.");
+  const [year,number] = month.split("-").map(Number);
+  if (year < 1000 || year > 9998 || number < 1 || number > 12) throw new Error("Choose a valid calendar month.");
+  const first = new Date(Date.UTC(year,number-1,1));
+  const start = new Date(first);start.setUTCDate(1-((first.getUTCDay()+6)%7));
+  const days=Array.from({length:42},(_,i)=>{const day=new Date(start);day.setUTCDate(start.getUTCDate()+i);return day.toISOString().slice(0,10);});
+  const adjacent=offset=>new Date(Date.UTC(year,number-1+offset,1)).toISOString().slice(0,7);
+  return {days,previous:adjacent(-1),next:adjacent(1),title:first.toLocaleDateString("en-US",{month:"long",year:"numeric",timeZone:"UTC"})};
+}
+function eventCalendarMarkup(month, rows) {
+  const grid=eventMonthGrid(month), byDay=new Map();
+  for(const row of rows) {const day=String(row.event_date||"").slice(0,10);if(!byDay.has(day))byDay.set(day,[]);byDay.get(day).push(row);}
+  const event=row=>`<button type="button" class="event-calendar-item" data-event-open="${esc(row.entity_id)}"><strong>${esc(row.title)}</strong><span>${esc(row.status_name||"Proposal")}</span>${row.location_name?`<small>${esc(row.location_name)}</small>`:""}</button>`;
+  return `<div class="bar"><button type="button" data-event-month="${grid.previous}" class="secondary">‹ Previous month</button><h2>${esc(grid.title)}</h2><button type="button" data-event-month="${grid.next}" class="secondary">Next month ›</button><button type="button" data-event-month="${businessDay(appTimeZone()).slice(0,7)}">This month</button><label>Month <input type="month" min="1000-01" max="9998-12" data-event-month-input value="${esc(month)}"></label></div>
+    <div class="table-scroll"><table class="event-calendar"><caption class="visually-hidden">Events for ${esc(grid.title)} · Monday–Sunday</caption><thead><tr>${["Monday","Tuesday","Wednesday","Thursday","Friday","Saturday","Sunday"].map(d=>`<th scope="col">${d}</th>`).join("")}</tr></thead><tbody>${Array.from({length:6},(_,week)=>`<tr>${grid.days.slice(week*7,week*7+7).map(day=>`<td class="${day.startsWith(month)?"":"event-outside-month"}"><time datetime="${day}">${Number(day.slice(8))}</time>${(byDay.get(day)||[]).map(event).join("")}</td>`).join("")}</tr>`).join("")}</tbody></table></div>
+    ${byDay.get("")?.length?`<section class="panel"><h2>Unscheduled proposals</h2>${byDay.get("").map(event).join("")}</section>`:""}`;
+}
+async function renderEventCalendar() {
+  const month=eventCalendarMonth||businessDay(appTimeZone()).slice(0,7);
+  $("#view").innerHTML=pageHeading("Event calendar","",actionButton("+ New proposal",'id="event-calendar-new"',"primary"))+'<section class="panel" id="event-month">Loading events…</section>';
+  const target=$("#event-month"), data=await jget("/api/proposals");
+  if(!target.isConnected || state.tab!=="event-calendar")return;
+  target.innerHTML=eventCalendarMarkup(month,data.rows);
+  $("#event-calendar-new").onclick=newEventProposal;
+  for(const button of target.querySelectorAll("[data-event-month]"))button.onclick=()=>{eventCalendarMonth=button.dataset.eventMonth;return renderEventCalendar();};
+  target.querySelector("[data-event-month-input]").onchange=event=>{if(!event.target.value)return;eventCalendarMonth=event.target.value;return renderEventCalendar();};
+  for(const button of target.querySelectorAll("[data-event-open]"))button.onclick=()=>openProposal(button.dataset.eventOpen);
+}
+
+const ACCOUNTING_REVIEW_QUEUES = {
+  current:["Current billing exceptions","accounts-receivable","current","Invoices that need verification before collection."],
+  archive:["Archive review","accounts-receivable","archive","Imported invoices and historical balance evidence."],
+  resolved:["Resolved archive review","accounts-receivable","archive_resolved","Previous decisions retained for reference."],
+  payments:["Imported payment review","flagged-for-review",null,"Imported payment rows flagged for review."],
+  reconcile:["Reconciliation","reconciliation",null,"Invoice and payment-source differences with recorded decisions."],
+};
+async function renderAccountingReview() {
+  const queues=Object.entries(ACCOUNTING_REVIEW_QUEUES);
+  $("#view").innerHTML=pageHeading("Accounting review")+`<p>Choose the evidence to review. Balance verification, payment-source repair and refunds remain separate recorded actions.</p><div class="metric-grid">${queues.map(([key,[title,,,description]])=>`<section class="panel"><h2>${esc(title)}</h2><p>${esc(description)}</p><button type="button" data-review-queue="${key}">Open ${esc(title.toLowerCase())}</button></section>`).join("")}${activeStaff.admin?'<section class="panel"><h2>Payment repairs</h2><p>Preview a repair file, create a safety backup, and review a reversal. These are administrator data tools.</p><button type="button" data-review-repairs>Open payment repairs</button></section>':""}</div>`;
+  for(const button of $("#view").querySelectorAll("[data-review-queue]"))button.onclick=()=>openAccountingReviewQueue(button.dataset.reviewQueue);
+  $("#view").querySelector("[data-review-repairs]")?.addEventListener("click",()=>{settingsPanel="payment-repairs";return show("settings");});
+}
+function openAccountingReviewQueue(key) {
+  const queue=ACCOUNTING_REVIEW_QUEUES[key];if(!queue)return;
+  Object.assign(reportState,{type:queue[1],page:1});
+  if(queue[2])reportState.receivableView=queue[2];
+  return renderReports();
+}
+function reportBasisLabel(type) {
+  const basis={"accounts-receivable":"Current verified open balances; exceptions are shown separately.","ar-aging":"Current verified balances aged by due date; not a historical balance reconstruction.",
+    "payment-types":"Payment date and collecting location; imported payment evidence remains distinct from POS receipts.","payments":"Invoice-date payment totals attached to the listed invoices; use Branch collections for payment-date receipts.",
+    "imported-payments":"Imported payment activity date and source evidence.","flagged-for-review":"Imported payment activity date and review status.","house-account-activity":"Recorded house-account activity; distinguish invoices from dated payments and adjustments.",
+    "refunds-voids":"Refund date for returned money; cancellations and credit records remain separate.","pos-summary":"Invoice-date sales and payment-date receipts are reported separately.","reconciliation":"Invoice and payment-source evidence; use the selected review status."};
+  return basis[type]||"Invoice date for sale and tax totals; these totals are not payment-date collections.";
 }

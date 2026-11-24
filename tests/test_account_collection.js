@@ -146,3 +146,17 @@ test('accepting paid copies opens review with the receipt-scoped endpoint and co
   assert.deepEqual(Array.from(reviewed.scope.invoice_ids),[42,43]);
   events.close();assert.equal(dialog.removed,true);
 });
+
+test("house accounts due replaces duplicate collection menus without removing payment access", () => {
+  const context=app();
+  vm.runInContext('activeStaff={admin:true,company_reports:true,location:1,permissions:["collect"]}',context);
+  assert.equal(context.mayNavigate('ledger-receivables'),true);
+  assert.equal(context.mayNavigate('collections'),false);
+  assert.equal(context.mayOpen('collections'),true);
+  vm.runInContext('activeStaff={admin:false,company_reports:false,location:1,permissions:["collect"]}',context);
+  assert.equal(context.mayNavigate('ledger-receivables'),false);
+  assert.equal(context.mayNavigate('collections'),true);
+  vm.runInContext('activeStaff={admin:false,company_reports:false,location:1,permissions:["drive"]}',context);
+  assert.equal(context.mayNavigate('ledger-receivables'),false);
+  assert.equal(context.mayNavigate('collections'),false);
+});

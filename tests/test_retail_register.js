@@ -16,6 +16,7 @@ function harness(fetch) {
   const document={getElementById:el,querySelector:()=>({value:'pickup'}),querySelectorAll:()=>[],createElement:()=>new Element()};
   const context=vm.createContext({document,window:{addEventListener(){}},location:{origin:'https://pos.example.test'},Intl,crypto:require('node:crypto').webcrypto,fetch,setTimeout:()=>1,clearTimeout(){}});
   const instrumented=source.replace('  boot();',`  window.testRegister={checkout,refreshQuote,changed,setPendingScans(value){pendingScans=value;lock();},init(){context={location:1,register:1,can_discount:true,can_collect:true};items=[{name:'Flowers',qty:'1',price:'10',discount:'0'}];quote={base_total:'10.70',credit_total:'11.04',delivery_pending:false};},state(){return {busy,frozen,completed,quote,revision};}};`);
+  vm.runInContext(readFileSync("app/static/pos-common.js","utf8"),context);
   vm.runInContext(instrumented,context);context.window.testRegister.init();
   return {app:context.window.testRegister,el};
 }
