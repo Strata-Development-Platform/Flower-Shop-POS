@@ -4,6 +4,8 @@
 let fsnAlertState = null;
 let fsnAudio = null;
 let fsnPollRunning = false;
+let fsnReviewAfterAccept = null;
+let fsnInboxRequest = 0;
 const FSN_TONES = {chime: [660, 880], bell: [784, 523], urgent: [880, 1047, 880],
   "shop-bell": [1568, 2093, 1568, 2093, 1568, 2093],
   "shop-alarm": [740, 1480, 740, 1480, 740, 1480], silent: []};
@@ -90,16 +92,52 @@ function displayFsnAlerts(data) {
   if (!banner.hidden && (wasMuted || data.alerts.some(row => !previous.has(row.order_id + ":" + row.revision)))) playFsnAlert();
 }
 
+function fsnInboxPath(alertsOnly = false) {
+  const query = new URLSearchParams();
+  if (alertsOnly) query.set("alerts", "1");
+  const pending = fsnReviewAfterAccept;
+  if (pending && state.tab === "fsn-orders" && pending.target.isConnected && pending.location === activeStaff.location) {
+    query.set("review_order", pending.orderId);
+  } else if (pending) fsnReviewAfterAccept = null;
+  const search = query.toString();
+  return "/api/fsn/inbox" + (search ? "?" + search : "");
+}
+
+async function reviewAcceptedFsnOrder(target, data) {
+  const pending = fsnReviewAfterAccept;
+  if (!pending) return;
+  if (pending.target !== target || !target.isConnected || state.tab !== "fsn-orders"
+      || pending.location !== activeStaff.location || pending.environment !== data.environment || !data.enabled) {
+    fsnReviewAfterAccept = null;
+    return;
+  }
+  const row = data.review_order || data.rows.find(row => row.order_id === pending.orderId);
+  if (!row) return;
+  if (row.order_id !== pending.orderId || row.revision !== pending.revision
+      || ["rejected", "unavailable", "review"].includes(row.state)) {
+    fsnReviewAfterAccept = null;
+    return;
+  }
+  if (row.state !== "accepted" || !Number.isSafeInteger(row.entity_id) || row.entity_id <= 0) return;
+  // Only this browser's explicit acceptance opens the saved order, once FSN confirms it.
+  fsnReviewAfterAccept = null;
+  try { await openOrder(row.entity_id, () => show("fsn-orders")); }
+  catch (error) { toast("FSN accepted the order, but its ticket could not be opened. Use Open POS order in the inbox. " + error.message, false); }
+}
+
 async function pollFsnAlerts() {
   if (fsnPollRunning) return;
   fsnPollRunning = true;
   try {
     const inbox = state.tab === "fsn-orders" ? $("#fsn-inbox-body") : null;
     const updateDetails = inbox && !inbox.contains(document.activeElement) && !inbox.dataset.busy;
-    const data = await jget("/api/fsn/inbox" + (updateDetails ? "" : "?alerts=1"));
+    const data = await jget(fsnInboxPath(!updateDetails));
     displayFsnAlerts(data);
     if (updateDetails && state.tab === "fsn-orders" && inbox.isConnected
-        && !inbox.contains(document.activeElement) && !inbox.dataset.busy) showFsnRows(inbox, data);
+        && !inbox.contains(document.activeElement) && !inbox.dataset.busy) {
+      showFsnRows(inbox, data);
+      await reviewAcceptedFsnOrder(inbox, data);
+    }
   } catch {
     // Keep an outstanding alert visible until the server confirms acknowledgment.
   } finally {
@@ -177,6 +215,8 @@ function showFsnRows(target, data) {
             ["FSN resend", order.resend], ["FSN contact", order.contact_message]].filter(([, value]) => value)
           .map(([label, value]) => `<p><strong>${label}</strong><br><span class="fsn-multiline">${esc(value)}</span></p>`).join("")}
         ${row.error ? `<p class="notice">${esc(row.error)}</p>` : ""}
+        ${fsnReviewAfterAccept?.target === target && fsnReviewAfterAccept.orderId === row.order_id && row.state === "accepting"
+          ? '<p class="sub" role="status">Waiting for FSN confirmation. The saved ticket will open here for review and printing.</p>' : ""}
         ${row.state === "pending" ? `
           ${acceptBlocked ? `<p class="notice">${esc(acceptBlocked)}</p>` : ""}
           <div class="bar"><button type="button" data-fsn-accept ${acceptBlocked ? "disabled" : ""}>
@@ -206,6 +246,10 @@ function showFsnRows(target, data) {
       try {
         await jpost("/api/fsn/inbox/" + encodeURIComponent(row.order_id) + "/decision",
           {environment, revision: row.revision, action, reason});
+        if (!target.isConnected || state.tab !== "fsn-orders" || activeStaff.location !== location?.id) return;
+        if (action === "accept") fsnReviewAfterAccept = {
+          target, orderId: row.order_id, revision: row.revision, environment, location: location.id,
+        };
         await renderFsnOrders();
       } catch (error) {
         toast(error.message, false);
@@ -221,8 +265,11 @@ function showFsnRows(target, data) {
 }
 
 async function renderFsnOrders() {
-  const data = await jget("/api/fsn/inbox");
-  if (state.tab !== "fsn-orders") return;
+  const request = ++fsnInboxRequest;
+  const previous = $("#fsn-inbox-body");
+  const pending = previous?.isConnected && fsnReviewAfterAccept?.target === previous ? fsnReviewAfterAccept : null;
+  const data = await jget(fsnInboxPath());
+  if (state.tab !== "fsn-orders" || request !== fsnInboxRequest || previous && !previous.isConnected) return;
   displayFsnAlerts(data);
   $("#view").innerHTML = `${pageHeading("FSN orders")}
     <div class="bar"><button class="secondary" id="fsn-inbox-refresh">Refresh inbox</button>
@@ -231,7 +278,13 @@ async function renderFsnOrders() {
   $("#fsn-inbox-refresh").onclick = () => renderFsnOrders().catch(error => toast(error.message, false));
   $("#fsn-inbox-sound").onclick = async () => { await enableFsnSound(); playFsnAlert(); };
   updateFsnSoundButtons();
-  showFsnRows($("#fsn-inbox-body"), data);
+  const target = $("#fsn-inbox-body");
+  if (pending && fsnReviewAfterAccept === pending) {
+    if (pending.target === previous) pending.target = target;
+    else fsnReviewAfterAccept = null;
+  }
+  showFsnRows(target, data);
+  await reviewAcceptedFsnOrder(target, data);
 }
 
 async function renderWireLedger(environment = "production", page = 1) {

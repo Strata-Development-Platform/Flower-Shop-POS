@@ -75,6 +75,47 @@ class FsnOrdersTest(unittest.TestCase):
         return self.pos.post(self.owner, f"/api/fsn/inbox/{key}/decision",
                              {"environment": "production", "revision": row["revision"], "action": action, **fields}, status)
 
+    def test_selected_acceptance_status_returns_saved_ticket_even_outside_the_inbox_limit(self):
+        self.queue['5500']=incoming('5500')
+        self.discover()
+        self.decide('5500')
+        endpoint='/api/fsn/inbox?review_order=5500'
+        pending=self.pos.get(self.owner,endpoint)['review_order']
+        self.assertEqual((pending['state'],pending['entity_id']),('accepting',None))
+        fsn_orders.tick(self.main)
+        with closing(self.main.get_rw()) as db,db:
+            details=db.execute("SELECT details FROM fsn_orders WHERE order_id='5500'").fetchone()[0]
+            db.executemany("""INSERT INTO fsn_orders(environment,order_id,details,received_at)
+                VALUES('production',?,?,'2099-01-01')""",[(str(6000+i),details) for i in range(151)])
+        calls=len(self.calls)
+        response=self.pos.get(self.owner,endpoint)
+        self.assertEqual(len(response['rows']),150)
+        self.assertNotIn('5500',{row['order_id'] for row in response['rows']})
+        selected=response['review_order']
+        self.assertEqual((selected['state'],selected['revision']),('accepted',1))
+        self.assertIsInstance(selected['entity_id'],int)
+        ticket=self.pos.get(self.owner,f"/api/order/{selected['entity_id']}")
+        self.assertEqual(ticket['fsn_number'],'5500')
+        self.assertEqual(self.owner.get(f"/print/{selected['entity_id']}/ticket?format=current").status_code,200)
+        self.assertEqual(len(self.calls),calls)
+        alerts=self.pos.get(self.owner,endpoint+'&alerts=1')
+        self.assertEqual(alerts['rows'],[])
+        self.assertEqual(alerts['review_order'],selected)
+
+    def test_selected_acceptance_status_respects_location_environment_and_fsn_permissions(self):
+        self.queue['5600']=incoming('5600')
+        self.discover();self.decide('5600');fsn_orders.tick(self.main)
+        endpoint='/api/fsn/inbox?review_order=5600'
+        self.assertEqual(self.pos.get(self.owner,endpoint)['review_order']['state'],'accepted')
+        other,_,_=self.pos.add_staff('fsn-review-other',[(self.pos.branch,'sales')])
+        self.assertIsNone(self.pos.get(other,endpoint)['review_order'])
+        driver,_,_=self.pos.add_staff('fsn-review-driver',[(1,'driver')])
+        self.pos.get(driver,endpoint,403)
+        self.pos.get(self.owner,'/api/fsn/inbox?review_order=not-an-id',400)
+        self.assertIsNone(self.pos.get(self.owner,'/api/fsn/inbox?review_order=999999')['review_order'])
+        self.pos.post(self.owner,'/api/settings',{'fsn_environment':'development'})
+        self.assertIsNone(self.pos.get(self.owner,endpoint)['review_order'])
+
     def test_directory_search_uses_the_configured_fsn_network(self):
         route = "/api/fsn/florists/search"
         self.pos.post(self.owner, route, {"city": "Orangeburg"}, 400)

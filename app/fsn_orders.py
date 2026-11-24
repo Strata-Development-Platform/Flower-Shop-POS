@@ -508,9 +508,11 @@ def connection(pos):
 
 def install(pos):
     @pos.app.get("/api/fsn/inbox")
-    async def fsn_inbox(request: Request, alerts: bool = False):
+    async def fsn_inbox(request: Request, alerts: bool = False, review_order: str | None = None):
         if denied := await pos.guard(request):
             return denied
+        if review_order is not None and not api_id(review_order):
+            return error("Choose a valid FSN order.")
         environment, enabled = connection(pos)
         response = {"environment": environment, "enabled": enabled, "alerts": [], "rows": []}
         with closing(pos.get_db()) as db:
@@ -529,8 +531,14 @@ def install(pos):
             response["alerts"] = [dict(row) for row in db.execute("""SELECT order_id,revision FROM fsn_orders
                 WHERE environment=? AND state='pending' AND acknowledged_at IS NULL ORDER BY received_at LIMIT 100""",
                 (environment,))]
+            user = staff.CURRENT.get()
+            if review_order is not None:
+                selected = db.execute("""SELECT order_id,state,revision,entity_id FROM fsn_orders
+                    WHERE environment=? AND order_id=?
+                    AND (location_id IS NULL OR ? IS NULL OR location_id=?)""",
+                    (environment, review_order, user.location, user.location)).fetchone()
+                response["review_order"] = dict(selected) if selected else None
             if not alerts:
-                user = staff.CURRENT.get()
                 rows = db.execute("""SELECT f.*,o.increment_id AS reference FROM fsn_orders f
                     LEFT JOIN orders o USING(entity_id) WHERE environment=?
                     AND f.state<>'rejected'
