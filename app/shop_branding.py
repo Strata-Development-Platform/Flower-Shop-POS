@@ -58,8 +58,15 @@ def logo_markup(settings):
     return f'<img class="shop-logo" src="{LOGO_URL}" alt="">' if settings.get("has_shop_logo") else ""
 
 
-def imprint(settings):
+def imprint(settings, *, include_email=True, website_below_name=False):
     address = print_contacts.postal_lines("\n".join(print_contacts.lines(settings.get("shop_addr1"), settings.get("shop_addr2"))))
+    excluded = {"shop_name", "shop_addr1", "shop_addr2"}
+    if not include_email:
+        excluded.add("shop_email")
+    website = ()
+    if website_below_name:
+        website = print_contacts.lines(settings.get("shop_website"))
+        excluded.add("shop_website")
     details = "".join(f"<div>{escape(value)}</div>" for value in print_contacts.lines(
-        *address, *(settings.get(key) for key in SETTINGS if key not in {"shop_name", "shop_addr1", "shop_addr2"})))
+        *website, *address, *(settings.get(key) for key in SETTINGS if key not in excluded)))
     return f"{logo_markup(settings)}<div class=\"shop-name\">{shop_name(settings)}</div>{details}"
