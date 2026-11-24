@@ -168,6 +168,7 @@ CHECKOUT_SETTINGS = {
     "tax_delivery": ("0", "Apply shop sales tax to delivery charges", "bool"),
     "credit_card_fee_enabled": ("0", "Charge a credit-card fee", "bool"),
     "credit_card_fee_rate": ("0.00", "Credit-card fee (%)", "percent"),
+    "tax_credit_card_fee": ("1", "Apply sales tax to credit-card fees", "bool"),
 }
 SETTING_DEFAULTS = {**login_themes.SETTINGS, **CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ticket.SETTINGS,
                     **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS,
@@ -1826,7 +1827,8 @@ def checkout_price(body, settings, con, *, require_payment_type=False):
             wire_fee=p.amount(body.get("wire_out_fee", wire_default), "Wire-out fee"),
             tips=p.amount(body.get("tips"), "Tip"),
             order_discount=p.amount(body.get("discount_total"), "Order discount"),
-            payment=payment, credit_fee_rate=fee_rate, allow_overpayment=True,
+            payment=payment, credit_fee_rate=fee_rate,
+            tax_credit_card_fee=p.configured_credit_fee_tax(settings), allow_overpayment=True,
         )
         if charge and priced.total <= p.ZERO:
             raise ValueError("A house-account charge requires a positive order total.")
@@ -2674,7 +2676,7 @@ async def api_settings_set(request: Request):
         return redir
     body = await json_object(request, STANDARD_JSON_LIMIT)
     try:
-        for key in ("tax_delivery", "credit_card_fee_enabled", "receipt_cut", "smtp_enabled", "delivery_distance_enabled",
+        for key in ("tax_delivery", "credit_card_fee_enabled", "tax_credit_card_fee", "receipt_cut", "smtp_enabled", "delivery_distance_enabled",
                     fsn.SETTING, fsn.ALERT_ENABLED_SETTING, wire_out.LIVE_SETTING):
             if key in body:
                 body[key] = order_pricing.checkbox(body[key])
@@ -4793,7 +4795,7 @@ def _financial_report(name, params):
                 return JSONResponse({"error": str(exc)}, 400)
         if name == "accounts-receivable":
             balances = CUSTOMER_DIRECTORY.company_report(db)
-            report = balances.report(params)
+            report = CUSTOMER_DIRECTORY.receivables_page(db, params)
             report["statement_email_available"] = statement_email.available(sys.modules[__name__], read_settings(db))
             if params.get("view") not in {"review", "current", "archive", "archive_resolved"}:
                 shared = statement_email.email_counts(balances.accounts)

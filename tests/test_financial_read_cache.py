@@ -55,6 +55,25 @@ class FinancialReadCacheTest(unittest.TestCase):
                 self.assertNotIn('customer:2',report.accounts.profiles)
                 self.assertEqual(build.call_count,3)
 
+    def test_receivables_sort_search_and_review_reuse_one_overview_until_a_commit(self):
+        with self.cache.read(self.path) as db:
+            model=self.cache.company_report(db)
+            expected=receivables.Receivables(db,financials.OrderLedger(db))
+            options=[{}, {'sort':'name','dir':'ASC'}, {'sort':'open_balance','dir':'ASC'}, {'q':'First'},
+                     {'view':'current'}, {'view':'archive'}, {'view':'archive_resolved'}, {'view':'review'}]
+            with patch.object(model,'report_overview',wraps=model.report_overview) as overview:
+                for params in options:
+                    self.assertEqual(self.cache.receivables_page(db,params),expected.report(params))
+                self.assertEqual(overview.call_count,1)
+                response=self.cache.receivables_page(db,{})
+                response['rows'][0]['open_balance']=99999
+                self.assertEqual(self.cache.receivables_page(db,{}),expected.report({}))
+        with self.writer:
+            self.writer.execute('UPDATE orders SET total_paid=10 WHERE entity_id=1')
+        with self.cache.read(self.path) as db:
+            self.assertEqual(self.cache.receivables_page(db,{})['open_balance'],165)
+            self.assertIsNot(self.cache.company_report(db),model)
+
     def test_account_reads_keep_conflicting_duplicates_and_multiple_recent_accounts(self):
         with patch.object(financials,'OrderLedger',wraps=financials.OrderLedger) as build:
             with self.cache.read(self.path) as db:
@@ -134,6 +153,19 @@ class FinancialReadApiTest(unittest.TestCase):
                 created_at,payment_method,house_account_due_date,selling_location_id)
                 VALUES(?,?,?,100,0,0,'clone','2026-11-20','house_account','2026-12-20',?)""",
                 [(2,'2-HA',1,1),(3,'3-HA',1,self.pos.branch),(4,'4-HA',None,1)])
+
+    def test_due_report_keeps_email_availability_fresh_and_refreshes_after_payment(self):
+        self.pos.post(self.owner,'/api/staff/register',{'register_id':1})
+        with patch.object(self.main.statement_email,'available',side_effect=[False,True]):
+            before=self.pos.get(self.owner,'/api/reports/accounts-receivable?view=open')
+            repeat=self.pos.get(self.owner,'/api/reports/accounts-receivable?sort=name')
+        self.assertFalse(before['statement_email_available'])
+        self.assertTrue(repeat['statement_email_available'])
+        self.assertTrue(all(row['statement_email_available'] for row in repeat['rows']))
+        self.assertEqual(before['open_balance'],200)
+        self.pos.post(self.owner,'/api/collections/2',{'amount':'10','method':'cash','request_key':'due-overview-payment'})
+        after=self.pos.get(self.owner,'/api/reports/accounts-receivable?view=open')
+        self.assertEqual(after['open_balance'],190)
 
     def test_ticket_reads_do_not_build_a_company_ledger_and_keep_unlinked_balance_unknown(self):
         with patch.object(financials,'OrderLedger',wraps=financials.OrderLedger) as build:

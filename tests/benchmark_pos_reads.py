@@ -49,6 +49,8 @@ def main():
                    ('accounting_first',lambda:pos._financial_report('reconciliation',daily)),
                    ('accounting_activity',lambda:pos._financial_report('recorded-activity',daily)),
                    ('house_accounts_after_accounting',lambda:pos._financial_report('accounts-receivable',{})),
+                   ('house_accounts_repeat',lambda:pos._financial_report('accounts-receivable',{})),
+                   ('house_accounts_sort',lambda:pos._financial_report('accounts-receivable',{'sort':'name','dir':'ASC'})),
                    ('house_ticket_warm',lambda:pos.order_detail(3))]
             output=[]
             for label,callback in cases:

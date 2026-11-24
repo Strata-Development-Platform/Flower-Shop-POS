@@ -356,10 +356,11 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 .cal-n { position:absolute; bottom:3px; right:5px; font-size:.65rem; color:var(--acc2); }
 #d-sheet th,#d-sheet td { vertical-align:top; }
 
-.event-hero { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(210px,1fr); background:var(--soft); border-radius:12px; overflow:hidden; margin-bottom:1rem; }
+/* Keep document menus above the panels below; only the banner image needs rounded clipping. */
+.event-hero { position:relative; z-index:1; display:grid; grid-template-columns:minmax(0,1.25fr) minmax(210px,1fr); background:var(--soft); border-radius:12px; overflow:visible; margin-bottom:1rem; }
 .event-hero-copy { padding:1.2rem; display:flex; flex-direction:column; justify-content:center; align-items:flex-start; gap:.55rem; }
 .event-hero h1 { font:400 clamp(1.9rem,calc(4vw * var(--text-scale)),2.9rem)/1.07 var(--serif); letter-spacing:-.04em; overflow-wrap:anywhere; }
-.event-hero img { width:100%; height:100%; min-height:180px; object-fit:cover; }
+.event-hero img { width:100%; height:100%; min-height:180px; object-fit:cover; border-radius:0 12px 12px 0; }
 .event-hero p { margin:0; }
 .event-layout { display:grid; grid-template-columns:minmax(0,1.8fr) minmax(250px,1fr); gap:.85rem; align-items:start; }
 .event-totals .totals { width:100%; margin:0; }
@@ -440,7 +441,7 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
   .order-action-menu[open] { width:100%; }
   .order-menu-panel { position:static; width:100%; min-width:0; }
   .event-hero { grid-template-columns:1fr; }
-  .event-hero img { max-height:155px; min-height:0; }
+  .event-hero img { max-height:155px; min-height:0; border-radius:0 0 12px 12px; }
   .metric-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
   .dispatch-lanes { grid-template-columns:repeat(auto-fit,minmax(min(100%,147px),1fr)); }
 }

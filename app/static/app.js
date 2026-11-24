@@ -4162,7 +4162,8 @@ async function renderReports() {
   const houseAccounts = state.tab === "ledger-receivables";
   const reviewing = state.tab === "ledger-review";
   $("#view").innerHTML = `${pageHeading(WORKSPACES[state.tab]?.[2] || "Reports", "", actionButton("Print current report page", 'id="print-current-report"') + (reviewing ? actionButton("‹ Review queues", 'id="back-review-queues"', "secondary") : ""))}
-    <p class="finance-note">${esc(reportBasisLabel(reportState.type))} Scope: ${esc(activeStaff.company_reports && ["accounts-receivable","flagged-for-review","imported-payments"].includes(reportState.type) ? "Company" : activeStaff.location == null ? "All authorized locations" : activeStaff.locations.find(loc => loc.id === activeStaff.location)?.name || "Active location")}.</p>
+    <p class="${reportState.type === "accounts-receivable" ? "sub" : "finance-note"}">${esc(reportDescription(reportState.type, reportState.receivableView,
+      activeStaff.company_reports && ["flagged-for-review","imported-payments"].includes(reportState.type) ? "Company" : activeStaff.location == null ? "All authorized locations" : activeStaff.locations.find(loc => loc.id === activeStaff.location)?.name || "Active location"))}</p>
     <section class="finance-controls">
       ${houseAccounts || reviewing ? "" : `<nav class="bar" aria-label="Report sections">${[["Sales & operations", ["pos-summary", "daily-sales", "invoices", "by-product", "by-category", "by-item", "by-employee", "sales-tax", "wire-out", "occasion-reminders", "mileage"]],
         ["Payments & balances", ["payment-types", "refunds-voids", "ar-aging", "accounts-receivable", "house-account", "house-account-activity"]],
@@ -4934,7 +4935,7 @@ function bindReconciliation(target, data) {
 }
 
 /* ---------- settings ---------- */
-const checkoutSettingKeys = ["tax_rate", "tax_delivery", "credit_card_fee_enabled", "credit_card_fee_rate"];
+const checkoutSettingKeys = ["tax_rate", "tax_delivery", "credit_card_fee_enabled", "credit_card_fee_rate", "tax_credit_card_fee"];
 const receiptSettingKeys = ["receipt_mode", "receipt_address", "receipt_queue", "receipt_width", "receipt_drawer", "receipt_cut"];
 const ticketSettingKeys = ["ticket_offset_x_mm", "ticket_offset_y_mm", "ticket_logo_height_mm", "ticket_shop_font", "ticket_shop_size",
   "ticket_driver_size", "ticket_ack_font", "ticket_ack_size"];
@@ -5241,7 +5242,7 @@ async function renderSettings() {
     <div id="settings-checkout" data-settings-panel="checkout" hidden>
     <section><h3>Sales tax and credit-card fees</h3>
     ${fields(checkoutSettingKeys)}
-    <p class="sub">Use your processor-approved fee rate, up to 3%. Select Credit card after verifying the card type on the terminal.</p>
+    <p class="sub">Use your processor-approved fee rate, up to 3%. Select Credit card after verifying the card type on the terminal. Turn off “Apply sales tax to credit-card fees” to keep the fee without tax on that fee. Changes apply to new payments; recorded transactions keep their original amounts.</p>
     <div class="bar"><button data-save-settings>Save checkout settings</button></div></section></div>
     <div id="settings-payment-types" data-settings-panel="payment-types" hidden>
     <section><h3>Payment types</h3><p class="sub">Cash, Credit, Check and House Account are built in. Custom types appear in checkout, collections and reports.</p>

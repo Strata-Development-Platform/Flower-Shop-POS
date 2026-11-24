@@ -38,6 +38,21 @@ class OrderPricingTest(unittest.TestCase):
         self.assertEqual(order.total, Decimal("120.85"))
         self.assertEqual(order.payment_total, order.total)
 
+    def test_fee_tax_can_be_disabled_without_disabling_fee_or_delivery_and_product_tax(self):
+        on=self.quote(tax_delivery=True,payment={"method":"credit_card","amount":"117.70"})
+        off=self.quote(tax_delivery=True,tax_credit_card_fee=False,payment={"method":"credit_card","amount":"117.70"})
+        self.assertEqual(off.credit_fee,on.credit_fee)
+        self.assertEqual(off.lines,on.lines)
+        self.assertEqual(off.delivery_tax,on.delivery_tax)
+        self.assertEqual((off.tax,off.total,off.payment_total),(Decimal('7.70'),Decimal('120.64'),Decimal('120.64')))
+        self.assertTrue(pricing.configured_credit_fee_tax({}))
+        self.assertFalse(pricing.configured_credit_fee_tax({'tax_credit_card_fee':'0'}))
+
+    def test_partial_card_payment_can_keep_untaxed_fee(self):
+        off=self.quote(tax_credit_card_fee=False,payment={"method":"credit_card","amount":"50"})
+        self.assertEqual((off.credit_fee,off.tax,off.payment_total,off.total),
+                         (Decimal('1.25'),Decimal('7.00'),Decimal('51.25'),Decimal('118.25')))
+
     def test_partial_credit_payment_uses_amount_on_card(self):
         order = self.quote(tax_delivery=True, payment={"method": "credit_card", "amount": "50.00"})
         self.assertEqual(order.credit_fee, Decimal("1.25"))

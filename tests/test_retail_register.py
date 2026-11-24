@@ -98,6 +98,17 @@ class RetailRegisterTest(unittest.TestCase):
         for name in ['retail-register.js','retail-register.css','retail-workflow.js','retail-workflow.css']:
             self.assertEqual(self.owner.get('/static/'+name).status_code,200)
 
+    def test_register_quote_and_checkout_follow_fee_tax_setting(self):
+        self.setup_register()
+        self.post(self.owner,'/api/settings',{'credit_card_fee_enabled':'1','credit_card_fee_rate':'3','tax_credit_card_fee':'0'})
+        quote=self.post(self.owner,'/api/register/quote',self.cart())
+        self.assertEqual((quote['credit_card_fee'],quote['credit_tax'],quote['credit_total']),('0.64','0.00','22.04'))
+        saved=self.post(self.owner,'/api/register/checkout',self.payload(method='credit_card'))
+        detail=self.get(self.owner,f"/api/order/{saved['entity_id']}")
+        self.assertEqual((detail['cc_fee'],detail['tax'],detail['grand_total']),(.64,1.4,22.04))
+        self.post(self.owner,'/api/settings',{'tax_credit_card_fee':'1'})
+        self.assertEqual(self.post(self.owner,'/api/register/quote',self.cart())['credit_tax'],'0.04')
+
     def test_house_charge_and_account_payment_leave_exact_balance(self):
         self.setup_register()
         self.post(self.owner,'/api/register/checkout',self.payload(method='house_account'),400)

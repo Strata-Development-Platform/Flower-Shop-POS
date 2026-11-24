@@ -58,3 +58,17 @@ All nine response payload hashes matched between the original and optimized impl
 ## Deployment verification
 
 After deploying, repeat the slow-screen sequence in the live POS, both on first visit and when revisiting. On a disposable demo account, post a partial house-account payment, then check the ticket, customer profile and accounts-due total immediately. Verify cancellation/refund corrections and merged accounts similarly on demo data. Production browsing in this audit did not exercise writes. Record multiple samples and server utilization before drawing conclusions about production latency or throughput.
+
+## House accounts due follow-up
+
+A read-only follow-up reproduced a 6.6-second load. **Settings showed running build `543f28f377bee41cee3ee60072174c1de764d2ee`**, which predates the merged PR #80 performance changes. This explains why those changes had not improved the live page yet; redeployment is still required.
+
+There was also repeated work after a ledger was cached: each sort/search rebuilt every account balance and classified the complete exception queues again. Cache that calculated overview within `CustomerDirectory`'s existing SQLite snapshot, then filter/sort/project fresh response rows. Any external database commit or connection replacement invalidates the overview together with the ledger. Email availability and recipient information are still added separately on each request, and financial writes do not use this cached overview.
+
+In an additional local synthetic run, a repeat House accounts due read changed from 0.0590s to 0.0015s; sorting changed from 0.0558s to 0.0014s. All 11 response payload hashes matched the PR #80 implementation. These are local samples, not post-deployment live timings. Tests compare all exception views, sorting/searching, response isolation, email availability changes and payment freshness.
+
+The top description now says “Customer accounts with an outstanding balance.” Review views have their own plain descriptions; House accounts due no longer appends the technical “Scope: Company” text. Company-wide authorization and balance calculations are unchanged.
+
+## Proposal documents menu
+
+The live proposal documents menu was open in the DOM but its panel extended below the `.event-hero` container, whose `overflow:hidden` clipped it. Allow overflow on the banner, place it above the following panels, and round the image itself. Desktop menus can extend below the banner; the existing mobile layout keeps menus in normal document flow. No proposal documents, prices or payment data were changed during diagnosis.
