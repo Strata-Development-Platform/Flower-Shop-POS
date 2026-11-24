@@ -187,6 +187,23 @@ class FsnOrdersTest(unittest.TestCase):
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_sound": "shop-alarm", "fsn_alert_volume": "maximum"})
         self.assertEqual((self.inbox()["alert_sound"], self.inbox()["alert_volume"]), ("shop-alarm", "maximum"))
 
+    def test_all_alert_styles_and_precise_volume_are_saved_and_shared(self):
+        route='/api/settings/fsn'
+        for sound in ('counter-bell','double-bell','door-chime','garden-chimes','youve-got-order','order-received','attention-order'):
+            self.pos.post(self.owner,'/api/settings',{'fsn_alert_sound':sound,'fsn_alert_volume':37})
+            settings=self.pos.get(self.owner,route)
+            self.assertIn(sound,settings['alert_sounds'])
+            self.assertEqual((settings['alert_sound'],settings['alert_volume_percent']),(sound,37))
+            self.assertEqual((self.inbox()['alert_sound'],self.inbox()['alert_volume_percent']),(sound,37))
+        for value in (0,1,55,99,100,'0','37','100'):
+            self.pos.post(self.owner,'/api/settings',{'fsn_alert_volume':value})
+            self.assertEqual(self.pos.get(self.owner,route)['alert_volume_percent'],int(value))
+        for value in (-1,101,1.5,True,None,{},[], 'louder','NaN','55.5'):
+            self.pos.post(self.owner,'/api/settings',{'fsn_alert_volume':value},400)
+        for legacy,percent in (('standard',14),('loud',55),('maximum',100)):
+            self.pos.post(self.owner,'/api/settings',{'fsn_alert_volume':legacy})
+            self.assertEqual(self.pos.get(self.owner,route)['alert_volume_percent'],percent)
+
     def test_admin_alert_choices_are_shared_by_users_and_survive_new_sessions_and_migration(self):
         first, _, _ = self.pos.add_staff("wire-alert-first", [(1, "sales")])
         second, _, _ = self.pos.add_staff("wire-alert-second", [(1, "sales")])

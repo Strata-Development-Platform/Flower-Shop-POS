@@ -5469,13 +5469,15 @@ async function renderWireServices() {
         </select></label>
         <label><input id="fsn-alert-enabled" type="checkbox" disabled> Enable new-order alert sound for all users</label>
         <label>Notification sound <select id="fsn-sound" disabled></select></label>
-        <label>Notification volume <select id="fsn-volume" disabled></select></label>
+        <label>Notification volume <input id="fsn-volume" type="range" min="0" max="100" step="1" disabled>
+          <output id="fsn-volume-value" for="fsn-volume">55%</output></label>
         <label><input id="fsn-live-wire-out" type="checkbox" disabled> Enable live Wire-Out after Development testing</label>
         <button id="fsn-sound-preview" type="button" class="secondary" disabled>Play preview</button>
+        <button id="fsn-sound-stop" type="button" class="secondary" disabled>Stop preview</button>
         <button id="fsn-save" type="submit" disabled>Save FSN settings</button>
         <button id="fsn-test" type="button" disabled>Test FSN connection</button>
       </div>
-      <p class="sub">Alert settings apply to all users and terminals. Sound starts after a click or key press in each tab. The banner stays visible until acknowledged.</p>
+      <p class="sub">Volume is adjustable from 0% (muted) to 100% for every sound, including voice alerts. Settings apply to all users and terminals. Spoken announcements use this device’s English voice; a bell plays if speech is unavailable. Sound starts after a click or key press in each tab. Speaker and system volume also affect loudness. The banner stays visible until acknowledged.</p>
       <p id="fsn-status" class="sub" role="status">Checking configuration…</p>
     </form>
     <form id="fsn-token-form" autocomplete="off">
@@ -5501,6 +5503,7 @@ async function bindFsnConnection() {
   const form = $("#fsn-settings"), enabled = $("#fsn-enabled"), environment = $("#fsn-environment");
   const sound = $("#fsn-sound"), preview = $("#fsn-sound-preview");
   const alertVolume = $("#fsn-volume");
+  const volumeValue = $("#fsn-volume-value"), stopPreview = $("#fsn-sound-stop");
   const alertEnabled = $("#fsn-alert-enabled");
   const liveWireOut = $("#fsn-live-wire-out");
   const save = $("#fsn-save"), status = $("#fsn-status"), test = $("#fsn-test");
@@ -5514,6 +5517,7 @@ async function bindFsnConnection() {
     const ready = settings.enabled && unchanged && !!settings.environment;
     enabled.disabled = environment.disabled = alertEnabled.disabled = sound.disabled = alertVolume.disabled = liveWireOut.disabled = save.disabled = busy;
     preview.disabled = busy || sound.value === "silent" || typeof previewFsnSound !== "function";
+    stopPreview.disabled = busy;
     username.disabled = password.disabled = getToken.disabled = busy || !ready;
     test.disabled = busy || !ready || !settings.configured;
     inbox.hidden = settings.environment !== "development";
@@ -5526,8 +5530,8 @@ async function bindFsnConnection() {
     environment.value = settings.environment || "development";
     sound.replaceChildren(...Object.entries(settings.alert_sounds).map(([value, name]) => new Option(name, value)));
     sound.value = settings.alert_sound;
-    alertVolume.replaceChildren(...Object.entries(settings.alert_volumes).map(([value, name]) => new Option(name, value)));
-    alertVolume.value = settings.alert_volume;
+    alertVolume.value = String(settings.alert_volume_percent ?? ({standard:14,loud:55,maximum:100}[settings.alert_volume] ?? settings.alert_volume));
+    volumeValue.textContent = Number(alertVolume.value) === 0 ? "Muted (0%)" : alertVolume.value + "%";
     liveWireOut.checked = Boolean(settings.live_wire_out);
     username.value = settings.username || "";
     const connection = settings.configured ? `FSN ${names[settings.environment]} token configured.` : settings.message;
@@ -5562,7 +5566,9 @@ async function bindFsnConnection() {
     updateControls();
   };
   sound.onchange = updateControls;
+  alertVolume.oninput = () => {stopFsnSound();volumeValue.textContent = Number(alertVolume.value) === 0 ? "Muted (0%)" : alertVolume.value + "%";};
   preview.onclick = () => previewFsnSound(sound.value, alertVolume.value);
+  stopPreview.onclick = () => stopFsnSound();
   form.onsubmit = event => {
     event.preventDefault();
     return run("Saving FSN settings…", async () => {

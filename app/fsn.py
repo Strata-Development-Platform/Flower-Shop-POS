@@ -25,12 +25,17 @@ SETTING = "fsn_enabled"
 ENVIRONMENT_SETTING = "fsn_environment"
 ALERT_SOUND_SETTING = "fsn_alert_sound"
 ALERT_ENABLED_SETTING = "fsn_alert_enabled"
-ALERT_SOUNDS = {"chime": "Chime", "bell": "Bell", "urgent": "Urgent",
+ALERT_SOUNDS = {"counter-bell": "Counter bell · bright ring", "double-bell": "Counter bell · double ring",
+                "door-chime": "Doorbell · ding-dong", "garden-chimes": "Garden chimes",
+                "youve-got-order": "Voice · You've got a new order", "order-received": "Voice · New order received",
+                "attention-order": "Voice · Attention, a new order is waiting",
+                "chime": "Classic chime", "bell": "Classic bell tones", "urgent": "Urgent",
                 "shop-bell": "Busy shop bell (long)", "shop-alarm": "Busy shop alarm (long)", "silent": "Silent"}
 DEFAULT_ALERT_SOUND = "urgent"
 ALERT_VOLUME_SETTING = "fsn_alert_volume"
 ALERT_VOLUMES = {"standard": "Standard", "loud": "Loud", "maximum": "Maximum (busy shop)"}
 DEFAULT_ALERT_VOLUME = "loud"
+ALERT_VOLUME_PERCENT = {"standard": 14, "loud": 55, "maximum": 100}
 HOSTS = {"development": "dev-api.flowershopnetwork.com", "production": "api.flowershopnetwork.com"}
 TOKEN_CHECK = "API/Token.apiCheck"
 TOKEN_ISSUE = "API/ForeignSystem.apiGetPosToken"
@@ -75,7 +80,25 @@ def alert_enabled(db):
 
 def alert_volume(db):
     row = db.execute("SELECT value FROM settings WHERE key=?", (ALERT_VOLUME_SETTING,)).fetchone()
-    return row[0] if row and row[0] in ALERT_VOLUMES else DEFAULT_ALERT_VOLUME
+    try:
+        return validate_alert_volume(row[0]) if row else DEFAULT_ALERT_VOLUME
+    except ValueError:
+        return DEFAULT_ALERT_VOLUME
+
+
+def validate_alert_volume(value):
+    if isinstance(value, str) and value in ALERT_VOLUMES:
+        return value
+    if type(value) is int and 0 <= value <= 100:
+        return str(value)
+    if isinstance(value, str) and re.fullmatch(r"(?:0|[1-9][0-9]?|100)", value):
+        return value
+    raise ValueError("Choose a notification volume from 0 to 100%.")
+
+
+def alert_volume_percent(db):
+    value = alert_volume(db)
+    return ALERT_VOLUME_PERCENT[value] if value in ALERT_VOLUME_PERCENT else int(value)
 
 
 def server_environment():
@@ -278,7 +301,7 @@ def install(pos):
                   "environment": environment if environment in HOSTS else None}
         with closing(pos.get_db()) as db:
             result.update(alert_enabled=alert_enabled(db), alert_sound=alert_sound(db), alert_sounds=ALERT_SOUNDS,
-                          alert_volume=alert_volume(db), alert_volumes=ALERT_VOLUMES,
+                          alert_volume=alert_volume(db), alert_volume_percent=alert_volume_percent(db), alert_volumes=ALERT_VOLUMES,
                           live_wire_out=pos.wire_out.production_enabled(db))
             account = db.execute("SELECT username FROM fsn_tokens WHERE environment=?", (environment,)).fetchone()
             result["username"] = account[0] if account else None

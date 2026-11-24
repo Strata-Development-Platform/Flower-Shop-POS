@@ -10,6 +10,82 @@ const FSN_TONES = {chime: [660, 880], bell: [784, 523], urgent: [880, 1047, 880]
   "shop-bell": [1568, 2093, 1568, 2093, 1568, 2093],
   "shop-alarm": [740, 1480, 740, 1480, 740, 1480], silent: []};
 const FSN_GAIN = {standard: .11, loud: .44, maximum: .8};
+const FSN_BELLS = {
+  "counter-bell": {notes:[[1047,0]],partials:[1,2.756,5.404,8.933],decay:2.6},
+  "double-bell": {notes:[[1047,0],[1047,.38]],partials:[1,2.756,5.404,8.933],decay:2.1},
+  "door-chime": {notes:[[659,0],[523,.48]],partials:[1,2,3.01,4.2],decay:1.9},
+  "garden-chimes": {notes:[[784,0],[988,.23],[1175,.46],[1568,.69]],partials:[1,2.01,4.03,6.1],decay:1.5},
+};
+const FSN_SPOKEN = {"youve-got-order":"You've got a new order!", "order-received":"New order received. Please review your orders.",
+  "attention-order":"Attention please. A new order is waiting."};
+const fsnSoundSources = new Set();
+let fsnSpeech = null;
+let fsnSpeechTimer = null;
+let fsnSoundGeneration = 0;
+let fsnPlaybackPurpose = null;
+
+function fsnVolumePercent(value) {
+  if (value === "standard") return 14;
+  if (value === "loud" || value == null) return 55;
+  if (value === "maximum") return 100;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(0,Math.min(100,number)) : 55;
+}
+
+function stopFsnSound() {
+  ++fsnSoundGeneration;
+  fsnPlaybackPurpose=null;
+  if (fsnSpeechTimer !== null) {clearTimeout(fsnSpeechTimer);fsnSpeechTimer=null;}
+  if (fsnSpeech) {globalThis.speechSynthesis?.cancel();fsnSpeech=null;}
+  for (const source of fsnSoundSources) {try {source.stop();} catch { /* Already ended. */ }}
+  fsnSoundSources.clear();
+}
+
+function trackFsnSource(source, envelope) {
+  fsnSoundSources.add(source);
+  source.onended=()=>{fsnSoundSources.delete(source);source.disconnect?.();envelope?.disconnect?.();};
+  return source;
+}
+
+function playFsnBell(kind, peak, start=fsnAudio.currentTime) {
+  const bell=FSN_BELLS[kind] || FSN_BELLS['counter-bell'];
+  for(const [frequency,offset] of bell.notes) {
+    // Inharmonic partials and independently decaying overtones model struck metal,
+    // rather than a sequence of plain notification beeps. Keep headroom when rings overlap.
+    bell.partials.forEach((ratio,index)=>{
+      const envelope=fsnAudio.createGain(), tone=trackFsnSource(fsnAudio.createOscillator(),envelope);
+      const time=start+offset, duration=bell.decay/(1+index*.42), strength=peak*[.46,.23,.12,.06][index];
+      tone.type='sine';tone.frequency.value=frequency*ratio;
+      envelope.gain.setValueAtTime(.00001,time);
+      envelope.gain.exponentialRampToValueAtTime(Math.max(.00002,strength),time+.004);
+      envelope.gain.exponentialRampToValueAtTime(.00001,time+duration);
+      tone.connect(envelope).connect(fsnAudio.destination);
+      tone.start(time);tone.stop(time+duration+.02);
+    });
+  }
+}
+
+function playFsnSpeech(sound, percent, peak) {
+  const synthesis=globalThis.speechSynthesis, Utterance=globalThis.SpeechSynthesisUtterance;
+  // An audible bell remains available on devices without speech support.
+  playFsnBell('counter-bell',peak*.7);
+  if(!synthesis || !Utterance)return;
+  const generation=fsnSoundGeneration;
+  fsnSpeechTimer=setTimeout(()=>{
+    fsnSpeechTimer=null;
+    if(generation!==fsnSoundGeneration)return;
+    const message=new Utterance(FSN_SPOKEN[sound]);
+    message.lang='en-US';message.volume=percent/100;message.rate=.96;message.pitch=1;
+    const voices=synthesis.getVoices?.() || [];
+    const voice=voices.find(v=>v.localService && /^en[-_]US$/i.test(v.lang))
+      || voices.find(v=>v.default && /^en\b/i.test(v.lang)) || voices.find(v=>/^en\b/i.test(v.lang));
+    if(voice)message.voice=voice;
+    fsnSpeech=message;
+    const clear=()=>{if(fsnSpeech===message)fsnSpeech=null;};
+    message.onend=clear;message.onerror=clear;
+    try{synthesis.speak(message);}catch{clear();}
+  },260);
+}
 
 function wireMoney(cents, currency) {
   if (cents == null) return "—";
@@ -17,16 +93,22 @@ function wireMoney(cents, currency) {
     : (cents / 100).toFixed(2);
 }
 
-function playFsnTone(sound, alertVolume = "loud") {
+function playFsnTone(sound, alertVolume = "loud", purpose = "alert") {
+  stopFsnSound();
   if (fsnAudio?.state !== "running") return;
+  const percent=fsnVolumePercent(alertVolume);
+  if(percent===0 || sound==='silent')return;
+  fsnPlaybackPurpose=purpose;
+  const peak = FSN_GAIN[alertVolume] ?? .8*percent/100;
+  if(FSN_BELLS[sound]) {playFsnBell(sound,peak);return;}
+  if(FSN_SPOKEN[sound]) {playFsnSpeech(sound,percent,peak);return;}
   const start = fsnAudio.currentTime;
   const shop = sound === "shop-bell" || sound === "shop-alarm";
   const step = shop ? .52 : .19, duration = shop ? .43 : .17;
-  const peak = FSN_GAIN[alertVolume] ?? FSN_GAIN.loud;
   for (const [index, frequency] of (FSN_TONES[sound] ?? FSN_TONES.urgent).entries()) {
     const time = start + index * step;
-    const tone = fsnAudio.createOscillator();
     const volume = fsnAudio.createGain();
+    const tone = trackFsnSource(fsnAudio.createOscillator(),volume);
     tone.frequency.value = frequency;
     tone.type = shop ? "square" : "sine";
     volume.gain.setValueAtTime(.001, time);
@@ -40,13 +122,14 @@ function playFsnTone(sound, alertVolume = "loud") {
 }
 
 function playFsnAlert() {
-  if (fsnAlertState?.alert_enabled !== false && fsnAlertState?.alerts.length) {
+  if (fsnAlertState?.alert_enabled !== false && fsnAlertState?.alerts.length
+      && fsnAlertState.alert_sound!=='silent' && fsnVolumePercent(fsnAlertState.alert_volume)>0) {
     playFsnTone(fsnAlertState.alert_sound, fsnAlertState.alert_volume);
   }
 }
 
 function updateFsnSoundButtons() {
-  const hide = fsnAudio?.state === "running" || fsnAlertState?.alert_enabled === false || fsnAlertState?.alert_sound === "silent";
+  const hide = fsnAudio?.state === "running" || fsnAlertState?.alert_enabled === false || fsnAlertState?.alert_sound === "silent" || fsnVolumePercent(fsnAlertState?.alert_volume)===0;
   for (const button of $$("#fsn-enable-sound, #fsn-inbox-sound")) button.hidden = hide;
 }
 
@@ -61,20 +144,22 @@ async function enableFsnSound(quiet = false) {
 }
 
 function armFsnSound() {
-  if (fsnAlertState?.alert_enabled === false || fsnAlertState?.alert_sound === "silent" || fsnAudio?.state === "running") return;
+  if (fsnAlertState?.alert_enabled === false || fsnAlertState?.alert_sound === "silent" || fsnVolumePercent(fsnAlertState?.alert_volume)===0 || fsnAudio?.state === "running") return;
   void enableFsnSound(true);
 }
 
 async function previewFsnSound(sound, volume) {
   await enableFsnSound();
-  playFsnTone(sound, volume);
+  playFsnTone(sound, volume, "preview");
 }
 
 function displayFsnAlerts(data) {
-  const wasMuted = fsnAlertState?.alert_enabled === false || fsnAlertState?.alert_sound === "silent";
+  const wasMuted = fsnAlertState?.alert_enabled === false || fsnAlertState?.alert_sound === "silent" || fsnVolumePercent(fsnAlertState?.alert_volume)===0;
+  const changed = fsnAlertState && (fsnAlertState.alert_sound!==data.alert_sound || fsnAlertState.alert_volume!==data.alert_volume);
   const previous = new Set((fsnAlertState && fsnAlertState.environment === data.environment ? fsnAlertState.alerts : [])
     .map(row => row.order_id + ":" + row.revision));
   fsnAlertState = data;
+  if(fsnPlaybackPurpose==='alert' && (!data.alerts.length || data.alert_enabled===false || data.alert_sound==='silent' || fsnVolumePercent(data.alert_volume)===0 || changed))stopFsnSound();
   if (globalThis.navigator?.userActivation?.hasBeenActive) armFsnSound();
   const banner = $("#fsn-order-alert");
   const menu = $("#nav-wire-services");

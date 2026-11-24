@@ -122,7 +122,7 @@ function loadApp() {
   const control = {addEventListener() {}};
   const fsnControls = new Map(["settings", "enabled", "environment", "save", "status", "test",
     "token-form", "username", "password", "get-token", "inbox", "check-inbox", "orders", "sound", "sound-preview",
-    "volume", "alert-enabled", "live-wire-out"].map(key =>
+    "volume", "volume-value", "sound-stop", "alert-enabled", "live-wire-out"].map(key =>
     [`#fsn-${key}`, {isConnected: true, replaceChildren() {}}]));
   const context = vm.createContext({
     document: {
@@ -452,6 +452,8 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   context.pageHeading = title => `<h1>${title}</h1>`;
   let played, saved;
   context.previewFsnSound = (sound, volume) => { played = [sound, volume]; };
+  let stopped=0;
+  context.stopFsnSound = () => {stopped++;};
   context.jpost = async (url, body) => { saved = {url, body}; };
 
   assert.match(shell, /id="admin-options"[^>]*>[\s\S]*?data-tab="wire-services">Wire Service settings<\/button>/);
@@ -480,12 +482,17 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   sound.onchange();
   assert.equal(preview.disabled, false);
   preview.onclick();
-  assert.deepEqual(played, ["bell", "loud"]);
+  assert.deepEqual(played, ["bell", "55"]);
+  const volume=fsnControls.get('#fsn-volume');
+  volume.value='37';volume.oninput();
+  assert.equal(fsnControls.get('#fsn-volume-value').textContent,'37%');
+  preview.onclick();assert.deepEqual(played,['bell','37']);
+  fsnControls.get('#fsn-sound-stop').onclick();assert.equal(stopped,2);
   await fsnControls.get("#fsn-settings").onsubmit({preventDefault() {}});
   assert.equal(saved.url, "/api/settings");
   assert.equal(saved.body.fsn_alert_sound, "bell");
   assert.equal(saved.body.fsn_alert_enabled, false);
-  assert.equal(saved.body.fsn_alert_volume, "loud");
+  assert.equal(saved.body.fsn_alert_volume, "37");
   assert.equal(saved.body.fsn_environment, "development");
   environment.value = "production";
   environment.onchange();
