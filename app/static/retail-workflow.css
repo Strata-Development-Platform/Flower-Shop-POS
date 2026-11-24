@@ -10,3 +10,4 @@ body.register-workflow .retail-account-layout{display:grid;grid-template-columns
 body.register-workflow .retail-wire-tabs button:not([aria-pressed=true]){background:#f1f5f2;color:#173b30}body.register-workflow .retail-wire-tabs button[aria-pressed=true]{box-shadow:inset 0 -3px #b9d8c8}
 
 body.register-workflow #save-msg{max-height:30dvh;overflow:auto;overscroll-behavior:contain}
+body.register-workflow #save-msg p{max-height:none;overflow:visible}
