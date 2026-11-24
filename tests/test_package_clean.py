@@ -1,3 +1,4 @@
+from html.parser import HTMLParser
 from pathlib import Path
 import tempfile
 import unittest
@@ -6,9 +7,56 @@ from zipfile import ZipFile
 from app import build_revision
 from app.stage_print_connector import FILENAME, REQUIRED as CONNECTOR_FILES
 from src.package_clean import MANIFEST, REQUIRED, build
+from fastapi.testclient import TestClient
+from starlette.applications import Starlette
+from starlette.routing import Mount
+from starlette.staticfiles import StaticFiles
+
+
+class ScriptOrder(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.paths = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'script' and (src := dict(attrs).get('src', '')).startswith('/static/'):
+            self.paths.append('app' + src.split('?', 1)[0])
 
 
 class CleanPackageTest(unittest.TestCase):
+    def test_actual_release_ships_and_serves_shared_script_before_every_consumer(self):
+        # Use the real deployment manifest and real pages. Synthetic manifests
+        # alone missed a helper that worked in source tests but was absent live.
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temp:
+            release = Path(temp) / 'release.zip'
+            build(root, release)
+            with ZipFile(release) as archive:
+                included = set(archive.namelist())
+                shared = 'app/static/pos-common.js'
+                self.assertIn(shared, included)
+                self.assertEqual(archive.read(shared), (root / shared).read_bytes())
+                for page, consumers in {
+                    'app/static/index.html': ('app/static/app.js', 'app/static/delivery-history.js'),
+                    'app/static/retail-register.html': ('app/static/retail-register.js',),
+                }.items():
+                    parser = ScriptOrder()
+                    parser.feed(archive.read(page).decode('utf-8'))
+                    for script in parser.paths:
+                        self.assertIn(script, included, f'{page} references a missing release file')
+                    for consumer in consumers:
+                        self.assertLess(parser.paths.index(shared), parser.paths.index(consumer))
+                archive.extract(shared, temp)
+            static = Path(temp) / 'app/static'
+            app = Starlette(routes=[Mount('/static', StaticFiles(directory=static))])
+            with TestClient(app) as client:
+                response = client.get('/static/pos-common.js')
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(response.headers['content-type'].split(';')[0],
+                              ('text/javascript', 'application/javascript'))
+                self.assertIn('const POSCommon', response.text)
+                self.assertIn('proofLinks', response.text)
+
     def test_reviewed_migration_specs_and_templates_ship_without_raw_runs(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / 'source'

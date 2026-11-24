@@ -60,6 +60,7 @@ app/stage_print_connector.py
 app/statement_email.py
 app/static/app.css
 app/static/app.js
+app/static/pos-common.js
 app/static/backup.js
 app/static/payment-repairs.js
 app/static/credits-footer.css
