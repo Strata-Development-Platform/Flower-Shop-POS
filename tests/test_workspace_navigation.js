@@ -1114,7 +1114,7 @@ test("open order list receives FSN status updates without reloading the customer
   assert.match(context.wireOrderStatus({wire_out_status: {label: "<script>bad</script>", state: "uncertain", error: "<img>"}}), /&lt;script&gt;/);
 });
 
-test("paid Wire-Out has no required review while unpaid credit orders keep an optional send", () => {
+test("paid and confirmed House Account Wire-Outs need no second send action while unapproved orders retain review", () => {
   const {context} = loadApp();
   vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);
   context.permissions = () => true;
@@ -1125,6 +1125,16 @@ test("paid Wire-Out has no required review while unpaid credit orders keep an op
   assert.doesNotMatch(paid, /data-wire-review/);
   order.wire_out.fully_paid = false;
   assert.match(context.wireOutOrderPanel(order), /Send before payment \(optional\)/);
+  order.wire_out.house_send_approved = true;
+  const approved = context.wireOutOrderPanel(order);
+  assert.match(approved, /House Account charge confirmed · queued to send/);
+  assert.match(approved, /no further send action is required/);
+  assert.match(approved, /customer’s account remains due/);
+  assert.doesNotMatch(approved, /data-wire-review|data-wire-send|Send before payment|Review relay/);
+  order.wire_out.house_send_approved = false;
+  assert.match(context.wireOutOrderPanel(order), /Send before payment \(optional\)/);
+  order.wire_out.auto_send = 0;
+  assert.match(context.wireOutOrderPanel(order), /Review relay/);
 });
 
 test("Orders default columns include Recipient and hide Taken by and Designer", () => {

@@ -233,8 +233,8 @@ function wireOutOrderPanel(order) {
     ${draft.last_error ? `<p class="err">${esc(draft.last_error)}</p>` : ""}
     ${canOperate && draft.state === "ready" ? `
       ${draft.send_enabled ? "" : '<p class="sub">Live Wire-Out can be enabled in Wire Service settings after Development testing.</p>'}
-      ${draft.auto_send ? `<p class="notice">${draft.house_send_approved ? 'The House Account charge and Wire-Out send were confirmed. This order is queued to send through FSN; the customer’s account remains due.' : 'This order sends to FSN automatically after full payment, or after confirming a House Account charge and send. Complete routing details first.'}</p>` : ""}
-      ${!draft.auto_send || !draft.fully_paid ? `<div class="bar"><button type="button" data-wire-review>${draft.auto_send ? "Send before payment (optional)" : "Review relay"}</button></div>` : ""}
+      ${draft.auto_send ? `<p class="notice">${draft.house_send_approved ? 'The House Account charge and Wire-Out send were confirmed. This order is queued to send through FSN; no further send action is required. The customer’s account remains due.' : 'This order sends to FSN automatically after full payment, or after confirming a House Account charge and send. Complete routing details first.'}</p>` : ""}
+      ${!draft.auto_send || !(draft.fully_paid || draft.house_send_approved) ? `<div class="bar"><button type="button" data-wire-review>${draft.auto_send ? "Send before payment (optional)" : "Review relay"}</button></div>` : ""}
       <details><summary>Edit Wire-Out routing</summary>
         <p class="sub">Recipient address on the POS ticket</p><p class="fsn-multiline">${esc(order.shipping_addr_raw || "")}</p>
         <form data-wire-edit>
