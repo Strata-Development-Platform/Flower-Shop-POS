@@ -129,6 +129,7 @@ docs/fsn-capabilities.md
 docs/payroll.md
 docs/payment-detail-repair.md
 docs/sample-data.md
+docs/stripe-payment-integration-plan.md
 docs/terminal-printing.md
 install.py
 install.sh
