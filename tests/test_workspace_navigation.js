@@ -927,6 +927,80 @@ function wireRoutingFixture(draft = null) {
     setAmount: value => { amount = value; }, setAddress: value => { address = {...address, ...value}; }};
 }
 
+test("Wire-Out routing waits for priced merchandise and current totals, even when delivery is positive", () => {
+  const {context} = loadApp();
+  const controls = {}, status = {}, delivery = {value: "15"};
+  context.document.querySelector = selector => ({"#wire-out-controls": controls, "#wire-out-readiness": status, "#f-delivery": delivery})[selector] || null;
+  context.syncWireOutReadiness();
+  assert.equal(controls.disabled, true);
+  assert.match(status.textContent, /Add a priced product/);
+  vm.runInContext('formItems.push({name:"Arrangement",price:"50"});', context);
+  context.syncWireOutReadiness();
+  assert.equal(controls.disabled, true);
+  assert.match(status.textContent, /Waiting for current ticket totals/);
+  vm.runInContext('orderQuote={subtotal:50,discount:5,tax:4.20};', context);
+  context.syncWireOutReadiness();
+  assert.equal(controls.disabled, false);
+  assert.match(status.textContent, /\$64.20/);
+  vm.runInContext('orderQuote=null;', context);
+  context.syncWireOutReadiness();
+  assert.equal(controls.disabled, true);
+  vm.runInContext('orderQuote={subtotal:50,discount:50,tax:1};', context);
+  context.syncWireOutReadiness();
+  assert.equal(controls.disabled, true);
+  assert.equal(context.wireOutRelayAmount(), 0);
+  assert.match(status.textContent, /positive total after discounts/);
+  vm.runInContext('formItems.splice(0);orderQuote=null;', context);
+  context.syncWireOutReadiness();
+  assert.equal(controls.disabled, true);
+  assert.match(status.textContent, /Add a priced product/);
+});
+
+test("florist lookup cannot open or use cached choices while ticket totals are unavailable", async () => {
+  const f = wireRoutingFixture();
+  let opened = 0, closed = 0, choose;
+  f.context.openWireFloristPicker = (choices, selected, onChoose) => {
+    opened++; choose = onChoose;
+    return {close(){closed++;},setChoices(){},setStatus(){}};
+  };
+  f.setAmount(0); f.controller.refresh();
+  assert.equal(f.nodes.search.disabled, true);
+  await f.nodes.search.onclick();
+  assert.equal(opened, 0);
+  assert.equal(f.request(), undefined);
+  f.setAmount(69.13); f.controller.refresh();
+  assert.equal(f.nodes.search.disabled, false);
+  await f.nodes.search.onclick();
+  assert.equal(opened, 1);
+  choose({id:"150"});
+  assert.equal(f.controller.value().florist_id, "150");
+  f.setAmount(0); f.controller.refresh();
+  assert.ok(closed > 0);
+  choose({id:"149"});
+  await f.nodes.search.onclick();
+  assert.equal(opened, 1);
+  f.setAmount(69.13); f.controller.refresh();
+  assert.equal(f.controller.value().florist_id, "150");
+});
+
+test("a pending florist lookup is canceled when pricing changes and a new lookup uses the updated amount", async () => {
+  const f = wireRoutingFixture();
+  let finish;
+  f.context.jpost = () => new Promise(resolve => {finish = resolve;});
+  const pending = f.nodes.search.onclick();
+  assert.equal(f.nodes.search.disabled, true);
+  f.setAmount(0); f.controller.refresh();
+  finish({rows:[{id:"old",name:"Old price florist"}]});
+  await pending;
+  assert.equal(f.nodes["florist-list"].options.length, 0);
+  f.setAmount(80); f.controller.refresh();
+  let sent;
+  f.context.jpost = async (path, body) => {sent=body;return {rows:[{id:"new",name:"New price florist"}]};};
+  await f.nodes.search.onclick();
+  assert.equal(sent.amount, "80.00");
+  assert.equal(f.nodes["florist-list"].options[1].value, "new");
+});
+
 test("Wire-Out shows all FSN results, excludes blocked florists, and invalidates address or amount changes", async () => {
   const f = wireRoutingFixture();
   await f.nodes.search.onclick();
@@ -1040,7 +1114,7 @@ test("open order list receives FSN status updates without reloading the customer
   assert.match(context.wireOrderStatus({wire_out_status: {label: "<script>bad</script>", state: "uncertain", error: "<img>"}}), /&lt;script&gt;/);
 });
 
-test("paid Wire-Out has no required review while unpaid credit orders keep an optional send", () => {
+test("paid and confirmed House Account Wire-Outs need no second send action while unapproved orders retain review", () => {
   const {context} = loadApp();
   vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);
   context.permissions = () => true;
@@ -1051,6 +1125,16 @@ test("paid Wire-Out has no required review while unpaid credit orders keep an op
   assert.doesNotMatch(paid, /data-wire-review/);
   order.wire_out.fully_paid = false;
   assert.match(context.wireOutOrderPanel(order), /Send before payment \(optional\)/);
+  order.wire_out.house_send_approved = true;
+  const approved = context.wireOutOrderPanel(order);
+  assert.match(approved, /House Account charge confirmed · queued to send/);
+  assert.match(approved, /no further send action is required/);
+  assert.match(approved, /customer’s account remains due/);
+  assert.doesNotMatch(approved, /data-wire-review|data-wire-send|Send before payment|Review relay/);
+  order.wire_out.house_send_approved = false;
+  assert.match(context.wireOutOrderPanel(order), /Send before payment \(optional\)/);
+  order.wire_out.auto_send = 0;
+  assert.match(context.wireOutOrderPanel(order), /Review relay/);
 });
 
 test("Orders default columns include Recipient and hide Taken by and Designer", () => {

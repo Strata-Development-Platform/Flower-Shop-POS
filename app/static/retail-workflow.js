@@ -59,11 +59,12 @@ function compactRetailWireOut() {
   const fields=document.querySelector(".counter-fields"), checkout=document.getElementById("counter-checkout");
   if(!fields || !checkout)return;
   retailWirePanels=[...fields.children].filter(child=>child.tagName==="SECTION");
-  const labels=["Order","Customer","Recipient","Items","Message"];
+  const labels=["Order","Customer","Recipient","Items","Routing","Message"];
   const tabs=document.createElement("nav");tabs.className="retail-wire-tabs";tabs.setAttribute("aria-label","Wire-out sections");
   const buttons=[];
   retailWirePanels.forEach((panel,index)=>{
     const button=document.createElement("button");button.type="button";button.textContent=labels[index] || "Details";
+    button.hidden=panel.hidden;
     button.setAttribute("aria-pressed",String(index===0));buttons.push(button);
     panel.classList.toggle("retail-wire-active",index===0);
     panel.retailShow=()=>{window.POSTouchKeyboard?.close();retailWirePanels.forEach((other,i)=>{other.classList.toggle("retail-wire-active",other===panel);buttons[i]?.setAttribute("aria-pressed",String(other===panel));});document.body.dataset.flowPane="details";};

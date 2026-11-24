@@ -79,11 +79,11 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
     if (current > 0) lastAmount = current.toFixed(2);
     return JSON.stringify([provider.value, route.value, address(), lastAmount]);
   };
-  let choices = [], resultsKey = null, revision = 0, picker = null;
+  let choices = [], resultsKey = null, revision = 0, picker = null, searching = false;
   function openPicker() {
     picker?.close();
     picker = openWireFloristPicker(choices, list.value, florist => {
-      if (resultsKey !== keyFor() || !choices.some(item => item.id === florist.id)) return;
+      if (!(amount() > 0) || resultsKey !== keyFor() || !choices.some(item => item.id === florist.id)) return;
       list.value = florist.id;
       selectedSummary(); changed();
     }, () => {picker = null;}, () => {resultsKey = null; void search.onclick();});
@@ -104,17 +104,19 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
     const manual = Boolean(provider.value) && route.value === "florist";
     panel.querySelector("[data-wire-route-label]").hidden = !provider.value;
     search.hidden = !manual;
+    search.disabled = searching || !(amount() > 0);
     row.hidden = !manual || !choices.length;
   }
   function refresh() {
-    if (resultsKey && resultsKey !== keyFor()) {
+    if (!(amount() > 0)) picker?.close();
+    if (resultsKey && (resultsKey !== keyFor() || searching && !(amount() > 0))) {
       ++revision;
       picker?.close();
       choices = [];
       resultsKey = null;
       list.replaceChildren();
       status.textContent = "";
-      search.disabled = false;
+      searching = false;
     }
     selectedSummary(); update();
   }
@@ -122,11 +124,18 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
   provider.onchange = route.onchange = changedAddress;
   list.onchange = () => {selectedSummary();changed();};
   search.onclick = async () => {
+    const value = amount();
+    if (!(value > 0)) {
+      status.textContent = "Wait for a positive product total and current ticket totals before finding florists.";
+      update();
+      return;
+    }
+    if (searching) return;
     const destination = address();
     const key = keyFor();
     if (resultsKey === key && choices.length) {openPicker();return;}
     const request = ++revision;
-    search.disabled = true;
+    searching = true;
     choices = [];
     resultsKey = key;
     list.replaceChildren();
@@ -136,11 +145,9 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
     openPicker();
     picker?.setStatus(status.textContent);
     try {
-      const value = amount();
-      if (!(value > 0)) throw new Error("Wait for a positive order total before finding florists.");
       const data = await jpost("/api/fsn/florists/search", {city: destination.city, state: destination.state,
         postal: destination.postal, amount: value > 0 ? value.toFixed(2) : ""});
-      if (!panel.isConnected || request !== revision || key !== keyFor()) return;
+      if (!panel.isConnected || request !== revision || !(amount() > 0) || key !== keyFor()) return;
       choices = data.rows.filter(florist => !florist.blocked);
       list.replaceChildren(new Option("Choose a florist", ""), ...choices.map(florist =>
         new Option(wireFloristLabel(florist), florist.id)));
@@ -158,7 +165,7 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
       }
     } finally {
       if (request === revision) {
-        search.disabled = false;
+        searching = false;
         update();
         changed();
       }
@@ -226,8 +233,8 @@ function wireOutOrderPanel(order) {
     ${draft.last_error ? `<p class="err">${esc(draft.last_error)}</p>` : ""}
     ${canOperate && draft.state === "ready" ? `
       ${draft.send_enabled ? "" : '<p class="sub">Live Wire-Out can be enabled in Wire Service settings after Development testing.</p>'}
-      ${draft.auto_send ? `<p class="notice">${draft.house_send_approved ? 'The House Account charge and Wire-Out send were confirmed. This order is queued to send through FSN; the customer’s account remains due.' : 'This order sends to FSN automatically after full payment, or after confirming a House Account charge and send. Complete routing details first.'}</p>` : ""}
-      ${!draft.auto_send || !draft.fully_paid ? `<div class="bar"><button type="button" data-wire-review>${draft.auto_send ? "Send before payment (optional)" : "Review relay"}</button></div>` : ""}
+      ${draft.auto_send ? `<p class="notice">${draft.house_send_approved ? 'The House Account charge and Wire-Out send were confirmed. This order is queued to send through FSN; no further send action is required. The customer’s account remains due.' : 'This order sends to FSN automatically after full payment, or after confirming a House Account charge and send. Complete routing details first.'}</p>` : ""}
+      ${!draft.auto_send || !(draft.fully_paid || draft.house_send_approved) ? `<div class="bar"><button type="button" data-wire-review>${draft.auto_send ? "Send before payment (optional)" : "Review relay"}</button></div>` : ""}
       <details><summary>Edit Wire-Out routing</summary>
         <p class="sub">Recipient address on the POS ticket</p><p class="fsn-multiline">${esc(order.shipping_addr_raw || "")}</p>
         <form data-wire-edit>
