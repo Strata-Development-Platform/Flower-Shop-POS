@@ -47,6 +47,51 @@ class WireOutTest(unittest.TestCase):
                 "recipient": {"firstName": "Test", "lastName": "Recipient", "address": "10 Main Street", "zip": "29201"},
                 **({"dateCompleted": self.delivery} if status == "Complete" else {})}
 
+    def test_mismatched_checkout_shows_both_addresses_and_fields_without_saving_or_sending(self):
+        body={"payment_method":"cash","order_type":"Phone / Wire Out","channel_suffix":"Wire Out",
+              "recipient_name":"Test Recipient","shipping_address":"20 Other Road\nCharleston, SC 29401",
+              "delivery_date":self.delivery,"items":[{"name":"Flowers","price":"20"}],"delivery_charge":0,
+              "wire_out":{"provider":"fsn","routing":"auto","address":self.address,"phone":"8035550100"}}
+        with closing(self.main.get_db()) as db:
+            before={table:db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] for table in ('orders','payments','wire_out_orders')}
+        with patch.object(fsn,'call_fsn') as vendor:
+            error=self.pos.post(self.owner,'/api/orders',body,400)
+            vendor.assert_not_called()
+        self.assertEqual(error['code'],'wire_out_address_mismatch')
+        comparison=error['address_comparison']
+        self.assertEqual(comparison['order_address'],body['shipping_address'])
+        self.assertEqual(comparison['wire_address'],'10 Main Street\nColumbia, SC 29201')
+        self.assertEqual({field['key'] for field in comparison['fields']},{'street','city','postal'})
+        self.assertIn('Street address',error['error'])
+        with closing(self.main.get_db()) as db:
+            self.assertEqual({table:db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] for table in before},before)
+
+    def test_saved_routing_review_and_send_use_the_same_address_comparison(self):
+        eid=self.checkout()['entity_id']
+        with closing(self.main.get_rw()) as db,db:
+            db.execute('UPDATE orders SET shipping_addr_raw=? WHERE entity_id=?',('20 Other Road\nColumbia, SC 29201',eid))
+        options={'provider':'fsn','routing':'auto','address':self.address,'phone':'8035550100'}
+        with patch.object(fsn,'call_fsn') as vendor:
+            for path,body in [('',options),('/review',{}),('/send',{'digest':'a'*64})]:
+                error=self.action(eid,path,body,409)
+                self.assertEqual(error['code'],'wire_out_address_mismatch')
+                self.assertEqual(error['address_comparison']['fields'],[{'key':'street','label':'Street address'}])
+            vendor.assert_not_called()
+        corrected={**options,'address':{**self.address,'street':'20 Other Road'}}
+        self.action(eid,'',corrected)
+        self.assertIn('20 Other Road',self.action(eid,'/review')['address'])
+
+    def test_address_formatting_still_matches_but_meaningful_differences_are_blocked(self):
+        parts={**self.address,'company':'Example Venue','unit':'Suite 4','country':'US'}
+        draft={'provider':'fsn','routing':'auto','address':parts,'phone':'8035550100'}
+        address='example venue, 10 MAIN STREET, suite 4, columbia sc 29201, us'
+        self.assertEqual(wire_out.options(self.main.get_db,draft,address)['provider'],'fsn')
+        for changed in ({'street':'10 Main St'},{'unit':'Suite 5'},{'postal':'29202'},{'country':'CA'}):
+            with self.subTest(changed=changed),self.assertRaises(wire_out.AddressMismatch):
+                wire_out.options(self.main.get_db,{**draft,'address':{**parts,**changed}},address)
+        with self.assertRaisesRegex(ValueError,'City, ZIP or postal code'):
+            wire_out.normalize_address({**parts,'city':'','postal':''})
+
     def test_automatic_route_sends_once_and_tracks_provider_charge(self):
         with patch.object(fsn, "call_fsn") as vendor:
             order = self.checkout()

@@ -82,15 +82,16 @@ def providers(get_db):
 
 def normalize_address(value):
     if not isinstance(value, dict):
-        raise ValueError("Enter the recipient’s structured address for Wire Out.")
+        raise ValueError("Enter the recipient address fields for Wire Out.")
     fields = {}
     for key in ADDRESS_FIELDS:
         part = value.get(key, "")
         if not isinstance(part, str) or len(part) > 200 or "\0" in part:
-            raise ValueError("Enter valid recipient address fields.")
+            raise ValueError(f"Enter a valid Wire-Out {ADDRESS_LABELS[key].lower()} (up to 200 characters).")
         fields[key] = part.strip()
-    if not all(fields[key] for key in ("street", "city", "state", "postal")):
-        raise ValueError("Enter the recipient’s street, city, state and postal code.")
+    missing = [ADDRESS_LABELS[key] for key in ("street", "city", "state", "postal") if not fields[key]]
+    if missing:
+        raise ValueError("Complete the Wire-Out recipient address: " + ", ".join(missing) + ".")
     return fields
 
 
@@ -102,6 +103,33 @@ def address_label(address):
 
 def comparison_address(address):
     return " ".join(re.split(r"[,\s]+", address.strip().casefold())).strip() if isinstance(address, str) else ""
+
+
+ADDRESS_LABELS = {"company": "Company or venue", "street": "Street address", "unit": "Apartment, suite or room",
+                  "city": "City", "state": "State or province", "postal": "ZIP or postal code", "country": "Country"}
+
+
+class AddressMismatch(ValueError):
+    def __init__(self, address, order_address):
+        wire_address = address_label(address)
+        order_address = order_address if isinstance(order_address, str) else ""
+        normalized = " " + comparison_address(order_address) + " "
+        fields = [key for key in ADDRESS_FIELDS if address.get(key)
+                  and " " + comparison_address(address[key]) + " " not in normalized]
+        self.comparison = {"order_address": order_address, "wire_address": wire_address,
+                           "fields": [{"key": key, "label": ADDRESS_LABELS[key]} for key in fields]}
+        check = " Check: " + ", ".join(ADDRESS_LABELS[key] for key in fields) + "." if fields else ""
+        super().__init__("The Wire-Out address differs from the order's recipient address." + check
+            + " Order recipient: " + (order_address.replace("\n", ", ") or "Not recorded")
+            + ". Wire-Out recipient: " + wire_address.replace("\n", ", ")
+            + ". Correct the Wire-Out fields to match the order, or correct the recipient address on the order first.")
+
+
+def validation_error(exc, status=400):
+    body = {"error": str(exc)}
+    if isinstance(exc, AddressMismatch):
+        body.update(code="wire_out_address_mismatch", address_comparison=exc.comparison)
+    return JSONResponse(body, status)
 
 
 def options(get_db, body, shipping_address):
@@ -118,7 +146,7 @@ def options(get_db, body, shipping_address):
         raise ValueError("Select a florist from the recipient address search.")
     address = normalize_address(body.get("address"))
     if comparison_address(shipping_address) != comparison_address(address_label(address)):
-        raise ValueError("Match the structured Wire-Out address to the recipient address on the order.")
+        raise AddressMismatch(address, shipping_address)
     phone = body.get("phone", "")
     if not isinstance(phone, str) or len(phone) > 80 or len(phone_number(phone)) != 10:
         raise ValueError("Enter the recipient’s 10-digit phone number.")
@@ -182,7 +210,7 @@ def prepare(db, row):
     order_intake.checkout_contacts(dict(order))
     address = json.loads(row["address"])
     if comparison_address(order["shipping_addr_raw"]) != comparison_address(address_label(address)):
-        raise ValueError("The recipient address changed. Update the Wire-Out routing details before sending.")
+        raise AddressMismatch(address, order["shipping_addr_raw"])
     names = (order["shipping_name"] or "").strip().rsplit(maxsplit=1)
     delivered = fsn_orders.day(order["delivery_date"])
     if len(names) != 2 or not delivered:
@@ -325,7 +353,7 @@ def send(pos, eid, digest, *, automatic=False):
         try:
             preview, _ = prepare(db, draft)
         except ValueError as exc:
-            return fsn_orders.error(str(exc), 409)
+            return validation_error(exc, 409)
     if digest != preview["digest"]:
         return fsn_orders.error("The Wire-Out details changed. Review the order again.", 409)
     try:
@@ -333,7 +361,7 @@ def send(pos, eid, digest, *, automatic=False):
         if draft["routing"] == "florist":
             check_florist(client, pos, draft, preview["fill_cents"])
     except (ValueError, fsn.ConfigurationError, fsn.ResponseError) as exc:
-        return fsn_orders.error(str(exc), 409)
+        return validation_error(exc, 409)
 
     attempt = secrets.token_hex(16)
     with closing(pos.get_rw()) as db, db:
@@ -346,7 +374,7 @@ def send(pos, eid, digest, *, automatic=False):
         try:
             current, params = prepare(db, row)
         except ValueError as exc:
-            return fsn_orders.error(str(exc), 409)
+            return validation_error(exc, 409)
         if current["digest"] != digest:
             return fsn_orders.error("The Wire-Out details changed. Review the order again.", 409)
         if row["environment"] == "production" and not production_enabled(db):
@@ -409,7 +437,7 @@ def recover(pos, eid, body):
             if not recovery_matches(previous, order):
                 return fsn_orders.error("The FSN order does not match the submitted relay.", 409)
         except (fsn.ConfigurationError, fsn.ResponseError) as exc:
-            return fsn_orders.error(str(exc), 409)
+            return validation_error(exc, 409)
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         current = row_for(db, eid)
@@ -651,7 +679,7 @@ def install(pos):
                 if draft["environment"] != row["environment"]:
                     raise ValueError("Restore the draft’s original FSN environment before editing.")
             except ValueError as exc:
-                return fsn_orders.error(str(exc), 409)
+                return validation_error(exc, 409)
             db.execute("""UPDATE wire_out_orders SET provider=?,environment=?,routing=?,florist_id=?,florist_name=?,
                 address=?,phone=?,updated_at=?,last_error=NULL WHERE id=?""", (*draft.values(), pos.now_iso(), row["id"]))
             pos.audit(db, "wire_out_orders", eid, "route", row["routing"], draft["routing"])
@@ -669,7 +697,7 @@ def install(pos):
             try:
                 preview, _ = prepare(db, row)
             except ValueError as exc:
-                return fsn_orders.error(str(exc), 409)
+                return validation_error(exc, 409)
         return preview
 
     @pos.app.post("/api/order/{eid}/wire-out/send")
@@ -700,5 +728,5 @@ def install(pos):
             client = send_client(pos, row)
             await run_in_threadpool(refresh_status, pos, client, row)
         except (fsn.ConfigurationError, fsn.ResponseError) as exc:
-            return fsn_orders.error(str(exc), 409)
+            return validation_error(exc, 409)
         return {"ok": True}

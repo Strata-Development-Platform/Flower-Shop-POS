@@ -146,6 +146,96 @@ function loadApp() {
   return {context, view, fsnControls};
 }
 
+function loadWireAddressControls() {
+  const {context} = loadApp();
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);
+  return context;
+}
+
+test("failed saves retain actionable server details and preserve generic error messages", async () => {
+  const {context} = loadApp();
+  const payload = {error:"Check the recipient address",code:"wire_out_address_mismatch",address_comparison:{fields:[]}};
+  context.staffLocationHeaders = () => ({});
+  context.fetch = async () => ({ok:false,redirected:false,json:async()=>payload});
+  await assert.rejects(context.jpost("/api/order", {}), error => {
+    assert.equal(error.message,payload.error);
+    assert.equal(error.details,payload);
+    return true;
+  });
+  context.fetch = async () => ({ok:false,redirected:false,json:async()=>null});
+  await assert.rejects(context.jpost("/api/order", {}), /The POS could not save your changes/);
+});
+
+test("Wire-Out address errors escape displayed addresses and focus the indicated field", () => {
+  const context = loadWireAddressControls();
+  let focused=0, scrolled=0, revealed;
+  const parent={tagName:"DETAILS",open:false};
+  const field={parentElement:parent,classList:{add(value){assert.equal(value,"checkout-required-missing");}},
+    setAttribute(key,value){assert.equal(key,"aria-invalid");assert.equal(value,"true");},
+    scrollIntoView(){scrolled++;},focus(){focused++;}};
+  const button={},target={innerHTML:"",querySelector:()=>button};
+  context.revealRetailWorkflowField = value => {revealed=value;};
+  const error={details:{code:"wire_out_address_mismatch",address_comparison:{order_address:"<script>order</script>",
+    wire_address:"10 Main St\nColumbia, SC 29201",fields:[{key:"street",label:"Street address"}]}}};
+  assert.equal(context.showWireAddressError(error,target,{elements:{street:field}}),true);
+  assert.match(target.innerHTML,/Fields to check: Street address/);
+  assert.match(target.innerHTML,/&lt;script&gt;order&lt;\/script&gt;/);
+  assert.doesNotMatch(target.innerHTML,/<script>/);
+  button.onclick();
+  assert.equal(parent.open,true);assert.equal(focused,1);assert.equal(scrolled,1);assert.equal(revealed,field);
+  assert.equal(context.showWireAddressError(new Error("Other error"),target),false);
+});
+
+test("copying an order address preserves venue unit and country and invalidates florist eligibility", () => {
+  const context=loadWireAddressControls();
+  for(const parts of [
+    {company:"Example Venue",street:"10 Main St",unit:"Room 4",city:"Columbia",state:"SC",postal:"29201",country:"US"},
+    {company:"",street:"20 Queen St",unit:"Suite 2",city:"Toronto",state:"ON",postal:"M5H 2N2",country:"Canada"},
+  ]) {
+    const elements=Object.fromEntries(["company","street","unit","city","state","postal","country"].map(key=>
+      [key,{value:"Previous",classList:{remove(){}},removeAttribute(){}}]));
+    let changed=0;const status={};
+    assert.equal(context.copyWireRecipientAddress(context.formattedIntakeAddress(parts),{elements},{changedAddress(){changed++;}},status),true);
+    for(const [key,value] of Object.entries(parts))assert.equal(elements[key].value,value,key);
+    assert.equal(changed,1);assert.match(status.textContent,/Recheck the filling florist/);
+  }
+});
+
+test("copying an ambiguous address preserves routing fields and asks for manual correction", () => {
+  const context=loadWireAddressControls();
+  const elements={street:{value:"Keep existing address"}},status={};
+  assert.equal(context.copyWireRecipientAddress("10 Main St Columbia SC 29201",{elements},{changedAddress(){throw Error("Must not invalidate unchanged routing");}},status),false);
+  assert.equal(elements.street.value,"Keep existing address");
+  assert.match(status.textContent,/enter the Wire-Out fields manually/);
+});
+
+test("Wire-Out checkout uses one address snapshot for the ticket and FSN routing", async () => {
+  const context=loadWireAddressControls();
+  const nodes=new Map();
+  context.document.querySelector=selector=>{
+    if(!nodes.has(selector))nodes.set(selector,{value:"",disabled:false,isConnected:false,classList:{add(){},remove(){}}});
+    return nodes.get(selector);
+  };
+  context.document.querySelector("#f-fulfillment").value="Wire Out";
+  context.document.querySelector("#f-recipient").value="Test Recipient";
+  context.reviewCustomerUpdate=async()=>({});context.cashPaymentData=()=>({});
+  context.setOrderSaveDisabled=()=>{};context.orderPriceInputs=()=>({});
+  context.senderCustomerProfile=()=>({});context.senderMatchController=()=>null;
+  context.intakeSenderContact=()=>({name:"Test Sender",phone:"8035550100"});
+  context.senderAddressValues=()=>({street:"5 Shop St",city:"Columbia",state:"SC",postal:"29201"});
+  context.intakeAddressValues=()=>{throw Error("Do not read a second recipient snapshot");};
+  context.uniquePaymentKey=()=>"test-checkout";context.toast=()=>{};
+  const address={street:"10 Main Street",city:"Columbia",state:"SC",postal:"29201",company:"Venue",unit:"Room 4",country:"US"};
+  let snapshots=0,saved;
+  context.wireDraftForTest={hasProvider:()=>true,value:()=>{snapshots++;return {provider:"fsn",routing:"auto",address};}};
+  vm.runInContext('wireOutIntake=wireDraftForTest;orderQuote={grand_total:20,payment_total:20};',context);
+  context.jpost=async(url,body)=>{assert.equal(url,"/api/orders");saved=body;return {ok:true,entity_id:1,increment_id:"1001"};};
+  await context.saveOrder(false);
+  assert.equal(snapshots,1);
+  assert.equal(saved.shipping_address,context.formattedIntakeAddress(saved.wire_out.address));
+  assert.match(saved.shipping_address,/Venue\n10 Main Street\nRoom 4\nColumbia, SC 29201\nUS/);
+});
+
 test("mileage lookup sends structured postal fields and retains the full printable address", async () => {
   const {context} = loadApp();
   const fields = {company:"Simmons Funeral Home",street:"20 Columbia Road",unit:"Room 4",

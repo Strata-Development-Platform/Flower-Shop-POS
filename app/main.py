@@ -2000,7 +2000,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             if "employee_id" in body:
                 employee = order_intake.selected_taker(order_intake.taker_choices(con, user), body["employee_id"])["name"]
         except ValueError as exc:
-            return JSONResponse({"error": str(exc)}, 400)
+            return wire_out.validation_error(exc)
         if route and route["charge"] is not None and not body.get("delivery_fee_override"):
             body["delivery_charge"] = route["charge"]
         elif route is None and delivery_routing.enabled(settings):

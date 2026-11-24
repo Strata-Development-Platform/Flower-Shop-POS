@@ -3,6 +3,46 @@
 
 let wireOutIntake = null;
 
+function showWireAddressError(error, target, edit = null) {
+  const details = error.details;
+  if (details?.code !== "wire_out_address_mismatch" || !details.address_comparison) return false;
+  const comparison = details.address_comparison;
+  const fields = (comparison.fields || []).filter(field => field && ["company","street","unit","city","state","postal","country"].includes(field.key));
+  target.innerHTML = `<strong>Check the recipient address before sending this Wire-Out.</strong>
+    ${fields.length ? `<p>Fields to check: ${fields.map(field => esc(field.label)).join(", ")}.</p>` : ""}
+    <div class="wire-address-comparison"><div><strong>Recipient address on the order</strong><p class="contact-lines">${esc(comparison.order_address || "Not recorded")}</p></div>
+      <div><strong>Wire-Out address</strong><p class="contact-lines">${esc(comparison.wire_address || "Not recorded")}</p></div></div>
+    <p>Both addresses must describe the same destination. Correct the Wire-Out fields, or correct the recipient address on the order first.</p>
+    <button type="button" class="secondary" data-wire-address-correct>Review address fields</button>`;
+  const elements = (fields.length ? fields : [{key:"street"}]).map(field => edit?.elements[field.key] || $("#f-address-" + field.key)).filter(Boolean);
+  for (const element of elements) {element.classList.add("checkout-required-missing");element.setAttribute("aria-invalid","true");}
+  target.querySelector('[data-wire-address-correct]').onclick = () => {
+    const field = elements[0];
+    if (!field) return;
+    if (typeof revealRetailWorkflowField === "function") revealRetailWorkflowField(field);
+    for (let parent=field.parentElement;parent;parent=parent.parentElement) if(parent.tagName==="DETAILS")parent.open=true;
+    field.scrollIntoView({behavior:"smooth",block:"center"});field.focus({preventScroll:true});
+  };
+  return true;
+}
+
+function copyWireRecipientAddress(orderAddress, edit, controller, status) {
+  const parts = savedIntakeAddress(orderAddress);
+  const normalize = value => String(value || "").trim().toLowerCase().split(/[,\s]+/).filter(Boolean).join(" ");
+  if (!["street","city","state","postal"].every(key=>parts[key])
+      || normalize(formattedIntakeAddress(parts)) !== normalize(orderAddress)) {
+    status.textContent = "The order address could not be split into fields safely. Compare the displayed recipient address and enter the Wire-Out fields manually.";
+    return false;
+  }
+  for (const key of ["company","street","unit","city","state","postal","country"]) {
+    edit.elements[key].value = parts[key] || "";
+    edit.elements[key].classList.remove("checkout-required-missing");edit.elements[key].removeAttribute("aria-invalid");
+  }
+  controller.changedAddress();
+  status.textContent = "Recipient address copied. Recheck the filling florist if prompted, then save routing.";
+  return true;
+}
+
 function wireRouteMarkup(providers, draft = null) {
   const selected = draft?.provider ?? (providers.length === 1 ? providers[0].id : "");
   return `<div class="bar">
@@ -191,6 +231,7 @@ function wireOutOrderPanel(order) {
             .map(([key, label]) => `<label>${label}<input name="${key}" maxlength="200" value="${esc(draft.address[key])}"></label>`).join("")}
             <label>Recipient phone <input name="phone" type="tel" maxlength="80" value="${esc(draft.phone)}"></label></div>
           <div data-wire-edit-routing>${wireRouteMarkup([{id: draft.provider, name: draft.label, environment: draft.environment}], draft)}</div>
+          <button type="button" class="secondary" data-wire-copy-recipient>Use recipient address from order</button>
           <button type="submit">Save routing</button></form>
       </details>
       <div data-wire-preview></div>` : ""}
@@ -201,7 +242,7 @@ function wireOutOrderPanel(order) {
       <details><summary>FSN verified that the order was never sent</summary>
         <form class="bar" data-wire-recover><label>Verification notes <input name="reason" maxlength="500" required></label>
         <button>Allow a new send</button></form></details>` : ""}
-    <p role="status" data-wire-order-status></p></section>`;
+    <div role="status" data-wire-order-status></div></section>`;
 }
 
 function bindWireOutOrder(order, reload) {
@@ -213,7 +254,7 @@ function bindWireOutOrder(order, reload) {
     button.disabled = true;
     status.textContent = "";
     try { await operation(); }
-    catch (error) { status.textContent = error.message; }
+    catch (error) { if (!showWireAddressError(error, status, panel.querySelector("[data-wire-edit]"))) status.textContent = error.message; }
     finally { button.disabled = false; }
   };
   const edit = panel.querySelector("[data-wire-edit]");
@@ -223,7 +264,11 @@ function bindWireOutOrder(order, reload) {
     const controller = bindWireRouting(edit.querySelector("[data-wire-edit-routing]"), address,
       () => edit.elements.phone.value.trim(), () => Number(order.subtotal || 0) + Number(order.pos_discount || 0)
         + Number(order.delivery_charge || 0) + Number(order.tax || 0), () => {}, order.wire_out);
-    for (const key of parts) edit.elements[key].oninput = controller.changedAddress;
+    edit.querySelector('[data-wire-copy-recipient]').onclick = () => copyWireRecipientAddress(order.shipping_addr_raw, edit, controller, status);
+    for (const key of parts) edit.elements[key].oninput = () => {
+      edit.elements[key].classList.remove("checkout-required-missing");edit.elements[key].removeAttribute("aria-invalid");
+      controller.changedAddress();
+    };
     edit.onsubmit = event => {
       event.preventDefault();
       void act(edit.querySelector('[type="submit"]'), async () => {
