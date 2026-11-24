@@ -1,6 +1,6 @@
 """Current house-account balances, with traceable verification of ambiguous invoices."""
 
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from contextlib import contextmanager
 from decimal import Decimal, DecimalException
 from hashlib import sha256
@@ -34,7 +34,9 @@ class CustomerDirectory:
 
     def _reset(self, version=None):
         self._version = version
-        self._profiles = self._directory = self._recent_report = self._reference_index = None
+        self._profiles = self._directory = self._reference_index = None
+        self._company_ledger = self._company_report = None
+        self._reports = OrderedDict()
         self._order_ids = defaultdict(list)
         self._list_rows = {}
 
@@ -90,21 +92,47 @@ class CustomerDirectory:
             return None
         return self._report_for(db, {key})
 
-    def _report_for(self, db, keys):
-        if self._recent_report is not None and keys <= self._recent_report[0]:
-            return self._recent_report[1]
-        entity_ids = [eid for key in keys for eid in self._order_ids.get(key, ())]
-        if entity_ids and self._reference_index is None:
+    def reference_index(self, db):
+        if self._reference_index is None:
             references = financials.OrderReferenceIndex.from_database(db)
             references.tax_rows = references.read_tax(db)
             self._reference_index = references
-        ledger = financials.OrderLedger(db, entity_ids=entity_ids, reference_index=self._reference_index)
-        report = Receivables(db, ledger, accounts=self._directory.with_ledger(ledger))
+        return self._reference_index
+
+    def company_ledger(self, db):
+        """Read-only report model, scoped to this connection's current SQLite snapshot."""
+        if self._company_ledger is None:
+            self._company_ledger = financials.OrderLedger(db, reference_index=self.reference_index(db))
+        return self._company_ledger
+
+    def company_report(self, db):
+        if self._company_report is None:
+            self._company_report = self._make_report(db, self.company_ledger(db))
+            self._reports.clear()
+        return self._company_report
+
+    def _make_report(self, db, ledger):
+        report = Receivables(db, ledger, accounts=self.directory(db).with_ledger(ledger))
         for entries in report.accounts.orders.values():
             for i, entry in enumerate(entries):
                 if entry["house_account_due_date"] and (invoice := report.invoice(entry["entity_id"])):
                     entries[i] = {**entry, "due": invoice["open_balance"]}
-        self._recent_report = keys, report
+        return report
+
+    def _report_for(self, db, keys):
+        if self._company_ledger is not None:
+            return self.company_report(db)
+        for cached_keys, report in self._reports.items():
+            if keys <= cached_keys:
+                self._reports.move_to_end(cached_keys)
+                return report
+        entity_ids = [eid for key in keys for eid in self._order_ids.get(key, ())]
+        ledger = financials.OrderLedger(db, entity_ids=entity_ids,
+                                       reference_index=self.reference_index(db) if entity_ids else None)
+        report = self._make_report(db, ledger)
+        self._reports[frozenset(keys)] = report
+        if len(self._reports) > 8:
+            self._reports.popitem(last=False)
         return report
 
     def list_page(self, db, params):

@@ -42,6 +42,20 @@ class PaymentDetailRepairTest(unittest.TestCase):
         plan = self.plan() if plan is None else plan
         return details.apply(self.db, plan, details.digest(plan), "reviewing-operator")
 
+    def test_activity_indexes_avoid_full_scans_and_preserve_all_evidence(self):
+        before=details.financial_digest(self.db)
+        queries=[("SELECT * FROM imported_payment_activity WHERE source_key=?",('a'*64,)),
+                 ("SELECT * FROM imported_payment_activity WHERE entity_id=? ORDER BY payment_date DESC,id DESC",(1,))]
+        for sql,args in queries:
+            self.assertTrue(any('SCAN' in row[3] for row in self.db.execute('EXPLAIN QUERY PLAN '+sql,args)))
+        imported_payments.index_activity(self.db)
+        imported_payments.index_activity(self.db)
+        for sql,args in queries:
+            plan=[row[3] for row in self.db.execute('EXPLAIN QUERY PLAN '+sql,args)]
+            self.assertTrue(any('SEARCH' in detail and 'idx_imported_payment_' in detail for detail in plan),plan)
+            self.assertFalse(any('TEMP B-TREE' in detail for detail in plan),plan)
+        self.assertEqual(details.financial_digest(self.db),before)
+
     def test_apply_is_idempotent_and_preserves_original_financial_records(self):
         before = details.financial_digest(self.db)
         result = self.apply()

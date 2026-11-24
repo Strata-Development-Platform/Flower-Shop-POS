@@ -83,3 +83,88 @@ test('changing retained contact values requests a fresh preview, and administrat
   assert.match(readFileSync('app/static/index.html','utf8'),/data-tab="customer-duplicates"/);
   assert.match(readFileSync('app/static/index.html','utf8'),/src="\/static\/customer-duplicates.js"/);
 });
+
+test('bulk pair selection forms transitive groups without combining separate customers',()=>{
+  const {context}=app();
+  const pair=(a,b)=>({primary:{customer_id:a},duplicate:{customer_id:b}});
+  const groups=context.duplicateMergeGroups([pair(3,2),pair(1,2),pair(3,1),pair(8,9),pair(9,8)]);
+  assert.deepEqual(JSON.parse(JSON.stringify(groups)),[
+    {primary_id:1,duplicate_ids:[2,3],choices:{}},{primary_id:8,duplicate_ids:[9],choices:{}}
+  ]);
+});
+
+function batchReview(blocked=false){
+  const group=review();group.duplicate_ids=[2];
+  return {groups:[group],merge_count:1,blocked,digest:'batch-digest'};
+}
+
+test('bulk review confirms selected groups and retries the same request after lost connection',async()=>{
+  const {context,nodes,target,calls}=app();
+  let allow=false,fail=true,rendered=false;
+  context.confirm=()=>allow;context.renderCustomerDuplicates=async()=>{rendered=true;};
+  context.jpost=async(url,body)=>{
+    calls.push({url,body});
+    if(url.endsWith('/batch-preview'))return batchReview();
+    if(fail){fail=false;throw new TypeError('Lost connection');}
+    return {merge_count:1};
+  };
+  await context.openCustomerBatchMerge([{primary_id:1,duplicate_ids:[2],choices:{}}]);
+  assert.match(target.innerHTML,/Confirm all selected merges/);
+  assert.match(target.innerHTML,/Main &lt;Customer&gt;/);
+  await nodes.get('#batch-merge-confirm').onclick();assert.equal(calls.length,1);
+  allow=true;await nodes.get('#batch-merge-confirm').onclick();
+  assert.equal(nodes.get('#batch-merge-confirm').textContent,'Retry same merges');
+  await nodes.get('#batch-merge-confirm').onclick();
+  assert.deepEqual(calls[1].body,calls[2].body);
+  assert.equal(calls[2].body.digest,'batch-digest');assert.equal(rendered,true);
+});
+
+test('blocked or stale bulk reviews cannot post merges or overwrite the current review',async()=>{
+  const {context,nodes,target,calls}=app();
+  context.jpost=async(url,body)=>{calls.push({url,body});return batchReview(true);};
+  await context.openCustomerBatchMerge([{primary_id:1,duplicate_ids:[2]}]);
+  assert.match(target.innerHTML,/id="batch-merge-confirm"[^>]*disabled/);
+  await nodes.get('#batch-merge-confirm').onclick();assert.equal(calls.length,1);
+  let finish;
+  context.jpost=()=>new Promise(resolve=>finish=resolve);
+  const pending=context.openCustomerBatchMerge([{primary_id:1,duplicate_ids:[2]}]);
+  context.jpost=async()=>review(3,4);
+  await context.openCustomerMerge(3,4);
+  finish(batchReview());await pending;
+  assert.match(target.innerHTML,/value="3" selected/);
+  assert.doesNotMatch(target.innerHTML,/Confirm all selected merges/);
+});
+
+test('selection persists between pages, supports all matches, clears on filter changes and requests larger pages',async()=>{
+  const {context,nodes}=app();
+  const rows=[1,2,3].map(id=>({primary:{customer_id:id,name:'Main '+id},duplicate:{customer_id:id+10,name:'Other '+id},reasons:['Same phone'],confidence:'Possible match'}));
+  const form={elements:{q:{value:''},page_size:{value:'50'}}};nodes.set('#duplicate-scan',form);
+  nodes.set('#duplicate-selection',{isConnected:true});
+  let boxes=[],pageButtons=[],urls=[];
+  const candidates={isConnected:true,querySelectorAll:selector=>selector==='[data-duplicate-select]'?boxes:selector==='[data-duplicate-page]'?pageButtons:[]};
+  nodes.set('#duplicate-candidates',candidates);
+  nodes.set('#duplicate-history',{closest:()=>({addEventListener(){}})});
+  context.pageHeading=x=>x;context.bindAccountLookup=()=>{};context.URLSearchParams=URLSearchParams;
+  context.jget=async url=>{
+    urls.push(url);const params=new URLSearchParams(url.split('?')[1]),page=Number(params.get('page')||1),size=params.get('page_size');
+    const visible=size==='all'?rows:[rows[page-1]];
+    boxes=visible.map(row=>({dataset:{duplicateSelect:`${row.primary.customer_id}:${row.duplicate.customer_id}`}}));
+    pageButtons=[{dataset:{duplicatePage:String(page+1)}}];
+    return {rows:visible,total:3,page,page_size:size==='all'?3:1};
+  };
+  await context.renderCustomerDuplicates();
+  boxes[0].checked=true;boxes[0].onchange();
+  assert.match(nodes.get('#duplicate-selection').innerHTML,/1 pairs selected/);
+  await pageButtons[0].onclick();
+  assert.equal(boxes[0].checked,false);
+  nodes.get('#duplicate-page-all').onchange({target:{checked:true}});
+  assert.match(nodes.get('#duplicate-selection').innerHTML,/2 pairs selected/);
+  await nodes.get('#duplicate-select-all').onclick();
+  assert.match(nodes.get('#duplicate-selection').innerHTML,/3 pairs selected/);
+  assert.match(urls.at(-1),/page_size=all/);
+  form.elements.page_size.value='250';await form.elements.page_size.onchange();
+  assert.match(urls.at(-1),/page_size=250/);assert.equal(boxes[0].checked,true);
+  form.elements.q.value='New customer';form.onsubmit({preventDefault(){}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(nodes.get('#duplicate-selection').innerHTML,/0 pairs selected/);
+});

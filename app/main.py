@@ -933,9 +933,7 @@ async def api_order(eid: int, request: Request):
 
 
 def order_detail(eid):
-    con = get_db()
-    try:
-        con.execute("BEGIN")
+    with CUSTOMER_DIRECTORY.read(DB) as con:
         o = con.execute(f"SELECT *,{order_ticket.PRINTED_SQL} AS ticket_is_printed FROM orders "
                         f"WHERE entity_id=? AND NOT {fsn_orders.rejected_order()}", (eid,)).fetchone()
         user = staff.CURRENT.get()
@@ -963,14 +961,17 @@ def order_detail(eid):
             (out[key] or "").strip().lower() in financials.CANCELLED for key in ("status", "detail_status")
         ):
             out["detail_status"] = "Taken/Delivered"
-        ledger = financials.OrderLedger(con, entity_id=eid)
+        ledger = financials.OrderLedger(con, entity_id=eid,
+                                       reference_index=CUSTOMER_DIRECTORY.reference_index(con))
         entry = ledger.entries[eid]
         out["financial"] = financials.public_money(financials.ledger_record(entry))
         if entry["source"] != "clone" and entry["flags"]:
             issues = reconciliation.Issues(con, ledger, entity_id=eid).for_order(entry)
             out["financial"]["resolved_flags"] = [issue["flag"] for issue in issues if issue["outcome"] == "resolved"]
         if entry["house"] and entry["included"] and entry["kind"] == "Invoice" and entry["invoice_total"] > 0:
-            invoice = receivables.Receivables(con, financials.OrderLedger(con)).invoice(eid)
+            key = CUSTOMER_DIRECTORY.directory(con).order_accounts.get(eid)
+            balances = CUSTOMER_DIRECTORY.account_report(con, key)
+            invoice = (balances if balances is not None else receivables.Receivables(con, ledger)).invoice(eid)
             if invoice:
                 out["billing_account_key"] = invoice["account_key"]
                 out["billing_account_name"] = invoice["name"]
@@ -1038,8 +1039,6 @@ def order_detail(eid):
         out["versions"] = [dict(r) for r in con.execute(
             "SELECT at,actor,kind FROM order_versions WHERE entity_id=? ORDER BY id DESC", (eid,))]
         return out
-    finally:
-        con.close()
 
 
 @app.get("/api/order/{eid}/audit")
@@ -4774,15 +4773,14 @@ def _financial_report(name, params):
         start, end = financials.date_bounds(params)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
-    with closing(get_db()) as db:
-        db.execute("BEGIN")
+    with CUSTOMER_DIRECTORY.read(DB) as db:
         if name == "flagged-for-review":
             return imported_payments.report(db, start, end, params, flagged_only=True) or {
                 "note": "No historical payment activity has been imported."}
         if name == "imported-payments":
             return imported_payments.report(db, start, end, params) or {
                 "note": "Import a payment-basis report to see dated payment activity."}
-        ledger = financials.OrderLedger(db)
+        ledger = CUSTOMER_DIRECTORY.company_ledger(db)
         if name in pos_reports.REPORTS:
             try:
                 return pos_reports.report(db, ledger, name, params, branch_id())
@@ -4794,7 +4792,7 @@ def _financial_report(name, params):
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, 400)
         if name == "accounts-receivable":
-            balances = receivables.Receivables(db, ledger)
+            balances = CUSTOMER_DIRECTORY.company_report(db)
             report = balances.report(params)
             report["statement_email_available"] = statement_email.available(sys.modules[__name__], read_settings(db))
             if params.get("view") not in {"review", "current", "archive", "archive_resolved"}:
