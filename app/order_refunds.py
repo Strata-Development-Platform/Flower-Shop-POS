@@ -136,3 +136,24 @@ def can_cancel(db, order):
     # Header-only historical evidence must be reviewed instead of assumed refunded.
     tender = db.execute("SELECT coalesce(sum(amount),0) FROM payments WHERE entity_id=? AND source='clone'", (eid,)).fetchone()[0]
     return (cents(order["total_paid"]) or 0) <= (cents(tender) or 0)
+
+
+def restore_collection_credit(pos, db, eid, adjustment_id, amount):
+    """Restore redeemed credit once across both ticket and Accounting refunds."""
+    row = db.execute('SELECT c.method FROM invoice_adjustments a JOIN invoice_collections c ON c.id=a.collection_id WHERE a.id=? AND a.entity_id=?',
+                     (adjustment_id, eid)).fetchone()
+    if not row or row['method'] != pos.store_credit.METHOD:
+        return None
+    key = f'refund:{adjustment_id}'
+    prior = db.execute('SELECT id FROM store_credit_entries WHERE source_key=?', (key,)).fetchone()
+    if prior:
+        return prior['id']
+    if __package__:
+        from . import customer_accounts
+    else:
+        import customer_accounts
+    order = db.execute('SELECT customer_id,increment_id FROM orders WHERE entity_id=?', (eid,)).fetchone()
+    cid = customer_accounts.order_links(db).get(eid, order['customer_id'])
+    cid = customer_accounts.links(db).get(cid, cid)
+    return pos.store_credit.post(pos, db, cid, amount, source_key=key,
+        reference=order['increment_id'], entity_id=eid, method=pos.store_credit.METHOD)

@@ -71,8 +71,8 @@ def report(db, ledger, name, params, location):
                 or order.get("order_type") == "Subscription / Standing Order" and row["method"] == "recorded"):
             continue
         movements.append(row)
-    received = sum(row["cents"] + row["fee_cents"] + row["fee_tax_cents"] for row in movements if row["cents"] > 0)
-    returned = -sum(row["cents"] + row["fee_cents"] + row["fee_tax_cents"] for row in movements if row["cents"] < 0)
+    received = sum(row["cents"] + row["fee_cents"] + row["fee_tax_cents"] for row in movements if row["cents"] > 0 and row['method']!='store_credit')
+    returned = -sum(row["cents"] + row["fee_cents"] + row["fee_tax_cents"] for row in movements if row["cents"] < 0 and row['method']!='store_credit')
     result = {"standard_pos": True, "from": start, "to": end}
 
     def metric(label, cents, *, count=False):
@@ -132,13 +132,16 @@ def report(db, ledger, name, params, location):
     if name == "refunds-voids":
         rows = []
         for movement in movements:
-            if movement["cents"] < 0:
+            if movement["cents"] < 0 and movement['method']!='store_credit':
                 rows.append({"entity_id": movement["entity_id"], "increment_id": movement["increment_id"],
                     "business_date": movement["business_date"], "activity": "Money returned", "method": payment_types.label(db, movement["method"]),
                     "amount": -(movement["cents"] + movement["fee_cents"] + movement["fee_tax_cents"]) / 100,
                     "evidence": movement["activity"]})
         for entry in selected:
-            if entry["kind"] in {"Cancelled", "Voided"}:
+            if entry.get('order_reversal'):
+                rows.append({**entry,'activity':entry['record_type'],'amount':abs(entry['invoice_total'])/100,'method':'House Account' if entry['house'] else '',
+                    'evidence':'Charge reversal; actual refunds are listed separately.'})
+            elif entry["kind"] in {"Cancelled", "Voided"}:
                 rows.append({**entry, "activity": "Canceled / rejected" if entry["kind"] == "Cancelled" else "Voided ticket",
                              "amount": None, "evidence": "No refund inferred. Any posted money returned is listed separately."})
             elif entry.get("reported_refund") and entry["source"] != "clone":
@@ -166,6 +169,10 @@ def report(db, ledger, name, params, location):
             continue
         tax = entry["tax"]
         tips = financials.cents(order.get("tips")) or 0
+        if entry.get('order_reversal'):
+            tips = -tips
+            if entry['house']:
+                totals['house_charged'] += entry['invoice_total']
         before_tax = entry["invoice_total"] - tax - tips
         if entry["kind"] == "Invoice":
             discount = abs(financials.cents(order.get("pos_discount")) or 0)

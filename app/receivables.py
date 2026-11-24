@@ -241,6 +241,7 @@ class Receivables:
         self.allow_legacy_evidence = allow_legacy_evidence
         self.legacy_receivables = None
         self.ledger = ledger
+        self.pending_removals = {row[0] for row in db.execute("SELECT entity_id FROM order_removal_requests WHERE state='pending'")} if db.execute("SELECT 1 FROM sqlite_master WHERE name='order_removal_requests'").fetchone() else set()
         self.accounts = customer_accounts.Accounts(db, ledger) if accounts is None else accounts
         self.raw_orders = {row["entity_id"]: row for row in ledger.raw_orders}
         self.collections = {}
@@ -283,6 +284,8 @@ class Receivables:
 
     def invoice(self, entity_id):
         entry = self.ledger.entries.get(entity_id)
+        if entry and entry.get('removed'):
+            return None
         if not entry or not (entry["included"] and entry["house"] and entry["kind"] == "Invoice"
                              and (entry["invoice_total"] > 0 or entity_id in self.edited_balances and entry["invoice_total"] == 0)):
             return None
@@ -344,7 +347,7 @@ class Receivables:
         # A receipt posted while a reviewer has the invoice open invalidates the form,
         # while the earlier verification still applies to the pre-collection balance.
         review_version = f"{revision}:{collected}:{written_off}" if collected or written_off else revision
-        return {**entry, "collected": collected, "written_off": written_off, "account_key": key if linked else None,
+        return {**entry, "removal_pending":entity_id in self.pending_removals, "collected": collected, "written_off": written_off, "account_key": key if linked else None,
                 "name": profile.get("name") or entry["customer_name"] or "Unassigned buyer",
                 "open_balance": balance, "review_reason": reason, "evidence": evidence,
                 "revision": review_version,
@@ -492,6 +495,8 @@ class Receivables:
 
     def account_invoices(self, key):
         for row in self.accounts.orders.get(key, ()):
+            if row.get('order_reversal'):
+                continue
             invoice = self.invoice(row["entity_id"])
             if invoice is not None:
                 yield invoice

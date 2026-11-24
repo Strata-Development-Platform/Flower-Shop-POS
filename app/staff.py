@@ -404,6 +404,7 @@ def location_time_zone(con, location):
 # Unlisted handlers require company administration. The individual order routes
 # also check the record's branch inside the request's database context.
 ROUTES = {
+    "preview_order_removal": "orders", "manage_order_removal": "orders", "get_order_removal": "orders",
     "customer_duplicate_candidates": "admin", "customer_duplicate_action": "admin", "customer_duplicate_history": "admin",
     "retail_register_page": "sell", "retail_register_context": "sell", "retail_register_sku": "sell",
     "retail_register_open_accounts": "collect",

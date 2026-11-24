@@ -26,7 +26,7 @@ CATEGORIES = {
                 addresses orders order_items notes payments billing_invoices vendors vendor_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
                 report_daily_sales report_sales report_sales_tax search checkout_requests receipt_dispatches
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
-                collection_receipts store_credit_entries checkout_refunds refunded_order_removals customer_account_links customer_order_links customer_merge_history customer_contact_versions receivable_reviews
+                collection_receipts store_credit_entries checkout_refunds refunded_order_removals order_removal_requests order_removal_returns order_reversals customer_account_links customer_order_links customer_merge_history customer_contact_versions receivable_reviews
                 imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_images proposal_payments
@@ -54,6 +54,7 @@ BRANDING_KEYS = set(shop_branding.SETTINGS) | {
 PROTECTED_SETTINGS = {"access_mode"}
 ACCOUNT_COLUMNS = ["id", "username", "name"]
 STAFF_REFERENCES = {
+    "order_removal_requests": {"operator_id", "admin_id"},
     "store_credit_entries": {"staff_id"}, "late_fee_assessments": {"waived_by"}, "late_fee_import_waivers": {"staff_id"},
     "time_profile_terms": ("worker",), "time_rates": ("worker",), "time_jobs": ("worker",),
     "time_cards": ("worker",), "time_corrections": ("worker", "reviewed_by"),
@@ -324,6 +325,7 @@ def restore_rows(db, archive, entry, details, staff_ids):
         'orders': {'sender_phone_home', 'sender_phone_cell'},
         'payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
         'proposal_payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
+        'wire_out_orders': {'house_send_approval'},
     }
     compatible = set(columns) <= set(expected) and set(expected) - set(columns) <= additions.get(table, set())
     if not compatible:
@@ -436,6 +438,8 @@ def restore(db, archive, manifest, categories, audit, actor):
         # Preserve sent/uncertain evidence and require verification before any replay.
         if table_columns(db, "wire_out_orders") and "auto_send" in table_columns(db, "wire_out_orders"):
             db.execute("UPDATE wire_out_orders SET auto_send=0 WHERE state='ready'")
+            if 'house_send_approval' in table_columns(db,'wire_out_orders'):
+                db.execute("UPDATE wire_out_orders SET house_send_approval=NULL WHERE state='ready'")
         for name, minimum in previous_sequences.items():
             order_numbers.advance_sequence(db, name, minimum)
         order_numbers.advance_sequences(db)

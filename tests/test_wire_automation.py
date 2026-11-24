@@ -64,21 +64,30 @@ class WireAutomationTest(unittest.TestCase):
         self.send(partial)
         self.assertEqual(self.row(unpaid)["state"], "ready")
 
-    def test_house_account_collection_dispatches_after_actual_payment(self):
+    def test_confirmed_house_account_charge_dispatches_before_collection_without_claiming_paid(self):
         order = self.checkout(payment_method="house_account", charge_to_house_account=True,
+                              wire_house_confirmation={'confirmed':True,'account_name':'Wire Buyer','cents':6634},
                               new_customer={"name": "Wire Buyer", "street": "14 Buyer Street", "phone": "8035550100"})
         eid = order["entity_id"]
-        with patch.object(fsn, "call_fsn") as vendor:
-            wire_out.dispatch_paid(self.main, self.client)
-            vendor.assert_not_called()
+        self.assertTrue(order['wire_out_queued'])
+        with closing(self.main.get_db()) as db:
+            self.assertFalse(wire_out.fully_paid(db,eid))
+            self.assertTrue(wire_out.house_send_approved(db,eid))
+        self.send(eid)
+        self.assertEqual(self.pos.get(self.owner,f'/api/order/{eid}')['financial']['due'],66.34)
         self.pos.post(self.owner, f"/api/collections/{eid}", {
             "method": "cash", "amount": "66.34", "request_key": "wire-house-collection-key"})
-        self.send(eid)
+        with patch.object(fsn,'call_fsn') as vendor:
+            wire_out.dispatch_paid(self.main,self.client)
+            vendor.assert_not_called()
 
     def test_house_account_write_off_is_not_automatic_send_payment(self):
         order = self.checkout(payment_method="house_account", charge_to_house_account=True,
+                              wire_house_confirmation={'confirmed':True,'account_name':'Write-off Buyer','cents':6634},
                               new_customer={"name": "Write-off Buyer", "street": "14 Buyer Street", "phone": "8035550100"})
         eid = order["entity_id"]
+        with closing(self.main.get_rw()) as db,db:
+            db.execute('UPDATE wire_out_orders SET house_send_approval=NULL WHERE entity_id=?',(eid,))
         self.pos.post(self.owner, f"/api/collections/{eid}/adjustments", {
             "kind": "write_off", "request_key": "wire-house-writeoff-key", "reason": "Uncollectible", "amount": "66.34"})
         with closing(self.main.get_db()) as db:
@@ -86,6 +95,58 @@ class WireAutomationTest(unittest.TestCase):
         with patch.object(fsn, "call_fsn") as vendor:
             wire_out.dispatch_paid(self.main, self.client)
             vendor.assert_not_called()
+
+    def test_changing_unpaid_wire_to_house_requires_confirmation_then_queues_once(self):
+        eid=self.checkout(new_customer={'name':'Wire Correction Buyer'})['entity_id']
+        url=f'/api/order/{eid}/payment-type'
+        view=self.pos.get(self.owner,url)
+        self.assertTrue(view['wire_house_send_confirmation_required'])
+        body={'method':'house_account','digest':view['digest'],'reason':'Customer requests account billing'}
+        self.pos.post(self.owner,url,body,409)
+        self.assertEqual(self.pos.get(self.owner,f'/api/order/{eid}')['payment_method'],'cash')
+        confirmation={'confirmed':True,'account_name':view['buyer_name'],'cents':view['total_cents']}
+        result=self.pos.post(self.owner,url,{**body,'wire_house_confirmation':confirmation})
+        self.assertTrue(result['wire_out_queued'])
+        self.send(eid)
+        with patch.object(fsn,'call_fsn') as vendor:
+            wire_out.dispatch_paid(self.main,self.client)
+            vendor.assert_not_called()
+
+    def test_house_approval_is_invalid_after_customer_or_amount_changes(self):
+        eid=self.checkout(payment_method='house_account',charge_to_house_account=True,
+            new_customer={'name':'Approved Wire Buyer'},wire_house_confirmation={
+                'confirmed':True,'account_name':'Approved Wire Buyer','cents':6634})['entity_id']
+        with closing(self.main.get_rw()) as db,db:
+            db.execute('UPDATE orders SET grand_total=67 WHERE entity_id=?',(eid,))
+        with patch.object(fsn,'call_fsn') as vendor:
+            wire_out.dispatch_paid(self.main,self.client)
+            vendor.assert_not_called()
+
+    def test_unconfirmed_new_house_wire_rolls_back_order_and_account_charge(self):
+        body={'payment_method':'house_account','charge_to_house_account':True,'order_type':'Phone / Wire Out',
+            'channel_suffix':'Wire Out-HA','new_customer':{'name':'Needs Confirmation'},'recipient_name':'Test Recipient',
+            'shipping_address':'10 Main Street\nColumbia, SC 29201','delivery_date':self.fixture.delivery,
+            'items':[{'name':'Flowers','price':'20'}],'delivery_charge':0,
+            'wire_out':{'provider':'fsn','routing':'auto','address':self.fixture.address,'phone':'8035550100'}}
+        with closing(self.main.get_db()) as db:before=db.execute('SELECT count(*) FROM orders').fetchone()[0]
+        with patch.object(fsn,'call_fsn') as vendor:
+            error=self.pos.post(self.owner,'/api/orders',body,400)
+            self.assertIn('Confirm',error['error']);vendor.assert_not_called()
+        with closing(self.main.get_db()) as db:self.assertEqual(db.execute('SELECT count(*) FROM orders').fetchone()[0],before)
+
+    def test_pending_removal_holds_dispatch_without_mutating_the_reviewed_wire_evidence(self):
+        eid=self.paid()['entity_id']
+        url=f'/api/order/{eid}/removal'
+        view=self.pos.post(self.owner,url+'/preview',{})
+        pending=self.pos.post(self.owner,url,{'action':'start','request_key':'wire-pending-removal','digest':view['digest'],'reason':'Cancel before send'})
+        before=self.row(eid)
+        with patch.object(fsn,'call_fsn') as vendor:
+            wire_out.dispatch_paid(self.main,self.client)
+            vendor.assert_not_called()
+        self.assertEqual(self.row(eid),before)
+        self.assertEqual(self.pos.post(self.owner,url+'/preview',{})['blockers'],[])
+        self.pos.post(self.owner,url,{'action':'cancel','request_key':pending['workflow_key']})
+        self.send(eid)
 
     def test_payment_does_not_dispatch_with_conflicting_header_or_after_cancellation(self):
         eid = self.paid()["entity_id"]

@@ -15,10 +15,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import financials, fsn, fsn_orders, fsn_workspace, order_refunds, order_intake, phone_notifications, staff
+    from . import financials, fsn, fsn_orders, fsn_workspace, order_refunds, order_intake, phone_notifications, staff, order_removal, customer_accounts, receivables
     from .request_payloads import json_object
 else:
-    import financials, fsn, fsn_orders, fsn_workspace, order_refunds, order_intake, phone_notifications, staff
+    import financials, fsn, fsn_orders, fsn_workspace, order_refunds, order_intake, phone_notifications, staff, order_removal, customer_accounts, receivables
     from request_payloads import json_object
 
 LIVE_SETTING = "fsn_live_wire_out"
@@ -38,7 +38,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS wire_out_orders (
     remote_id TEXT, remote_status TEXT, completed_on TEXT, fill_cents INTEGER,
     charge_cents INTEGER, currency TEXT, next_check INTEGER NOT NULL DEFAULT 0,
     last_error TEXT, updated_at TEXT NOT NULL,
-    auto_send INTEGER NOT NULL DEFAULT 0, dispatch_after INTEGER NOT NULL DEFAULT 0,
+    auto_send INTEGER NOT NULL DEFAULT 0, dispatch_after INTEGER NOT NULL DEFAULT 0, house_send_approval TEXT,
     CHECK((routing='florist') = (florist_id IS NOT NULL)),
     UNIQUE(provider,environment,remote_id)
 )"""
@@ -50,6 +50,8 @@ def migrate(db):
     for name in ("auto_send", "dispatch_after"):
         if name not in columns:
             db.execute(f"ALTER TABLE wire_out_orders ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
+    if 'house_send_approval' not in columns:
+        db.execute('ALTER TABLE wire_out_orders ADD COLUMN house_send_approval TEXT')
     db.execute("""CREATE TABLE IF NOT EXISTS wire_out_deliveries (
         id INTEGER PRIMARY KEY, wire_id INTEGER NOT NULL UNIQUE REFERENCES wire_out_orders(id) ON DELETE CASCADE,
         entity_id INTEGER NOT NULL REFERENCES orders(entity_id) ON DELETE CASCADE,
@@ -183,12 +185,13 @@ def public(db, eid):
               "auto_send", "dispatch_after", "phone", "remote_id", "remote_status", "completed_on", "fill_cents", "charge_cents", "currency", "last_error")}
     return {**result, "address": json.loads(row["address"]), "state": state_for(row), "label": PROVIDERS[row["provider"]],
             "fully_paid": fully_paid(db, eid),
+            "house_send_approved": house_send_approved(db,eid),
             "send_enabled": row["environment"] == "development" or production_enabled(db)}
 
 
 def order_for_send(db, eid):
     order = db.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
-    if (not order or order["is_draft"] or order_refunds.removed(db, eid)
+    if (not order or order["is_draft"] or order_refunds.removed(db, eid) or order_removal.pending(db,eid)
             or financials.is_cancelled(order["status"], order["detail_status"]) or not financials.is_wire_out(dict(order))):
         raise ValueError("An active, saved Wire-Out order is required.")
     return order
@@ -348,7 +351,7 @@ def send(pos, eid, digest, *, automatic=False):
             return {"ok": True, "remote_id": draft["remote_id"]}
         if draft["state"] != "ready":
             return fsn_orders.error("Verify the existing FSN send before trying again.", 409)
-        if automatic and not fully_paid(db, eid):
+        if automatic and not send_authorized(db, eid):
             return fsn_orders.error("Waiting for the full order payment.", 409)
         try:
             preview, _ = prepare(db, draft)
@@ -369,7 +372,7 @@ def send(pos, eid, digest, *, automatic=False):
         row = row_for(db, eid)
         if not row or row["state"] != "ready":
             return fsn_orders.error("Another send is already recorded for this order.", 409)
-        if automatic and not fully_paid(db, eid):
+        if automatic and not send_authorized(db, eid):
             return fsn_orders.error("The payment changed. Automatic dispatch is waiting for full payment.", 409)
         try:
             current, params = prepare(db, row)
@@ -490,7 +493,60 @@ def validate_payment(pos, db, eid):
         raise ValueError(str(exc)) from None
 
 
+def house_send_approved(db,eid):
+    row=row_for(db,eid)
+    if not row or not row['house_send_approval'] or order_removal.pending(db,eid):
+        return False
+    try:
+        approval=json.loads(row['house_send_approval'])
+    except (ValueError,TypeError):
+        return False
+    if not isinstance(approval,dict) or type(approval.get('customer_id')) is not int or type(approval.get('cents')) is not int:
+        return False
+    order=db.execute('SELECT * FROM orders WHERE entity_id=?',(eid,)).fetchone()
+    if not order or order['is_draft'] or order_refunds.removed(db,eid) or financials.is_cancelled(order['status'],order['detail_status']) or not order['house_account_due_date']:
+        return False
+    if db.execute('SELECT 1 FROM invoice_adjustments WHERE entity_id=?',(eid,)).fetchone():
+        return False
+    cid=customer_accounts.order_links(db).get(eid,order['customer_id'])
+    cid=customer_accounts.links(db).get(cid,cid)
+    return (cid,financials.cents(order['grand_total']))==(approval['customer_id'],approval['cents']) and order['payment_method']== 'house_account'
+
+
+def send_authorized(db,eid):
+    return not order_removal.pending(db,eid) and (fully_paid(db,eid) or house_send_approved(db,eid))
+
+
+def require_house_confirmation(db,eid,confirmation,*,customer_id=None):
+    order=db.execute('SELECT * FROM orders WHERE entity_id=?',(eid,)).fetchone()
+    cid=customer_id if customer_id is not None else customer_accounts.order_links(db).get(eid,order['customer_id'])
+    cid=customer_accounts.links(db).get(cid,cid)
+    customer=db.execute('SELECT name FROM customers WHERE customer_id=?',(cid,)).fetchone()
+    if (not isinstance(confirmation,dict) or confirmation.get('confirmed') is not True
+            or type(confirmation.get('cents')) is not int or confirmation['cents']!=financials.cents(order['grand_total'])
+            or not customer or confirmation.get('account_name')!=customer['name']):
+        raise ValueError('Confirm the customer, House Account charge and Wire-Out send before continuing.')
+    return cid
+
+
+def authorize_house_send(pos,db,eid,confirmation):
+    row=row_for(db,eid)
+    if not row or row['state']=='sent':
+        return False
+    cid=require_house_confirmation(db,eid,confirmation)
+    validate_payment(pos,db,eid)
+    invoice=receivables.Receivables(db,financials.OrderLedger(db,entity_id=eid)).invoice(eid)
+    if not invoice or invoice['account_key']!=customer_accounts.account_key(cid) or invoice['open_balance'] is None:
+        raise ValueError('Verify the House Account customer and balance before sending this Wire-Out.')
+    approval={'customer_id':cid,'cents':invoice['invoice_total'],'staff_id':staff.CURRENT.get().id,'at':pos.now_iso()}
+    db.execute("UPDATE wire_out_orders SET house_send_approval=?,auto_send=1,dispatch_after=0,last_error=NULL WHERE entity_id=? AND state='ready'",(json.dumps(approval),eid))
+    pos.audit(db,'orders',eid,'wire_house_send_approved',None,json.dumps(approval))
+    return True
+
+
 def payment_check(pos, db, eid):
+    if order_removal.pending(db,eid):
+        raise ValueError('This order has a removal pending. Complete or cancel removal before collecting payment.')
     validate_payment(pos, db, eid)
     db.execute("UPDATE wire_out_orders SET auto_send=1,dispatch_after=0,last_error=NULL WHERE entity_id=? AND state='ready'", (eid,))
 
@@ -500,16 +556,19 @@ def dispatch_paid(pos, client):
     with closing(pos.get_db()) as db:
         rows = db.execute("""SELECT w.* FROM wire_out_orders w JOIN orders o ON o.entity_id=w.entity_id
             WHERE w.environment=? AND w.auto_send=1 AND w.state='ready' AND w.dispatch_after<=?
-            AND round(coalesce(o.total_paid,0)*100) + coalesce((SELECT sum(c.cents) FROM invoice_collections c WHERE c.entity_id=o.entity_id),0)
-                >= round(o.grand_total*100)
+            AND NOT EXISTS (SELECT 1 FROM order_removal_requests m WHERE m.entity_id=o.entity_id AND m.state='pending')
+            AND (w.house_send_approval IS NOT NULL OR round(coalesce(o.total_paid,0)*100) + coalesce((SELECT sum(c.cents) FROM invoice_collections c WHERE c.entity_id=o.entity_id),0)
+                >= round(o.grand_total*100))
             ORDER BY w.dispatch_after,w.id LIMIT 5""", (client.environment, now)).fetchall()
     for row in rows:
         # Defer unpayable or invalid drafts so one old draft cannot starve the queue.
         with closing(pos.get_rw()) as db, db:
+            if order_removal.pending(db,row['entity_id']):
+                continue
             if not db.execute("""UPDATE wire_out_orders SET dispatch_after=? WHERE id=? AND state='ready'
                 AND dispatch_after<=? RETURNING id""", (now + 30, row["id"], now)).fetchone():
                 continue
-            if not fully_paid(db, row["entity_id"]):
+            if not send_authorized(db, row["entity_id"]):
                 continue
             try:
                 preview, _ = prepare(db, row)
@@ -609,7 +668,7 @@ def list_state(row):
 
 
 def list_states(db, ids):
-    return {row["entity_id"]: {"label": ("FSN · Queued to send" if row["state"] == "ready" and row["auto_send"] and not row["last_error"] and fully_paid(db, row["entity_id"]) else list_state(row)), "state": state_for(row),
+    return {row["entity_id"]: {"label": ("FSN · Queued to send" if row["state"] == "ready" and row["auto_send"] and not row["last_error"] and send_authorized(db, row["entity_id"]) else list_state(row)), "state": state_for(row),
             "provider_status": row["remote_status"], "error": row["last_error"], "updated_at": row["updated_at"]}
             for row in db.execute("SELECT * FROM wire_out_orders WHERE entity_id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))}
 

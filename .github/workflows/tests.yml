@@ -48,6 +48,8 @@ jobs:
           node --check app/static/fsn-reference.js
           node --test tests/test_fsn_reference.js
           node --check app/static/wire-out.js
+          node --check app/static/order-removal.js
+          node --test tests/test_order_removal.js
           node --test tests/test_workspace_navigation.js
           node --check app/static/backup.js
           node --check app/static/payment-repairs.js

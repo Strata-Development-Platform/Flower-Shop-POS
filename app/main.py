@@ -42,7 +42,7 @@ if __package__:
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
     from . import login_themes
-    from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api
+    from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
 else:
     import customer_duplicates
     import cash_tender
@@ -51,6 +51,7 @@ else:
     import login_themes
     import backup_api
     import payment_repair_api
+    import order_removal
     import backup_restore
     import build_revision
     import db_schema
@@ -331,12 +332,14 @@ def authorize_request(request, user):
                 field = "fulfillment_location_id"
             if action == "confirm_ticket_printed" or action == "print_view" and values.get("view") in {"workorder", "ticket"}:
                 field = "fulfillment_location_id"
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and order_removal.pending(con,eid) and action not in {"manage_order_removal", "preview_order_removal"}:
+                return False
             if action == "driver_outcome":
                 return staff.authorized(user, permission)
             if action in {"collect_invoice", "invoice_for_collection"}:
                 return user.location is not None and (user.allows("collect") or
                     action == "invoice_for_collection" and staff.authorized(user, "invoice_adjustment"))
-            if request.method not in {"GET", "HEAD", "OPTIONS"} and action not in {"record_checkout_refund", "delete_order"}:
+            if request.method not in {"GET", "HEAD", "OPTIONS"} and action not in {"record_checkout_refund", "delete_order", "manage_order_removal", "preview_order_removal"}:
                 if order_refunds.removed(con, eid):
                     return False
             if action == "record_checkout_refund":
@@ -1016,6 +1019,9 @@ def order_detail(eid):
             "SELECT id,method,amount,raw,note,paid_at,check_number,cash_received_cents,cash_tender_cents,cash_change_cents FROM payments WHERE entity_id=? ORDER BY id", (eid,))]
         out["checkout_refundable"] = []
         out["removed"] = removed
+        out["removal_pending"] = order_removal.pending(con,eid)
+        out["removal_receipt"] = order_removal.receipt(con,eid)
+        out["can_request_removal"] = bool(user and user.allows('orders') and not removed)
         out["can_delete"] = bool(user and user.admin and not removed and (
             not has_recorded_financial_activity(con, eid) or order_refunds.can_cancel(con, o)))
         out["refund_collections"] = []
@@ -2026,9 +2032,11 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             if draft:
                 try:
                     wire_out.save_checkout(sys.modules[__name__], con, result["entity_id"], result["increment_id"], draft)
+                    if body.get('charge_to_house_account'):
+                        wire_out.authorize_house_send(sys.modules[__name__],con,result['entity_id'],body.get('wire_house_confirmation'))
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, 400)
-                result["wire_out_queued"] = wire_out.fully_paid(con, result["entity_id"])
+                result["wire_out_queued"] = wire_out.send_authorized(con, result["entity_id"])
             if body.get('delivery_fee_override'):
                 audit(con, 'orders', result['entity_id'], 'delivery_fee_override',
                       route['charge'] if route else settings.get('delivery_default'),
@@ -2309,6 +2317,8 @@ def save_order_refund(eid, operator, token, body, approved):
         key, amount = body.get("request_key"), body.get("cents")
         table = "invoice_adjustments" if kind == "collection" else "checkout_refunds"
         retry = isinstance(key, str) and con.execute(f"SELECT 1 FROM {table} WHERE request_key=?", (key,)).fetchone()
+        if not retry and order_removal.pending(con,eid):
+            return JSONResponse({'error':'Resume the pending removal to record this refund.'},409)
         if not retry and (order["is_draft"] or financials.is_cancelled(order["status"], order["detail_status"])
                           or order_refunds.removed(con, eid)):
             return JSONResponse({"error": "Refunds require an active posted order."}, 409)
@@ -2319,6 +2329,7 @@ def save_order_refund(eid, operator, token, body, approved):
                     if not invoice or invoice["open_balance"] is None:
                         return JSONResponse({"error": "Verify the invoice balance in Accounting first."}, 409)
                 refund_id, replayed = order_refunds.record_collection(con, eid, authorizer, body, now_iso())
+                order_refunds.restore_collection_credit(sys.modules[__name__],con,eid,refund_id,amount)
             else:
                 refund_id, replayed = order_refunds.record(
                     con, eid, authorizer, key, body.get("payment_id"), amount, body.get("reason"), now_iso())
@@ -2370,9 +2381,13 @@ async def delete_order(eid: int, request: Request):
             return JSONResponse({"error": "Confirm permanent order deletion."}, 400)
         if order_refunds.removed(con, eid):
             return {"ok": True, "retained_for_accounting": True}
+        if not order['is_draft']:
+            return JSONResponse({'error':'Open Delete order to preview and confirm the refunds and account reversal.'},409)
         relay = wire_out.row_for(con, eid)
         if relay and relay["state"] != "ready" and relay["remote_status"] != "Cancelled":
             return JSONResponse({"error": "Resolve this Wire-Out with FSN before deleting the POS order."}, 409)
+        if not order_refunds.can_cancel(con,order):
+            return JSONResponse({"error":"Open Delete order to preview and confirm the refunds and account reversal."},409)
         if has_recorded_financial_activity(con, eid):
             if not order_refunds.can_cancel(con, order):
                 return JSONResponse({"error": "Refund all recorded payments before deleting this order. Review imported or unresolved activity in Accounting."}, 409)
@@ -2410,6 +2425,8 @@ async def delete_order(eid: int, request: Request):
 
 
 def status_change_error(con, row, new, user):
+    if order_removal.pending(con,row['entity_id']):
+        return 'This order has a removal pending. Complete or cancel removal before changing its status.',409
     if new.casefold() in financials.CANCELLED:
         if not user.allows("approvals"):
             return "A manager must approve cancellation changes.", 403
@@ -4807,7 +4824,7 @@ def _financial_report(name, params):
         if staff.CURRENT.get() and branch_id() is not None:
             rows = [row for row in rows if row["selling_location_id"] == branch_id()]
         if name == "cancelled-tickets":
-            return financials.page_rows([financials.ledger_record(row) for row in rows if row["kind"] == "Cancelled"], params)
+            return financials.page_rows([financials.ledger_record(row) for row in rows if row["kind"] == "Cancelled" or row.get('order_reversal')], params)
         if name == "summary":
             yearly = financials.grouped_totals(rows, "year", lambda row: row["business_date"][:4] if row["business_date"] else "Unknown")
             order_types = financials.grouped_totals(rows, "order_type", lambda row: row["order_type"] or "Unassigned")
@@ -5031,6 +5048,7 @@ order_editing.install(sys.modules[__name__])
 wire_out.install(sys.modules[__name__])
 phone_notifications.install(sys.modules[__name__])
 order_payment_type.install(sys.modules[__name__])
+order_removal.install(sys.modules[__name__])
 
 statement_email.install(sys.modules[__name__])
 customer_duplicates.install(sys.modules[__name__])

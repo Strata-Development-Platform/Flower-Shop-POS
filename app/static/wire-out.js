@@ -3,6 +3,11 @@
 
 let wireOutIntake = null;
 
+function confirmHouseWireSend(accountName, cents) {
+  if (!confirm(`Charge ${money(cents / 100)} to ${accountName}’s House Account and send this order through the selected wire service now? The account remains due until payment is collected. This does not charge a card.`)) return null;
+  return {confirmed:true,account_name:accountName,cents};
+}
+
 function showWireAddressError(error, target, edit = null) {
   const details = error.details;
   if (details?.code !== "wire_out_address_mismatch" || !details.address_comparison) return false;
@@ -210,7 +215,7 @@ function wireOutOrderPanel(order) {
   const draft = order.wire_out;
   if (!draft) return "";
   const canOperate = permissions("sell") && !order.removed;
-  const labels = {ready: draft.auto_send ? (draft.fully_paid ? "Payment received · sending automatically" : "Waiting for full payment · sends automatically") : "Not sent", sending: "Sending to FSN", uncertain: "Needs verification", sent: "Sent"};
+  const labels = {ready: draft.auto_send ? (draft.house_send_approved ? "House Account charge confirmed · queued to send" : draft.fully_paid ? "Payment received · sending automatically" : "Waiting for full payment · sends automatically") : "Not sent", sending: "Sending to FSN", uncertain: "Needs verification", sent: "Sent"};
   return `<section class="panel" id="order-wire-out">
     <h3>Wire Out · ${esc(draft.label)}</h3>
     <p><strong>${labels[draft.state]}</strong>${draft.environment === "development" ? " · Development" : ""}
@@ -221,7 +226,7 @@ function wireOutOrderPanel(order) {
     ${draft.last_error ? `<p class="err">${esc(draft.last_error)}</p>` : ""}
     ${canOperate && draft.state === "ready" ? `
       ${draft.send_enabled ? "" : '<p class="sub">Live Wire-Out can be enabled in Wire Service settings after Development testing.</p>'}
-      ${draft.auto_send ? '<p class="notice">This order sends to FSN automatically after full payment. Complete routing details before taking payment.</p>' : ""}
+      ${draft.auto_send ? `<p class="notice">${draft.house_send_approved ? 'The House Account charge and Wire-Out send were confirmed. This order is queued to send through FSN; the customer’s account remains due.' : 'This order sends to FSN automatically after full payment, or after confirming a House Account charge and send. Complete routing details first.'}</p>` : ""}
       ${!draft.auto_send || !draft.fully_paid ? `<div class="bar"><button type="button" data-wire-review>${draft.auto_send ? "Send before payment (optional)" : "Review relay"}</button></div>` : ""}
       <details><summary>Edit Wire-Out routing</summary>
         <p class="sub">Recipient address on the POS ticket</p><p class="fsn-multiline">${esc(order.shipping_addr_raw || "")}</p>

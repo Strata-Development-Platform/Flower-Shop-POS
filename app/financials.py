@@ -398,6 +398,22 @@ class OrderLedger:
             if balance is not None and eid in self.entries and self.entries[eid]["house"] and self.entries[eid]["kind"] == "Invoice":
                 self.entries[eid]["due"] = balance
         self.mark_duplicate_orders()
+        self.reversals = {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='order_reversals'").fetchone():
+            for reversal in db.execute('SELECT * FROM order_reversals' + scope, args):
+                eid = reversal['entity_id']
+                if eid not in self.entries:
+                    continue
+                original = json.loads(reversal['snapshot'])
+                current = self.entries[eid]
+                self.entries[eid] = {**current, 'kind':original['kind'], 'record_type':original['record_type'],
+                    'due':0, 'removed':True, 'flags':[], 'removal_at':reversal['posted_at']}
+                if original['kind'] == 'Draft':
+                    continue
+                self.reversals[eid] = {**original, 'kind':'Credit', 'record_type':'House Account credit — order reversal' if original['house'] else 'Order reversal',
+                    'invoice_total':-reversal['cents'], 'tax':-reversal['tax_cents'], 'paid':0, 'refund':0,
+                    'due':0, 'header_paid':0, 'tender_paid':0, 'flags':[], 'order_reversal':True,
+                    'business_date':date_text(reversal['posted_at'],utc=True), 'removed':True}
 
     def export_rows(self, table):
         return (json_object(row[0]) for row in self.db.execute(f"SELECT data FROM {table}"))
@@ -526,7 +542,7 @@ class OrderLedger:
                     row["flags"].append("Conflicting duplicate invoice reference")
 
     def selection(self, start, end):
-        return sorted((row for row in self.entries.values() if within(row["business_date"], start, end)),
+        return sorted((row for row in (*self.entries.values(), *self.reversals.values()) if within(row["business_date"], start, end)),
                       key=lambda row: (row["business_date"] or "", row["entity_id"]), reverse=True)
 
     def export_checks(self, start, end):
@@ -584,7 +600,7 @@ def grouped_totals(rows, field, group):
 def item_report(ledger, entries, report):
     details = []
     for order in entries:
-        if not order["included"] or order["kind"] != "Invoice":
+        if not order["included"] or (order["kind"] != "Invoice" and not order.get('order_reversal')):
             continue
         for line in ledger.lines[order["entity_id"]]:
             if line["voided"]:
@@ -607,6 +623,10 @@ def item_report(ledger, entries, report):
                 "qty": quantity, "price": price, "merchandise": net, "discount": discount, "tax": tax,
                 "line_total": net + tax if net is not None and tax is not None else cents(line["row_total"]),
             })
+            if order.get('order_reversal'):
+                for field in ('qty','merchandise','discount','tax','line_total'):
+                    if details[-1][field] is not None:
+                        details[-1][field] = -details[-1][field]
     if report == "by-item":
         return details
     groups = defaultdict(list)

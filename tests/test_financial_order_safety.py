@@ -4,6 +4,14 @@ import unittest
 import test_locations
 
 
+def guided_remove(fixture,eid):
+    url=f'/api/order/{eid}/removal'
+    view=fixture.post(fixture.owner,url+'/preview',{})
+    key=f'safety-removal-{eid:016d}'
+    view=fixture.post(fixture.owner,url,{'action':'start','request_key':key,'digest':view['digest'],'reason':'Refund completed; remove ticket'})
+    return fixture.owner.post(url,json={'action':'complete','request_key':key,'digest':view['digest']})
+
+
 class FinancialOrderSafetyTest(unittest.TestCase):
     def test_recorded_payment_blocks_cancellation_and_deletion_without_changing_records(self):
         fixture = test_locations.LocationTest("runTest")
@@ -63,7 +71,8 @@ class CheckoutRefundWorkflowTest(unittest.TestCase):
         fixture.post(owner, url + "/refund", full)
         self.assertTrue(fixture.get(owner, url)["can_delete"])
         self.assertEqual(cashier.request("DELETE", url, json={"confirmed": True}).status_code, 403)
-        deleted = owner.request("DELETE", url, json={"confirmed": True})
+        self.assertEqual(owner.request("DELETE", url, json={"confirmed": True}).status_code,409)
+        deleted = guided_remove(fixture,eid)
         self.assertEqual(deleted.status_code, 200, deleted.text)
         self.assertTrue(deleted.json()["retained_for_accounting"])
         self.assertEqual(owner.request("DELETE", url, json={"confirmed": True}).status_code, 200)
@@ -106,7 +115,7 @@ class CheckoutRefundWorkflowTest(unittest.TestCase):
         fixture.post(owner, url + "/refund", {**refund, "expected_refund_cents": 999}, 409)
         first = fixture.post(owner, url + "/refund", refund)
         self.assertEqual(fixture.post(owner, url + "/refund", refund)["id"], first["id"])
-        deleted = owner.request("DELETE", url, json={"confirmed": True})
+        deleted = guided_remove(fixture,eid)
         self.assertEqual(deleted.status_code, 200, deleted.text)
         self.assertTrue(fixture.post(owner, url + "/refund", refund)["replayed"])
         self.assertEqual(fixture.get(owner, "/api/collections")["total_amount"], 0)

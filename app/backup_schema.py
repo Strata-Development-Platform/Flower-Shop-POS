@@ -5,11 +5,13 @@ if __package__:
     from .store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from .vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from .payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
+    from .order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
 else:
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
+    from order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
 
 OPTIONAL = {
     "customer_merge_history": CUSTOMER_MERGE_SCHEMA,
@@ -101,6 +103,7 @@ else:
     from wire_out import SCHEMA as WIRE_OUT_SCHEMA
 
 OPTIONAL.update(FSN_REFERENCE_SCHEMA)
+OPTIONAL.update(ORDER_REMOVAL_SCHEMA)
 OPTIONAL.update(PAYROLL_SCHEMA)
 
 OPTIONAL["refunded_order_removals"] = REMOVAL_SCHEMA

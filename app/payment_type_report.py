@@ -89,6 +89,8 @@ def is_split(label):
 def archive_activity(db, ledger, start, end, location, method_names):
     orders = {order["entity_id"]: order for order in ledger.raw_orders}
     for entry in ledger.selection(start, end):
+        if entry.get('order_reversal') and entry['house'] and (location is None or entry['selling_location_id']==location):
+            yield (entry['business_date'],entry['increment_id'],payment_types.HOUSE,'House Account credit — order reversal','house_billed',entry['invoice_total'])
         if not entry["included"] or entry["kind"] != "Invoice":
             continue
         if location is not None and entry["selling_location_id"] != location:

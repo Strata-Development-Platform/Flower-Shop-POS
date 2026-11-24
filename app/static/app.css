@@ -218,6 +218,9 @@ table.grid { width:100%; border-collapse:collapse; font-size:.88rem; }
 .workspace main .cols section { margin:0; }
 pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; font:inherit; }
 .contact-lines { white-space:pre-line; overflow-wrap:anywhere; }
+.order-removal-dialog{width:min(860px,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;box-sizing:border-box}
+.order-removal-dialog label{display:block;margin:.6rem 0}.order-removal-dialog input:not([type=checkbox]),.order-removal-dialog textarea{max-width:100%;box-sizing:border-box;width:100%}
+.order-removal-dialog button{min-height:44px}.removal-amounts{display:grid;gap:.5rem}.removal-amounts>div{display:flex;justify-content:space-between;gap:1rem}.removal-amounts dd{margin:0;text-align:right;font-weight:bold}
 .order-text textarea { display:block; width:100%; margin:.2rem 0; }
 .order-text .text-button { margin-top:.4rem; }
 .account-contact { display:grid; gap:.65rem; margin:.35rem 0; }
