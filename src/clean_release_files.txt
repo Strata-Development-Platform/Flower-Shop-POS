@@ -164,6 +164,10 @@ migration-tools/floranext/templates/Customer-Migration-Exceptions-Template.csv
 migration-tools/floranext/templates/account-crosswalk.example.json
 migration-tools/floranext/templates/balance-columns.example.json
 app/retail_register.py
+app/quick_ticket.py
+app/static/quick-ticket.js
+app/static/quick-ticket.css
+docs/quick-ticket-entry.md
 app/static/retail-register.html
 app/static/retail-register.css
 app/static/retail-register.js

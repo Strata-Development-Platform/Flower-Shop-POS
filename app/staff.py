@@ -409,6 +409,7 @@ ROUTES = {
     "retail_register_page": "sell", "retail_register_context": "sell", "retail_register_sku": "sell",
     "retail_register_open_accounts": "collect",
     "retail_register_quote": "sell", "retail_register_checkout": "sell",
+    "quick_ticket_quote": "sell", "quick_ticket_checkout": "sell",
     "order_edit_preview": "approvals", "order_edit_save": "approvals", "order_edit_quote": "approvals",
     "order_payment_type_preview": "sell", "order_payment_type_correct": "sell",
     "phone_push_status": "sell", "phone_push_subscribe": "sell", "phone_push_test": "sell",
