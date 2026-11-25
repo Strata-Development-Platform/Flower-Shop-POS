@@ -41,6 +41,13 @@ class WireOutTest(unittest.TestCase):
     def action(self, eid, path, body=None, status=200):
         return self.pos.post(self.owner, f"/api/order/{eid}/wire-out" + path, body or {}, status)
 
+    def pay(self, eid):
+        self.pos.post(self.owner, "/api/staff/register", {"register_id": 1})
+        url = f"/api/order/{eid}/payment-type"
+        preview = self.pos.get(self.owner, url)
+        return self.pos.post(self.owner, url, {"method": "cash", "mark_paid": True,
+            "digest": preview["digest"], "reason": "Customer paid before Wire-Out dispatch"})
+
     def fsn_order(self, status="Processing", amount="54.34"):
         return {"id": "4200", "status": status, "charge": "43.75", "currency": "USD",
                 "orderValue": amount, "dateDelivery": self.delivery,
@@ -96,6 +103,7 @@ class WireOutTest(unittest.TestCase):
         with patch.object(fsn, "call_fsn") as vendor:
             order = self.checkout()
             eid = order["entity_id"]
+            self.pay(eid)
             self.assertNotIn(eid, [row["entity_id"] for row in self.pos.get(self.owner, "/api/production")["rows"]])
             draft = self.pos.get(self.owner, f"/api/order/{eid}")["wire_out"]
             self.assertEqual(draft["state"], "ready")
@@ -125,6 +133,7 @@ class WireOutTest(unittest.TestCase):
 
     def test_selected_florist_is_rechecked_and_lost_response_requires_verification(self):
         eid = self.checkout("florist")["entity_id"]
+        self.pay(eid)
         review = self.action(eid, "/review")
         with patch.object(fsn, "call_fsn", return_value={"searchResult": [{"id": "221", "blocked": True}]}) as vendor:
             self.action(eid, "/send", {"digest": review["digest"]}, 409)
@@ -144,6 +153,7 @@ class WireOutTest(unittest.TestCase):
 
     def test_selected_florist_after_first_hundred_is_eligible_at_send(self):
         eid = self.checkout("florist", delivery_charge="15.00", wire_out_fee="9.00", tips="2.00")["entity_id"]
+        self.pay(eid)
         review = self.action(eid, "/review")
         results = [{"id": str(index), "name": "Alternative"} for index in range(1000, 1150)] + [{"id": "221"}]
         with patch.object(fsn, "call_fsn", side_effect=[{"searchResult": results}, {"id": "4200", "order": self.fsn_order(amount="69.13")}]) as vendor:
@@ -158,11 +168,14 @@ class WireOutTest(unittest.TestCase):
                 wire_out.options(self.main.get_db, body, "10 Main Street\nColumbia, SC 29201")
 
     def test_changed_address_invalidates_review_and_live_send_requires_enablement(self):
-        self.settings(fsn_environment="production")
+        self.settings(fsn_environment="production", fsn_live_wire_out=True)
         eid = self.checkout()["entity_id"]
+        self.pay(eid)
+        self.settings(fsn_live_wire_out=False)
         review = self.action(eid, "/review")
         with patch.object(fsn, "call_fsn") as vendor:
-            self.action(eid, "/send", {"digest": review["digest"]}, 409)
+            error = self.action(eid, "/send", {"digest": review["digest"]}, 409)
+            self.assertIn("enable live Wire-Out", error["error"])
             self.settings(fsn_live_wire_out=True)
             with closing(self.main.get_rw()) as db, db:
                 db.execute("UPDATE orders SET shipping_addr_raw='20 Main Street, Columbia, SC 29201' WHERE entity_id=?", (eid,))
@@ -193,6 +206,7 @@ class WireOutTest(unittest.TestCase):
     def test_wire_out_sends_product_plus_delivery_plus_tax_and_keeps_service_fee_separate(self):
         order = self.checkout(delivery_charge="15.00", wire_out_fee="9.00", tips="2.00")
         eid = order["entity_id"]
+        self.pay(eid)
         details = self.pos.get(self.owner, f"/api/order/{eid}")
         self.assertEqual((details["delivery_charge"], details["wire_out_fee"], details["tax"], details["grand_total"]),
                          (15, 9, 4.13, 80.13))

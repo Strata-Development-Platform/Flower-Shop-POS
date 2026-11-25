@@ -27,6 +27,20 @@ FSN does not document a street-address, radius, delivery-date, real-time capacit
 | `RelayOrder.apiConfirmDelivery` | Delivery confirmation with optional recipient/signature text, date/time range, internal comment, sending-florist comment and email flag | Current synchronization submits order ID, delivery date/time and `send_email=0`. Delivery confirmation is intentionally unchanged at the shop’s request; no extra recipient names, notes or emails are sent. Photos and signature images have no documented upload parameter. |
 | `MyfsnProduct.apiLoadProductData` | Website product name, description, image URL, arrangement recipe and up to three prices | Incoming `fsnProductData` is retained and displayed in inbox/order references. Order refresh can fill missing metadata through exact product-ID lookup. Recipes preserve line breaks; photos are cached locally when viewed. Website prices never replace the agreed price. |
 
+## Wire-Out checkout and payment
+
+Enter and price the products, complete the recipient details, then select a florist or auto-route through FSN. The standard Take Order form and the register's embedded Wire-Out screen use the same checkout.
+
+| Payment type | Send requirement | Result |
+| --- | --- | --- |
+| Cash, Credit, Check | Record full payment | Automatically queues the relay; partial or missing payment waits. Selecting a tender alone does not record payment or charge a card. |
+| House Account | Accept the popup showing the customer, exact account charge and send authorization | Automatically queues the relay immediately after the charge is saved; no customer payment or second send action is required. The account remains due. |
+| House Account — Cancel | Decline the popup | Returns to the editable checkout with the customer, items and routing preserved. No order or account charge is saved and nothing is sent. |
+
+The durable dispatcher checks the queue every two seconds. Provider response time and any routing/configuration error can delay completion; the ticket distinguishes queued, sending, sent and verification-required states. Reopening the ticket does not send it again. Cash, credit and check cannot bypass the payment requirement through the manual send endpoint.
+
+House Account tickets do not display the full-payment waiting message, optional send-before-payment action, or saved-ticket routing editor. An older unconfirmed House Account ticket shows **House Account send confirmation required**; use **Correct payment type**, keep House Account selected and confirm the account charge/send. Confirmation is never inferred from a past account payment. An edit that changes the billed account or amount requires fresh authorization. Historical backups retain their dispatch hold.
+
 ## FSN reference enrichment
 
 Open a linked POS order and use **Refresh FSN details**. New incoming orders retain product metadata and alternate phone numbers automatically. Older orders require an unambiguous saved numeric FSN reference; the selected FSN environment must match. The API does not provide an API-wide order-history search.

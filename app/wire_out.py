@@ -15,9 +15,11 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from . import payment_types
     from . import financials, fsn, fsn_orders, fsn_workspace, order_refunds, order_intake, phone_notifications, staff, order_removal, customer_accounts, receivables
     from .request_payloads import json_object
 else:
+    import payment_types
     import financials, fsn, fsn_orders, fsn_workspace, order_refunds, order_intake, phone_notifications, staff, order_removal, customer_accounts, receivables
     from request_payloads import json_object
 
@@ -185,6 +187,7 @@ def public(db, eid):
               "auto_send", "dispatch_after", "phone", "remote_id", "remote_status", "completed_on", "fill_cents", "charge_cents", "currency", "last_error")}
     return {**result, "address": json.loads(row["address"]), "state": state_for(row), "label": PROVIDERS[row["provider"]],
             "fully_paid": fully_paid(db, eid),
+            "house_account": house_account(db, eid),
             "house_send_approved": house_send_approved(db,eid),
             "send_enabled": row["environment"] == "development" or production_enabled(db)}
 
@@ -351,12 +354,12 @@ def send(pos, eid, digest, *, automatic=False):
             return {"ok": True, "remote_id": draft["remote_id"]}
         if draft["state"] != "ready":
             return fsn_orders.error("Verify the existing FSN send before trying again.", 409)
-        if automatic and not send_authorized(db, eid):
-            return fsn_orders.error("Waiting for the full order payment.", 409)
         try:
             preview, _ = prepare(db, draft)
         except ValueError as exc:
             return validation_error(exc, 409)
+        if not send_authorized(db, eid):
+            return fsn_orders.error(send_requirement(db, eid), 409)
     if digest != preview["digest"]:
         return fsn_orders.error("The Wire-Out details changed. Review the order again.", 409)
     try:
@@ -372,8 +375,8 @@ def send(pos, eid, digest, *, automatic=False):
         row = row_for(db, eid)
         if not row or row["state"] != "ready":
             return fsn_orders.error("Another send is already recorded for this order.", 409)
-        if automatic and not send_authorized(db, eid):
-            return fsn_orders.error("The payment changed. Automatic dispatch is waiting for full payment.", 409)
+        if not send_authorized(db, eid):
+            return fsn_orders.error(send_requirement(db, eid), 409)
         try:
             current, params = prepare(db, row)
         except ValueError as exc:
@@ -513,8 +516,23 @@ def house_send_approved(db,eid):
     return (cid,financials.cents(order['grand_total']))==(approval['customer_id'],approval['cents']) and order['payment_method']== 'house_account'
 
 
+def house_account(db, eid):
+    row = db.execute('SELECT payment_method FROM orders WHERE entity_id=?', (eid,)).fetchone()
+    return bool(row and payment_types.identity(row['payment_method'])[0] == payment_types.HOUSE)
+
+
 def send_authorized(db,eid):
-    return not order_removal.pending(db,eid) and (fully_paid(db,eid) or house_send_approved(db,eid))
+    if order_removal.pending(db,eid):
+        return False
+    return house_send_approved(db,eid) if house_account(db,eid) else fully_paid(db,eid)
+
+
+def send_requirement(db, eid):
+    if order_removal.pending(db, eid):
+        return 'Complete or cancel the pending order removal before sending this Wire-Out.'
+    if house_account(db, eid):
+        return 'Confirm the House Account charge and Wire-Out send before sending. No customer payment is required.'
+    return 'Record the full payment before sending this Wire-Out.'
 
 
 def require_house_confirmation(db,eid,confirmation,*,customer_id=None):
@@ -668,7 +686,14 @@ def list_state(row):
 
 
 def list_states(db, ids):
-    return {row["entity_id"]: {"label": ("FSN · Queued to send" if row["state"] == "ready" and row["auto_send"] and not row["last_error"] and send_authorized(db, row["entity_id"]) else list_state(row)), "state": state_for(row),
+    def label(row):
+        if row['state'] == 'ready' and not row['last_error']:
+            if house_account(db, row['entity_id']) and not house_send_approved(db, row['entity_id']):
+                return 'FSN · House Account confirmation required'
+            if row['auto_send'] and send_authorized(db, row['entity_id']):
+                return 'FSN · Queued to send'
+        return list_state(row)
+    return {row["entity_id"]: {"label": label(row), "state": state_for(row),
             "provider_status": row["remote_status"], "error": row["last_error"], "updated_at": row["updated_at"]}
             for row in db.execute("SELECT * FROM wire_out_orders WHERE entity_id IN (SELECT value FROM json_each(?))", (json.dumps(ids),))}
 
