@@ -19,7 +19,7 @@ async function openQuickTicketEntry() {
   const prior=document.activeElement, batch=new QuickTicketBatch();
   const dialog=document.createElement("dialog");dialog.id="quick-ticket-dialog";dialog.className="quick-ticket-dialog";
   dialog.setAttribute("aria-labelledby","quick-ticket-title");
-  let context={location:activeStaff.location,register:activeStaff.register},preparing=false,dirty=false,revision=0,timer,quote=null,route=null,feeOverride=false;
+  let context={location:activeStaff.location,register:activeStaff.register},preparing=false,dirty=false,revision=0,timer,quote=null;
   const picked={sender:null,recipient:null};
   const fields=["name","street","city","state","zip","phone","email"];
   const escape=value=>String(value??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -32,9 +32,9 @@ async function openQuickTicketEntry() {
   dialog.innerHTML=`<header class="qt-toolbar"><div><h2 id="quick-ticket-title">Quick Ticket Entry</h2><p data-qt-count>Loading ticket settings…</p></div><button type="button" class="secondary" data-qt-close>Finish</button></header>
     <form class="qt-form"><fieldset data-qt-fields disabled><div class="qt-paper"><h3>Customer Order</h3>
       <div class="qt-top"><label>Order date <input name="order_date" type="date" required></label><label>Pickup / Delivery date <input name="delivery_date" type="date" required></label><label>Time <input name="pickup_time" type="time"></label><fieldset class="qt-mode"><legend>Fulfillment</legend><label><input name="fulfillment" type="radio" value="delivery" checked> Delivery</label><label><input name="fulfillment" type="radio" value="pickup"> Pickup</label></fieldset><label>Charge / C.O.D. / Paid <select name="payment_state"><option value="unpaid">Unpaid / C.O.D.</option><option value="paid">Paid</option><option value="house">House Account</option></select></label></div>
-      <section class="qt-section"><h4>SEND TO <span>Recipient</span></h4>${contactMarkup('recipient')}<div class="qt-delivery"><label>Delivery instructions <input name="delivery_instructions" type="text" maxlength="4000"></label><button data-qt-route type="button" class="secondary" hidden>Calculate delivery</button></div><p data-qt-route-status role="status"></p></section>
-      <section class="qt-section"><h4>DESCRIPTION</h4><div class="qt-item-heading" aria-hidden="true"><span>Item / arrangement</span><span>Qty</span><span>Unit price</span><span>Discount $</span><span>Amount</span><span></span></div><div data-qt-items></div><button data-qt-add type="button" class="secondary">Add item</button>
-        <div class="qt-totals"><label>Delivery charge <input name="delivery_charge" type="number" min="0" step=".01" inputmode="decimal"></label><div><p>Subtotal <strong data-qt-total="subtotal">—</strong></p><p>Discount <strong data-qt-total="discount">—</strong></p><p>Tax <strong data-qt-total="tax">—</strong></p><p>Card fee <strong data-qt-total="credit_fee">—</strong></p><p class="qt-grand">Total <strong data-qt-total="total">—</strong></p></div></div></section>
+      <section class="qt-section"><h4>SEND TO <span>Recipient</span></h4>${contactMarkup('recipient')}<div class="qt-delivery"><label>Delivery instructions <input name="delivery_instructions" type="text" maxlength="4000"></label></div></section>
+      <section class="qt-section qt-description"><h4>DESCRIPTION <button data-qt-add type="button" class="secondary">Add item</button></h4><div class="qt-item-heading" aria-hidden="true"><span>Item / arrangement</span><span>Qty</span><span>Unit price</span><span>Discount $</span><span>Amount</span><span></span></div><div data-qt-items></div>
+        <div class="qt-totals"><label>Delivery charge (manual) <input name="delivery_charge" type="number" min="0" step=".01" inputmode="decimal"></label><div><p>Subtotal <strong data-qt-total="subtotal">—</strong></p><p>Discount <strong data-qt-total="discount">—</strong></p><p>Tax <strong data-qt-total="tax">—</strong></p><p>Card fee <strong data-qt-total="credit_fee">—</strong></p><p class="qt-grand">Total <strong data-qt-total="total">—</strong></p></div></div></section>
       <section class="qt-section qt-card"><h4>CARD</h4><label>Occasion <select name="occasion"><option value="">Choose occasion</option></select></label><label class="qt-message">Card message <textarea name="card_message" rows="3" maxlength="10000"></textarea></label></section>
       <section class="qt-section qt-charge"><h4>CHARGE TO <span>Customer / sender</span></h4>${contactMarkup('sender')}</section>
       <section class="qt-section qt-payment"><label>Payment type <select name="method"></select></label><label>Paper ticket / Code No. <input name="paper_number" type="text" maxlength="80" autocomplete="off"></label><label data-qt-paid hidden>Payment date <input name="payment_date" type="date"></label><label data-qt-cash hidden>Cash received <input name="cash_received" type="number" min="0" step=".01" inputmode="decimal"></label><label data-qt-check hidden>Check # <input name="check_number" type="text" maxlength="40"></label><p class="qt-change" data-qt-change hidden></p><label class="qt-confirm" data-qt-paid hidden><input name="payment_confirmed" type="checkbox"> Payment was received. Record it on this ticket; this does not charge a card or terminal.</label></section>
@@ -45,7 +45,7 @@ async function openQuickTicketEntry() {
   const locked=()=>preparing || batch.busy || Boolean(batch.frozen);
   function lock() {
     dialog.querySelector('[data-qt-fields]').disabled=locked();
-    for(const selector of ['[data-qt-next]','[data-qt-save-finish]'])dialog.querySelector(selector).disabled=preparing||batch.busy||(!batch.frozen&&(!quote||quote.delivery_pending));
+    for(const selector of ['[data-qt-next]','[data-qt-save-finish]'])dialog.querySelector(selector).disabled=preparing||batch.busy||(!batch.frozen&&!quote);
     dialog.querySelector('[data-qt-next]').textContent=batch.frozen?'Retry same ticket':preparing||batch.busy?'Saving…':'Save & Next';
   }
   async function api(url,body) {
@@ -65,7 +65,7 @@ async function openQuickTicketEntry() {
     const rows=[...items.querySelectorAll('[data-qt-line]')].filter(row=>row.querySelector('[data-item-name]').value.trim()||row.querySelector('[data-item-price]').value!=='');
     return {sender:contact('sender'),recipient:contact('recipient'),items:rows.map(row=>({name:row.querySelector('[data-item-name]').value.trim(),qty:row.querySelector('[data-item-qty]').value,price:row.querySelector('[data-item-price]').value,discount:row.querySelector('[data-item-discount]').value,...row.product})),
       ...Object.fromEntries(['order_date','delivery_date','pickup_time','fulfillment','payment_state','method','occasion','card_message','paper_number','payment_date','cash_received','check_number','delivery_instructions','delivery_charge'].map(key=>[key,el(key).value])),
-      payment_confirmed:el('payment_confirmed').checked,delivery_fee_override:el('fulfillment').value==='delivery'&&feeOverride,delivery_route_quote:route};
+      payment_confirmed:el('payment_confirmed').checked};
   }
   function totals(value) {
     for(const node of dialog.querySelectorAll('[data-qt-total]'))node.textContent=value?money(value[node.dataset.qtTotal]):'—';
@@ -82,7 +82,7 @@ async function openQuickTicketEntry() {
     dirty=true;quote=null;revision++;totals(null);lock();clearTimeout(timer);
     if(!draft().items.length)return;
     const version=revision;
-    timer=setTimeout(async()=>{try {const q=await api('/api/quick-ticket/quote',draft());if(version!==revision||locked()||!dialog.isConnected)return;quote=q;totals(q);lock();say(q.delivery_pending?'Calculate the delivery route before saving.':'Ready to save this ticket.');}catch(error){if(version===revision&&dialog.isConnected)say(error.message,true);}},200);
+    timer=setTimeout(async()=>{try {const q=await api('/api/quick-ticket/quote',draft());if(version!==revision||locked()||!dialog.isConnected)return;quote=q;totals(q);lock();say('Ready to save this ticket.');}catch(error){if(version===revision&&dialog.isConnected)say(error.message,true);}},200);
   }
   function suggestions(input,list,load,choose) {
     let ticket=0,timeout;
@@ -101,7 +101,6 @@ async function openQuickTicketEntry() {
       for(const key of fields)el(role+'-'+key).value=p[key]||'';
       if(!p.street){el(role+'-street').value=(role==='recipient'?p.delivery_address:p.billing_address)||'';for(const key of ['city','state','zip'])el(role+'-'+key).value='';}
       dialog.querySelector('[data-qt-picked="'+role+'"]').textContent='Using existing contact';
-      if(role==='recipient')route=null;
     }));
     name.addEventListener('input',()=>{if(picked[role]&&name.value!==picked[role].name){picked[role]=null;dialog.querySelector('[data-qt-picked="'+role+'"]').textContent='Create new contact when saved';}});
   }
@@ -137,15 +136,10 @@ async function openQuickTicketEntry() {
   el('order_date').addEventListener('change',()=>{if(!el('payment_date').dataset.edited)el('payment_date').value=el('order_date').value;});
   el('payment_date').addEventListener('change',()=>{el('payment_date').dataset.edited='true';});
   el('cash_received').addEventListener('input',change);
-  el('delivery_charge').addEventListener('input',()=>{feeOverride=true;});
-  for(const input of form.querySelectorAll('input[name=fulfillment]'))input.addEventListener('change',()=>{route=null;el('delivery_charge').value=el('fulfillment').value==='pickup'?'0':context.delivery_default;feeOverride=false;changed();});
-  form.addEventListener('input',event=>{if(locked())return;if(event.target.name?.startsWith('recipient-'))route=null;changed();});
+  for(const input of form.querySelectorAll('input[name=fulfillment]'))input.addEventListener('change',()=>{el('delivery_charge').value=el('fulfillment').value==='pickup'?'0':context.delivery_default;changed();});
+  form.addEventListener('input',event=>{if(locked())return;changed();});
   form.addEventListener('change',event=>{if(!locked()&&event.target.tagName==='SELECT')changed();});
   dialog.querySelector('[data-qt-add]').onclick=()=>{addLine(true);dirty=true;};
-  dialog.querySelector('[data-qt-route]').onclick=async()=>{
-    if(locked())return;
-    try {const p=contact('recipient'),address=POSCommon.postalAddress(p);const q=await api('/api/delivery/quote',{address,address_fields:{street:p.street,city:p.city,state:p.state,postal:p.zip,country:p.country}});route=q.token;if(!feeOverride&&q.charge!=null)el('delivery_charge').value=q.charge;dialog.querySelector('[data-qt-route-status]').textContent=q.warning||'Delivery route calculated.';if(q.requires_override)throw Error('This delivery needs a manager override in Take Order.');changed();}catch(error){route=null;say(error.message,true);}
-  };
   async function save(finish=false) {
     if(preparing||batch.busy)return;
     let payload;
@@ -157,7 +151,6 @@ async function openQuickTicketEntry() {
         if(!form.reportValidity())return;
         payload=draft();dialog.querySelector('[data-qt-fields]').disabled=true;
         const q=await api('/api/quick-ticket/quote',payload);
-        if(q.delivery_pending)throw Error('Calculate the delivery route before saving.');
         for(const role of ['recipient','sender']) {
           const match=q.matches[role],update=q.updates[role];
           if(match?.total){if(!confirm(`Possible ${role} matches: ${match.rows.map(r=>r.name).join(', ')}. Create a separate new contact anyway?`))return;payload[role].match_token=match.review_token;}
@@ -177,7 +170,7 @@ async function openQuickTicketEntry() {
       el('delivery_charge').value=el('fulfillment').value==='pickup'?'0':context.delivery_default;
       picked.sender=picked.recipient=null;clearMatches.forEach(clear=>clear());
       dialog.querySelectorAll('[data-qt-picked]').forEach(node=>{node.textContent='';});
-      route=null;feeOverride=false;quote=null;revision++;clearTimeout(timer);dirty=false;preparing=false;items.replaceChildren();addLine();payment();totals(null);
+      quote=null;revision++;clearTimeout(timer);dirty=false;preparing=false;items.replaceChildren();addLine();payment();totals(null);
       say(`Ticket ${result.increment_id} saved${result.paper_number?' · Paper '+result.paper_number:''}. Ready for the next ticket.`);
       if(finish){dialog.close();return;}
       lock();el('recipient-name').focus();
@@ -202,10 +195,10 @@ async function openQuickTicketEntry() {
     for(const choice of context.payment_types.rows.filter(p=>p.active))el('method').append(new Option(choice.name,choice.code));
     for(const occasion of shortcuts.occasions||[])el('occasion').append(new Option(occasion,occasion));
     el('order_date').value=el('delivery_date').value=el('payment_date').value=context.today;el('pickup_time').value=context.time;el('delivery_charge').value=context.delivery_default;el('method').value='cash';
-    dialog.querySelector('[data-qt-route]').hidden=!context.delivery_routing;
     dialog.querySelector('[data-qt-fields]').disabled=false;addLine();payment();lock();
     dialog.querySelector('[data-qt-count]').textContent='0 tickets saved this session';say('Enter the paper ticket from top to bottom.');
     window.POSTouchKeyboard?.enable(document,{within:'.quick-ticket-dialog'});el('recipient-name').focus();
   }catch(error){say(error.message,true);}
 }
 document.getElementById('quick-ticket-entry')?.addEventListener('click',()=>void openQuickTicketEntry());
+

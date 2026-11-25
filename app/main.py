@@ -1996,7 +1996,9 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             settings = read_settings(con, location=branch_id())
             if paper_entry is not None:
                 quick_ticket.check_contacts(sys.modules[__name__], con, paper_entry)
-            route = delivery_routing.checkout_quote(body, settings, SECRET, location=branch_id(), allow_estimate=True)
+            # Paper intake records the delivery fee already written on the ticket.
+            # Only the private Quick Ticket adapter selects this path.
+            route = None if paper_entry is not None else delivery_routing.checkout_quote(body, settings, SECRET, location=branch_id(), allow_estimate=True)
             draft = None
             if body.get("wire_out") is not None:
                 if (DEMO_MODE or not str(body.get("order_type") or "").endswith(" / Wire Out")
