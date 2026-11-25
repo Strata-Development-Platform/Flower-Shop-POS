@@ -124,7 +124,8 @@ class PrintingTest(unittest.TestCase):
 
     def test_ticket_has_larger_defaults_and_formats_top_card_addresses(self):
         settings = {**self.settings, "shop_addr1": "12 Shop Lane, Example, SC, 29115",
-                    "shop_phone": "Phone: 803-555-0100", "shop_website": "shop.example.test"}
+                    "shop_phone": "Phone: 803-555-0100", "shop_website": "shop.example.test",
+                    "shop_email": "hello@example.test"}
         order = {**self.order, "sympathy_acknowledgment": "Jordan Example\nWillow Home & Co.\n"
                  "42 Example Lane, Example, SC 29115\n\nHome: (803) 555-0123 / 803-555-0145 (Cell)\n"
                  "+1 803-555-0160 ext. 2 - Work\n803-555-0180 803-555-0190"}
@@ -136,11 +137,14 @@ class PrintingTest(unittest.TestCase):
         self.assertIn('<div class="card-content"><div class="return-address">', envelope)
         self.assertIn("<div>12 Shop Lane</div><div>Example, SC 29115</div>", envelope)
         self.assertIn("803-555-0100", envelope)
-        self.assertIn("shop.example.test", envelope)
+        for card in (envelope, ack):
+            self.assertIn('<div class="shop-name">Fixture Florist</div><div>shop.example.test</div><div>12 Shop Lane</div>', card)
+            self.assertEqual(card.count("shop.example.test"), 1)
+            self.assertNotIn("hello@example.test", card)
         self.assertNotIn("<h2>", ack)
         self.assertIn("12 Shop Lane", ack)
         self.assertIn("803-555-0100", ack)
-        self.assertNotIn("shop.example.test", ack)
+        self.assertIn("shop.example.test", ack)
         self.assertIn(order_ticket.field(order["sympathy_acknowledgment"]), ack)
 
     def test_imported_contact_breaks_are_used_across_order_prints(self):
@@ -210,7 +214,7 @@ class PrintingTest(unittest.TestCase):
         self.assertIn(self.settings["shop_name"], envelope)
         self.assertIn("/api/settings/shop-logo", ack)
         self.assertIn(self.settings["shop_name"], ack)
-        self.assertNotIn("shop.example.test", ack)
+        self.assertIn("shop.example.test", ack)
         self.assertIn("Acknowledge &lt;sender&gt;\n42 Example Lane", ack)
         self.assertNotIn("Hello", ack)
         self.assertNotIn("Example Lane", message)
@@ -253,7 +257,7 @@ class TicketCenteringTest(unittest.TestCase):
         self.assertIn('class="ack-brand"', ack)
         self.assertIn('class="ack-shop-info"', ack)
         self.assertNotIn("hello@example.test", ack)
-        self.assertNotIn("shop.example.test", ack)
+        self.assertIn("shop.example.test", ack)
         self.assertIn("12 Shop Lane", ack)
         self.assertIn("803-555-0100", ack)
         source = source.replace('<link rel="stylesheet" href="/static/order-ticket.css">',
