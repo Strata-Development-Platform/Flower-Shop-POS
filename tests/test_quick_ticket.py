@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -176,6 +177,42 @@ class QuickTicketTest(unittest.TestCase):
         self.assertEqual(detail['grand_total'], 21.4)
         self.assertEqual(detail['pickup_time'], '12:00')
         self.assertEqual(self.counts()['customers'], 1)
+
+    def test_sales_staff_can_save_manual_delivery_fee_without_route_validation(self):
+        self.post('/api/location/settings', {'delivery_distance_enabled': '1',
+            'delivery_default': '10', 'delivery_cutoff_miles': '25'})
+        self.post('/api/settings', {'tax_delivery': '1', 'credit_card_fee_enabled': '1', 'credit_card_fee_rate': '3'})
+        self.owner, _, _ = self.fixture.add_staff('paper-ticket-seller', [(1, 'sales')])
+        self.post('/api/staff/register', {'register_id': 1})
+        raw = self.draft(delivery_charge='4.25', method='credit_card', payment_state='paid', payment_confirmed=True,
+                         delivery_route_quote='expired-or-invalid-route')
+        with patch.object(self.main.delivery_routing, 'checkout_quote', side_effect=AssertionError('Paper intake must not validate routes')):
+            q = self.post('/api/quick-ticket/quote', raw)
+            self.assertFalse(q['delivery_pending'])
+            saved = self.post('/api/quick-ticket/checkout', self.payload(raw))
+        detail = self.detail(saved['entity_id'])
+        self.assertEqual(detail['delivery_charge'], 4.25)
+        self.assertEqual(detail['grand_total'], float(q['total']))
+        self.assertEqual(detail['financial']['due'], 0)
+        self.assertEqual(len(detail['payments']), 1)
+        self.assertGreater(detail['cc_fee'], 0)
+        self.assertIsNone(detail['estimated_round_trip_miles'])
+        with closing(self.main.get_db()) as db:
+            audit = db.execute("SELECT new FROM audit_log WHERE tbl='orders' AND row_id=? AND field='delivery_fee_override'", (str(saved['entity_id']),)).fetchone()
+            self.assertEqual(audit['new'], '4.25')
+
+    def test_manual_delivery_fee_accepts_zero_and_rejects_invalid_amounts(self):
+        self.post('/api/location/settings', {'delivery_distance_enabled': '1'})
+        saved = self.post('/api/quick-ticket/checkout', self.payload(self.draft(delivery_charge='0')))
+        self.assertEqual(self.detail(saved['entity_id'])['delivery_charge'], 0)
+        before = self.counts()
+        for amount in ('', None, '-1', 'NaN', 'Infinity', {}):
+            with self.subTest(amount=amount):
+                raw = self.draft(delivery_charge=amount, paper_number='BAD-FEE')
+                self.post('/api/quick-ticket/quote', raw, 400)
+                self.post('/api/quick-ticket/checkout', {**raw, 'expected_total': '0',
+                    'expected_payment_total': '0', 'payment_base': '0', 'request_key': uuid4().hex}, 400)
+        self.assertEqual(self.counts(), before)
 
     def test_bad_tender_unconfirmed_payment_future_date_and_tampered_total_do_not_write(self):
         before = self.counts()

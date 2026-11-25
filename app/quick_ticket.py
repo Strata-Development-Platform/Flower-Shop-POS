@@ -10,10 +10,10 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_accounts, customer_updates, delivery_routing, financials, order_intake, order_pricing, payment_types, retail_register, staff
+    from . import customer_accounts, customer_updates, financials, order_intake, order_pricing, payment_types, retail_register, staff
     from .request_payloads import json_object
 else:
-    import customer_accounts, customer_updates, delivery_routing, financials, order_intake, order_pricing, payment_types, retail_register, staff
+    import customer_accounts, customer_updates, financials, order_intake, order_pricing, payment_types, retail_register, staff
     from request_payloads import json_object
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS quick_ticket_entries (
@@ -84,7 +84,9 @@ def prepare(pos, db, raw, *, strict=False):
     adapted = {**raw, 'customer_id': contacts['sender']['customer_id'],
         'sender': {**sender, 'address': pos.customer_address(sender) or ''},
         'recipient': {**recipient, 'address': pos.customer_address(recipient) or ''},
-        'delivery_date': fulfillment_day}
+        'delivery_date': fulfillment_day,
+        'delivery_fee_override': raw.get('fulfillment') == 'delivery',
+        'delivery_route_quote': None}
     body = retail_register.order_body(adapted, settings, now)
     body['pickup_time'] = raw.get('pickup_time') if raw.get('fulfillment') == 'pickup' else None
     # Preserve a recipient supplied for pickup too, as a reusable contact. The
@@ -201,7 +203,7 @@ def quote(pos, raw):
             'delivery': str(priced.delivery), 'credit_fee': str(priced.credit_fee), 'total': str(priced.total),
             'payment_total': str(priced.payment_total or 0) if entry['paid'] else '0', 'payment_base': str(priced.before_credit_fee),
             'line_totals': {line.line_no: str(line.net) for line in priced.lines}, 'matches': matches, 'updates': updates,
-            'delivery_pending': raw.get('fulfillment') == 'delivery' and delivery_routing.enabled(settings) and not body.get('delivery_route_quote')}
+            'delivery_pending': False}
 
 
 def install(pos):
