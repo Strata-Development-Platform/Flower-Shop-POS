@@ -6,14 +6,17 @@ if __package__:
     from .vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from .payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
     from .order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
+    from .quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
 else:
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
     from order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
+    from quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
 
 OPTIONAL = {
+    "quick_ticket_entries": QUICK_TICKET_SCHEMA,
     "customer_merge_history": CUSTOMER_MERGE_SCHEMA,
     "customer_contact_versions": CUSTOMER_CONTACT_SCHEMA,
     "vendors": VENDORS_SCHEMA,

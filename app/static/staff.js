@@ -159,6 +159,7 @@ async function startStaffWorkspace() {
   for (const button of $$("[data-tab]")) button.hidden = !mayNavigate(button.dataset.tab);
   for (const provider of $$("[data-wire-provider]")) provider.hidden = true;
   $("#retail-register-link").hidden = !permissions("sell") || activeStaff.location == null;
+  if ($("#quick-ticket-entry")) $("#quick-ticket-entry").hidden = !permissions("sell") || activeStaff.location == null;
   $("#driver-delivery-log").hidden = !permissions("drive");
   for (const group of $$("#tabs > .nav-group:not(#nav-admin)")) {
     group.hidden = !group.querySelector("[data-tab]:not([hidden])");

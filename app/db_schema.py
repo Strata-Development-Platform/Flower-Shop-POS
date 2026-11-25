@@ -83,11 +83,12 @@ def ensure_gallery_images(con):
 
 def initialize(con):
     if __package__:
-        from . import store_credit, vendor_billing, order_removal
+        from . import store_credit, vendor_billing, order_removal, quick_ticket
     else:
         import store_credit
         import vendor_billing
         import order_removal
+        import quick_ticket
     con.execute(proposal_contracts.SCHEMA.read_text())
     con.execute(address_shortcuts.SCHEMA)
     proposal_images.migrate(con)
@@ -132,6 +133,7 @@ def initialize(con):
     imported_payments.index_activity(con)
     order_refunds.migrate(con)
     order_removal.migrate(con)
+    con.execute(quick_ticket.SCHEMA)
     order_intake.migrate(con)
     order_designers.migrate(con)
     con.execute(payment_types.SCHEMA)

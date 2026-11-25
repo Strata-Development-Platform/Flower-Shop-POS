@@ -1949,7 +1949,7 @@ async def create_order(request: Request):
     return await create_order_body(request, body)
 
 
-async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False):
+async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None):
     if not isinstance(body, dict) or type(body.get("print_receipt", False)) is not bool:
         return JSONResponse({"error": "Send a valid order with an on or off receipt option."}, 400)
     if body.get("new_customer") is not None and not isinstance(body.get("new_customer"), dict):
@@ -1994,6 +1994,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 return result
         try:
             settings = read_settings(con, location=branch_id())
+            if paper_entry is not None:
+                quick_ticket.check_contacts(sys.modules[__name__], con, paper_entry)
             route = delivery_routing.checkout_quote(body, settings, SECRET, location=branch_id(), allow_estimate=True)
             draft = None
             if body.get("wire_out") is not None:
@@ -2022,8 +2024,13 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 return JSONResponse({'error': 'Possible customer matches found. Review the sender matches and select an account or continue creating a new account.'}, 409)
         result = insert_order(con, body, employee=employee,
                               estimated_round_trip_miles=route["round_trip_miles"] if route else None,
-                              require_contacts=not retail_pickup, require_full_payment=retail_checkout)
+                              require_contacts=not retail_pickup, require_full_payment=retail_checkout, paper_entry=paper_entry)
         if not isinstance(result, Response):
+            if paper_entry is not None:
+                try:
+                    quick_ticket.finish(sys.modules[__name__], con, body, result, paper_entry)
+                except ValueError as exc:
+                    return JSONResponse({'error': str(exc)}, 409)
             if retail_taken:
                 previous = con.execute('SELECT detail_status FROM orders WHERE entity_id=?', (result['entity_id'],)).fetchone()[0]
                 con.execute("UPDATE orders SET detail_status='Taken/Delivered' WHERE entity_id=?", (result['entity_id'],))
@@ -2051,7 +2058,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
 
 
 def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, require_payment_type=True, require_contacts=True,
-                 require_full_payment=False):
+                 require_full_payment=False, paper_entry=None):
     st = read_settings(con, location=branch_id())
     pickup = order_intake.is_pickup(body)
     omit_recipient = not order_intake.needs_recipient(body)
@@ -2068,14 +2075,16 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         if not priced.lines:
             return JSONResponse({"error": "Add at least one item."}, 400)
         expected = {"expected_total": priced.total,
-                    "expected_payment_total": priced.payment_total or order_pricing.ZERO}
+                    "expected_payment_total": (priced.payment_total or order_pricing.ZERO) if paper_entry is None or paper_entry['paid'] else order_pricing.ZERO}
         for key, value in expected.items():
             if key in body and order_pricing.amount(body[key], "Quoted total") != value:
                 return JSONResponse({"error": "Totals changed. Review the updated quote before saving."}, 409)
-        if require_full_payment and not body.get('charge_to_house_account'):
+        if paper_entry is not None and body.get('payment') and order_pricing.amount(body['payment'].get('amount'), 'Payment before fee') != priced.before_credit_fee:
+            return JSONResponse({'error': 'Totals changed. Refresh the paper ticket before saving.'}, 409)
+        if (require_full_payment or paper_entry is not None and paper_entry['paid']) and not body.get('charge_to_house_account'):
             if priced.payment_total != priced.total:
                 return JSONResponse({'error':'Record the full payment before completing this retail sale.'},400)
-            if body.get('payment',{}).get('method') == 'cash' and order_pricing.amount(body.get('retail_cash_given'),'Cash received') < priced.total:
+            if require_full_payment and body.get('payment',{}).get('method') == 'cash' and order_pricing.amount(body.get('retail_cash_given'),'Cash received') < priced.total:
                 return JSONResponse({'error':'Cash received is less than the total due.'},400)
     except (ValueError, DecimalException) as exc:
         return JSONResponse({"error": str(exc)}, 400)
@@ -2084,15 +2093,16 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     payment_method = payment_types.checkout_method(con, body, required=require_payment_type)
     payment_label = payment_types.label(con, payment_method)
     check_number = payment_types.check_number(body.get("check_number"), payment_method)
-    recorded_payment = float(priced.payment_total) if priced.payment_total is not None else None
+    collect = paper_entry is None or paper_entry['paid']
+    recorded_payment = float(priced.payment_total) if collect and priced.payment_total is not None else None
     total_paid = recorded_payment
     try:
-        cash = cash_tender.quote(payment_method, financials.cents(priced.payment_total), body.get('cash_received', body.get('retail_cash_given')))
+        cash = cash_tender.quote(payment_method, financials.cents(priced.payment_total) if collect else None, body.get('cash_received', body.get('retail_cash_given')) if collect else None)
     except (ValueError, DecimalException) as exc:
         return JSONResponse({'error': str(exc)}, 400)
     if recorded_payment and not staff.CURRENT.get().register:
         return JSONResponse({"error": "Select a register before taking payment."}, 400)
-    excess = max(financials.cents((priced.payment_total or order_pricing.ZERO) - priced.total), 0)
+    excess = max(financials.cents((priced.payment_total or order_pricing.ZERO) - priced.total), 0) if collect else 0
     try:
         store_credit.confirmed(body, excess)
     except ValueError as exc:
@@ -2146,8 +2156,9 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     eid, num = seq["entity_id"], seq["increment_id"]
     suffix = (body.get("channel_suffix") or "").strip() or None
     inc = f"{num}" + (f"-{suffix}" if suffix else "")
-    now = now_iso()[:19].replace("T", " ")
-    business_date = financials.date_text(now, utc=True)
+    entered_at = now_iso()[:19].replace("T", " ")
+    now = paper_entry['order_at'] if paper_entry is not None else entered_at
+    business_date = paper_entry['order_day'] if paper_entry is not None else financials.date_text(now, utc=True)
     due_date = financials.net_30_due_date(business_date) if charge else None
     order_type = body.get("order_type") or "Phone / Delivery"
     cust_name = body.get("customer_name") or buyer.get("name")
@@ -2187,7 +2198,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     data = {
         "entity_id": eid, "increment_id": inc, "channel_suffix": suffix,
         "status": "processing", "detail_status": status0,
-        "created_at": now, "updated_at": now,
+        "created_at": now, "updated_at": entered_at,
         "order_date_disp": business_date, "house_account_due_date": due_date,
         "delivery_date": body.get("delivery_date"),
         "delivery_date_disp": body.get("delivery_date"), "pickup_time": body.get("pickup_time") if pickup else None,
@@ -2235,9 +2246,10 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
              float(line.quantity), float(line.price), float(line.subtotal), float(line.tax),
              float(line.discount), float(line.total), money(item.get("catalog_price")), "clone"))
     if recorded_payment is not None:
-        payment_row = con.execute("INSERT INTO payments(entity_id,method,amount,raw,note,source,collection_location_id,register_id,check_number) VALUES (?,?,?,?,?,'clone',?,?,?)",
+        payment_row = con.execute("INSERT INTO payments(entity_id,method,amount,raw,note,source,collection_location_id,register_id,check_number,paid_at) VALUES (?,?,?,?,?,'clone',?,?,?,?)",
                     (eid, payment_method, recorded_payment,
-                     payment.get("raw"), payment.get("note"), branch_id(), staff.CURRENT.get().register, check_number))
+                     payment.get("raw"), payment.get("note"), branch_id(), staff.CURRENT.get().register, check_number,
+                     paper_entry['payment_at'] if paper_entry is not None else None))
     if recorded_payment is not None:
         cash_tender.save(con, 'payments', payment_row.lastrowid, cash)
     if excess:
@@ -2249,7 +2261,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         order_ticket.save_acknowledgment(con, eid, acknowledgment)
         audit(con, "orders", eid, order_ticket.ACK_FIELD, None, acknowledgment)
     con.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,?)",
-                (eid, now, "Note", f"Order created in clone by {staff.actor()}", staff.actor(), "clone"))
+                (eid, entered_at, "Note", f"Order created in clone by {staff.actor()}", staff.actor(), "clone"))
     audit(con, "orders", eid, "increment_id", None, inc)
     audit(con, "orders", eid, "detail_status", None, status0)
     audit(con, "orders", eid, "grand_total", None, grand)
@@ -5035,6 +5047,11 @@ if __package__:
 else:
     import retail_register
 retail_register.install(sys.modules[__name__])
+if __package__:
+    from . import quick_ticket
+else:
+    import quick_ticket
+quick_ticket.install(sys.modules[__name__])
 vendor_billing.install(sys.modules[__name__])
 
 delivery_log.install(sys.modules[__name__])

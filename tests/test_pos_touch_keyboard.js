@@ -7,7 +7,7 @@ function harness(extra={}) {
   const events={}, styles={}, classes=new Set();let submitted=0;
   class Element {
     constructor(tag='div'){this.tagName=tag.toUpperCase();this.children=[];this.dataset={};this.attrs={};this.value='';this.type='text';this.maxLength=254;this.selectionStart=0;this.selectionEnd=0;this.isConnected=true;this.inputMode='';this.events=[];this.labels=[{textContent:'Item name'}];this.classList={contains:key=>classes.has(key),add:key=>classes.add(key),remove:key=>classes.delete(key)};this.style={setProperty:(k,v)=>styles[k]=v};}
-    append(...values){this.children.push(...values);}
+    append(...values){for(const value of values){if(value.parentElement)value.parentElement.children=value.parentElement.children.filter(child=>child!==value);value.parentElement=this;}this.children.push(...values);}
     replaceChildren(...values){this.children=values;}
     addEventListener(name,handler){this['on'+name]=handler;}
     setAttribute(key,value){this.attrs[key]=value;}
@@ -18,7 +18,7 @@ function harness(extra={}) {
     hidePopover(){this.popoverOpen=false;}
     dispatchEvent(e){this.events.push(e.type);return true;}
     setSelectionRange(a,b){if(this.type==='number')throw Error('Unsupported');this.selectionStart=a;this.selectionEnd=b;}
-    closest(selector){return selector==='form,dialog'?this.form:selector==='input,textarea'?this:null;}
+    closest(selector){return selector==='dialog[open]'?this.modal:selector==='form,dialog'?this.form:selector==='input,textarea'?this:null;}
     focus(){doc.activeElement=this;}
     querySelectorAll(){return [];}
   }
@@ -76,4 +76,17 @@ test('the symbol layout supports names, addresses and email punctuation without 
 
 test('inputs inside a locked fieldset cannot be changed through the touch keyboard',()=>{
   const {api,input}=harness();input.value='locked';api.open(input);input.disabledParent=true;api.press('9');assert.equal(input.value,'locked');
+});
+
+test('modal keyboard mounts inside the dialog so keys and Hide remain interactive',()=>{
+  const {api,input,body,doc}=harness();
+  api.open(input);const panel=body.children[0];
+  const modal=doc.createElement('dialog');input.modal=modal;
+  api.open(input);
+  assert.equal(panel.parentElement,modal);
+  assert.equal(body.children.includes(panel),false);
+  assert.equal(panel.popoverOpen,true);
+  panel.children[0].children[2].onclick();
+  assert.equal(panel.hidden,true);
+  assert.equal(panel.popoverOpen,false);
 });

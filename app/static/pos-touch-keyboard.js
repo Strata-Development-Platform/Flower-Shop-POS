@@ -134,11 +134,16 @@
     numeric=input.type==="number" || input.type==="tel" || ["numeric","decimal"].includes(input.dataset.originalInputmode || input.inputMode);
     if(changed){buffer=input.value;shifted=false;symbols=false;}
     input.inputMode="none";rememberSelection();create();updateCaption();drawKeys();
+    // A popover outside a modal dialog remains inert. Keep the keyboard in
+    // the active modal so its keys and dismiss button can receive input.
+    const host=(input.ownerDocument===document?input.closest("dialog[open]"):null) || [...document.querySelectorAll("dialog[open]")].at(-1) || document.body;
+    if(panel.parentElement!==host){
+      if(typeof panel.hidePopover==="function" && panel.matches(":popover-open"))panel.hidePopover();
+      host.append(panel);
+    }
     panel.hidden=false;
     if(typeof panel.showPopover==="function"){
       if(!panel.matches(":popover-open"))panel.showPopover();
-    }else{
-      const modal=[...document.querySelectorAll("dialog[open]")].at(-1);(modal || document.body).append(panel);
     }
     visible=true;document.body.classList.add("register-keyboard-open");
     const zone=input.ownerDocument!==document?"workflow":input.closest(".contact-grid")?"contacts":input.closest(".fulfillment-panel")?"fulfillment":input.closest(".receipt")?"receipt":"manual";
@@ -147,19 +152,19 @@
     size();
     requestAnimationFrame(()=>{if(input.isConnected && visible)input.scrollIntoView({block:"nearest",inline:"nearest"});});
   }
-  function enable(doc=document) {
+  function enable(doc=document, {within=null}={}) {
     // An embedded wire-out or payment page shares the register's single keyboard.
     try {if(window.parent!==window && doc.body.classList.contains("register-workflow") && window.parent.POSTouchKeyboard){delegate=window.parent.POSTouchKeyboard;delegate.enable(doc);return;}}catch{}
     if(docs.has(doc))return;docs.add(doc);
     doc.addEventListener("pointerdown",event=>{
       const input=event.target.closest?.("input,textarea");
-      if(!editable(input))return;
+      if(!editable(input) || within && !input.closest(within))return;
       if(!input.dataset.originalInputmode)input.dataset.originalInputmode=input.inputMode || (input.type==="number"?"decimal":"text");
       input.inputMode="none";
       // Let the browser place the caret at the tapped position first.
       setTimeout(()=>{if(input.isConnected && !input.disabled)open(input);},0);
     },true);
-    doc.addEventListener("focusin",event=>{if(visible && editable(event.target))open(event.target);});
+    doc.addEventListener("focusin",event=>{if(visible && editable(event.target) && (!within || event.target.closest(within)))open(event.target);});
     doc.addEventListener("selectionchange",()=>{if(doc.activeElement===target)rememberSelection();});
     doc.addEventListener("input",event=>{if(event.target===target && !writing){buffer=target.value;rememberSelection();if(visible)updateCaption();}});
     doc.addEventListener("keydown",event=>{if(event.key==="Escape" && visible){event.preventDefault();event.stopPropagation();close();}},true);
