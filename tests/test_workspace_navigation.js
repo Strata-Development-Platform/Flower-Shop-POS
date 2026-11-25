@@ -236,6 +236,62 @@ test("Wire-Out checkout uses one address snapshot for the ticket and FSN routing
   assert.match(saved.shipping_address,/Venue\n10 Main Street\nRoom 4\nColumbia, SC 29201\nUS/);
 });
 
+test("House Account checkout Cancel preserves the editable ticket and OK submits one confirmed send for either routing choice", async () => {
+  for (const routing of ["auto", "florist"]) {
+    const context = loadWireAddressControls();
+    const nodes = new Map();
+    context.document.querySelector = selector => {
+      if (!nodes.has(selector)) nodes.set(selector, {value: "", disabled: false, isConnected: false,
+        classList: {add() {}, remove() {}}});
+      return nodes.get(selector);
+    };
+    context.document.querySelector("#f-fulfillment").value = "Wire Out";
+    context.document.querySelector("#f-recipient").value = "Test Recipient";
+    context.document.querySelector("#p-method").value = "house_account";
+    context.reviewCustomerUpdate = async () => ({});
+    context.cashPaymentData = () => ({});
+    context.setOrderSaveDisabled = () => {};
+    context.orderPriceInputs = () => ({payment_method: "house_account", charge_to_house_account: true});
+    context.intakeSenderContact = () => ({name: "Wire Buyer", phone: "8035550100"});
+    context.senderAddressValues = () => ({street: "5 Buyer St"});
+    context.uniquePaymentKey = () => "confirmed-house-wire";
+    context.toast = () => {};
+    const draft = {provider: "fsn", routing, address: {street: "10 Main Street", city: "Columbia", state: "SC", postal: "29201"},
+      ...(routing === "florist" ? {florist_id: "221", florist_name: "TWO PEAS IN A POD"} : {})};
+    context.wireDraftForTest = {hasProvider: () => true, value: () => draft};
+    vm.runInContext('wireOutIntake=wireDraftForTest;orderQuote={grand_total:66.34,payment_total:0};cust={customer_id:7,name:"Wire Buyer"};formItems.push({name:"Roses",price:50});', context);
+    let allowed = false, prompts = 0;
+    context.confirm = message => {
+      prompts++;
+      assert.match(message, /Charge \$66.34 to Wire Buyer/);
+      assert.match(message, /send this order/);
+      return allowed;
+    };
+    const writes = [];
+    context.jpost = async (url, body) => {
+      writes.push({url, body});
+      return {ok: true, entity_id: 1, increment_id: "1001", wire_out_queued: true};
+    };
+    await context.saveOrder(false);
+    assert.equal(prompts, 1);
+    assert.equal(writes.length, 0);
+    assert.equal(vm.runInContext("formItems.length", context), 1);
+    assert.equal(vm.runInContext("cust.customer_id", context), 7);
+    assert.equal(nodes.get("#f-recipient").value, "Test Recipient");
+    assert.equal(vm.runInContext("savingOrder", context), false);
+    allowed = true;
+    await context.saveOrder(false);
+    assert.equal(prompts, 2);
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].url, "/api/orders");
+    assert.equal(writes[0].body.wire_out.routing, routing);
+    assert.deepEqual(JSON.parse(JSON.stringify(writes[0].body.wire_house_confirmation)),
+      {confirmed: true, account_name: "Wire Buyer", cents: 6634});
+    assert.equal(writes[0].body.expected_payment_total, 0);
+    assert.equal(vm.runInContext("formItems.length", context), 0);
+  }
+});
+
 test("mileage lookup sends structured postal fields and retains the full printable address", async () => {
   const {context} = loadApp();
   const fields = {company:"Simmons Funeral Home",street:"20 Columbia Road",unit:"Room 4",
@@ -1114,7 +1170,7 @@ test("open order list receives FSN status updates without reloading the customer
   assert.match(context.wireOrderStatus({wire_out_status: {label: "<script>bad</script>", state: "uncertain", error: "<img>"}}), /&lt;script&gt;/);
 });
 
-test("paid and confirmed House Account Wire-Outs need no second send action while unapproved orders retain review", () => {
+test("Wire-Out payment messages and controls distinguish House Account confirmation from paid tenders", () => {
   const {context} = loadApp();
   vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);
   context.permissions = () => true;
@@ -1124,16 +1180,28 @@ test("paid and confirmed House Account Wire-Outs need no second send action whil
   assert.match(paid, /sends to FSN automatically after full payment/);
   assert.doesNotMatch(paid, /data-wire-review/);
   order.wire_out.fully_paid = false;
-  assert.match(context.wireOutOrderPanel(order), /Send before payment \(optional\)/);
+  assert.match(context.wireOutOrderPanel(order), /Waiting for full payment/);
+  assert.doesNotMatch(context.wireOutOrderPanel(order), /data-wire-review|Send before payment/);
+  order.payment_method = "house_account";
+  const unapproved = context.wireOutOrderPanel(order);
+  assert.match(unapproved, /House Account send confirmation required/);
+  assert.match(unapproved, /No customer payment is required/);
+  assert.doesNotMatch(unapproved, /Waiting for full payment|automatically after full payment|Send before payment|Edit Wire-Out routing|data-wire-review|data-wire-send/);
   order.wire_out.house_send_approved = true;
   const approved = context.wireOutOrderPanel(order);
   assert.match(approved, /House Account charge confirmed · queued to send/);
   assert.match(approved, /no further send action is required/);
   assert.match(approved, /customer’s account remains due/);
-  assert.doesNotMatch(approved, /data-wire-review|data-wire-send|Send before payment|Review relay/);
+  assert.doesNotMatch(approved, /Waiting for full payment|automatically after full payment|Edit Wire-Out routing|data-wire-review|data-wire-send|Send before payment|Review relay/);
   order.wire_out.house_send_approved = false;
-  assert.match(context.wireOutOrderPanel(order), /Send before payment \(optional\)/);
+  // The API flag also identifies older tickets whose payment label differs.
+  order.payment_method = "House Account";
+  order.wire_out.house_account = true;
+  assert.match(context.wireOutOrderPanel(order), /House Account send confirmation required/);
+  order.wire_out.house_account = false;
   order.wire_out.auto_send = 0;
+  assert.doesNotMatch(context.wireOutOrderPanel(order), /Review relay/);
+  order.wire_out.fully_paid = true;
   assert.match(context.wireOutOrderPanel(order), /Review relay/);
 });
 

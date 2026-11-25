@@ -222,7 +222,10 @@ function wireOutOrderPanel(order) {
   const draft = order.wire_out;
   if (!draft) return "";
   const canOperate = permissions("sell") && !order.removed;
-  const labels = {ready: draft.auto_send ? (draft.house_send_approved ? "House Account charge confirmed · queued to send" : draft.fully_paid ? "Payment received · sending automatically" : "Waiting for full payment · sends automatically") : "Not sent", sending: "Sending to FSN", uncertain: "Needs verification", sent: "Sent"};
+  const house = typeof draft.house_account === "boolean" ? draft.house_account : Boolean(draft.house_send_approved || order.payment_method === "house_account" || order.financial?.house_account_due_date || order.payment_method_print === "House Account");
+  const ready = house ? (draft.house_send_approved ? "House Account charge confirmed · queued to send" : "House Account send confirmation required")
+    : draft.auto_send ? (draft.fully_paid ? "Payment received · sending automatically" : "Waiting for full payment · sends automatically") : "Not sent";
+  const labels = {ready, sending: "Sending to FSN", uncertain: "Needs verification", sent: "Sent"};
   return `<section class="panel" id="order-wire-out">
     <h3>Wire Out · ${esc(draft.label)}</h3>
     <p><strong>${labels[draft.state]}</strong>${draft.environment === "development" ? " · Development" : ""}
@@ -233,9 +236,9 @@ function wireOutOrderPanel(order) {
     ${draft.last_error ? `<p class="err">${esc(draft.last_error)}</p>` : ""}
     ${canOperate && draft.state === "ready" ? `
       ${draft.send_enabled ? "" : '<p class="sub">Live Wire-Out can be enabled in Wire Service settings after Development testing.</p>'}
-      ${draft.auto_send ? `<p class="notice">${draft.house_send_approved ? 'The House Account charge and Wire-Out send were confirmed. This order is queued to send through FSN; no further send action is required. The customer’s account remains due.' : 'This order sends to FSN automatically after full payment, or after confirming a House Account charge and send. Complete routing details first.'}</p>` : ""}
-      ${!draft.auto_send || !(draft.fully_paid || draft.house_send_approved) ? `<div class="bar"><button type="button" data-wire-review>${draft.auto_send ? "Send before payment (optional)" : "Review relay"}</button></div>` : ""}
-      <details><summary>Edit Wire-Out routing</summary>
+      ${house ? `<p class="notice">${draft.house_send_approved ? 'The House Account charge and Wire-Out send were confirmed. This order is queued to send through FSN; no further send action is required. The customer’s account remains due.' : 'This House Account Wire-Out has not been confirmed for sending. Use the ticket’s payment action to confirm the account charge and send, or return to editing. No customer payment is required.'}</p>` : draft.auto_send ? '<p class="notice">This order sends to FSN automatically after full payment.</p>' : ""}
+      ${!house && !draft.auto_send && draft.fully_paid ? '<div class="bar"><button type="button" data-wire-review>Review relay</button></div>' : ""}
+      ${!house ? `<details><summary>Edit Wire-Out routing</summary>
         <p class="sub">Recipient address on the POS ticket</p><p class="fsn-multiline">${esc(order.shipping_addr_raw || "")}</p>
         <form data-wire-edit>
           <div class="intake-fields">${[["company","Company or attention"],["street","Street address"],["unit","Unit"],
@@ -245,7 +248,7 @@ function wireOutOrderPanel(order) {
           <div data-wire-edit-routing>${wireRouteMarkup([{id: draft.provider, name: draft.label, environment: draft.environment}], draft)}</div>
           <button type="button" class="secondary" data-wire-copy-recipient>Use recipient address from order</button>
           <button type="submit">Save routing</button></form>
-      </details>
+      </details>` : ""}
       <div data-wire-preview></div>` : ""}
     ${canOperate && draft.state === "sent" ? '<button type="button" class="secondary" data-wire-refresh>Check FSN status</button>' : ""}
     ${permissions("approvals") && !order.removed && draft.state === "uncertain" ? `

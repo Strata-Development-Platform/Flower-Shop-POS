@@ -52,7 +52,48 @@ class WireAutomationTest(unittest.TestCase):
             vendor.assert_not_called()
         self.assertEqual(self.row(eid)["remote_id"], "4200")
 
-    def test_unpaid_partial_and_unpaid_house_accounts_wait_until_actual_full_payment(self):
+    def test_cash_credit_and_check_dispatch_once_after_payment_with_either_routing_choice(self):
+        for method in ("cash", "credit_card", "check"):
+            for routing in ("auto", "florist"):
+                with self.subTest(method=method, routing=routing):
+                    result = self.checkout(routing=routing, payment_method=method,
+                        payment={"method": method, "amount": "66.34"},
+                        **({"check_number": "001234"} if method == "check" else {}))
+                    eid = result["entity_id"]
+                    self.assertTrue(result["wire_out_queued"])
+                    detail = self.pos.get(self.owner, f"/api/order/{eid}")
+                    self.assertFalse(detail["wire_out"]["house_account"])
+                    self.assertTrue(detail["wire_out"]["fully_paid"])
+                    remote_id = str(4200 + self.number)
+                    response = {"id": remote_id, "order": {**self.fixture.fsn_order(), "id": remote_id}}
+                    responses = ([{"searchResult": [{"id": "221"}]}, response]
+                                 if routing == "florist" else [response])
+                    with patch.object(fsn, "call_fsn", side_effect=responses) as vendor:
+                        wire_out.dispatch_paid(self.main, self.client)
+                        wire_out.dispatch_paid(self.main, self.client)
+                    sends = [call for call in vendor.call_args_list if call.args[1] == wire_out.SEND]
+                    self.assertEqual(len(sends), 1)
+                    self.assertEqual(sends[0].args[2].get("receivingFloristId"), "221" if routing == "florist" else None)
+                    self.assertEqual(self.row(eid)["state"], "sent")
+                    self.assertEqual(detail["financial"]["due"], 0)
+
+    def test_unpaid_and_partial_orders_cannot_bypass_payment_through_manual_send(self):
+        for method in ("cash", "credit_card", "check"):
+            for amount in (None, "10"):
+                with self.subTest(method=method, amount=amount):
+                    fields = {"payment_method": method}
+                    if amount:
+                        fields["payment"] = {"method": method, "amount": amount}
+                    eid = self.checkout(**fields)["entity_id"]
+                    preview = self.fixture.action(eid, "/review")
+                    with patch.object(fsn, "call_fsn") as vendor:
+                        error = self.fixture.action(eid, "/send", {"digest": preview["digest"]}, 409)
+                        self.assertIn("Record the full payment", error["error"])
+                        wire_out.dispatch_paid(self.main, self.client)
+                        vendor.assert_not_called()
+                    self.assertEqual(self.row(eid)["state"], "ready")
+
+    def test_unpaid_and_partial_orders_wait_until_actual_full_payment(self):
         unpaid = self.checkout()["entity_id"]
         partial = self.checkout(payment={"method": "cash", "amount": "10"})["entity_id"]
         with patch.object(fsn, "call_fsn") as vendor:
@@ -93,6 +134,43 @@ class WireAutomationTest(unittest.TestCase):
         with closing(self.main.get_db()) as db:
             self.assertFalse(wire_out.fully_paid(db, eid))
         with patch.object(fsn, "call_fsn") as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            vendor.assert_not_called()
+
+    def test_confirmed_house_account_sends_to_selected_florist_without_collecting_payment(self):
+        eid = self.checkout(routing="florist", payment_method="house_account", charge_to_house_account=True,
+            wire_house_confirmation={"confirmed": True, "account_name": "Selected Florist Buyer", "cents": 6634},
+            new_customer={"name": "Selected Florist Buyer"})["entity_id"]
+        with patch.object(fsn, "call_fsn", side_effect=[{"searchResult": [{"id": "221"}]},
+                {"id": "4200", "order": self.fixture.fsn_order()}]) as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            wire_out.dispatch_paid(self.main, self.client)
+        self.assertEqual(vendor.call_count, 2)  # eligibility lookup, then one send
+        self.assertEqual(vendor.call_args.args[2]["receivingFloristId"], "221")
+        self.assertEqual(self.row(eid)["state"], "sent")
+        detail = self.pos.get(self.owner, f"/api/order/{eid}")
+        self.assertEqual(detail["payments"], [])
+        self.assertEqual(detail["financial"]["due"], 66.34)
+
+    def test_unconfirmed_house_account_requires_confirmation_even_after_collection(self):
+        eid = self.checkout(payment_method="house_account", charge_to_house_account=True,
+            wire_house_confirmation={"confirmed": True, "account_name": "Unconfirmed Buyer", "cents": 6634},
+            new_customer={"name": "Unconfirmed Buyer"})["entity_id"]
+        # Represents a legacy ticket, or an approval invalidated by an edit.
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE wire_out_orders SET house_send_approval=NULL WHERE entity_id=?", (eid,))
+        self.pos.post(self.owner, f"/api/collections/{eid}", {
+            "method": "cash", "amount": "66.34", "request_key": "unconfirmed-wire-collection"})
+        with closing(self.main.get_db()) as db:
+            self.assertTrue(wire_out.fully_paid(db, eid))
+            self.assertFalse(wire_out.send_authorized(db, eid))
+            self.assertEqual(wire_out.list_states(db, [eid])[eid]["label"], "FSN · House Account confirmation required")
+            self.assertTrue(wire_out.public(db, eid)["house_account"])
+        preview = self.fixture.action(eid, "/review")
+        with patch.object(fsn, "call_fsn") as vendor:
+            error = self.fixture.action(eid, "/send", {"digest": preview["digest"]}, 409)
+            self.assertIn("Confirm the House Account charge", error["error"])
+            self.assertIn("No customer payment is required", error["error"])
             wire_out.dispatch_paid(self.main, self.client)
             vendor.assert_not_called()
 
