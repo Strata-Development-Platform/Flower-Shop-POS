@@ -355,6 +355,33 @@ class WireAutomationTest(unittest.TestCase):
             provider.assert_called_once()
         self.assertEqual(self.pos.get(self.owner, f"/api/order/{eid}")["financial"]["due"], 66.34)
 
+    def test_replaced_canceled_house_wire_out_can_be_removed_after_provider_verification(self):
+        eid = self.checkout(payment_method="house_account", charge_to_house_account=True,
+            wire_house_confirmation={"confirmed": True, "account_name": "Replacement Buyer", "cents": 6634},
+            new_customer={"name": "Replacement Buyer"})["entity_id"]
+        endpoint = f"/api/order/{eid}"
+        with patch.object(fsn, "call_fsn", side_effect=fsn.ResponseError("lost response")):
+            wire_out.dispatch_paid(self.main, self.client)
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET detail_status='Cancelled' WHERE entity_id=?", (eid,))
+        preview = self.pos.post(self.owner, endpoint + "/removal/preview", {})
+        self.assertEqual([block.get("action") for block in preview["blockers"]], ["wire_out"])
+        with patch.object(fsn, "call_fsn") as provider:
+            self.pos.post(self.owner, endpoint + "/wire-out/verify",
+                          {"not_sent": True, "reason": "FSN confirmed original was not received"})
+            preview = self.pos.post(self.owner, endpoint + "/removal/preview", {})
+            self.assertEqual(preview["blockers"], [])
+            self.assertEqual((preview["charge_cents"], preview["due_cleared_cents"], preview["refund_cents"]), (0, 0, 0))
+            key = "remove-replaced-wire-out"
+            pending = self.pos.post(self.owner, endpoint + "/removal",
+                {"action": "start", "request_key": key, "digest": preview["digest"], "reason": "Replacement sent"})
+            result = self.pos.post(self.owner, endpoint + "/removal",
+                {"action": "complete", "request_key": key, "digest": pending["digest"]})
+            wire_out.dispatch_paid(self.main, self.client)
+            provider.assert_not_called()
+        self.assertEqual(result["state"], "complete")
+        self.assertTrue(self.pos.get(self.owner, endpoint)["removed"])
+
     def test_hourly_status_update_appears_on_order_list_and_delivery_notice_is_once_per_staff(self):
         eid = self.paid()["entity_id"]
         self.send(eid)

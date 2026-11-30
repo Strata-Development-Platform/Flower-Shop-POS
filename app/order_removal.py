@@ -91,12 +91,15 @@ def preview(pos, db, eid):
     workflow = active(db, eid)
     if workflow and workflow['state']=='complete':
         return json.loads(workflow['response'])
+    if order_refunds.removed(db,eid):
+        return {'ok':True,'state':'already_removed','entity_id':eid,'retained_for_accounting':True}
     ledger = financials.OrderLedger(db)
     report = receivables.Receivables(db,ledger)
     entry = ledger.entries[eid]
     key = report.accounts.order_accounts.get(eid)
     customer_id = report.accounts.profiles.get(key,{}).get('customer_id')
     invoice = report.invoice(eid)
+    already_cancelled = entry['kind'] == 'Cancelled'
     blockers = []
     def block(message, href=None, *, action=None):
         blocker = {'message':message,'href':href or f'/#order={eid}'}
@@ -105,13 +108,23 @@ def preview(pos, db, eid):
         blockers.append(blocker)
     if order['source']!='clone' or order['payment_method']=='fsn-provider':
         block('Imported or provider-paid orders require verified correction in Accounting.','/#reports')
-    if order_refunds.removed(db,eid) or financials.is_cancelled(order['status'],order['detail_status']):
-        block('This ticket is already removed or canceled. Review its retained Accounting history.')
-    if not entry['included'] or entry['kind'] not in ('Invoice','Draft') or entry['flags']:
-        block('Verify the ticket totals, tax and payment evidence in Accounting before removal.','/#reports')
-    if entry['house'] and (not invoice or invoice['open_balance'] is None or not customer_id):
-        block('Verify the House Account customer and invoice balance in Accounting.','/#house-due')
-    if (entry['invoice_total'] or 0)<0:
+    flags = set(entry['flags'])
+    if already_cancelled:
+        # A canceled ticket has no live invoice. Its recorded tenders still
+        # determine whether there is any money left to return.
+        flags.difference_update(('Payment recorded on an order outside sales','Order date is unknown'))
+    if entry['kind'] not in ('Invoice','Draft','Cancelled'):
+        block(f"This ticket is classified as {entry['kind']} and has no removable sales invoice.",'/#reports')
+    if flags:
+        block('Accounting found: ' + '; '.join(sorted(flags)) + '.', '/#reports')
+    if entry['paid'] and entry['tender_paid'] is None:
+        block('The ticket shows a payment but has no original tender record to refund.','/#reports')
+    if entry['house'] and entry['kind']=='Invoice':
+        if invoice and invoice['open_balance'] is None:
+            block(invoice['review_reason'] or 'The House Account balance could not be calculated.','/#house-due')
+        elif not invoice and entry['invoice_total'] != 0:
+            block('The House Account invoice is missing from receivables.','/#house-due')
+    if not already_cancelled and (entry['invoice_total'] or 0)<0:
         block('A credit invoice cannot be removed through this workflow.')
     if db.execute('SELECT 1 FROM invoice_adjustments WHERE entity_id=? AND kind=\'write_off\'',(eid,)).fetchone():
         block('This order has a write-off. Review that adjustment in Accounting before removal.','/#reports')
@@ -169,7 +182,8 @@ def preview(pos, db, eid):
     if order['is_draft'] and payments:
         block('A draft with recorded payments must be reviewed in Accounting.')
     # Overpayment credits are kept separately and must not also be refunded as tender.
-    if not entry['house'] and sum((financials.cents(p['amount']) or 0) for p in payments if p['source']=='clone')>(entry['invoice_total'] or 0):
+    if (not entry['house'] and (not already_cancelled or any(r['cents'] for r in rows))
+            and sum((financials.cents(p['amount']) or 0) for p in payments if p['source']=='clone')>(entry['invoice_total'] or 0)):
         block('The recorded payments exceed the invoice. Reconcile the overpayment and any issued store credit first.','/#reports')
     if workflow:
         plan=json.loads(workflow['plan'])
@@ -187,13 +201,14 @@ def preview(pos, db, eid):
         totals,_=report.customer_summary(key)
         account_balance=financials.cents(totals['open_balance']) or 0
     credit=store_credit.balance(db,customer_id)
-    due=(invoice['open_balance'] if invoice else entry['due'])
-    due=due if due is not None else 0
+    due = invoice['open_balance'] if invoice else 0 if entry['house'] else entry['due']
+    due = 0 if due is None else due
     result={'entity_id':eid,'increment_id':order['increment_id'],'state':'pending' if workflow else 'preview',
         'workflow_key':workflow['request_key'] if workflow else None,'reason':workflow['reason'] if workflow else '',
         'customer_name':report.accounts.profiles.get(key,{}).get('name') or order['customer_name'],
         'customer_id':customer_id,'account_key':key,'draft':plan['draft'],'house':entry['house'],
-        'charge_cents':0 if plan['draft'] else plan['entry']['invoice_total'],'due_cleared_cents':due,
+        'already_cancelled':already_cancelled,
+        'charge_cents':0 if plan['draft'] or already_cancelled else plan['entry']['invoice_total'],'due_cleared_cents':due,
         'account_before_cents':account_balance,'account_after_cents':account_balance-due if entry['house'] else account_balance,
         'credit_before_cents':credit,'credit_after_cents':credit+sum(r['cents'] for r in rows if r['restore_credit'] and not r['completed']),
         'refund_cents':sum(r['cents'] for r in rows if not r['restore_credit']),
@@ -228,6 +243,8 @@ def mutate(pos,eid,operator,token,body,approved=None):
         order=db.execute('SELECT * FROM orders WHERE entity_id=?',(eid,)).fetchone()
         if not order or operator.location!=(order['selling_location_id'] or 1):
             raise ValueError('Select the order’s selling location before removal.')
+        if order_refunds.removed(db,eid) and not active(db,eid):
+            return preview(pos,db,eid)
         workflow=db.execute('SELECT * FROM order_removal_requests WHERE request_key=?',(key,)).fetchone()
         if workflow and workflow['entity_id']!=eid:
             raise ValueError('This removal reference is already in use.')
@@ -316,7 +333,8 @@ def mutate(pos,eid,operator,token,body,approved=None):
         if body.get('digest')!=view['digest'] or not view['can_complete']:
             raise ValueError('Review the current balances and finish recording every refund before completing removal.')
         plan=json.loads(workflow['plan']); stamp=pos.now_iso(); entry=plan['entry']
-        db.execute('INSERT INTO order_reversals VALUES(?,?,?,?,?,?)',(eid,key,view['charge_cents'],0 if plan['draft'] else entry['tax'],json.dumps(entry),stamp))
+        if not view['already_cancelled']:
+            db.execute('INSERT INTO order_reversals VALUES(?,?,?,?,?,?)',(eid,key,view['charge_cents'],0 if plan['draft'] else entry['tax'],json.dumps(entry),stamp))
         db.execute('INSERT INTO refunded_order_removals VALUES(?,?,?)',(eid,stamp,actor.id))
         db.execute('UPDATE orders SET detail_status=\'Cancelled\' WHERE entity_id=?',(eid,))
         db.execute("UPDATE wire_out_orders SET auto_send=0 WHERE entity_id=? AND state='ready'",(eid,))
@@ -330,8 +348,9 @@ def mutate(pos,eid,operator,token,body,approved=None):
                 raise ValueError('The final account balance did not match the preview. Removal remains pending; review Accounting. Do not repeat completed refunds.')
         if store_credit.balance(db,plan['customer_id'])!=view['credit_after_cents'] or verified.invoice(eid) is not None:
             raise ValueError('The final invoice or store-credit balance did not match the preview. Review Accounting before completing removal.')
-        pos.audit(db,'orders',eid,'order_reversal',None,json.dumps({'request_key':key,'cents':view['charge_cents'],'reason':workflow['reason'],'approved_by':actor.id}))
-        pos.save_version(db,eid,staff.actor(),'order_reversal')
+        event = 'cancelled_order_removed' if view['already_cancelled'] else 'order_reversal'
+        pos.audit(db,'orders',eid,event,None,json.dumps({'request_key':key,'cents':view['charge_cents'],'reason':workflow['reason'],'approved_by':actor.id}))
+        pos.save_version(db,eid,staff.actor(),event)
         return result
 
 
