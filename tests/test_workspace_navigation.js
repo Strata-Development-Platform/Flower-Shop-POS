@@ -1057,6 +1057,13 @@ test("a pending florist lookup is canceled when pricing changes and a new lookup
   assert.equal(f.nodes["florist-list"].options[1].value, "new");
 });
 
+test("Wire-Out falls back to auto-routing when no florist was selected", () => {
+  const f = wireRoutingFixture();
+  assert.equal(f.controller.issue(), "");
+  assert.equal(f.controller.value().routing, "auto");
+  assert.equal(f.controller.value().florist_id, undefined);
+});
+
 test("Wire-Out shows all FSN results, excludes blocked florists, and invalidates address or amount changes", async () => {
   const f = wireRoutingFixture();
   await f.nodes.search.onclick();
