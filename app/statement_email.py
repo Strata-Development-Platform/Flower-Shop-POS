@@ -236,12 +236,43 @@ def prepare_proposal(pos, db, body, settings, relay, override):
     return [contact], messages, ["proposal", pid]
 
 
+def prepare_order_invoice(pos, db, body, settings, relay, override):
+    eid = body.get("order_id")
+    if type(eid) is not int or body.get("document") != "order_invoice":
+        raise ValueError("Choose an order invoice to email.")
+    order = pos.order_detail(eid)
+    if isinstance(order, JSONResponse) or order.get("removed") or order.get("financial", {}).get("kind") == "Cancelled":
+        raise ValueError("This order does not have an available invoice.")
+    original = str(customer_email.without_placeholder(order.get("receipt_email")) or "").strip()
+    email = override or original
+    try:
+        email = validate_recipient_email(email)
+        reason = None
+    except ValueError:
+        email, reason = None, "Enter a valid recipient email address."
+    contact = {"account_key": f"order-invoice:{eid}", "name": order.get("customer_name") or "Customer",
+               "account_email": original, "email": email, "recipient_editable": True, "reason": reason}
+    messages = []
+    if email:
+        report = receivables.Receivables(db, financials.OrderLedger(db))
+        paid = account_documents.confirmed_paid_invoice(report, eid)
+        branding = pos.read_settings(db, branding=True, location=order.get("selling_location_id") or 1)
+        source = pos.order_prints.render(order, branding, "invoice", confirmed_paid=bool(paid),
+                                         paid_on=paid["paid_on"] if paid else None, email_copy=True)
+        source = print_documents.printable_html(db, source)
+        message, _ = customer_message(settings, relay, contact, "invoice")
+        print_documents.set_email_document(message, source, f"invoice-{eid}.pdf")
+        messages.append((contact, message))
+    return [contact], messages, ["order_invoice", eid]
+
+
 def prepare(pos, db, body, settings, relay):
     if "include_unpaid_invoices" in body and "document" in body:
         raise ValueError("Unpaid invoice copies can only be included with statements.")
     if "notice" in body and "document" in body:
         raise ValueError("Late-fee notices include an updated account statement.")
     builder = (prepare_proposal if body.get("document") == "proposal" else
+               prepare_order_invoice if body.get("document") == "order_invoice" else
                prepare_document if "document" in body else prepare_statement)
     override = validate_recipient_email(body["recipient_email"]) if "recipient_email" in body else None
     preview, messages, scope = builder(pos, db, body, settings, relay, override)
@@ -338,6 +369,22 @@ def migrate(db):
 
 
 def install(pos):
+    @pos.app.post("/api/order/{eid}/email-invoice/preview")
+    async def preview_order_invoice_email(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await json_object(request, STANDARD_JSON_LIMIT)
+        return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id,
+                                       {**body, "document": "order_invoice", "order_id": eid}, send=False)
+
+    @pos.app.post("/api/order/{eid}/email-invoice/send")
+    async def send_order_invoice_email(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await json_object(request, STANDARD_JSON_LIMIT)
+        return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id,
+                                       {**body, "document": "order_invoice", "order_id": eid}, send=True)
+
     @pos.app.post("/api/proposal/{pid}/email/preview")
     async def preview_proposal_email(pid: int, request: Request):
         if denied := await pos.guard(request):
@@ -359,8 +406,8 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         body = await json_object(request, STANDARD_JSON_LIMIT)
-        if body.get("document") == "proposal":
-            return JSONResponse({"error": "Use the proposal email action."}, 400)
+        if body.get("document") in ("proposal", "order_invoice"):
+            return JSONResponse({"error": "Use the relevant document email action."}, 400)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=False)
 
     @pos.app.post("/api/receivables/email/send")
@@ -368,6 +415,6 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         body = await json_object(request, STANDARD_JSON_LIMIT)
-        if body.get("document") == "proposal":
-            return JSONResponse({"error": "Use the proposal email action."}, 400)
+        if body.get("document") in ("proposal", "order_invoice"):
+            return JSONResponse({"error": "Use the relevant document email action."}, 400)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=True)

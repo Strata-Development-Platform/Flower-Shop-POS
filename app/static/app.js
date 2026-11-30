@@ -433,33 +433,33 @@ function bindProposalCustomerLookup(name, phone, results, select, nameChanged) {
     refresh(input, input.value.trim(), ++revision);
   };
 }
-function bindProposalEmail(pid) {
-  const dialog = $("#p-email-dialog"), address = $("#p-email-address"), status = $("#p-email-status");
-  const review = $("#p-email-review"), send = $("#p-email-send"), close = $("#p-email-close");
+function bindReviewedDocumentEmail(prefix, endpoint, label) {
+  const dialog = $("#" + prefix + "-dialog"), address = $("#" + prefix + "-address"), status = $("#" + prefix + "-status");
+  const review = $("#" + prefix + "-review"), send = $("#" + prefix + "-send"), close = $("#" + prefix + "-close");
   let revision = 0, sending = false;
-  $("#p-email").onclick = () => {status.textContent = ""; send.disabled = true; dialog.showModal();};
+  $("#" + prefix).onclick = () => {status.textContent = ""; send.disabled = true; dialog.showModal();};
   address.oninput = () => {revision++; send.disabled = true; status.textContent = "Review the changed recipient before sending.";};
   review.onclick = async () => {
     const current = ++revision;
     send.disabled = true;
     if (!address.validity.valid) {status.textContent = "Enter a valid recipient email address."; return;}
     const scope = {recipient_email: address.value.trim()};
-    status.textContent = "Preparing proposal…";
+    status.textContent = `Preparing ${label}…`;
     try {
-      const result = await jpost(`/api/proposal/${pid}/email/preview`, scope);
+      const result = await jpost(`${endpoint}/preview`, scope);
       if (!dialog.open || current !== revision) return;
       const row = result.rows[0];
       if (!row || row.reason) {status.textContent = row?.reason || "Cannot prepare this email."; return;}
-      status.textContent = `Ready to send the proposal to ${row.email}.`;
+      status.textContent = `Ready to send the ${label} to ${row.email}.`;
       const request_key = uniquePaymentKey();
       send.disabled = false;
       send.onclick = async () => {
         sending = true; address.disabled = review.disabled = send.disabled = close.disabled = true;
-        status.textContent = "Sending proposal…";
+        status.textContent = `Sending ${label}…`;
         try {
-          const outcome = await jpost(`/api/proposal/${pid}/email/send`, {...scope, digest: result.digest, request_key});
-          status.textContent = outcome.sent.length ? "Proposal accepted by the email server." :
-            outcome.issue || (outcome.uncertain.length ? "The email server did not confirm delivery; check before retrying." : "The proposal was not sent.");
+          const outcome = await jpost(`${endpoint}/send`, {...scope, digest: result.digest, request_key});
+          status.textContent = outcome.sent.length ? `${label === "proposal" ? "Proposal" : "Invoice"} accepted by the email server.` :
+            outcome.issue || (outcome.uncertain.length ? "The email server did not confirm delivery; check before retrying." : `The ${label} was not sent.`);
           send.disabled = true; close.textContent = "Done";
         } catch (error) {
           status.textContent = error.message + " You can retry this same request.";
@@ -470,7 +470,11 @@ function bindProposalEmail(pid) {
   };
   close.onclick = () => dialog.close();
   dialog.addEventListener("cancel", event => {if (sending) event.preventDefault();});
-  dialog.addEventListener("close", () => {revision++; address.disabled = review.disabled = false; send.disabled = true; send.textContent = "Send proposal"; close.textContent = "Cancel";});
+  dialog.addEventListener("close", () => {revision++; address.disabled = review.disabled = false; send.disabled = true; send.textContent = `Send ${label}`; close.textContent = "Cancel";});
+}
+
+function bindProposalEmail(pid) {
+  bindReviewedDocumentEmail("p-email", `/api/proposal/${pid}/email`, "proposal");
 }
 
 function bindProposalStatus(pid, p) {
@@ -1631,6 +1635,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
               <div id="order-ticket-printer-options" hidden></div>
               <a class="btn secondary" target="_blank" rel="noopener" data-browser-print href="/print/${eid}/ticket?format=current">Open ticket preview</a>
               ${printBtns} ${browserReceipt} ${receiptBtns} ${originalPrints}
+              ${!cancelled && !o.removed ? '<button id="invoice-email" type="button" class="secondary">Email invoice</button>' : ""}
               ${!o.removed ? `<button id="btn-email-rcpt" class="secondary" title="queue the receipt; follow up manually">Queue receipt email${o.email_receipt_queued ? " ✓" : ""}</button>` : ""}
             </div>
           </details>
@@ -1734,6 +1739,16 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       </details>
       <div id="audit" class="sub">Loading audit history…</div></section>
     <section class="sub">Created ${esc(dateTimeLabel(o.created_at, o.source === "clone", o.selling_location_id ?? 1))}</section>
+    <dialog class="invoice-email-dialog" id="invoice-email-dialog" aria-labelledby="invoice-email-title">
+      <h2 id="invoice-email-title">Email invoice</h2>
+      <p>Review the customer’s email and invoice before sending the matching PDF.</p>
+      <label class="proposal-field">To <input id="invoice-email-address" type="email" maxlength="254" value="${esc(o.receipt_email || "")}" required></label>
+      <p><a target="_blank" rel="noopener" href="/print/${eid}/invoice">Preview invoice</a></p>
+      <p id="invoice-email-status" role="status"></p>
+      <div class="proposal-actions"><button type="button" id="invoice-email-review">Review email</button>
+        <button type="button" id="invoice-email-send" disabled>Send invoice</button>
+        <button type="button" id="invoice-email-close" class="secondary">Cancel</button></div>
+    </dialog>
     <dialog id="receipt-email-dialog" aria-labelledby="receipt-email-title">
       <h2 id="receipt-email-title">Queue receipt email</h2>
       <form id="receipt-email-form">
@@ -1860,6 +1875,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     try { await jpost(`/api/order/${eid}/note`, {text: t}); toast("note saved"); openOrder(eid, goBack); }
     catch (err) { toast(err.message, false); }
   };
+  if ($("#invoice-email")) bindReviewedDocumentEmail("invoice-email", `/api/order/${eid}/email-invoice`, "invoice");
   const receiptEmail = $("#receipt-email-dialog"), receiptEmailForm = $("#receipt-email-form");
   const receiptEmailClose = receiptEmail.querySelector("[data-receipt-email-close]");
   const receiptEmailSubmit = receiptEmailForm.querySelector("button[type=submit]");

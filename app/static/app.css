@@ -402,8 +402,8 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 .proposal-section-entry button,.proposal-item-entry button,.proposal-payment-entry button { min-height:42px; }
 .proposal-item-entry { display:grid; grid-template-columns:minmax(9rem,1.3fr) minmax(10rem,1.6fr) minmax(4.5rem,.5fr) minmax(5rem,.6fr) auto; gap:.55rem; align-items:end; margin-top:.75rem; }
 .proposal-payment-entry { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr)); gap:.65rem; align-items:end; margin:.8rem 0; }
-.proposal-email-dialog { box-sizing:border-box; width:min(36rem,calc(100% - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; padding:1.25rem; border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--fg); }
-.proposal-email-dialog::backdrop { background:#14291f69; }
+.proposal-email-dialog,.invoice-email-dialog { box-sizing:border-box; width:min(36rem,calc(100% - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; padding:1.25rem; border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--fg); }
+.proposal-email-dialog::backdrop,.invoice-email-dialog::backdrop { background:#14291f69; }
 @media(max-width:760px) { .proposal-item-entry { grid-template-columns:repeat(2,minmax(0,1fr)); } .proposal-item-entry .proposal-item-name,.proposal-item-entry .proposal-item-description { grid-column:1/-1; } }
 @media(max-width:480px) { .proposal-form-grid,.proposal-summary-grid { grid-template-columns:1fr; } .proposal-type-choices > button { width:100%; } .proposal-actions > button { flex:1 1 auto; } }
 .proposal-images-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:.85rem; margin-top:.9rem; }
