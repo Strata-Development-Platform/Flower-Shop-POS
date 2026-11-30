@@ -1205,6 +1205,29 @@ test("Wire-Out payment messages and controls distinguish House Account confirmat
   assert.match(context.wireOutOrderPanel(order), /Review relay/);
 });
 
+test("Wire-Out verification keeps recovery paused and exposes correction controls for both payment types", () => {
+  const {context}=loadApp();
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);
+  context.permissions=()=>true;
+  const draft={state:"uncertain",recovery_hold:0,label:"FSN",provider:"fsn",environment:"production",
+    address:{},phone:"8035550100",routing:"auto",fully_paid:true,send_enabled:true};
+  const order={wire_out:draft,shipping_addr_raw:"10 Main Street"};
+  const uncertain=context.wireOutOrderPanel(order);
+  assert.match(uncertain,/verified that the order was never sent/);
+  assert.match(uncertain,/will not send automatically/);
+  assert.doesNotMatch(uncertain,/data-wire-edit|data-wire-review/);
+  draft.state="ready";draft.recovery_hold=1;
+  for(const house of [false,true]) {
+    draft.house_account=house;draft.house_send_approved=house;
+    const paused=context.wireOutOrderPanel(order);
+    assert.match(paused,/Paused for correction/);
+    assert.match(paused,/data-wire-edit/);
+    assert.match(paused,/data-wire-review/);
+    assert.match(paused,/data-wire-attach/);
+    assert.doesNotMatch(paused,/queued to send|sends to FSN automatically after full payment/);
+  }
+});
+
 test("Orders default columns include Recipient and hide Taken by and Designer", () => {
   const {context} = loadApp();
   context.dateLabel = value => value || "—";

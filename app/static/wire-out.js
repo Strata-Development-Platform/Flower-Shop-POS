@@ -222,8 +222,9 @@ function wireOutOrderPanel(order) {
   const draft = order.wire_out;
   if (!draft) return "";
   const canOperate = permissions("sell") && !order.removed;
+  const held = Boolean(draft.recovery_hold);
   const house = typeof draft.house_account === "boolean" ? draft.house_account : Boolean(draft.house_send_approved || order.payment_method === "house_account" || order.financial?.house_account_due_date || order.payment_method_print === "House Account");
-  const ready = house ? (draft.house_send_approved ? "House Account charge confirmed · queued to send" : "House Account send confirmation required")
+  const ready = held ? "Paused for correction" : house ? (draft.house_send_approved ? "House Account charge confirmed · queued to send" : "House Account send confirmation required")
     : draft.auto_send ? (draft.fully_paid ? "Payment received · sending automatically" : "Waiting for full payment · sends automatically") : "Not sent";
   const labels = {ready, sending: "Sending to FSN", uncertain: "Needs verification", sent: "Sent"};
   return `<section class="panel" id="order-wire-out">
@@ -236,9 +237,10 @@ function wireOutOrderPanel(order) {
     ${draft.last_error ? `<p class="err">${esc(draft.last_error)}</p>` : ""}
     ${canOperate && draft.state === "ready" ? `
       ${draft.send_enabled ? "" : '<p class="sub">Live Wire-Out can be enabled in Wire Service settings after Development testing.</p>'}
-      ${house ? `<p class="notice">${draft.house_send_approved ? 'The House Account charge and Wire-Out send were confirmed. This order is queued to send through FSN; no further send action is required. The customer’s account remains due.' : 'This House Account Wire-Out has not been confirmed for sending. Use the ticket’s payment action to confirm the account charge and send, or return to editing. No customer payment is required.'}</p>` : draft.auto_send ? '<p class="notice">This order sends to FSN automatically after full payment.</p>' : ""}
-      ${!house && !draft.auto_send && draft.fully_paid ? '<div class="bar"><button type="button" data-wire-review>Review relay</button></div>' : ""}
-      ${!house ? `<details><summary>Edit Wire-Out routing</summary>
+      ${held ? '<p class="notice">FSN was checked and the earlier send was marked not received. This order is paused: correct the routing, then review and send it when ready. It will not send automatically.</p>' : house ? `<p class="notice">${draft.house_send_approved ? 'The House Account charge and Wire-Out send were confirmed. This order is queued to send through FSN; no further send action is required. The customer’s account remains due.' : 'This House Account Wire-Out has not been confirmed for sending. Use the ticket’s payment action to confirm the account charge and send, or return to editing. No customer payment is required.'}</p>` : draft.auto_send ? '<p class="notice">This order sends to FSN automatically after full payment.</p>' : ""}
+      ${held && (house ? !draft.house_send_approved : !draft.fully_paid) ? `<p class="sub">${house ? "Confirm the House Account charge before reviewing the send." : "Record the full payment before reviewing the send."}</p>` : ""}
+      ${(held ? (house ? draft.house_send_approved : draft.fully_paid) : !house && !draft.auto_send && draft.fully_paid) ? '<div class="bar"><button type="button" data-wire-review>Review relay</button></div>' : ""}
+      ${!house || held ? `<details ${held ? "open" : ""}><summary>Edit Wire-Out routing</summary>
         <p class="sub">Recipient address on the POS ticket</p><p class="fsn-multiline">${esc(order.shipping_addr_raw || "")}</p>
         <form data-wire-edit>
           <div class="intake-fields">${[["company","Company or attention"],["street","Street address"],["unit","Unit"],
@@ -249,14 +251,19 @@ function wireOutOrderPanel(order) {
           <button type="button" class="secondary" data-wire-copy-recipient>Use recipient address from order</button>
           <button type="submit">Save routing</button></form>
       </details>` : ""}
+      ${held && permissions("approvals") ? `<details><summary>Found the original order in FSN?</summary>
+        <p>Link the verified FSN number to the original submission instead of sending again.</p>
+        <form class="bar" data-wire-attach><label>Verified FSN order number <input name="reference" inputmode="numeric"
+          maxlength="24" pattern="[0-9]+" required></label><button>Link verified order</button></form></details>` : ""}
       <div data-wire-preview></div>` : ""}
     ${canOperate && draft.state === "sent" ? '<button type="button" class="secondary" data-wire-refresh>Check FSN status</button>' : ""}
     ${permissions("approvals") && !order.removed && draft.state === "uncertain" ? `
       <form class="bar" data-wire-attach><label>Verified FSN order number <input name="reference" inputmode="numeric"
           maxlength="24" pattern="[0-9]+" required></label><button>Link verified order</button></form>
       <details><summary>FSN verified that the order was never sent</summary>
+        <p>Only use this after checking FSN. The order will be paused for corrections and will not send automatically.</p>
         <form class="bar" data-wire-recover><label>Verification notes <input name="reason" maxlength="500" required></label>
-        <button>Allow a new send</button></form></details>` : ""}
+        <button>Pause and correct routing</button></form></details>` : ""}
     <div role="status" data-wire-order-status></div></section>`;
 }
 

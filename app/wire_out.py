@@ -41,6 +41,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS wire_out_orders (
     charge_cents INTEGER, currency TEXT, next_check INTEGER NOT NULL DEFAULT 0,
     last_error TEXT, updated_at TEXT NOT NULL,
     auto_send INTEGER NOT NULL DEFAULT 0, dispatch_after INTEGER NOT NULL DEFAULT 0, house_send_approval TEXT,
+    recovery_hold INTEGER NOT NULL DEFAULT 0,
     CHECK((routing='florist') = (florist_id IS NOT NULL)),
     UNIQUE(provider,environment,remote_id)
 )"""
@@ -49,7 +50,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS wire_out_orders (
 def migrate(db):
     db.execute(SCHEMA)
     columns = {row["name"] for row in db.execute("PRAGMA table_info(wire_out_orders)")}
-    for name in ("auto_send", "dispatch_after"):
+    for name in ("auto_send", "dispatch_after", "recovery_hold"):
         if name not in columns:
             db.execute(f"ALTER TABLE wire_out_orders ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
     if 'house_send_approval' not in columns:
@@ -184,7 +185,7 @@ def public(db, eid):
     if not row:
         return None
     result = {key: row[key] for key in ("provider", "environment", "routing", "florist_id", "florist_name",
-              "auto_send", "dispatch_after", "phone", "remote_id", "remote_status", "completed_on", "fill_cents", "charge_cents", "currency", "last_error")}
+              "auto_send", "dispatch_after", "recovery_hold", "phone", "remote_id", "remote_status", "completed_on", "fill_cents", "charge_cents", "currency", "last_error")}
     return {**result, "address": json.loads(row["address"]), "state": state_for(row), "label": PROVIDERS[row["provider"]],
             "fully_paid": fully_paid(db, eid),
             "house_account": house_account(db, eid),
@@ -324,7 +325,7 @@ def remote_fields(order):
 def record_sent(pos, db, row, remote_id, order, amount):
     status, completed, charge, currency = remote_fields(order)
     db.execute("""UPDATE wire_out_orders SET state='sent',remote_id=?,remote_status=?,completed_on=?,fill_cents=?,
-        charge_cents=?,currency=?,next_check=?,last_error=NULL,updated_at=? WHERE id=?""",
+        charge_cents=?,currency=?,next_check=?,last_error=NULL,recovery_hold=0,updated_at=? WHERE id=?""",
                (remote_id, status, completed, amount, charge, currency, int(time.time()) + CHECK_INTERVAL, pos.now_iso(), row["id"]))
     if row["entity_id"] is not None:
         db.execute("UPDATE orders SET fsn_number=?,fsn_id=?,fsn_status=? WHERE entity_id=?",
@@ -354,6 +355,8 @@ def send(pos, eid, digest, *, automatic=False):
             return {"ok": True, "remote_id": draft["remote_id"]}
         if draft["state"] != "ready":
             return fsn_orders.error("Verify the existing FSN send before trying again.", 409)
+        if automatic and draft["recovery_hold"]:
+            return fsn_orders.error("This Wire-Out is paused for corrections and requires a reviewed send.", 409)
         try:
             preview, _ = prepare(db, draft)
         except ValueError as exc:
@@ -375,6 +378,8 @@ def send(pos, eid, digest, *, automatic=False):
         row = row_for(db, eid)
         if not row or row["state"] != "ready":
             return fsn_orders.error("Another send is already recorded for this order.", 409)
+        if automatic and row["recovery_hold"]:
+            return fsn_orders.error("This Wire-Out is paused for corrections and requires a reviewed send.", 409)
         if not send_authorized(db, eid):
             return fsn_orders.error(send_requirement(db, eid), 409)
         try:
@@ -413,7 +418,8 @@ def send(pos, eid, digest, *, automatic=False):
 
 def recovery_matches(draft, order):
     preview = json.loads(draft["submitted_preview"])
-    address = json.loads(draft["address"])
+    original = preview.get("_original_wire") or {}
+    address = json.loads(original.get("address") or draft["address"])
     recipient = order.get("recipient") or {}
     if not isinstance(recipient, dict):
         return False
@@ -430,11 +436,14 @@ def recovery_matches(draft, order):
 def recover(pos, eid, body):
     remote_id = fsn_orders.api_id(body.get("remote_id"))
     reason = fsn_orders.plain(body.get("reason"), 500)
+    if "remote_id" in body and not remote_id:
+        return fsn_orders.error("Enter a valid FSN order number.")
     if not remote_id and (body.get("not_sent") is not True or not reason):
         return fsn_orders.error("Enter the verified FSN order number or document why the prior send did not occur.")
     with closing(pos.get_db()) as db:
         previous = row_for(db, eid)
-        if not previous or state_for(previous) != "uncertain":
+        can_link_paused = previous and previous["state"] == "ready" and previous["recovery_hold"] and remote_id
+        if not previous or not (state_for(previous) == "uncertain" or can_link_paused):
             return fsn_orders.error("This order is not awaiting verification.", 409)
     order = None
     if remote_id:
@@ -447,15 +456,29 @@ def recover(pos, eid, body):
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         current = row_for(db, eid)
-        if not current or current["attempt"] != previous["attempt"] or state_for(current) != "uncertain":
+        can_link_paused = current and current["state"] == "ready" and current["recovery_hold"] and remote_id
+        if not current or current["attempt"] != previous["attempt"] or not (state_for(current) == "uncertain" or can_link_paused):
             return fsn_orders.error("The send status changed. Reload the order.", 409)
         if order:
             if db.execute("SELECT 1 FROM wire_out_orders WHERE provider=? AND environment=? AND remote_id=?",
                           (current["provider"], current["environment"], remote_id)).fetchone():
                 return fsn_orders.error("That FSN number is already linked to another POS order.", 409)
-            return record_sent(pos, db, current, remote_id, order, json.loads(previous["submitted_preview"])["fill_cents"])
-        db.execute("""UPDATE wire_out_orders SET state='ready',attempt=NULL,attempt_at=NULL,submitted_preview=NULL,
-            last_error=NULL,updated_at=? WHERE id=?""", (pos.now_iso(), current["id"]))
+            snapshot = json.loads(previous["submitted_preview"])
+            original = snapshot.get("_original_wire")
+            if original:
+                fields = ("provider", "environment", "routing", "florist_id", "florist_name", "address", "phone")
+                db.execute("UPDATE wire_out_orders SET " + ",".join(f"{key}=?" for key in fields) + " WHERE id=?",
+                           (*[original[key] for key in fields], current["id"]))
+                current = row_for(db, eid)
+            return record_sent(pos, db, current, remote_id, order, snapshot["fill_cents"])
+        try:
+            snapshot = json.loads(current["submitted_preview"])
+            snapshot["_original_wire"] = {key: current[key] for key in
+                ("provider", "environment", "routing", "florist_id", "florist_name", "address", "phone")}
+        except (TypeError, ValueError, KeyError):
+            return fsn_orders.error("The submitted order details are unavailable; contact support before retrying.", 409)
+        db.execute("""UPDATE wire_out_orders SET state='ready',auto_send=0,recovery_hold=1,
+            submitted_preview=?,last_error=NULL,updated_at=? WHERE id=?""", (json.dumps(snapshot), pos.now_iso(), current["id"]))
         pos.audit(db, "wire_out_orders", eid, "verified_not_sent", None, reason)
     return {"ok": True}
 
@@ -573,7 +596,7 @@ def dispatch_paid(pos, client):
     now = int(time.time())
     with closing(pos.get_db()) as db:
         rows = db.execute("""SELECT w.* FROM wire_out_orders w JOIN orders o ON o.entity_id=w.entity_id
-            WHERE w.environment=? AND w.auto_send=1 AND w.state='ready' AND w.dispatch_after<=?
+            WHERE w.environment=? AND w.auto_send=1 AND w.recovery_hold=0 AND w.state='ready' AND w.dispatch_after<=?
             AND NOT EXISTS (SELECT 1 FROM order_removal_requests m WHERE m.entity_id=o.entity_id AND m.state='pending')
             AND (w.house_send_approval IS NOT NULL OR round(coalesce(o.total_paid,0)*100) + coalesce((SELECT sum(c.cents) FROM invoice_collections c WHERE c.entity_id=o.entity_id),0)
                 >= round(o.grand_total*100))
@@ -583,7 +606,7 @@ def dispatch_paid(pos, client):
         with closing(pos.get_rw()) as db, db:
             if order_removal.pending(db,row['entity_id']):
                 continue
-            if not db.execute("""UPDATE wire_out_orders SET dispatch_after=? WHERE id=? AND state='ready'
+            if not db.execute("""UPDATE wire_out_orders SET dispatch_after=? WHERE id=? AND state='ready' AND recovery_hold=0
                 AND dispatch_after<=? RETURNING id""", (now + 30, row["id"], now)).fetchone():
                 continue
             if not send_authorized(db, row["entity_id"]):
@@ -687,6 +710,8 @@ def list_state(row):
 
 def list_states(db, ids):
     def label(row):
+        if row['state'] == 'ready' and row['recovery_hold']:
+            return 'FSN · Paused for correction'
         if row['state'] == 'ready' and not row['last_error']:
             if house_account(db, row['entity_id']) and not house_send_approved(db, row['entity_id']):
                 return 'FSN · House Account confirmation required'
