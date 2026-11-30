@@ -50,8 +50,11 @@ async function openOrderRemoval(order, onSaved) {
     status.textContent="Recording…";
     try {
       view=await jpost(`/api/order/${order.entity_id}/removal`,body);
+      if(view.state==="already_removed") {
+        dialog.close();toast("This ticket was already removed and is retained in Accounting");await onSaved();return;
+      }
       if(view.state==="complete") {
-        dialog.close();toast("Order removed · refunds and reversal retained in Accounting");await onSaved();return;
+        dialog.close();toast("Order removed · records retained in Accounting");await onSaved();return;
       }
       if(view.state==="cancelled") {dialog.close();await onSaved();return;}
       if(dialog.isConnected)draw();
@@ -66,6 +69,9 @@ async function openOrderRemoval(order, onSaved) {
   };
   async function refresh() {
     view=await jpost(`/api/order/${order.entity_id}/removal/preview`,{});
+    if(view.state==="already_removed") {
+      dialog.close();toast("This ticket was already removed and is retained in Accounting");await onSaved();return;
+    }
     if(view.state==="complete") {dialog.close();await onSaved();return;}
     if(dialog.isConnected)draw();
   }
@@ -73,6 +79,7 @@ async function openOrderRemoval(order, onSaved) {
     const pending=view.state==="pending";
     dialog.innerHTML=`<h2 id="order-removal-title">${pending ? "Complete removal" : view.draft ? "Delete draft" : "Delete order and record refunds"} · ${esc(view.increment_id)}</h2>
       <p>${esc(view.customer_name || "Customer")} · The ticket, original payments and ledger entries stay in Accounting.</p>
+      ${view.already_cancelled ? '<p>The ticket is already canceled. Removal clears it from active orders with no additional charge reversal.</p>' : ''}
       ${removalAmounts(view)}
       ${pending ? '<p class="notice">Removal pending. Record each completed refund below, then review the updated balances and complete removal. Completed returns are saved immediately; do not issue them again.</p>' : ''}
       ${view.blockers.length ? `<div role="alert"><strong>Resolve before removal</strong><ul>${view.blockers.map(row=>`<li>${esc(row.message)}</li>`).join('')}</ul>${view.blockers.some(row=>row.action!=="wire_out") ? "<p>Use the ticket’s Accounting and payment history to review these items.</p>" : ""}${view.blockers.some(row=>row.action==="wire_out") ? '<button type="button" class="secondary" data-removal-wire>Open Wire Out</button>' : ''}</div>` : ''}
@@ -87,7 +94,7 @@ async function openOrderRemoval(order, onSaved) {
       ${!pending && !view.blockers.length ? `<form data-removal-start><label>Reason for removal <textarea name="reason" required maxlength="500"></textarea></label>
         ${activeStaff.admin ? '' : '<fieldset><legend>Administrator approval</legend><label>Username or email <input name="username" autocomplete="off" required></label><label>Password <input name="password" type="password" autocomplete="off" required></label></fieldset>'}
         <button type="submit">${view.returns.length ? "Approve removal · continue to refunds" : "Review and approve removal"}</button></form>` : ''}
-      ${pending && view.can_complete ? `<p>Confirm the balances shown above. This will reverse ${removalMoney(view.charge_cents)}, clear this order’s amount due and remove it from active orders.</p><button type="button" data-removal-complete>${view.draft ? 'Delete draft' : 'Reverse charge and delete order'}</button>` : ''}
+      ${pending && view.can_complete ? `<p>${view.already_cancelled ? 'Confirm removal of the canceled ticket from active orders.' : `Confirm the balances shown above. This will reverse ${removalMoney(view.charge_cents)}, clear this order’s amount due and remove it from active orders.`}</p><button type="button" data-removal-complete>${view.already_cancelled ? 'Remove canceled ticket' : view.draft ? 'Delete draft' : 'Reverse charge and delete order'}</button>` : ''}
       ${pending && !view.returns.some(row=>row.completed) ? '<button type="button" class="secondary" data-removal-cancel>Cancel removal · keep order</button>' : ''}
       <p role="status" data-removal-status></p><div class="bar"><button type="button" class="secondary" data-removal-refresh>Refresh status</button><button type="button" class="secondary" data-removal-close>${pending ? 'Close · resume later' : 'Keep order'}</button></div>`;
     close();
