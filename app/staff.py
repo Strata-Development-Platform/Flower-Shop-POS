@@ -455,6 +455,7 @@ ROUTES = {
     "preview_statement_email": "company_receivables", "send_statement_email": "company_receivables",
     "api_proposals": "events", "api_proposal_templates": "events", "api_create_proposal": "events",
     "api_proposal_detail": "events", "print_proposal_contract": "events",
+    "preview_proposal_email": "events", "send_proposal_email": "events",
     "proposal_image_add": "events", "proposal_image_file": "events",
     "proposal_image_update": "events", "proposal_image_remove": "events",
     "proposal_payments_list": "events", "proposal_payments_add": "event_payments",

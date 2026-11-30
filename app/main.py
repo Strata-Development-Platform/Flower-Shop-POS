@@ -3515,6 +3515,17 @@ async def api_create_proposal(request: Request):
                 if not profile:
                     return JSONResponse({"error": "Customer profile not found."}, 404)
                 profile = dict(profile)
+                if "customer_details" in body:
+                    detail = body["customer_details"]
+                    keys = ("name", "email", "phone", "street", "address2", "city", "state", "zip", "company", "country", "notes")
+                    if not isinstance(detail, dict) or set(detail) - set(keys):
+                        raise ValueError("Enter valid customer contact details.")
+                    fields = {key: p.text(detail.get(key), key.replace("_", " ").title(), 254, required=key == "name")
+                              for key in keys}
+                    if fields["email"]:
+                        smtp_relay.validate_address(fields["email"], "Customer email address")
+                    fields["street"] = "\n".join(part for part in (fields["street"], fields.pop("address2")) if part)
+                    profile = {**profile, **fields, "billing_raw": None}
             else:
                 if not isinstance(new_customer, dict):
                     raise ValueError("Enter the new customer's contact details.")
@@ -4442,6 +4453,13 @@ async def proposal_update(pid: int, request: Request):
         try:
             for f in PROPOSAL_EDITABLE & body.keys():
                 v = body[f]
+                if f == "status":
+                    try:
+                        v = int(v)
+                    except (ValueError, TypeError):
+                        raise ValueError("Choose a valid proposal status.") from None
+                    if v not in PROPOSAL_STATUS_NAMES:
+                        raise ValueError("Choose a valid proposal status.")
                 if clone and f in {"subtotal", "tax_amount", "grand_total", "total_paid_amount", "floral_markup", "supply_markup"}:
                     continue
                 if clone and f == "tax_percentage":

@@ -1991,17 +1991,83 @@ test("proposal wizard walks through type, customer and venue without losing ente
   context.document.querySelectorAll=selector=>({"[data-pn-step]":steps,"[data-pn-type]":types,"[data-pn-go]":backs})[selector]||[];
   context.jget=async()=>({templates:{event:{},wedding:{}}});
   context.proposalTermsFields=()=>""; context.proposalTermsValues=()=>({}); context.proposalDepositValue=()=>null;
-  context.bindProposalDeposit=()=>{}; context.bindAccountLookup=()=>{}; context.toast=()=>{};
+  let selectCustomer, nameChanged;
+  context.bindProposalDeposit=()=>{}; context.bindProposalCustomerLookup=(name,phone,results,select,onName)=>{selectCustomer=select;nameChanged=onName;}; context.toast=()=>{};
   context.jpost=async(url,body)=>{calls.push({url,body});return {ok:true,entity_id:42};};
   await context.renderNewProposal();
   assert.match(view.innerHTML,/General Event/);assert.match(view.innerHTML,/Wedding/);
   types[1].onclick();assert.equal(steps[1].hidden,false);assert.equal(node("#pn-role-wrap").hidden,false);
-  node("#pn-customer-mode").value="new";node("#pn-customer-mode").onchange();
+  assert.doesNotMatch(view.innerHTML,/pn-customer-mode/);
   node("#pn-customer-name").value="Sample Client";node("#pn-customer-next").onclick();assert.equal(steps[2].hidden,false);
   node("#pn-title").value="Sample Wedding";node("#pn-venue").value="Example Hall";node("#pn-venue-state").value="SC";
   node("#pn-role").value="Bride";backs[1].onclick();assert.equal(steps[1].hidden,false);node("#pn-customer-next").onclick();
   await node("#pn-save").onclick({currentTarget:node("#pn-save")});
   assert.equal(calls.length,1);assert.equal(calls[0].body.type,"wedding");assert.equal(calls[0].body.customer_role,"Bride");
   assert.equal(calls[0].body.venue.state,"SC");assert.equal(calls[0].body.new_customer.name,"Sample Client");
+  selectCustomer({customer_id:7,name:"Existing Client",street:"1 Main\nSuite 3",city:"Orangeburg",state:"SC",phone:"8035550100"});
+  assert.equal(node("#pn-customer-street").value,"1 Main");assert.equal(node("#pn-customer-state").value,"SC");
+  assert.equal(node("#pn-customer-address2").value,"Suite 3");
+  node("#pn-customer-phone").value="8035559999";
+  await node("#pn-save").onclick({currentTarget:node("#pn-save")});
+  assert.equal(calls[1].body.customer_id,7);assert.equal(calls[1].body.customer_details.phone,"8035559999");
+  assert.equal(calls[1].body.new_customer,undefined);
+  node("#pn-customer-name").value="Different Client";nameChanged();
+  await node("#pn-save").onclick({currentTarget:node("#pn-save")});
+  assert.equal(calls[2].body.new_customer.name,"Different Client");assert.equal(calls[2].body.customer_id,undefined);
   types[0].onclick();assert.equal(node("#pn-role-wrap").hidden,true);
+});
+
+test("proposal email requires recipient review and retries the same request after an interrupted send", async () => {
+  const {context} = loadApp(), nodes = new Map(), calls = [];
+  const dialog = {open:false, events:{}, showModal(){this.open=true;}, close(){this.open=false;this.events.close?.();}, addEventListener(name, fn){this.events[name]=fn;}};
+  function node(selector) {if (!nodes.has(selector)) nodes.set(selector, {value:"", textContent:"", disabled:false, validity:{valid:true}}); return nodes.get(selector);}
+  context.document.querySelector = selector => selector === "#p-email-dialog" ? dialog : node(selector);
+  context.uniquePaymentKey = () => "a".repeat(32);
+  let attempt=0;
+  context.jpost = async (url,body) => {calls.push({url,body}); if(url.endsWith("/preview")) return {rows:[{email:body.recipient_email}],digest:"verified"};
+    if(++attempt===1) throw new Error("Network interrupted"); return {sent:["proposal:7"],failed:[],uncertain:[],not_attempted:[],skipped:[]};};
+  context.bindProposalEmail(7);
+  node("#p-email").onclick();
+  assert.equal(node("#p-email-send").disabled,true);
+  node("#p-email-address").value="client@example.test";
+  await node("#p-email-review").onclick();
+  assert.equal(node("#p-email-send").disabled,false);
+  await node("#p-email-send").onclick();
+  assert.match(node("#p-email-status").textContent,/Network interrupted/);
+  await node("#p-email-send").onclick();
+  assert.equal(calls.length,3);assert.deepEqual(calls[1],calls[2]);
+  assert.match(node("#p-email-status").textContent,/accepted by the email server/);
+  assert.equal(node("#p-email-send").disabled,true);
+});
+
+test("quick proposal status saves only the status and restores the selection if saving fails", async () => {
+  const {context}=loadApp(), nodes=new Map(), calls=[];
+  function node(selector){if(!nodes.has(selector))nodes.set(selector,{value:"",disabled:false,innerHTML:"",textContent:""});return nodes.get(selector);}
+  context.document.querySelector=selector=>node(selector);
+  context.jpost=async(url,body,method)=>{calls.push({url,body,method}); if(body.status==="200")throw Error("Save failed");};
+  const proposal={status:1,status_names:{"1":"Send Estimate","102":"Proposal Sent","200":"Cancelled"}};
+  context.bindProposalStatus(7,proposal);
+  const control=node("#p-quick-status");control.value="102";
+  await control.onchange({currentTarget:control});
+  assert.equal(proposal.status,102);assert.equal(node("#pe-status").value,"102");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].body)),{status:"102"});
+  control.value="200";await control.onchange({currentTarget:control});
+  assert.equal(control.value,"102");assert.equal(proposal.status,102);assert.match(node("#p-quick-status-result").textContent,/Save failed/);
+});
+
+test("proposal customer suggestions reject stale lookups and select the clicked customer", async () => {
+  const {context}=loadApp(), requests=[], picked=[], buttons=[];
+  const name={value:""},phone={value:""},results={isConnected:true,textContent:"",replaceChildren(){buttons.length=0;},append(button){buttons.push(button);}};
+  context.setTimeout=setTimeout;context.clearTimeout=clearTimeout;context.AbortController=AbortController;context.URLSearchParams=URLSearchParams;
+  context.document.createElement=()=>({});
+  context.jget=url=>new Promise(resolve=>requests.push({url,resolve}));
+  let nameEdits=0;
+  context.bindProposalCustomerLookup(name,phone,results,p=>picked.push(p),()=>nameEdits++);
+  name.value="Sa";name.oninput();await new Promise(resolve=>setTimeout(resolve,180));
+  phone.value="803";phone.oninput();await new Promise(resolve=>setTimeout(resolve,180));
+  requests[0].resolve([{customer_id:1,name:"Stale Customer"}]);
+  requests[1].resolve([{customer_id:2,name:"Chosen Customer",phone:"8035550100"}]);
+  await new Promise(resolve=>setTimeout(resolve,0));
+  assert.equal(buttons.length,1);assert.match(buttons[0].textContent,/Chosen Customer/);
+  buttons[0].onclick();assert.equal(picked[0].customer_id,2);assert.equal(nameEdits,1);
 });

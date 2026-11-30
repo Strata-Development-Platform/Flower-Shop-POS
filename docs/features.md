@@ -48,9 +48,11 @@ In **Delivery Log** administration, set or replace a driver's private delivery c
 
 ## Events and proposals
 
-Open **Events**, link an existing customer or create the buyer, choose the layout, and enter the event date, venue, description and scope. A proposal can have ordered sections, quantities, pricing, and line descriptions. Review tax and markups before presenting the estimate. In Settings, manage the default templates and editable contract wording.
+Open **Events** and choose a general event or wedding. On the customer form, type a name or phone number and choose a matching customer, or enter a new customer's details. Changes to a selected customer's contact details apply to the proposal without changing the saved customer profile. Enter the event date, venue, description and scope. A proposal can have ordered sections, quantities, pricing, and line descriptions. Review tax and markups before presenting the estimate. In Settings, manage the default templates and editable contract wording.
 
 Use proposal attachments for reference images, captions, and client-visible selection. Use the proposal's print variants for the client contract, itemized detail, internal worksheet, and shopping list. Review which price, contact, and payment fields appear in each version. Record a deposit or later payment only after the tender is handled externally. Payment records distinguish money applied to the proposal from reference-only entries. Verify balances after adjustments.
+
+Open a proposal and choose **Email proposal** to review the customer's address, change it if needed, and preview the proposal before sending. The email contains the proposal and its matching PDF; the shop's email settings must be configured first. The status selector at the top of the proposal saves the selected progress status independently of payments. Sending an email does not change the status automatically.
 
 ## Payments and closeout
 

@@ -206,12 +206,43 @@ def prepare_document(pos, db, body, settings, relay, override):
     return [contact], messages, [kind, key, ids if kind == 'paid_invoices' else eid]
 
 
+def prepare_proposal(pos, db, body, settings, relay, override):
+    pid = body.get("proposal_id")
+    if type(pid) is not int or body.get("document") != "proposal":
+        raise ValueError("Choose a proposal to email.")
+    row = db.execute("SELECT * FROM proposals WHERE entity_id=?", (pid,)).fetchone()
+    if row is None:
+        raise ValueError("Proposal not found.")
+    contract = pos.proposal_contract(db, row)
+    profile = contract.get("customer") or {}
+    original = str(customer_email.without_placeholder(profile.get("email")) or "").strip()
+    email = override or original
+    try:
+        email = validate_recipient_email(email)
+        reason = None
+    except ValueError:
+        email, reason = None, "Enter a valid recipient email address."
+    contact = {"account_key": f"proposal:{pid}", "name": profile.get("name") or "Customer",
+               "account_email": original, "email": email, "recipient_editable": True, "reason": reason}
+    messages = []
+    if email:
+        sections, items = pos.read_proposal_items(db, pid)
+        branding = pos.read_settings(db, branding=True, location=row["location_id"] or 1)
+        images = pos.proposal_images.list_images(db, pid, client=True)
+        source = pos.proposal_contracts.render(dict(row), contract, sections, items, branding, images=images)
+        message, _ = customer_message(settings, relay, contact, "proposal")
+        print_documents.set_email_document(message, source, f"proposal-{pid}.pdf")
+        messages.append((contact, message))
+    return [contact], messages, ["proposal", pid]
+
+
 def prepare(pos, db, body, settings, relay):
     if "include_unpaid_invoices" in body and "document" in body:
         raise ValueError("Unpaid invoice copies can only be included with statements.")
     if "notice" in body and "document" in body:
         raise ValueError("Late-fee notices include an updated account statement.")
-    builder = prepare_document if "document" in body else prepare_statement
+    builder = (prepare_proposal if body.get("document") == "proposal" else
+               prepare_document if "document" in body else prepare_statement)
     override = validate_recipient_email(body["recipient_email"]) if "recipient_email" in body else None
     preview, messages, scope = builder(pos, db, body, settings, relay, override)
     signature = hmac.new(pos.SECRET, digestmod=hashlib.sha256)
@@ -307,11 +338,29 @@ def migrate(db):
 
 
 def install(pos):
+    @pos.app.post("/api/proposal/{pid}/email/preview")
+    async def preview_proposal_email(pid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await json_object(request, STANDARD_JSON_LIMIT)
+        return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id,
+                                       {**body, "document": "proposal", "proposal_id": pid}, send=False)
+
+    @pos.app.post("/api/proposal/{pid}/email/send")
+    async def send_proposal_email(pid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        body = await json_object(request, STANDARD_JSON_LIMIT)
+        return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id,
+                                       {**body, "document": "proposal", "proposal_id": pid}, send=True)
+
     @pos.app.post("/api/receivables/email/preview")
     async def preview_statement_email(request: Request):
         if denied := await pos.guard(request):
             return denied
         body = await json_object(request, STANDARD_JSON_LIMIT)
+        if body.get("document") == "proposal":
+            return JSONResponse({"error": "Use the proposal email action."}, 400)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=False)
 
     @pos.app.post("/api/receivables/email/send")
@@ -319,4 +368,6 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         body = await json_object(request, STANDARD_JSON_LIMIT)
+        if body.get("document") == "proposal":
+            return JSONResponse({"error": "Use the proposal email action."}, 400)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=True)

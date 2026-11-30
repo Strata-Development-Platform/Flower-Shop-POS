@@ -64,6 +64,40 @@ class EmailPrintPdfTest(unittest.TestCase):
             self.assertEqual(left.get_contents().get_data(), right.get_contents().get_data())
             self.assertEqual([image.data for image in left.images], [image.data for image in right.images])
 
+    def test_proposal_email_previews_and_sends_the_matching_contract_once(self):
+        pid = self.pos.post(self.owner, "/api/proposals", {"type": "wedding", "title": "Sample Wedding",
+            "new_customer": {"name": "Fictional Client", "email": "client@example.test"}})["entity_id"]
+        path = f"/api/proposal/{pid}/email"
+        first = self.pos.post(self.owner, path + "/preview", {})
+        self.assertEqual(first["rows"][0]["email"], "client@example.test")
+        scope = {"recipient_email": "alternate@example.test"}
+        preview = self.pos.post(self.owner, path + "/preview", scope)
+        self.assertEqual(preview["rows"][0]["email"], "alternate@example.test")
+        body = {**scope, "digest": preview["digest"], "request_key": "f" * 32}
+        relay = Mock()
+        with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)):
+            result = self.pos.post(self.owner, path + "/send", body)
+            self.assertEqual(result["sent"], [f"proposal:{pid}"])
+            self.assertEqual(self.pos.post(self.owner, path + "/send", body), result)
+        relay.send_message.assert_called_once()
+        message = relay.send_message.call_args.args[0]
+        self.assertEqual(str(message["To"]), "alternate@example.test")
+        _, attachment, _ = self.attachment(message)
+        html = self.owner.get(f"/print/proposal/{pid}/contract").text
+        self.assert_same_printed_pdf(print_documents.pdf_bytes(html), attachment)
+        stale = self.pos.post(self.owner, path + "/preview", scope)
+        self.assertEqual(self.owner.put(f"/api/proposal/{pid}", json={"title": "Changed proposal"}).status_code, 200)
+        self.pos.post(self.owner, path + "/send", {**scope, "digest": stale["digest"], "request_key": "e" * 32}, 409)
+        self.pos.post(self.owner, "/api/receivables/email/preview", {"document": "proposal", "proposal_id": pid}, 400)
+
+    def test_proposal_email_obeys_location_and_event_permissions(self):
+        pid = self.pos.post(self.owner, "/api/proposals", {"type": "event", "title": "Sample Event",
+            "new_customer": {"name": "Fictional Client", "email": "client@example.test"}})["entity_id"]
+        other, _, _ = self.pos.add_staff("other-event-user", [(self.pos.branch, "events")])
+        sales, _, _ = self.pos.add_staff("sales-user", [(1, "sales")])
+        self.assertEqual(other.post(f"/api/proposal/{pid}/email/preview", json={}).status_code, 403)
+        self.assertEqual(sales.post(f"/api/proposal/{pid}/email/preview", json={}).status_code, 403)
+
     def test_statement_uses_same_document_for_print_pdf_and_formatted_email(self):
         scope = {"account_keys": [self.key]}
         with patch.object(print_documents, "pdf_bytes") as render:
