@@ -99,6 +99,18 @@ class WireOutTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'City, ZIP or postal code'):
             wire_out.normalize_address({**parts,'city':'','postal':''})
 
+    def test_missing_florist_defaults_to_automatic_routing(self):
+        base = {'provider': 'fsn', 'address': self.address, 'phone': '8035550100'}
+        shipping = '10 Main Street\nColumbia, SC 29201'
+        for route in ({}, {'routing': ''}, {'routing': 'florist'}, {'routing': 'florist', 'florist_id': ''}):
+            with self.subTest(route=route):
+                result = wire_out.options(self.main.get_db, {**base, **route}, shipping)
+                self.assertEqual((result['routing'], result['florist_id']), ('auto', None))
+        selected = wire_out.options(self.main.get_db, {**base, 'routing': 'florist', 'florist_id': '221'}, shipping)
+        self.assertEqual((selected['routing'], selected['florist_id']), ('florist', '221'))
+        with self.assertRaises(ValueError):
+            wire_out.options(self.main.get_db, {**base, 'routing': 'florist', 'florist_id': 'invalid'}, shipping)
+
     def test_automatic_route_sends_once_and_tracks_provider_charge(self):
         with patch.object(fsn, "call_fsn") as vendor:
             order = self.checkout()
