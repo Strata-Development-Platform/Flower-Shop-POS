@@ -1816,6 +1816,28 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(manager.get(client_url).status_code, 404)
         self.assertNotIn(client_url, manager.get(printable + "/contract").text)
 
+    def test_proposal_creation_wedding_categories_venue_and_notes(self):
+        preparer, _, _ = self.add_staff("proposal-preparer", [(1, "events")])
+        draft = {"type": "wedding", "title": "Example wedding", "customer_role": "Bride",
+                 "new_customer": {"name": "Example Customer", "company": "Example Co", "phone": "8035550100"},
+                 "location_name": "Garden Hall", "event_date": "2027-06-12T14:30",
+                 "venue": {"address1": "1 Main St", "city": "Orangeburg", "state": "SC", "zip": "29115", "notes": "Side door"}}
+        pid = self.post(preparer, "/api/proposals", draft)["entity_id"]
+        api = f"/api/proposal/{pid}"
+        created = self.get(preparer, api)
+        self.assertEqual(created["contract"]["venue"]["state"], "SC")
+        self.assertEqual(created["contract"]["customer"]["role"], "Bride")
+        sections = self.get(preparer, api + "/sections")["sections"]
+        self.assertEqual([x["name"] for x in sections], ["Bridal Flowers", "Bridal Party", "Boutonnieres", "Corsages", "Ceremony", "Reception", "Other", "Delivery/Setup"])
+        response = preparer.put(api, json={"notes": "Client notes", "instructions": "Setup instructions", "venue": {**draft["venue"], "city": "Columbia"}})
+        self.assertEqual(response.status_code, 200, response.text)
+        updated = self.get(preparer, api)
+        self.assertEqual(updated["notes"], "Client notes")
+        self.assertEqual(updated["instructions"], "Setup instructions")
+        self.assertEqual(updated["contract"]["venue"]["city"], "Columbia")
+        event = self.post(preparer, "/api/proposals", {"type": "event", "title": "Example event", "empty_sections": True, "new_customer": {"name": "Another Customer"}})["entity_id"]
+        self.assertEqual(self.get(preparer, f"/api/proposal/{event}/sections")["sections"], [])
+
     def test_proposal_retainer_or_deposit_is_separate_from_recorded_payments(self):
         preparer, _, _ = self.add_staff("preparer", [(1, "events")])
         deposit = {"kind": "retainer", "amount": "150.25", "due_date": "2027-01-10",
