@@ -133,6 +133,7 @@ class EmailPrintPdfTest(unittest.TestCase):
         self.assertEqual(other.post(path, json={}).status_code, 403)
         self.assertEqual(designer.post(path, json={}).status_code, 403)
         self.pos.post(self.owner, "/api/receivables/email/preview", {"document": "order_invoice", "order_id": self.eid}, 400)
+        self.pos.post(self.owner, "/api/receivables/email/preview", {"document": []}, 400)
 
     def test_statement_uses_same_document_for_print_pdf_and_formatted_email(self):
         scope = {"account_keys": [self.key]}

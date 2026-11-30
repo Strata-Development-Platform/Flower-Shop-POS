@@ -406,7 +406,7 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         body = await json_object(request, STANDARD_JSON_LIMIT)
-        if body.get("document") in {"proposal", "order_invoice"}:
+        if body.get("document") in ("proposal", "order_invoice"):
             return JSONResponse({"error": "Use the relevant document email action."}, 400)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=False)
 
@@ -415,6 +415,6 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         body = await json_object(request, STANDARD_JSON_LIMIT)
-        if body.get("document") in {"proposal", "order_invoice"}:
+        if body.get("document") in ("proposal", "order_invoice"):
             return JSONResponse({"error": "Use the relevant document email action."}, 400)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=True)
