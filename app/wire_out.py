@@ -143,9 +143,11 @@ def options(get_db, body, shipping_address):
     configured = next((p for p in providers(get_db) if p["id"] == body.get("provider")), None)
     if not configured:
         raise ValueError("Choose an enabled Wire-Out provider.")
-    route = body.get("routing")
+    route = body.get("routing") or "auto"
     if route not in ("auto", "florist"):
         raise ValueError("Choose automatic routing or select a florist.")
+    if route == "florist" and not body.get("florist_id"):
+        route = "auto"
     florist_id = fsn_orders.api_id(body.get("florist_id")) if route == "florist" else None
     if route == "florist" and not florist_id:
         raise ValueError("Select a florist from the recipient address search.")
