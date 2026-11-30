@@ -346,58 +346,56 @@ async function drawProposals() {
 }
 async function renderNewProposal() {
   const {templates} = await jget("/api/proposal-templates");
-  const fields = [["name", "Customer name"], ["email", "Email"], ["phone", "Phone"],
-    ["street", "Street address"], ["city", "City"], ["state", "State"], ["zip", "ZIP"]];
-  let customer = null;
+  const fields = [["name", "Customer name"], ["company", "Company"], ["email", "Email"], ["phone", "Phone"],
+    ["street", "Street address"], ["address2", "Address 2"], ["city", "City"], ["state", "State"], ["zip", "ZIP"], ["country", "Country"], ["notes", "Customer notes"]];
+  const venueFields = [["address1", "Address 1"], ["address2", "Address 2"], ["city", "City"], ["state", "State"], ["zip", "ZIP"], ["phone", "Phone"]];
+  let customer = null, proposalType = "event";
   $("#view").innerHTML = `<div class="bar"><button id="pn-back">‹ Proposals</button><h2>New proposal</h2></div>
-    <section><h3>Customer</h3><div class="bar"><label>Customer record <select id="pn-customer-mode">
+    <section data-pn-step="type"><h3>What kind of proposal?</h3><div class="bar">
+      <button type="button" data-pn-type="event">General Event</button><button type="button" data-pn-type="wedding">Wedding</button></div></section>
+    <section data-pn-step="customer" hidden><h3>Customer information</h3><div class="bar"><label>Customer record <select id="pn-customer-mode">
       <option value="existing">Existing customer</option><option value="new">Add a new customer</option></select></label></div>
       <div id="pn-existing"><div class="bar"><label>Find customer <input id="pn-search" type="search"></label></div>
         <div id="pn-results"></div><pre id="pn-picked" class="sub"></pre></div>
-      <div id="pn-new-customer" hidden><div class="bar">${fields.map(([key, label]) => `<label>${label} <input id="pn-customer-${key}"></label>`).join("")}</div></div></section>
-    <section><h3>Event</h3><div class="bar"><label>Proposal title <input id="pn-title" maxlength="160"></label>
-      <label>Event type <select id="pn-type">${proposalTemplateOptions(templates, "event")}</select></label>
-      <a class="btn secondary" id="pn-preview" href="/print/proposal-template/event" target="_blank" rel="noopener">Preview print layout</a></div>
-      <div class="bar"><label>Event date and time <input type="datetime-local" id="pn-date"></label>
-        <label>Venue <input id="pn-venue" maxlength="240"></label></div>
-      <div class="bar"><label for="pn-details">Event details on contract</label><textarea id="pn-details" style="flex:1" rows="3" maxlength="4000"></textarea></div>
-      <h3>Contract terms</h3><div id="pn-terms-fields"></div>
-      ${proposalDepositFields("pn")}
-      <div class="bar"><button id="pn-save">Create proposal</button></div></section>`;
+      <div id="pn-new-customer" hidden><div class="bar">${fields.map(([key, label]) => `<label>${label} <input id="pn-customer-${key}"></label>`).join("")}</div></div>
+      <label id="pn-role-wrap" hidden>Wedding role <select id="pn-role"><option value="">Not specified</option><option>Bride</option><option>Groom</option><option>Other</option></select></label>
+      <div class="bar"><button type="button" data-pn-go="type">Back</button><button type="button" id="pn-customer-next">Next: Venue</button></div></section>
+    <section data-pn-step="venue" hidden><h3>Venue information</h3><div class="bar"><label>Proposal title <input id="pn-title" maxlength="160"></label>
+      <label>Venue name <input id="pn-venue" maxlength="240"></label><label>Event date and time <input type="datetime-local" id="pn-date"></label></div>
+      <div class="bar">${venueFields.map(([key,label]) => `<label>${label} <input id="pn-venue-${key}"></label>`).join("")}</div>
+      <label>Venue notes <textarea id="pn-venue-notes" rows="3" maxlength="4000"></textarea></label>
+      <details><summary>Contract terms and deposit</summary><div id="pn-terms-fields"></div>${proposalDepositFields("pn")}</details>
+      <div class="bar"><button type="button" data-pn-go="customer">Back</button><button type="button" id="pn-save">Create proposal</button></div></section>`;
+  const step = name => { document.querySelectorAll("[data-pn-step]").forEach(el => {el.hidden = el.dataset.pnStep !== name;}); };
   $("#pn-back").onclick = renderProposals;
+  document.querySelectorAll("[data-pn-go]").forEach(b => b.onclick = () => step(b.dataset.pnGo));
+  document.querySelectorAll("[data-pn-type]").forEach(b => b.onclick = () => { proposalType = b.dataset.pnType;
+    $("#pn-terms-fields").innerHTML = proposalTermsFields("pn", templates[proposalType]); $("#pn-role-wrap").hidden = proposalType !== "wedding"; step("customer"); });
   bindProposalDeposit("pn");
   const mode = $("#pn-customer-mode");
-  mode.onchange = () => {
-    $("#pn-existing").hidden = mode.value === "new";
-    $("#pn-new-customer").hidden = mode.value !== "new";
-  };
+  mode.onchange = () => { $("#pn-existing").hidden = mode.value === "new"; $("#pn-new-customer").hidden = mode.value !== "new"; };
   bindAccountLookup($("#pn-search"), $("#pn-results"), profile => {
-    customer = profile;
-    $("#pn-picked").textContent = [profile.name, profile.email, profile.phone, profile.street,
+    customer = profile; $("#pn-picked").textContent = [profile.name, profile.email, profile.phone, profile.street,
       [profile.city, profile.state, profile.zip].filter(Boolean).join(" ")].filter(Boolean).join("\n");
     $("#pn-results").replaceChildren();
   });
-  const type = $("#pn-type");
-  const setTerms = () => {
-    const template = templates[type.value];
-    $("#pn-terms-fields").innerHTML = proposalTermsFields("pn", template);
-    $("#pn-preview").href = "/print/proposal-template/" + encodeURIComponent(template.layout);
+  $("#pn-customer-next").onclick = () => {
+    if (mode.value === "existing" && !customer) {toast("Select a customer.", false); return;}
+    if (mode.value === "new" && !$("#pn-customer-name").value.trim()) {toast("Enter the customer name.", false); return;}
+    step("venue");
   };
-  type.onchange = setTerms;
-  setTerms();
   $("#pn-save").onclick = async event => {
     const button = event.currentTarget;
-    if (mode.value === "existing" && !customer) { toast("Select a customer.", false); return; }
-    const customerFields = mode.value === "new" ? {new_customer: Object.fromEntries(fields.map(([key]) => [key, $(`#pn-customer-${key}`).value]))}
-      : {customer_id: customer.customer_id};
+    const customerFields = mode.value === "new" ? {new_customer: Object.fromEntries(fields.map(([key]) => [key, $(`#pn-customer-${key}`).value]))} : {customer_id: customer.customer_id};
+    const venue = Object.fromEntries(venueFields.map(([key]) => [key, $(`#pn-venue-${key}`).value])); venue.notes = $("#pn-venue-notes").value;
     button.disabled = true;
     try {
-      const result = await jpost("/api/proposals", {title: $("#pn-title").value, type: type.value,
-        location_name: $("#pn-venue").value, event_date: $("#pn-date").value, instructions: $("#pn-details").value,
+      const result = await jpost("/api/proposals", {title: $("#pn-title").value, type: proposalType,
+        location_name: $("#pn-venue").value, event_date: $("#pn-date").value, venue,
+        customer_role: proposalType === "wedding" ? $("#pn-role").value : "", empty_sections: true,
         ...customerFields, ...proposalTermsValues("pn"), deposit: proposalDepositValue("pn")});
       if (!result.ok) throw new Error("Sign in again to create a proposal.");
-      toast("Proposal created");
-      if (button.isConnected) await openProposal(result.entity_id);
+      toast("Proposal created"); if (button.isConnected) await openProposal(result.entity_id);
     } catch (err) { toast(err.message, false); }
     finally { button.disabled = false; }
   };
@@ -410,6 +408,7 @@ async function openProposal(pid, initialPanel = "design") {
   if (p.error) { $("#view").innerHTML = `<p class="err">${esc(p.error)}</p>`; return; }
   const contract = p.contract || {};
   const customer = contract.customer || {};
+  const venue = contract.venue || {};
   const local = p.source === "clone";
   $("#view").innerHTML = `
     <div class="bar"><button id="p-back" class="secondary">‹ Proposals</button></div>
@@ -437,6 +436,8 @@ async function openProposal(pid, initialPanel = "design") {
       <div class="bar"><label>labor <input id="pe-labor" type="number" step="0.01" value="${esc(p.labor)}"></label>
         ${local ? "" : `<label>floral markup <input id="pe-fmarkup" type="number" step="0.01" value="${esc(p.floral_markup)}"></label>
         <label>supply markup <input id="pe-smarkup" type="number" step="0.01" value="${esc(p.supply_markup)}"></label>`}</div>
+      <div class="bar">${[["address1","Venue address 1"],["address2","Venue address 2"],["city","Venue city"],["state","Venue state"],["zip","Venue ZIP"],["phone","Venue phone"]].map(([key,label]) => `<label>${label} <input id="pe-venue-${key}" value="${esc(venue[key] || "")}"></label>`).join("")}</div>
+      <label>Venue notes <textarea id="pe-venue-notes" maxlength="4000">${esc(venue.notes || "")}</textarea></label>
       <div class="bar"><label>notes <textarea id="pe-notes" style="flex:1">${esc(p.notes || "")}</textarea></label></div>
       <div class="bar"><label>Shopping list (one flower or supply per line)
         <textarea id="pe-shopping-list" maxlength="8000" rows="4">${esc(contract.shopping_list || "")}</textarea></label></div>
@@ -444,6 +445,14 @@ async function openProposal(pid, initialPanel = "design") {
       ${proposalTermsFields("pe", contract)}
       ${proposalDepositFields("pe", contract.deposit)}
       <div class="bar"><button id="pe-save" class="big">SAVE</button><span class="sub">audit-logged</span></div></section>
+    <section class="panel proposal-overview"><div class="bar"><div><h3>Customer information</h3>
+      <pre>${esc([customer.name, customer.role, customer.company, customer.phone, customer.email, customer.address, customer.notes].filter(Boolean).join("\n") || "—")}</pre></div>
+      <div><h3>Location &amp; date</h3><pre>${esc([p.location_name, venue.address1, venue.address2,
+        [venue.city, venue.state, venue.zip].filter(Boolean).join(" "), venue.phone,
+        p.event_date ? dateTimeLabel(p.event_date) : ""].filter(Boolean).join("\n") || "—")}</pre></div></div>
+      <div class="bar"><label>Notes <textarea id="p-overview-notes" rows="3" maxlength="4000">${esc(p.notes || "")}</textarea></label>
+      <label>Special instructions <textarea id="p-overview-instructions" rows="3" maxlength="4000">${esc(p.instructions || "")}</textarea></label></div>
+      <button type="button" id="p-overview-save">Save notes and instructions</button></section>
     <div class="event-detail-tabs" aria-label="Proposal details">${[["design", "Design"], ["images", "Images"], ["payments", "Payments"], ["schedule", "Schedule"], ["notes", "Client notes"]]
       .map(([id, label]) => `<button type="button" class="secondary" data-proposal-panel="${id}" aria-pressed="false">${label}</button>`).join("")}</div>
     <div class="event-layout"><div>
@@ -483,6 +492,15 @@ async function openProposal(pid, initialPanel = "design") {
   bindProposalDeposit("pe");
   $("#p-back").textContent = "‹ " + (["pipeline","event-calendar"].includes(tab) ? WORKSPACES[tab][2] : "Proposals");
   $("#p-back").onclick = () => show(["pipeline","event-calendar"].includes(tab) ? tab : "proposals");
+  $("#p-overview-save").onclick = async event => {
+    event.currentTarget.disabled = true;
+    try {
+      const notes = $("#p-overview-notes").value, instructions = $("#p-overview-instructions").value;
+      await jpost(`/api/proposal/${pid}`, {notes, instructions}, "PUT");
+      $("#pe-notes").value = notes; $("#pe-instructions").value = instructions; toast("Notes saved");
+    }
+    catch (err) {toast(err.message, false);} finally {event.currentTarget.disabled = false;}
+  };
   $("#p-edit").onclick = () => {
     const f = $("#p-editform");
     f.style.display = f.style.display === "none" ? "block" : "none";
@@ -495,6 +513,7 @@ async function openProposal(pid, initialPanel = "design") {
                   tax_percentage: $("#pe-taxpct").value, labor: $("#pe-labor").value,
                   floral_markup: $("#pe-fmarkup")?.value, supply_markup: $("#pe-smarkup")?.value,
                   notes: $("#pe-notes").value, instructions: $("#pe-instructions").value,
+                  venue: Object.fromEntries(["address1", "address2", "city", "state", "zip", "phone", "notes"].map(key => [key, $(`#pe-venue-${key}`).value])),
                   shopping_list: $("#pe-shopping-list").value, ...proposalTermsValues("pe"), deposit: proposalDepositValue("pe")};
     try { const r = await jpost("/api/proposal/" + pid, body, "PUT");
       if (!r.ok) throw new Error("Sign in again to save the proposal.");
@@ -502,7 +521,7 @@ async function openProposal(pid, initialPanel = "design") {
       openProposal(pid);
     } catch (err) { toast(err.message, false); }
   };
-  const [proposalPaymentRows] = await Promise.all([renderProposalPayments(pid, p.grand_total, p.total_paid_amount, contract.deposit), renderProposalSections(pid, local)]);
+  const [proposalPaymentRows] = await Promise.all([renderProposalPayments(pid, p.grand_total, p.total_paid_amount, contract.deposit), renderProposalSections(pid, local, p.type)]);
   const paymentButton = $("#p-pay-add");
   if (!paymentButton) return;
   bindCheckNumber($("#pp-method"), $("#pp-check-number"));
@@ -655,7 +674,7 @@ async function renderProposalPayments(pid, grand, recordedTotal, deposit) {
     <div class="sub">Payments applied ${money(paid / 100)} · Balance ${grand == null ? "Unknown" : money((Math.round(Number(grand) * 100) - paid) / 100)}</div>`;
   return d.rows || [];
 }
-async function renderProposalSections(pid, local) {
+async function renderProposalSections(pid, local, proposalType) {
   const d = await jget(`/api/proposal/${pid}/sections`).catch(() => ({sections: [], items: []}));
   const sections = d.sections || [];
   const items = d.items || [];
@@ -664,6 +683,13 @@ async function renderProposalSections(pid, local) {
     const k = it.section_id || 0;
     (bySec[k] = bySec[k] || []).push(it);
   }
+  const weddingChoices = {"Bridal Flowers": ["Bouquet", "Headpiece", "Bouquet to Throw", "Other"],
+    "Bridal Party": ["Bridesmaids", "Flower Girl", "Headpieces", "Bride's Bouquet", "Maid of Honor Bouquet", "Other"],
+    "Boutonnieres": ["Groom", "Best Man", "Groomsmen", "Fathers", "Grandfathers", "Other"],
+    "Corsages": ["Mother of the Bride", "Mother of the Groom", "Grandmothers", "Other"],
+    "Ceremony": ["Main Altar", "Aisle Runner", "Other", "Rental"],
+    "Reception": ["Centerpieces", "Cake - Top", "Cake - Middle", "Cake - Base", "Other", "Cake Flowers", "Toss Bouquet"],
+    "Other": ["Other"], "Delivery/Setup": ["Delivery", "Setup", "Other"]};
   let html = "";
   for (const s of sections) {
     const list = bySec[s.id] || [];
@@ -672,7 +698,8 @@ async function renderProposalSections(pid, local) {
       <tbody>${list.map(it => `<tr>
         <td>${esc(it.name)}${it.description ? `<div class="sub">${esc(it.description)}</div>` : ""}</td><td class="num">${it.qty}</td><td class="num">${money(it.price)}</td><td class="num">${money(it.row_total)}</td>
         <td class="act"><button class="mini pi-edit" data-iid="${it.id}">Edit</button> <button class="mini pi-del" data-iid="${it.id}">✕</button></td></tr>`).join("")}</tbody></table>
-      <div class="bar"><input class="pi-name" data-sec="${s.id}" placeholder="item name *" style="flex:1">
+      <div class="bar"><input class="pi-name" data-sec="${s.id}" list="proposal-choices-${s.id}" placeholder="Item name *" style="flex:1">
+        <datalist id="proposal-choices-${s.id}">${(proposalType === "wedding" ? (weddingChoices[s.name] || []) : []).map(choice => `<option value="${esc(choice)}"></option>`).join("")}</datalist>
         <input class="pi-description" data-sec="${s.id}" aria-label="Item description" placeholder="Description or design notes" maxlength="4000">
         <input class="pi-qty" data-sec="${s.id}" type="number" step="1" placeholder="qty">
         <input class="pi-price" data-sec="${s.id}" type="number" step="0.01" placeholder="price">
@@ -688,7 +715,7 @@ async function renderProposalSections(pid, local) {
     ${local ? '<p class="sub">Use the quoted unit price for each item.</p>' : '<p class="sub">The imported proposal total is shown separately from the item list.</p>'}
     <div class="bar"><label>Section name <input id="p-section-name" maxlength="80"></label><button id="p-section-add">Add section</button></div>` + html;
   $("#p-section-add").onclick = async () => {
-    try { await jpost(`/api/proposal/${pid}/sections`, {name: $("#p-section-name").value}); await renderProposalSections(pid, local); }
+    try { await jpost(`/api/proposal/${pid}/sections`, {name: $("#p-section-name").value}); await renderProposalSections(pid, local, proposalType); }
     catch (err) { toast(err.message, false); }
   };
   $("#p-sections").querySelectorAll(".pi-edit").forEach(button => button.onclick = () => {

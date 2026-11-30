@@ -3491,6 +3491,11 @@ async def api_create_proposal(request: Request):
             title = p.text(body.get("title"), "Proposal title", 160, required=True)
             venue = p.text(body.get("location_name"), "Event venue", 240)
             details = p.text(body.get("instructions"), "Event details", 4000)
+            notes = p.text(body.get("notes"), "Notes", 4000)
+            venue_details = p.venue_details(body.get("venue", {}))
+            customer_role = p.text(body.get("customer_role"), "Customer role", 80)
+            if body.get("empty_sections", False) not in (True, False):
+                raise ValueError("Invalid category preference.")
             date = p.date_value(body.get("event_date"))
             terms = p.contract_terms(body, template)
             if "deposit" in body:
@@ -3514,7 +3519,9 @@ async def api_create_proposal(request: Request):
                 if not isinstance(new_customer, dict):
                     raise ValueError("Enter the new customer's contact details.")
                 profile = {key: p.text(new_customer.get(key), key.replace("_", " ").title(), 254, required=key == "name")
-                           for key in ("name", "email", "phone", "street", "city", "state", "zip")}
+                           for key in ("name", "email", "phone", "street", "city", "state", "zip", "company", "country", "address2", "notes")}
+                if profile["address2"]:
+                    profile["street"] = "\n".join(part for part in (profile["street"], profile["address2"]) if part)
                 if profile["email"]:
                     smtp_relay.validate_address(profile["email"], "Customer email address")
                 cid = create_customer_record(con, profile)
@@ -3523,16 +3530,19 @@ async def api_create_proposal(request: Request):
             return JSONResponse({"error": str(exc)}, 400)
         con.execute(p.SCHEMA.read_text())
         pid = con.execute("SELECT MIN(0,COALESCE(MIN(entity_id),0))-1 FROM proposals").fetchone()[0]
-        con.execute("""INSERT INTO proposals (entity_id,type,status,payment_status,title,instructions,tax_percentage,
+        con.execute("""INSERT INTO proposals (entity_id,type,status,payment_status,title,instructions,notes,tax_percentage,
                        labor,floral_markup,supply_markup,subtotal,tax_amount,grand_total,total_paid_amount,
                        base_currency_code,primary_customer_id,location_name,event_date,person_firstname,person_lastname,
-                       source,captured_at,location_id) VALUES (?,?,0,0,?,?,?,0,1,1,0,0,0,0,'USD',?,?,?,?,?,'clone',?,?)""",
-                    (pid, event_type, title, details, float(rate), cid, venue, date, name[0] if name else "",
+                       source,captured_at,location_id) VALUES (?,?,0,0,?,?,?,?,0,1,1,0,0,0,0,'USD',?,?,?,?,?,'clone',?,?)""",
+                    (pid, event_type, title, details, notes, float(rate), cid, venue, date, name[0] if name else "",
                      name[1] if len(name) > 1 else "", now_iso(), branch_id()))
-        p.save_contract(con, pid, {**template, **terms, "customer": proposal_customer(profile)})
+        p.save_contract(con, pid, {**template, **terms, "customer": {**proposal_customer(profile), "role": customer_role, "notes": profile.get("notes", "")}, "venue": venue_details})
         db_schema.ensure_proposal_items(con)
-        con.execute("INSERT INTO proposal_sections(proposal_id,name,sort,source,created_at) VALUES (?,?,1,'clone',?)",
-                    (pid, template["section"], now_iso()))
+        sections = (["Bridal Flowers", "Bridal Party", "Boutonnieres", "Corsages", "Ceremony", "Reception", "Other", "Delivery/Setup"]
+                    if event_type == "wedding" else ([] if body.get("empty_sections") else [template["section"]]))
+        for index, section in enumerate(sections, 1):
+            con.execute("INSERT INTO proposal_sections(proposal_id,name,sort,source,created_at) VALUES (?,?,?,'clone',?)",
+                        (pid, section, index, now_iso()))
         audit(con, "proposals", pid, "create", None, title)
         audit(con, "customers", cid, "proposal", None, pid)
         con.commit()
@@ -4456,6 +4466,8 @@ async def proposal_update(pid: int, request: Request):
                 terms = proposal_contracts.contract_terms(body, contract)
                 if "deposit" in body:
                     terms["deposit"] = proposal_contracts.deposit_terms(body["deposit"])
+                if "venue" in body:
+                    terms["venue"] = proposal_contracts.venue_details(body["venue"])
                 if "shopping_list" in body:
                     terms["shopping_list"] = proposal_contracts.text(body["shopping_list"], "Shopping list", 8000)
                 changed = {key: value for key, value in terms.items() if value != contract.get(key)}

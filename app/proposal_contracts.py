@@ -28,7 +28,7 @@ DEFAULTS = {
     "dinner": ("Dinner", "dinner", "Dinner Floral Proposal", "Table arrangements"),
     "corporate": ("Corporate", "corporate", "Corporate Event Floral Agreement", "Event services"),
 }
-CONTRACT_FIELDS = {"terms", "cancellation_fee", "cancellation_notice_days", "shopping_list", "deposit"}
+CONTRACT_FIELDS = {"terms", "cancellation_fee", "cancellation_notice_days", "shopping_list", "deposit", "venue"}
 DEPOSIT_LABELS = {"retainer": "Retainer", "deposit": "Deposit"}
 
 
@@ -86,6 +86,15 @@ def deposit_terms(value):
     return {"kind": value["kind"], "amount_cents": int(amount * 100), "due_date": due or None,
             "conditions": text(value.get("conditions"), f"{label} conditions", 8000),
             "apply_to_total": apply_to_total}
+
+
+
+def venue_details(value):
+    if not isinstance(value, dict):
+        raise ValueError("Enter valid venue information.")
+    limits = {"address1": 240, "address2": 240, "city": 120, "state": 80, "zip": 20,
+              "phone": 60, "notes": 4000}
+    return {key: text(value.get(key), "Venue " + key, limit) for key, limit in limits.items()}
 
 
 def validate_template(body):
