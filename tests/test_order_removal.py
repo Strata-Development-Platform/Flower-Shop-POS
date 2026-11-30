@@ -92,6 +92,58 @@ class OrderRemovalTest(unittest.TestCase):
         report=self.pos.get(self.owner,'/api/reports/payment-types')
         self.assertTrue(any(row['activity']=='House Account credit — order reversal' for row in report['rows']))
 
+    def test_canceled_house_ticket_can_be_removed_without_reversing_a_charge_twice(self):
+        eid=self.order(payment_method='house_account',charge_to_house_account=True)
+        customer_id=self.pos.get(self.owner,f'/api/order/{eid}')['customer_id']
+        other=self.order(customer_id=customer_id,new_customer=None,payment_method='house_account',
+                         charge_to_house_account=True,items=[{'name':'Other flowers','price':'20'}])
+        with closing(self.main.get_rw()) as db,db:
+            db.execute("UPDATE orders SET detail_status='Cancelled' WHERE entity_id=?",(eid,))
+        view=self.preview(eid)
+        self.assertEqual(view['blockers'],[])
+        self.assertTrue(view['already_cancelled'])
+        self.assertEqual((view['charge_cents'],view['due_cleared_cents'],view['account_after_cents']),(0,0,2000))
+        result=self.finish(eid,self.start(eid,view))
+        self.assertEqual(self.preview(eid)['workflow_key'],result['workflow_key'])
+        self.assertTrue(self.pos.get(self.owner,f'/api/order/{eid}')['removed'])
+        with closing(self.main.get_db()) as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM order_reversals WHERE entity_id=?',(eid,)).fetchone())
+            report=receivables.Receivables(db,financials.OrderLedger(db))
+            self.assertEqual(report.ledger.entries[eid]['kind'],'Cancelled')
+            self.assertEqual(report.invoice(other)['open_balance'],2000)
+
+    def test_canceled_paid_ticket_requires_recorded_return_and_only_returns_it_once(self):
+        eid=self.order(payment={'method':'cash','amount':'100'})
+        with closing(self.main.get_rw()) as db,db:
+            db.execute("UPDATE orders SET detail_status='Cancelled' WHERE entity_id=?",(eid,))
+        view=self.preview(eid)
+        self.assertEqual(view['blockers'],[])
+        self.assertEqual((view['charge_cents'],view['refund_cents']),(0,10000))
+        pending=self.start(eid,view)
+        self.action(eid,{'action':'complete','request_key':pending['workflow_key'],'digest':pending['digest']},409)
+        self.finish(eid,pending)
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute('SELECT cents FROM checkout_refunds').fetchone()[0],10000)
+            self.assertIsNone(db.execute('SELECT 1 FROM order_reversals WHERE entity_id=?',(eid,)).fetchone())
+
+    def test_canceled_ticket_with_header_only_payment_still_requires_tender_evidence(self):
+        eid=self.order()
+        with closing(self.main.get_rw()) as db,db:
+            db.execute("UPDATE orders SET detail_status='Cancelled',total_paid=100 WHERE entity_id=?",(eid,))
+        self.assertIn('no original tender',self.preview(eid)['blockers'][0]['message'])
+
+    def test_legacy_removed_ticket_returns_success_without_posting_again(self):
+        eid=self.order()
+        with closing(self.main.get_rw()) as db,db:
+            actor=db.execute("SELECT id FROM staff_accounts WHERE company_role='owner'").fetchone()[0]
+            db.execute("UPDATE orders SET detail_status='Cancelled' WHERE entity_id=?",(eid,))
+            db.execute('INSERT INTO refunded_order_removals VALUES (?,?,?)',(eid,self.main.now_iso(),actor))
+        self.assertEqual(self.preview(eid)['state'],'already_removed')
+        retry=self.action(eid,{'action':'start','request_key':'legacy-removal-retry'})
+        self.assertEqual(retry['state'],'already_removed')
+        with closing(self.main.get_db()) as db:
+            self.assertIsNone(db.execute('SELECT 1 FROM order_reversals WHERE entity_id=?',(eid,)).fetchone())
+
     def test_card_refund_requires_reference_and_is_durable_before_finalization(self):
         eid=self.order(payment={'method':'credit_card','amount':'100'},payment_method='credit_card')
         pending=self.start(eid);row=pending['returns'][0]
