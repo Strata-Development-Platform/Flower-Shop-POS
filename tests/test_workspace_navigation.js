@@ -1981,3 +1981,27 @@ test("legacy collection navigation opens the due home but account shortcuts and 
   await context.show('collections');
   assert.deepEqual(opened,['due','payment','payment']);
 });
+
+test("proposal wizard walks through type, customer and venue without losing entered information", async () => {
+  const {context,view}=loadApp(), nodes=new Map(), calls=[], steps=["type","customer","venue"].map(name=>({dataset:{pnStep:name},hidden:name!=="type"}));
+  const types=["event","wedding"].map(name=>({dataset:{pnType:name}}));
+  const backs=["type","customer"].map(name=>({dataset:{pnGo:name}}));
+  function node(selector) {if(!nodes.has(selector)) nodes.set(selector,{value:"",hidden:false,disabled:false,isConnected:false,replaceChildren(){}});return nodes.get(selector);}
+  context.document.querySelector=selector=>selector==="#view"?view:node(selector);
+  context.document.querySelectorAll=selector=>({"[data-pn-step]":steps,"[data-pn-type]":types,"[data-pn-go]":backs})[selector]||[];
+  context.jget=async()=>({templates:{event:{},wedding:{}}});
+  context.proposalTermsFields=()=>""; context.proposalTermsValues=()=>({}); context.proposalDepositValue=()=>null;
+  context.bindProposalDeposit=()=>{}; context.bindAccountLookup=()=>{}; context.toast=()=>{};
+  context.jpost=async(url,body)=>{calls.push({url,body});return {ok:true,entity_id:42};};
+  await context.renderNewProposal();
+  assert.match(view.innerHTML,/General Event/);assert.match(view.innerHTML,/Wedding/);
+  types[1].onclick();assert.equal(steps[1].hidden,false);assert.equal(node("#pn-role-wrap").hidden,false);
+  node("#pn-customer-mode").value="new";node("#pn-customer-mode").onchange();
+  node("#pn-customer-name").value="Sample Client";node("#pn-customer-next").onclick();assert.equal(steps[2].hidden,false);
+  node("#pn-title").value="Sample Wedding";node("#pn-venue").value="Example Hall";node("#pn-venue-state").value="SC";
+  node("#pn-role").value="Bride";backs[1].onclick();assert.equal(steps[1].hidden,false);node("#pn-customer-next").onclick();
+  await node("#pn-save").onclick({currentTarget:node("#pn-save")});
+  assert.equal(calls.length,1);assert.equal(calls[0].body.type,"wedding");assert.equal(calls[0].body.customer_role,"Bride");
+  assert.equal(calls[0].body.venue.state,"SC");assert.equal(calls[0].body.new_customer.name,"Sample Client");
+  types[0].onclick();assert.equal(node("#pn-role-wrap").hidden,true);
+});
