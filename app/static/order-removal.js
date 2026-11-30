@@ -27,8 +27,19 @@ async function openOrderRemoval(order, onSaved) {
   dialog.setAttribute("aria-labelledby", "order-removal-title");
   dialog.innerHTML = '<h2 id="order-removal-title">Delete order</h2><p role="status">Loading refund and balance preview…</p><button type="button" data-removal-close>Keep order</button>';
   document.body.append(dialog); dialog.showModal();
-  dialog.addEventListener("close", ()=>{dialog.remove();opener?.focus();if(view?.state==='pending')void onSaved();}, {once:true});
-  let view, busy=false, startRequest=null;
+  let view, busy=false, startRequest=null, openWireOut=false;
+  dialog.addEventListener("close", async () => {
+    dialog.remove();
+    if (!openWireOut) opener?.focus();
+    if (view?.state === "pending") await onSaved();
+    if (!openWireOut) return;
+    const panel = document.getElementById("order-wire-out");
+    const verification = panel?.querySelector("[data-wire-recover]")?.closest("details");
+    if (verification) verification.open = true;
+    const target = verification?.querySelector("summary") || panel?.querySelector("[data-wire-refresh]") || panel;
+    if (target === panel && panel) panel.tabIndex = -1;
+    (target || opener)?.focus();
+  }, {once:true});
   const close = () => {dialog.querySelector('[data-removal-close]').onclick=()=>dialog.close();};
   close();
   const call = async body => {
@@ -64,7 +75,7 @@ async function openOrderRemoval(order, onSaved) {
       <p>${esc(view.customer_name || "Customer")} · The ticket, original payments and ledger entries stay in Accounting.</p>
       ${removalAmounts(view)}
       ${pending ? '<p class="notice">Removal pending. Record each completed refund below, then review the updated balances and complete removal. Completed returns are saved immediately; do not issue them again.</p>' : ''}
-      ${view.blockers.length ? `<div role="alert"><strong>Resolve before removal</strong><ul>${view.blockers.map(row=>`<li>${esc(row.message)}</li>`).join('')}</ul><p>Use the ticket’s Accounting and payment history to review these items.</p></div>` : ''}
+      ${view.blockers.length ? `<div role="alert"><strong>Resolve before removal</strong><ul>${view.blockers.map(row=>`<li>${esc(row.message)}</li>`).join('')}</ul>${view.blockers.some(row=>row.action!=="wire_out") ? "<p>Use the ticket’s Accounting and payment history to review these items.</p>" : ""}${view.blockers.some(row=>row.action==="wire_out") ? '<button type="button" class="secondary" data-removal-wire>Open Wire Out</button>' : ''}</div>` : ''}
       ${!view.returns.length ? '<p>No payment received. No money refund will be recorded.</p>' : ''}
       <div class="removal-returns">${view.returns.map((row,index)=>`<section class="panel"><h3>${row.restore_credit ? "Restore store credit" : "Refund · " + esc(row.label)} · ${removalMoney(row.cents)}</h3>
         <p>Original payment ${esc(row.payment_id)} · Received ${removalMoney(row.received_cents)} · Previously refunded ${removalMoney(row.received_cents-row.cents)}${row.check_number ? " · Check # " + esc(row.check_number) : ""}</p>
@@ -80,6 +91,8 @@ async function openOrderRemoval(order, onSaved) {
       ${pending && !view.returns.some(row=>row.completed) ? '<button type="button" class="secondary" data-removal-cancel>Cancel removal · keep order</button>' : ''}
       <p role="status" data-removal-status></p><div class="bar"><button type="button" class="secondary" data-removal-refresh>Refresh status</button><button type="button" class="secondary" data-removal-close>${pending ? 'Close · resume later' : 'Keep order'}</button></div>`;
     close();
+    const wire = dialog.querySelector("[data-removal-wire]");
+    if (wire) wire.onclick = () => { openWireOut = true; dialog.close(); };
     dialog.querySelector('[data-removal-refresh]').onclick=()=>refresh().catch(error=>{dialog.querySelector('[data-removal-status]').textContent=error.message;});
     const start=dialog.querySelector('[data-removal-start]');
     if(start)start.onsubmit=event=>{
