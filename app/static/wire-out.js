@@ -237,7 +237,7 @@ function wireOutOrderPanel(order) {
     ${draft.last_error ? `<p class="err">${esc(draft.last_error)}</p>` : ""}
     ${canOperate && draft.state === "ready" ? `
       ${draft.send_enabled ? "" : '<p class="sub">Live Wire-Out can be enabled in Wire Service settings after Development testing.</p>'}
-      ${held ? '<p class="notice">FSN was checked and the earlier send was marked not received. This order is paused: correct the routing, then review and send it when ready. It will not send automatically.</p>' : house ? `<p class="notice">${draft.house_send_approved ? 'The House Account charge and Wire-Out send were confirmed. This order is queued to send through FSN; no further send action is required. The customer’s account remains due.' : 'This House Account Wire-Out has not been confirmed for sending. Use the ticket’s payment action to confirm the account charge and send, or return to editing. No customer payment is required.'}</p>` : draft.auto_send ? '<p class="notice">This order sends to FSN automatically after full payment.</p>' : ""}
+      ${held ? '<p class="notice">FSN was checked and the earlier send was marked not received. This order is paused and will not send automatically. If you sent a replacement, use Delete order on this original ticket. To use this ticket instead, correct the routing and review the relay before sending.</p>' : house ? `<p class="notice">${draft.house_send_approved ? 'The House Account charge and Wire-Out send were confirmed. This order is queued to send through FSN; no further send action is required. The customer’s account remains due.' : 'This House Account Wire-Out has not been confirmed for sending. Use the ticket’s payment action to confirm the account charge and send, or return to editing. No customer payment is required.'}</p>` : draft.auto_send ? '<p class="notice">This order sends to FSN automatically after full payment.</p>' : ""}
       ${held && (house ? !draft.house_send_approved : !draft.fully_paid) ? `<p class="sub">${house ? "Confirm the House Account charge before reviewing the send." : "Record the full payment before reviewing the send."}</p>` : ""}
       ${(held ? (house ? draft.house_send_approved : draft.fully_paid) : !house && !draft.auto_send && draft.fully_paid) ? '<div class="bar"><button type="button" data-wire-review>Review relay</button></div>' : ""}
       ${!house || held ? `<details ${held ? "open" : ""}><summary>Edit Wire-Out routing</summary>
@@ -261,7 +261,7 @@ function wireOutOrderPanel(order) {
       <form class="bar" data-wire-attach><label>Verified FSN order number <input name="reference" inputmode="numeric"
           maxlength="24" pattern="[0-9]+" required></label><button>Link verified order</button></form>
       <details><summary>FSN verified that the order was never sent</summary>
-        <p>Only use this after checking FSN. The order will be paused for corrections and will not send automatically.</p>
+        <p>Use this only after FSN confirms it did not receive the original. The original will not send automatically after it is paused. If you sent a replacement, you can then delete this ticket.</p>
         <form class="bar" data-wire-recover><label>Verification notes <input name="reason" maxlength="500" required></label>
         <button>Pause and correct routing</button></form></details>` : ""}
     <div role="status" data-wire-order-status></div></section>`;

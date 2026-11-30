@@ -12,7 +12,7 @@ const preview=()=>({entity_id:7,increment_id:'1042',state:'preview',workflow_key
   account_before_cents:0,account_after_cents:0,credit_before_cents:0,credit_after_cents:0,digest:'version-1',blockers:[],can_complete:false,
   returns:[{kind:'checkout',payment_id:11,method:'cash',label:'Cash',cents:10000,received_cents:10000,completed:false,restore_credit:false,reference_required:false}]});
 
-function app(handler,admin=true) {
+function app(handler,admin=true,wirePanel=null) {
   let html='',nodes=new Map(),forms=[],closed=0,focused=0,saved=0;
   const listeners={};
   const dialog={id:'',className:'',isConnected:true,setAttribute(){},showModal(){},
@@ -20,7 +20,7 @@ function app(handler,admin=true) {
     close(){closed++;listeners.close?.();},
     get innerHTML(){return html;},set innerHTML(value){
       html=value;nodes=new Map();forms=[];
-      for(const name of ['close','refresh','status','complete','cancel']) {
+      for(const name of ['close','refresh','status','complete','cancel','wire']) {
         const selector=`[data-removal-${name}]`;
         if(value.includes(`data-removal-${name}`))nodes.set(selector,{disabled:false,textContent:''});
       }
@@ -34,7 +34,7 @@ function app(handler,admin=true) {
     querySelectorAll(selector){return selector==='[data-removal-return]'?forms:selector==='button'?[...nodes.values()].filter(n=>'disabled'in n):[];}};
   const calls=[];
   const context=vm.createContext({money:n=>'$'+Number(n).toFixed(2),esc:escape,dateLabel:x=>x,activeStaff:{admin},
-    uniquePaymentKey:()=> 'removal-ui-stable-key',toast(){},document:{activeElement:{focus(){focused++;}},getElementById:()=>null,
+    uniquePaymentKey:()=> 'removal-ui-stable-key',toast(){},document:{activeElement:{focus(){focused++;}},getElementById:id=>id==="order-wire-out"?wirePanel:null,
       createElement:()=>dialog,body:{append(){}}},jpost:async(url,body)=>{
         calls.push({url,body:JSON.parse(JSON.stringify(body))});return handler(url,body);
       }});
@@ -50,6 +50,21 @@ test('closing the removal preview leaves payments untouched and restores focus',
   ui.dialog.querySelector('[data-removal-close]').onclick();
   assert.equal(ui.calls.length,1);assert.match(ui.calls[0].url,/\/preview$/);
   assert.equal(ui.closed,1);assert.equal(ui.focused,1);
+});
+
+test('a Wire Out blocker opens the original ticket verification without submitting anything',async()=>{
+  let focus=0;
+  const details={open:false,querySelector:()=>({focus(){focus++;}})};
+  const panel={querySelector:selector=>selector==='[data-wire-recover]'?{closest:()=>details}:null};
+  const ui=app(()=>({...preview(),blockers:[{message:'Verify the original relay',action:'wire_out'}]}),true,panel);
+  await ui.context.openOrderRemoval({entity_id:7},ui.onSaved);
+  assert.match(ui.html,/Verify the original relay/);
+  assert.equal(ui.dialog.querySelector('[data-removal-start]'),null);
+  ui.dialog.querySelector('[data-removal-wire]').onclick();
+  assert.equal(details.open,true);
+  assert.equal(focus,1);
+  assert.equal(ui.closed,1);
+  assert.equal(ui.calls.length,1);
 });
 
 test('approval, refund recording and final removal are separate deliberate steps with stable references',async()=>{

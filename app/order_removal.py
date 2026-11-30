@@ -98,8 +98,11 @@ def preview(pos, db, eid):
     customer_id = report.accounts.profiles.get(key,{}).get('customer_id')
     invoice = report.invoice(eid)
     blockers = []
-    def block(message, href=None):
-        blockers.append({'message':message,'href':href or f'/#order={eid}'})
+    def block(message, href=None, *, action=None):
+        blocker = {'message':message,'href':href or f'/#order={eid}'}
+        if action:
+            blocker['action'] = action
+        blockers.append(blocker)
     if order['source']!='clone' or order['payment_method']=='fsn-provider':
         block('Imported or provider-paid orders require verified correction in Accounting.','/#reports')
     if order_refunds.removed(db,eid) or financials.is_cancelled(order['status'],order['detail_status']):
@@ -122,7 +125,17 @@ def preview(pos, db, eid):
         block('Imported payment activity must be reconciled in Accounting.','/#reports')
     relay = pos.wire_out.row_for(db,eid)
     if relay and relay['state']!='ready' and relay['remote_status']!='Cancelled':
-        block('Resolve this Wire-Out cancellation and provider charges with FSN before removing the POS order.')
+        wire_state = pos.wire_out.state_for(relay)
+        if wire_state == 'uncertain':
+            message = ('Check whether FSN received the original relay. If FSN confirms it did not, record that '
+                       'verification in Wire Out to pause the original and continue removal. If FSN received it, '
+                       'link the original FSN order and resolve its cancellation and charges with FSN.')
+        elif wire_state == 'sending':
+            message = 'The original relay is still sending. Check its status before removing this ticket.'
+        else:
+            message = ('Resolve the original relay’s cancellation and provider charges with FSN. '
+                       'Then check FSN status on this ticket before continuing removal.')
+        block(message, action='wire_out')
     location = order['selling_location_id'] or 1
     payments = [dict(r) for r in db.execute('SELECT * FROM payments WHERE entity_id=? ORDER BY id',(eid,))]
     collections = [dict(r) for r in db.execute('SELECT * FROM invoice_collections WHERE entity_id=? ORDER BY id',(eid,))]
