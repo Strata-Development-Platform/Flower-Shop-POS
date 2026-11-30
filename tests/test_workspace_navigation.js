@@ -2071,3 +2071,23 @@ test("proposal customer suggestions reject stale lookups and select the clicked 
   assert.equal(buttons.length,1);assert.match(buttons[0].textContent,/Chosen Customer/);
   buttons[0].onclick();assert.equal(picked[0].customer_id,2);assert.equal(nameEdits,1);
 });
+
+test("order invoice email requires review and retains the request when a response is lost", async () => {
+  const {context}=loadApp(), nodes=new Map(), calls=[];
+  const dialog={open:false,events:{},showModal(){this.open=true;},close(){this.open=false;this.events.close?.();},addEventListener(name,fn){this.events[name]=fn;}};
+  function node(selector){if(!nodes.has(selector))nodes.set(selector,{value:"",textContent:"",disabled:false,validity:{valid:true}});return nodes.get(selector);}
+  context.document.querySelector=selector=>selector==="#invoice-email-dialog"?dialog:node(selector);
+  context.uniquePaymentKey=()=>"b".repeat(32);
+  let sends=0;
+  context.jpost=async(url,body)=>{calls.push({url,body});if(url.endsWith("/preview"))return {rows:[{email:body.recipient_email}],digest:"verified"};
+    if(++sends===1)throw Error("Network interrupted");return {sent:["order-invoice:8"],uncertain:[],failed:[],not_attempted:[],skipped:[]};};
+  context.bindReviewedDocumentEmail("invoice-email","/api/order/8/email-invoice","invoice");
+  node("#invoice-email").onclick();assert.equal(node("#invoice-email-send").disabled,true);
+  node("#invoice-email-address").value="client@example.test";
+  await node("#invoice-email-review").onclick();
+  assert.equal(node("#invoice-email-send").disabled,false);
+  await node("#invoice-email-send").onclick();await node("#invoice-email-send").onclick();
+  assert.deepEqual(calls[1],calls[2]);assert.equal(calls[2].url,"/api/order/8/email-invoice/send");
+  assert.match(node("#invoice-email-status").textContent,/Invoice accepted/);
+  assert.equal(node("#invoice-email-send").disabled,true);
+});

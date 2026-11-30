@@ -98,6 +98,42 @@ class EmailPrintPdfTest(unittest.TestCase):
         self.assertEqual(other.post(f"/api/proposal/{pid}/email/preview", json={}).status_code, 403)
         self.assertEqual(sales.post(f"/api/proposal/{pid}/email/preview", json={}).status_code, 403)
 
+    def test_order_invoice_email_matches_print_for_unpaid_and_paid_invoices(self):
+        relay = Mock()
+        path = f"/api/order/{self.eid}/email-invoice"
+        scope = {"recipient_email": "alternate@example.test"}
+        first = self.pos.post(self.owner, path + "/preview", scope)
+        self.assertEqual(first["rows"][0]["account_email"], "buyer@example.test")
+        self.assertEqual(first["rows"][0]["email"], "alternate@example.test")
+        with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)):
+            for idx, paid in enumerate((False, True)):
+                if paid:
+                    self.pos.post(self.owner, f"/api/collections/{self.eid}", {"amount": "26.40", "method": "cash", "request_key": "invoice-email-payment"})
+                    self.pos.post(self.owner, path + "/send", {**scope, "digest": first["digest"], "request_key": "7" * 32}, 409)
+                preview = self.pos.post(self.owner, path + "/preview", scope)
+                body = {**scope, "digest": preview["digest"], "request_key": f"{idx + 10:032x}"}
+                result = self.pos.post(self.owner, path + "/send", body)
+                self.assertEqual(result["sent"], [f"order-invoice:{self.eid}"])
+                self.assertEqual(self.pos.post(self.owner, path + "/send", body), result)
+                message = relay.send_message.call_args.args[0]
+                self.assertEqual(str(message["To"]), "alternate@example.test")
+                _, attachment, pdf = self.attachment(message)
+                printed = self.owner.get(f"/print/{self.eid}/invoice")
+                self.assertEqual(printed.status_code, 200)
+                with closing(self.main.get_db()) as db:
+                    source = print_documents.printable_html(db, printed.text)
+                self.assert_same_printed_pdf(print_documents.pdf_bytes(source), attachment)
+                self.assertEqual("Paid on" in "\n".join(page.extract_text() for page in pdf.pages), paid)
+            self.assertEqual(relay.send_message.call_count, 2)
+
+    def test_order_invoice_email_respects_order_permissions_and_location(self):
+        other, _, _ = self.pos.add_staff("invoice-other-branch", [(self.pos.branch, "sales")])
+        designer, _, _ = self.pos.add_staff("invoice-designer", [(1, "designer")])
+        path = f"/api/order/{self.eid}/email-invoice/preview"
+        self.assertEqual(other.post(path, json={}).status_code, 403)
+        self.assertEqual(designer.post(path, json={}).status_code, 403)
+        self.pos.post(self.owner, "/api/receivables/email/preview", {"document": "order_invoice", "order_id": self.eid}, 400)
+
     def test_statement_uses_same_document_for_print_pdf_and_formatted_email(self):
         scope = {"account_keys": [self.key]}
         with patch.object(print_documents, "pdf_bytes") as render:
