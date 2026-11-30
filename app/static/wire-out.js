@@ -57,8 +57,7 @@ function wireRouteMarkup(providers, draft = null) {
         ${esc(p.name)}${p.environment === "development" ? " · Development" : ""}</option>`).join("")}
     </select></label>
     <label data-wire-route-label>Routing method <select data-wire-route>
-      <option value="">Choose routing</option>
-      <option value="auto" ${draft?.routing === "auto" ? "selected" : ""}>Auto-route through provider</option>
+      <option value="auto" ${draft?.routing !== "florist" ? "selected" : ""}>Auto-route through provider</option>
       <option value="florist" ${draft?.routing === "florist" ? "selected" : ""}>Choose a florist</option>
     </select></label>
     <button type="button" class="secondary" data-wire-search hidden>Find florists</button></div>
@@ -80,6 +79,7 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
     return JSON.stringify([provider.value, route.value, address(), lastAmount]);
   };
   let choices = [], resultsKey = null, revision = 0, picker = null, searching = false;
+  let selectionNeedsRecheck = Boolean(draft?.florist_id);
   function openPicker() {
     picker?.close();
     picker = openWireFloristPicker(choices, list.value, florist => {
@@ -110,6 +110,7 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
   function refresh() {
     if (!(amount() > 0)) picker?.close();
     if (resultsKey && (resultsKey !== keyFor() || searching && !(amount() > 0))) {
+      selectionNeedsRecheck ||= Boolean(list.value);
       ++revision;
       picker?.close();
       choices = [];
@@ -121,7 +122,8 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
     selectedSummary(); update();
   }
   function changedAddress() { refresh(); changed(); }
-  provider.onchange = route.onchange = changedAddress;
+  provider.onchange = changedAddress;
+  route.onchange = () => { if (route.value === "auto") selectionNeedsRecheck = false; changedAddress(); };
   list.onchange = () => {selectedSummary();changed();};
   search.onclick = async () => {
     const value = amount();
@@ -180,8 +182,7 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
       const issues = [];
       if (!provider.value) return issues;
       if (provider.selectedOptions?.[0]?.dataset.sendEnabled === "0") issues.push({element: provider, message: "Enable live Wire-Out in Wire Service settings before payment"});
-      if (!route.value) issues.push({element: route, message: "Choose Wire-Out routing"});
-      if (route.value === "florist" && (resultsKey !== keyFor() || !list.value)) {
+      if (selectionNeedsRecheck && route.value === "florist" && (resultsKey !== keyFor() || !list.value)) {
         issues.push({element: search, message: "Find and select an eligible filling florist"});
       }
       return issues;
@@ -192,8 +193,7 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
       if (!(amount() > 0)) return "Wait for a positive order total before routing the wire order.";
       const digits = phone().replace(/[^0-9]/g, "").replace(/^1(?=[0-9]{10}$)/, "");
       if (digits.length !== 10) return "Enter the recipient’s 10-digit phone number for Wire Out.";
-      if (!route.value) return "Choose how to route the wire order.";
-      if (route.value === "florist" && (resultsKey !== keyFor() || !list.value)) return "Choose a florist for the recipient.";
+      if (selectionNeedsRecheck && route.value === "florist" && (resultsKey !== keyFor() || !list.value)) return "Choose a florist for the recipient or select auto-routing.";
       const destination = address();
       if (!destination.street || !destination.city || !destination.state || !destination.postal) {
         return "Complete the recipient address for Wire Out.";
@@ -201,8 +201,8 @@ function bindWireRouting(panel, address, phone, amount, changed, draft = null) {
       return "";
     },
     value() {
-      const florist = resultsKey === keyFor() ? choices.find(item => item.id === list.value) : null;
-      return {provider: provider.value, routing: route.value, address: address(), phone: phone(),
+      const florist = route.value === "florist" && resultsKey === keyFor() ? choices.find(item => item.id === list.value) : null;
+      return {provider: provider.value, routing: florist ? "florist" : "auto", address: address(), phone: phone(),
         ...(florist ? {florist_id: florist.id, florist_name: florist.name} : {})};
     }
   };
