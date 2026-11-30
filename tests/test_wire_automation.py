@@ -285,6 +285,76 @@ class WireAutomationTest(unittest.TestCase):
         self.assertEqual(vendor.call_count, 1)
         self.assertEqual(self.row(eid)["state"], "uncertain")
 
+    def test_verified_missing_order_is_paused_until_corrected_and_explicitly_sent(self):
+        eid = self.paid()["entity_id"]
+        endpoint = f"/api/order/{eid}/wire-out"
+        with patch.object(fsn, "call_fsn", side_effect=fsn.ResponseError("lost response")):
+            wire_out.dispatch_paid(self.main, self.client)
+        before = self.row(eid)
+        self.pos.post(self.owner, endpoint, {"provider": "fsn", "routing": "auto",
+            "address": self.fixture.address, "phone": "8035550100"}, 409)
+        self.pos.post(self.owner, endpoint + "/verify", {"not_sent": True, "reason": "Checked FSN order history"})
+        paused = self.row(eid)
+        self.assertEqual((paused["state"], paused["auto_send"], paused["recovery_hold"]), ("ready", 0, 1))
+        self.assertEqual(paused["attempt"], before["attempt"])
+        self.assertEqual(json.loads(paused["submitted_preview"])["_original_wire"]["address"], before["address"])
+        self.pos.post(self.owner, endpoint, {"provider": "fsn", "routing": "florist", "florist_id": "221",
+            "florist_name": "Rose Shop", "address": self.fixture.address, "phone": "8035550100"})
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE wire_out_orders SET auto_send=1,dispatch_after=0 WHERE entity_id=?", (eid,))
+        with patch.object(fsn, "call_fsn") as vendor:
+            wire_out.dispatch_paid(self.main, self.client)
+            vendor.assert_not_called()
+        preview = self.pos.post(self.owner, endpoint + "/review", {})
+        with patch.object(fsn, "call_fsn", side_effect=[{"searchResult": [{"id": "221"}]},
+                {"id": "4200", "order": self.fixture.fsn_order()}]) as vendor:
+            self.pos.post(self.owner, endpoint + "/send", {"digest": preview["digest"]})
+            wire_out.dispatch_paid(self.main, self.client)
+            self.assertEqual(vendor.call_count, 2)
+        self.assertEqual((self.row(eid)["state"], self.row(eid)["recovery_hold"]), ("sent", 0))
+
+    def test_found_original_order_can_be_linked_after_paused_routing_edits(self):
+        eid = self.paid()["entity_id"]
+        endpoint = f"/api/order/{eid}/wire-out"
+        with patch.object(fsn, "call_fsn", side_effect=fsn.ResponseError("lost response")):
+            wire_out.dispatch_paid(self.main, self.client)
+        original = self.row(eid)
+        self.pos.post(self.owner, endpoint + "/verify", {"not_sent": True, "reason": "Checked provider history"})
+        self.pos.post(self.owner, endpoint, {"provider": "fsn", "routing": "florist", "florist_id": "221",
+            "florist_name": "Rose Shop", "address": self.fixture.address, "phone": "8035550100"})
+        with patch.object(fsn, "call_fsn", return_value={"order": self.fixture.fsn_order()}) as provider:
+            result = self.pos.post(self.owner, endpoint + "/verify", {"remote_id": "4200"})
+            self.assertEqual(result["remote_id"], "4200")
+            self.assertEqual(provider.call_args.args[1], "RelayOrder.apiGetOrder")
+        after = self.row(eid)
+        self.assertEqual((after["state"], after["routing"], after["address"]), ("sent", original["routing"], original["address"]))
+        with patch.object(fsn, "call_fsn") as provider:
+            wire_out.dispatch_paid(self.main, self.client)
+            provider.assert_not_called()
+
+    def test_house_account_recovery_stays_paused_and_can_be_manually_sent(self):
+        eid = self.checkout(payment_method="house_account", charge_to_house_account=True,
+            wire_house_confirmation={"confirmed": True, "account_name": "Recovery Buyer", "cents": 6634},
+            new_customer={"name": "Recovery Buyer"})["entity_id"]
+        endpoint = f"/api/order/{eid}/wire-out"
+        with patch.object(fsn, "call_fsn", side_effect=fsn.ResponseError("lost response")):
+            wire_out.dispatch_paid(self.main, self.client)
+        self.pos.post(self.owner, endpoint + "/verify", {"not_sent": True, "reason": "Provider checked"})
+        detail = self.pos.get(self.owner, f"/api/order/{eid}")
+        self.assertTrue(detail["wire_out"]["recovery_hold"])
+        self.assertTrue(detail["wire_out"]["house_send_approved"])
+        self.assertEqual(detail["financial"]["due"], 66.34)
+        self.pos.post(self.owner, endpoint, {"provider": "fsn", "routing": "auto",
+            "address": self.fixture.address, "phone": "8035550100"})
+        with patch.object(fsn, "call_fsn") as provider:
+            wire_out.dispatch_paid(self.main, self.client)
+            provider.assert_not_called()
+        preview = self.pos.post(self.owner, endpoint + "/review", {})
+        with patch.object(fsn, "call_fsn", return_value={"id": "4200", "order": self.fixture.fsn_order()}) as provider:
+            self.pos.post(self.owner, endpoint + "/send", {"digest": preview["digest"]})
+            provider.assert_called_once()
+        self.assertEqual(self.pos.get(self.owner, f"/api/order/{eid}")["financial"]["due"], 66.34)
+
     def test_hourly_status_update_appears_on_order_list_and_delivery_notice_is_once_per_staff(self):
         eid = self.paid()["entity_id"]
         self.send(eid)

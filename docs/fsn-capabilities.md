@@ -39,7 +39,11 @@ Enter and price the products, complete the recipient details, then select a flor
 
 The durable dispatcher checks the queue every two seconds. Provider response time and any routing/configuration error can delay completion; the ticket distinguishes queued, sending, sent and verification-required states. Reopening the ticket does not send it again. Cash, credit and check cannot bypass the payment requirement through the manual send endpoint.
 
-House Account tickets do not display the full-payment waiting message, optional send-before-payment action, or saved-ticket routing editor. An older unconfirmed House Account ticket shows **House Account send confirmation required**; use **Correct payment type**, keep House Account selected and confirm the account charge/send. Confirmation is never inferred from a past account payment. An edit that changes the billed account or amount requires fresh authorization. Historical backups retain their dispatch hold.
+Normal House Account tickets do not display a full-payment waiting message or a separate send-before-payment action. An older unconfirmed House Account ticket shows **House Account send confirmation required**; use **Correct payment type**, keep House Account selected and confirm the account charge/send. Confirmation is never inferred from a past account payment. An edit that changes the billed account or amount requires fresh authorization. Historical backups retain their dispatch hold.
+
+### An FSN response needs verification
+
+An unconfirmed response does not prove that FSN rejected the order. Check the provider's order history or contact FSN before retrying. If FSN received it, enter the verified FSN order number to link the matching original submission. If FSN confirms it did not receive the order, an authorized staff member can record the verification and choose **Pause and correct routing**. The POS keeps the order paused while staff correct the florist, routing, recipient address or phone; it will not automatically resend. Review the relay and explicitly send it when the details are correct. A paused order can still be linked to the original FSN order if it is found later, even after routing edits. House Account charges remain due and do not need a customer payment merely to send. No change to the POS can verify a missing provider order without checking FSN.
 
 ## FSN reference enrichment
 
