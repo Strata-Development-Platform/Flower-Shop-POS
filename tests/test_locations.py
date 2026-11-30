@@ -1838,6 +1838,35 @@ class LocationTest(unittest.TestCase):
         event = self.post(preparer, "/api/proposals", {"type": "event", "title": "Example event", "empty_sections": True, "new_customer": {"name": "Another Customer"}})["entity_id"]
         self.assertEqual(self.get(preparer, f"/api/proposal/{event}/sections")["sections"], [])
 
+    def test_proposal_status_can_be_updated_without_changing_other_fields(self):
+        pid = self.post(self.owner, "/api/proposals", {"type": "event", "title": "Status example",
+            "new_customer": {"name": "Sample Customer"}})["entity_id"]
+        path = f"/api/proposal/{pid}"
+        before = self.get(self.owner, path)
+        self.assertEqual(self.owner.put(path, json={"status": 102}).status_code, 200)
+        after = self.get(self.owner, path)
+        self.assertEqual(after["status"], 102)
+        self.assertEqual(after["status_name"], "Proposal Sent")
+        self.assertEqual(after["title"], before["title"])
+        self.assertEqual(after["grand_total"], before["grand_total"])
+        self.assertEqual(self.owner.put(path, json={"status": "not-a-status"}).status_code, 400)
+
+    def test_proposal_existing_customer_contact_edits_remain_on_proposal(self):
+        first = self.post(self.owner, "/api/proposals", {"type": "event", "title": "First event",
+            "new_customer": {"name": "Sample Customer", "email": "saved@example.test", "street": "1 Main"}})["entity_id"]
+        cid = self.get(self.owner, f"/api/proposal/{first}")["primary_customer_id"]
+        details = {"name": "Sample Customer", "email": "event@example.test", "phone": "8035550100",
+                   "street": "2 Oak", "address2": "Suite 3", "city": "Orangeburg", "state": "SC", "zip": "29115"}
+        second = self.post(self.owner, "/api/proposals", {"type": "event", "title": "Second event",
+            "customer_id": cid, "customer_details": details})["entity_id"]
+        proposal = self.get(self.owner, f"/api/proposal/{second}")
+        self.assertEqual(proposal["primary_customer_id"], cid)
+        self.assertEqual(proposal["contract"]["customer"]["email"], "event@example.test")
+        self.assertIn("Suite 3", proposal["contract"]["customer"]["address"])
+        with self.main.get_db() as db:
+            row = db.execute("SELECT name,email,street FROM customers WHERE customer_id=?", (cid,)).fetchone()
+            self.assertEqual(tuple(row), ("Sample Customer", "saved@example.test", "1 Main"))
+
     def test_proposal_retainer_or_deposit_is_separate_from_recorded_payments(self):
         preparer, _, _ = self.add_staff("preparer", [(1, "events")])
         deposit = {"kind": "retainer", "amount": "150.25", "due_date": "2027-01-10",

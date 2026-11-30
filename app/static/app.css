@@ -372,6 +372,40 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 .event-totals .heading-actions { margin-top:.6rem; }
 .proposal-deposit-fields { min-width:0; margin:.65rem 0; border:1px solid var(--line); border-radius:8px; }
 .proposal-deposit-fields legend { color:var(--fg); font-weight:650; padding:0 .4rem; }
+/* Event and proposal forms share a consistent, responsive field layout. */
+.proposal-form-panel { max-width:72rem; padding:clamp(1rem,2.4vw,1.5rem); background:var(--panel); border:1px solid var(--line); border-radius:12px; }
+.proposal-form-panel h3 { margin:0 0 .7rem; }
+.proposal-form-panel > .sub { margin:.2rem 0 1rem; }
+.proposal-form-grid,.proposal-summary-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:.85rem 1rem; align-items:start; margin:.75rem 0; }
+.proposal-form-grid > label,.proposal-field,.proposal-payment-entry > label,.proposal-section-entry > label,.proposal-item-entry > label { display:grid; gap:.35rem; min-width:0; color:var(--fg); font-weight:600; }
+.proposal-form-grid :is(input,select,textarea),.proposal-field :is(input,select,textarea),.proposal-section-entry input,.proposal-payment-entry :is(input,select),.proposal-item-entry input { width:100%; box-sizing:border-box; min-width:0; }
+.proposal-form-grid :is(input,select),.proposal-field :is(input,select),.proposal-payment-entry :is(input,select),.proposal-item-entry input { min-height:42px; }
+.proposal-field { margin:.75rem 0; }
+.proposal-field[hidden],.proposal-form-panel[hidden] { display:none; }
+.proposal-actions,.proposal-type-choices { display:flex; flex-wrap:wrap; align-items:center; gap:.65rem; margin-top:1rem; }
+.proposal-actions > button,.proposal-type-choices > button { min-height:44px; }
+.proposal-type-choices > button { min-width:min(100%,12rem); text-align:left; }
+.proposal-form-panel details { border:1px solid var(--line); border-radius:9px; padding:.8rem; margin:1rem 0; }
+.proposal-form-panel summary { color:var(--fg); font-weight:650; cursor:pointer; }
+.proposal-deposit-fields { padding:.8rem; }
+.proposal-deposit-fields .bar label { display:flex; align-items:center; }
+#pn-results:not(:empty) { display:grid; gap:.35rem; max-height:15rem; overflow:auto; padding:.55rem; margin:.35rem 0; background:var(--soft); border:1px solid var(--line); border-radius:8px; }
+#pn-results button { text-align:left; white-space:normal; background:var(--panel); color:var(--fg); border-color:var(--line); min-height:42px; }
+#pn-customer-selection:empty { display:none; }
+.proposal-overview { margin:1rem 0; padding:1.1rem; }
+.proposal-summary-grid > div { min-width:0; padding:.8rem; border:1px solid var(--line); border-radius:9px; }
+.proposal-summary-grid h3 { margin:0 0 .45rem; }
+.proposal-summary-grid pre,.proposal-overview pre { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; font:inherit; }
+.proposal-overview > button { min-height:44px; }
+.proposal-section-entry { display:flex; flex-wrap:wrap; align-items:end; gap:.65rem; margin:.9rem 0; }
+.proposal-section-entry > label { flex:1 1 15rem; }
+.proposal-section-entry button,.proposal-item-entry button,.proposal-payment-entry button { min-height:42px; }
+.proposal-item-entry { display:grid; grid-template-columns:minmax(9rem,1.3fr) minmax(10rem,1.6fr) minmax(4.5rem,.5fr) minmax(5rem,.6fr) auto; gap:.55rem; align-items:end; margin-top:.75rem; }
+.proposal-payment-entry { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr)); gap:.65rem; align-items:end; margin:.8rem 0; }
+.proposal-email-dialog { box-sizing:border-box; width:min(36rem,calc(100% - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; padding:1.25rem; border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--fg); }
+.proposal-email-dialog::backdrop { background:#14291f69; }
+@media(max-width:760px) { .proposal-item-entry { grid-template-columns:repeat(2,minmax(0,1fr)); } .proposal-item-entry .proposal-item-name,.proposal-item-entry .proposal-item-description { grid-column:1/-1; } }
+@media(max-width:480px) { .proposal-form-grid,.proposal-summary-grid { grid-template-columns:1fr; } .proposal-type-choices > button { width:100%; } .proposal-actions > button { flex:1 1 auto; } }
 .proposal-images-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr)); gap:.85rem; margin-top:.9rem; }
 .proposal-image-card { border:1px solid var(--line); border-radius:8px; padding:.75rem; min-width:0; overflow-wrap:anywhere; }
 .proposal-image-card img { display:block; width:100%; height:10rem; object-fit:contain; background:var(--soft); }
@@ -379,6 +413,7 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 .proposal-image-card p { margin:.3rem 0; }
 .proposal-image-form { display:grid; gap:.55rem; max-width:35rem; }
 .proposal-image-form label { display:grid; gap:.3rem; min-width:0; }
+.proposal-image-form :is(input:not([type="checkbox"]),textarea) { width:100%; }
 .proposal-image-form input[type="file"] { max-width:100%; }
 .proposal-image-form .proposal-image-visibility { display:flex; align-items:center; gap:.45rem; }
 .proposal-image-form p { margin:0; }
