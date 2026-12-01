@@ -1,22 +1,29 @@
 """Email confirmed house-account statements through the shop's saved relay."""
 
+import asyncio
 from collections import Counter
 from contextlib import closing, nullcontext
 from datetime import datetime
 from email.headerregistry import Address
 from email.message import EmailMessage
+from email.parser import BytesParser
 from email import policy
 import hashlib
 import hmac
 import json
+import logging
 from math import ceil
 import re
+import secrets
 import smtplib
 import time
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
+
+LOG = logging.getLogger(__name__)
+QUEUE_LEASE = 300
 
 if __package__:
     from .request_payloads import STANDARD_JSON_LIMIT, json_object
@@ -330,12 +337,12 @@ def record_hold(pos, key, delay):
 def pause_notice(wait, *, provider=False):
     cause = "The SMTP relay requested a pause." if provider else "The POS paused to stay within its email sending limits."
     if not wait:
-        return cause + " Review the remaining emails to continue."
+        return cause + " The queue will resume automatically."
     minutes = ceil(wait / 60)
-    return f"{cause} Review the remaining emails after {minutes} minute{'s' if minutes != 1 else ''}."
+    return f"{cause} The queue will resume in about {minutes} minute{'s' if minutes != 1 else ''}."
 
 
-def deliver(pos, relay, password, messages):
+def deliver(pos, relay, password, messages, *, start=None, settle=None):
     sent, failed, uncertain = [], [], []
     deferred = []
     issue = None
@@ -351,6 +358,8 @@ def deliver(pos, relay, password, messages):
             print_documents.attach_pdf(message)
         except ValueError:
             failed.append(recipient["account_key"])
+            if settle:
+                settle(recipient["account_key"], "failed")
             issue = "A PDF could not be created. Affected documents were not emailed."
         else:
             ready.append((recipient, message))
@@ -361,6 +370,9 @@ def deliver(pos, relay, password, messages):
                 if not slots:
                     limited = True
                     break
+                account = recipient["account_key"]
+                if start and not start(account):
+                    break
                 try:
                     connection.send_message(message)
                 except (smtplib.SMTPRecipientsRefused, smtplib.SMTPResponseException,
@@ -368,17 +380,25 @@ def deliver(pos, relay, password, messages):
                     delay = smtp_relay.limit_delay(exc)
                     if delay:
                         record_hold(pos, key, delay)
-                        deferred.append(recipient["account_key"])
+                        deferred.append(account)
+                        if settle:
+                            settle(account, "queued")
                         issue = pause_notice(delay, provider=True)
                         limited = True
                         break
-                    failed.append(recipient["account_key"])
+                    failed.append(account)
+                    if settle:
+                        settle(account, "failed")
                 except (OSError, smtplib.SMTPException):
-                    uncertain.append(recipient["account_key"])
+                    uncertain.append(account)
+                    if settle:
+                        settle(account, "uncertain")
                     issue = "The SMTP relay disconnected before confirming an email."
                     break
                 else:
-                    sent.append(recipient["account_key"])
+                    sent.append(account)
+                    if settle:
+                        settle(account, "sent")
     except (ValueError, smtp_relay.RelayError) as exc:
         delay = smtp_relay.limit_delay(exc.__cause__)
         if delay:
@@ -397,6 +417,111 @@ def deliver(pos, relay, password, messages):
             **({"issue": issue} if issue and (failed or uncertain or remaining or deferred) else {})}
 
 
+def enqueue(db, request_key, relay, messages):
+    db.execute("INSERT INTO smtp_email_batches(request_key,relay_key) VALUES (?,?)", (request_key, relay_key(relay)))
+    db.executemany("""INSERT INTO smtp_email_queue(request_key,account_key,message,documents)
+        VALUES (?,?,?,?)""", ((request_key, recipient["account_key"], message.as_bytes(), json.dumps([
+            message._pos_pdf_source, message._pos_pdf_filename, message._pos_additional_pdfs,
+        ])) for recipient, message in messages))
+
+
+def batch_result(db, request_key, saved):
+    result = json.loads(saved)
+    batch = db.execute("SELECT issue FROM smtp_email_batches WHERE request_key=?", (request_key,)).fetchone()
+    if not batch:
+        return result
+    result = {**result, "sent": [], "failed": [], "uncertain": [], "not_attempted": [], "queued": []}
+    for row in db.execute("SELECT account_key,state FROM smtp_email_queue WHERE request_key=? ORDER BY id", (request_key,)):
+        state = "queued" if row["state"] == "sending" else row["state"]
+        result[state].append(row["account_key"])
+    if batch["issue"]:
+        result["issue"] = batch["issue"]
+    return result
+
+
+def claim_batch(pos, request_key):
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        batch = db.execute("""SELECT b.request_key,b.relay_key FROM smtp_email_batches b
+            WHERE next_attempt<=? AND lease_until<=? AND (? IS NULL OR b.request_key=?)
+              AND EXISTS (SELECT 1 FROM smtp_email_queue q WHERE q.request_key=b.request_key AND q.state IN ('queued','sending'))
+            ORDER BY next_attempt,b.rowid LIMIT 1""", (now, now, request_key, request_key)).fetchone()
+        if not batch:
+            return None
+        key, mailbox = batch["request_key"], batch["relay_key"]
+        lease = secrets.token_hex(16)
+        # A crashed worker might have handed these messages to SMTP already.
+        db.execute("""UPDATE smtp_email_queue SET state='uncertain',message=NULL,documents=NULL
+            WHERE request_key=? AND state='sending'""", (key,))
+        db.execute("UPDATE smtp_email_batches SET lease=?,lease_until=? WHERE request_key=?",
+                   (lease, now + QUEUE_LEASE, key))
+        return key, mailbox, lease
+
+
+def set_message_state(pos, key, lease, account, state):
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if not db.execute("""UPDATE smtp_email_batches SET lease_until=?
+            WHERE request_key=? AND lease=?""", (time.time() + QUEUE_LEASE, key, lease)).rowcount:
+            return False
+        keep = state in ("queued", "sending")
+        return bool(db.execute("""UPDATE smtp_email_queue SET state=?,
+            message=CASE WHEN ? THEN message END, documents=CASE WHEN ? THEN documents END
+            WHERE request_key=? AND account_key=? AND state IN ('queued','sending')""",
+            (state, keep, keep, key, account)).rowcount)
+
+
+def dispatch(pos, request_key=None):
+    claim = claim_batch(pos, request_key)
+    if not claim:
+        return
+    key, mailbox, lease = claim
+    issue, delay = None, 0
+    try:
+        with closing(pos.get_db()) as db:
+            rows = list(db.execute("""SELECT account_key,message,documents FROM smtp_email_queue
+                WHERE request_key=? AND state='queued' ORDER BY id LIMIT 20""", (key,)))
+            if rows:
+                relay, password = configuration(pos, pos.read_settings(db))
+        if rows:
+            if relay_key(relay) != mailbox:
+                raise ValueError("The email queue is paused until the originally approved SMTP account is available.")
+            messages = []
+            for row in rows:
+                message = BytesParser(policy=policy.SMTP).parsebytes(row["message"])
+                message._pos_pdf_source, message._pos_pdf_filename, message._pos_additional_pdfs = json.loads(row["documents"])
+                messages.append(({"account_key": row["account_key"]}, message))
+            outcome = deliver(pos, relay, password, messages,
+                start=lambda account: set_message_state(pos, key, lease, account, "sending"),
+                settle=lambda account, state: set_message_state(pos, key, lease, account, state))
+            issue = outcome.get("issue")
+            if outcome.get("limited"):
+                _, delay = budget(pos, relay, mailbox)
+            elif outcome["not_attempted"]:
+                delay = 60
+    except (ValueError, OSError) as exc:
+        issue, delay = (str(exc) if isinstance(exc, ValueError) else "The POS could not read its SMTP configuration."), 60
+    with closing(pos.get_rw()) as db, db:
+        updated = db.execute("""UPDATE smtp_email_batches SET lease=NULL,lease_until=0,next_attempt=?,issue=?
+            WHERE request_key=? AND lease=?""", (time.time() + max(delay, 1), issue, key, lease))
+        if updated.rowcount and not db.execute("""SELECT 1 FROM smtp_email_queue
+            WHERE request_key=? AND state IN ('queued','sending') LIMIT 1""", (key,)).fetchone():
+            saved = db.execute("SELECT result FROM statement_email_requests WHERE request_key=?", (key,)).fetchone()[0]
+            result = json.dumps(batch_result(db, key, saved))
+            db.execute("UPDATE statement_email_requests SET result=? WHERE request_key=?", (result, key))
+            pos.audit(db, "statement_email_requests", key, "outcome", None, result, actor="email-queue")
+
+
+async def run(pos):
+    while True:
+        await asyncio.sleep(3)
+        try:
+            await run_in_threadpool(dispatch, pos)
+        except Exception:
+            LOG.exception("Unable to advance the POS email queue")
+
+
 def process(pos, user_id, body, *, send):
     request_key = body.get("request_key")
     if send and (not isinstance(request_key, str) or not re.fullmatch(r"[a-f0-9]{32}", request_key)):
@@ -412,7 +537,7 @@ def process(pos, user_id, body, *, send):
                     return JSONResponse({"error": "This email request reference is already in use."}, 409)
                 if not previous["result"]:
                     return JSONResponse({"error": "This email batch started and its outcome is pending or unconfirmed."}, 409)
-                return json.loads(previous["result"])
+                return batch_result(db, request_key, previous["result"])
         settings = pos.read_settings(db)
         try:
             relay, password = configuration(pos, settings)
@@ -427,14 +552,16 @@ def process(pos, user_id, body, *, send):
             return JSONResponse({"error": "The document or recipient changed. Preview the email again."}, 409)
         if not messages:
             return JSONResponse({"error": "No selected accounts have an eligible email address."}, 400)
-        db.execute("INSERT INTO statement_email_requests(request_key,staff_id,payload) VALUES (?,?,?)",
-                   (request_key, user_id, payload))
-    result = deliver(pos, relay, password, messages)
-    result["skipped"] = [row["account_key"] for row in preview if row["reason"]]
-    with closing(pos.get_rw()) as db, db:
-        db.execute("UPDATE statement_email_requests SET result=? WHERE request_key=?", (json.dumps(result), request_key))
-        pos.audit(db, "statement_email_requests", request_key, "outcome", None, json.dumps(result))
-    return result
+        saved = json.dumps({"skipped": [row["account_key"] for row in preview if row["reason"]],
+                            "sent": [], "failed": [], "uncertain": [], "not_attempted": [], "queued": []})
+        db.execute("INSERT INTO statement_email_requests(request_key,staff_id,payload,result) VALUES (?,?,?,?)",
+                    (request_key, user_id, payload, saved))
+        enqueue(db, request_key, relay, messages)
+        pos.audit(db, "statement_email_requests", request_key, "queued", None, json.dumps({"count": len(messages)}))
+    dispatch(pos, request_key)
+    with closing(pos.get_db()) as db, db:
+        db.execute("BEGIN")
+        return batch_result(db, request_key, saved)
 
 
 def migrate(db):
@@ -446,9 +573,36 @@ def migrate(db):
     db.execute("CREATE INDEX IF NOT EXISTS smtp_send_attempts_by_relay ON smtp_send_attempts(relay_key,attempted_at)")
     db.execute("""CREATE TABLE IF NOT EXISTS smtp_send_holds (
         relay_key TEXT PRIMARY KEY, resume_at REAL NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS smtp_email_batches (
+        request_key TEXT PRIMARY KEY REFERENCES statement_email_requests(request_key) ON DELETE CASCADE,
+        relay_key TEXT NOT NULL, lease TEXT, lease_until REAL NOT NULL DEFAULT 0,
+        next_attempt REAL NOT NULL DEFAULT 0, issue TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS smtp_email_queue (
+        id INTEGER PRIMARY KEY, request_key TEXT NOT NULL REFERENCES smtp_email_batches(request_key) ON DELETE CASCADE,
+        account_key TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued'
+            CHECK(state IN ('queued','sending','sent','failed','uncertain')),
+        message BLOB, documents TEXT, UNIQUE(request_key,account_key))""")
+    db.execute("CREATE INDEX IF NOT EXISTS smtp_email_queue_state ON smtp_email_queue(request_key,state,id)")
 
 
 def install(pos):
+    @pos.app.get("/api/email/batches/{request_key}")
+    async def email_batch_status(request_key: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        user_id = pos.staff.CURRENT.get().id
+
+        def read_status():
+            with closing(pos.get_db()) as db, db:
+                db.execute("BEGIN")
+                row = db.execute("SELECT result FROM statement_email_requests WHERE request_key=? AND staff_id=?",
+                                 (request_key, user_id)).fetchone()
+                if not row or not row["result"]:
+                    return JSONResponse({"error": "Email batch not found."}, 404)
+                return batch_result(db, request_key, row["result"])
+
+        return await run_in_threadpool(read_status)
+
     @pos.app.post("/api/order/{eid}/email-invoice/preview")
     async def preview_order_invoice_email(eid: int, request: Request):
         if denied := await pos.guard(request):
