@@ -1,6 +1,7 @@
 """Actual PDF attachments and matching print/email document content."""
 from contextlib import closing, nullcontext
 from io import BytesIO
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -213,6 +214,31 @@ class EmailPrintPdfTest(unittest.TestCase):
                 text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(part.get_content())).pages)
                 self.assertIn(expected, text)
                 self.assertNotIn(excluded, text)
+
+    def test_approved_statement_batch_resumes_without_second_send_request(self):
+        self.pos.post(self.owner, "/api/settings", {"smtp_limit_per_minute": "1"})
+        self.order(new_customer={"name": "Later Buyer", "email": "later@example.test"})
+        scope = {"all_open": True}
+        endpoint = "/api/receivables/email"
+        preview = self.pos.post(self.owner, endpoint + "/preview", scope)
+        body = {**scope, "digest": preview["digest"], "request_key": "e" * 32}
+        status_url = "/api/email/batches/" + body["request_key"]
+        other, _, _ = self.pos.add_staff("email-status-other", [(1, "sales")])
+        relay = Mock()
+        now = [1000.]
+        with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)), patch.object(
+                self.main.statement_email, "time", SimpleNamespace(time=lambda: now[0])):
+            initial = self.pos.post(self.owner, endpoint + "/send", body)
+            self.assertEqual((len(initial["sent"]), len(initial["queued"])), (1, 1))
+            self.assertEqual(self.pos.get(self.owner, status_url), initial)
+            self.assertEqual(other.get(status_url).status_code, 404)
+            now[0] += 61
+            self.main.statement_email.dispatch(self.main)
+            completed = self.pos.get(self.owner, status_url)
+            self.assertEqual((len(completed["sent"]), completed["queued"]), (2, []))
+            self.assertEqual(self.pos.post(self.owner, endpoint + "/send", body), completed)
+            self.assertCountEqual([str(call.args[0]["To"]) for call in relay.send_message.call_args_list],
+                                  ["buyer@example.test", "later@example.test"])
 
     def test_statement_attachment_choice_and_invoice_edits_invalidate_the_preview(self):
         endpoint = "/api/receivables/email/preview"
