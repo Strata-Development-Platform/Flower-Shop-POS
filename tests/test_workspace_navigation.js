@@ -466,7 +466,7 @@ test("single email review sends only to the last previewed recipient", async () 
   assert.equal(address.disabled, true);
 });
 
-test("a relay pause reviews only safely unsent statements", async () => {
+test("statement queue progress updates without another preview or send", async () => {
   const {context} = loadApp();
   const fields = new Map(), requests = [];
   const dialog = {
@@ -478,24 +478,32 @@ test("a relay pause reviews only safely unsent statements", async () => {
       return fields.get(selector);
     },
   };
+  let poll, statusChecks = 0;
+  context.setTimeout = handler => { poll = handler; };
   context.uniquePaymentKey = () => "fixture";
+  context.jget = async (path) => {
+    assert.equal(path, "/api/email/batches/fixture");
+    statusChecks++;
+    return {sent: ["customer:1", "customer:2", "customer:3"], queued: [], not_attempted: [],
+      uncertain: ["customer:4"], failed: [], skipped: []};
+  };
   context.jpost = async (path, body) => {
     requests.push({path, body});
-    if (path.endsWith("/send")) return {sent: ["customer:1"], deferred: ["customer:2"], not_attempted: ["customer:3"],
-      uncertain: ["customer:4"], failed: [], skipped: [], limited: true, issue: "The SMTP relay requested a pause."};
+    if (path.endsWith("/send")) return {sent: ["customer:1"], queued: ["customer:2", "customer:3"], not_attempted: [],
+      uncertain: ["customer:4"], failed: [], skipped: [], issue: "The SMTP relay requested a pause."};
     const keys = body.account_keys || ["customer:1", "customer:2", "customer:3", "customer:4"];
     return {rows: keys.map(key => ({account_key: key, email: "customer@example.test"})), digest: "reviewed"};
   };
   await context.bindStatementReview(dialog)("All open accounts", {all_open: true, include_unpaid_invoices: true});
   const send = dialog.querySelector("#statement-email-send");
   await send.onclick();
-  assert.equal(send.textContent, "Review remaining emails");
-  assert.match(dialog.querySelector("#statement-email-status").textContent, /1 deferred/);
-  await send.onclick();
-  assert.equal(requests.at(-1).path, "/api/receivables/email/preview");
-  assert.deepEqual(Array.from(requests.at(-1).body.account_keys), ["customer:2", "customer:3"]);
-  assert.equal(requests.at(-1).body.include_unpaid_invoices, true);
-  assert.equal(requests.at(-1).body.all_open, undefined);
+  assert.equal(send.textContent, "Sending automatically");
+  assert.equal(send.disabled, true);
+  assert.match(dialog.querySelector("#statement-email-status").textContent, /2 queued/);
+  await poll();
+  assert.equal(send.textContent, "Batch complete");
+  assert.equal(statusChecks, 1);
+  assert.equal(requests.length, 2);
 });
 
 test("a missing delivery history script only affects Delivery Log", async () => {
