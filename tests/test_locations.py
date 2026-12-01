@@ -849,6 +849,32 @@ class LocationTest(unittest.TestCase):
                 self.post(self.owner, "/api/settings", gmail)
                 self.post(self.owner, "/api/settings/smtp-test", {}, 400)
 
+    def test_house_accounts_due_reflects_saved_profile_contacts_on_next_read(self):
+        self.post(self.owner, "/api/settings", {"smtp_enabled": "1", "smtp_host": "smtp.example.test",
+                  "smtp_from_address": "shop@example.test"})
+        order = self.post(self.owner, "/api/orders", {
+            "items": [{"name": "Flowers", "price": "20"}], "delivery_charge": "0",
+            "order_type": "Walk-In / Taken", "charge_to_house_account": True,
+            "new_customer": {"name": "Updated Contact Buyer", "phone": "8035550102"},
+        })
+        cid = self.get(self.owner, f"/api/order/{order['entity_id']}")["customer_id"]
+        profile_url = f"/api/customer/{cid}/profile"
+        due_url = "/api/reports/accounts-receivable?view=open"
+        before = self.get(self.owner, due_url)["rows"][0]
+        self.assertIsNone(before["email"])
+        self.assertEqual(before["phone"], "8035550102")
+        self.assertIn("Missing", before["statement_email_issue"])
+
+        profile = self.get(self.owner, profile_url)
+        self.post(self.owner, profile_url, {"expected_revision": profile["record_revision"],
+                  "fields": {"email": "updated@example.test", "phone": "8035550103"}})
+        after = self.get(self.owner, due_url)["rows"][0]
+        self.assertEqual(after["account_key"], before["account_key"])
+        self.assertEqual(after["open_balance"], before["open_balance"])
+        self.assertEqual((after["email"], after["phone"]), ("updated@example.test", "8035550103"))
+        self.assertIsNone(after["statement_email_issue"])
+        self.assertEqual(self.get(self.owner, due_url + "&q=updated%40example.test")["rows"], [after])
+
     def test_statement_email_previews_verified_balances_and_sends_each_account_once(self):
         from contextlib import nullcontext
         import smtplib
