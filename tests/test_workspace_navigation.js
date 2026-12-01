@@ -466,6 +466,38 @@ test("single email review sends only to the last previewed recipient", async () 
   assert.equal(address.disabled, true);
 });
 
+test("a relay pause reviews only safely unsent statements", async () => {
+  const {context} = loadApp();
+  const fields = new Map(), requests = [];
+  const dialog = {
+    open: false,
+    showModal() { this.open = true; },
+    addEventListener() {},
+    querySelector(selector) {
+      if (!fields.has(selector)) fields.set(selector, {validity: {valid: true}, replaceChildren() {}});
+      return fields.get(selector);
+    },
+  };
+  context.uniquePaymentKey = () => "fixture";
+  context.jpost = async (path, body) => {
+    requests.push({path, body});
+    if (path.endsWith("/send")) return {sent: ["customer:1"], deferred: ["customer:2"], not_attempted: ["customer:3"],
+      uncertain: ["customer:4"], failed: [], skipped: [], limited: true, issue: "The SMTP relay requested a pause."};
+    const keys = body.account_keys || ["customer:1", "customer:2", "customer:3", "customer:4"];
+    return {rows: keys.map(key => ({account_key: key, email: "customer@example.test"})), digest: "reviewed"};
+  };
+  await context.bindStatementReview(dialog)("All open accounts", {all_open: true, include_unpaid_invoices: true});
+  const send = dialog.querySelector("#statement-email-send");
+  await send.onclick();
+  assert.equal(send.textContent, "Review remaining emails");
+  assert.match(dialog.querySelector("#statement-email-status").textContent, /1 deferred/);
+  await send.onclick();
+  assert.equal(requests.at(-1).path, "/api/receivables/email/preview");
+  assert.deepEqual(Array.from(requests.at(-1).body.account_keys), ["customer:2", "customer:3"]);
+  assert.equal(requests.at(-1).body.include_unpaid_invoices, true);
+  assert.equal(requests.at(-1).body.all_open, undefined);
+});
+
 test("a missing delivery history script only affects Delivery Log", async () => {
   const {context, view} = loadApp();
 
