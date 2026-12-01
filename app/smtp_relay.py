@@ -30,6 +30,8 @@ SETTINGS = {
     "smtp_from_address": ("", "From email address", "text"),
     "smtp_from_name": ("", "From name", "text"),
     "smtp_reply_to": ("", "Reply-to email address", "text"),
+    "smtp_limit_per_minute": ("0", "POS messages per minute (0 = automatic)", "int"),
+    "smtp_limit_per_day": ("0", "POS messages per 24 hours (0 = automatic)", "int"),
 }
 SECURITY = [("starttls", "TLS (STARTTLS)"), ("tls", "SSL/TLS (implicit)"),
             ("plain", "Plain (private LAN relay)")]
@@ -46,6 +48,37 @@ PROVIDERS = {
 }
 PASSWORD_FILE_PREFIX = "\0smtp-password-v1\n"
 PASSWORD_MAX_BYTES = 1024
+LIMIT_FIELDS = {"smtp_limit_per_minute": 1000, "smtp_limit_per_day": 10000}
+MAILBOX_LIMITS = {
+    "smtp.gmail.com": (20, 300),
+    "smtp-relay.gmail.com": (60, 1000),
+}
+
+
+def send_limits(settings):
+    host = settings["smtp_host"].rstrip(".").casefold()
+    defaults = MAILBOX_LIMITS.get(host, (3, 0))
+    return tuple(int(settings.get(key, 0)) or default for key, default in zip(LIMIT_FIELDS, defaults))
+
+
+def limit_delay(exc):
+    """Return a cooldown for a relay-wide refusal, including quota-style 5xx replies."""
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        replies = exc.recipients.values()
+    elif isinstance(exc, smtplib.SMTPResponseException):
+        replies = [(exc.smtp_code, exc.smtp_error)]
+    else:
+        return 0
+    delay = 0
+    for code, response in replies:
+        response = response.decode("ascii", errors="replace") if isinstance(response, bytes) else str(response)
+        response = response.casefold()
+        if re.search(r"daily.{0,60}(?:limit|quota)|(?:limit|quota).{0,60}(?:per day|24.hour)", response):
+            return 86400
+        if (code == 421 or 400 <= code < 500 and re.search(r"\b4\.7\.\d+\b", response)
+                or re.search(r"rate.limit|sending (?:limit|quota)|too many (?:messages|connections)|throttl", response)):
+            delay = 900
+    return delay
 
 
 @dataclass(frozen=True)
@@ -95,6 +128,10 @@ def validated_settings(settings, *, test=False):
     except ValueError:
         raise ValueError("Enter an SMTP port between 1 and 65535.") from None
     values["smtp_port"] = str(port)
+    for key, maximum in LIMIT_FIELDS.items():
+        if not re.fullmatch(r"[0-9]{1,5}", values[key]) or int(values[key]) > maximum:
+            raise ValueError(f"Enter a whole number from 0 to {maximum} for {SETTINGS[key][1]}.")
+        values[key] = str(int(values[key]))
     if values["smtp_security"] not in dict(SECURITY):
         raise ValueError("Choose a supported SMTP encryption option.")
     if values["smtp_security"] == "plain" and ((host and not is_local(host)) or values["smtp_username"]):
