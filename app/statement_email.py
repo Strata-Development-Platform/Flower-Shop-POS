@@ -1,7 +1,7 @@
 """Email confirmed house-account statements through the shop's saved relay."""
 
 from collections import Counter
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import datetime
 from email.headerregistry import Address
 from email.message import EmailMessage
@@ -9,8 +9,10 @@ from email import policy
 import hashlib
 import hmac
 import json
+from math import ceil
 import re
 import smtplib
+import time
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
@@ -286,11 +288,65 @@ def prepare(pos, db, body, settings, relay):
     return preview, messages, signature.hexdigest()
 
 
-def deliver(relay, password, messages):
+def relay_key(relay):
+    host, username = smtp_relay.password_identity(relay)
+    identity = [host, (username or relay["smtp_from_address"]).casefold()]
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def budget(pos, relay, key, *, reserve=False):
+    """Count attempts under a shared mailbox's rolling POS limits."""
+    minute, day = smtp_relay.send_limits(relay)
+    with closing(pos.get_rw() if reserve else pos.get_db()) as db, db:
+        db.execute("BEGIN IMMEDIATE" if reserve else "BEGIN")
+        now = time.time()
+        hold = db.execute("SELECT resume_at FROM smtp_send_holds WHERE relay_key=?", (key,)).fetchone()
+        if hold and hold[0] > now:
+            return 0, hold[0] - now
+        attempts = [r[0] for r in db.execute(
+            "SELECT attempted_at FROM smtp_send_attempts WHERE relay_key=? AND attempted_at>? ORDER BY attempted_at DESC",
+            (key, now - 86400))]
+        remaining, wait = minute, 0
+        for window, cap in ((60, minute), (86400, day)):
+            if cap == 0:
+                continue
+            recent = [at for at in attempts if at > now - window]
+            remaining = min(remaining, cap - len(recent))
+            if len(recent) >= cap:
+                wait = max(wait, recent[cap - 1] + window - now)
+        if reserve and remaining > 0:
+            db.execute("DELETE FROM smtp_send_attempts WHERE relay_key=? AND attempted_at<=?", (key, now - 86400))
+            db.execute("INSERT INTO smtp_send_attempts VALUES (?,?)", (key, now))
+        return max(0, remaining), wait
+
+
+def record_hold(pos, key, delay):
+    with closing(pos.get_rw()) as db, db:
+        db.execute("""INSERT INTO smtp_send_holds VALUES (?,?)
+            ON CONFLICT(relay_key) DO UPDATE SET resume_at=max(resume_at,excluded.resume_at)""",
+                   (key, time.time() + delay))
+
+
+def pause_notice(wait, *, provider=False):
+    cause = "The SMTP relay requested a pause." if provider else "The POS paused to stay within its email sending limits."
+    if not wait:
+        return cause + " Review the remaining emails to continue."
+    minutes = ceil(wait / 60)
+    return f"{cause} Review the remaining emails after {minutes} minute{'s' if minutes != 1 else ''}."
+
+
+def deliver(pos, relay, password, messages):
     sent, failed, uncertain = [], [], []
+    deferred = []
     issue = None
+    key = relay_key(relay)
+    capacity, wait = budget(pos, relay, key)
+    limited = not capacity
     ready = []
     for recipient, message in messages:
+        if len(ready) >= capacity:
+            limited = True
+            break
         try:
             print_documents.attach_pdf(message)
         except ValueError:
@@ -299,14 +355,23 @@ def deliver(relay, password, messages):
         else:
             ready.append((recipient, message))
     try:
-        if not ready:
-            return {"sent": [], "failed": failed, "uncertain": [], "not_attempted": [], "issue": issue}
-        with smtp_relay.connected(relay, password) as connection:
+        with smtp_relay.connected(relay, password) if ready else nullcontext() as connection:
             for recipient, message in ready:
+                slots, wait = budget(pos, relay, key, reserve=True)
+                if not slots:
+                    limited = True
+                    break
                 try:
                     connection.send_message(message)
-                except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused,
-                        smtplib.SMTPDataError, smtplib.SMTPNotSupportedError):
+                except (smtplib.SMTPRecipientsRefused, smtplib.SMTPResponseException,
+                        smtplib.SMTPNotSupportedError) as exc:
+                    delay = smtp_relay.limit_delay(exc)
+                    if delay:
+                        record_hold(pos, key, delay)
+                        deferred.append(recipient["account_key"])
+                        issue = pause_notice(delay, provider=True)
+                        limited = True
+                        break
                     failed.append(recipient["account_key"])
                 except (OSError, smtplib.SMTPException):
                     uncertain.append(recipient["account_key"])
@@ -315,11 +380,21 @@ def deliver(relay, password, messages):
                 else:
                     sent.append(recipient["account_key"])
     except (ValueError, smtp_relay.RelayError) as exc:
-        issue = str(exc)
-    attempted = set(sent + failed + uncertain)
+        delay = smtp_relay.limit_delay(exc.__cause__)
+        if delay:
+            record_hold(pos, key, delay)
+            issue = pause_notice(delay, provider=True)
+            limited = True
+        else:
+            issue = issue or str(exc)
+    attempted = set(sent + failed + uncertain + deferred)
     remaining = [row["account_key"] for row, _ in messages if row["account_key"] not in attempted]
+    if limited and remaining and not deferred and (issue is None or failed):
+        _, wait = budget(pos, relay, key)
+        issue = f"{issue} {pause_notice(wait)}" if issue else pause_notice(wait)
     return {"sent": sent, "failed": failed, "uncertain": uncertain, "not_attempted": remaining,
-            **({"issue": issue} if issue and (failed or uncertain or remaining) else {})}
+            **({"limited": True, "deferred": deferred} if limited and (remaining or deferred) else {}),
+            **({"issue": issue} if issue and (failed or uncertain or remaining or deferred) else {})}
 
 
 def process(pos, user_id, body, *, send):
@@ -354,7 +429,7 @@ def process(pos, user_id, body, *, send):
             return JSONResponse({"error": "No selected accounts have an eligible email address."}, 400)
         db.execute("INSERT INTO statement_email_requests(request_key,staff_id,payload) VALUES (?,?,?)",
                    (request_key, user_id, payload))
-    result = deliver(relay, password, messages)
+    result = deliver(pos, relay, password, messages)
     result["skipped"] = [row["account_key"] for row in preview if row["reason"]]
     with closing(pos.get_rw()) as db, db:
         db.execute("UPDATE statement_email_requests SET result=? WHERE request_key=?", (json.dumps(result), request_key))
@@ -366,6 +441,11 @@ def migrate(db):
     db.execute("""CREATE TABLE IF NOT EXISTS statement_email_requests (
         request_key TEXT PRIMARY KEY, staff_id INTEGER NOT NULL REFERENCES staff_accounts(id),
         payload TEXT NOT NULL, result TEXT)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS smtp_send_attempts (
+        relay_key TEXT NOT NULL, attempted_at REAL NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS smtp_send_attempts_by_relay ON smtp_send_attempts(relay_key,attempted_at)")
+    db.execute("""CREATE TABLE IF NOT EXISTS smtp_send_holds (
+        relay_key TEXT PRIMARY KEY, resume_at REAL NOT NULL)""")
 
 
 def install(pos):
