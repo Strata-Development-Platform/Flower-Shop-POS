@@ -2687,6 +2687,8 @@ async def api_settings_get(request: Request):
                                  value=smtp_relay.encryption_mode(rows["smtp_security"]["value"]))
     rows["smtp_host"]["presets"] = smtp_relay.PROVIDERS
     rows["smtp_port"].update(min=1, max=65535)
+    for key, maximum in smtp_relay.LIMIT_FIELDS.items():
+        rows[key].update(min=0, max=maximum)
     smtp_settings = {key: rows[key]["value"] for key in smtp_relay.SETTINGS}
     capabilities = {
         "shop_logo_configured": has_logo,
