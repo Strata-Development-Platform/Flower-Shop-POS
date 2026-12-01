@@ -193,23 +193,30 @@ class EmailPrintPdfTest(unittest.TestCase):
                 self.assertNotIn("Paid on", text)
                 self.assertNotIn("Paid · date unavailable", text)
 
-    def test_bulk_unpaid_invoice_copies_stay_with_their_own_account(self):
-        other = self.order(new_customer={"name": "Second Distinct Buyer", "email": "second@example.test"})
+    def test_shared_inbox_receives_separate_statements_and_account_specific_attachments(self):
+        other = self.order(new_customer={"name": "Second Distinct Buyer", "email": "buyer@example.test"})
         other_key = "customer:" + str(self.pos.get(self.owner, f"/api/order/{other}")["customer_id"])
+        self.assertNotEqual(other_key, self.key)
         scope = {"account_keys": [self.key, other_key], "include_unpaid_invoices": True}
         preview = self.pos.post(self.owner, "/api/receivables/email/preview", scope)
         self.assertEqual([row["unpaid_invoice_count"] for row in preview["rows"]], [1, 1])
+        self.assertEqual([row["reason"] for row in preview["rows"]], [None, None])
         relay = Mock()
         with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)):
             result = self.pos.post(self.owner, "/api/receivables/email/send", {
                 **scope, "digest": preview["digest"], "request_key": "6" * 32})
         self.assertCountEqual(result["sent"], [self.key, other_key])
+        self.assertEqual(relay.send_message.call_count, 2)
+        expected_accounts = {
+            f"statement-{self.key.replace(':', '-')}.pdf": ("Fictional Buyer", "Second Distinct Buyer"),
+            f"statement-{other_key.replace(':', '-')}.pdf": ("Second Distinct Buyer", "Fictional Buyer"),
+        }
         for call in relay.send_message.call_args_list:
             message = call.args[0]
+            self.assertEqual(str(message["To"]), "buyer@example.test")
             parts = list(message.iter_attachments())
             self.assertEqual(len(parts), 2)
-            expected, excluded = (("Fictional Buyer", "Second Distinct Buyer") if str(message["To"]) == "buyer@example.test"
-                                  else ("Second Distinct Buyer", "Fictional Buyer"))
+            expected, excluded = expected_accounts.pop(parts[0].get_filename())
             for part in parts:
                 text = "\n".join(page.extract_text() for page in PdfReader(BytesIO(part.get_content())).pages)
                 self.assertIn(expected, text)
