@@ -4345,9 +4345,19 @@ function reportDateRange(period, today) {
   return {from, to};
 }
 
+function refreshVisibleHouseAccounts() {
+  if (document.hidden || state.tab !== "ledger-receivables" || $("dialog[open]")) return;
+  const filter = $("#ar-accounts-filter");
+  if (!filter || filter.elements.query.value.trim() !== reportState.arAccountQuery) return;
+  if ($("#report-body")?.dataset.printShop !== undefined) return renderReports();
+}
+
+document.addEventListener("visibilitychange", refreshVisibleHouseAccounts);
+
 async function renderReports() {
   const houseAccounts = state.tab === "ledger-receivables";
   const reviewing = state.tab === "ledger-review";
+  const emailScope = $("#report-body #email-scope")?.value;
   $("#view").innerHTML = `${pageHeading(WORKSPACES[state.tab]?.[2] || "Reports", "", actionButton("Print current report page", 'id="print-current-report"') + (reviewing ? actionButton("‹ Review queues", 'id="back-review-queues"', "secondary") : ""))}
     <p class="${reportState.type === "accounts-receivable" ? "sub" : "finance-note"}">${esc(reportDescription(reportState.type, reportState.receivableView,
       activeStaff.company_reports && ["flagged-for-review","imported-payments"].includes(reportState.type) ? "Company" : activeStaff.location == null ? "All authorized locations" : activeStaff.locations.find(loc => loc.id === activeStaff.location)?.name || "Active location"))}</p>
@@ -4480,7 +4490,7 @@ async function renderReports() {
       renderReports();
     });
     if (openBalances) {
-      bindStatementEmail(target, data);
+      bindStatementEmail(target, data, emailScope);
       target.querySelectorAll("[data-pay-account]").forEach(button => button.onclick = () => {
         const origin = state.tab, key = button.dataset.payAccount;
         return openAccountCollection(key, async () => {
@@ -4665,10 +4675,11 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
   return review;
 }
 
-function bindStatementEmail(target, data) {
+function bindStatementEmail(target, data, initialScope) {
   const dialog = target.querySelector("#statement-email-dialog");
   if (!dialog) return;
   const scopePicker = target.querySelector("#email-scope");
+  if (initialScope) scopePicker.value = initialScope;
   const scopeHint = target.querySelector("#email-scope-hint");
   const reviewButton = target.querySelector("#email-review");
   const page = target.querySelector("#email-select-page");
@@ -4804,7 +4815,7 @@ function reportBody(type, data) {
       ["review_reason", archiveResolved ? "Original flag" : "What to verify"],
       ...(archiveResolved ? [["resolution_note", "Resolution"]] : [])]
       : [...(data.statement_email_available ? [["select", "Select", "statement-selection"]] : []),
-        ["name", "Account", "account"], ["open_invoices", "Open invoices", "num"],
+        ["name", "Account", "account"], ["contact", "Contact", "customer-contact"], ["open_invoices", "Open invoices", "num"],
         ["late_fees", "Late fees included", "money"], ["open_balance", "Open balance", "money"],
         ...(permissions("collect") && activeStaff.location != null ? [["payment", "Payment", "receivable-payment"]] : []),
         ["statement", "Statement", "receivable-statement"]];
