@@ -426,6 +426,7 @@ async def app_lifespan(_app):
     phone_alerts = asyncio.create_task(phone_notifications.run(sys.modules[__name__]))
     outbound_orders = asyncio.create_task(wire_out.run(sys.modules[__name__]))
     late_fee_worker = asyncio.create_task(late_fees.run(sys.modules[__name__]))
+    email_worker = asyncio.create_task(statement_email.run(sys.modules[__name__]))
     try:
         yield
     finally:
@@ -434,6 +435,7 @@ async def app_lifespan(_app):
         phone_alerts.cancel()
         outbound_orders.cancel()
         late_fee_worker.cancel()
+        email_worker.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
         with suppress(asyncio.CancelledError):
@@ -444,6 +446,8 @@ async def app_lifespan(_app):
             await outbound_orders
         with suppress(asyncio.CancelledError):
             await late_fee_worker
+        with suppress(asyncio.CancelledError):
+            await email_worker
         await run_in_threadpool(CUSTOMER_DIRECTORY.close)
         await run_in_threadpool(CUSTOMER_CONTACTS.close)
 
