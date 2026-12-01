@@ -1275,10 +1275,7 @@ def customer_history(params, *, key=None, cid=None):
             detail["account_email_available"] = available
             detail["statement_email_available"] = bool(summary["open_balance"] and available)
             if available:
-                _, issue = statement_email.recipient(directory, key, statement_email.email_counts(directory))
-                detail["statement_email_issue"] = (
-                    "Email is shared by multiple customer accounts" if detail["ambiguous_email"] else issue
-                )
+                _, detail["statement_email_issue"] = statement_email.recipient(report.accounts, key)
                 if not detail["ambiguous_email"]:
                     statement_email.document_options(report, key, detail["history"]["rows"])
         for row in detail["history"]["rows"]:
@@ -4866,9 +4863,8 @@ def _financial_report(name, params):
             report = CUSTOMER_DIRECTORY.receivables_page(db, params)
             report["statement_email_available"] = statement_email.available(sys.modules[__name__], read_settings(db))
             if params.get("view") not in {"review", "current", "archive", "archive_resolved"}:
-                shared = statement_email.email_counts(balances.accounts)
                 for row in report["rows"]:
-                    _, row["statement_email_issue"] = statement_email.recipient(balances.accounts, row["account_key"], shared)
+                    _, row["statement_email_issue"] = statement_email.recipient(balances.accounts, row["account_key"])
                     row["statement_email_available"] = report["statement_email_available"]
             return report
         rows = ledger.selection(start, end)
