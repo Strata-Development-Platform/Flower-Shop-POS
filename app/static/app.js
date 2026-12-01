@@ -433,6 +433,19 @@ function bindProposalCustomerLookup(name, phone, results, select, nameChanged) {
     refresh(input, input.value.trim(), ++revision);
   };
 }
+function trackEmailBatch(result, key, isOpen, display) {
+  if (!isOpen()) return;
+  display(result);
+  if (!result.queued?.length) return;
+  setTimeout(async () => {
+    if (!isOpen()) return;
+    let updated = result;
+    try { updated = await jget("/api/email/batches/" + encodeURIComponent(key)); }
+    catch { /* The server continues draining the queue if this tab loses contact. */ }
+    trackEmailBatch(updated, key, isOpen, display);
+  }, 3000);
+}
+
 function bindReviewedDocumentEmail(prefix, endpoint, label) {
   const dialog = $("#" + prefix + "-dialog"), address = $("#" + prefix + "-address"), status = $("#" + prefix + "-status");
   const review = $("#" + prefix + "-review"), send = $("#" + prefix + "-send"), close = $("#" + prefix + "-close");
@@ -458,8 +471,12 @@ function bindReviewedDocumentEmail(prefix, endpoint, label) {
         status.textContent = `Sending ${label}…`;
         try {
           const outcome = await jpost(`${endpoint}/send`, {...scope, digest: result.digest, request_key});
-          status.textContent = outcome.sent.length ? `${label === "proposal" ? "Proposal" : "Invoice"} accepted by the email server.` :
-            outcome.issue || (outcome.uncertain.length ? "The email server did not confirm delivery; check before retrying." : `The ${label} was not sent.`);
+          trackEmailBatch(outcome, request_key, () => dialog.open && current === revision, result => {
+            status.textContent = result.queued?.length
+              ? "Email queued. The POS will send it automatically. " + (result.issue || "")
+              : result.sent.length ? `${label === "proposal" ? "Proposal" : "Invoice"} accepted by the email server.`
+              : result.issue || (result.uncertain.length ? "The email server did not confirm delivery; check before retrying." : `The ${label} was not sent.`);
+          });
           send.disabled = true; close.textContent = "Done";
         } catch (error) {
           status.textContent = error.message + " You can retry this same request.";
@@ -4608,33 +4625,25 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
           status.textContent = documentLabel ? "Sending email…" : "Sending statements…";
           try {
             const result = await jpost(endpoint + "/send", {...reviewedScope, digest, request_key});
-            if (!documentLabel) for (const key of result.sent) selectedStatements.delete(key);
+            if (!documentLabel) for (const key of [...result.sent, ...(result.queued || [])]) selectedStatements.delete(key);
             onSent?.();
             close.textContent = "Done";
-            send.textContent = documentLabel ? "Email processed" : "Batch complete";
-            status.textContent = `${result.sent.length} accepted by relay · ${result.failed.length} failed · ${result.skipped.length} skipped · ${result.uncertain.length} unconfirmed · ${result.not_attempted.length} not attempted`;
-            const deferred = result.deferred || [];
-            if (deferred.length) status.textContent += ` · ${deferred.length} deferred`;
-            if (result.issue) status.textContent += `. ${result.issue}`;
-            const outcomes = Object.fromEntries([
-              ...result.sent.map(key => [key, "Accepted by relay"]),
-              ...result.failed.map(key => [key, "Rejected by relay"]),
-              ...result.uncertain.map(key => [key, "Send outcome unconfirmed"]),
-              ...result.not_attempted.map(key => [key, "Not attempted"]),
-              ...deferred.map(key => [key, "Deferred by relay"]),
-            ]);
-            preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: outcomes[row.account_key] || row.reason})),
-              [...previewColumns, ["email_status", "Outcome"]], "Email outcomes");
-            const remaining = [...deferred, ...result.not_attempted];
-            if (result.limited && !scope.document && !reviewedScope.recipient_email && remaining.length) {
-              send.textContent = "Review remaining emails";
-              send.disabled = false;
-              send.onclick = () => review("Remaining emails from this batch", {
-                account_keys: remaining,
-                ...(reviewedScope.notice ? {notice: reviewedScope.notice} : {}),
-                ...(reviewedScope.include_unpaid_invoices ? {include_unpaid_invoices: true} : {}),
-              });
-            }
+            trackEmailBatch(result, request_key, () => dialog.open && current === revision, batch => {
+              const queued = batch.queued || [];
+              send.textContent = queued.length ? "Sending automatically" : documentLabel ? "Email processed" : "Batch complete";
+              status.textContent = `${batch.sent.length} accepted by relay · ${queued.length} queued · ${batch.failed.length} failed · ${batch.skipped.length} skipped · ${batch.uncertain.length} unconfirmed`;
+              if (queued.length) status.textContent += ". The POS will continue sending after you close this window.";
+              if (batch.issue) status.textContent += ` ${batch.issue}`;
+              const outcomes = Object.fromEntries([
+                ...batch.sent.map(key => [key, "Accepted by relay"]),
+                ...batch.failed.map(key => [key, "Failed"]),
+                ...batch.uncertain.map(key => [key, "Send outcome unconfirmed"]),
+                ...batch.not_attempted.map(key => [key, "Not attempted"]),
+                ...queued.map(key => [key, "Queued to send"]),
+              ]);
+              preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: outcomes[row.account_key] || row.reason})),
+                [...previewColumns, ["email_status", "Outcome"]], "Email outcomes");
+            });
           } catch (error) {
             status.textContent = error.message;
             send.textContent = documentLabel ? "Retry this email" : "Retry this batch";

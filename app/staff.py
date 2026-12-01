@@ -453,6 +453,7 @@ ROUTES = {
     "resolve_imported_payment_reviews": "company_receivables",
     "print_receivable_statement": "account_history", "print_account_document": "account_history",
     "preview_statement_email": "company_receivables", "send_statement_email": "company_receivables",
+    "email_batch_status": "authenticated",
     "api_proposals": "events", "api_proposal_templates": "events", "api_create_proposal": "events",
     "api_proposal_detail": "events", "print_proposal_contract": "events",
     "preview_proposal_email": "events", "send_proposal_email": "events",
