@@ -197,7 +197,7 @@ For stronger in-app alerts, choose **Administration → Wire Services → FSN �
 
 ## Matching printed and emailed customer documents
 
-House-account statements, account ledgers and paid invoices use the same printable document for their formatted email body and attached PDF. The email includes the shop logo, customer mailing details, every printed invoice/charge/payment line, the current balance and paid-on dates when known. Original recipient review and editable single-customer email addresses remain available.
+House-account statements, account ledgers and paid invoices use the same printable document for their formatted email body and attached PDF. The email includes the shop logo, customer mailing details, every printed invoice/charge/payment line, the current balance and paid-on dates when known. Original recipient review and editable single-customer email addresses remain available. Customer accounts can share an email address and still receive separate statements. Each statement and its optional invoice attachments cover only the selected account.
 
 Use **Save statement PDF**, **Save ledger PDF** or the paid invoice’s **Save PDF** link to download the matching copy. Printing and emailing share the same information and PDF renderer. PDF generation follows preview confirmation and runs outside the database write transaction. A PDF failure prevents that customer’s email from being sent. Emails keep a complete plain-text alternative and inline logo for mail clients.
 

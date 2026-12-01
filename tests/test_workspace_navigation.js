@@ -88,13 +88,40 @@ test("open house-account report displays the complete list without pagination co
   context.permissions = () => true;
   context.financeMoney = value => "$" + value;
   context.metric = (label, value) => `<div>${label} ${value}</div>`;
-  context.financeTable = rows => `<table>${rows.length} accounts</table>`;
+  context.financeTable = (rows, columns) => {
+    assert.ok(columns.some(([key, label, kind]) => key === "contact" && label === "Contact" && kind === "customer-contact"));
+    return `<table>${rows.length} accounts</table>`;
+  };
   context.financePager = () => {throw Error("Open account list must not paginate");};
   const html = context.reportBody("accounts-receivable", {rows:Array.from({length:300}, () => ({})),
     total:300, open_accounts:300, open_invoices:300, open_balance:1000});
   assert.match(html, /Showing all 300 matching accounts/);
   assert.match(html, /<table>300 accounts<\/table>/);
   assert.doesNotMatch(html, /data-finance-page/);
+});
+
+test("returning to the visible House Accounts Due list refreshes it without interrupting a review or search", () => {
+  const {context} = loadApp();
+  vm.runInContext('state.tab = "ledger-receivables"', context);
+  const search = {value: ""};
+  let refreshes = 0, reviewing = false, onList = true;
+  context.renderReports = () => refreshes++;
+  context.document.querySelector = selector => ({
+    "#ar-accounts-filter": onList ? {elements: {query: search}} : null,
+    "#report-body": {dataset: {printShop: "{}"}},
+    "dialog[open]": reviewing ? {} : null,
+  })[selector];
+  context.refreshVisibleHouseAccounts();
+  assert.equal(refreshes, 1);
+  reviewing = true;
+  context.refreshVisibleHouseAccounts();
+  reviewing = false;
+  search.value = "draft filter";
+  context.refreshVisibleHouseAccounts();
+  search.value = "";
+  onList = false;
+  context.refreshVisibleHouseAccounts();
+  assert.equal(refreshes, 1);
 });
 
 test("customer references in order search open their resolved account without opening the order", () => {

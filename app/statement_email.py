@@ -1,7 +1,6 @@
 """Email confirmed house-account statements through the shop's saved relay."""
 
 import asyncio
-from collections import Counter
 from contextlib import closing, nullcontext
 from datetime import datetime
 from email.headerregistry import Address
@@ -57,16 +56,11 @@ def customer_message(settings, relay, recipient, subject):
     return message, shop
 
 
-def email_counts(accounts):
-    counts = Counter()
-    for members in accounts.members.values():
-        addresses = {financials.buyer_email(member.get("email")) for member in members}
-        counts.update(addresses - {None})
-    return counts
-
-
-def recipient(accounts, key, shared):
-    email = str(accounts.profiles.get(key, {}).get("email") or "").strip()
+def recipient(accounts, key):
+    profile = accounts.profiles.get(key, {})
+    if profile.get("ambiguous_email"):
+        return None, "Link these guest orders to the correct customer account before emailing."
+    email = str(profile.get("email") or "").strip()
     normalized = financials.buyer_email(email)
     if normalized:
         try:
@@ -74,8 +68,6 @@ def recipient(accounts, key, shared):
         except ValueError:
             pass
         else:
-            if shared[normalized] > 1:
-                return email, "Email is shared by multiple customer accounts"
             return email, None
     return None, "Missing or invalid customer email"
 
@@ -90,16 +82,15 @@ def validate_recipient_email(value):
     return email
 
 
-def single_recipient(accounts, key, shared, override):
+def single_recipient(accounts, key, override):
     profile = accounts.profiles[key]
     account_email = str(customer_email.without_placeholder(profile.get("email")) or "").strip()
-    email, reason = recipient(accounts, key, shared)
-    if profile.get("ambiguous_email"):
-        reason = "Email is shared by multiple customer accounts"
-    elif override is not None and (not reason or override.casefold() != account_email.casefold()):
+    email, reason = recipient(accounts, key)
+    editable = not profile.get("ambiguous_email")
+    if editable and override is not None and (not reason or override.casefold() != account_email.casefold()):
         email, reason = override, None
     return {"account_email": account_email, "email": email, "reason": reason,
-            "recipient_editable": not profile.get("ambiguous_email")}
+            "recipient_editable": editable}
 
 
 def prepare_statement(pos, db, body, settings, relay, override):
@@ -123,7 +114,6 @@ def prepare_statement(pos, db, body, settings, relay, override):
         raise ValueError("A recipient can be changed for one customer email at a time.")
     report = receivables.Receivables(db, financials.OrderLedger(db))
     accounts, _ = report.open_accounts()
-    shared = email_counts(report.accounts)
     day = datetime.now(financials.SHOP_TIME).date().isoformat()
     preview, messages = [], []
     for account in accounts:
@@ -133,9 +123,9 @@ def prepare_statement(pos, db, body, settings, relay, override):
         if notice == "late_fee" and (account["late_fees"] <= 0 or account["open_balance"] <= 0):
             continue
         if single:
-            addressing = single_recipient(report.accounts, key, shared, override)
+            addressing = single_recipient(report.accounts, key, override)
         else:
-            email, reason = recipient(report.accounts, key, shared)
+            email, reason = recipient(report.accounts, key)
             addressing = {"email": email, "reason": reason}
         contact = {"account_key": key, "name": account["name"], **addressing,
                    "open_balance": account["open_balance"]}
@@ -189,7 +179,7 @@ def prepare_document(pos, db, body, settings, relay, override):
         raise ValueError('Customer account not found.')
     profile = report.accounts.profiles[key]
     summary, _ = report.customer_summary(key)
-    addressing = single_recipient(report.accounts, key, email_counts(report.accounts), override)
+    addressing = single_recipient(report.accounts, key, override)
     documents = account_documents.AccountDocuments(report, key, set(ids) if ids else None)
     paid = [documents.paid_invoice(value) for value in ids]
     if ids and not all(paid):

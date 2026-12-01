@@ -849,6 +849,32 @@ class LocationTest(unittest.TestCase):
                 self.post(self.owner, "/api/settings", gmail)
                 self.post(self.owner, "/api/settings/smtp-test", {}, 400)
 
+    def test_house_accounts_due_reflects_saved_profile_contacts_on_next_read(self):
+        self.post(self.owner, "/api/settings", {"smtp_enabled": "1", "smtp_host": "smtp.example.test",
+                  "smtp_from_address": "shop@example.test"})
+        order = self.post(self.owner, "/api/orders", {
+            "items": [{"name": "Flowers", "price": "20"}], "delivery_charge": "0",
+            "order_type": "Walk-In / Taken", "charge_to_house_account": True,
+            "new_customer": {"name": "Updated Contact Buyer", "phone": "8035550102"},
+        })
+        cid = self.get(self.owner, f"/api/order/{order['entity_id']}")["customer_id"]
+        profile_url = f"/api/customer/{cid}/profile"
+        due_url = "/api/reports/accounts-receivable?view=open"
+        before = self.get(self.owner, due_url)["rows"][0]
+        self.assertIsNone(before["email"])
+        self.assertEqual(before["phone"], "8035550102")
+        self.assertIn("Missing", before["statement_email_issue"])
+
+        profile = self.get(self.owner, profile_url)
+        self.post(self.owner, profile_url, {"expected_revision": profile["record_revision"],
+                  "fields": {"email": "updated@example.test", "phone": "8035550103"}})
+        after = self.get(self.owner, due_url)["rows"][0]
+        self.assertEqual(after["account_key"], before["account_key"])
+        self.assertEqual(after["open_balance"], before["open_balance"])
+        self.assertEqual((after["email"], after["phone"]), ("updated@example.test", "8035550103"))
+        self.assertIsNone(after["statement_email_issue"])
+        self.assertEqual(self.get(self.owner, due_url + "&q=updated%40example.test")["rows"], [after])
+
     def test_statement_email_previews_verified_balances_and_sends_each_account_once(self):
         from contextlib import nullcontext
         import smtplib
@@ -875,6 +901,7 @@ class LocationTest(unittest.TestCase):
                   "new_customer":{"name":"Other Profile","email":"shared@example.test"}})
         accounts = {row["name"]:row for row in self.get(self.owner, report)["rows"]}
         self.assertIsNone(accounts["First Buyer"]["statement_email_issue"])
+        self.assertIsNone(accounts["Shared Mailbox"]["statement_email_issue"])
         self.assertIn("Missing", accounts["Imported Fake Email"]["statement_email_issue"])
         filtered = self.get(self.owner, report + "?view=open&q=FIRST%40EXAMPLE.TEST")
         self.assertEqual([row["name"] for row in filtered["rows"]], ["First Buyer"])
@@ -885,7 +912,7 @@ class LocationTest(unittest.TestCase):
             self.assertIsNone(db.execute("SELECT email FROM customers WHERE name='Imported Fake Email'").fetchone()[0])
             db.execute("UPDATE customers SET email=? WHERE name='Imported Fake Email'", (fake,))
         relay = Mock()
-        relay.send_message.side_effect = [None, smtplib.SMTPRecipientsRefused({})]
+        relay.send_message.side_effect = [None, smtplib.SMTPRecipientsRefused({}), None]
         with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)) as connect:
             self.post(self.owner, preview_path, {}, 400)
             preview = self.post(self.owner, preview_path, {"all_open":True})
@@ -895,7 +922,12 @@ class LocationTest(unittest.TestCase):
             self.assertEqual(by_name["First Buyer"]["open_balance"], 21.4)
             self.assertIn("Missing", by_name["Missing Email"]["reason"])
             self.assertIsNone(by_name["Imported Fake Email"]["email"])
-            self.assertIn("shared", by_name["Shared Mailbox"]["reason"])
+            shared = by_name["Shared Mailbox"]["account_key"]
+            self.assertIsNone(by_name["Shared Mailbox"]["reason"])
+            self.assertIsNone(self.get(self.owner, "/api/customer-account?key=" + shared)["statement_email_issue"])
+            shared_preview = self.post(self.owner, preview_path, {"account_keys": [shared]})["rows"][0]
+            self.assertIsNone(shared_preview["reason"])
+            self.assertEqual(shared_preview["email"], "shared@example.test")
             selection = {"account_keys": [first]}
             single = self.post(self.owner, preview_path, selection)
             self.assertEqual(single["rows"], [{**by_name["First Buyer"], "account_email": "first@example.test",
@@ -916,10 +948,10 @@ class LocationTest(unittest.TestCase):
             connect.assert_not_called()
             payload = {"all_open":True, "digest":preview["digest"], "request_key":"b"*32}
             result = self.post(self.owner, send_path, payload)
-            self.assertEqual(result, {"sent":[first],"failed":[second],"uncertain":[], "not_attempted":[],
+            self.assertEqual(result, {"sent":[first, shared],"failed":[second],"uncertain":[], "not_attempted":[], "queued":[],
                                       "skipped":[row["account_key"] for row in preview["rows"] if row["reason"]]})
             self.assertEqual(self.post(self.owner, send_path, payload), result)
-            self.assertEqual(relay.send_message.call_count, 2)
+            self.assertEqual(relay.send_message.call_count, 3)
             sent = relay.send_message.call_args_list[0].args[0]
             self.assertEqual(str(sent["To"]), "first@example.test")
             self.assertEqual(str(sent["Reply-To"]), "reply@example.test")
