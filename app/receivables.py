@@ -478,7 +478,15 @@ class Receivables:
                 rows.sort(key=lambda row: row["open_balance"], reverse=direction == "DESC")
             elif direction == "DESC":
                 rows.reverse()
-            report = {"rows": [financials.public_money(row) for row in rows], "total": len(rows),
+            open_rows = []
+            for row in rows:
+                profile = self.accounts.profiles[row["account_key"]]
+                email = profile.get("email")
+                open_rows.append(financials.public_money({
+                    **row, "email": email if financials.buyer_email(email) else None,
+                    "phone": profile.get("phone") or profile.get("phone_cell") or profile.get("phone_home"),
+                }))
+            report = {"rows": open_rows, "total": len(rows),
                       "page": 1, "pageSize": max(1, len(rows)), "all_accounts": True,
                       "sort": sort, "dir": direction}
         else:
