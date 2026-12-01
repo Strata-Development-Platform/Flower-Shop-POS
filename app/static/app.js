@@ -4547,7 +4547,7 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
     invoiceOption.hidden = Boolean(scope.document);
     includeUnpaid.checked = scope.include_unpaid_invoices === true;
     includeUnpaid.disabled = false;
-    dialog.showModal();
+    if (!dialog.open) dialog.showModal();
     includeUnpaid.onchange = () => {
       const current = ++revision;
       clearTimeout(previewTimer);
@@ -4613,15 +4613,28 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
             close.textContent = "Done";
             send.textContent = documentLabel ? "Email processed" : "Batch complete";
             status.textContent = `${result.sent.length} accepted by relay · ${result.failed.length} failed · ${result.skipped.length} skipped · ${result.uncertain.length} unconfirmed · ${result.not_attempted.length} not attempted`;
+            const deferred = result.deferred || [];
+            if (deferred.length) status.textContent += ` · ${deferred.length} deferred`;
             if (result.issue) status.textContent += `. ${result.issue}`;
             const outcomes = Object.fromEntries([
               ...result.sent.map(key => [key, "Accepted by relay"]),
               ...result.failed.map(key => [key, "Rejected by relay"]),
               ...result.uncertain.map(key => [key, "Send outcome unconfirmed"]),
               ...result.not_attempted.map(key => [key, "Not attempted"]),
+              ...deferred.map(key => [key, "Deferred by relay"]),
             ]);
             preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: outcomes[row.account_key] || row.reason})),
               [...previewColumns, ["email_status", "Outcome"]], "Email outcomes");
+            const remaining = [...deferred, ...result.not_attempted];
+            if (result.limited && !scope.document && !reviewedScope.recipient_email && remaining.length) {
+              send.textContent = "Review remaining emails";
+              send.disabled = false;
+              send.onclick = () => review("Remaining emails from this batch", {
+                account_keys: remaining,
+                ...(reviewedScope.notice ? {notice: reviewedScope.notice} : {}),
+                ...(reviewedScope.include_unpaid_invoices ? {include_unpaid_invoices: true} : {}),
+              });
+            }
           } catch (error) {
             status.textContent = error.message;
             send.textContent = documentLabel ? "Retry this email" : "Retry this batch";
@@ -5111,7 +5124,8 @@ const ticketSettingKeys = ["ticket_offset_x_mm", "ticket_offset_y_mm", "ticket_l
   "ticket_driver_size", "ticket_ack_font", "ticket_ack_size"];
 const ticketMessageSettingKeys = ["ticket_message_font", "ticket_message_size", "ticket_message_weight"];
 const brandingSettingKeys = ["shop_name", "shop_addr1", "shop_addr2", "shop_phone", "shop_email", "shop_website"];
-const smtpSettingKeys = ["smtp_enabled", "smtp_host", "smtp_port", "smtp_security", "smtp_username", "smtp_from_address", "smtp_from_name", "smtp_reply_to"];
+const smtpSettingKeys = ["smtp_enabled", "smtp_host", "smtp_port", "smtp_security", "smtp_username", "smtp_from_address",
+  "smtp_from_name", "smtp_reply_to", "smtp_limit_per_minute", "smtp_limit_per_day"];
 const deliverySettingKeys = ["delivery_distance_enabled", "delivery_mileage_basis", "delivery_default", "delivery_local_miles",
   "delivery_extra_mile_fee", "delivery_cutoff_miles"];
 const settingChoices = {
@@ -5492,6 +5506,7 @@ async function renderSettings() {
       </select></label></div>
       <p class="sub" id="smtp-provider-help" aria-live="polite"></p>
       ${fields(smtpSettingKeys)}
+      <p class="sub">Automatic sending limits apply to POS email only. AOL, Yahoo and other unrecognized relays default to 3 messages per minute. Email sent outside the POS can still count toward your provider’s quota.</p>
       <p class="sub">TLS (STARTTLS) typically uses port 587. Implicit SSL/TLS typically uses port 465.</p>
       <div class="bar"><button id="smtp-save-settings" data-save-settings>Save SMTP settings</button>
         <button id="smtp-test">Test connection</button></div>
