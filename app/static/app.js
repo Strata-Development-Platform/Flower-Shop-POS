@@ -4075,7 +4075,11 @@ async function renderCatalog() {
         <p id="cat-error" class="err" role="alert"></p>
         <div class="catalog-editor-fields">
           <label>Product name <input name="name" maxlength="240" required autofocus></label>
-          <label>SKU <input name="sku" maxlength="120" required></label>
+          <div class="catalog-sku-field">
+            <label>SKU <input name="sku" maxlength="120" aria-describedby="cat-sku-status" required></label>
+            <button type="button" id="cat-scan-barcode" class="secondary" aria-haspopup="dialog">Scan barcode</button>
+            <p id="cat-sku-status" class="sub" role="status"></p>
+          </div>
           <label>Category <input name="category" maxlength="120" list="cat-category-list"></label>
           <datalist id="cat-category-list"></datalist>
           <label>Price ($) <input name="price" type="number" min="0" step="0.01" required></label>
@@ -4084,6 +4088,12 @@ async function renderCatalog() {
         <div class="bar"><button type="submit" class="primary">Save product</button>
           <button type="button" id="cat-cancel" class="secondary">Cancel</button></div>
       </form></dialog>
+      <dialog id="cat-barcode-scanner" aria-labelledby="cat-scan-title" aria-describedby="cat-scan-status">
+        <h2 id="cat-scan-title">Scan a barcode</h2>
+        <video autoplay muted playsinline hidden aria-hidden="true"></video>
+        <p id="cat-scan-status" role="status"></p>
+        <button type="button" id="cat-scan-close" class="secondary" autofocus>Cancel</button>
+      </dialog>
       <dialog id="cat-delete-review" aria-labelledby="cat-delete-title">
         <h2 id="cat-delete-title" tabindex="-1" autofocus></h2>
         <p id="cat-delete-scope"></p>
@@ -4236,9 +4246,11 @@ async function renderCatalog() {
   const edit = (product, button) => {
     const dialog = $("#cat-editor"), form = $("#cat-product-form"), error = $("#cat-error");
     const submit = form.querySelector('[type="submit"]'), cancel = $("#cat-cancel");
+    const scanButton = $("#cat-scan-barcode");
     const restore = product ? {edited: product.id, top: window.scrollY, left: button.closest(".table-scroll").scrollLeft} : {focus: button};
     $("#cat-editor-title").textContent = product ? "Edit product" : "Add product";
     error.textContent = "";
+    $("#cat-sku-status").textContent = "";
     for (const field of ["name", "sku", "category", "price", "cost"]) form.elements.namedItem(field).value = product?.[field] ?? "";
     dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
     form.onsubmit = async event => {
@@ -4246,7 +4258,7 @@ async function renderCatalog() {
       if (submit.disabled) return;
       const values = Object.fromEntries(new FormData(form));
       if (product) Object.assign(values, {original_sku: product.sku, original_fn_id: product.fn_id});
-      submit.disabled = cancel.disabled = true;
+      submit.disabled = cancel.disabled = scanButton.disabled = true;
       error.textContent = "";
       try {
         const result = await jpost(product ? `/api/catalog/products/${product.id}` : "/api/catalog", values, product ? "PUT" : "POST");
@@ -4258,11 +4270,12 @@ async function renderCatalog() {
         await refreshAfterChange(restore);
       } catch (failure) {
         if (dialog.isConnected) error.textContent = failure.message;
-      } finally { submit.disabled = cancel.disabled = false; }
+      } finally { submit.disabled = cancel.disabled = scanButton.disabled = false; }
     };
     dialog.showModal();
   };
   if (canManage) {
+    bindCatalogBarcodeScanner($("#view"), $("#cat-editor"), $("#cat-barcode-scanner"));
     $("#cat-add").onclick = event => edit(null, event.currentTarget);
     $("#cat-cancel").onclick = () => $("#cat-editor").close();
     $("#cat-delete").onclick = () => reviewDelete([...selected.values()]);
