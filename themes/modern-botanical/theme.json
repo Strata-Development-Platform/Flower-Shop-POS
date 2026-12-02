@@ -1,0 +1,14 @@
+{
+  "id": "modern-botanical",
+  "name": "Modern Botanical",
+  "version": "1.0.0",
+  "engine_version": "1",
+  "templates": {
+    "layout": "templates/layout.html",
+    "home": "templates/home.html"
+  },
+  "styles": [
+    "assets/site.css"
+  ],
+  "assets": []
+}
