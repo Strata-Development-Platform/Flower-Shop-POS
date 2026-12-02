@@ -30,6 +30,7 @@ app/main.py
 app/storefront.py
 app/storefront_orders.py
 app/storefront_pages.py
+app/storefront_themes.py
 app/network_access.py
 app/order_designers.py
 app/order_editing.py
