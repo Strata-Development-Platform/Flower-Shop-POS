@@ -664,7 +664,7 @@ test("FSN settings offer a sound preview and save the selected sound", async () 
   context.stopFsnSound = () => {stopped++;};
   context.jpost = async (url, body) => { saved = {url, body}; };
 
-  assert.match(shell, /id="admin-options"[^>]*>[\s\S]*?data-tab="wire-services">Wire Service settings<\/button>/);
+  assert.match(shell, /id="nav-settings"[^>]*>[\s\S]*?data-tab="wire-services">Wire Service settings<\/button>/);
   await context.show("settings");
   assert.match(view.innerHTML, /<h1>Settings<\/h1>/);
   assert.doesNotMatch(view.innerHTML, /id="fsn-settings"/);
@@ -786,6 +786,18 @@ test("FSN loud and maximum alerts increase gain and busy-shop alarms last longer
   assert.deepEqual(shapes.slice(-6), Array(6).fill("square"));
   assert.ok(stops.at(-1) > 3);
   assert.ok(Math.max(...peaks) < 1);
+});
+
+test("sidebar keeps Wire Services inside collapsible Settings and Administration last", () => {
+  const settings = shell.match(/<details id="nav-settings"[\s\S]*?<\/details>\s*<\/details>/)[0];
+  assert.match(settings, /<details id="nav-wire-services"/);
+  for (const tab of ["fsn-orders", "wire-services", "wire-ledger", "settings", "branch-settings"]) {
+    assert.ok(settings.includes('data-tab="' + tab + '"'));
+    assert.equal(shell.match(new RegExp('data-tab="' + tab + '"', "g")).length, tab === "fsn-orders" ? 2 : 1);
+  }
+  const admin = shell.indexOf('id="nav-admin"');
+  assert.ok(admin > shell.indexOf('data-tab="profile"'));
+  assert.match(shell.slice(admin), /<\/div>\s*<\/div>\s*<\/nav>/);
 });
 
 test("the Wire Services menu tracks enabled providers", () => {

@@ -165,7 +165,8 @@ function displayFsnAlerts(data) {
   const menu = $("#nav-wire-services");
   menu.querySelector('[data-wire-provider="fsn"]').hidden = !data.enabled;
   menu.hidden = !menu.querySelector("[data-wire-provider]:not([hidden])");
-  if (menu.hidden) menu.open = false;
+  if (typeof syncSettingsNavigation === "function") syncSettingsNavigation();
+  else if (menu.hidden) menu.open = false;
   updateFsnSoundButtons();
   banner.hidden = !data.alerts.length;
   const count = data.alerts.length;

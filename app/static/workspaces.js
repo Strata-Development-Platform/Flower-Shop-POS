@@ -11,8 +11,8 @@ const WORKSPACES = {
   customers: ["garden", "Shop", "Customers"],
   catalog: ["garden", "Shop", "Catalog"],
   "customer-duplicates": ["garden", "Administration", "Merge duplicate customers"],
-  settings: ["garden", "Administration", "Settings"],
-  "wire-services": ["garden", "Administration", "Wire Service settings"],
+  settings: ["garden", "Settings", "Settings"],
+  "wire-services": ["garden", "Settings", "Wire Service settings"],
   new: ["counter", "Counter", "Take Order"],
   deliveries: ["dispatch", "Deliveries", "Delivery board"],
   pipeline: ["events", "Events", "Pipeline"],
@@ -35,7 +35,7 @@ const WORKSPACES = {
   "delivery-history": ["dispatch", "Deliveries", "Delivery Log"],
   "delivery-log-admin": ["dispatch", "Administration", "Driver access & locations"],
   "staff-admin": ["people", "Employees", "Identity & access"],
-  "branch-settings": ["garden", "Administration", "Location settings"],
+  "branch-settings": ["garden", "Settings", "Location settings"],
   profile: ["garden", "Staff", "My account"],
   production: ["dispatch", "Deliveries", "Production"],
   "driver-stops": ["dispatch", "Deliveries", "My delivery stops"],
@@ -78,9 +78,26 @@ function adminTab(tab) {
   return [...$$("#admin-options [data-tab]")].some(button => button.dataset.tab === tab);
 }
 
+function settingsTab(tab) {
+  return ["settings", "branch-settings", "wire-services", "wire-ledger", "fsn-orders", "fsn-florists", "fsn-history"].includes(tab);
+}
+
+function syncSettingsNavigation() {
+  const settings = $("#nav-settings"), wire = $("#nav-wire-services");
+  if (!settings || !wire) return;
+  wire.hidden = !wire.querySelector("[data-tab]:not([hidden])");
+  if (wire.hidden) wire.open = false;
+  settings.hidden = !settings.querySelector(":scope > [data-tab]:not([hidden])") && wire.hidden;
+  if (settings.hidden) settings.open = false;
+}
+
 function bindAdminNavigation() {
   const options = $$("#admin-options [data-tab]:not([hidden])");
   $("#nav-admin").hidden = !options.length;
+  window.addEventListener("hashchange", () => {
+    const tab = location.hash.slice(1);
+    if ((adminTab(tab) || settingsTab(tab)) && mayOpen(tab)) show(tab);
+  });
   if (!options.length) return;
   const preference = `flower-pos:admin-expanded:${activeStaff.staff_id}`;
   const toggle = $("#admin-toggle");
@@ -92,10 +109,6 @@ function bindAdminNavigation() {
     try { localStorage.setItem(preference, String(open)); }
     catch { /* Navigation still works without browser storage. */ }
   };
-  window.addEventListener("hashchange", () => {
-    const tab = location.hash.slice(1);
-    if (adminTab(tab) && mayOpen(tab)) show(tab);
-  });
 }
 
 function setWorkspace(tab, page = tab) {
@@ -110,7 +123,10 @@ function setWorkspace(tab, page = tab) {
     workspace === "events" ? "proposals" : workspace === "house" ? (mayOpen("ledger-receivables") ? "ledger-receivables" : "collections") : workspace === "ledger" ? "ledger" :
       workspace === "wire" ? "fsn-orders" : tab;
   const wireMenu = $("#nav-wire-services");
-  if (workspace === "wire" && wireMenu) wireMenu.open = true;
+  const settingsMenu = $("#nav-settings");
+  const inSettings = settingsTab(tab);
+  if (inSettings && settingsMenu) settingsMenu.open = true;
+  if ((workspace === "wire" || tab === "wire-services" || tab === "wire-ledger") && wireMenu) wireMenu.open = true;
   for (const button of sidebarButtons) {
     const active = button.dataset.tab === sidebarTab;
     button.classList.toggle("active", active);
@@ -121,8 +137,10 @@ function setWorkspace(tab, page = tab) {
   $("#admin-toggle").classList.toggle("active", inAdmin);
   if (inAdmin) {
     setAdminExpanded(true);
+  }
+  if (inAdmin || inSettings) {
     if (location.hash !== `#${tab}`) history.replaceState(null, "", `#${tab}`);
-  } else if (adminTab(location.hash.slice(1))) {
+  } else if (adminTab(location.hash.slice(1)) || settingsTab(location.hash.slice(1))) {
     history.replaceState(null, "", location.pathname + location.search);
   }
   if (!inAdmin) $("#admin-toggle").removeAttribute("aria-current");
