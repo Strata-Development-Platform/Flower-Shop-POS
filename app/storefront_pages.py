@@ -6,6 +6,11 @@ from posixpath import relpath
 import re
 from urllib.parse import quote, urlsplit
 
+if __package__:
+    from . import storefront_themes
+else:
+    import storefront_themes
+
 STYLE = Path(__file__).resolve().parent / "static" / "storefront.css"
 DESIGNS = {
     "garden": {"label": "Garden", "style": ""},
@@ -264,12 +269,24 @@ def content(data, path, section, item, *, preview=False):
                                                + external(item["link_url"], item["link_label"] or "Learn more", css="button"))
 
 
+def design_label(design):
+    return DESIGNS[design]["label"] if design in DESIGNS else storefront_themes.load(design).label
+
+
 def render(data, path, *, preview=False, design="garden"):
+    theme = None
+    if design not in DESIGNS:
+        try:
+            theme = storefront_themes.load(design)
+        except ValueError:
+            design = "garden"
+    if path.startswith("/assets/theme/"):
+        return theme.asset("assets/" + path.removeprefix("/assets/theme/")) if theme else None
     shop = data["shop"]
     base = outside(shop["website_url"]).rstrip("/")
     pages = routes(data)
     if path == "/assets/site.css":
-        return STYLE.read_text(encoding="utf-8") + DESIGNS[design]["style"], "text/css"
+        return STYLE.read_text(encoding="utf-8") + (theme.css() if theme else DESIGNS[design]["style"]), "text/css"
     if path == "/storefront.json":
         # Keep internal editor data and the POS schema away from integrators.
         return json.dumps({"schema_version": 1, "currency": "USD", **data}, ensure_ascii=False), "application/json"
@@ -307,6 +324,53 @@ def render(data, path, *, preview=False, design="garden"):
     preview_note = '<div class="preview">Website preview</div>' if preview else ""
     data_markup = "" if preview else structured(data, path, section, item)
     scripts = "" if preview else f'<script defer src="{esc(relative(path, "/assets/cart.js"))}"></script>'
+    if theme:
+        def public_row(row, prefix):
+            return {**row, "url": relative(path, url_for(prefix, row)),
+                    "photo_url": relative(path, "/assets/" + row["photo"]) if ASSET.fullmatch(row.get("photo", "")) else "",
+                    **({"price_label": price(row["price_cents"])} if prefix == "products" else {})}
+        public_products = [public_row(row, "products") for row in data["products"]]
+        urls = {key: relative(path, target) for key, target in
+                {"home": "/", "catalog": "/catalog/", "delivery": "/delivery/", "contact": "/contact/",
+                 "checkout": "/checkout/", "about": "/about/"}.items()}
+        if preview:
+            urls.pop("checkout")
+        context = {
+            "shop": {**shop, "photo_url": relative(path, "/assets/" + shop["photo"]) if ASSET.fullmatch(shop.get("photo", "")) else ""},
+            "section": section, "preview": preview, "title": title, "description": description,
+            "urls": urls, "navigation": [{"url": relative(path, target), "label": label} for target, label in nav],
+            "products": public_products,
+            "featured_products": [row for row in public_products if row["featured"]][:12] or public_products[:6],
+            **{key: [public_row(row, key) for row in data[key]] for key in ("collections", "locations", "areas", "pages")},
+            "item": public_row(item, section) if isinstance(item, dict) and section in PREFIXES else item,
+            "theme": {"id": design, "version": theme.version,
+                      "asset_base": relative(path, "/assets/theme/")},
+            "content": storefront_themes.safe_fragment(body),
+            "navigation_html": storefront_themes.safe_fragment(nav_html),
+            "footer_links": storefront_themes.safe_fragment(" ".join(notices)),
+            "product_action": storefront_themes.safe_fragment(shop_action(shop, item, preview)) if section == "products" else "",
+        }
+        try:
+            # Checkout stays a core component; themes can style it and change its surrounding layout.
+            if section != "checkout":
+                custom = theme.render(section, context)
+                if custom is not None:
+                    # The order form is always supplied by the core, outside the page template.
+                    body = custom + (str(context["product_action"]) if section == "products" else "")
+            context["content"] = storefront_themes.safe_fragment(body)
+            layout = theme.render("layout", context)
+            if layout is not None and str(context["content"]) not in layout:
+                raise ValueError("The storefront layout must include the core content.")
+        except ValueError:
+            return render(data, path, preview=preview, design="garden")
+        if layout is not None:
+            return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(title)}</title><meta name="description" content="{esc(description)}">
+{'<meta name="robots" content="noindex, nofollow">' if preview or section == "checkout" else ''}
+{canonical}<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}">
+{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{data_markup}{scripts}</head>
+<body data-storefront-design="{esc(design)}">{preview_note}{announcement}{layout}</body></html>""", "text/html"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description)}">
