@@ -369,14 +369,14 @@ def render(data, path, *, preview=False, design="garden"):
             return render(data, path, preview=preview, design="garden")
         theme_style = f'<link rel="stylesheet" href="{esc(relative(path, "/assets/theme.css"))}">'
         if layout is not None:
-            theme_style = f'<link rel="stylesheet" href="{esc(relative(path, "/assets/theme.css"))}">' if theme else ""
-    return f"""<!doctype html>
+            return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description)}">
 {'<meta name="robots" content="noindex, nofollow">' if preview or section == "checkout" else ''}
 {canonical}<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}">
 {social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{theme_style}{data_markup}{scripts}</head>
 <body data-storefront-design="{esc(design)}">{preview_note}{announcement}{layout}</body></html>""", "text/html"
+    theme_style = f'<link rel="stylesheet" href="{esc(relative(path, "/assets/theme.css"))}">' if theme else ""
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description)}">
