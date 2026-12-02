@@ -2,24 +2,23 @@
 import base64
 from contextlib import closing
 import hashlib
-from io import BytesIO
 import json
 import os
 import re
 import sqlite3
+import sys
 import unicodedata
 from urllib.parse import urlsplit
-from zipfile import ZIP_DEFLATED, ZipFile
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import financials, proposal_images, staff, storefront_pages
+    from . import financials, proposal_images, staff, storefront_orders, storefront_pages
     from .request_payloads import bounded_body, json_object
 else:
-    import financials, proposal_images, staff, storefront_pages
+    import financials, proposal_images, staff, storefront_orders, storefront_pages
     from request_payloads import bounded_body, json_object
 
 
@@ -36,6 +35,9 @@ PATH = re.compile(r"/[a-zA-Z0-9_-]+(?:[./][a-zA-Z0-9_-]+)*/?")
 AVAILABILITY = {"call": "Call for availability", "available": "Available", "sold-out": "Sold out"}
 MAX_DOCUMENT = 1024 * 1024
 MAX_PHOTOS = 80 * 1024 * 1024
+POS_PATHS = {"pos", "api", "static", "register", "login", "logout", "password",
+             "setup", "print", "delivery-log", "pos-sw.js", "demo"}
+POS_QUERY = {"register-ticket", "register-workflow", "notification"}
 
 SHOP_FIELDS = {
     "name": 100, "headline": 120, "intro": 2000, "announcement": 200, "phone": 40, "email": 254,
@@ -56,6 +58,7 @@ LIMITS = {"locations": 20, "areas": 80, "collections": 40, "pages": 40, "product
 def migrate(db):
     db.execute(STATE_SCHEMA)
     db.execute(PHOTO_SCHEMA)
+    storefront_orders.migrate(db)
 
 
 def clean_text(source, key, limit):
@@ -76,8 +79,7 @@ def https_url(source, key, *, website=False):
         url = urlsplit(value)
         valid = (url.scheme == "https" and url.hostname and "." in url.hostname and not url.username
                  and not url.password and url.port in (None, 443)
-                 and (not website or (not url.query and not url.fragment
-                                      and (url.path in ("", "/") or PATH.fullmatch(url.path)))))
+                 and (not website or (not url.query and not url.fragment and url.path in ("", "/"))))
     except ValueError:
         valid = False
     if not valid:
@@ -271,7 +273,7 @@ def snapshot(db, draft, *, publish=False):
         for redirect in result["redirects"]:
             old = redirect["old"]
             if (old.rstrip("/") + "/" in paths or old in {"", "/", "/robots.txt", "/sitemap.xml", "/storefront.json"}
-                    or old.startswith("/assets/") or redirect["new"] not in paths):
+                    or old.split("/", 2)[1] in (POS_PATHS | {"assets", "checkout"}) or redirect["new"] not in paths):
                 raise ValueError(f"Check the old link {old}. Use an unused path and an existing website page as its destination.")
     return result
 
@@ -279,7 +281,8 @@ def snapshot(db, draft, *, publish=False):
 def model(db, pos):
     revision, draft, published, published_at = state(db, pos)
     return {"revision": revision, "draft": draft, "published_at": published_at, "has_published": bool(published),
-            "catalog": catalog_labels(db, draft), "live_enabled": live_enabled()}
+            "catalog": catalog_labels(db, draft), "live_enabled": live_enabled(),
+            "design": storefront_pages.DESIGNS[design_key()]["label"]}
 
 
 class OutdatedDraft(ValueError):
@@ -332,6 +335,23 @@ def live_enabled():
     return os.environ.get("POS_STOREFRONT_PUBLIC") == "1"
 
 
+def design_key():
+    key = os.environ.get("POS_STOREFRONT_DESIGN", "garden")
+    if key not in storefront_pages.DESIGNS:
+        raise ValueError("The hosting service has not assigned a valid storefront design.")
+    return key
+
+
+def pos_home(*, demo=False):
+    return "/pos" if live_enabled() and not demo else "/"
+
+
+def public_request(request, *, demo=False):
+    path = request.url.path
+    return (live_enabled() and not demo and path.split("/", 2)[1] not in POS_PATHS
+            and not (path == "/" and POS_QUERY.intersection(request.query_params)))
+
+
 def photo_response(db, name):
     if not PHOTO.fullmatch(name):
         return Response(status_code=404)
@@ -356,10 +376,12 @@ def file_response(pos, route, *, draft=False):
             if name not in photo_names(data):
                 return Response(status_code=404)
             response = photo_response(db, name)
-        elif draft and route in {"/storefront.json", "/robots.txt", "/sitemap.xml"}:
+        elif route == "/assets/cart.js" and not draft:
+            response = Response(storefront_orders.ASSET.read_text(encoding="utf-8"), media_type="text/javascript")
+        elif draft and route in {"/storefront.json", "/robots.txt", "/sitemap.xml", "/checkout/"}:
             return Response(status_code=404)
         else:
-            rendered = storefront_pages.render(data, route, preview=draft)
+            rendered = storefront_pages.render(data, route, preview=draft, design=design_key())
             if rendered:
                 content, mime = rendered
                 response = Response(content, media_type=mime)
@@ -373,42 +395,20 @@ def file_response(pos, route, *, draft=False):
             else:
                 return Response(status_code=404)
         response.headers["Cache-Control"] = "private, no-store" if draft else "public, max-age=60"
-        response.headers["Content-Security-Policy"] = "default-src 'none'; img-src 'self'; style-src 'self'; frame-ancestors 'none'"
+        response.headers["Content-Security-Policy"] = ("default-src 'none'; img-src 'self'; style-src 'self'; "
+                                                       "script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
+        if route == "/checkout/":
+            response.headers["Cache-Control"] = "private, no-store"
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
         if draft:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
 
 
-def export(pos):
-    with closing(pos.get_db()) as db, db:
-        db.execute("BEGIN")
-        _, _, published, _ = state(db, pos)
-        if not published:
-            raise ValueError("Publish the website before downloading it.")
-        data = json.loads(published)
-        output = BytesIO()
-        with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
-            for route in (*storefront_pages.routes(data), "/robots.txt", "/sitemap.xml", "/storefront.json", "/assets/site.css"):
-                content, _ = storefront_pages.render(data, route)
-                archive.writestr(route.strip("/") + ("/" if route != "/" else "") + "index.html"
-                                 if route.endswith("/") else route.strip("/"), content)
-            for name in photo_names(data):
-                image = db.execute("SELECT data FROM storefront_photos WHERE name=?", (name,)).fetchone()
-                if image is None or not PHOTO.fullmatch(name):
-                    raise ValueError("A published photo is missing. Review the draft and publish again.")
-                archive.writestr(f"assets/{name}", image[0])
-            if data["redirects"]:
-                routes = storefront_pages.routes(data)
-                if any(not PATH.fullmatch(row["old"]) or row["new"] not in routes for row in data["redirects"]):
-                    raise ValueError("A saved website redirect is invalid. Review the old links and publish again.")
-                archive.writestr("_redirects", "\n".join(f"{row['old']} {row['new']} 301" for row in data["redirects"]) + "\n")
-        return Response(output.getvalue(), media_type="application/zip",
-                        headers={"Content-Disposition": 'attachment; filename="flower-shop-website.zip"'})
-
-
 def install(pos):
     app = pos.app
     base = "/api/admin/storefront"
+    storefront_orders.install(pos, sys.modules[__name__])
 
     def denied():
         actor = staff.CURRENT.get()
@@ -474,12 +474,18 @@ def install(pos):
     async def preview_storefront(path: str):
         return await action(file_response, pos, "/" + path, draft=True)
 
-    @app.get(base + "/download")
-    async def export_storefront():
-        return await action(export, pos)
+def install_public(pos):
+    app = pos.app
 
-    @app.api_route("/shop/{path:path}", methods=["GET", "HEAD"])
-    async def public_storefront(path: str):
-        if not live_enabled() or pos.DEMO_MODE:
+    @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
+    async def public_storefront(path: str, request: Request):
+        if not public_request(request, demo=pos.DEMO_MODE):
             return Response(status_code=404)
-        return await run_in_threadpool(file_response, pos, "/" + path)
+        return await public_page(pos, "/" + path)
+
+
+async def public_page(pos, path):
+    try:
+        return await run_in_threadpool(file_response, pos, path)
+    except ValueError:
+        return Response("The website is temporarily unavailable.", 503, media_type="text/plain")

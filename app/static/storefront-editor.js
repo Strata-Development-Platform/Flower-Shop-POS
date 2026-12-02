@@ -3,9 +3,10 @@
 async function bindStorefrontSettings(panel) {
   const endpoint = "/api/admin/storefront";
   const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products & collections"],
-    ["content", "Pages & policies"], ["publishing", "Publish"]];
+    ["content", "Pages & policies"], ["orders", "Website orders"], ["publishing", "Publish"]];
   let current = "shop", model, draft, dirty = false, busy = false;
   let search = "", catalogPage = 1, lookupVersion = 0;
+  let orderStatus = "new", orderVersion = 0;
   const titles = {
     locations: "Location", areas: "Delivery area", collections: "Collection", products: "Product",
     pages: "Page", sizes: "Size", redirects: "Old link",
@@ -163,24 +164,87 @@ async function bindStorefrontSettings(panel) {
       <p class="sub">Use the address customers will visit. We create page links, search descriptions, and a sitemap automatically.</p>
       <p class="sub" data-save-hint hidden>Save your changes before publishing.</p>
       <div class="bar"><button type="button" data-website-publish>Publish saved draft</button>
-        ${model.has_published ? `<a href="${endpoint}/download">Download published website</a>` : ""}
-        ${model.has_published && model.live_enabled ? '<a href="/shop/" target="_blank" rel="noopener">View published website</a>' : ""}
+        ${model.has_published && model.live_enabled ? '<a href="/" target="_blank" rel="noopener">View live website</a>' : ""}
         <button type="button" class="secondary" data-website-unpublish>Unpublish</button></div>
       ${model.has_published ? `<p class="sub">Last published ${esc(dateTimeLabel(model.published_at, true))}.</p>` : ""}
-      ${model.has_published && !model.live_enabled ? '<p class="sub">Use the download to update your separately hosted website.</p>' : ""}
+      <p class="sub">Assigned design: ${esc(model.design)}</p>
+      ${!model.live_enabled ? '<p class="sub">Your hosting provider can enable the public website when setup is complete.</p>' : ""}
       <details><summary>Keep links from a previous website</summary><p class="sub">Ask your website host for help with old page links. Enter the old path and its new page path.</p>
       ${rowList("redirects", "redirects", root => textFields(root, [["old", "Old page path", {placeholder:"/old-arrangement.html"}],
         ["new", "New page path", {placeholder:"/products/new-arrangement/"}]]))}</details>`;
   }
 
+  function showOrders() {
+    return `<h4>Website orders</h4>
+      <p class="sub">Review the requested delivery or pickup details before creating a POS draft.</p>
+      <div class="bar"><label>Show <select data-website-order-status>
+      ${[["new","New"], ["draft","Draft created"], ["closed","Closed"]].map(([key,label]) =>
+        `<option value="${key}"${key === orderStatus ? " selected" : ""}>${label}</option>`).join("")}
+      </select></label><button type="button" class="secondary" data-refresh-website-orders>Refresh</button></div>
+      <div data-website-orders></div>`;
+  }
+
+  async function loadOrders() {
+    const target = fields.querySelector("[data-website-orders]");
+    if (!target) return;
+    const version = ++orderVersion;
+    target.textContent = "Loading website orders…";
+    try {
+      const data = await jget(`${endpoint}/requests?status=${orderStatus}`);
+      if (!target.isConnected || version !== orderVersion) return;
+      const currency = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"});
+      target.innerHTML = data.rows.map(row => {
+        const details = row.details;
+        return `<article class="website-order"><h5>${esc(details.name)} · ${esc(row.request_key.slice(0, 12).toUpperCase())}</h5>
+        <p>${esc(details.fulfillment === "delivery" ? "Delivery" : "Pickup")} · ${esc(details.date)} ${esc(details.time || "")}</p>
+        <p>${esc(details.email)} · ${esc(details.phone)} · ${esc(details.billing_address)}</p>
+        ${details.address ? `<p>Recipient: ${esc(details.recipient)} · ${esc(details.recipient_phone)} · ${esc(details.address)}</p>` : ""}
+        <ul>${details.items.map(item => `<li>${item.quantity} × ${esc(item.name)} ${esc(item.variant)} · ${currency.format(item.unit_cents / 100)}</li>`).join("")}</ul>
+        <p>Product subtotal ${currency.format(details.subtotal_cents / 100)}</p>
+        ${details.message ? `<p>Card message: ${esc(details.message)}</p>` : ""}
+        ${details.instructions ? `<p>Instructions: ${esc(details.instructions)}</p>` : ""}
+        ${row.status === "new" ? `<div class="bar">
+          <button type="button" data-website-review="draft" data-request-key="${esc(row.request_key)}">Create POS draft</button>
+          <button type="button" class="secondary" data-website-review="close" data-request-key="${esc(row.request_key)}">Close request</button>
+        </div>` : ""}
+        ${row.order_id ? `<p><a href="/pos?register-ticket=${encodeURIComponent(row.order_id)}">Open POS draft</a></p>` : ""}</article>`;
+      }).join("") || "<p>No website orders in this view.</p>";
+    } catch (error) {
+      if (target.isConnected) target.textContent = error.message;
+    }
+  }
+
+  async function reviewRequest(button) {
+    if (button.dataset.websiteReview === "close" && !confirm("Close this website order request?")) return;
+    button.disabled = true;
+    try {
+      const reviewed = await jpost(`${endpoint}/requests/${encodeURIComponent(button.dataset.requestKey)}`,
+        {action:button.dataset.websiteReview});
+      if (reviewed.order_id) {
+        orderStatus = "draft";
+        draw();
+        status.textContent = "POS draft created. Open it to confirm totals and payment.";
+      } else {
+        await loadOrders();
+        status.textContent = "Order request closed.";
+      }
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function draw(focusPath) {
     const openRows = new Set([...fields.querySelectorAll("[data-website-item][open]")].map(el => el.dataset.websiteItem));
     panel.querySelectorAll("[data-website-tab]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.websiteTab === current)));
-    fields.innerHTML = ({shop:showShop, delivery:showDelivery, catalog:showCatalog, content:showPages, publishing:showPublish})[current]();
+    fields.innerHTML = ({shop:showShop, delivery:showDelivery, catalog:showCatalog, content:showPages,
+      orders:showOrders, publishing:showPublish})[current]();
     for (const item of fields.querySelectorAll("[data-website-item]")) {
       if (openRows.has(item.dataset.websiteItem) || item.dataset.websiteItem === focusPath) item.open = true;
     }
     if (current === "catalog") lookupCatalog();
+    if (current === "orders") loadOrders();
     updateActions();
   }
 
@@ -246,6 +310,11 @@ async function bindStorefrontSettings(panel) {
     changed();
   };
   fields.onchange = async event => {
+    if (event.target.matches("[data-website-order-status]")) {
+      orderStatus = event.target.value;
+      loadOrders();
+      return;
+    }
     const path = event.target.dataset.webPhoto;
     if (!path || !event.target.files[0]) return;
     const file = event.target.files[0];
@@ -276,6 +345,8 @@ async function bindStorefrontSettings(panel) {
   fields.onclick = event => {
     const button = event.target.closest("button");
     if (!button || button.disabled) return;
+    if (button.matches("[data-refresh-website-orders]")) { loadOrders(); return; }
+    if (button.dataset.websiteReview) { reviewRequest(button); return; }
     const {webAdd, webDelete, clearWebPhoto, webPage} = button.dataset;
     if (webPage !== undefined) { catalogPage = Number(webPage); lookupCatalog(); return; }
     if (webAdd) {

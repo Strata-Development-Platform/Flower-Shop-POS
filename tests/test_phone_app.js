@@ -89,12 +89,12 @@ test("enable, test and disable use the authenticated subscription endpoints", as
 });
 
 test("service worker displays push and opens only same-origin notification links", async () => {
-  const handlers = new Map(), shown = [], opened = [];
+  const handlers = new Map(), shown = [], opened = [], windows = [];
   const context = vm.createContext({URL, self: {
     addEventListener: (name, callback) => handlers.set(name, callback),
     registration: {showNotification: async (title, options) => shown.push({title, options})},
     location: {origin: "https://pos.example.test"},
-    clients: {matchAll: async () => [], openWindow: async url => opened.push(url)},
+    clients: {matchAll: async () => windows, openWindow: async url => opened.push(url)},
   }});
   vm.runInContext(readFileSync("app/static/pos-sw.js", "utf8"), context);
   let work;
@@ -107,6 +107,10 @@ test("service worker displays push and opens only same-origin notification links
   assert.equal(opened[0], "https://pos.example.test/?notification=fsn");
   click("https://evil.example/");
   assert.equal(opened.length, 1);
+  windows.push({url:"https://pos.example.test/", navigate() { throw new Error("Do not replace the storefront"); }});
+  click("/pos?notification=fsn");
+  await work;
+  assert.equal(opened[1], "https://pos.example.test/pos?notification=fsn");
 });
 
 

@@ -1,0 +1,134 @@
+"use strict";
+
+(() => {
+  const storageKey = "flower-shop-cart";
+  const checkout = document.querySelector("[data-storefront-checkout]");
+  let cart;
+  try {
+    cart = JSON.parse(sessionStorage.getItem(storageKey) || "[]");
+    if (!Array.isArray(cart)) cart = [];
+  } catch {
+    cart = [];
+  }
+  let pending = null, sending = false, finished = false;
+  const dollars = cents => new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(cents / 100);
+  const lineKey = item => item.product + ":" + item.size;
+  const save = () => sessionStorage.setItem(storageKey, JSON.stringify(cart));
+
+  for (const form of document.querySelectorAll("[data-storefront-add]")) {
+    form.onsubmit = event => {
+      event.preventDefault();
+      const message = form.querySelector("[data-cart-message]");
+      const choice = form.elements.size.selectedOptions[0];
+      const item = {
+        product: form.dataset.product, name: form.dataset.name, size: Number(choice.value),
+        variant: choice.dataset.variant, unit_cents: Number(choice.dataset.cents),
+        quantity: Number(form.elements.quantity.value),
+      };
+      const same = cart.find(line => lineKey(line) === lineKey(item));
+      if (same && (same.variant !== item.variant || same.unit_cents !== item.unit_cents)) {
+        message.textContent = "This item has changed. Remove the old item from your cart before adding it again.";
+        return;
+      }
+      if ((same?.quantity || 0) + item.quantity > 25 || !same && cart.length >= 15) {
+        message.textContent = "Your cart can hold up to 15 selections and 25 of each selection.";
+        return;
+      }
+      if (same) same.quantity += item.quantity;
+      else cart.push(item);
+      try {
+        save();
+        message.textContent = "Added to your cart.";
+        const link = document.createElement("a");
+        link.href = "/checkout/";
+        link.textContent = "View cart";
+        message.append(" ", link);
+      } catch {
+        message.textContent = "Your browser could not save the cart. Contact the shop to place this order.";
+      }
+    };
+  }
+
+  if (!checkout) return;
+  const lines = document.querySelector("[data-cart-lines]");
+  const total = document.querySelector("[data-cart-total]");
+  const status = checkout.querySelector("[data-checkout-status]");
+  const submit = checkout.querySelector('button[type="submit"]');
+  const fields = checkout.querySelectorAll("fieldset");
+
+  function render() {
+    lines.replaceChildren();
+    if (!cart.length) {
+      const empty = document.createElement("p");
+      empty.textContent = finished ? "Order request sent." : "Your cart is empty.";
+      lines.append(empty);
+    }
+    for (const item of cart) {
+      const row = document.createElement("div");
+      const label = document.createElement("span");
+      label.textContent = `${item.quantity} × ${item.name}${item.variant ? " · " + item.variant : ""} · ${dollars(item.quantity * item.unit_cents)}`;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "Remove";
+      remove.disabled = Boolean(pending) || finished;
+      remove.onclick = () => {
+        cart = cart.filter(line => lineKey(line) !== lineKey(item));
+        save();
+        render();
+      };
+      row.append(label, remove);
+      lines.append(row);
+    }
+    total.textContent = cart.length ? "Product subtotal " + dollars(cart.reduce(
+      (sum, item) => sum + item.quantity * item.unit_cents, 0)) : "";
+    for (const field of fields) field.disabled = Boolean(pending) || finished;
+    submit.disabled = !cart.length || sending || finished;
+    submit.textContent = sending ? "Sending…" : pending ? "Retry order request" : "Send order request";
+  }
+
+  function fulfillment() {
+    const delivery = checkout.elements.fulfillment.value === "delivery";
+    for (const key of ["recipient", "recipient_phone", "address"]) checkout.elements[key].required = delivery;
+    checkout.elements.time.required = !delivery;
+    checkout.querySelector("[data-delivery]").hidden = !delivery;
+    checkout.querySelector("[data-pickup]").hidden = delivery;
+  }
+
+  checkout.elements.fulfillment.onchange = fulfillment;
+  checkout.onsubmit = async event => {
+    event.preventDefault();
+    if (sending || finished || !cart.length) return;
+    if (!pending) {
+      const contacts = Object.fromEntries(new FormData(checkout));
+      pending = {...contacts, request_key: crypto.randomUUID().replaceAll("-", ""),
+        items: cart.map(({product, size, variant, unit_cents, quantity}) => ({product, size, variant, unit_cents, quantity}))};
+    }
+    sending = true;
+    render();
+    try {
+      const response = await fetch("/checkout/", {
+        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(pending),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        if (response.status < 500) pending = null;
+        status.textContent = typeof result.error === "string" ? result.error : "Review your details and try again.";
+      } else if (result.reference) {
+        finished = true;
+        pending = null;
+        cart = [];
+        try { sessionStorage.removeItem(storageKey); } catch { /* The shop already has the request. */ }
+        status.textContent = `The shop received request ${result.reference}. They’ll contact you to confirm your order and arrange payment.`;
+      } else {
+        throw new Error("Missing order reference");
+      }
+    } catch {
+      status.textContent = "The result could not be confirmed. Retry the same request.";
+    } finally {
+      sending = false;
+      render();
+    }
+  };
+  fulfillment();
+  render();
+})();

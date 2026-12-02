@@ -22,6 +22,7 @@ else:
 OPTIONAL = {
     "storefront": storefront.STATE_SCHEMA,
     "storefront_photos": storefront.PHOTO_SCHEMA,
+    "storefront_requests": storefront.storefront_orders.SCHEMA,
     "quick_ticket_entries": QUICK_TICKET_SCHEMA,
     "gift_card_redemptions": GIFT_CARD_REDEMPTIONS_SCHEMA,
     "gift_card_issues": GIFT_CARD_ISSUES_SCHEMA,

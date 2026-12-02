@@ -32,7 +32,7 @@ CATEGORIES = {
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_images proposal_payments
                 proposal_contracts delivery_assignments delivery_log_proof delivery_log_paper delivery_log_delivery_locations delivery_log_report_removals fsn_orders fsn_settlements fsn_order_references fsn_product_images
-                wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues
+                wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_requests
                 time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_breaks
                 time_corrections time_periods time_exports time_history time_break_policy
                 payroll_settings payroll_workers payroll_runs payroll_lines payroll_events payroll_exports""".split()),

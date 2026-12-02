@@ -156,10 +156,8 @@ assert client.get("/api/admin/backup").status_code == 200
 website = "/api/admin/storefront"
 assert client.get(website).json()["draft"]["shop"]["name"] == "Sample Storefront"
 assert client.get(website).json()["has_published"]
-download = client.get(website + "/download")
-assert download.status_code == 200, download.text
-with ZipFile(io.BytesIO(download.content)) as bundle:
-    assert b"Sample Storefront" in bundle.read("index.html")
+preview = client.get(website + "/preview/")
+assert preview.status_code == 200 and b"Sample Storefront" in preview.content
 batch_key = "a" * 32
 status = client.get("/api/email/batches/" + batch_key).json()
 assert status["sent"] == ["customer:1"], status

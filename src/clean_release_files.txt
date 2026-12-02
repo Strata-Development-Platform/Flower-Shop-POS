@@ -28,6 +28,7 @@ app/local_time.py
 app/location_api.py
 app/main.py
 app/storefront.py
+app/storefront_orders.py
 app/storefront_pages.py
 app/network_access.py
 app/order_designers.py
@@ -66,6 +67,7 @@ app/static/app.js
 app/static/pos-common.js
 app/static/backup.js
 app/static/storefront-editor.js
+app/static/storefront-cart.js
 app/static/storefront.css
 app/static/payment-repairs.js
 app/static/credits-footer.css

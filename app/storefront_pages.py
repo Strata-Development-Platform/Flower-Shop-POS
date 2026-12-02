@@ -7,6 +7,16 @@ import re
 from urllib.parse import quote, urlsplit
 
 STYLE = Path(__file__).resolve().parent / "static" / "storefront.css"
+DESIGNS = {
+    "garden": {"label": "Garden", "style": ""},
+    "atelier": {"label": "Atelier", "style": """
+:root{--paper:#fffaf4;--ink:#3c262f;--accent:#6b4054;--rule:#e8d7d7;--card:#fff}
+.hero{background:#f2e4e3}
+.brand{font-style:italic}
+.top-inner{flex-direction:column}
+.product-card img{aspect-ratio:3/4}
+"""},
+}
 ASSET = re.compile(r"[a-f0-9]{32}\.(?:jpg|png|webp)")
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PREFIXES = {"products": "products", "collections": "collections", "locations": "locations",
@@ -24,7 +34,7 @@ def url_for(section, item):
 
 def routes(data):
     result = {"/": ("home", None), "/catalog/": ("catalog", None),
-              "/contact/": ("contact", None), "/delivery/": ("delivery", None)}
+              "/contact/": ("contact", None), "/delivery/": ("delivery", None), "/checkout/": ("checkout", None)}
     shop = data["shop"]
     if shop["about"]:
         result["/about/"] = ("about", None)
@@ -115,11 +125,22 @@ def products(path, rows):
         for row in rows) + "</div>"
 
 
-def shop_action(shop, item):
+def shop_action(shop, item, preview):
     if item.get("availability") == "sold-out":
         return ""
-    target = item.get("order_url") or shop["order_url"]
-    return external(target, "Order online", css="button") or phone(shop["phone"], css="button") or email(shop["email"])
+    contact = external(item.get("order_url") or shop["order_url"], "Order online", css="button") or phone(shop["phone"], css="button") or email(shop["email"])
+    if preview or item["order_url"] or (item["price_cents"] is None and not item["sizes"]):
+        return contact
+    sizes = [(i, option["name"], int(option["price"].replace(".", ""))) for i, option in enumerate(item["sizes"])]
+    if item["price_cents"] is not None:
+        sizes.insert(0, (-1, "", item["price_cents"]))
+    options = "".join(f'<option value="{idx}" data-variant="{esc(label)}" data-cents="{cents}">'
+                      f'{esc(label or "Standard")} · {esc(price(cents))}</option>' for idx, label, cents in sizes)
+    return (f'<form data-storefront-add data-product="{esc(item["slug"])}" data-name="{esc(item["title"])}">'
+            f'<label>Size <select name="size">{options}</select></label>'
+            '<label>Quantity <input name="quantity" type="number" min="1" max="25" value="1" required></label>'
+            '<button class="button" type="submit">Add to cart</button>'
+            '<p data-cart-message role="status" aria-live="polite"></p></form>' + contact)
 
 
 def heading(text, extra=""):
@@ -163,7 +184,37 @@ def search_description(text):
     return " ".join(text.split())[:160]
 
 
-def content(data, path, section, item):
+def checkout_view():
+    return """<div class="checkout-grid">
+<section><h2>Your cart</h2><div data-cart-lines></div><p><strong data-cart-total></strong></p>
+<p>Prices shown are the product subtotal. The shop will confirm availability, delivery fees, tax, and payment with you.</p>
+<noscript><p>Enable JavaScript or call the shop to place your order.</p></noscript></section>
+<form data-storefront-checkout>
+<h2>Request your order</h2>
+<fieldset><legend>Your contact details</legend>
+<label>Name <input name="name" autocomplete="name" maxlength="120" required></label>
+<label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+<label>Phone <input name="phone" type="tel" autocomplete="tel" maxlength="40" required></label>
+<label>Address <textarea name="billing_address" autocomplete="street-address" maxlength="500" required></textarea></label>
+</fieldset>
+<fieldset><legend>Pickup or delivery</legend>
+<label>Method <select name="fulfillment"><option value="pickup">Pickup</option><option value="delivery">Delivery</option></select></label>
+<label>Requested date <input name="date" type="date" required></label>
+<label data-pickup>Requested pickup time <input name="time" type="time" required></label>
+<div data-delivery hidden>
+<label>Recipient name <input name="recipient" maxlength="120"></label>
+<label>Recipient phone <input name="recipient_phone" type="tel" maxlength="40"></label>
+<label>Delivery address <textarea name="address" maxlength="700"></textarea></label>
+</div>
+<label>Card message (optional) <textarea name="message" maxlength="500"></textarea></label>
+<label>Instructions (optional) <textarea name="instructions" maxlength="500"></textarea></label>
+</fieldset>
+<button class="button" type="submit" disabled>Send order request</button>
+<p role="status" data-checkout-status aria-live="polite"></p>
+</form></div>"""
+
+
+def content(data, path, section, item, *, preview=False):
     shop = data["shop"]
     if section == "home":
         featured = [row for row in data["products"] if row["featured"]] or data["products"][:6]
@@ -181,6 +232,8 @@ def content(data, path, section, item):
     if section == "catalog":
         return "Shop flowers", shop["intro"], (heading("Shop flowers") + chips(path, "collections", data["collections"])
                                               + products(path, data["products"]))
+    if section == "checkout":
+        return "Your cart", "", heading("Your cart") + checkout_view()
     if section == "collections":
         rows = [row for row in data["products"] if row["collection"].casefold() == item["name"].casefold()]
         return item["name"], item["description"], heading(item["name"], item["description"]) + products(path, rows)
@@ -190,7 +243,7 @@ def content(data, path, section, item):
         body = (f'<article class="product-detail">{image(path, item, lazy=False)}<div>{heading(item["title"], item["subtitle"])}'
                 f'<p class="price">{esc(price(item["price_cents"]))}</p><p>{esc(availability[item["availability"]])}</p>'
                 f'{paragraphs(item["description"])}' + (f'<h2>Sizes</h2><ul class="sizes">{sizes}</ul>' if sizes else "") +
-                f'{shop_action(shop, item)}</div></article>')
+                f'{shop_action(shop, item, preview)}</div></article>')
         return item["title"], item["description"], body
     if section == "delivery":
         return "Flower delivery", shop["delivery"], heading("Flower delivery", shop["delivery"]) + chips(path, "areas", data["areas"])
@@ -211,24 +264,24 @@ def content(data, path, section, item):
                                                + external(item["link_url"], item["link_label"] or "Learn more", css="button"))
 
 
-def render(data, path, *, preview=False):
+def render(data, path, *, preview=False, design="garden"):
     shop = data["shop"]
     base = outside(shop["website_url"]).rstrip("/")
     pages = routes(data)
     if path == "/assets/site.css":
-        return STYLE.read_text(encoding="utf-8"), "text/css"
+        return STYLE.read_text(encoding="utf-8") + DESIGNS[design]["style"], "text/css"
     if path == "/storefront.json":
         # Keep internal editor data and the POS schema away from integrators.
         return json.dumps({"schema_version": 1, "currency": "USD", **data}, ensure_ascii=False), "application/json"
     if path == "/robots.txt":
-        return ("User-agent: *\nAllow: /\n" + f"Sitemap: {base}/sitemap.xml\n"), "text/plain"
+        return ("User-agent: *\nDisallow: /checkout/\n" + f"Sitemap: {base}/sitemap.xml\n"), "text/plain"
     if path == "/sitemap.xml":
-        entries = "".join(f"<url><loc>{esc(base + target)}</loc></url>" for target in pages)
+        entries = "".join(f"<url><loc>{esc(base + target)}</loc></url>" for target in pages if target != "/checkout/")
         return '<?xml version="1.0" encoding="UTF-8"?>\n' + '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + entries + "</urlset>", "application/xml"
     if path not in pages:
         return None
     section, item = pages[path]
-    title, description, body = content(data, path, section, item)
+    title, description, body = content(data, path, section, item, preview=preview)
     meta = shop if section == "home" else item if isinstance(item, dict) else {}
     location = data["locations"][0]["city"] if data["locations"] else ""
     home_title = shop["name"] + (f" | Flower Delivery in {location}" if location else "")
@@ -244,6 +297,8 @@ def render(data, path, *, preview=False):
     if shop["about"]:
         nav.append(("/about/", "About"))
     nav += [(url_for("pages", row), row["title"]) for row in data["pages"][:8]]
+    if not preview:
+        nav.append(("/checkout/", "Cart"))
     nav_html = " ".join(link(path, target, label) for target, label in nav)
     notices = [link(path, f"/policies/{key}/", label) for key, label in POLICIES.items() if shop[key]]
     notices += [external(shop[key.lower()], key) for key in ("Instagram", "Facebook", "Pinterest")]
@@ -251,13 +306,14 @@ def render(data, path, *, preview=False):
     announcement = f'<div class="announcement">{esc(shop["announcement"])}</div>' if shop["announcement"] else ""
     preview_note = '<div class="preview">Website preview</div>' if preview else ""
     data_markup = "" if preview else structured(data, path, section, item)
+    scripts = "" if preview else f'<script defer src="{esc(relative(path, "/assets/cart.js"))}"></script>'
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description)}">
-{'<meta name="robots" content="noindex, nofollow">' if preview else ''}
+{'<meta name="robots" content="noindex, nofollow">' if preview or section == "checkout" else ''}
 {canonical}<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}">
-{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{data_markup}</head>
-<body><a class="skip" href="#content">Skip to content</a>{preview_note}{announcement}
+{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{data_markup}{scripts}</head>
+<body data-storefront-design="{esc(design)}"><a class="skip" href="#content">Skip to content</a>{preview_note}{announcement}
 <header class="top"><div class="top-inner">{link(path, "/", shop["name"], css="brand")}
 <nav aria-label="Main navigation">{nav_html}</nav></div></header>
 <main id="content">{body}</main>

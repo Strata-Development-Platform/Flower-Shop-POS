@@ -80,7 +80,7 @@ class PhoneNotificationsTest(unittest.TestCase):
             push.tick(self.main)
             push.tick(self.main)
         self.assertEqual(len(self.delivered), 1)
-        self.assertEqual(self.delivered[0]["url"], f'/?notification=order&order_id={order["entity_id"]}')
+        self.assertEqual(self.delivered[0]["url"], f'/pos?notification=order&order_id={order["entity_id"]}')
         self.assertNotIn("Roses", json.dumps(self.delivered))
         self.assertEqual(self.rows("phone_push_outbox"), [])
 

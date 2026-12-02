@@ -653,3 +653,5 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .website-editor details[open] > summary { margin-bottom: .65rem; }
 .website-editor .website-thumb { max-width: 7rem; max-height: 5rem; border-radius: .3rem; object-fit: contain; }
 .website-editor [data-website-tab][aria-pressed=true] { text-decoration: underline; text-underline-offset: .25em; }
+.website-editor .website-order{border-top:1px solid var(--line, #aeb3aa);margin-top:1rem;padding-top:.7rem}
+.website-editor .website-order h5{margin:.25rem 0}

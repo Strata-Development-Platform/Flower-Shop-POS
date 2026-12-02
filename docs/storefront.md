@@ -1,27 +1,32 @@
-# Manage the website in Flower Shop POS
+# Website and storefront
 
-Open **Settings → Website** as an administrator. Edit a draft, review it in **Preview saved draft**, then choose **Publish saved draft**. Customers continue to see the previous publication while you make changes.
+On a storefront-enabled shop, the public website opens at the shop's domain. Staff use **/pos** and sign in with their POS account. Customer pages, product links and the cart are public. POS sessions and permissions continue to control staff pages, order records and the website editor.
+
+## Manage the website
+
+Open **Settings → Website** in POS. Edit a draft, choose **Save draft** and review **Preview saved draft**. Choose **Publish saved draft** when ready. Publishing updates the hosted site. The old publication stays visible while you work on a new draft.
 
 | Section | What you can edit |
 | --- | --- |
-| Shop details | Shop name, public phone and email, homepage message and photo, notices, social links and an optional ordering link |
-| Locations & delivery | Address, contact details, regular and special hours at each location, delivery policy, town or neighborhood pages and ZIP codes served |
-| Products & collections | Select POS catalog items and add website photos, descriptions, sizes, collections, availability and featured placement |
-| Pages & policies | About the shop, wedding or team pages, substitutions, returns and privacy |
-| Publish | Public website address, previous website links, publication status and the website download |
+| Shop details | Shop name, public contact details, homepage message and photo, announcements, and social links |
+| Locations & delivery | Locations, regular and special hours, delivery policy, towns and ZIP codes served |
+| Products & collections | Choose POS products and add online photos, descriptions, size prices, availability and featured placement |
+| Pages & policies | About, weddings, team pages, substitutions, returns and privacy |
+| Website orders | Review customer requests, open a POS draft or close a request |
+| Publish | Public website address, redirects from an old website, preview and publishing |
 
-The POS catalog supplies the base product name, SKU, category and price. Website wording, availability and size prices are managed in the Website workspace. Update base prices in the POS catalog, then publish again. Keep items in the POS while hiding them online with **Show on the website**.
+The POS catalog supplies product names, base prices, SKUs and categories. Publish again after changing prices or catalog details. The bridge generates page links, search titles and descriptions, a sitemap, and structured data. The search and sharing fields are optional. Redirects preserve old links when customers or search engines revisit them.
 
-The bridge creates stable page links, search and sharing text, a sitemap, and structured data for products and storefront locations. The optional **Google and sharing preview** fields let you adjust search wording and the page link. Descriptive product text, accurate hours, and details specific to each delivery town make the generated pages useful to customers. If you change a page link or migrate an existing site, set up a permanent redirect from its former path.
+## Receive website orders
 
-This bridge publishes shop content and a product catalog. Use a public number, public email, or an existing online ordering URL to take orders. A product can have its own ordering link. The site does not quote delivery fees, accept payments, or send web orders into the POS. Website hours, delivery coverage and availability are customer-facing descriptions to review before each publication.
+Customers can add products and sizes to their cart and submit contact, pickup or delivery details, and a card message. POS verifies the product prices against the current publication and gives the customer a request number.
 
-## Hosting and integration
+Administrators review requests in **Settings → Website → Website orders**. Choose a selling location in POS and create a POS draft to work the order. Confirm the date, delivery fee, tax, and payment with the customer before completing the order. The storefront collects order requests. Payment is arranged by the shop. A product may link to an existing external ordering page.
 
-A host can deploy the ZIP from **Download published website** as ordinary static files. Serve `index.html` at directory URLs ending in a slash and serve the site at the public address configured in POS. The ZIP includes HTML pages, CSS, the photos used by the published site, `sitemap.xml`, `robots.txt` and `storefront.json`. It contains an `_redirects` file when old paths were configured. Use it on a host supporting that format, or translate those mappings into the host's redirect rules. Only the current published snapshot is exported. Publish and redeploy after editing.
+## Hosting and design assignment
 
-For live updates without a ZIP deployment, the host can set `POS_STOREFRONT_PUBLIC=1` in the POS service environment. Public storefront content is served at `/shop/` under the existing access mode. A dedicated HTTPS storefront host can proxy only public GET/HEAD requests to this prefix. Keep the POS administration host private and forward requests to the upstream with the correct HTTPS scheme. The public host should strip incoming cookies, block POS routes including `/api/` and `/print/`, and avoid forwarding arbitrary upstream response cookies. If serving the storefront at the public root, map `/` and its descendants to `/shop/` on the upstream. If using `/shop/` as the public path, set that full path in the public website address. A site served in a subdirectory needs its sitemap referenced by the domain's root `robots.txt`. The live content may be cached for up to 60 seconds.
+Set `POS_STOREFRONT_PUBLIC=1` on the customer's POS instance and point the shop's HTTPS domain at the instance. Set `POS_STOREFRONT_DESIGN` to the assigned built-in design ID (`garden` or `atelier`). Existing POS-only installations keep their normal home page until storefront hosting is enabled. The assigned design is read from hosting configuration and shown in the editor. Additional designs can be registered by the hosting team. Customers edit content within the assigned design.
 
-Custom storefronts can use the version-1 `storefront.json` publication from the ZIP or the live endpoint. The currency is USD; base product prices are in integer cents and size prices are decimal strings. Photos resolve under `assets/` relative to the storefront root. The feed contains published information only. A custom renderer should retain crawlable page content, canonical links, the sitemap and redirects for the chosen public addresses.
+The shop's public address should be the HTTPS domain at the root. Forward it to the POS service without rewriting paths. Keep trusted proxy and HTTPS settings consistent with the POS deployment. `/pos`, `/login`, `/register`, `/api`, and other existing POS paths keep their own authentication behavior. Public pages are served on HTTPS. Published catalog pages and assets may be cached for up to 60 seconds. The cart and request submissions are served without caching.
 
-A POS **Website and reference content** backup includes the draft, publication and photos. Include **Catalog and shortcuts** when transferring the linked catalog. **Unpublish** takes down the POS-hosted version and disables the published ZIP download. Remove or replace previously deployed copies on separate hosts directly.
+Include **Website and reference content** in POS backups for website drafts, photos and publications. Include **Catalog and shortcuts** for linked products and **Business and staff records** for website order requests. The public `/storefront.json` feed contains the website publication and catalog only.

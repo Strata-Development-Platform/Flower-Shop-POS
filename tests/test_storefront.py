@@ -1,11 +1,12 @@
 """Signed-in editing and safe publication on a disposable POS."""
 from contextlib import closing
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 from io import BytesIO
 import json
 import os
 from unittest.mock import patch
 import unittest
-from zipfile import ZipFile
 from PIL import Image
 
 import test_locations
@@ -34,10 +35,10 @@ class StorefrontTest(unittest.TestCase):
 
     def test_publish_snapshot_keeps_draft_and_internal_catalog_private(self):
         self.insert_products()
+        sales, _, _ = self.fixture.add_staff("website-sales", [(1, "sales")])
         with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
-            self.assertEqual(self.guest.get("/shop/").status_code, 404)
+            self.assertEqual(self.guest.get("/").status_code, 404)
             self.api("GET", client=self.guest, status=403)
-            sales, _, _ = self.fixture.add_staff("website-sales", [(1, "sales")])
             self.api("GET", client=sales, status=403)
             self.api("POST", "/publish", {"revision":0}, client=sales, status=403)
             first = self.api("GET").json()
@@ -68,55 +69,46 @@ class StorefrontTest(unittest.TestCase):
             private_path = "/preview/products/garden-vase/"
             self.assertIn("Garden vase", self.api("GET", private_path).text)
             self.api("GET", private_path, client=self.guest, status=403)
-            self.assertEqual(self.guest.get("/shop/assets/" + photo).status_code, 404)
+            self.assertEqual(self.guest.get("/assets/" + photo).status_code, 404)
 
             now = self.api("POST", "/publish", {"revision":1}).json()
             self.assertEqual(now["revision"], 2)
-            page = self.guest.get("/shop/products/garden-vase/")
+            page = self.guest.get("/products/garden-vase/")
             self.assertEqual(page.status_code, 200, page.text)
-            self.assertEqual(self.guest.head("/shop/products/garden-vase/").status_code, 200)
+            self.assertEqual(self.guest.head("/products/garden-vase/").status_code, 200)
             self.assertIn('rel="canonical" href="https://shop.example.test/products/garden-vase/"', page.text)
             self.assertIn('<script type="application/ld+json">', page.text)
             self.assertNotIn("<script>alert(1)</script>", page.text)
             self.assertIn("../../assets/" + photo, page.text)
             self.assertIn("$55.25", page.text)
-            live_image = self.guest.get("/shop/assets/" + photo)
+            live_image = self.guest.get("/assets/" + photo)
             self.assertEqual(live_image.headers["content-type"], "image/png")
-            self.assertEqual(self.guest.get("/shop/old-vase.html").headers["location"], "products/garden-vase/")
-            self.assertEqual(self.guest.get("/shop/products/garden-vase").headers["location"], "garden-vase/")
-            sitemap = self.guest.get("/shop/sitemap.xml").text
+            self.assertEqual(self.guest.get("/old-vase.html").headers["location"], "products/garden-vase/")
+            self.assertEqual(self.guest.get("/products/garden-vase").headers["location"], "garden-vase/")
+            sitemap = self.guest.get("/sitemap.xml").text
             self.assertIn("https://shop.example.test/delivery/west-point/", sitemap)
             self.assertIn("https://shop.example.test/pages/weddings/", sitemap)
-            feed = self.guest.get("/shop/storefront.json").json()
+            feed = self.guest.get("/storefront.json").json()
             self.assertEqual(feed["schema_version"], 1)
             self.assertEqual([row["sku"] for row in feed["products"]], ["VASE"])
             encoded = json.dumps(feed)
             for private in ("In-store only", "Staff products", "internal-reference", "13.75", '"cost"'):
                 self.assertNotIn(private, encoded)
 
-            archive = self.api("GET", "/download").content
-            with ZipFile(BytesIO(archive)) as bundle:
-                self.assertIsNone(bundle.testzip())
-                self.assertIn("index.html", bundle.namelist())
-                self.assertIn("assets/" + photo, bundle.namelist())
-                self.assertIn("products/garden-vase/index.html", bundle.namelist())
-                self.assertEqual(bundle.read("_redirects"), b"/old-vase.html /products/garden-vase/ 301\n")
-                self.assertEqual(json.loads(bundle.read("storefront.json")), feed)
-
             with closing(self.main.get_rw()) as db, db:
                 db.execute("UPDATE catalog SET sku='NEW-VASE',name='New name',price=65 WHERE sku='VASE'")
             edited = now["draft"]
             edited["shop"]["headline"] = "A new draft"
             self.api("PUT", body={"revision":2,"draft":edited})
-            self.assertNotIn("A new draft", self.guest.get("/shop/").text)
+            self.assertNotIn("A new draft", self.guest.get("/").text)
             self.assertIn("A new draft", self.api("GET", "/preview/").text)
-            self.assertEqual(self.guest.get("/shop/storefront.json").json()["products"][0]["price_cents"], 5525)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["price_cents"], 5525)
             self.api("POST", "/publish", {"revision":3})
-            current = self.guest.get("/shop/storefront.json").json()["products"][0]
+            current = self.guest.get("/storefront.json").json()["products"][0]
             self.assertEqual((current["price_cents"], current["sku"], current["slug"]), (6500, "NEW-VASE", "garden-vase"))
             self.api("POST", "/unpublish", {"revision":4})
-            self.assertEqual(self.guest.get("/shop/sitemap.xml").status_code, 404)
-            self.api("GET", "/download", status=400)
+            self.assertEqual(self.guest.get("/sitemap.xml").status_code, 404)
+            self.api("GET", "/download", status=404)
 
     def test_validation_and_opt_in_public_hosting(self):
         model = self.api("GET").json()
@@ -131,5 +123,83 @@ class StorefrontTest(unittest.TestCase):
         self.api("PUT", body={"revision":1,"draft":draft})
         self.api("POST", "/publish", {"revision":2})
         with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "0"}):
-            self.assertEqual(self.guest.get("/shop/").status_code, 404)
-        self.api("GET", "/download")
+            self.assertEqual(self.guest.get("/").headers["location"], "/login")
+        self.api("GET", "/download", status=404)
+
+    def test_website_default_pos_authentication_and_host_assigned_design(self):
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1", "POS_STOREFRONT_DESIGN": "atelier"}):
+            draft = {"shop":{"name":"Public Flowers","phone":"8045550101","website_url":"https://flowers.example.test"},
+                     "design":"garden"}
+            self.api("PUT", body={"revision":0,"draft":draft})
+            published = self.api("POST", "/publish", {"revision":1}).json()
+            self.assertEqual(published["design"], "Atelier")
+            self.assertNotIn("design", published["draft"])
+            for client in (self.guest, self.admin):
+                response = client.get("/?design=garden")
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn('data-storefront-design="atelier"', response.text)
+                self.assertIn("Public Flowers", response.text)
+            css = self.guest.get("/assets/site.css?design=garden").text
+            self.assertIn("#6b4054", css)
+            self.assertEqual(self.guest.get("/pos").headers["location"], "/login?next=/pos")
+            self.assertEqual(self.guest.get("/api/orders").headers["location"], "/login?next=/api/orders")
+            self.assertEqual(self.guest.get("/register").status_code, 303)
+            self.assertEqual(self.guest.get("/static/index.html").headers["location"], "/pos")
+            self.assertEqual(self.admin.get("/pos").status_code, 200)
+            legacy = self.admin.get("/?register-ticket=1")
+            self.assertNotIn('data-storefront-design', legacy.text)
+            self.assertIn("script-src 'self'", self.admin.get("/pos").headers["Content-Security-Policy"])
+            login = self.guest.get("/login?next=%2Fpos%3Fregister-ticket%3D1")
+            self.assertIn('action="/login?next=%2Fpos%3Fregister-ticket%3D1"', login.text)
+            form = {"username":"admin", "password":"owner password long"}
+            login = self.guest.post("/login?next=%2Fpos%3Fregister-ticket%3D1", data=form)
+            self.assertEqual(login.headers["location"], "/pos?register-ticket=1")
+            self.assertEqual(self.admin.get("/login?next=%2F%2Fevil.example.test").headers["location"], "/pos")
+
+    def test_customer_cart_request_uses_published_prices_and_creates_a_single_pos_draft(self):
+        self.insert_products()
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            self.api("PUT", body={"revision":0, "draft":{
+                "shop":{"name":"Public Flowers","phone":"8045550101","website_url":"https://flowers.example.test"},
+                "products":[{"sku":"VASE", "fn_id":"public-internal-reference", "availability":"available",
+                             "sizes":[{"name":"Deluxe", "price":"65.00"}]}]}})
+            self.api("POST", "/publish", {"revision":1})
+            product = self.guest.get("/products/garden-vase/")
+            self.assertIn("Add to cart", product.text)
+            checkout = self.guest.get("/checkout/")
+            self.assertEqual(checkout.headers["X-Robots-Tag"], "noindex, nofollow")
+            self.assertIn("Send order request", checkout.text)
+            self.assertNotIn("/checkout/", self.guest.get("/sitemap.xml").text)
+            tomorrow = datetime.now(ZoneInfo("America/New_York")).date() + timedelta(days=1)
+            item = {"product":"garden-vase", "size":0, "variant":"Deluxe", "quantity":2, "unit_cents":6500}
+            payload = {"request_key":"a" * 32, "items":[item], "name":"Sample Buyer", "email":"sample@flowers.test",
+                       "phone":"8045550182", "billing_address":"19 Garden Lane, Sample VA 23181",
+                       "fulfillment":"delivery","date":tomorrow.isoformat(), "recipient":"Sample Recipient",
+                       "recipient_phone":"8045550183","address":"3 Flower Lane, Sample VA 23181",
+                       "instructions":"Leave at reception", "message":"A note for you"}
+            for invalid in ({**item,"unit_cents":1}, {**item,"variant":"Another size"}, {**item,"product":"private"}):
+                rejected = self.guest.post("/checkout/", json={**payload,"items":[invalid]})
+                self.assertEqual(rejected.status_code, 409, rejected.text)
+            rejected = self.guest.post("/checkout/", json=payload, headers={"Origin":"https://outside.example.test"})
+            self.assertEqual(rejected.status_code, 403)
+            received = self.guest.post("/checkout/", json=payload)
+            self.assertEqual(received.status_code, 200, received.text)
+            self.assertEqual(received.json(), {"reference":"AAAAAAAAAAAA"})
+            self.assertEqual(self.guest.post("/checkout/", json=payload).json(), received.json())
+            self.assertEqual(self.guest.post("/checkout/", json={**payload,"name":"Other buyer"}).status_code, 409)
+            self.api("GET", "/requests", client=self.guest, status=403)
+            rows = self.api("GET", "/requests").json()["rows"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["details"]["subtotal_cents"], 13000)
+            self.assertNotIn(payload["email"], self.guest.get("/storefront.json").text)
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], 1)
+            endpoint = "/requests/" + payload["request_key"]
+            order = self.api("POST", endpoint, {"action":"draft"}).json()
+            order_id = order["order_id"]
+            self.assertEqual(self.api("POST", endpoint, {"action":"draft"}).json()["order_id"], order_id)
+            with closing(self.main.get_db()) as db:
+                saved = db.execute("SELECT is_draft,total_paid,delivery_date,card_message FROM orders WHERE entity_id=?", (order_id,)).fetchone()
+                self.assertEqual(tuple(saved), (1, None, tomorrow.isoformat(), "A note for you"))
+                self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (order_id,)).fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], 2)
