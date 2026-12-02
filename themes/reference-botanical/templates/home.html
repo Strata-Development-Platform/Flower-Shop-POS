@@ -1,0 +1,9 @@
+<section class="botanical-hero">
+<div><p class="eyebrow">Flowers for life's moments</p><h1>{{ shop.headline or shop.name }}</h1><p>{{ shop.intro }}</p><a class="button" href="{{ urls.catalog }}">Explore flowers</a></div>
+{% if shop.photo_url %}<img src="{{ shop.photo_url }}" alt="{{ shop.photo_alt }}" decoding="async">{% endif %}
+</section>
+{% if collections %}<section><h2>Shop by occasion</h2><div class="botanical-chips">{% for collection in collections %}<a href="{{ collection.url }}">{{ collection.name }}</a>{% endfor %}</div></section>{% endif %}
+<section><h2>Featured arrangements</h2><div class="botanical-grid">
+{% for product in featured_products %}<article class="botanical-card"><a href="{{ product.url }}">{% if product.photo_url %}<img src="{{ product.photo_url }}" alt="{{ product.photo_alt or product.title }}" loading="lazy">{% endif %}<h3>{{ product.title }}</h3></a><p>{{ product.price_label }}{% if product.availability == "sold-out" %} · Sold out{% endif %}</p></article>{% else %}<p>Contact our shop for current arrangements.</p>{% endfor %}
+</div></section>
+{% if locations %}<section><h2>Visit us</h2><div class="botanical-grid">{% for location in locations %}<article><h3><a href="{{ location.url }}">{{ location.name }}</a></h3><p>{{ location.address }} · {{ location.city }} {{ location.region }}</p><p>{{ location.hours }}</p></article>{% endfor %}</div></section>{% endif %}
