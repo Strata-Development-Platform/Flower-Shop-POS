@@ -5233,13 +5233,62 @@ async function renderProposalTemplateSettings(selected = "event") {
 }
 const loginThemeSettingKeys = ["login_theme", "login_theme_hemisphere", "login_theme_holidays"];
 const SETTINGS_PANELS = [
-  ["shop", "Shop"], ["login", "Login screen"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["printing", "Printing"], ["delivery", "Delivery"],
+  ["shop", "Shop"], ["login", "Login screen"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["payment-processing", "Payment processing"], ["printing", "Printing"], ["delivery", "Delivery"],
   ["proposals", "Proposals"], ["connections", "Network & email"], ["reference", "Reference data"],
   ["backup", "Backup & restore"],
   ["website", "Website"],
   ["payment-repairs", "Payment repairs"],
 ];
 let settingsPanel = "shop";
+
+async function bindCardPointeSettings(panel) {
+  const endpoint = "/api/settings/cardpointe";
+  const status = panel.querySelector('[role="status"]');
+  const target = panel.querySelector("[data-cardpointe-config]");
+  async function refresh() {
+    const config = await jget(endpoint);
+    target.innerHTML = ["uat", "production"].map(env => {
+      const data = config.environments[env];
+      return `<form data-env="${env}" autocomplete="off"><h4>${env === "uat" ? "Sandbox / UAT" : "Production"} — ${data.configured ? "Configured" : "Not configured"}</h4>
+        <div class="bar"><label>Gateway site <input name="site" required maxlength="63" value="${esc(data.site)}"></label>
+        <label>Merchant ID <input name="merchant_id" required maxlength="32" value="${esc(data.merchant_id)}"></label>
+        <label>API username <input name="username" required value="${esc(data.username)}"></label>
+        <label>API password <input name="password" type="password" autocomplete="new-password" required maxlength="1024"></label>
+        <button type="submit">Save credentials</button><button type="button" data-remove class="secondary" ${data.configured ? "" : "disabled"}>Remove credentials</button></div></form>`;
+    }).join("");
+    target.querySelectorAll("form").forEach(form => {
+      const env = form.dataset.env;
+      async function action(method, body) {
+        const buttons = [...form.querySelectorAll("button")];
+        const original = buttons.map(b => b.disabled);
+        buttons.forEach(b => b.disabled = true);
+        try {
+          await jpost(endpoint + "/" + env, body, method);
+          await refresh();
+          status.textContent = method === "DELETE" ? "Credentials removed." : "Credentials saved. Payment processing remains offline.";
+        } catch (err) {
+          status.textContent = err.message;
+        } finally {
+          form.elements.password.value = "";
+          buttons.forEach((b,i) => b.disabled = original[i]);
+        }
+      }
+      form.onsubmit = event => {
+        event.preventDefault();
+        action("PUT", Object.fromEntries(new FormData(form)));
+      };
+      form.querySelector("[data-remove]").onclick = () => {
+        if (confirm("Remove these saved gateway credentials?")) action("DELETE", {});
+      };
+    });
+  }
+  try {
+    await refresh();
+    status.textContent = "";
+  } catch (err) {
+    status.textContent = err.message;
+  }
+}
 
 async function bindPaymentTypeSettings(panel) {
   const endpoint = "/api/settings/payment-types";
@@ -5471,6 +5520,7 @@ async function renderSettings() {
       <form class="bar"><label>New payment type <input name="name" list="historical-payment-types" maxlength="100" required></label>
         <datalist id="historical-payment-types"></datalist><button type="submit" disabled>Add payment type</button></form>
       <div data-custom-types></div><p class="sub" role="status">Loading payment types…</p></section></div>
+    <div id="settings-payment-processing" data-settings-panel="payment-processing" hidden><section><h3>CardPointe / Fiserv</h3><p class="sub">Credit cards remain offline. Gateway activation is not available yet.</p><div data-cardpointe-config></div><p role="status">Loading configuration…</p></section></div>
     <div id="settings-printing" data-settings-panel="printing" hidden>
     ${terminalPrint.editor()}
     <section><h3>Receipt printer</h3>${fields(receiptSettingKeys)}
@@ -5565,6 +5615,7 @@ async function renderSettings() {
     designers: () => bindOrderDesigners($("#order-designer-settings")),
     printing: () => terminalPrint.bind($("#terminal-printer-settings")),
     "payment-types": () => bindPaymentTypeSettings($("#settings-payment-types")),
+    "payment-processing": () => bindCardPointeSettings($("#settings-payment-processing")),
     delivery: () => {
       bindGoogleKeys($("#google-key-settings"));
       bindAddressShortcutSettings($("#address-shortcut-settings"));
