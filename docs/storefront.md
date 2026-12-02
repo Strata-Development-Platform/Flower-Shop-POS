@@ -82,3 +82,13 @@ Context keys: shop, section, preview, title, description, urls, navigation, prod
 Styles are combined into /assets/theme.css; CSS can refer to declared assets via relative theme/banner.webp or theme/type.woff2. HTML can use {{ theme.asset_base }}banner.webp. Only declared CSS, raster images and WOFF2 assets are served. Theme scripts, arbitrary server code, SVG, inline script and remote assets are not supported. Install only trusted host-reviewed templates; HTML and CSS can still change the public page's behavior and appearance. Preview does not execute the core shopping cart script.
 
 Missing or incompatible designs fall back to Garden; a rendering failure falls back per page. Review the draft preview, public catalog, product, checkout and mobile layout before assigning a design to a production shop. To roll back, restore the prior host configuration or theme directory and restart if necessary. Back up external theme files separately from POS content backups. No database or POS source changes are needed when installing a subsequent compatible design.
+
+### Reference theme and validation
+
+The source repository includes `themes/reference-botanical/`, a standalone example overlay. Copy that directory into the configured external theme root; do not edit the application source. Before assignment, run from the application checkout with its Python environment:
+
+```sh
+python -m src.validate_storefront_theme /var/lib/flower-shop-pos/storefront-themes/reference-botanical
+```
+
+The validator checks representative public routes and draft previews for fallback, a single main content region and heading, core purchase and checkout forms, and script inclusion. It is not a replacement for browser accessibility, responsive layout, or real checkout testing. The example is maintained in source for development and is not automatically installed into a customer's external theme directory.
