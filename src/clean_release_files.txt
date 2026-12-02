@@ -192,3 +192,4 @@ app/customer_updates.py
 app/customer_duplicates.py
 app/static/customer-duplicates.js
 src/validate_storefront_theme.py
+src/manage_storefront_theme.py
