@@ -115,12 +115,15 @@ async function bindBackupSettings(panel) {
       const result = await upload(`/restore?${query}`, {"X-POS-Backup-Digest": digest, "X-POS-Restore": "replace"});
       form.reset();
       file.onchange();
-      if (result.sign_in) {
-        status.textContent = "Restore complete. Sign in again to continue.";
-        form.querySelector("[data-sign-in]").hidden = false;
-        return;
-      }
       status.textContent = "Restore complete.";
+      const count = result.email_needs_review;
+      if (count) {
+        status.textContent += ` ${count} ${count === 1 ? "email needs" : "emails need"} review. Verify prior delivery before sending again.`;
+      }
+      if (result.sign_in) {
+        status.textContent += " Sign in again to continue.";
+        form.querySelector("[data-sign-in]").hidden = false;
+      }
     } catch (error) {
       status.textContent = error.message;
     } finally {

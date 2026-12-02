@@ -100,6 +100,47 @@ class SmtpBudgetTest(unittest.TestCase):
         self.assertEqual([call.args[0]["To"] for call in calls], [f"customer{i}@example.test" for i in (1, 2, 2, 3)])
         self.assertEqual(self.outcome(request)["queued"], [])
 
+    def test_temporary_rejection_retries_only_the_refused_recipient(self):
+        request = self.queue(1, 2, 3)
+        self.connection.send_message.side_effect = [
+            smtplib.SMTPDataError(451, b"4.3.0 Temporary server error"),
+            None,
+            smtplib.SMTPRecipientsRefused({"customer3@example.test": (550, b"5.1.1 No such user")}),
+            None,
+        ]
+        statement_email.dispatch(self)
+        result = self.outcome(request)
+        self.assertEqual(result["queued"], ["customer:1"])
+        self.assertEqual(result["sent"], ["customer:2"])
+        self.assertEqual(result["failed"], ["customer:3"])
+        self.assertIn("retry it automatically", result["issue"])
+        self.now += 59
+        statement_email.dispatch(self)
+        self.assertEqual(self.connection.send_message.call_count, 3)
+        self.now += 1
+        statement_email.dispatch(self)
+        self.assertEqual(self.outcome(request)["sent"], ["customer:1", "customer:2"])
+        self.assertEqual([call.args[0]["To"] for call in self.connection.send_message.call_args_list],
+                         [f"customer{i}@example.test" for i in (1, 2, 3, 1)])
+
+    def test_temporary_recipient_rejections_stop_after_three_backoffs(self):
+        request = self.queue(1)
+        self.connection.send_message.side_effect = smtplib.SMTPRecipientsRefused({
+            "customer1@example.test": (450, b"4.2.0 Mailbox temporarily unavailable")})
+        statement_email.dispatch(self)
+        for attempt, delay in enumerate((60, 120, 240), 1):
+            self.now += delay - 1
+            statement_email.dispatch(self)
+            self.assertEqual(self.connection.send_message.call_count, attempt)
+            self.assertEqual(self.outcome(request)["queued"], ["customer:1"])
+            self.now += 1
+            statement_email.dispatch(self)
+        self.assertEqual(self.outcome(request)["failed"], ["customer:1"])
+        self.assertIn("after several retries", self.outcome(request)["issue"])
+        self.now += 86400
+        statement_email.dispatch(self)
+        self.assertEqual(self.connection.send_message.call_count, 4)
+
     def test_expired_sending_lease_is_unconfirmed_and_only_waiting_messages_resume(self):
         request = self.queue(1, 2)
         key, _, lease = statement_email.claim_batch(self, request)

@@ -179,7 +179,7 @@ def install(pos):
                 current = staff.session(db, request.cookies.get(pos.COOKIE))
                 if not current or not current.admin or current.must_change_password:
                     raise HTTPException(403, "Sign in as an administrator and try again.")
-                backup_restore.restore(db, archive, manifest, categories, pos.audit, actor)
+                return backup_restore.restore(db, archive, manifest, categories, pos.audit, actor)
 
         try:
             with NamedTemporaryFile(prefix="pos-backup-restore-") as uploaded:
@@ -188,7 +188,7 @@ def install(pos):
                 if not hmac.compare_digest(digest, reviewed):
                     return error("The ZIP changed since preview. Review the backup again.", 409)
                 async with pause_requests():
-                    await run_in_threadpool(apply, uploaded)
+                    email_needs_review = await run_in_threadpool(apply, uploaded)
         except backup_restore.BackupError as exc:
             return error(str(exc), 409)
         except sqlite3.IntegrityError:
@@ -198,4 +198,5 @@ def install(pos):
         except (OSError, sqlite3.Error):
             pos.LOGGER.exception("Could not restore the POS backup.")
             return error("The POS could not restore the backup. Your previous data is still in place.", 500)
-        return {"restored": list(categories), "sign_in": "records" in categories}
+        return {"restored": list(categories), "sign_in": "records" in categories,
+                "email_needs_review": email_needs_review}

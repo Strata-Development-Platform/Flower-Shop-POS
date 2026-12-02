@@ -38,6 +38,7 @@ class CleanInstallTest(unittest.TestCase):
                    "POS_HASH": str(root / "hash"), "POS_INITIAL_PASSWORD_FILE": str(root / "initial")}
             script = r'''
 import os, sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from fastapi.testclient import TestClient
 from app.main import app
@@ -57,6 +58,29 @@ with TestClient(app, base_url="https://pos.example.test", follow_redirects=False
                      "/api/settings/terminal-printers", "/print/proposal/1/contract"):
         response = client.get(endpoint)
         assert response.status_code == 200, (endpoint, response.status_code, response.text)
+    cards = "/api/gift-cards"
+    issued = client.post(cards, json={"code": "CHANGE-TEST", "amount": "0.30"})
+    assert issued.status_code == 200, issued.text
+    card_id = issued.json()["id"]
+    duplicate = client.post(cards, json={"code": "CHANGE-TEST", "amount": "99"})
+    assert duplicate.status_code == 409 and "already in use" in duplicate.json()["error"], duplicate.text
+    redeem = f"{cards}/{card_id}/redeem"
+    first = {"amount": "0.10", "request_key": "1" * 32}
+    assert client.post(redeem, json={"amount": "0.10"}).status_code == 400
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(lambda _: client.post(redeem, json=first).json(), range(2)))
+    assert results == [{"ok": True, "balance": 0.20}] * 2, results
+    assert client.post(redeem, json={**first, "amount": "0.20"}).status_code == 409
+    assert client.post(f"{cards}/1/redeem", json=first).status_code == 409
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT amount,balance FROM gift_cards WHERE id=?", (card_id,)).fetchone() == (0.30, 0.20)
+        db.execute("UPDATE gift_cards SET balance=? WHERE id=?", (0.30 - 0.10, card_id))
+    final = client.post(redeem, json={"amount": "0.20", "request_key": "2" * 32})
+    assert final.json() == {"ok": True, "balance": 0}, final.text
+    assert client.post(redeem, json=first).json() == {"ok": True, "balance": 0.20}
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT balance FROM gift_cards WHERE id=?", (card_id,)).fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM audit_log WHERE tbl='gift_cards' AND field='redeem'").fetchone()[0] == 2
 backup = database.with_name("backup.sqlite")
 with sqlite3.connect(database) as source, sqlite3.connect(backup) as target:
     source.backup(target)

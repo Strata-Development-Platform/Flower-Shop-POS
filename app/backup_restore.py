@@ -10,13 +10,14 @@ import re
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 if __package__:
-    from . import backup_schema, order_numbers, proposal_images, shop_branding, staff
+    from . import backup_schema, order_numbers, proposal_images, shop_branding, staff, statement_email
 else:
     import backup_schema
     import order_numbers
     import proposal_images
     import shop_branding
     import staff
+    import statement_email
 
 
 CATEGORIES = {
@@ -31,7 +32,7 @@ CATEGORIES = {
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_images proposal_payments
                 proposal_contracts delivery_assignments delivery_log_proof delivery_log_paper delivery_log_delivery_locations delivery_log_report_removals fsn_orders fsn_settlements fsn_order_references fsn_product_images
-                wire_out_orders statement_email_requests gift_cards
+                wire_out_orders statement_email_requests gift_cards gift_card_redemptions
                 time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_breaks
                 time_corrections time_periods time_exports time_history time_break_policy
                 payroll_settings payroll_workers payroll_runs payroll_lines payroll_events payroll_exports""".split()),
@@ -167,7 +168,7 @@ def original_files(db, root):
                 yield path.name, read_file(path, root, MAX_FILE)
 
 
-def backed_up_row(row, table, columns, gallery_root, sample_assets):
+def backed_up_row(db, row, table, columns, gallery_root, sample_assets):
     row = list(row)
     if table == "gallery_images":
         path, data = columns.index("path"), columns.index("backup_data")
@@ -176,6 +177,12 @@ def backed_up_row(row, table, columns, gallery_root, sample_assets):
             root = sample_assets if original.resolve().is_relative_to(sample_assets.resolve()) else gallery_root
             row[data] = read_file(original, root, proposal_images.MAX_IMAGE_BYTES)
         row[path] = ""
+    if table == "statement_email_requests":
+        result = columns.index("result")
+        if row[result] is not None:
+            key = row[columns.index("request_key")]
+            # Capture the outcomes, without copying queued message bodies or worker leases.
+            row[result] = json.dumps(statement_email.batch_result(db, key, row[result], backup=True))
     return json.dumps([encode(value) for value in row], ensure_ascii=True, allow_nan=False).encode() + b"\n"
 
 
@@ -199,7 +206,7 @@ def create(db, destination, categories, gallery_root, sample_assets, print_root,
                 rows = 0
                 with archive.open(f"data/{entry}.jsonl", "w", force_zip64=True) as member:
                     for row in db.execute(f"SELECT {projection} FROM {quoted(table)}{clause}", params):
-                        encoded = backed_up_row(row, table, columns, gallery_root, sample_assets)
+                        encoded = backed_up_row(db, row, table, columns, gallery_root, sample_assets)
                         expanded += len(encoded)
                         if len(encoded) > MAX_ROW or expanded > MAX_EXPANDED:
                             raise BackupError("This selection is too large. Back up fewer categories at a time.")
@@ -336,7 +343,7 @@ def restore_rows(db, archive, entry, details, staff_ids):
         if (table == "gift_cards" and details["rows"] == 0
                 and set(columns) == {"id", "name", "description", "status", "created_at"}):
             list(rows_from(archive, entry, details))
-            return
+            return 0
         raise BackupError(f"The {table.replace('_', ' ')} table differs from this POS version.")
     names = ",".join(map(quoted, columns))
     params = ",".join("?" for _ in columns)
@@ -344,6 +351,7 @@ def restore_rows(db, archive, entry, details, staff_ids):
     linked.update(row[3] for row in db.execute(f"PRAGMA foreign_key_list({quoted(table)})") if row[2] == "staff_accounts")
     indexes = [columns.index(col) for col in linked]
     positions = [input_columns.index(column) for column in columns]
+    email_needs_review = 0
     for values in rows_from(archive, entry, details):
         row = [values[index] for index in positions]
         if table == "staff_locations" and row[columns.index("grant_name")] in staff.PAYROLL_PERMISSIONS:
@@ -378,7 +386,26 @@ def restore_rows(db, archive, entry, details, staff_ids):
             if not isinstance(data, bytes) or len(data) > shop_branding.LOGO_MAX_BYTES:
                 raise BackupError("The backup contains an invalid shop logo.")
             row[columns.index("mime")] = shop_branding.logo_type(data)
+        if table == "statement_email_requests":
+            index = columns.index("result")
+            if row[index] is not None:
+                result = json.loads(row[index])
+                if not isinstance(result, dict) or any(
+                    not isinstance(result.get(field, []), list) or
+                    any(not isinstance(key, str) for key in result.get(field, []))
+                    for field in ("queued", "held", "sent", "uncertain", "failed", "skipped", "not_attempted")
+                ):
+                    raise BackupError("The backup contains invalid email batch outcomes.")
+                if result.get("queued"):
+                    result["held"] = list(dict.fromkeys(result.get("held", []) + result["queued"]))
+                    result["queued"] = []
+                if result.get("held") or result.get("uncertain"):
+                    result["issue"] = ("Email delivery needs review after restoring a backup. "
+                                       "Verify delivery before previewing and sending again.")
+                    email_needs_review += len(result.get("held", [])) + len(result.get("uncertain", []))
+                row[index] = json.dumps(result)
         db.execute(f"INSERT INTO {quoted(table)} ({names}) VALUES ({params})", row)
+    return email_needs_review
 
 
 def restore_files(db, archive, manifest, categories):
@@ -415,6 +442,7 @@ def restore(db, archive, manifest, categories, audit, actor):
         db.execute("DELETE FROM terminal_print_jobs")
         db.execute("DELETE FROM terminal_print_devices")
     staff_ids = {}
+    email_needs_review = 0
     for category in categories:
         section = manifest["categories"][category]["tables"]
         if category == "records":
@@ -432,7 +460,7 @@ def restore(db, archive, manifest, categories, audit, actor):
                 db.execute(f"DELETE FROM {quoted(table)}{clause}", params)
         for entry, details in section.items():
             if entry != "staff_accounts":
-                restore_rows(db, archive, entry, details, staff_ids)
+                email_needs_review += restore_rows(db, archive, entry, details, staff_ids)
     if "records" in categories:
         # A historical backup cannot prove whether a relay was sent afterwards.
         # Preserve sent/uncertain evidence and require verification before any replay.
@@ -447,3 +475,4 @@ def restore(db, archive, manifest, categories, audit, actor):
     if db.execute("PRAGMA foreign_key_check").fetchone():
         raise BackupError("The selected records have broken links. The restore was rolled back.")
     audit(db, "backup", "restore", "categories", manifest["created_at"], ", ".join(categories), actor=actor)
+    return email_needs_review

@@ -9,6 +9,17 @@ else:
     import statement_email, terminal_print_queue, timeclock, wire_out
 
 
+GIFT_CARDS_SCHEMA = """CREATE TABLE IF NOT EXISTS gift_cards (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    code TEXT UNIQUE, amount REAL, balance REAL,
+    recipient TEXT, purchaser TEXT, notes TEXT,
+    status TEXT DEFAULT 'active', source TEXT DEFAULT 'clone', created_at TEXT)"""
+GIFT_CARD_REDEMPTIONS_SCHEMA = """CREATE TABLE IF NOT EXISTS gift_card_redemptions (
+    request_key TEXT PRIMARY KEY, gift_card_id INTEGER NOT NULL REFERENCES gift_cards(id),
+    amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+    balance_cents INTEGER NOT NULL CHECK(balance_cents >= 0))"""
+
+
 def ensure_standing_orders(cur):
     cur.execute("""CREATE TABLE IF NOT EXISTS standing_orders (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -140,6 +151,8 @@ def initialize(con):
     timeclock.migrate(con)
     terminal_print_queue.migrate(con)
     statement_email.migrate(con)
+    con.execute(GIFT_CARDS_SCHEMA)
+    con.execute(GIFT_CARD_REDEMPTIONS_SCHEMA)
     customer_email.remove_placeholders(con)
     delivery_log.migrate(con)
     phone_notifications.migrate(con)

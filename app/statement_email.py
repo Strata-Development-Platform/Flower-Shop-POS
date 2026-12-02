@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 
 LOG = logging.getLogger(__name__)
 QUEUE_LEASE = 300
+TEMPORARY_RETRY_DELAYS = (60, 120, 240)
 
 if __package__:
     from .request_payloads import STANDARD_JSON_LIMIT, json_object
@@ -332,7 +333,7 @@ def pause_notice(wait, *, provider=False):
     return f"{cause} The queue will resume in about {minutes} minute{'s' if minutes != 1 else ''}."
 
 
-def deliver(pos, relay, password, messages, *, start=None, settle=None):
+def deliver(pos, relay, password, messages, *, start=None, settle=None, retry=None):
     sent, failed, uncertain = [], [], []
     deferred = []
     issue = None
@@ -376,6 +377,12 @@ def deliver(pos, relay, password, messages, *, start=None, settle=None):
                         issue = pause_notice(delay, provider=True)
                         limited = True
                         break
+                    if smtp_relay.temporary_refusal(exc) and retry:
+                        if retry(account):
+                            deferred.append(account)
+                            issue = "The relay temporarily refused an email. The POS will retry it automatically."
+                            continue
+                        issue = "The relay kept temporarily refusing an email after several retries."
                     failed.append(account)
                     if settle:
                         settle(account, "failed")
@@ -415,14 +422,14 @@ def enqueue(db, request_key, relay, messages):
         ])) for recipient, message in messages))
 
 
-def batch_result(db, request_key, saved):
+def batch_result(db, request_key, saved, *, backup=False):
     result = json.loads(saved)
     batch = db.execute("SELECT issue FROM smtp_email_batches WHERE request_key=?", (request_key,)).fetchone()
     if not batch:
         return result
     result = {**result, "sent": [], "failed": [], "uncertain": [], "not_attempted": [], "queued": []}
     for row in db.execute("SELECT account_key,state FROM smtp_email_queue WHERE request_key=? ORDER BY id", (request_key,)):
-        state = "queued" if row["state"] == "sending" else row["state"]
+        state = ("uncertain" if backup else "queued") if row["state"] == "sending" else row["state"]
         result[state].append(row["account_key"])
     if batch["issue"]:
         result["issue"] = batch["issue"]
@@ -435,8 +442,9 @@ def claim_batch(pos, request_key):
         now = time.time()
         batch = db.execute("""SELECT b.request_key,b.relay_key FROM smtp_email_batches b
             WHERE next_attempt<=? AND lease_until<=? AND (? IS NULL OR b.request_key=?)
-              AND EXISTS (SELECT 1 FROM smtp_email_queue q WHERE q.request_key=b.request_key AND q.state IN ('queued','sending'))
-            ORDER BY next_attempt,b.rowid LIMIT 1""", (now, now, request_key, request_key)).fetchone()
+              AND EXISTS (SELECT 1 FROM smtp_email_queue q WHERE q.request_key=b.request_key
+                AND (q.state='sending' OR (q.state='queued' AND q.retry_at<=?)))
+            ORDER BY next_attempt,b.rowid LIMIT 1""", (now, now, request_key, request_key, now)).fetchone()
         if not batch:
             return None
         key, mailbox = batch["request_key"], batch["relay_key"]
@@ -462,6 +470,23 @@ def set_message_state(pos, key, lease, account, state):
             (state, keep, keep, key, account)).rowcount)
 
 
+def retry_message(pos, key, lease, account):
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        now = time.time()
+        if not db.execute("""UPDATE smtp_email_batches SET lease_until=?
+            WHERE request_key=? AND lease=?""", (now + QUEUE_LEASE, key, lease)).rowcount:
+            return False
+        row = db.execute("""SELECT temporary_failures FROM smtp_email_queue
+            WHERE request_key=? AND account_key=? AND state='sending'""", (key, account)).fetchone()
+        if not row or row[0] >= len(TEMPORARY_RETRY_DELAYS):
+            return False
+        db.execute("""UPDATE smtp_email_queue SET state='queued',
+            temporary_failures=temporary_failures+1,retry_at=? WHERE request_key=? AND account_key=?""",
+            (now + TEMPORARY_RETRY_DELAYS[row[0]], key, account))
+        return True
+
+
 def dispatch(pos, request_key=None):
     claim = claim_batch(pos, request_key)
     if not claim:
@@ -471,7 +496,7 @@ def dispatch(pos, request_key=None):
     try:
         with closing(pos.get_db()) as db:
             rows = list(db.execute("""SELECT account_key,message,documents FROM smtp_email_queue
-                WHERE request_key=? AND state='queued' ORDER BY id LIMIT 20""", (key,)))
+                WHERE request_key=? AND state='queued' AND retry_at<=? ORDER BY id LIMIT 20""", (key, time.time())))
             if rows:
                 relay, password = configuration(pos, pos.read_settings(db))
         if rows:
@@ -484,7 +509,8 @@ def dispatch(pos, request_key=None):
                 messages.append(({"account_key": row["account_key"]}, message))
             outcome = deliver(pos, relay, password, messages,
                 start=lambda account: set_message_state(pos, key, lease, account, "sending"),
-                settle=lambda account, state: set_message_state(pos, key, lease, account, state))
+                settle=lambda account, state: set_message_state(pos, key, lease, account, state),
+                retry=lambda account: retry_message(pos, key, lease, account))
             issue = outcome.get("issue")
             if outcome.get("limited"):
                 _, delay = budget(pos, relay, mailbox)
@@ -571,7 +597,12 @@ def migrate(db):
         id INTEGER PRIMARY KEY, request_key TEXT NOT NULL REFERENCES smtp_email_batches(request_key) ON DELETE CASCADE,
         account_key TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued'
             CHECK(state IN ('queued','sending','sent','failed','uncertain')),
-        message BLOB, documents TEXT, UNIQUE(request_key,account_key))""")
+        message BLOB, documents TEXT, temporary_failures INTEGER NOT NULL DEFAULT 0,
+        retry_at REAL NOT NULL DEFAULT 0, UNIQUE(request_key,account_key))""")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(smtp_email_queue)")}
+    for name, kind in (("temporary_failures", "INTEGER"), ("retry_at", "REAL")):
+        if name not in columns:
+            db.execute(f"ALTER TABLE smtp_email_queue ADD COLUMN {name} {kind} NOT NULL DEFAULT 0")
     db.execute("CREATE INDEX IF NOT EXISTS smtp_email_queue_state ON smtp_email_queue(request_key,state,id)")
 
 
