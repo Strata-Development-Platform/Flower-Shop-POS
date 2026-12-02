@@ -11,3 +11,11 @@ class ReferenceThemeTest(unittest.TestCase):
         label, count = validate(root / "themes" / "reference-botanical")
         self.assertEqual(label, "Reference Botanical")
         self.assertGreaterEqual(count, 12)
+
+    def test_extracted_builtin_designs(self):
+        root = Path(__file__).resolve().parents[1] / "themes"
+        for key, expected in (("garden", "Garden"), ("atelier", "Atelier")):
+            with self.subTest(theme=key):
+                label, count = validate(root / key)
+                self.assertEqual(label, expected)
+                self.assertGreaterEqual(count, 12)
