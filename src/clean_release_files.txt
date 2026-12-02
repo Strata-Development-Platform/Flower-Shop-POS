@@ -64,6 +64,9 @@ app/stage_print_connector.py
 app/statement_email.py
 app/static/app.css
 app/static/app.js
+app/static/catalog-barcode.js
+app/static/vendor/zxing-browser.min.js
+app/static/vendor/zxing-notices.txt
 app/static/pos-common.js
 app/static/backup.js
 app/static/storefront-editor.js
