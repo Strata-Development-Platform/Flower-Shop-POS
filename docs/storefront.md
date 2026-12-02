@@ -105,3 +105,7 @@ python -m src.manage_storefront_theme --root /var/lib/flower-shop-pos/storefront
 ```
 
 Installation copies only declared files into a staging directory, validates its representative routes, then replaces the active theme directory while retaining the immediately previous version under .previous. Rollback exchanges the active and previous versions. Use a maintenance window or stop the web service for the directory exchange; concurrent requests may otherwise observe a temporary fallback or mixed assets. The lock serializes operator commands, not storefront requests. Keep independent backups before updating: a process interruption during directory renames can require manual recovery. The operator remains responsible for reviewing trusted theme code, securing ownership and permissions, and setting POS_STOREFRONT_DESIGN; installation never changes that assignment or customer content. The CLI does not download remote packages. A separate theme repository can distribute the same manifest-based directories without core source edits.
+
+### Premium starter designs
+
+The source theme library also includes `timeless-elegance`, `modern-botanical`, `romantic-boutique`, and `country-garden`. These use independent layout, homepage and CSS files, with shared inner page markup. They are initial reusable designs; review the shop's published content, responsive layout and checkout before production assignment.
