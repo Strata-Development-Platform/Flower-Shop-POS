@@ -137,7 +137,7 @@ def preview(pos, db, eid):
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='imported_payment_activity'").fetchone() and db.execute('SELECT 1 FROM imported_payment_activity WHERE entity_id=?',(eid,)).fetchone():
         block('Imported payment activity must be reconciled in Accounting.','/#reports')
     relay = pos.wire_out.row_for(db,eid)
-    if relay and relay['state']!='ready' and relay['remote_status']!='Cancelled':
+    if relay and relay['state']!='ready' and not pos.wire_out.cancellation_verified(relay):
         wire_state = pos.wire_out.state_for(relay)
         if wire_state == 'uncertain':
             message = ('Check whether FSN received the original relay. If FSN confirms it did not, record that '
@@ -147,7 +147,7 @@ def preview(pos, db, eid):
             message = 'The original relay is still sending. Check its status before removing this ticket.'
         else:
             message = ('Resolve the original relay’s cancellation and provider charges with FSN. '
-                       'Then check FSN status on this ticket before continuing removal.')
+                       'Then check FSN status or have an administrator document the confirmed cancellation before continuing removal.')
         block(message, action='wire_out')
     location = order['selling_location_id'] or 1
     payments = [dict(r) for r in db.execute('SELECT * FROM payments WHERE entity_id=? ORDER BY id',(eid,))]
