@@ -18,6 +18,9 @@ GIFT_CARD_REDEMPTIONS_SCHEMA = """CREATE TABLE IF NOT EXISTS gift_card_redemptio
     request_key TEXT PRIMARY KEY, gift_card_id INTEGER NOT NULL REFERENCES gift_cards(id),
     amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
     balance_cents INTEGER NOT NULL CHECK(balance_cents >= 0))"""
+GIFT_CARD_ISSUES_SCHEMA = """CREATE TABLE IF NOT EXISTS gift_card_issues (
+    request_key TEXT PRIMARY KEY, gift_card_id INTEGER NOT NULL REFERENCES gift_cards(id),
+    payload_hash TEXT NOT NULL)"""
 
 
 def ensure_standing_orders(cur):
@@ -32,8 +35,11 @@ def ensure_standing_orders(cur):
         status TEXT DEFAULT 'active',
         notes TEXT,
         source TEXT DEFAULT 'clone',
-        created_at TEXT
+        created_at TEXT,
+        anchor_day INTEGER CHECK(anchor_day BETWEEN 1 AND 31)
     )""")
+    if not any(row[1] == "anchor_day" for row in cur.execute("PRAGMA table_info(standing_orders)")):
+        cur.execute("ALTER TABLE standing_orders ADD COLUMN anchor_day INTEGER CHECK(anchor_day BETWEEN 1 AND 31)")
 
 
 def proposal_payments_table(con):
@@ -153,6 +159,7 @@ def initialize(con):
     statement_email.migrate(con)
     con.execute(GIFT_CARDS_SCHEMA)
     con.execute(GIFT_CARD_REDEMPTIONS_SCHEMA)
+    con.execute(GIFT_CARD_ISSUES_SCHEMA)
     customer_email.remove_placeholders(con)
     delivery_log.migrate(con)
     phone_notifications.migrate(con)

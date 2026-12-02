@@ -220,6 +220,50 @@ test("gift card redemption retries reuse the approved amount and request after a
   assert.equal(saved.size, 0);
 });
 
+test("issuing an automatic gift card suppresses double clicks and retries after a lost response", async () => {
+  const saved = new Map(), calls = [];
+  const {context} = loadApp();
+  let fields, rejectFirst;
+  const panel = {
+    set innerHTML(value) {
+      fields = new Map(["code", "amount", "recipient", "issue"].map(key => [`#gc-${key}`, {value: ""}]));
+    },
+    querySelectorAll: () => [],
+  };
+  context.document.querySelector = selector => selector === "#gc-panel" ? panel : fields.get(selector);
+  context.jget = async () => ({rows: []});
+  context.jpost = (url, body) => {
+    calls.push({url, ...body});
+    if (calls.length === 1) return new Promise((_, reject) => { rejectFirst = reject; });
+    return Promise.resolve({ok: true, code: "GC-SAMPLE"});
+  };
+  context.uniquePaymentKey = () => "fixed-issuance-reference";
+  context.toast = () => {};
+  context.sessionStorage = {
+    getItem: key => saved.get(key),
+    setItem: (key, value) => saved.set(key, value),
+    removeItem: key => saved.delete(key),
+  };
+  await context.renderGiftCardsPanel();
+  fields.get("#gc-amount").value = "25.00";
+  fields.get("#gc-recipient").value = "Sample buyer";
+  const issue = fields.get("#gc-issue");
+  const inFlight = issue.onclick();
+  await issue.onclick();
+  assert.equal(calls.length, 1);
+  rejectFirst(new Error("Response lost"));
+  await inFlight;
+  await context.renderGiftCardsPanel();
+  assert.equal(fields.get("#gc-issue").textContent, "Retry gift card issue");
+  assert.equal(fields.get("#gc-amount").value, "25.00");
+  assert.equal(fields.get("#gc-amount").disabled, true);
+  await fields.get("#gc-issue").onclick();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], calls[1]);
+  assert.equal(calls[1].request_key, "fixed-issuance-reference");
+  assert.equal(saved.size, 0);
+});
+
 test("failed saves retain actionable server details and preserve generic error messages", async () => {
   const {context} = loadApp();
   const payload = {error:"Check the recipient address",code:"wire_out_address_mismatch",address_comparison:{fields:[]}};

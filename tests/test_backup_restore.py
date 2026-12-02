@@ -43,12 +43,17 @@ from contextlib import closing
 batch_key = "a" * 32
 redemption = {"request_key": "b" * 32, "amount": "5.00"}
 assert client.post("/api/gift-cards/1/redeem", json=redemption).json()["balance"] == 30
+issue = {"request_key": "c" * 32, "amount": "25", "recipient": "Sample issue replay"}
+issued = client.post("/api/gift-cards", json=issue)
+assert issued.status_code == 200, issued.text
+Path("issued.json").write_text(issued.text)
 main.PRINTS.mkdir()
 (main.PRINTS / "9-invoice.html.gz").write_bytes(gzip.compress(b'<link href="print.css"><p>Sample original print</p>'))
 (main.PRINTS / "archived-print.css").write_text("p { color: blue; }")
 img = (main.APP / "static" / "flowers" / "counter.webp").read_bytes()
 assert client.post("/api/settings/shop-logo", content=img).status_code == 200
 with closing(main.get_rw()) as db, db:
+    db.execute("UPDATE standing_orders SET frequency='monthly', next_date='2027-02-28', anchor_day=31")
     db.execute("UPDATE orders SET source='archive' WHERE entity_id=9")
     db.execute(backup_schema.OPTIONAL["imported_customer_ids"])
     db.execute("INSERT INTO imported_customer_ids SELECT 301, min(customer_id) FROM customers")
@@ -153,7 +158,12 @@ assert "Verify delivery" in status["issue"], status
 assert statement_email.claim_batch(main, batch_key) is None
 replayed = client.post("/api/gift-cards/1/redeem", json={"request_key": "b" * 32, "amount": "5"})
 assert replayed.status_code == 200 and replayed.json()["balance"] == 30, replayed.text
-assert client.get("/api/gift-cards").json()["rows"][0]["balance"] == 30
+issue = {"request_key": "c" * 32, "amount": "25", "recipient": "Sample issue replay"}
+issued = client.post("/api/gift-cards", json=issue)
+assert issued.status_code == 200 and issued.json() == json.loads(Path("issued.json").read_text()), issued.text
+cards = client.get("/api/gift-cards").json()["rows"]
+assert next(card for card in cards if card["id"] == 1)["balance"] == 30
+assert len([card for card in cards if card["recipient"] == issue["recipient"]]) == 1
 assert client.get("/api/settings/shop-logo").content.startswith(b"RIFF")
 assert client.get("/api/vendor-billing/vendors").json()[0]["name"] == "Sample Floral Supplies"
 vendor_report = client.get("/api/vendor-billing/invoices?period=yearly").json()
@@ -172,6 +182,10 @@ with closing(main.get_db()) as db:
     workers = db.execute("SELECT s.active, s.password_hash FROM time_profiles p JOIN staff_accounts s ON p.worker=s.id").fetchall()
     assert len(workers) == 2 and all(tuple(row) == (0, "disabled") for row in workers)
     assert db.execute("SELECT count(*) FROM audit_log WHERE tbl='backup' AND row_id='restore'").fetchone()[0] >= 1
+    schedule = db.execute("SELECT id,next_date,anchor_day FROM standing_orders").fetchone()
+    assert tuple(schedule)[1:] == ("2027-02-28", 31)
+generated = client.post(f"/api/standing-orders/{schedule['id']}/generate", json={"next_date": schedule["next_date"]})
+assert generated.status_code == 200 and generated.json()["next_date"] == "2027-03-31", generated.text
 '''
             working = Path.cwd()
             for database, script in ((source, source_script), (target, target_script)):

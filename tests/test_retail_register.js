@@ -10,18 +10,40 @@ class Element {
   setAttribute(){}
   focus(){}
 }
-function harness(fetch) {
+function harness(fetch, {Clock=Date, timeZone}={}) {
   const elements=new Map(); const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   el('payment-method').value='cash'; el('fulfillment-date').value='2026-11-21';el('pickup-time').value='12:00';
   const document={getElementById:el,querySelector:()=>({value:'pickup'}),querySelectorAll:()=>[],createElement:()=>new Element()};
-  const context=vm.createContext({document,window:{addEventListener(){}},location:{origin:'https://pos.example.test'},Intl,crypto:require('node:crypto').webcrypto,fetch,setTimeout:()=>1,clearTimeout(){}});
-  const instrumented=source.replace('  boot();',`  window.testRegister={checkout,refreshQuote,changed,setPendingScans(value){pendingScans=value;lock();},init(){context={location:1,register:1,can_discount:true,can_collect:true};items=[{name:'Flowers',qty:'1',price:'10',discount:'0'}];quote={base_total:'10.70',credit_total:'11.04',delivery_pending:false};},state(){return {busy,frozen,completed,quote,revision};}};`);
+  const context=vm.createContext({document,window:{addEventListener(){}},location:{origin:'https://pos.example.test'},Intl,Date:Clock,timeZone,crypto:require('node:crypto').webcrypto,fetch,setTimeout:()=>1,clearTimeout(){}});
+  const instrumented=source.replace('  boot();',`  window.testRegister={checkout,refreshQuote,changed,reset,draft,editSchedule,setPendingScans(value){pendingScans=value;lock();},init(){context={location:1,register:1,can_discount:true,can_collect:true,time_zone:timeZone};items=[{name:'Flowers',qty:'1',price:'10',discount:'0'}];quote={base_total:'10.70',credit_total:'11.04',delivery_pending:false};},state(){return {busy,frozen,completed,quote,revision};}};`);
   vm.runInContext(readFileSync("app/static/pos-common.js","utf8"),context);
   vm.runInContext(instrumented,context);context.window.testRegister.init();
   return {app:context.window.testRegister,el};
 }
 const response=(data,status=200)=>({ok:status<400,status,redirected:false,json:async()=>data});
 const saved={ok:true,entity_id:10,increment_id:'501-PU',receipt_url:'/print/10/receipt',grand_total:10.7,change:'0.00'};
+
+test('pickup defaults follow the shop clock after midnight and preserve manual scheduling',()=>{
+  let now='2026-12-02T04:59:00Z';
+  class Clock extends Date {constructor(){super(now);}}
+  const {app,el}=harness(async()=>response(saved),{Clock,timeZone:'America/New_York'});
+  app.reset();
+  assert.equal(el('fulfillment-date').value,'2026-12-01');
+  assert.equal(el('pickup-time').value,'23:59');
+  now='2026-12-02T13:00:00Z';
+  const today=app.draft();
+  assert.equal(today.delivery_date,'2026-12-02');
+  assert.equal(today.pickup_time,'08:00');
+  el('fulfillment-date').value='2026-12-05';
+  el('pickup-time').value='13:30';
+  app.editSchedule();
+  now='2026-12-02T15:00:00Z';
+  assert.equal(app.draft().delivery_date,'2026-12-05');
+  assert.equal(app.draft().pickup_time,'13:30');
+  app.reset();
+  assert.equal(el('fulfillment-date').value,'2026-12-02');
+  assert.equal(el('pickup-time').value,'10:00');
+});
 
 test('an unknown save result freezes the sale and retries exactly the same checkout key and payload', async()=>{
   const calls=[];let fail=true;

@@ -47,6 +47,21 @@ class RetailRegisterTest(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM payments WHERE entity_id=?',(saved['entity_id'],)).fetchone()[0],1)
         self.assertEqual(self.owner.get(saved['receipt_url']).status_code,200)
 
+    def test_saved_sale_replays_when_its_custom_tender_is_disabled(self):
+        self.setup_register()
+        payment_types = self.post(self.owner, '/api/settings/payment-types', {'name': 'Shop Voucher'})
+        method = next(row['code'] for row in payment_types['rows'] if row['name'] == 'Shop Voucher')
+        body = self.payload(method=method)
+        path = '/api/register/checkout'
+        saved = self.post(self.owner, path, body)
+        self.assertEqual(self.owner.put(f'/api/settings/payment-types/{method}', json={'active': False}).status_code, 200)
+        self.assertEqual(self.post(self.owner, path, body), saved)
+        self.post(self.owner, path, {**body, 'expected_total': '22.00'}, 409)
+        self.post(self.owner, path, {**body, 'request_key': uuid4().hex}, 400)
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM payments WHERE entity_id=?',
+                                        (saved['entity_id'],)).fetchone()[0], 1)
+
     def test_card_fee_and_tax_match_saved_payment_and_check_reference(self):
         self.setup_register()
         self.post(self.owner,'/api/settings',{'credit_card_fee_enabled':'1','credit_card_fee_rate':'3'})

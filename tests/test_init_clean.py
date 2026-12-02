@@ -59,6 +59,16 @@ with TestClient(app, base_url="https://pos.example.test", follow_redirects=False
         response = client.get(endpoint)
         assert response.status_code == 200, (endpoint, response.status_code, response.text)
     cards = "/api/gift-cards"
+    auto_request = {"amount": "25.00", "recipient": "Issue retry buyer", "request_key": "a" * 32}
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(lambda _: client.post(cards, json=auto_request), range(2)))
+    assert all(response.status_code == 200 for response in responses), [r.text for r in responses]
+    original_card = responses[0].json()
+    assert responses[1].json() == original_card, [r.text for r in responses]
+    assert client.post(cards, json={**auto_request, "amount": "26.00"}).status_code == 409
+    assert client.post(cards, json={**auto_request, "request_key": "invalid"}).status_code == 400
+    with sqlite3.connect(database) as db:
+        assert db.execute("SELECT count(*),sum(balance) FROM gift_cards WHERE recipient='Issue retry buyer'").fetchone() == (1, 25)
     issued = client.post(cards, json={"code": "CHANGE-TEST", "amount": "0.30"})
     assert issued.status_code == 200, issued.text
     card_id = issued.json()["id"]

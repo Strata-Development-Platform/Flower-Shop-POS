@@ -116,11 +116,13 @@ def install(pos):
             return fail('Select a selling location and an active register in the POS first.',409)
         with closing(pos.get_db()) as db:
             settings=pos.read_settings(db,branding=True,location=user.location,register=user.register)
-            now=datetime.now(ZoneInfo(staff.location_time_zone(db,user.location)))
+            time_zone=staff.location_time_zone(db,user.location)
+            now=datetime.now(ZoneInfo(time_zone))
             register=db.execute('SELECT name FROM registers WHERE id=?',(user.register,)).fetchone()
             return JSONResponse({'staff':user.name,'location':user.location,'register':user.register,
                 'register_name':register[0] if register else 'Register','shop_name':settings.get('shop_name') or 'Flower Shop POS',
                 'has_logo':settings.get('has_shop_logo',False),'today':now.date().isoformat(),'time':now.strftime('%H:%M'),
+                'time_zone':time_zone,
                 'payment_types':payment_types.choices(db),'delivery_default':settings.get('delivery_default','0'),
                 'delivery_routing':delivery_routing.enabled(settings),'can_discount':user.allows('approvals'),
                 'can_collect':user.allows('collect') or user.admin},headers={'Cache-Control':'private, no-store'})
@@ -173,7 +175,7 @@ def install(pos):
                     if not body['customer_id']: raise ValueError('Choose a registered customer for a house-account charge.')
                     body.update(charge_to_house_account=True,payment_method=method)
                 else:
-                    payment_types.validate_tender(db,method)
+                    # Shared checkout validates availability for new sales after looking up saved retries.
                     if method=='credit_card' and raw.get('card_confirmed') is not True:
                         raise ValueError('Confirm the card payment was completed on the terminal.')
                     body['payment']={'method':method,'amount':str(order_pricing.amount(raw.get('payment_amount'),'Payment amount'))}

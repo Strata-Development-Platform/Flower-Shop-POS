@@ -5990,11 +5990,42 @@ async function renderGiftCardsPanel() {
       }
     };
   });
-  $("#gc-issue").onclick = async () => {
-    const body = {code: $("#gc-code").value.trim() || null, amount: $("#gc-amount").value,
-                  recipient: $("#gc-recipient").value.trim()};
-    try { await jpost("/api/gift-cards", body); toast("gift card issued"); renderGiftCardsPanel(); }
-    catch (err) { toast(err.message, false); }
+  const issueButton = $("#gc-issue");
+  const code = $("#gc-code"), amount = $("#gc-amount"), recipient = $("#gc-recipient");
+  const issueStorageKey = "pos-gift-card-issue";
+  let issue = JSON.parse(sessionStorage.getItem(issueStorageKey) || "null");
+  function showPendingIssue() {
+    code.disabled = amount.disabled = recipient.disabled = Boolean(issue);
+    issueButton.textContent = issue ? "Retry gift card issue" : "issue";
+    if (issue) {
+      code.value = issue.code || "";
+      amount.value = issue.amount;
+      recipient.value = issue.recipient;
+    }
+  }
+  showPendingIssue();
+  issueButton.onclick = async () => {
+    if (issueButton.disabled) return;
+    issue ??= {code: code.value.trim() || null, amount: amount.value, recipient: recipient.value.trim(),
+               request_key: uniquePaymentKey()};
+    issueButton.disabled = true;
+    showPendingIssue();
+    try {
+      sessionStorage.setItem(issueStorageKey, JSON.stringify(issue));
+      const card = await jpost("/api/gift-cards", issue);
+      sessionStorage.removeItem(issueStorageKey);
+      toast(`Gift card ${card.code} issued.`);
+      await renderGiftCardsPanel();
+    } catch (error) {
+      if ([400, 409].includes(error.status) && typeof error.details?.error === "string") {
+        sessionStorage.removeItem(issueStorageKey);
+        issue = null;
+      }
+      showPendingIssue();
+      toast(error.message, false);
+    } finally {
+      issueButton.disabled = false;
+    }
   };
 }
 async function renderGalleriesPanel() {

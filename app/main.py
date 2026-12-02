@@ -20,9 +20,10 @@ import secrets
 import sqlite3
 import time
 from collections import Counter
+from calendar import monthrange
 from contextlib import asynccontextmanager, closing, suppress
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import DecimalException
 from pathlib import Path
 from functools import lru_cache
@@ -3965,7 +3966,31 @@ async def delivery_charges_list(request: Request):
 # ===============================================
 # Standing Orders — recurring-order scheduler (clone-side)
 # ===============================================
-STANDING_FREQS = {"weekly": 7, "biweekly": 14, "monthly": 30, "quarterly": 91, "yearly": 365}
+STANDING_DAYS = {"weekly": 7, "biweekly": 14}
+STANDING_MONTHS = {"monthly": 1, "quarterly": 3, "yearly": 12}
+STANDING_FREQS = STANDING_DAYS.keys() | STANDING_MONTHS.keys()
+
+
+def standing_order_date(value):
+    try:
+        return date.fromisoformat(order_intake.validate_fulfillment_date(value))
+    except ValueError:
+        raise ValueError("Enter a valid next date for the standing order.") from None
+
+
+def standing_frequency(value):
+    frequency = value.strip().lower() if isinstance(value, str) else ""
+    if frequency not in STANDING_FREQS:
+        raise ValueError("Choose weekly, biweekly, monthly, quarterly, or yearly.")
+    return frequency
+
+
+def advance_standing_date(day, frequency, anchor):
+    if frequency in STANDING_DAYS:
+        return day + timedelta(days=STANDING_DAYS[frequency])
+    year, month_index = divmod(day.year * 12 + day.month - 1 + STANDING_MONTHS[frequency], 12)
+    month = month_index + 1
+    return date(year, month, min(anchor, monthrange(year, month)[1]))
 
 
 def standing_orders_present(con):
@@ -3995,29 +4020,21 @@ async def standing_orders_create(request: Request):
     body = await json_object(request, STANDARD_JSON_LIMIT)
     name = (body.get("customer_name") or "").strip()
     desc = (body.get("description") or "").strip()
-    freq = (body.get("frequency") or "monthly").strip().lower()
-    ndate = (body.get("next_date") or "").strip()[:10]
-    if not name or not desc or freq not in STANDING_FREQS or not re.match(r"^\d{4}-\d{2}-\d{2}$", ndate):
-        return JSONResponse({"error": "customer_name, description, frequency (weekly/biweekly/monthly/quarterly/yearly), next_date required"}, 400)
-    con = get_rw()
     try:
-        con.execute("""CREATE TABLE IF NOT EXISTS standing_orders (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            customer_id INTEGER, customer_name TEXT, description TEXT,
-            frequency TEXT, next_date TEXT, price TEXT,
-            status TEXT DEFAULT 'active', notes TEXT,
-            source TEXT DEFAULT 'clone', created_at TEXT)""")
+        freq = standing_frequency(body.get("frequency", "monthly"))
+        ndate = standing_order_date(body.get("next_date"))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    if not name or not desc:
+        return JSONResponse({"error": "Enter the customer name and arrangement description."}, 400)
+    with closing(get_rw()) as con, con:
         cur = con.execute(
             "INSERT INTO standing_orders(customer_id, customer_name, description, frequency, "
-            "next_date, price, status, notes, source, created_at, location_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (body.get("customer_id"), name, desc, freq, ndate, money(body.get("price")),
+            "next_date, anchor_day, price, status, notes, source, created_at, location_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (body.get("customer_id"), name, desc, freq, ndate.isoformat(), ndate.day, money(body.get("price")),
              "active", body.get("notes"), "clone", now_iso(), branch_id()))
-        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
-                    (now_iso(), staff.actor(), "standing_orders", str(cur.lastrowid), "schedule", None, f"{name} / {desc} / {freq}"))
-        con.commit()
+        audit(con, "standing_orders", cur.lastrowid, "schedule", None, f"{name} / {desc} / {freq}")
         return {"ok": True, "id": cur.lastrowid}
-    finally:
-        con.close()
 
 
 @app.post("/api/standing-orders/{sid}")
@@ -4026,14 +4043,15 @@ async def standing_orders_update(sid: int, request: Request):
     if redir:
         return redir
     body = await json_object(request, STANDARD_JSON_LIMIT)
-    con = get_rw()
     try:
-        con.execute("""CREATE TABLE IF NOT EXISTS standing_orders (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            customer_id INTEGER, customer_name TEXT, description TEXT,
-            frequency TEXT, next_date TEXT, price TEXT,
-            status TEXT DEFAULT 'active', notes TEXT,
-            source TEXT DEFAULT 'clone', created_at TEXT)""")
+        if "frequency" in body:
+            body["frequency"] = standing_frequency(body["frequency"])
+        if "next_date" in body:
+            body["next_date"] = standing_order_date(body["next_date"]).isoformat()
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
         cur = con.execute("SELECT * FROM standing_orders WHERE id = ?", (sid,)).fetchone()
         if cur is None:
             return JSONResponse({"error": "not found"}, 404)
@@ -4043,14 +4061,15 @@ async def standing_orders_update(sid: int, request: Request):
                 updates[f] = body[f]
         if not updates:
             return {"ok": True, "noop": True}
+        if any(key in updates and updates[key] != cur[key] for key in ("next_date", "frequency")):
+            try:
+                updates["anchor_day"] = standing_order_date(updates.get("next_date", cur["next_date"])).day
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 400)
         sets = ", ".join(f"{f} = ?" for f in updates)
         con.execute(f"UPDATE standing_orders SET {sets} WHERE id = ?", (*updates.values(), sid))
-        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
-                    (now_iso(), staff.actor(), "standing_orders", str(sid), "update", None, json.dumps(updates)))
-        con.commit()
+        audit(con, "standing_orders", sid, "update", None, json.dumps(updates))
         return {"ok": True}
-    finally:
-        con.close()
 
 
 @app.post("/api/standing-orders/{sid}/delete")
@@ -4095,15 +4114,21 @@ async def standing_orders_generate(sid: int, request: Request):
     expected_date = body.get("next_date")
     with closing(get_rw()) as con:
         con.execute("BEGIN IMMEDIATE")
-        db_schema.ensure_standing_orders(con)
         schedule = con.execute("SELECT * FROM standing_orders WHERE id=? AND status='active'", (sid,)).fetchone()
         if schedule is None:
             return JSONResponse({"error": "Standing order not found."}, 404)
         if expected_date is not None and expected_date != schedule["next_date"]:
             return JSONResponse({"error": "This standing order already advanced. Refresh the schedule."}, 409)
+        try:
+            day = standing_order_date(schedule["next_date"])
+            frequency = standing_frequency(schedule["frequency"])
+            anchor = schedule["anchor_day"] or day.day
+            next_date = advance_standing_date(day, frequency, anchor).isoformat()
+        except (ValueError, OverflowError) as exc:
+            return JSONResponse({"error": str(exc)}, 400)
         order = insert_order(con, {
             "customer_id": schedule["customer_id"], "customer_name": schedule["customer_name"],
-            "order_type": "Subscription / Standing Order", "delivery_date": schedule["next_date"][:10],
+            "order_type": "Subscription / Standing Order", "delivery_date": day.isoformat(),
             "items": [{"name": schedule["description"], "qty": 1, "price": schedule["price"]}],
         }, require_payment_type=False, require_contacts=False)
         if isinstance(order, Response):
@@ -4112,9 +4137,7 @@ async def standing_orders_generate(sid: int, request: Request):
         con.execute("UPDATE orders SET is_draft=1 WHERE entity_id=?", (eid,))
         audit(con, "orders", eid, "is_draft", 0, 1)
         save_version(con, eid, staff.actor(), "draft")
-        days = STANDING_FREQS.get(schedule["frequency"], 30)
-        con.execute("UPDATE standing_orders SET next_date=date(next_date, ?) WHERE id=?", (f"+{days} days", sid))
-        next_date = con.execute("SELECT next_date FROM standing_orders WHERE id=?", (sid,)).fetchone()[0]
+        con.execute("UPDATE standing_orders SET next_date=?,anchor_day=? WHERE id=?", (next_date, anchor, sid))
         audit(con, "standing_orders", sid, "next_date", schedule["next_date"], next_date)
         con.commit()
         return {"ok": True, "order": order, "next_date": next_date}
@@ -4180,16 +4203,38 @@ async def gift_cards_create(request: Request):
     code = body.get("code")
     if code is not None and not isinstance(code, str):
         return JSONResponse({"error": "Enter a valid gift card code."}, 400)
-    code = (code or "").strip() or ("GC-" + secrets.token_hex(4).upper())
+    code = (code or "").strip()
+    key = body.get("request_key")
+    if key is not None and (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key)):
+        return JSONResponse({"error": "Use a valid gift card issuance reference."}, 400)
+    if any(body.get(field) is not None and not isinstance(body[field], str)
+           for field in ("recipient", "purchaser", "notes")):
+        return JSONResponse({"error": "Enter valid gift card details."}, 400)
+    recipient = (body.get("recipient") or "").strip() or None
+    purchaser = (body.get("purchaser") or "").strip() or None
+    notes = body.get("notes")
+    payload_hash = hashlib.sha256(json.dumps([code, cents, recipient, purchaser, notes]).encode()).hexdigest()
     with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        if key:
+            previous = con.execute("""SELECT card.id,card.code,card.amount,issue.payload_hash
+                FROM gift_card_issues issue JOIN gift_cards card ON card.id=issue.gift_card_id
+                WHERE issue.request_key=?""", (key,)).fetchone()
+            if previous:
+                if previous["payload_hash"] != payload_hash:
+                    return JSONResponse({"error": "This gift card issuance reference is already in use."}, 409)
+                return {"ok": True, "id": previous["id"], "code": previous["code"],
+                        "amount": previous["amount"], "balance": previous["amount"]}
+        code = code or ("GC-" + secrets.token_hex(4).upper())
         cur = con.execute(
             "INSERT INTO gift_cards(code, amount, balance, recipient, purchaser, notes, status, source, created_at) "
             "VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(code) DO NOTHING",
-            (code, amount, amount, (body.get("recipient") or "").strip() or None,
-             (body.get("purchaser") or "").strip() or None, body.get("notes"),
-             "active", "clone", now_iso()))
+            (code, amount, amount, recipient, purchaser, notes, "active", "clone", now_iso()))
         if not cur.rowcount:
             return JSONResponse({"error": "This gift card code is already in use."}, 409)
+        if key:
+            con.execute("INSERT INTO gift_card_issues(request_key,gift_card_id,payload_hash) VALUES (?,?,?)",
+                        (key, cur.lastrowid, payload_hash))
         audit(con, "gift_cards", cur.lastrowid, "issued", None, f"{code} / {amount}")
         return {"ok": True, "id": cur.lastrowid, "code": code, "amount": amount, "balance": amount}
 
