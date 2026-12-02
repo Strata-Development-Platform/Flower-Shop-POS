@@ -109,3 +109,6 @@ Installation copies only declared files into a staging directory, validates its 
 ### Premium starter designs
 
 The source theme library also includes `timeless-elegance`, `modern-botanical`, `romantic-boutique`, and `country-garden`. These use independent layout, homepage and CSS files, with shared inner page markup. They are initial reusable designs; review the shop's published content, responsive layout and checkout before production assignment.
+### Local graphical design manager
+
+Run `python -m src.storefront_design_manager --root /var/lib/flower-shop-pos/storefront-themes` on an authorized Linux host desktop with Tkinter installed (often python3-tk). It lists installed design IDs, versions and manifest status; installs reviewed directories, validates packages, rolls back the previous version, and copies a host design assignment line. Apply that line in the service configuration yourself. Stop the web service during replacement and keep backups. This tool has no HTTP listener, no POS endpoint, and no access through shop administrator credentials. It does not yet provide browser previews, remote fleet management or automatic service configuration.
