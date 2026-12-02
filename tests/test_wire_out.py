@@ -111,6 +111,35 @@ class WireOutTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             wire_out.options(self.main.get_db, {**base, 'routing': 'florist', 'florist_id': 'invalid'}, shipping)
 
+    def test_external_cancellation_verification_preserves_provider_status_and_allows_removal(self):
+        eid = self.checkout()['entity_id']
+        self.pay(eid)
+        review = self.action(eid, '/review')
+        with patch.object(fsn, 'call_fsn', return_value={'id': '4200', 'order': self.fsn_order()}):
+            self.action(eid, '/send', {'digest': review['digest']})
+        url = f'/api/order/{eid}/removal/preview'
+        before = self.pos.post(self.owner, url, {})
+        self.assertTrue(any(b.get('action') == 'wire_out' for b in before['blockers']))
+        evidence = {'remote_id': '4200', 'environment': 'development', 'reference': 'FSN support case 123',
+                    'reason': 'Support confirmed cancellation and reviewed charges', 'confirmed': True}
+        self.action(eid, '/verify-cancellation', {**evidence, 'confirmed': False}, 400)
+        self.action(eid, '/verify-cancellation', {**evidence, 'remote_id': '9999'}, 409)
+        self.action(eid, '/verify-cancellation', evidence)
+        self.assertTrue(self.action(eid, '/verify-cancellation', evidence)['already_verified'])
+        after = self.pos.post(self.owner, url, {})
+        self.assertFalse(any(b.get('action') == 'wire_out' for b in after['blockers']))
+        self.assertEqual(after['refund_cents'], before['refund_cents'])
+        row = self.pos.get(self.owner, f'/api/order/{eid}')['wire_out']
+        self.assertTrue(row['cancellation_verified'])
+        self.assertEqual(row['remote_status'], 'Processing')
+        self.assertEqual(row['charge_cents'], 4375)
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE tbl='orders' AND row_id=? AND field='fsn_cancellation_verified'", (str(eid),)).fetchone()[0], 1)
+        with patch.object(fsn, 'call_fsn', return_value={'order': self.fsn_order('Complete')}):
+            self.action(eid, '/refresh')
+        self.assertTrue(any(b.get('action') == 'wire_out' for b in self.pos.post(self.owner, url, {})['blockers']))
+        self.action(eid, '/verify-cancellation', evidence, 409)
+
     def test_automatic_route_sends_once_and_tracks_provider_charge(self):
         with patch.object(fsn, "call_fsn") as vendor:
             order = self.checkout()
