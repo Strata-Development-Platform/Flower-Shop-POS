@@ -8,16 +8,16 @@ self.addEventListener("push", event => {
   event.waitUntil(self.registration.showNotification(data.title || "Flower Shop POS", {
     body: data.body || "Open the POS to check new orders.",
     icon: "/static/delivery-log/icon-192.png", badge: "/static/delivery-log/icon-192.png",
-    tag: data.tag || "pos-order", data: {url: data.url || "/"},
+    tag: data.tag || "pos-order", data: {url: data.url || "/pos"},
   }));
 });
 self.addEventListener("notificationclick", event => {
   event.notification.close();
-  const url = new URL(event.notification.data?.url || "/", self.location.origin);
+  const url = new URL(event.notification.data?.url || "/pos", self.location.origin);
   if (url.origin !== self.location.origin) return;
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({type: "window", includeUncontrolled: true});
-    const existing = windows.find(client => new URL(client.url).pathname === "/");
+    const existing = windows.find(client => ["/pos", "/pos/"].includes(new URL(client.url).pathname));
     if (existing) {
       await existing.navigate(url.href);
       return existing.focus();

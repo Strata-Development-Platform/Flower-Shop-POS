@@ -1,0 +1,321 @@
+"""Render the same crawlable website for preview, hosting, and static export."""
+from html import escape
+import json
+from pathlib import Path
+from posixpath import relpath
+import re
+from urllib.parse import quote, urlsplit
+
+STYLE = Path(__file__).resolve().parent / "static" / "storefront.css"
+DESIGNS = {
+    "garden": {"label": "Garden", "style": ""},
+    "atelier": {"label": "Atelier", "style": """
+:root{--paper:#fffaf4;--ink:#3c262f;--accent:#6b4054;--rule:#e8d7d7;--card:#fff}
+.hero{background:#f2e4e3}
+.brand{font-style:italic}
+.top-inner{flex-direction:column}
+.product-card img{aspect-ratio:3/4}
+"""},
+}
+ASSET = re.compile(r"[a-f0-9]{32}\.(?:jpg|png|webp)")
+SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+PREFIXES = {"products": "products", "collections": "collections", "locations": "locations",
+            "areas": "delivery", "pages": "pages"}
+POLICIES = {"delivery": "Delivery", "substitutions": "Substitutions", "returns": "Returns", "privacy": "Privacy"}
+
+
+def esc(value):
+    return escape(str(value or ""), quote=True)
+
+
+def url_for(section, item):
+    return f"/{PREFIXES[section]}/{item['slug']}/"
+
+
+def routes(data):
+    result = {"/": ("home", None), "/catalog/": ("catalog", None),
+              "/contact/": ("contact", None), "/delivery/": ("delivery", None), "/checkout/": ("checkout", None)}
+    shop = data["shop"]
+    if shop["about"]:
+        result["/about/"] = ("about", None)
+    result.update({f"/policies/{key}/": ("policy", key) for key in POLICIES if shop[key]})
+    for section in PREFIXES:
+        for item in data[section]:
+            if not SLUG.fullmatch(item["slug"]):
+                raise ValueError("A saved website page has an invalid link.")
+            result[url_for(section, item)] = section, item
+    return result
+
+
+def relative(path, target):
+    # Paths end in slashes for pages, so both the ZIP and nested preview work.
+    current = path.lstrip("/") or "."
+    href = relpath(target.lstrip("/") or ".", current)
+    return href + ("/" if target.endswith("/") else "")
+
+
+def outside(url):
+    try:
+        parsed = urlsplit(url)
+        return url if parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password else ""
+    except (ValueError, TypeError):
+        return ""
+
+
+def link(path, target, label, *, css=""):
+    return f'<a class="{esc(css)}" href="{esc(relative(path, target))}">{esc(label)}</a>'
+
+
+def external(url, label, *, css=""):
+    return f'<a class="{esc(css)}" href="{esc(url)}">{esc(label)}</a>' if (url := outside(url)) else ""
+
+
+def phone(value, *, css=""):
+    number = re.sub(r"[^+0-9]", "", value)
+    return f'<a class="{esc(css)}" href="tel:{esc(number)}">{esc(value)}</a>' if number else ""
+
+
+def email(value):
+    return f'<a href="mailto:{quote(value, safe="@.+-")}">{esc(value)}</a>' if value else ""
+
+
+def paragraphs(text):
+    return "".join(f"<p>{esc(line).replace(chr(10), '<br>')}</p>" for line in re.split(r"\n\s*\n", text) if line.strip())
+
+
+def image(path, item, *, lazy=True):
+    name = item.get("photo", "")
+    if not ASSET.fullmatch(name):
+        return ""
+    loading = ' loading="lazy"' if lazy else ""
+    return f'<img src="{esc(relative(path, "/assets/" + name))}" alt="{esc(item.get("photo_alt") or item.get("title"))}"{loading} decoding="async">'
+
+
+def price(cents):
+    return "Call for price" if cents is None else f"${cents / 100:,.2f}"
+
+
+def addresses(data, path):
+    output = []
+    for row in data["locations"]:
+        target = url_for("locations", row)
+        output.append(f'<article><h3>{link(path, target, row["name"])}</h3>'
+                      f'{location_details(row)}</article>')
+    return '<div class="grid locations">' + "".join(output) + "</div>" if output else ""
+
+
+def location_details(row):
+    locality = ", ".join(value for value in (row["city"], " ".join(filter(None, (row["region"], row["zip"])))) if value)
+    directions = external(row["directions_url"], "Get directions")
+    return (f'<address>{esc(row["address"])}<br>{esc(locality)}<br>{phone(row["phone"])}</address>'
+            f'{paragraphs(row["hours"])}{paragraphs(row["special_hours"])}{directions}')
+
+
+def chips(path, section, rows):
+    return '<ul class="links">' + "".join(
+        f'<li>{link(path, url_for(section, row), row.get("name") or row["title"])}</li>' for row in rows) + "</ul>"
+
+
+def products(path, rows):
+    if not rows:
+        return "<p>Contact the shop for current arrangements.</p>"
+    return '<div class="grid product-grid">' + "".join(
+        f'<article class="product-card">{image(path, row)}<div><h3>{link(path, url_for("products", row), row["title"])}</h3>'
+        f'<p>{esc(price(row["price_cents"]))}{" · Sold out" if row["availability"] == "sold-out" else ""}</p></div></article>'
+        for row in rows) + "</div>"
+
+
+def shop_action(shop, item, preview):
+    if item.get("availability") == "sold-out":
+        return ""
+    contact = external(item.get("order_url") or shop["order_url"], "Order online", css="button") or phone(shop["phone"], css="button") or email(shop["email"])
+    if preview or item["order_url"] or (item["price_cents"] is None and not item["sizes"]):
+        return contact
+    sizes = [(i, option["name"], int(option["price"].replace(".", ""))) for i, option in enumerate(item["sizes"])]
+    if item["price_cents"] is not None:
+        sizes.insert(0, (-1, "", item["price_cents"]))
+    options = "".join(f'<option value="{idx}" data-variant="{esc(label)}" data-cents="{cents}">'
+                      f'{esc(label or "Standard")} · {esc(price(cents))}</option>' for idx, label, cents in sizes)
+    return (f'<form data-storefront-add data-product="{esc(item["slug"])}" data-name="{esc(item["title"])}">'
+            f'<label>Size <select name="size">{options}</select></label>'
+            '<label>Quantity <input name="quantity" type="number" min="1" max="25" value="1" required></label>'
+            '<button class="button" type="submit">Add to cart</button>'
+            '<p data-cart-message role="status" aria-live="polite"></p></form>' + contact)
+
+
+def heading(text, extra=""):
+    return f'<header class="section-heading"><h1>{esc(text)}</h1>{paragraphs(extra)}</header>'
+
+
+def json_script(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
+
+
+def structured(data, path, section, item):
+    shop = data["shop"]
+    base = outside(shop["website_url"]).rstrip("/")
+    if not base:
+        return ""
+    if section == "products":
+        value = {"@context": "https://schema.org", "@type": "Product", "name": item["title"],
+                 "url": base + path, "description": item["description"]}
+        if item["sku"]:
+            value["sku"] = item["sku"]
+        if item["photo"]:
+            value["image"] = base + "/assets/" + item["photo"]
+        if item["price_cents"] is not None and item["availability"] != "call":
+            value["offers"] = {"@type": "Offer", "priceCurrency": "USD", "price": f'{item["price_cents"] / 100:.2f}',
+                               "url": base + path, "availability": "https://schema.org/" +
+                               ("InStock" if item["availability"] == "available" else "OutOfStock")}
+    elif section == "locations" or section == "home" and data["locations"]:
+        def location(row):
+            return {"@type": "Florist", "@id": base + url_for("locations", row) + "#florist", "name": row["name"],
+                    "url": base + url_for("locations", row), "telephone": row["phone"] or shop["phone"],
+                    "address": {"@type": "PostalAddress", "streetAddress": row["address"], "addressLocality": row["city"],
+                                "addressRegion": row["region"], "postalCode": row["zip"], "addressCountry": "US"}}
+        value = ({"@context": "https://schema.org", **location(item)} if item else
+                 {"@context": "https://schema.org", "@graph": [location(row) for row in data["locations"]]})
+    else:
+        return ""
+    return f'<script type="application/ld+json">{json_script(value)}</script>'
+
+
+def search_description(text):
+    return " ".join(text.split())[:160]
+
+
+def checkout_view():
+    return """<div class="checkout-grid">
+<section><h2>Your cart</h2><div data-cart-lines></div><p><strong data-cart-total></strong></p>
+<p>Prices shown are the product subtotal. The shop will confirm availability, delivery fees, tax, and payment with you.</p>
+<noscript><p>Enable JavaScript or call the shop to place your order.</p></noscript></section>
+<form data-storefront-checkout>
+<h2>Request your order</h2>
+<fieldset><legend>Your contact details</legend>
+<label>Name <input name="name" autocomplete="name" maxlength="120" required></label>
+<label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
+<label>Phone <input name="phone" type="tel" autocomplete="tel" maxlength="40" required></label>
+<label>Address <textarea name="billing_address" autocomplete="street-address" maxlength="500" required></textarea></label>
+</fieldset>
+<fieldset><legend>Pickup or delivery</legend>
+<label>Method <select name="fulfillment"><option value="pickup">Pickup</option><option value="delivery">Delivery</option></select></label>
+<label>Requested date <input name="date" type="date" required></label>
+<label data-pickup>Requested pickup time <input name="time" type="time" required></label>
+<div data-delivery hidden>
+<label>Recipient name <input name="recipient" maxlength="120"></label>
+<label>Recipient phone <input name="recipient_phone" type="tel" maxlength="40"></label>
+<label>Delivery address <textarea name="address" maxlength="700"></textarea></label>
+</div>
+<label>Card message (optional) <textarea name="message" maxlength="500"></textarea></label>
+<label>Instructions (optional) <textarea name="instructions" maxlength="500"></textarea></label>
+</fieldset>
+<button class="button" type="submit" disabled>Send order request</button>
+<p role="status" data-checkout-status aria-live="polite"></p>
+</form></div>"""
+
+
+def content(data, path, section, item, *, preview=False):
+    shop = data["shop"]
+    if section == "home":
+        featured = [row for row in data["products"] if row["featured"]] or data["products"][:6]
+        title = shop["headline"] or shop["name"]
+        body = ('<section class="hero"><div class="hero-copy">' + heading(title, shop["intro"])
+                + link(path, "/catalog/", "Browse flowers", css="button") + "</div>"
+                + image(path, shop, lazy=False) + "</section>")
+        if featured:
+            body += "<section><h2>Featured arrangements</h2>" + products(path, featured[:12]) + "</section>"
+        if data["collections"]:
+            body += "<section><h2>Shop by collection</h2>" + chips(path, "collections", data["collections"]) + "</section>"
+        if data["locations"]:
+            body += "<section><h2>Visit the shop</h2>" + addresses(data, path) + "</section>"
+        return title, shop["intro"], body
+    if section == "catalog":
+        return "Shop flowers", shop["intro"], (heading("Shop flowers") + chips(path, "collections", data["collections"])
+                                              + products(path, data["products"]))
+    if section == "checkout":
+        return "Your cart", "", heading("Your cart") + checkout_view()
+    if section == "collections":
+        rows = [row for row in data["products"] if row["collection"].casefold() == item["name"].casefold()]
+        return item["name"], item["description"], heading(item["name"], item["description"]) + products(path, rows)
+    if section == "products":
+        sizes = "".join(f'<li>{esc(row["name"])} <strong>${esc(row["price"])}</strong></li>' for row in item["sizes"])
+        availability = {"available": "Available", "sold-out": "Sold out", "call": "Call for availability"}
+        body = (f'<article class="product-detail">{image(path, item, lazy=False)}<div>{heading(item["title"], item["subtitle"])}'
+                f'<p class="price">{esc(price(item["price_cents"]))}</p><p>{esc(availability[item["availability"]])}</p>'
+                f'{paragraphs(item["description"])}' + (f'<h2>Sizes</h2><ul class="sizes">{sizes}</ul>' if sizes else "") +
+                f'{shop_action(shop, item, preview)}</div></article>')
+        return item["title"], item["description"], body
+    if section == "delivery":
+        return "Flower delivery", shop["delivery"], heading("Flower delivery", shop["delivery"]) + chips(path, "areas", data["areas"])
+    if section == "areas":
+        title = "Flower delivery to " + ", ".join(filter(None, (item["name"], item["region"])))
+        zips = f'<p>ZIP codes served: {esc(item["zips"])}</p>' if item["zips"] else ""
+        return title, item["description"], heading(title, item["description"]) + zips + link(path, "/catalog/", "Browse flowers", css="button")
+    if section == "contact":
+        return "Contact & hours", "", (heading("Contact & hours") + f'<p>{phone(shop["phone"])} {email(shop["email"])}</p>' + addresses(data, path))
+    if section == "locations":
+        return item["name"], item["description"], heading(item["name"], item["description"]) + location_details(item)
+    if section == "about":
+        return "About " + shop["name"], shop["about"], heading("About " + shop["name"], shop["about"])
+    if section == "policy":
+        title = POLICIES[item]
+        return title, shop[item], heading(title, shop[item])
+    return item["title"], item["description"], (heading(item["title"], item["description"]) + image(path, item, lazy=False)
+                                               + external(item["link_url"], item["link_label"] or "Learn more", css="button"))
+
+
+def render(data, path, *, preview=False, design="garden"):
+    shop = data["shop"]
+    base = outside(shop["website_url"]).rstrip("/")
+    pages = routes(data)
+    if path == "/assets/site.css":
+        return STYLE.read_text(encoding="utf-8") + DESIGNS[design]["style"], "text/css"
+    if path == "/storefront.json":
+        # Keep internal editor data and the POS schema away from integrators.
+        return json.dumps({"schema_version": 1, "currency": "USD", **data}, ensure_ascii=False), "application/json"
+    if path == "/robots.txt":
+        return ("User-agent: *\nDisallow: /checkout/\n" + f"Sitemap: {base}/sitemap.xml\n"), "text/plain"
+    if path == "/sitemap.xml":
+        entries = "".join(f"<url><loc>{esc(base + target)}</loc></url>" for target in pages if target != "/checkout/")
+        return '<?xml version="1.0" encoding="UTF-8"?>\n' + '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + entries + "</urlset>", "application/xml"
+    if path not in pages:
+        return None
+    section, item = pages[path]
+    title, description, body = content(data, path, section, item, preview=preview)
+    meta = shop if section == "home" else item if isinstance(item, dict) else {}
+    location = data["locations"][0]["city"] if data["locations"] else ""
+    home_title = shop["name"] + (f" | Flower Delivery in {location}" if location else "")
+    title = meta.get("seo_title") or (home_title if section == "home" else f'{title} | {shop["name"]}')
+    fallback = f'{shop["name"]} offers local flowers' + (f" in {location}." if location else ".")
+    description = meta.get("seo_description") or search_description(description or shop["intro"] or fallback)
+    canonical = (f'<link rel="canonical" href="{esc(base + path)}"><meta property="og:url" content="{esc(base + path)}">'
+                 if base and not preview else "")
+    image_name = meta.get("photo", "")
+    social_photo = (f'<meta property="og:image" content="{esc(base + "/assets/" + image_name)}">'
+                    if base and ASSET.fullmatch(image_name) and not preview else "")
+    nav = [("/catalog/", "Shop flowers"), ("/delivery/", "Delivery"), ("/contact/", "Contact & hours")]
+    if shop["about"]:
+        nav.append(("/about/", "About"))
+    nav += [(url_for("pages", row), row["title"]) for row in data["pages"][:8]]
+    if not preview:
+        nav.append(("/checkout/", "Cart"))
+    nav_html = " ".join(link(path, target, label) for target, label in nav)
+    notices = [link(path, f"/policies/{key}/", label) for key, label in POLICIES.items() if shop[key]]
+    notices += [external(shop[key.lower()], key) for key in ("Instagram", "Facebook", "Pinterest")]
+    notices += [link(path, url_for("pages", row), row["title"]) for row in data["pages"][8:]]
+    announcement = f'<div class="announcement">{esc(shop["announcement"])}</div>' if shop["announcement"] else ""
+    preview_note = '<div class="preview">Website preview</div>' if preview else ""
+    data_markup = "" if preview else structured(data, path, section, item)
+    scripts = "" if preview else f'<script defer src="{esc(relative(path, "/assets/cart.js"))}"></script>'
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(title)}</title><meta name="description" content="{esc(description)}">
+{'<meta name="robots" content="noindex, nofollow">' if preview or section == "checkout" else ''}
+{canonical}<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}">
+{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{data_markup}{scripts}</head>
+<body data-storefront-design="{esc(design)}"><a class="skip" href="#content">Skip to content</a>{preview_note}{announcement}
+<header class="top"><div class="top-inner">{link(path, "/", shop["name"], css="brand")}
+<nav aria-label="Main navigation">{nav_html}</nav></div></header>
+<main id="content">{body}</main>
+<footer><div><strong>{esc(shop["name"])}</strong> {phone(shop["phone"])} {email(shop["email"])}</div>
+<nav aria-label="Policies and social links">{" ".join(notices)}</nav></footer></body></html>""", "text/html"

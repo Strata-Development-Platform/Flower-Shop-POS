@@ -5223,6 +5223,7 @@ const SETTINGS_PANELS = [
   ["shop", "Shop"], ["login", "Login screen"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["printing", "Printing"], ["delivery", "Delivery"],
   ["proposals", "Proposals"], ["connections", "Network & email"], ["reference", "Reference data"],
   ["backup", "Backup & restore"],
+  ["website", "Website"],
   ["payment-repairs", "Payment repairs"],
 ];
 let settingsPanel = "shop";
@@ -5541,6 +5542,7 @@ async function renderSettings() {
     <div id="settings-proposals" data-settings-panel="proposals" hidden>
       <section id="proposal-template-settings"><h3>Event contract templates</h3></section></div>
     <div id="settings-backup" data-settings-panel="backup" hidden><section><p role="status">Loading backup options…</p></section></div>
+    <div id="settings-website" data-settings-panel="website" hidden><section><p role="status">Loading your website…</p></section></div>
     <div id="settings-payment-repairs" data-settings-panel="payment-repairs" hidden></div>
     <div id="settings-reference" data-settings-panel="reference" hidden>
       <section id="ref-data"><h3>Reference data</h3><p class="sub">Loading reference data…</p></section></div>`;
@@ -5557,6 +5559,7 @@ async function renderSettings() {
     },
     proposals: renderProposalTemplateSettings,
     backup: () => bindBackupSettings($("#settings-backup")),
+    website: () => bindStorefrontSettings($("#settings-website")),
     "payment-repairs": () => bindPaymentRepairSettings($("#settings-payment-repairs")),
     reference: () => renderSettingsReference($("#ref-data"), rows.filter(row => row.key.startsWith("live_"))),
   };

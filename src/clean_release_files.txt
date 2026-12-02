@@ -27,6 +27,9 @@ app/late_fees.py
 app/local_time.py
 app/location_api.py
 app/main.py
+app/storefront.py
+app/storefront_orders.py
+app/storefront_pages.py
 app/network_access.py
 app/order_designers.py
 app/order_editing.py
@@ -63,6 +66,9 @@ app/static/app.css
 app/static/app.js
 app/static/pos-common.js
 app/static/backup.js
+app/static/storefront-editor.js
+app/static/storefront-cart.js
+app/static/storefront.css
 app/static/payment-repairs.js
 app/static/credits-footer.css
 app/static/login.css
@@ -123,6 +129,7 @@ app/wire_ledger.py
 app/wire_out.py
 docs/clean-install.md
 docs/features.md
+docs/storefront.md
 docs/order-removal-refund-plan.md
 docs/login-themes.md
 docs/fsn-capabilities.md

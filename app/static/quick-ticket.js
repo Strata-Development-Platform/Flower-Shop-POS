@@ -163,7 +163,7 @@ async function openQuickTicketEntry() {
       if(!result)return;
       dialog.querySelector('[data-qt-count]').textContent=`${batch.count} ticket${batch.count===1?'':'s'} saved this session`;
       const recent=dialog.querySelector('[data-qt-recent]');recent.hidden=false;recent.replaceChildren();
-      for(const saved of batch.saved.slice(0,5)){const link=document.createElement('a');link.href='/?register-ticket='+saved.entity_id;link.target='_blank';link.rel='noopener';link.textContent='Open ticket '+saved.increment_id+(saved.paper_number?' · paper '+saved.paper_number:'');recent.append(link);}
+      for(const saved of batch.saved.slice(0,5)){const link=document.createElement('a');link.href='/pos?register-ticket='+saved.entity_id;link.target='_blank';link.rel='noopener';link.textContent='Open ticket '+saved.increment_id+(saved.paper_number?' · paper '+saved.paper_number:'');recent.append(link);}
       const dates=Object.fromEntries(['order_date','delivery_date','pickup_time','fulfillment','method','payment_state'].map(k=>[k,el(k).value]));
       form.reset();for(const [key,value] of Object.entries(dates))el(key).value=value;
       el('payment_date').value=dates.order_date;delete el('payment_date').dataset.edited;

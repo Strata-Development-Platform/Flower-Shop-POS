@@ -1,0 +1,252 @@
+"""Signed-in editing and safe publication on a disposable POS."""
+from contextlib import closing
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+from io import BytesIO
+import json
+import os
+from unittest.mock import patch
+import unittest
+from PIL import Image
+
+import test_locations
+
+
+class StorefrontTest(unittest.TestCase):
+    def setUp(self):
+        fixture = test_locations.LocationTest("runTest")
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.fixture, self.main, self.admin = fixture, fixture.main, fixture.owner
+        self.guest = fixture.client()
+        self.base = "/api/admin/storefront"
+
+    def api(self, verb, suffix="", body=None, *, status=200, client=None):
+        response = (client or self.admin).request(verb, self.base + suffix, json=body)
+        self.assertEqual(response.status_code, status, response.text)
+        return response
+
+    def insert_products(self):
+        with closing(self.main.get_rw()) as db, db:
+            db.executemany("INSERT INTO catalog(fn_id,sku,name,price,cost,category) VALUES(?,?,?,?,?,?)", [
+                ("public-internal-reference", "VASE", "Garden vase", 55.25, 13.75, "Signature"),
+                ("secret-internal-reference", "PRIVATE", "In-store only", 42, 8.25, "Staff products"),
+            ])
+
+    def test_publish_snapshot_keeps_draft_and_internal_catalog_private(self):
+        self.insert_products()
+        sales, _, _ = self.fixture.add_staff("website-sales", [(1, "sales")])
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            self.assertEqual(self.guest.get("/").headers["location"], "/login")
+            self.api("GET", client=self.guest, status=403)
+            self.api("GET", client=sales, status=403)
+            self.api("POST", "/publish", {"revision":0}, client=sales, status=403)
+            self.api("POST", "/activation", {"revision":0,"enabled":True}, client=sales, status=403)
+            first = self.api("GET").json()
+            self.assertEqual(first["revision"], 0)
+            preview = self.api("GET", "/preview/")
+            self.assertEqual(preview.headers["X-Robots-Tag"], "noindex, nofollow")
+            self.assertNotIn('rel="canonical"', preview.text)
+
+            photo_file = BytesIO()
+            Image.new("RGB", (12, 14), "pink").save(photo_file, format="PNG")
+            upload = self.admin.post(self.base + "/photos", content=photo_file.getvalue())
+            self.assertEqual(upload.status_code, 200, upload.text)
+            photo = upload.json()["photo"]
+            self.api("GET", "/photos/" + photo, client=self.guest, status=403)
+            draft = {"shop": {"name":"Sample & Stem", "phone":"804-555-0123", "website_url":"https://shop.example.test",
+                              "headline":"Flowers for the occasion", "intro":"Arrangements made in town."},
+                     "locations":[{"name":"Main shop", "city":"Sample", "region":"VA", "address":"14 Flower Lane"}],
+                     "areas":[{"name":"West Point", "region":"VA", "zips":"23181", "description":"Call for Saturday delivery."}],
+                     "products":[{"sku":"VASE", "fn_id":"public-internal-reference", "photo":photo, "availability":"available",
+                                  "description":"Fresh flowers </script><script>alert(1)</script>", "photo_alt":"Pink flowers"}],
+                     "pages":[{"title":"Weddings", "description":"View the floral portfolio."}],
+                     "redirects":[{"old":"/old-vase.html","new":"/products/garden-vase/"}]}
+            saved = self.api("PUT", body={"revision":0,"draft":draft}).json()
+            self.assertEqual(saved["catalog"][0]["price"], 5525)
+            saved_product = saved["draft"]["products"][0]
+            self.assertEqual(saved_product["slug"], "garden-vase")
+            self.api("PUT", body={"revision":0,"draft":draft}, status=409)
+            private_path = "/preview/products/garden-vase/"
+            self.assertIn("Garden vase", self.api("GET", private_path).text)
+            self.api("GET", private_path, client=self.guest, status=403)
+            self.assertEqual(self.guest.get("/assets/" + photo).status_code, 404)
+
+            now = self.api("POST", "/publish", {"revision":1}).json()
+            self.assertEqual(now["revision"], 2)
+            self.assertFalse(now["live_enabled"])
+            self.assertEqual(self.guest.get("/products/garden-vase/").status_code, 404)
+            now = self.api("POST", "/activation", {"revision":2,"enabled":True}).json()
+            page = self.guest.get("/products/garden-vase/")
+            self.assertEqual(page.status_code, 200, page.text)
+            self.assertEqual(self.guest.head("/products/garden-vase/").status_code, 200)
+            self.assertIn('rel="canonical" href="https://shop.example.test/products/garden-vase/"', page.text)
+            self.assertIn('<script type="application/ld+json">', page.text)
+            self.assertNotIn("<script>alert(1)</script>", page.text)
+            self.assertIn("../../assets/" + photo, page.text)
+            self.assertIn("$55.25", page.text)
+            live_image = self.guest.get("/assets/" + photo)
+            self.assertEqual(live_image.headers["content-type"], "image/png")
+            self.assertEqual(self.guest.get("/old-vase.html").headers["location"], "products/garden-vase/")
+            self.assertEqual(self.guest.get("/products/garden-vase").headers["location"], "garden-vase/")
+            sitemap = self.guest.get("/sitemap.xml").text
+            self.assertIn("https://shop.example.test/delivery/west-point/", sitemap)
+            self.assertIn("https://shop.example.test/pages/weddings/", sitemap)
+            feed = self.guest.get("/storefront.json").json()
+            self.assertEqual(feed["schema_version"], 1)
+            self.assertEqual([row["sku"] for row in feed["products"]], ["VASE"])
+            encoded = json.dumps(feed)
+            for private in ("In-store only", "Staff products", "internal-reference", "13.75", '"cost"'):
+                self.assertNotIn(private, encoded)
+
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("UPDATE catalog SET sku='NEW-VASE',name='New name',price=65 WHERE sku='VASE'")
+            edited = now["draft"]
+            edited["shop"]["headline"] = "A new draft"
+            self.api("PUT", body={"revision":3,"draft":edited})
+            self.assertNotIn("A new draft", self.guest.get("/").text)
+            self.assertIn("A new draft", self.api("GET", "/preview/").text)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["price_cents"], 5525)
+            self.api("POST", "/publish", {"revision":4})
+            current = self.guest.get("/storefront.json").json()["products"][0]
+            self.assertEqual((current["price_cents"], current["sku"], current["slug"]), (6500, "NEW-VASE", "garden-vase"))
+            unpublished = self.api("POST", "/unpublish", {"revision":5}).json()
+            self.assertFalse(unpublished["enabled"])
+            self.assertEqual(self.guest.get("/sitemap.xml").status_code, 404)
+            self.assertEqual(self.guest.get("/").headers["location"], "/login")
+            self.api("GET", "/download", status=404)
+
+    def test_validation_and_opt_in_public_hosting(self):
+        model = self.api("GET").json()
+        draft = model["draft"]
+        draft["shop"].update(name="Sample shop", phone="8045550123", website_url="https://shop.example.test")
+        for bad in ("javascript:alert(1)", "http://shop.example.test", "https://user@shop.example.test"):
+            self.api("PUT", body={"revision":0,"draft":{**draft,"shop":{**draft["shop"],"order_url":bad}}}, status=400)
+        draft["redirects"] = [{"old":"/retired", "new":"/missing/"}]
+        self.api("PUT", body={"revision":0,"draft":draft})
+        self.api("POST", "/publish", {"revision":1}, status=400)
+        draft["redirects"] = []
+        self.api("PUT", body={"revision":1,"draft":draft})
+        self.api("POST", "/publish", {"revision":2})
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "0"}):
+            self.assertEqual(self.guest.get("/").headers["location"], "/login")
+            self.api("POST", "/activation", {"revision":3,"enabled":True}, status=400)
+        self.api("GET", "/download", status=404)
+
+    def test_explicit_activation_and_deactivation_preserve_the_saved_website(self):
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1", "POS_STOREFRONT_DESIGN": "atelier"}):
+            model = self.api("GET").json()
+            self.assertTrue(model["hosting_available"])
+            self.assertFalse(model["enabled"])
+            self.api("POST", "/activation", {"revision":0,"enabled":True}, status=400)
+            self.api("PUT", body={"revision":0,"enabled":True,
+                                  "draft":{"shop":{"name":"A Shop","phone":"8045550101","website_url":"https://shop.example.test"}}})
+            guest = self.guest.get("/")
+            self.assertEqual(guest.headers["location"], "/login")
+            self.assertNotIn("data-storefront-design", self.admin.get("/").text)
+            self.assertEqual(self.guest.get("/storefront.json").status_code, 404)
+            self.assertEqual(self.guest.post("/checkout/", json={}).status_code, 404)
+            published = self.api("POST", "/publish", {"revision":1,"enabled":True}).json()
+            self.assertFalse(published["live_enabled"])
+            self.assertEqual(self.guest.get("/").headers["location"], "/login")
+            self.api("POST", "/activation", {"revision":1,"enabled":True}, status=409)
+            self.api("POST", "/activation", {"revision":2,"enabled":"true"}, status=400)
+            active = self.api("POST", "/activation", {"revision":2,"enabled":True}).json()
+            self.assertTrue(active["enabled"])
+            home = self.guest.get("/")
+            self.assertIn('data-storefront-design="atelier"', home.text)
+            self.assertIn("no-store", home.headers["Cache-Control"])
+            self.assertEqual(self.guest.get("/checkout/").status_code, 200)
+            off = self.api("POST", "/activation", {"revision":3,"enabled":False}).json()
+            self.assertFalse(off["enabled"])
+            self.assertTrue(off["has_published"])
+            self.assertEqual(off["draft"], published["draft"])
+            self.assertEqual(self.guest.get("/").headers["location"], "/login")
+            self.assertEqual(self.guest.get("/storefront.json").status_code, 404)
+            self.assertEqual(self.guest.post("/checkout/", json={}).status_code, 404)
+            self.api("POST", "/activation", {"revision":4,"enabled":True})
+            self.assertIn('data-storefront-design="atelier"', self.guest.get("/").text)
+            self.api("POST", "/unpublish", {"revision":5})
+            republished = self.api("POST", "/publish", {"revision":6}).json()
+            self.assertFalse(republished["live_enabled"])
+            self.assertEqual(self.guest.get("/").headers["location"], "/login")
+
+    def test_website_default_pos_authentication_and_host_assigned_design(self):
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1", "POS_STOREFRONT_DESIGN": "atelier"}):
+            draft = {"shop":{"name":"Public Flowers","phone":"8045550101","website_url":"https://flowers.example.test"},
+                     "design":"garden"}
+            self.api("PUT", body={"revision":0,"draft":draft})
+            published = self.api("POST", "/publish", {"revision":1}).json()
+            self.assertEqual(published["design"], "Atelier")
+            self.assertNotIn("design", published["draft"])
+            self.api("POST", "/activation", {"revision":2,"enabled":True})
+            for client in (self.guest, self.admin):
+                response = client.get("/?design=garden")
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertIn('data-storefront-design="atelier"', response.text)
+                self.assertIn("Public Flowers", response.text)
+            css = self.guest.get("/assets/site.css?design=garden").text
+            self.assertIn("#6b4054", css)
+            self.assertEqual(self.guest.get("/pos").headers["location"], "/login?next=/pos")
+            self.assertEqual(self.guest.get("/api/orders").headers["location"], "/login?next=/api/orders")
+            self.assertEqual(self.guest.get("/register").status_code, 303)
+            self.assertEqual(self.guest.get("/static/index.html").headers["location"], "/pos")
+            self.assertEqual(self.admin.get("/pos").status_code, 200)
+            legacy = self.admin.get("/?register-ticket=1")
+            self.assertNotIn('data-storefront-design', legacy.text)
+            self.assertIn("script-src 'self'", self.admin.get("/pos").headers["Content-Security-Policy"])
+            login = self.guest.get("/login?next=%2Fpos%3Fregister-ticket%3D1")
+            self.assertIn('action="/login?next=%2Fpos%3Fregister-ticket%3D1"', login.text)
+            form = {"username":"admin", "password":"owner password long"}
+            login = self.guest.post("/login?next=%2Fpos%3Fregister-ticket%3D1", data=form)
+            self.assertEqual(login.headers["location"], "/pos?register-ticket=1")
+            self.assertEqual(self.admin.get("/login?next=%2F%2Fevil.example.test").headers["location"], "/pos")
+
+    def test_customer_cart_request_uses_published_prices_and_creates_a_single_pos_draft(self):
+        self.insert_products()
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            self.api("PUT", body={"revision":0, "draft":{
+                "shop":{"name":"Public Flowers","phone":"8045550101","website_url":"https://flowers.example.test"},
+                "products":[{"sku":"VASE", "fn_id":"public-internal-reference", "availability":"available",
+                             "sizes":[{"name":"Deluxe", "price":"65.00"}]}]}})
+            self.api("POST", "/publish", {"revision":1})
+            self.api("POST", "/activation", {"revision":2,"enabled":True})
+            product = self.guest.get("/products/garden-vase/")
+            self.assertIn("Add to cart", product.text)
+            checkout = self.guest.get("/checkout/")
+            self.assertEqual(checkout.headers["X-Robots-Tag"], "noindex, nofollow")
+            self.assertIn("Send order request", checkout.text)
+            self.assertNotIn("/checkout/", self.guest.get("/sitemap.xml").text)
+            tomorrow = datetime.now(ZoneInfo("America/New_York")).date() + timedelta(days=1)
+            item = {"product":"garden-vase", "size":0, "variant":"Deluxe", "quantity":2, "unit_cents":6500}
+            payload = {"request_key":"a" * 32, "items":[item], "name":"Sample Buyer", "email":"sample@flowers.test",
+                       "phone":"8045550182", "billing_address":"19 Garden Lane, Sample VA 23181",
+                       "fulfillment":"delivery","date":tomorrow.isoformat(), "recipient":"Sample Recipient",
+                       "recipient_phone":"8045550183","address":"3 Flower Lane, Sample VA 23181",
+                       "instructions":"Leave at reception", "message":"A note for you"}
+            for invalid in ({**item,"unit_cents":1}, {**item,"variant":"Another size"}, {**item,"product":"private"}):
+                rejected = self.guest.post("/checkout/", json={**payload,"items":[invalid]})
+                self.assertEqual(rejected.status_code, 409, rejected.text)
+            rejected = self.guest.post("/checkout/", json=payload, headers={"Origin":"https://outside.example.test"})
+            self.assertEqual(rejected.status_code, 403)
+            received = self.guest.post("/checkout/", json=payload)
+            self.assertEqual(received.status_code, 200, received.text)
+            self.assertEqual(received.json(), {"reference":"AAAAAAAAAAAA"})
+            self.assertEqual(self.guest.post("/checkout/", json=payload).json(), received.json())
+            self.assertEqual(self.guest.post("/checkout/", json={**payload,"name":"Other buyer"}).status_code, 409)
+            self.api("GET", "/requests", client=self.guest, status=403)
+            rows = self.api("GET", "/requests").json()["rows"]
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["details"]["subtotal_cents"], 13000)
+            self.assertNotIn(payload["email"], self.guest.get("/storefront.json").text)
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], 1)
+            endpoint = "/requests/" + payload["request_key"]
+            order = self.api("POST", endpoint, {"action":"draft"}).json()
+            order_id = order["order_id"]
+            self.assertEqual(self.api("POST", endpoint, {"action":"draft"}).json()["order_id"], order_id)
+            with closing(self.main.get_db()) as db:
+                saved = db.execute("SELECT is_draft,total_paid,delivery_date,card_message FROM orders WHERE entity_id=?", (order_id,)).fetchone()
+                self.assertEqual(tuple(saved), (1, None, tomorrow.isoformat(), "A note for you"))
+                self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (order_id,)).fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], 2)

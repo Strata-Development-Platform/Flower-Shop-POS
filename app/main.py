@@ -30,7 +30,7 @@ from functools import lru_cache
 from logging import getLogger
 from threading import Lock
 import sys
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
@@ -42,7 +42,7 @@ if __package__:
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import login_themes
+    from . import login_themes, storefront
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
 else:
     import customer_duplicates
@@ -50,6 +50,7 @@ else:
     import customer_updates
     import auth_throttle
     import login_themes
+    import storefront
     import backup_api
     import payment_repair_api
     import order_removal
@@ -390,7 +391,10 @@ async def guard(request):
         if allowed:
             return None
         return JSONResponse({"error": "Access denied for this role or location."}, 403)
-    url = quote(str(request.url.path), safe="/")
+    target = str(request.url.path)
+    if request.url.query:
+        target += "?" + request.url.query
+    url = quote(target, safe="/")
     return RedirectResponse(f"/login?next={url}" if url != "/" else "/login", 303)
 
 
@@ -465,7 +469,7 @@ def database_access(*, check_demo):
         con.execute("BEGIN")
         marked = demo.marked(con) if check_demo else False
         row = con.execute("SELECT value FROM settings WHERE key=?", (network_access.KEY,)).fetchone()
-        return marked, row["value"] if row else None
+        return marked, row["value"] if row else None, not DEMO_MODE and storefront.live_enabled(con)
 
 
 def request_on_lan(request):
@@ -509,6 +513,11 @@ def current_staff(token):
 
 @app.middleware("http")
 async def staff_context(request: Request, call_next):
+    if request.state.storefront_live and request.url.path in {
+        "/static", "/static/", "/static/index.html", "/static/retail-register.html",
+    }:
+        destination = "/register" if request.url.path.endswith("retail-register.html") else storefront.pos_home(request)
+        return RedirectResponse(destination, 303)
     if request.url.path.startswith("/static/"):
         return await call_next(request)
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
@@ -516,6 +525,8 @@ async def staff_context(request: Request, call_next):
         if (request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}
                 or origin is not None and origin != str(request.base_url).rstrip("/")):
             return JSONResponse({"error": "Submit this request from the POS."}, 403)
+    if storefront.public_request(request):
+        return await call_next(request)
     driver_log = request.url.path == delivery_log.ROOT or request.url.path.startswith(delivery_log.ROOT + "/")
     def prepare():
         with _migration_lock:
@@ -541,7 +552,7 @@ async def staff_context(request: Request, call_next):
 async def enforce_access_mode(request: Request, call_next):
     check_demo = DEMO_MODE or not request.url.path.startswith("/static/")
     try:
-        marked, saved = await run_in_threadpool(database_access, check_demo=check_demo)
+        marked, saved, website_live = await run_in_threadpool(database_access, check_demo=check_demo)
     except sqlite3.Error:
         return PlainTextResponse("Initialize the POS database before starting the service.", 503)
     if marked != DEMO_MODE:
@@ -554,14 +565,19 @@ async def enforce_access_mode(request: Request, call_next):
     mode = network_access.default_mode() if saved is None else network_access.mode({network_access.KEY: saved})
     request.state.access_mode = mode
     request.state.network_setup_pending = saved is None
+    request.state.storefront_live = website_live
     on_lan = request_on_lan(request)
     over_https = request.url.scheme == "https"
+    if storefront.public_request(request):
+        if not over_https:
+            return PlainTextResponse("Open the website using its HTTPS address.", 403)
+        return await call_next(request)
     access_allowed = on_lan if mode == network_access.LAN_HTTP else over_https
     if (request.url.path == delivery_log.ROOT or request.url.path.startswith(delivery_log.ROOT + "/")) and not over_https:
         return PlainTextResponse("Open the Delivery Log using its HTTPS address.", 403)
     # Before a mode is saved, only the setup page can cross the default policy.
     setup_route = request.url.path == NETWORK_SETUP_PATH
-    landing_page = request.method == "GET" and request.url.path in ("/", "/login")
+    landing_page = request.method == "GET" and request.url.path in ("/", "/pos", "/pos/", "/login")
     if saved is None and (setup_route or landing_page):
         if not (over_https or on_lan):
             return PlainTextResponse("Open the POS using its HTTPS address.", 403)
@@ -636,12 +652,14 @@ def login_appearance(preview=None):
     return login_themes.appearance(settings, zone=zone, preview=preview)
 
 
-def account_page(page, error="", status=200, *, preview=None):
+def account_page(page, error="", status=200, *, preview=None, next_url=None):
     theme = login_appearance(preview)
     page = page.replace("%%ERR%%", esc(error)).replace("%%LOGIN_THEME%%", theme['theme']).replace(
         "%%LOGIN_BACKGROUND%%", theme['background']).replace("%%LOGIN_LABEL%%", esc(theme['label']))
     if isinstance(preview, str) and preview in login_themes.THEMES:
         page = page.replace('data-theme-preview="false"', 'data-theme-preview="true"')
+    if next_url and page.count('action="/login"'):
+        page = page.replace('action="/login"', f'action="/login?next={quote(next_url, safe="")}"', 1)
     return HTMLResponse(with_credits(page), status,
                         headers={"Content-Security-Policy": "frame-ancestors 'none'; default-src 'none'; "
                                  "style-src 'self'; script-src 'self'; img-src 'self' data:; connect-src 'self'; "
@@ -658,14 +676,30 @@ async def public_login_theme():
 async def login_form(request: Request):
     user = staff.CURRENT.get()
     preview = request.query_params.get("theme")
+    destination = staff_destination(request, request.query_params.get("next", ""))
     if user and not (user.admin and preview in login_themes.THEMES):
-        return RedirectResponse(PASSWORD_CHANGE_PATH if user.must_change_password else "/", 303)
+        return RedirectResponse(PASSWORD_CHANGE_PATH if user.must_change_password else destination, 303)
     if DEMO_MODE:
         return account_page(LOGIN_PAGE[:LOGIN_PAGE.index('<form method="post"')] +
                             '<form method="post" action="/demo/start"><h1>Flower Shop POS Demo</h1>'
                             '<p>Explore fictional orders, customers, and reports in this read-only demo.</p>'
                             '<button>Open demo</button></form></main></body></html>')
-    return account_page(LOGIN_PAGE, preview=request.query_params.get("theme"))
+    return account_page(LOGIN_PAGE, preview=preview, next_url=destination)
+
+
+def staff_destination(request, value):
+    home = storefront.pos_home(request)
+    if not value or len(value) > 1500 or "\\" in value or any(ord(char) < 32 for char in value):
+        return home
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return home
+    if parsed.scheme or parsed.netloc or not value.startswith("/") or value.startswith("//"):
+        return home
+    if parsed.path in {"/", "/pos", "/pos/", "/register"}:
+        return (home if parsed.path == "/" else parsed.path) + ("?" + parsed.query if parsed.query else "")
+    return home
 
 
 def verify_staff_credentials(identifier, password):
@@ -707,16 +741,17 @@ async def start_demo(request: Request):
 
 @app.post("/login")
 async def login(request: Request):
+    destination = staff_destination(request, request.query_params.get("next", ""))
     if request.state.network_setup_pending:
         return RedirectResponse(NETWORK_SETUP_PATH, 303)
     if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
-        return account_page(LOGIN_PAGE, "Too many attempts. Try again later.", 429)
+        return account_page(LOGIN_PAGE, "Too many attempts. Try again later.", 429, next_url=destination)
     session = await run_in_threadpool(login_staff, await credential_form(request))
     if not session:
         await asyncio.sleep(1.5)
-        return account_page(LOGIN_PAGE, "Sign-in details were incorrect.", 401)
+        return account_page(LOGIN_PAGE, "Sign-in details were incorrect.", 401, next_url=destination)
     token, ttl = session
-    destination = PASSWORD_CHANGE_PATH if ttl == staff.TEMPORARY_SESSION_TTL else "/"
+    destination = PASSWORD_CHANGE_PATH if ttl == staff.TEMPORARY_SESSION_TTL else destination
     return set_session_cookie(RedirectResponse(destination, 303), request, token, ttl)
 
 
@@ -759,7 +794,7 @@ def update_staff_password(user, current_password, password, *, temporary_only=Fa
 async def password_change_form(request: Request):
     user = staff.CURRENT.get()
     if not user or not user.must_change_password:
-        return RedirectResponse("/" if user else "/login", 303)
+        return RedirectResponse(storefront.pos_home(request) if user else "/login", 303)
     return account_page(PASSWORD_CHANGE_PAGE)
 
 
@@ -767,7 +802,7 @@ async def password_change_form(request: Request):
 async def password_change(request: Request):
     user = staff.CURRENT.get()
     if not user or not user.must_change_password:
-        return RedirectResponse("/" if user else "/login", 303)
+        return RedirectResponse(storefront.pos_home(request) if user else "/login", 303)
     form = await credential_form(request)
     password = form.get("password") or ""
     if password != form.get("confirmation"):
@@ -781,7 +816,7 @@ async def password_change(request: Request):
             INITIAL_PASSWORD_FILE.unlink(missing_ok=True)
         except OSError:
             LOGGER.warning("Could not remove the expired POS initial password file.")
-    return set_session_cookie(RedirectResponse("/", 303), request, token)
+    return set_session_cookie(RedirectResponse(storefront.pos_home(request), 303), request, token)
 
 
 @app.post("/logout")
@@ -1789,8 +1824,12 @@ async def print_test_receipt(request: Request):
 app.mount("/static", StaticFiles(directory=str(APP / "static"), html=True), name="static")
 
 
-@app.get("/", include_in_schema=False)
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/pos", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/pos/", methods=["GET", "HEAD"], include_in_schema=False)
 async def index(request: Request):
+    if storefront.public_request(request):
+        return await storefront.public_page(sys.modules[__name__], "/")
     redir = await guard(request)
     if redir:
         return redir
@@ -5149,6 +5188,7 @@ imported_payments.install(sys.modules[__name__])
 terminal_print_api.install(sys.modules[__name__])
 
 backup_api.install(sys.modules[__name__])
+storefront.install(sys.modules[__name__])
 payment_repair_api.install(sys.modules[__name__])
 
 
@@ -5160,7 +5200,7 @@ async def browser_protections(request: Request, call_next):
     headers.setdefault("Referrer-Policy", "same-origin")
     if headers.get("content-type", "").startswith("text/html"):
         policy = "frame-ancestors 'self'; base-uri 'none'; object-src 'none'; form-action 'self'"
-        if request.url.path in {"/", "/register", "/static/retail-register.html", "/static/", "/static/index.html", delivery_log.ROOT,
+        if request.url.path in {"/", "/pos", "/pos/", "/register", "/static/retail-register.html", "/static/", "/static/index.html", delivery_log.ROOT,
                                 "/static/delivery-log/", "/static/delivery-log/index.html"}:
             policy += "; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:"
         headers.setdefault("Content-Security-Policy", policy)
@@ -5171,4 +5211,5 @@ async def browser_protections(request: Request, call_next):
     return response
 
 late_fees.install(sys.modules[__name__])
+storefront.install_public(sys.modules[__name__])
 

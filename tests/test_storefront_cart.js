@@ -1,0 +1,78 @@
+const assert = require("node:assert/strict");
+const {readFileSync} = require("node:fs");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const source = readFileSync("app/static/storefront-cart.js", "utf8");
+
+class Element {
+  constructor() {
+    this.children = [];
+    this.disabled = false;
+  }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this.children = children; }
+}
+
+test("the cart moves from the product page to checkout and retries the same request", async () => {
+  const storage = new Map();
+  const sessionStorage = {
+    getItem: key => storage.get(key),
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key),
+  };
+  const message = new Element();
+  const product = {
+    dataset: {product:"garden-vase", name:"Garden vase"},
+    elements: {size:{selectedOptions:[{value:"0", dataset:{variant:"Deluxe", cents:"6500"}}]},
+      quantity:{value:"2"}},
+    querySelector: () => message,
+  };
+  const event = {preventDefault() {}};
+  vm.runInNewContext(source, {sessionStorage, document: {
+    querySelector: () => null, querySelectorAll: () => [product], createElement: () => new Element(),
+  }});
+  product.onsubmit(event);
+  assert.equal(message.textContent, "Added to your cart.");
+  assert.equal(JSON.parse(storage.get("flower-shop-cart"))[0].quantity, 2);
+
+  const total = new Element(), lines = new Element(), status = new Element(), button = new Element();
+  const delivery = new Element(), pickup = new Element(), fieldset = new Element();
+  const form = {
+    elements: {fulfillment:{value:"delivery"}, recipient:{}, recipient_phone:{}, address:{}, time:{}},
+    querySelector: selector => ({
+      "[data-checkout-status]":status, 'button[type="submit"]':button, "[data-pickup]":pickup, "[data-delivery]":delivery,
+    })[selector],
+    querySelectorAll: () => [fieldset],
+  };
+  const outgoing = [];
+  vm.runInNewContext(source, {sessionStorage, Intl,
+    document: {
+      querySelector: selector => ({
+        "[data-storefront-checkout]":form, "[data-cart-lines]":lines, "[data-cart-total]":total,
+      })[selector],
+      querySelectorAll: () => [], createElement: () => new Element(),
+    },
+    FormData: class { *[Symbol.iterator]() { yield ["name", "Sample Buyer"]; } },
+    crypto: {randomUUID: () => "00000000-0000-4000-8000-000000000000"},
+    fetch: async (path, options) => {
+      outgoing.push([path, options.body]);
+      if (outgoing.length === 1) throw new Error("Lost connection");
+      return {ok:true,status:200,json:async () => ({reference:"000000000000"})};
+    },
+  });
+  assert.equal(total.textContent, "Product subtotal $130.00");
+  assert.equal(pickup.hidden, true);
+  assert.equal(form.elements.address.required, true);
+  await form.onsubmit(event);
+  assert.equal(fieldset.disabled, true);
+  assert.equal(button.textContent, "Retry order request");
+  await form.onsubmit(event);
+  assert.equal(outgoing[0][0], "/checkout/");
+  assert.deepEqual(outgoing[1], outgoing[0]);
+  assert.deepEqual(JSON.parse(outgoing[0][1]).items, [
+    {product:"garden-vase", size:0, variant:"Deluxe", unit_cents:6500, quantity:2},
+  ]);
+  assert.match(status.textContent, /received request 000000000000/);
+  assert.equal(button.disabled, true);
+});

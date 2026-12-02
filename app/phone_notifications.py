@@ -113,14 +113,14 @@ def new_fsn(db, environment, order_id):
     row = db.execute("SELECT revision FROM fsn_orders WHERE environment=? AND order_id=?", (environment, order_id)).fetchone()
     enqueue(db, f"fsn:{environment}:{order_id}:{row[0]}", kind="fsn", environment=environment, order_id=order_id,
             revision=row[0], payload={"title": "Test FSN order" if environment == "development" else "New FSN order",
-                "body": "An order is waiting for approval. Open the POS to review.", "url": "/?notification=fsn",
+                "body": "An order is waiting for approval. Open the POS to review.", "url": "/pos?notification=fsn",
                 "tag": f"fsn:{environment}:{order_id}"})
 
 
 def new_order(db, entity_id, location):
     enqueue(db, f"order:{entity_id}", kind="order", entity_id=entity_id, location=location,
             payload={"title": "New shop order", "body": "A new order has been saved. Open the POS to review.",
-                     "url": f"/?notification=order&order_id={entity_id}", "tag": f"order:{entity_id}"})
+                     "url": f"/pos?notification=order&order_id={entity_id}", "tag": f"order:{entity_id}"})
 
 
 def still_needed(pos, db, row):
@@ -278,5 +278,5 @@ def install(pos):
             for row in rows:
                 enqueue(db, "test:" + secrets.token_hex(16), kind="test", endpoint=row[0],
                         payload={"title": "Flower Shop POS", "body": "Phone notifications are working.",
-                                 "url": "/", "tag": "pos-notification-test"})
+                                 "url": "/pos", "tag": "pos-notification-test"})
         return {"ok": True}
