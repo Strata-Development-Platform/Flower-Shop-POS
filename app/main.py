@@ -469,7 +469,7 @@ def database_access(*, check_demo):
         con.execute("BEGIN")
         marked = demo.marked(con) if check_demo else False
         row = con.execute("SELECT value FROM settings WHERE key=?", (network_access.KEY,)).fetchone()
-        return marked, row["value"] if row else None
+        return marked, row["value"] if row else None, not DEMO_MODE and storefront.live_enabled(con)
 
 
 def request_on_lan(request):
@@ -513,10 +513,10 @@ def current_staff(token):
 
 @app.middleware("http")
 async def staff_context(request: Request, call_next):
-    if storefront.live_enabled() and request.url.path in {
+    if request.state.storefront_live and request.url.path in {
         "/static", "/static/", "/static/index.html", "/static/retail-register.html",
     }:
-        destination = "/register" if request.url.path.endswith("retail-register.html") else storefront.pos_home(demo=DEMO_MODE)
+        destination = "/register" if request.url.path.endswith("retail-register.html") else storefront.pos_home(request)
         return RedirectResponse(destination, 303)
     if request.url.path.startswith("/static/"):
         return await call_next(request)
@@ -525,7 +525,7 @@ async def staff_context(request: Request, call_next):
         if (request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}
                 or origin is not None and origin != str(request.base_url).rstrip("/")):
             return JSONResponse({"error": "Submit this request from the POS."}, 403)
-    if storefront.public_request(request, demo=DEMO_MODE):
+    if storefront.public_request(request):
         return await call_next(request)
     driver_log = request.url.path == delivery_log.ROOT or request.url.path.startswith(delivery_log.ROOT + "/")
     def prepare():
@@ -552,7 +552,7 @@ async def staff_context(request: Request, call_next):
 async def enforce_access_mode(request: Request, call_next):
     check_demo = DEMO_MODE or not request.url.path.startswith("/static/")
     try:
-        marked, saved = await run_in_threadpool(database_access, check_demo=check_demo)
+        marked, saved, website_live = await run_in_threadpool(database_access, check_demo=check_demo)
     except sqlite3.Error:
         return PlainTextResponse("Initialize the POS database before starting the service.", 503)
     if marked != DEMO_MODE:
@@ -565,9 +565,10 @@ async def enforce_access_mode(request: Request, call_next):
     mode = network_access.default_mode() if saved is None else network_access.mode({network_access.KEY: saved})
     request.state.access_mode = mode
     request.state.network_setup_pending = saved is None
+    request.state.storefront_live = website_live
     on_lan = request_on_lan(request)
     over_https = request.url.scheme == "https"
-    if storefront.public_request(request, demo=DEMO_MODE):
+    if storefront.public_request(request):
         if not over_https:
             return PlainTextResponse("Open the website using its HTTPS address.", 403)
         return await call_next(request)
@@ -675,7 +676,7 @@ async def public_login_theme():
 async def login_form(request: Request):
     user = staff.CURRENT.get()
     preview = request.query_params.get("theme")
-    destination = staff_destination(request.query_params.get("next", ""))
+    destination = staff_destination(request, request.query_params.get("next", ""))
     if user and not (user.admin and preview in login_themes.THEMES):
         return RedirectResponse(PASSWORD_CHANGE_PATH if user.must_change_password else destination, 303)
     if DEMO_MODE:
@@ -686,8 +687,8 @@ async def login_form(request: Request):
     return account_page(LOGIN_PAGE, preview=preview, next_url=destination)
 
 
-def staff_destination(value):
-    home = storefront.pos_home(demo=DEMO_MODE)
+def staff_destination(request, value):
+    home = storefront.pos_home(request)
     if not value or len(value) > 1500 or "\\" in value or any(ord(char) < 32 for char in value):
         return home
     try:
@@ -740,7 +741,7 @@ async def start_demo(request: Request):
 
 @app.post("/login")
 async def login(request: Request):
-    destination = staff_destination(request.query_params.get("next", ""))
+    destination = staff_destination(request, request.query_params.get("next", ""))
     if request.state.network_setup_pending:
         return RedirectResponse(NETWORK_SETUP_PATH, 303)
     if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
@@ -793,7 +794,7 @@ def update_staff_password(user, current_password, password, *, temporary_only=Fa
 async def password_change_form(request: Request):
     user = staff.CURRENT.get()
     if not user or not user.must_change_password:
-        return RedirectResponse(storefront.pos_home(demo=DEMO_MODE) if user else "/login", 303)
+        return RedirectResponse(storefront.pos_home(request) if user else "/login", 303)
     return account_page(PASSWORD_CHANGE_PAGE)
 
 
@@ -801,7 +802,7 @@ async def password_change_form(request: Request):
 async def password_change(request: Request):
     user = staff.CURRENT.get()
     if not user or not user.must_change_password:
-        return RedirectResponse(storefront.pos_home(demo=DEMO_MODE) if user else "/login", 303)
+        return RedirectResponse(storefront.pos_home(request) if user else "/login", 303)
     form = await credential_form(request)
     password = form.get("password") or ""
     if password != form.get("confirmation"):
@@ -815,7 +816,7 @@ async def password_change(request: Request):
             INITIAL_PASSWORD_FILE.unlink(missing_ok=True)
         except OSError:
             LOGGER.warning("Could not remove the expired POS initial password file.")
-    return set_session_cookie(RedirectResponse(storefront.pos_home(demo=DEMO_MODE), 303), request, token)
+    return set_session_cookie(RedirectResponse(storefront.pos_home(request), 303), request, token)
 
 
 @app.post("/logout")
@@ -1827,7 +1828,7 @@ app.mount("/static", StaticFiles(directory=str(APP / "static"), html=True), name
 @app.api_route("/pos", methods=["GET", "HEAD"], include_in_schema=False)
 @app.api_route("/pos/", methods=["GET", "HEAD"], include_in_schema=False)
 async def index(request: Request):
-    if storefront.public_request(request, demo=DEMO_MODE):
+    if storefront.public_request(request):
         return await storefront.public_page(sys.modules[__name__], "/")
     redir = await guard(request)
     if redir:

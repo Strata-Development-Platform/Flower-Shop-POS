@@ -35,6 +35,7 @@ PATH = re.compile(r"/[a-zA-Z0-9_-]+(?:[./][a-zA-Z0-9_-]+)*/?")
 AVAILABILITY = {"call": "Call for availability", "available": "Available", "sold-out": "Sold out"}
 MAX_DOCUMENT = 1024 * 1024
 MAX_PHOTOS = 80 * 1024 * 1024
+ACTIVATION_KEY = "storefront_live"
 POS_PATHS = {"pos", "api", "static", "register", "login", "logout", "password",
              "setup", "print", "delivery-log", "pos-sw.js", "demo"}
 POS_QUERY = {"register-ticket", "register-workflow", "notification"}
@@ -280,8 +281,11 @@ def snapshot(db, draft, *, publish=False):
 
 def model(db, pos):
     revision, draft, published, published_at = state(db, pos)
+    hosting = hosting_available()
+    enabled = activation_enabled(db)
     return {"revision": revision, "draft": draft, "published_at": published_at, "has_published": bool(published),
-            "catalog": catalog_labels(db, draft), "live_enabled": live_enabled(),
+            "catalog": catalog_labels(db, draft), "hosting_available": hosting, "enabled": enabled,
+            "live_enabled": hosting and enabled,
             "design": storefront_pages.DESIGNS[design_key()]["label"]}
 
 
@@ -289,17 +293,28 @@ class OutdatedDraft(ValueError):
     pass
 
 
-def save(pos, body, *, publish=False, unpublish=False):
+def save(pos, body, *, operation="save draft"):
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         revision, draft, published, published_at = state(db, pos)
         if type(body.get("revision")) is not int or body["revision"] != revision:
             raise OutdatedDraft("Someone changed this website. Reload Website settings before saving again.")
-        if publish:
+        if operation == "publish":
             published = serialized(snapshot(db, draft, publish=True))
             published_at = pos.now_iso()
-        elif unpublish:
+        elif operation == "unpublish":
             published = published_at = None
+            set_activation(db, False)
+        elif operation == "activation":
+            enabled = body.get("enabled")
+            if type(enabled) is not bool:
+                raise ValueError("Choose whether to enable the hosted storefront.")
+            if enabled and not hosting_available():
+                raise ValueError("Hosted storefronts are not available on this installation.")
+            if enabled and not published:
+                raise ValueError("Publish a saved draft before enabling the storefront.")
+            set_activation(db, enabled)
+            operation = "enable" if enabled else "disable"
         else:
             if not isinstance(body.get("draft"), dict):
                 raise ValueError("Send the website draft.")
@@ -308,7 +323,6 @@ def save(pos, body, *, publish=False, unpublish=False):
             ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,draft=excluded.draft,
             published=excluded.published,published_at=excluded.published_at""",
                    (revision + 1, serialized(draft), published, published_at))
-        operation = "publish" if publish else "unpublish" if unpublish else "save draft"
         pos.audit(db, "storefront", 1, operation, revision, revision + 1)
         return model(db, pos)
 
@@ -331,8 +345,23 @@ def upload(pos, payload):
     return {"photo": name}
 
 
-def live_enabled():
+def hosting_available():
     return os.environ.get("POS_STOREFRONT_PUBLIC") == "1"
+
+
+def activation_enabled(db):
+    return db.execute("SELECT 1 FROM meta WHERE k=? AND v='1'", (ACTIVATION_KEY,)).fetchone() is not None
+
+
+def set_activation(db, enabled):
+    if enabled:
+        db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES (?,'1')", (ACTIVATION_KEY,))
+    else:
+        db.execute("DELETE FROM meta WHERE k=?", (ACTIVATION_KEY,))
+
+
+def live_enabled(db):
+    return hosting_available() and activation_enabled(db)
 
 
 def design_key():
@@ -342,13 +371,13 @@ def design_key():
     return key
 
 
-def pos_home(*, demo=False):
-    return "/pos" if live_enabled() and not demo else "/"
+def pos_home(request):
+    return "/pos" if request.state.storefront_live else "/"
 
 
-def public_request(request, *, demo=False):
+def public_request(request):
     path = request.url.path
-    return (live_enabled() and not demo and path.split("/", 2)[1] not in POS_PATHS
+    return (request.state.storefront_live and path.split("/", 2)[1] not in POS_PATHS
             and not (path == "/" and POS_QUERY.intersection(request.query_params)))
 
 
@@ -367,7 +396,7 @@ def file_response(pos, route, *, draft=False):
         _, edited, published, _ = state(db, pos)
         if draft:
             data = snapshot(db, edited)
-        elif published:
+        elif published and live_enabled(db):
             data = json.loads(published)
         else:
             return Response(status_code=404)
@@ -394,13 +423,10 @@ def file_response(pos, route, *, draft=False):
                 response = RedirectResponse(storefront_pages.relative(directory, destination), status_code=308)
             else:
                 return Response(status_code=404)
-        response.headers["Cache-Control"] = "private, no-store" if draft else "public, max-age=60"
+        response.headers["Cache-Control"] = "private, no-store"
         response.headers["Content-Security-Policy"] = ("default-src 'none'; img-src 'self'; style-src 'self'; "
                                                        "script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
-        if route == "/checkout/":
-            response.headers["Cache-Control"] = "private, no-store"
-            response.headers["X-Robots-Tag"] = "noindex, nofollow"
-        if draft:
+        if draft or route == "/checkout/":
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
 
@@ -417,11 +443,11 @@ def install(pos):
     def forbidden():
         return JSONResponse({"error": "Sign in as an administrator to manage the website."}, 403)
 
-    async def action(operation, *args, **kwargs):
+    async def action(function, *args, **kwargs):
         if denied():
             return forbidden()
         try:
-            return await run_in_threadpool(operation, *args, **kwargs)
+            return await run_in_threadpool(function, *args, **kwargs)
         except OutdatedDraft as exc:
             return JSONResponse({"error": str(exc)}, 409)
         except ValueError as exc:
@@ -449,13 +475,19 @@ def install(pos):
     async def publish_storefront(request: Request):
         if denied():
             return forbidden()
-        return await action(save, pos, await json_object(request), publish=True)
+        return await action(save, pos, await json_object(request), operation="publish")
 
     @app.post(base + "/unpublish")
     async def unpublish_storefront(request: Request):
         if denied():
             return forbidden()
-        return await action(save, pos, await json_object(request), unpublish=True)
+        return await action(save, pos, await json_object(request), operation="unpublish")
+
+    @app.post(base + "/activation")
+    async def activate_storefront(request: Request):
+        if denied():
+            return forbidden()
+        return await action(save, pos, await json_object(request), operation="activation")
 
     @app.post(base + "/photos")
     async def upload_storefront_photo(request: Request):
@@ -479,7 +511,7 @@ def install_public(pos):
 
     @app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
     async def public_storefront(path: str, request: Request):
-        if not public_request(request, demo=pos.DEMO_MODE):
+        if not public_request(request):
             return Response(status_code=404)
         return await public_page(pos, "/" + path)
 

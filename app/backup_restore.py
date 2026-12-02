@@ -10,7 +10,7 @@ import re
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 if __package__:
-    from . import backup_schema, order_numbers, proposal_images, shop_branding, staff, statement_email
+    from . import backup_schema, order_numbers, proposal_images, shop_branding, staff, statement_email, storefront
 else:
     import backup_schema
     import order_numbers
@@ -18,6 +18,7 @@ else:
     import shop_branding
     import staff
     import statement_email
+    import storefront
 
 
 CATEGORIES = {
@@ -462,6 +463,8 @@ def restore(db, archive, manifest, categories, audit, actor):
         for entry, details in section.items():
             if entry != "staff_accounts":
                 email_needs_review += restore_rows(db, archive, entry, details, staff_ids)
+        if "storefront" in section:
+            storefront.set_activation(db, False)
     if "records" in categories:
         # A historical backup cannot prove whether a relay was sent afterwards.
         # Preserve sent/uncertain evidence and require verification before any replay.

@@ -145,7 +145,7 @@ def submit(pos, body, client):
                 raise CheckoutConflict("This request was already sent. Start a new cart to change an order.")
             return {"reference": key[:12].upper()}
         row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
-        if not row or not row["published"]:
+        if not row or not row["published"] or not pos.storefront.live_enabled(db):
             return fail("This website is currently closed for requests.", 404)
         zone = ZoneInfo(staff.location_time_zone(db, 1))
         today = datetime.now(zone).date()
@@ -222,7 +222,7 @@ def install(pos, storefront):
 
     @pos.app.post("/checkout/")
     async def submit_website_order(request: Request):
-        if not storefront.public_request(request, demo=pos.DEMO_MODE):
+        if not storefront.public_request(request):
             return Response(status_code=404)
         try:
             storefront.design_key()

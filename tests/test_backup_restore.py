@@ -40,6 +40,8 @@ from zipfile import ZipFile
 import json
 from app import backup_schema, main, staff
 from contextlib import closing
+from unittest.mock import patch
+import os
 batch_key = "a" * 32
 redemption = {"request_key": "b" * 32, "amount": "5.00"}
 assert client.post("/api/gift-cards/1/redeem", json=redemption).json()["balance"] == 30
@@ -51,6 +53,8 @@ website = "/api/admin/storefront"
 site = {"shop":{"name":"Sample Storefront","website_url":"https://sample.example.test","phone":"8045550101"}}
 assert client.put(website, json={"revision":0,"draft":site}).status_code == 200
 assert client.post(website + "/publish", json={"revision":1}).status_code == 200
+with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+    assert client.post(website + "/activation", json={"revision":2,"enabled":True}).json()["live_enabled"]
 main.PRINTS.mkdir()
 (main.PRINTS / "9-invoice.html.gz").write_bytes(gzip.compress(b'<link href="print.css"><p>Sample original print</p>'))
 (main.PRINTS / "archived-print.css").write_text("p { color: blue; }")
@@ -156,6 +160,7 @@ assert client.get("/api/admin/backup").status_code == 200
 website = "/api/admin/storefront"
 assert client.get(website).json()["draft"]["shop"]["name"] == "Sample Storefront"
 assert client.get(website).json()["has_published"]
+assert not client.get(website).json()["enabled"]
 preview = client.get(website + "/preview/")
 assert preview.status_code == 200 and b"Sample Storefront" in preview.content
 batch_key = "a" * 32
