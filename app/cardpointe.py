@@ -1,0 +1,87 @@
+"""Server-side CardPointe Gateway transport. No ledger writes or automatic retries."""
+import base64
+import json
+import re
+from decimal import Decimal
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+from urllib.error import URLError
+from urllib.parse import quote
+
+class GatewayUncertain(RuntimeError):
+    """A request may have reached the processor; reconcile before retrying."""
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+class CardPointe:
+    def __init__(self, site, merchant_id, username, password, *, timeout=30):
+        if not re.fullmatch(r"[a-zA-Z0-9-]{1,63}", site):
+            raise ValueError("Use the Fiserv-assigned site identifier, not a URL.")
+        if not re.fullmatch(r"[0-9]{1,32}", merchant_id):
+            raise ValueError("Invalid merchant ID.")
+        if not username or not password or ":" in username:
+            raise ValueError("Invalid gateway credentials.")
+        self.base = f"https://{site}.cardconnect.com/cardconnect/rest/"
+        self.merchant_id = merchant_id
+        self._authorization = "Basic " + base64.b64encode(
+            f"{username}:{password}".encode()).decode("ascii")
+        self.timeout = timeout
+        self._opener = build_opener(NoRedirect())
+
+    @staticmethod
+    def amount(cents):
+        if type(cents) is not int or cents <= 0:
+            raise ValueError("Amount must be positive integer cents.")
+        return format(Decimal(cents) / 100, ".2f")
+
+    @staticmethod
+    def segment(value):
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value):
+            raise ValueError("Invalid gateway reference.")
+        return quote(value, safe="")
+
+    def _request(self, endpoint, payload=None, *, method="PUT"):
+        body = None if payload is None else json.dumps(
+            {**payload, "merchid": self.merchant_id}).encode()
+        req = Request(self.base + endpoint, data=body, method=method,
+                      headers={"Authorization": self._authorization,
+                               "Content-Type": "application/json", "Accept": "application/json"})
+        try:
+            with self._opener.open(req, timeout=self.timeout) as response:
+                raw = response.read(1048577)
+            if len(raw) > 1048576:
+                raise ValueError("Oversized response")
+            result = json.loads(raw)
+            if not isinstance(result, (dict, list)):
+                raise ValueError("Invalid response")
+            return result
+        except (URLError, OSError, ValueError) as exc:
+            raise GatewayUncertain("Gateway outcome unverified; inquire before retrying.") from None
+
+    def authorize(self, *, token, cents, order_id, capture=True):
+        # Accept tokenized account input only; CardSecure tokens begin with 9.
+        if not isinstance(token, str) or not re.fullmatch(r"9[0-9]{15}", token):
+            raise ValueError("A CardSecure token is required.")
+        self.segment(order_id)
+        if type(capture) is not bool:
+            raise ValueError("Invalid capture flag.")
+        return self._request("auth", {"account": token, "amount": self.amount(cents),
+                                     "orderid": order_id, "capture": "Y" if capture else "N"})
+
+    def inquire(self, retref):
+        return self._request("inquire/" + self.segment(retref) + "/" + self.merchant_id,
+                             method="GET")
+
+    def inquire_order(self, order_id):
+        return self._request("inquireByOrderid/" + self.segment(order_id) + "/" + self.merchant_id,
+                             method="GET")
+
+    def capture(self, retref, cents):
+        return self._request("capture", {"retref": self.segment(retref), "amount": self.amount(cents)})
+
+    def void(self, retref):
+        return self._request("void", {"retref": self.segment(retref)})
+
+    def refund(self, retref, cents):
+        return self._request("refund", {"retref": self.segment(retref), "amount": self.amount(cents)})
