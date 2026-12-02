@@ -179,6 +179,47 @@ function loadWireAddressControls() {
   return context;
 }
 
+test("gift card redemption retries reuse the approved amount and request after a lost response", async () => {
+  const saved = new Map(), calls = [];
+  const {context} = loadApp();
+  let button, prompts = 0, releases;
+  const panel = {
+    set innerHTML(value) { button = {dataset: {gid: "7"}, textContent: "redeem"}; },
+    querySelectorAll: () => [button],
+  };
+  context.document.querySelector = selector => selector === "#gc-panel" ? panel : {};
+  context.jget = async () => ({rows: [{id: 7, amount: 25, balance: 25}]});
+  context.jpost = (url, body) => {
+    calls.push({url, ...body});
+    if (calls.length === 1) return new Promise((_, reject) => { releases = reject; });
+    return Promise.resolve({ok: true, balance: 20});
+  };
+  context.financeMoney = amount => "$" + amount;
+  context.prompt = () => { prompts++; return "5.00"; };
+  context.uniquePaymentKey = () => "fixed-redemption-reference";
+  context.toast = () => {};
+  context.sessionStorage = {
+    getItem: key => saved.get(key),
+    setItem: (key, value) => saved.set(key, value),
+    removeItem: key => saved.delete(key),
+  };
+  await context.renderGiftCardsPanel();
+  const inFlight = button.onclick();
+  await button.onclick();
+  assert.equal(calls.length, 1);
+  releases(new Error("Response lost"));
+  await inFlight;
+  await context.renderGiftCardsPanel();
+  assert.equal(button.textContent, "Retry $5 redemption");
+  await button.onclick();
+  assert.equal(prompts, 1);
+  assert.deepEqual(calls, [
+    {url: "/api/gift-cards/7/redeem", amount: "5.00", request_key: "fixed-redemption-reference"},
+    {url: "/api/gift-cards/7/redeem", amount: "5.00", request_key: "fixed-redemption-reference"},
+  ]);
+  assert.equal(saved.size, 0);
+});
+
 test("failed saves retain actionable server details and preserve generic error messages", async () => {
   const {context} = loadApp();
   const payload = {error:"Check the recipient address",code:"wire_out_address_mismatch",address_comparison:{fields:[]}};

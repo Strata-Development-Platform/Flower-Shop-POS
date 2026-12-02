@@ -4161,17 +4161,9 @@ async def gift_cards_list(request: Request):
     redir = await guard(request)
     if redir:
         return redir
-    con = get_rw()
-    try:
-        con.execute("""CREATE TABLE IF NOT EXISTS gift_cards (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            code TEXT UNIQUE, amount REAL, balance REAL,
-            recipient TEXT, purchaser TEXT, notes TEXT,
-            status TEXT DEFAULT 'active', source TEXT DEFAULT 'clone', created_at TEXT)""")
+    with closing(get_db()) as con:
         rows = [dict(r) for r in con.execute(
             "SELECT * FROM gift_cards WHERE status != 'deleted' ORDER BY created_at DESC, id DESC")]
-    finally:
-        con.close()
     return {"total": len(rows), "rows": rows}
 
 
@@ -4181,30 +4173,25 @@ async def gift_cards_create(request: Request):
     if redir:
         return redir
     body = await json_object(request, STANDARD_JSON_LIMIT)
-    amount = money(body.get("amount"))
-    if not amount or amount <= 0:
-        return JSONResponse({"error": "amount required"}, 400)
-    code = (body.get("code") or "").strip() or ("GC-" + secrets.token_hex(4).upper())
-    con = get_rw()
-    try:
-        con.execute("""CREATE TABLE IF NOT EXISTS gift_cards (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            code TEXT UNIQUE, amount REAL, balance REAL,
-            recipient TEXT, purchaser TEXT, notes TEXT,
-            status TEXT DEFAULT 'active', source TEXT DEFAULT 'clone', created_at TEXT)""")
+    cents = financials.cents(body.get("amount"))
+    if not cents or not 0 < cents <= 2**52:
+        return JSONResponse({"error": "Enter a valid gift card amount."}, 400)
+    amount = cents / 100
+    code = body.get("code")
+    if code is not None and not isinstance(code, str):
+        return JSONResponse({"error": "Enter a valid gift card code."}, 400)
+    code = (code or "").strip() or ("GC-" + secrets.token_hex(4).upper())
+    with closing(get_rw()) as con, con:
         cur = con.execute(
             "INSERT INTO gift_cards(code, amount, balance, recipient, purchaser, notes, status, source, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?)",
+            "VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(code) DO NOTHING",
             (code, amount, amount, (body.get("recipient") or "").strip() or None,
              (body.get("purchaser") or "").strip() or None, body.get("notes"),
              "active", "clone", now_iso()))
-        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
-                    (now_iso(), staff.actor(), "gift_cards", str(cur.lastrowid), "issued",
-                     None, f"{code} / {amount}"))
-        con.commit()
+        if not cur.rowcount:
+            return JSONResponse({"error": "This gift card code is already in use."}, 409)
+        audit(con, "gift_cards", cur.lastrowid, "issued", None, f"{code} / {amount}")
         return {"ok": True, "id": cur.lastrowid, "code": code, "amount": amount, "balance": amount}
-    finally:
-        con.close()
 
 
 @app.post("/api/gift-cards/{gid}/redeem")
@@ -4213,25 +4200,32 @@ async def gift_cards_redeem(gid: int, request: Request):
     if redir:
         return redir
     body = await json_object(request, STANDARD_JSON_LIMIT)
-    amount = money(body.get("amount"))
-    if not amount or amount <= 0:
-        return JSONResponse({"error": "amount required"}, 400)
-    con = get_rw()
-    try:
-        gc = con.execute("SELECT * FROM gift_cards WHERE id = ? AND status = 'active'", (gid,)).fetchone()
+    cents = financials.cents(body.get("amount"))
+    if not cents or not 0 < cents <= 2**52:
+        return JSONResponse({"error": "Enter a valid redemption amount."}, 400)
+    key = body.get("request_key")
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
+        return JSONResponse({"error": "A unique gift card redemption reference is required."}, 400)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        previous = con.execute("""SELECT gift_card_id,amount_cents,balance_cents
+            FROM gift_card_redemptions WHERE request_key=?""", (key,)).fetchone()
+        if previous:
+            if (previous["gift_card_id"], previous["amount_cents"]) != (gid, cents):
+                return JSONResponse({"error": "This redemption reference is already in use."}, 409)
+            return {"ok": True, "balance": previous["balance_cents"] / 100}
+        gc = con.execute("SELECT balance FROM gift_cards WHERE id = ? AND status = 'active'", (gid,)).fetchone()
         if gc is None:
             return JSONResponse({"error": "not found"}, 404)
-        if amount > (gc["balance"] or 0):
-            return JSONResponse({"error": f"insufficient balance ({gc['balance']})"}, 400)
-        con.execute("UPDATE gift_cards SET balance = balance - ? WHERE id = ?", (amount, gid))
-        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
-                    (now_iso(), staff.actor(), "gift_cards", str(gid), "redeem",
-                     str(gc["balance"]), str(round((gc["balance"] or 0) - amount, 2))))
-        con.commit()
-        nb = con.execute("SELECT balance FROM gift_cards WHERE id = ?", (gid,)).fetchone()[0]
-        return {"ok": True, "balance": nb}
-    finally:
-        con.close()
+        balance = financials.cents(gc["balance"]) or 0
+        if cents > balance:
+            return JSONResponse({"error": f"Insufficient balance ({balance / 100:.2f})."}, 400)
+        remaining = balance - cents
+        con.execute("UPDATE gift_cards SET balance=? WHERE id=?", (remaining / 100, gid))
+        con.execute("""INSERT INTO gift_card_redemptions(request_key,gift_card_id,amount_cents,balance_cents)
+            VALUES (?,?,?,?)""", (key, gid, cents, remaining))
+        audit(con, "gift_cards", gid, "redeem", gc["balance"], remaining / 100)
+        return {"ok": True, "balance": remaining / 100}
 
 
 # --- customer feedback / reviews ---

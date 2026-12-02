@@ -43,6 +43,7 @@ async function jpost(url, body, method = "POST", signal) {
     const message = [d?.error, d?.detail].find(value => typeof value === "string" && value.trim());
     const error = new Error(message || "The POS could not save your changes. Try again.");
     error.details = d;
+    error.status = r.status;
     throw error;
   }
   return d;
@@ -4635,13 +4636,15 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
           status.textContent = documentLabel ? "Sending email…" : "Sending statements…";
           try {
             const result = await jpost(endpoint + "/send", {...reviewedScope, digest, request_key});
-            if (!documentLabel) for (const key of [...result.sent, ...(result.queued || [])]) selectedStatements.delete(key);
+            if (!documentLabel) for (const key of [...result.sent, ...(result.queued || []), ...(result.held || [])]) selectedStatements.delete(key);
             onSent?.();
             close.textContent = "Done";
             trackEmailBatch(result, request_key, () => dialog.open && current === revision, batch => {
               const queued = batch.queued || [];
-              send.textContent = queued.length ? "Sending automatically" : documentLabel ? "Email processed" : "Batch complete";
+              const held = batch.held || [];
+              send.textContent = queued.length ? "Sending automatically" : held.length ? "Review needed" : documentLabel ? "Email processed" : "Batch complete";
               status.textContent = `${batch.sent.length} accepted by relay · ${queued.length} queued · ${batch.failed.length} failed · ${batch.skipped.length} skipped · ${batch.uncertain.length} unconfirmed`;
+              if (held.length) status.textContent += ` · ${held.length} held after restore`;
               if (queued.length) status.textContent += ". The POS will continue sending after you close this window.";
               if (batch.issue) status.textContent += ` ${batch.issue}`;
               const outcomes = Object.fromEntries([
@@ -4649,6 +4652,7 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
                 ...batch.failed.map(key => [key, "Failed"]),
                 ...batch.uncertain.map(key => [key, "Send outcome unconfirmed"]),
                 ...batch.not_attempted.map(key => [key, "Not attempted"]),
+                ...held.map(key => [key, "Held after restore"]),
                 ...queued.map(key => [key, "Queued to send"]),
               ]);
               preview.innerHTML = financeTable(rows.map(row => ({...row, email_status: outcomes[row.account_key] || row.reason})),
@@ -5953,12 +5957,38 @@ async function renderGiftCardsPanel() {
       <input id="gc-amount" type="number" step="0.01" placeholder="amount *">
       <input id="gc-recipient" placeholder="recipient" style="flex:1">
       <button id="gc-issue">issue</button></div>`;
-  gc.querySelectorAll(".gc-redeem").forEach(b => b.onclick = async () => {
-    const amt = prompt("redeem amount:", "");
-    if (!amt) return;
-    try { const r = await jpost(`/api/gift-cards/${b.dataset.gid}/redeem`, {amount: amt});
-      toast("redeemed — balance " + money(r.balance)); renderGiftCardsPanel();
-    } catch (err) { toast(err.message, false); }
+  gc.querySelectorAll(".gc-redeem").forEach(button => {
+    const cardId = button.dataset.gid;
+    const storageKey = `pos-gift-card-redemption:${cardId}`;
+    let pending = JSON.parse(sessionStorage.getItem(storageKey) || "null");
+    const showRetry = () => { button.textContent = `Retry ${money(pending.amount) || pending.amount} redemption`; };
+    if (pending) showRetry();
+    button.onclick = async () => {
+      if (button.disabled) return;
+      if (!pending) {
+        const amount = prompt("redeem amount:", "");
+        if (!amount) return;
+        pending = {amount, request_key: uniquePaymentKey()};
+      }
+      button.disabled = true;
+      showRetry();
+      try {
+        sessionStorage.setItem(storageKey, JSON.stringify(pending));
+        const result = await jpost(`/api/gift-cards/${cardId}/redeem`, pending);
+        sessionStorage.removeItem(storageKey);
+        toast("redeemed — balance " + money(result.balance));
+        await renderGiftCardsPanel();
+      } catch (error) {
+        if ([400, 404, 409].includes(error.status) && typeof error.details?.error === "string") {
+          sessionStorage.removeItem(storageKey);
+          pending = null;
+          button.textContent = "redeem";
+        }
+        toast(error.message, false);
+      } finally {
+        button.disabled = false;
+      }
+    };
   });
   $("#gc-issue").onclick = async () => {
     const body = {code: $("#gc-code").value.trim() || null, amount: $("#gc-amount").value,

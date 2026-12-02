@@ -40,6 +40,9 @@ from zipfile import ZipFile
 import json
 from app import backup_schema, main, staff
 from contextlib import closing
+batch_key = "a" * 32
+redemption = {"request_key": "b" * 32, "amount": "5.00"}
+assert client.post("/api/gift-cards/1/redeem", json=redemption).json()["balance"] == 30
 main.PRINTS.mkdir()
 (main.PRINTS / "9-invoice.html.gz").write_bytes(gzip.compress(b'<link href="print.css"><p>Sample original print</p>'))
 (main.PRINTS / "archived-print.css").write_text("p { color: blue; }")
@@ -52,6 +55,17 @@ with closing(main.get_rw()) as db, db:
     db.execute("INSERT INTO pos_users(entity_id,name,timeclock_pincode) VALUES (20,'Imported worker','legacy-pin')")
     worker = staff.new_session(db, 102, 600)
     db.execute("UPDATE settings SET value='Backup shop' WHERE key='shop_name'")
+    admin_id = db.execute("SELECT id FROM staff_accounts WHERE username='admin'").fetchone()[0]
+    db.execute("INSERT INTO statement_email_requests VALUES (?,?,'approval',?)", (
+        batch_key, admin_id, json.dumps({"skipped": [], "sent": [], "failed": [],
+                                        "uncertain": [], "not_attempted": [], "queued": []})))
+    db.execute("INSERT INTO smtp_email_batches(request_key,relay_key) VALUES (?,'relay')", (batch_key,))
+    db.executemany("""INSERT INTO smtp_email_queue(request_key,account_key,state,message)
+        VALUES (?,?,?,?)""", [(batch_key, "customer:1", "sent", None),
+                             (batch_key, "customer:2", "queued", b"approved email body"),
+                             (batch_key, "customer:3", "sending", b"possibly delivered body")])
+status = client.get("/api/email/batches/" + batch_key).json()
+assert status["sent"] == ["customer:1"] and status["queued"] == ["customer:2", "customer:3"], status
 headers = {"Cookie": f"pos_session={worker}"}
 for method, route in (("GET", ""), ("GET", "/download?category=records"), ("POST", "/preview"), ("POST", "/restore")):
     with TestClient(app, base_url="https://pos.example.test", follow_redirects=False) as worker_client:
@@ -72,6 +86,8 @@ with ZipFile(io.BytesIO(full.content)) as zipped:
     assert b"argon2" not in zipped.read("data/staff_accounts.jsonl")
     assert b"access_mode" not in zipped.read("data/settings.jsonl")
     assert b"legacy-pin" not in zipped.read("data/pos_users.jsonl")
+    assert b"customer:1" in zipped.read("data/statement_email_requests.jsonl")
+    assert "data/smtp_email_queue.jsonl" not in zipped.namelist()
 Path("full.zip").write_bytes(full.content)
 Path("catalog.zip").write_bytes(catalog.content)
 '''
@@ -79,7 +95,7 @@ Path("catalog.zip").write_bytes(catalog.content)
 import io
 import json
 from zipfile import ZipFile
-from app import main, staff
+from app import main, staff, statement_email
 from contextlib import closing
 base = "/api/admin/backup"
 full = Path("full.zip").read_bytes()
@@ -124,9 +140,20 @@ with closing(main.get_db()) as db:
     assert db.execute("SELECT path, length(backup_data) FROM gallery_images").fetchone()[0] == ""
 response = restore("category=records&category=branding&category=settings&category=reference", full)
 assert response.status_code == 200, response.text
+assert response.json()["email_needs_review"] == 2, response.text
 assert client.get("/api/admin/backup").status_code == 303
 assert client.post("/login", data={"username": "admin", "password": password}).status_code == 303
 assert client.get("/api/admin/backup").status_code == 200
+batch_key = "a" * 32
+status = client.get("/api/email/batches/" + batch_key).json()
+assert status["sent"] == ["customer:1"], status
+assert status["held"] == ["customer:2"] and status["queued"] == [], status
+assert status["uncertain"] == ["customer:3"], status
+assert "Verify delivery" in status["issue"], status
+assert statement_email.claim_batch(main, batch_key) is None
+replayed = client.post("/api/gift-cards/1/redeem", json={"request_key": "b" * 32, "amount": "5"})
+assert replayed.status_code == 200 and replayed.json()["balance"] == 30, replayed.text
+assert client.get("/api/gift-cards").json()["rows"][0]["balance"] == 30
 assert client.get("/api/settings/shop-logo").content.startswith(b"RIFF")
 assert client.get("/api/vendor-billing/vendors").json()[0]["name"] == "Sample Floral Supplies"
 vendor_report = client.get("/api/vendor-billing/invoices?period=yearly").json()

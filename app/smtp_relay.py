@@ -81,6 +81,13 @@ def limit_delay(exc):
     return delay
 
 
+def temporary_refusal(exc):
+    """Only retry explicit 4xx replies. A disconnect may follow acceptance."""
+    if isinstance(exc, smtplib.SMTPRecipientsRefused):
+        return bool(exc.recipients) and all(400 <= code < 500 for code, _ in exc.recipients.values())
+    return isinstance(exc, smtplib.SMTPResponseException) and 400 <= exc.smtp_code < 500
+
+
 @dataclass(frozen=True)
 class Relay:
     host: str
