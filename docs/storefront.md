@@ -94,3 +94,14 @@ python -m src.validate_storefront_theme /var/lib/flower-shop-pos/storefront-them
 The validator checks representative public routes and draft previews for fallback, a single main content region and heading, core purchase and checkout forms, and script inclusion. It is not a replacement for browser accessibility, responsive layout, or real checkout testing. The example is maintained in source for development and is not automatically installed into a customer's external theme directory.
 
 Garden and Atelier are also available as independent packages under `themes/garden/` and `themes/atelier/`. A valid external package takes precedence when its ID matches the host assignment, including the original IDs. Without an external package, the original built-in design is used. A runtime template failure always falls back to the core Garden renderer without reloading external Garden files. Copy theme packages to the external theme root; they are maintained separately from the deployed application.
+
+### Installing and rolling back reviewed themes
+
+On a Linux hosting server, use the application's Python environment as the hosting operator (not the public website service account):
+
+```sh
+python -m src.manage_storefront_theme --root /var/lib/flower-shop-pos/storefront-themes install ./themes/reference-botanical
+python -m src.manage_storefront_theme --root /var/lib/flower-shop-pos/storefront-themes rollback reference-botanical
+```
+
+Installation copies only declared files into a staging directory, validates its representative routes, then replaces the active theme directory while retaining the immediately previous version under .previous. Rollback exchanges the active and previous versions. Use a maintenance window or stop the web service for the directory exchange; concurrent requests may otherwise observe a temporary fallback or mixed assets. The lock serializes operator commands, not storefront requests. Keep independent backups before updating: a process interruption during directory renames can require manual recovery. The operator remains responsible for reviewing trusted theme code, securing ownership and permissions, and setting POS_STOREFRONT_DESIGN; installation never changes that assignment or customer content. The CLI does not download remote packages. A separate theme repository can distribute the same manifest-based directories without core source edits.
