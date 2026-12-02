@@ -164,6 +164,7 @@ async function startStaffWorkspace() {
   for (const group of $$("#tabs > .nav-group:not(#nav-admin)")) {
     group.hidden = !group.querySelector("[data-tab]:not([hidden])");
   }
+  syncSettingsNavigation();
   bindAdminNavigation();
   matchMedia("(max-width: 760px)").addEventListener("change", event => {
     if (!event.matches) setMenu(false);
