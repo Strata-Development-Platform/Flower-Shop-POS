@@ -19,3 +19,11 @@ class ReferenceThemeTest(unittest.TestCase):
                 label, count = validate(root / key)
                 self.assertEqual(label, expected)
                 self.assertGreaterEqual(count, 12)
+
+    def test_premium_designs(self):
+        root = Path(__file__).resolve().parents[1] / "themes"
+        for key in ("timeless-elegance", "modern-botanical", "romantic-boutique", "country-garden"):
+            with self.subTest(theme=key):
+                label, count = validate(root / key)
+                self.assertTrue(label)
+                self.assertGreaterEqual(count, 12)
