@@ -1,0 +1,112 @@
+"""Host-installed, presentation-only storefront themes (contract version 1)."""
+import json
+import os
+from pathlib import Path
+import re
+from jinja2 import StrictUndefined, TemplateError
+from jinja2.sandbox import SandboxedEnvironment
+from markupsafe import Markup
+
+ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+FILE = re.compile(r"[a-zA-Z0-9_-]+(?:/[a-zA-Z0-9_-]+)*\.[a-zA-Z0-9]+")
+SECTIONS = {"home", "catalog", "products", "collections", "checkout", "contact",
+            "delivery", "areas", "locations", "about", "policy", "pages"}
+ASSETS = {".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg",
+          ".jpeg": "image/jpeg", ".webp": "image/webp", ".woff2": "font/woff2"}
+MAX_TEXT = 256 * 1024
+MAX_ASSET = 8 * 1024 * 1024
+
+
+def read_file(root, name, limit):
+    if not isinstance(name, str) or not FILE.fullmatch(name):
+        raise ValueError("Invalid storefront theme file path.")
+    path = root / name
+    try:
+        if path.resolve() != path or not path.is_file() or path.stat().st_size > limit:
+            raise ValueError("Missing, linked or oversized storefront theme file.")
+        return path.read_bytes()
+    except OSError as exc:
+        raise ValueError("Storefront theme file is unavailable.") from exc
+
+
+def text_file(root, name):
+    try:
+        return read_file(root, name, MAX_TEXT).decode("utf-8")
+    except UnicodeError as exc:
+        raise ValueError("Storefront theme text must be UTF-8.") from exc
+
+
+class Theme:
+    def __init__(self, root, key):
+        self.root = root
+        try:
+            manifest = json.loads(text_file(root, "theme.json"))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Invalid storefront theme manifest.") from exc
+        if (not isinstance(manifest, dict) or manifest.get("id") != key
+                or manifest.get("engine_version") != "1"
+                or not isinstance(manifest.get("name"), str) or not manifest["name"].strip()
+                or not isinstance(manifest.get("version"), str) or not manifest["version"].strip()):
+            raise ValueError("Incompatible storefront theme manifest.")
+        self.label = manifest["name"][:100]
+        self.version = manifest["version"][:40]
+        self.templates = manifest.get("templates", {})
+        self.styles = manifest.get("styles", [])
+        self.assets = manifest.get("assets", [])
+        if (not isinstance(self.templates, dict) or not set(self.templates) <= (SECTIONS | {"layout"})
+                or not isinstance(self.styles, list) or not isinstance(self.assets, list)
+                or len(self.styles) > 20 or len(self.assets) > 100):
+            raise ValueError("Invalid storefront theme template or asset list.")
+        self.env = SandboxedEnvironment(autoescape=True, undefined=StrictUndefined)
+        self.env.globals.clear()
+        # No loader, includes, filesystem access, injected application objects or callables.
+        for name in self.templates.values():
+            if not isinstance(name, str) or not name.startswith("templates/") or not name.endswith(".html"):
+                raise ValueError("Invalid storefront theme template.")
+            self.compile(name)
+        for name in self.styles:
+            if not isinstance(name, str) or not name.startswith("assets/") or not name.endswith(".css"):
+                raise ValueError("Invalid storefront theme stylesheet.")
+            text_file(root, name)
+        for name in self.assets:
+            if not isinstance(name, str) or not name.startswith("assets/") or Path(name).suffix not in ASSETS:
+                raise ValueError("Invalid storefront theme asset.")
+            read_file(root, name, MAX_ASSET)
+
+    def compile(self, name):
+        try:
+            return self.env.from_string(text_file(self.root, name))
+        except TemplateError as exc:
+            raise ValueError("Invalid storefront theme template.") from exc
+
+    def render(self, section, context):
+        name = self.templates.get(section)
+        if not name:
+            return None
+        try:
+            return self.compile(name).render(**context)
+        except TemplateError as exc:
+            raise ValueError("Storefront theme could not render this page.") from exc
+
+    def css(self):
+        return "\n".join(text_file(self.root, name) for name in self.styles)
+
+    def asset(self, name):
+        if name not in self.assets:
+            return None
+        return read_file(self.root, name, MAX_ASSET), ASSETS[Path(name).suffix]
+
+
+def load(key):
+    directory = os.environ.get("POS_STOREFRONT_THEME_DIR")
+    if not directory or not isinstance(key, str) or len(key) > 80 or not ID.fullmatch(key):
+        raise ValueError("The hosting service has not assigned a valid storefront design.")
+    root = Path(directory).resolve() / key
+    if root.resolve() != root or not root.is_dir():
+        raise ValueError("The assigned storefront theme is unavailable.")
+    return Theme(root, key)
+
+
+def safe_fragment(value):
+    """Only core-generated, already escaped HTML may be marked safe."""
+    return Markup(value)
