@@ -258,7 +258,7 @@ function wireOutOrderPanel(order) {
       <div data-wire-preview></div>` : ""}
     ${canOperate && draft.state === "sent" ? '<button type="button" class="secondary" data-wire-refresh>Check FSN status</button>' : ""}
     ${draft.cancellation_verified && draft.remote_status !== "Cancelled" ? '<p class="notice">Cancellation documented by an administrator. FSN API status is shown separately above. Review refunds using Delete order.</p>' : ""}
-    ${permissions("approvals") && !order.removed && !order.removal_pending && draft.state === "sent" && draft.remote_id && draft.remote_status !== "Complete" && !draft.cancellation_verified ? `
+    ${permissions("admin") && !order.removed && !order.removal_pending && draft.state === "sent" && draft.remote_id && draft.remote_status !== "Complete" && !draft.cancellation_verified ? `
       <details><summary>FSN confirmed cancellation by phone or outside the POS</summary>
         <p>Use only after FSN confirms cancellation of this exact order and you have reviewed any provider charges. This records your verification; it does not cancel or refund anything at FSN.</p>
         <form data-wire-cancel-verify class="bar">
