@@ -286,7 +286,7 @@ def model(db, pos):
     return {"revision": revision, "draft": draft, "published_at": published_at, "has_published": bool(published),
             "catalog": catalog_labels(db, draft), "hosting_available": hosting, "enabled": enabled,
             "live_enabled": hosting and enabled,
-            "design": storefront_pages.DESIGNS[design_key()]["label"]}
+            "design": design_label()}
 
 
 class OutdatedDraft(ValueError):
@@ -366,9 +366,14 @@ def live_enabled(db):
 
 def design_key():
     key = os.environ.get("POS_STOREFRONT_DESIGN", "garden")
-    if key not in storefront_pages.DESIGNS:
-        raise ValueError("The hosting service has not assigned a valid storefront design.")
     return key
+
+
+def design_label():
+    try:
+        return storefront_pages.design_label(design_key())
+    except ValueError:
+        return "Garden (assigned theme unavailable)"
 
 
 def pos_home(request):
@@ -425,7 +430,7 @@ def file_response(pos, route, *, draft=False):
                 return Response(status_code=404)
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["Content-Security-Policy"] = ("default-src 'none'; img-src 'self'; style-src 'self'; "
-                                                       "script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
+                                                       "script-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
         if draft or route == "/checkout/":
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response

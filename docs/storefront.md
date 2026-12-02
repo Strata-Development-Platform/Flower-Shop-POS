@@ -25,8 +25,90 @@ Administrators review requests in **Settings → Website → Website orders**. C
 
 ## Hosting and design assignment
 
-Set `POS_STOREFRONT_PUBLIC=1` on the customer’s POS instance to make hosting available and point the shop’s HTTPS domain at the instance. A shop administrator explicitly enables the storefront in POS when ready. Set `POS_STOREFRONT_DESIGN` to the assigned built-in design ID (`garden` or `atelier`). The assigned design is read from hosting configuration and shown in the editor. Additional designs can be registered by the hosting team. Customers edit content within the assigned design.
+Set `POS_STOREFRONT_PUBLIC=1` on the customer’s POS instance to make hosting available and point the shop’s HTTPS domain at the instance. A shop administrator explicitly enables the storefront in POS when ready. Set `POS_STOREFRONT_DESIGN` to the assigned built-in design ID (`garden` or `atelier`). The assigned design is read from hosting configuration and shown in the editor. Additional external designs can be installed by the hosting team without changing POS source. See the theme contract below. Customers edit content within the assigned design.
 
 The shop's public address should be the HTTPS domain at the root. Forward it to the POS service without rewriting paths. Keep trusted proxy and HTTPS settings consistent with the POS deployment. `/pos`, `/login`, `/register`, `/api`, and other existing POS paths keep their own authentication behavior. Serve the website over HTTPS and honor its no-store cache headers so routing changes take effect when the shop enables or disables the site.
 
 Include **Website and reference content** in POS backups for website drafts, photos and publications. Include **Catalog and shortcuts** for linked products and **Business and staff records** for website order requests. After restoring a website backup, review the site and enable it explicitly. The public `/storefront.json` feed contains the website publication and catalog only.
+
+
+## External design packages (theme contract 1)
+
+Install a trusted, reviewed directory under a host-controlled location outside the application release, for example `/var/lib/flower-shop-pos/storefront-themes/floral-custom/`. Set `POS_STOREFRONT_THEME_DIR=/var/lib/flower-shop-pos/storefront-themes` and `POS_STOREFRONT_DESIGN=floral-custom`. Restart the service after changing its environment. The shop editor cannot change either setting. Keep the theme directory read-only to the POS service and inaccessible to ordinary shop administrators.
+
+Example theme.json:
+
+```json
+{
+  "id": "floral-custom",
+  "name": "Custom Floral",
+  "version": "1.0.0",
+  "engine_version": "1",
+  "templates": {
+    "layout": "templates/layout.html",
+    "home": "templates/home.html",
+    "products": "templates/product.html"
+  },
+  "styles": ["assets/site.css"],
+  "assets": ["assets/banner.webp", "assets/type.woff2"]
+}
+```
+
+Templates are optional UTF-8 HTML fragments rendered in a sandboxed Jinja environment with autoescaping. The engine supplies the document head, title, canonical links, structured data, preview restrictions and shared cart script. A layout must render the content fragment unchanged. Use a header, main element with id content, and footer. For example:
+
+```html
+<header><a href="{{ urls.home }}">{{ shop.name }}</a>
+<nav aria-label="Main navigation">{{ navigation_html }}</nav></header>
+<main id="content">{{ content }}</main>
+<footer>{{ footer_links }}</footer>
+```
+
+Home template example:
+
+```html
+<section class="hero">
+  <h1>{{ shop.headline or shop.name }}</h1>
+  <p>{{ shop.intro }}</p>
+  <a href="{{ urls.catalog }}">Shop flowers</a>
+</section>
+{% for product in featured_products %}
+  <article><a href="{{ product.url }}">{{ product.title }}</a>
+  <p>{{ product.price_label }}</p></article>
+{% endfor %}
+```
+
+Context keys: shop, section, preview, title, description, urls, navigation, products, featured_products, collections, locations, areas, pages, item, theme, content, navigation_html, footer_links and product_action. Public rows include relative url and photo_url; products also include price_label. The checkout URL is omitted in preview. The core supplies product_action for product pages and renders the checkout body itself; CSS and layout can change its appearance. If a product template omits the purchase component it is appended by the core. Section keys are home, catalog, products, collections, contact, delivery, areas, locations, about, policy and pages. Unspecified sections use the default body. Includes and external template loaders are not supported in contract 1.
+
+Styles are combined into /assets/theme.css; CSS can refer to declared assets via relative theme/banner.webp or theme/type.woff2. HTML can use {{ theme.asset_base }}banner.webp. Only declared CSS, raster images and WOFF2 assets are served. Theme scripts, arbitrary server code, SVG, inline script and remote assets are not supported. Install only trusted host-reviewed templates; HTML and CSS can still change the public page's behavior and appearance. Preview does not execute the core shopping cart script.
+
+Missing or incompatible designs fall back to Garden; a rendering failure falls back per page. Review the draft preview, public catalog, product, checkout and mobile layout before assigning a design to a production shop. To roll back, restore the prior host configuration or theme directory and restart if necessary. Back up external theme files separately from POS content backups. No database or POS source changes are needed when installing a subsequent compatible design.
+
+### Reference theme and validation
+
+The source repository includes `themes/reference-botanical/`, a standalone example overlay. Copy that directory into the configured external theme root; do not edit the application source. Before assignment, run from the application checkout with its Python environment:
+
+```sh
+python -m src.validate_storefront_theme /var/lib/flower-shop-pos/storefront-themes/reference-botanical
+```
+
+The validator checks representative public routes and draft previews for fallback, a single main content region and heading, core purchase and checkout forms, and script inclusion. It is not a replacement for browser accessibility, responsive layout, or real checkout testing. The example is maintained in source for development and is not automatically installed into a customer's external theme directory.
+
+Garden and Atelier are also available as independent packages under `themes/garden/` and `themes/atelier/`. A valid external package takes precedence when its ID matches the host assignment, including the original IDs. Without an external package, the original built-in design is used. A runtime template failure always falls back to the core Garden renderer without reloading external Garden files. Copy theme packages to the external theme root; they are maintained separately from the deployed application.
+
+### Installing and rolling back reviewed themes
+
+On a Linux hosting server, use the application's Python environment as the hosting operator (not the public website service account):
+
+```sh
+python -m src.manage_storefront_theme --root /var/lib/flower-shop-pos/storefront-themes install ./themes/reference-botanical
+python -m src.manage_storefront_theme --root /var/lib/flower-shop-pos/storefront-themes rollback reference-botanical
+```
+
+Installation copies only declared files into a staging directory, validates its representative routes, then replaces the active theme directory while retaining the immediately previous version under .previous. Rollback exchanges the active and previous versions. Use a maintenance window or stop the web service for the directory exchange; concurrent requests may otherwise observe a temporary fallback or mixed assets. The lock serializes operator commands, not storefront requests. Keep independent backups before updating: a process interruption during directory renames can require manual recovery. The operator remains responsible for reviewing trusted theme code, securing ownership and permissions, and setting POS_STOREFRONT_DESIGN; installation never changes that assignment or customer content. The CLI does not download remote packages. A separate theme repository can distribute the same manifest-based directories without core source edits.
+
+### Premium starter designs
+
+The source theme library also includes `timeless-elegance`, `modern-botanical`, `romantic-boutique`, and `country-garden`. These use independent layout, homepage and CSS files, with shared inner page markup. They are initial reusable designs; review the shop's published content, responsive layout and checkout before production assignment.
+### Local graphical design manager
+
+Run `python -m src.storefront_design_manager --root /var/lib/flower-shop-pos/storefront-themes` on an authorized Linux host desktop with Tkinter installed (often python3-tk). It lists installed design IDs, versions and manifest status; installs reviewed directories, validates packages, rolls back the previous version, and copies a host design assignment line. Apply that line in the service configuration yourself. Stop the web service during replacement and keep backups. This tool has no HTTP listener, no POS endpoint, and no access through shop administrator credentials. It does not yet provide browser previews, remote fleet management or automatic service configuration.

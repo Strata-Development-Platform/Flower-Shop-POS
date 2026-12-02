@@ -1,0 +1,6 @@
+
+:root{--paper:#fffaf4;--ink:#3c262f;--accent:#6b4054;--rule:#e8d7d7;--card:#fff}
+.hero{background:#f2e4e3}
+.brand{font-style:italic}
+.top-inner{flex-direction:column}
+.product-card img{aspect-ratio:3/4}

@@ -1,0 +1,17 @@
+{
+  "id": "reference-botanical",
+  "name": "Reference Botanical",
+  "version": "1.0.0",
+  "engine_version": "1",
+  "templates": {
+    "layout": "templates/layout.html",
+    "home": "templates/home.html",
+    "catalog": "templates/catalog.html",
+    "products": "templates/product.html",
+    "collections": "templates/collection.html"
+  },
+  "styles": [
+    "assets/site.css"
+  ],
+  "assets": []
+}

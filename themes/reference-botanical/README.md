@@ -1,0 +1,2 @@
+# Reference Botanical
+A complete reference overlay for contract 1. Copy this directory into the configured host theme directory and assign reference-botanical. Shop content, product photos, prices and navigation come from the publication. The core renders contact, delivery, policy and content pages and checkout within the custom layout. No custom JavaScript or external assets are required. This is a developer reference, not a finished customer-specific design.
