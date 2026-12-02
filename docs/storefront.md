@@ -92,3 +92,5 @@ python -m src.validate_storefront_theme /var/lib/flower-shop-pos/storefront-them
 ```
 
 The validator checks representative public routes and draft previews for fallback, a single main content region and heading, core purchase and checkout forms, and script inclusion. It is not a replacement for browser accessibility, responsive layout, or real checkout testing. The example is maintained in source for development and is not automatically installed into a customer's external theme directory.
+
+Garden and Atelier are also available as independent packages under `themes/garden/` and `themes/atelier/`. A valid external package takes precedence when its ID matches the host assignment, including the original IDs. Without an external package, the original built-in design is used. A runtime template failure always falls back to the core Garden renderer without reloading external Garden files. Copy theme packages to the external theme root; they are maintained separately from the deployed application.
