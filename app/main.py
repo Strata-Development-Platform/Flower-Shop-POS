@@ -39,6 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from . import cardpointe_settings
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -83,6 +84,7 @@ else:
     import order_ticket
     import payment_type_report
     import payment_types
+    import cardpointe_settings
     import print_contacts
     import proposal_contracts
     import proposal_images
@@ -121,6 +123,7 @@ HASH_FILE = Path(os.environ.get("POS_HASH", str(APP / "auth.key")))
 SECRET_FILE = Path(os.environ.get("POS_SECRET", str(APP / "secret.key")))
 INITIAL_PASSWORD_FILE = Path(os.environ.get("POS_INITIAL_PASSWORD_FILE", str(SECRET_FILE.with_name("initial-admin-password"))))
 SMTP_PASSWORD_FILE = Path(os.environ.get("POS_SMTP_PASSWORD_FILE", str(SECRET_FILE.with_name("smtp-password"))))
+CARDPOINTE_CONFIG = Path(os.environ.get("POS_CARDPOINTE_CONFIG", str(SECRET_FILE.with_name("cardpointe-config"))))
 GOOGLE_KEYS_DIR = Path(os.environ.get("POS_GOOGLE_KEYS_DIR", str(SECRET_FILE.with_name("google-keys"))))
 COOKIE = "pos_session"
 LOGGER = getLogger(__name__)
@@ -2861,6 +2864,52 @@ async def remove_shop_logo(request: Request):
         if shop_branding.logo_exists(con):
             con.execute("DELETE FROM shop_print_logo WHERE id=1")
             audit(con, "settings", "shop_logo", "logo", "configured", None)
+    return {"ok": True}
+
+
+async def cardpointe_admin_guard(request):
+    if denied := await guard(request):
+        return denied
+    if not staff.CURRENT.get().admin:
+        return JSONResponse({"error": "Administrator access required."}, 403)
+    if DEMO_MODE:
+        return JSONResponse({"error": "Payment gateway configuration is disabled in demo mode."}, 403)
+
+
+@app.get("/api/settings/cardpointe")
+async def cardpointe_config_status(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    try:
+        return cardpointe_settings.public_status(CARDPOINTE_CONFIG)
+    except (ValueError, OSError):
+        return JSONResponse({"error": "Could not read private gateway configuration."}, 500)
+
+
+@app.put("/api/settings/cardpointe/{environment}")
+async def cardpointe_config_save(environment: str, request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    body = await json_object(request, 8192)
+    try:
+        cardpointe_settings.save(CARDPOINTE_CONFIG, environment, body)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    except OSError:
+        return JSONResponse({"error": "Could not save private gateway configuration."}, 500)
+    return {"ok": True}
+
+
+@app.delete("/api/settings/cardpointe/{environment}")
+async def cardpointe_config_remove(environment: str, request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    try:
+        cardpointe_settings.path_for(CARDPOINTE_CONFIG, environment).unlink(missing_ok=True)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    except OSError:
+        return JSONResponse({"error": "Could not remove private gateway configuration."}, 500)
     return {"ok": True}
 
 
