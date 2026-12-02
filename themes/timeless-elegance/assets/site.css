@@ -1,0 +1,17 @@
+:root{--paper:#fffaf4;--ink:#342d29;--accent:#80614c;--rule:#e9ded0;--card:#fff}
+body[data-storefront-design="timeless-elegance"]{background:var(--paper);color:var(--ink);font-family:system-ui,sans-serif}
+.premium-header,.premium-footer{padding:1.4rem clamp(1rem,5vw,5rem);display:flex;align-items:center;justify-content:space-between;gap:1.25rem;flex-wrap:wrap;background:#e9ded0}
+.premium-brand{font:600 clamp(1.5rem,3vw,2.7rem) Georgia,serif;color:var(--ink);text-decoration:none}
+.premium-header nav,.premium-footer nav,.premium-occasions{display:flex;flex-wrap:wrap;gap:1rem}
+.premium-main{max-width:1440px;margin:auto;padding:clamp(1rem,4vw,3rem)}
+.premium-hero{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:center;background:#e9ded0;gap:clamp(1rem,4vw,4rem);padding:clamp(1.5rem,4vw,4rem)}
+.premium-main h1,.premium-main h2{font-family:Georgia,serif;font-weight:400}
+.premium-hero h1{font-size:clamp(2.3rem,6vw,5rem);line-height:1.05}
+.premium-eyebrow{text-transform:uppercase;letter-spacing:.12em;font-size:.75rem}
+.premium-hero img,.premium-card img{width:100%;aspect-ratio:4/5;object-fit:cover;display:block}
+.premium-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:1.5rem}
+.premium-card{background:var(--card);border:1px solid var(--rule);padding:1rem}
+.premium-occasions a{padding:.6rem 1rem;border:1px solid var(--accent)}
+.premium-visit{padding:2rem;background:#e9ded0}
+.premium-header{flex-direction:column}.premium-hero{grid-template-columns:2fr 3fr}.premium-card img{aspect-ratio:3/4}.premium-card{border:0}
+@media(max-width:700px){.premium-hero{grid-template-columns:1fr}.premium-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}.premium-header{align-items:flex-start}}
