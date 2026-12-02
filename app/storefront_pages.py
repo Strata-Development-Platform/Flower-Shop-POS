@@ -270,16 +270,23 @@ def content(data, path, section, item, *, preview=False):
 
 
 def design_label(design):
-    return DESIGNS[design]["label"] if design in DESIGNS else storefront_themes.load(design).label
+    try:
+        return storefront_themes.load(design).label
+    except ValueError:
+        if design in DESIGNS:
+            return DESIGNS[design]["label"]
+        raise
 
 
-def render(data, path, *, preview=False, design="garden"):
+def render(data, path, *, preview=False, design="garden", builtin_only=False):
     theme = None
-    if design not in DESIGNS:
+    if not builtin_only:
         try:
             theme = storefront_themes.load(design)
         except ValueError:
-            design = "garden"
+            pass
+    if theme is None and design not in DESIGNS:
+        design = "garden"
     if path.startswith("/assets/theme/"):
         return theme.asset("assets/" + path.removeprefix("/assets/theme/")) if theme else None
     shop = data["shop"]
@@ -366,7 +373,7 @@ def render(data, path, *, preview=False, design="garden"):
             if layout is not None and str(context["content"]) not in layout:
                 raise ValueError("The storefront layout must include the core content.")
         except ValueError:
-            return render(data, path, preview=preview, design="garden")
+            return render(data, path, preview=preview, design="garden", builtin_only=True)
         theme_style = f'<link rel="stylesheet" href="{esc(relative(path, "/assets/theme.css"))}">'
         if layout is not None:
             return f"""<!doctype html>
