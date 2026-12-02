@@ -41,7 +41,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS wire_out_orders (
     charge_cents INTEGER, currency TEXT, next_check INTEGER NOT NULL DEFAULT 0,
     last_error TEXT, updated_at TEXT NOT NULL,
     auto_send INTEGER NOT NULL DEFAULT 0, dispatch_after INTEGER NOT NULL DEFAULT 0, house_send_approval TEXT,
-    recovery_hold INTEGER NOT NULL DEFAULT 0,
+    recovery_hold INTEGER NOT NULL DEFAULT 0, cancellation_verification TEXT,
     CHECK((routing='florist') = (florist_id IS NOT NULL)),
     UNIQUE(provider,environment,remote_id)
 )"""
@@ -55,6 +55,8 @@ def migrate(db):
             db.execute(f"ALTER TABLE wire_out_orders ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
     if 'house_send_approval' not in columns:
         db.execute('ALTER TABLE wire_out_orders ADD COLUMN house_send_approval TEXT')
+    if 'cancellation_verification' not in columns:
+        db.execute('ALTER TABLE wire_out_orders ADD COLUMN cancellation_verification TEXT')
     db.execute("""CREATE TABLE IF NOT EXISTS wire_out_deliveries (
         id INTEGER PRIMARY KEY, wire_id INTEGER NOT NULL UNIQUE REFERENCES wire_out_orders(id) ON DELETE CASCADE,
         entity_id INTEGER NOT NULL REFERENCES orders(entity_id) ON DELETE CASCADE,
@@ -182,6 +184,53 @@ def state_for(row):
     return row["state"]
 
 
+def cancellation_verified(row):
+    if not row or row["state"] != "sent" or not row["remote_id"]:
+        return False
+    if row["remote_status"] == "Cancelled":
+        return True
+    if row["remote_status"] == "Complete":
+        return False
+    try:
+        evidence = json.loads(row["cancellation_verification"] or "{}")
+    except (ValueError, TypeError):
+        return False
+    return (isinstance(evidence, dict) and evidence.get("remote_id") == row["remote_id"]
+            and evidence.get("environment") == row["environment"]
+            and bool(evidence.get("reason") and evidence.get("reference") and evidence.get("at")))
+
+
+def verify_cancellation(pos, eid, body, token):
+    reason, reference = body.get("reason"), body.get("reference")
+    if (body.get("confirmed") is not True or not isinstance(reason, str)
+            or not isinstance(reference, str) or not 1 <= len(reason.strip()) <= 500
+            or not 1 <= len(reference.strip()) <= 200
+            or any(not c.isprintable() for c in reason + reference)):
+        return fsn_orders.error("Confirm FSN cancellation and enter the contact/reference and verification notes.")
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        user = staff.session(db, token)
+        if not user or not user.admin or user.must_change_password:
+            return fsn_orders.error("Administrator sign-in is required.", 403)
+        order = db.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
+        row = row_for(db, eid)
+        if (not order or user.location != (order["selling_location_id"] or 1)
+                or order_refunds.removed(db, eid) or order_removal.pending(db, eid)
+                or not row or row["state"] != "sent" or not row["remote_id"]
+                or body.get("remote_id") != row["remote_id"]
+                or body.get("environment") != row["environment"]
+                or row["remote_status"] == "Complete"):
+            return fsn_orders.error("This ticket is not eligible for cancellation verification. Reload it and review the original FSN order.", 409)
+        if cancellation_verified(row):
+            return {"ok": True, "already_verified": True}
+        evidence = json.dumps({"remote_id": row["remote_id"], "environment": row["environment"],
+                               "reference": reference.strip(), "reason": reason.strip(),
+                               "at": pos.now_iso(), "verified_by": user.username})
+        db.execute("UPDATE wire_out_orders SET cancellation_verification=? WHERE id=?", (evidence, row["id"]))
+        pos.audit(db, "orders", eid, "fsn_cancellation_verified", None, evidence, actor=user.username)
+    return {"ok": True}
+
+
 def public(db, eid):
     row = row_for(db, eid)
     if not row:
@@ -189,6 +238,7 @@ def public(db, eid):
     result = {key: row[key] for key in ("provider", "environment", "routing", "florist_id", "florist_name",
               "auto_send", "dispatch_after", "recovery_hold", "phone", "remote_id", "remote_status", "completed_on", "fill_cents", "charge_cents", "currency", "last_error")}
     return {**result, "address": json.loads(row["address"]), "state": state_for(row), "label": PROVIDERS[row["provider"]],
+            "cancellation_verified": cancellation_verified(row),
             "fully_paid": fully_paid(db, eid),
             "house_account": house_account(db, eid),
             "house_send_approved": house_send_approved(db,eid),
@@ -826,6 +876,12 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         return await run_in_threadpool(recover, pos, eid, await json_object(request))
+
+    @pos.app.post("/api/order/{eid}/wire-out/verify-cancellation")
+    async def verify_wire_cancellation(eid: int, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(verify_cancellation, pos, eid, await json_object(request), request.cookies.get(pos.COOKIE))
 
     @pos.app.post("/api/order/{eid}/wire-out/refresh")
     async def refresh_wire_out(eid: int, request: Request):
