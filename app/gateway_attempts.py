@@ -1,0 +1,128 @@
+"""Durable payment-attempt state machine; no network or ledger I/O by default.
+
+Call only from trusted server-side services with authoritative amounts and context.
+A sending attempt is never automatically submitted again, even after a crash.
+"""
+import re
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+SCHEMA = """CREATE TABLE IF NOT EXISTS gateway_payment_attempts (
+    id TEXT PRIMARY KEY, checkout_key TEXT NOT NULL,
+    provider TEXT NOT NULL, merchant TEXT NOT NULL, environment TEXT NOT NULL
+        CHECK(environment IN ('uat','production')),
+    amount_cents INTEGER NOT NULL CHECK(amount_cents > 0),
+    actor TEXT NOT NULL, context_hash TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN
+        ('pending','sending','uncertain','declined','review','approved','posted')),
+    retrieval_ref TEXT, ledger_key TEXT UNIQUE,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    CHECK(status NOT IN ('approved','posted') OR retrieval_ref IS NOT NULL),
+    CHECK((status='posted') = (ledger_key IS NOT NULL)),
+    UNIQUE(provider,merchant,environment,retrieval_ref)
+)"""
+ACTIVE_INDEX = """CREATE UNIQUE INDEX IF NOT EXISTS gateway_checkout_active
+ON gateway_payment_attempts(checkout_key) WHERE status <> 'declined'"""
+
+def initialize(db):
+    db.execute(SCHEMA)
+    db.execute(ACTIVE_INDEX)
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+@contextmanager
+def transaction(db):
+    if db.in_transaction:
+        raise ValueError("Payment operations require an idle connection.")
+    db.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+
+def get(db, attempt_id):
+    cursor = db.execute("SELECT * FROM gateway_payment_attempts WHERE id=?", (attempt_id,))
+    row = cursor.fetchone()
+    if row is None:
+        raise LookupError("Payment attempt not found.")
+    return dict(zip((col[0] for col in cursor.description), row))
+
+def prepare(db, *, checkout_key, provider, merchant, environment, amount_cents, actor, context_hash):
+    for value in (checkout_key, provider, merchant, actor):
+        if not isinstance(value, str) or not 1 <= len(value) <= 128 or not value.isprintable():
+            raise ValueError("Invalid payment context.")
+    if not isinstance(context_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", context_hash):
+        raise ValueError("Expected authoritative checkout digest.")
+    if type(amount_cents) is not int or not 0 < amount_cents <= 999999999:
+        raise ValueError("Invalid amount.")
+    if environment not in ("uat", "production"):
+        raise ValueError("Invalid environment.")
+    with transaction(db):
+        row = db.execute("SELECT id FROM gateway_payment_attempts WHERE checkout_key=? AND status <> 'declined'",
+                         (checkout_key,)).fetchone()
+        if row:
+            existing = get(db, row[0])
+            expected = (provider, merchant, environment, amount_cents, context_hash)
+            if tuple(existing[k] for k in ("provider","merchant","environment","amount_cents","context_hash")) != expected:
+                raise ValueError("Checkout changed; resolve existing payment first.")
+            return existing
+        key = uuid.uuid4().hex
+        stamp = now()
+        db.execute("""INSERT INTO gateway_payment_attempts
+            (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?,?,'pending',?,?)""",
+            (key,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,stamp,stamp))
+        return get(db,key)
+
+def claim(db, attempt_id):
+    """Only the caller receiving True may send an authorization."""
+    with transaction(db):
+        return db.execute("""UPDATE gateway_payment_attempts SET status='sending',updated_at=?
+            WHERE id=? AND status='pending'""", (now(),attempt_id)).rowcount == 1
+
+def record(db, attempt_id, *, status, retrieval_ref=None):
+    """Trusted provider adapter supplies normalized, verified evidence only.
+    No raw responses, tokens, card numbers or credentials are accepted.
+    Reconciliation must not run concurrently with a live sender.
+    """
+    if status not in ("uncertain","declined","review","approved"):
+        raise ValueError("Invalid gateway outcome.")
+    if retrieval_ref is not None and (not isinstance(retrieval_ref,str) or
+            not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",retrieval_ref)):
+        raise ValueError("Invalid retrieval reference.")
+    if status == "approved" and not retrieval_ref:
+        raise ValueError("Approved payments require a retrieval reference.")
+    with transaction(db):
+        row = get(db,attempt_id)
+        if row["status"] not in ("sending","uncertain","review"):
+            raise ValueError("Payment outcome cannot be overwritten.")
+        if row["retrieval_ref"] and retrieval_ref and row["retrieval_ref"] != retrieval_ref:
+            raise ValueError("Conflicting retrieval reference.")
+        db.execute("""UPDATE gateway_payment_attempts SET status=?, retrieval_ref=COALESCE(?,retrieval_ref),
+                   updated_at=? WHERE id=?""",(status,retrieval_ref,now(),attempt_id))
+        return get(db,attempt_id)
+
+def post(db, attempt_id, *, ledger_writer):
+    """Writer must use this same connection, never commit or perform external I/O.
+    It must validate current checkout context and return a stable ledger key.
+    """
+    with transaction(db):
+        row = get(db,attempt_id)
+        if row["status"] == "posted":
+            return row
+        if row["status"] != "approved":
+            raise ValueError("Only verified approved payments may be posted.")
+        key = ledger_writer(db,row)
+        if not isinstance(key,str) or not key or len(key)>128:
+            raise ValueError("Missing ledger reference.")
+        db.execute("UPDATE gateway_payment_attempts SET status='posted',ledger_key=?,updated_at=? WHERE id=?",
+                   (key,now(),attempt_id))
+        return get(db,attempt_id)
+
+def unresolved(db):
+    return [row[0] for row in db.execute("""SELECT id FROM gateway_payment_attempts
+        WHERE status IN ('sending','uncertain','review','approved') ORDER BY created_at""")]
