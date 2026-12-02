@@ -4,6 +4,7 @@
   const $ = id => document.getElementById(id);
   const money = value => new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(Number(value || 0));
   let context, items = [], customer = null, quote = null, routeToken = null, deliveryFeeOverride = false;
+  let automaticSchedule = true;
   let lastError = null, pendingScans = 0;
   let revision = 0, quoteTimer, frozen = null, busy = false, completed = false, workflow = null, catalogPage = 1, catalogQuery = "";
   const previous = [];
@@ -20,7 +21,19 @@
   }
   function contact(role) { return Object.fromEntries(["name","phone","address","email"].map(key => [key,$(`${role}-${key}`).value.trim()])); }
   function mode() { return document.querySelector('input[name="fulfillment"]:checked').value; }
-  function draft() { return {items:items.map(x => ({...x})), customer_id:customer?.customer_id ?? null, sender:contact("sender"), recipient:contact("recipient"), fulfillment:mode(), delivery_date:$("fulfillment-date").value, pickup_time:$("pickup-time").value, delivery_charge:$("delivery-fee").value, delivery_fee_override:mode()==="delivery" && deliveryFeeOverride, delivery_route_quote:routeToken, delivery_instructions:$("delivery-instructions").value}; }
+  function refreshDefaultSchedule() {
+    if (!automaticSchedule || !context.time_zone) return;
+    const parts = new Intl.DateTimeFormat("en-CA", {timeZone:context.time_zone, year:"numeric",
+      month:"2-digit", day:"2-digit", hour:"2-digit", minute:"2-digit", hourCycle:"h23"}).formatToParts(new Date());
+    const {year, month, day, hour, minute} = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    $("fulfillment-date").value = `${year}-${month}-${day}`;
+    $("pickup-time").value = `${hour}:${minute}`;
+  }
+  function editSchedule() { automaticSchedule = false; }
+  function draft() {
+    refreshDefaultSchedule();
+    return {items:items.map(x => ({...x})), customer_id:customer?.customer_id ?? null, sender:contact("sender"), recipient:contact("recipient"), fulfillment:mode(), delivery_date:$("fulfillment-date").value, pickup_time:$("pickup-time").value, delivery_charge:$("delivery-fee").value, delivery_fee_override:mode()==="delivery" && deliveryFeeOverride, delivery_route_quote:routeToken, delivery_instructions:$("delivery-instructions").value};
+  }
   function locked() { return busy || frozen !== null || completed; }
   function lock() {
     const disabled = locked();
@@ -123,7 +136,9 @@
     for(const role of ["sender","recipient"])for(const key of ["name","phone","address","email"])$(`${role}-${key}`).value="";
     $("customer-picked").textContent="Walk-in customer";$("clear-customer").hidden=true;$("previous-recipient-label").hidden=true;
     $("cash-given").value="";$("check-number").value="";$("card-confirmed").checked=false;$("sale-result").hidden=true;
-    document.querySelector('input[name="fulfillment"][value="pickup"]').checked=true;$("fulfillment-date").value=context.today;$("pickup-time").value=context.time;$("delivery-instructions").value="";$("delivery-fee").value=context.delivery_default;$("payment-method").value="cash";
+    document.querySelector('input[name="fulfillment"][value="pickup"]').checked=true;$("delivery-instructions").value="";$("delivery-fee").value=context.delivery_default;$("payment-method").value="cash";
+    automaticSchedule=true;
+    refreshDefaultSchedule();
     fulfillment();tender();renderItems();totals(null);lock();status("Ready for a new sale.");$("register-sku").focus();
   }
   function fulfillment() {const delivery=mode()==="delivery";$("delivery-fee-label").hidden=!delivery;$("delivery-details").hidden=!delivery;$("pickup-time-label").hidden=delivery;$("calculate-delivery").hidden=!context.delivery_routing;if(delivery)$("recipient-details").open=true;changed();}
@@ -177,6 +192,7 @@
       document.querySelectorAll('input[name="fulfillment"]').forEach(el=>el.onchange=fulfillment);
       for(const role of ["sender","recipient"])for(const key of ["name","phone","address","email"])$(`${role}-${key}`).oninput=()=>{if(role==="recipient"&&key==="address"){routeToken=null;$("delivery-status").textContent="Address changed. Calculate delivery again.";}changed();};
       for(const id of ["fulfillment-date","pickup-time","delivery-fee","delivery-instructions"])$(id).onchange=changed;
+      for(const id of ["fulfillment-date","pickup-time"])$(id).oninput=editSchedule;
       $("calculate-delivery").onclick=async()=>{const destination=contact("recipient").address;deliveryFeeOverride=false;try{const result=await api("/api/delivery/quote",{address:destination});if(destination!==contact("recipient").address)return;routeToken=result.token;if(!deliveryFeeOverride && result.charge!=null)$("delivery-fee").value=result.charge;$("delivery-status").textContent=result.warning||`Delivery fee ${money(result.charge)}`;changed();}catch(e){routeToken=null;status(e.message,true);}};
       $("payment-method").onchange=tender;$("complete-sale").onclick=checkout;
       $("clear-sale").onclick=()=>{if(!locked()&&(!items.length||confirm("Clear this unsaved sale?")))reset();};

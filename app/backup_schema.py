@@ -7,7 +7,7 @@ if __package__:
     from .payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
     from .order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from .quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
-    from .db_schema import GIFT_CARD_REDEMPTIONS_SCHEMA
+    from .db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
 else:
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
@@ -15,11 +15,12 @@ else:
     from payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
     from order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
-    from db_schema import GIFT_CARD_REDEMPTIONS_SCHEMA
+    from db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
 
 OPTIONAL = {
     "quick_ticket_entries": QUICK_TICKET_SCHEMA,
     "gift_card_redemptions": GIFT_CARD_REDEMPTIONS_SCHEMA,
+    "gift_card_issues": GIFT_CARD_ISSUES_SCHEMA,
     "customer_merge_history": CUSTOMER_MERGE_SCHEMA,
     "customer_contact_versions": CUSTOMER_CONTACT_SCHEMA,
     "vendors": VENDORS_SCHEMA,

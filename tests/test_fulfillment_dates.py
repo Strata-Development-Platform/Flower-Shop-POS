@@ -82,3 +82,38 @@ class FulfillmentDateTest(unittest.TestCase):
         self.pos.post(self.owner, f'/api/order/{eid}/draft', {'is_draft': False}, 400)
         self.pos.post(self.owner, f'/api/order/{eid}/correct', {'field': 'delivery_date', 'value': '2026-11-25'})
         self.pos.post(self.owner, f'/api/order/{eid}/draft', {'is_draft': False})
+
+    def test_standing_orders_preserve_the_calendar_day_through_short_months(self):
+        root = '/api/standing-orders'
+        for frequency, dates in (
+            ('monthly', ('2027-01-31', '2027-02-28', '2027-03-31')),
+            ('quarterly', ('2027-01-31', '2027-04-30', '2027-07-31')),
+            ('yearly', ('2028-02-29', '2029-02-28', '2030-02-28', '2031-02-28', '2032-02-29')),
+            ('weekly', ('2027-01-31', '2027-02-07', '2027-02-14')),
+        ):
+            with self.subTest(frequency=frequency):
+                sid = self.pos.post(self.owner, root, {'customer_name': 'Standing buyer',
+                    'description': 'Flowers', 'price': '10', 'frequency': frequency, 'next_date': dates[0]})['id']
+                for day, next_day in zip(dates, dates[1:]):
+                    result = self.pos.post(self.owner, f'{root}/{sid}/generate', {'next_date': day})
+                    self.assertEqual(result['next_date'], next_day)
+                    eid = result['order']['entity_id']
+                    self.assertEqual(self.pos.get(self.owner, f'/api/order/{eid}')['fulfillment_date'], day)
+                    self.pos.post(self.owner, f'{root}/{sid}', {'description': 'Roses', 'next_date': next_day})
+                    self.pos.post(self.owner, f'{root}/{sid}/generate', {'next_date': day}, 409)
+
+    def test_standing_orders_reject_invalid_dates_and_allow_a_new_anchor(self):
+        root = '/api/standing-orders'
+        data = {'customer_name': 'Standing buyer', 'description': 'Flowers', 'price': '10',
+                'frequency': 'monthly', 'next_date': '2027-01-31'}
+        for invalid in ('2027-02-30', 'tomorrow', None, '2027-01-31T15:00:00'):
+            self.pos.post(self.owner, root, {**data, 'next_date': invalid}, 400)
+        self.assertEqual(self.pos.get(self.owner, root)['rows'], [])
+        sid = self.pos.post(self.owner, root, data)['id']
+        self.pos.post(self.owner, f'{root}/{sid}/generate', {'next_date': data['next_date']})
+        self.pos.post(self.owner, f'{root}/{sid}', {'next_date': 'tomorrow'}, 400)
+        self.pos.post(self.owner, f'{root}/{sid}', {'frequency': 'daily'}, 400)
+        self.assertEqual(self.pos.get(self.owner, root)['rows'][0]['next_date'], '2027-02-28')
+        self.pos.post(self.owner, f'{root}/{sid}', {'next_date': '2027-02-15'})
+        result = self.pos.post(self.owner, f'{root}/{sid}/generate', {'next_date': '2027-02-15'})
+        self.assertEqual(result['next_date'], '2027-03-15')
