@@ -44,8 +44,8 @@ CATEGORIES = {
                  "shop_print_logo proposal_templates".split()),
     "galleries": ("Galleries and images", "Gallery descriptions, ordering and image files.",
                   "galleries gallery_images".split()),
-    "reference": ("Pages and reference content", "CMS pages, campaigns, feedback and reporting categories.",
-                   "cms_pages email_campaigns feedback_messages reporting_categories".split()),
+    "reference": ("Website and reference content", "Website drafts, published pages and photos, campaigns, feedback and reporting categories.",
+                   "cms_pages email_campaigns feedback_messages reporting_categories storefront_photos storefront".split()),
 }
 LABELS = {key: (label, description) for key, (label, description, _) in CATEGORIES.items()}
 BRANDING_KEYS = set(shop_branding.SETTINGS) | {
@@ -452,7 +452,7 @@ def restore(db, archive, manifest, categories, audit, actor):
             table = table_name(entry)
             if table == "staff_accounts":
                 continue
-            if table == "fsn_tokens" and entry not in section:
+            if table in {"fsn_tokens", "storefront", "storefront_photos"} and entry not in section:
                 continue
             if not table_columns(db, table) and entry in section and table in backup_schema.OPTIONAL:
                 db.execute(backup_schema.OPTIONAL[table])

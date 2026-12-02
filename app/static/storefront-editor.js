@@ -1,0 +1,317 @@
+"use strict";
+
+async function bindStorefrontSettings(panel) {
+  const endpoint = "/api/admin/storefront";
+  const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products & collections"],
+    ["content", "Pages & policies"], ["publishing", "Publish"]];
+  let current = "shop", model, draft, dirty = false, busy = false;
+  let search = "", catalogPage = 1, lookupVersion = 0;
+  const titles = {
+    locations: "Location", areas: "Delivery area", collections: "Collection", products: "Product",
+    pages: "Page", sizes: "Size", redirects: "Old link",
+  };
+  const help = "Save a draft to update the preview. Publish when you are ready to update the live website.";
+  panel.innerHTML = `
+    <section class="website-editor">
+      <div class="bar"><h3>Website</h3><span class="sub" data-live-label></span></div>
+      <div class="bar" aria-label="Website settings">${tabs.map(([key,label]) =>
+        `<button type="button" class="secondary" data-website-tab="${key}">${label}</button>`).join("")}</div>
+      <div data-website-fields></div>
+      <div class="bar">
+        <button type="button" data-website-save disabled>Save draft</button>
+        <a data-website-preview href="${endpoint}/preview/" target="_blank" rel="noopener">Preview saved draft</a>
+      </div>
+      <p role="status" aria-live="polite"></p>
+    </section>`;
+  const fields = panel.querySelector("[data-website-fields]");
+  const status = panel.querySelector('[role="status"]');
+  const save = panel.querySelector("[data-website-save]");
+
+  function updateActions() {
+    panel.querySelector("[data-live-label]").textContent = model?.has_published ? "Published" : "Unpublished";
+    save.disabled = busy || !model || !dirty;
+    const publish = panel.querySelector("[data-website-publish]");
+    if (publish) publish.disabled = busy || dirty;
+    const unpublish = panel.querySelector("[data-website-unpublish]");
+    if (unpublish) unpublish.disabled = busy || dirty || !model.has_published;
+    const hint = panel.querySelector("[data-save-hint]");
+    if (hint) hint.hidden = !dirty;
+  }
+
+  function changed() {
+    dirty = true;
+    status.textContent = "Unsaved changes";
+    updateActions();
+  }
+
+  function field(path, label, {area = false, type = "text", list = "", placeholder = "", options} = {}) {
+    const data = get(path), attr = `data-website-value="${esc(path)}"`;
+    if (type === "checkbox")
+      return `<label><input type="checkbox" ${attr} ${data ? "checked" : ""}> ${label}</label>`;
+    if (options) return `<label>${label}<select ${attr}>${options.map(([key, text]) =>
+      `<option value="${esc(key)}"${key === data ? " selected" : ""}>${esc(text)}</option>`).join("")}</select></label>`;
+    if (area) return `<label>${label}<textarea rows="4" ${attr}>${esc(data)}</textarea></label>`;
+    return `<label>${label}<input ${attr} type="${type}" value="${esc(data)}"${list ? ` list="${list}"` : ""}${placeholder ? ` placeholder="${esc(placeholder)}"` : ""}${type === "number" ? ' min="0" step="0.01"' : ""}></label>`;
+  }
+
+  function get(path) {
+    return path.split(".").reduce((object, key) => object?.[key], draft);
+  }
+
+  function set(path, value) {
+    const keys = path.split("."), key = keys.pop();
+    const parent = keys.length ? get(keys.join(".")) : draft;
+    parent[key] = value;
+  }
+
+  function textFields(root, rows) {
+    return `<div class="cols">${rows.map(([key, label, options]) => field(`${root}.${key}`, label, options)).join("")}</div>`;
+  }
+
+  function searchPreview(root, noun) {
+    return `<details><summary>Google and sharing preview</summary>
+      <p class="sub">We fill these in from the ${noun}. Change them only if you want different wording in search results or shared links.</p>
+      ${textFields(root, [["seo_title", "Search title"], ["seo_description", "Search description", {area:true}]])}
+      ${root === "shop" ? "" : field(`${root}.slug`, "Page link ending", {placeholder:"Automatically generated"})}</details>`;
+  }
+
+  function photoFields(root) {
+    const name = get(`${root}.photo`);
+    return `<div class="bar">${name ? `<img class="website-thumb" src="${endpoint}/photos/${encodeURIComponent(name)}" alt="">
+      <button type="button" class="secondary" data-clear-web-photo="${root}">Remove photo</button>` : ""}
+      <label>${name ? "Replace photo" : "Upload a photo"} <input type="file" accept="image/jpeg,image/png,image/webp"
+        data-web-photo="${root}"></label></div>
+      ${name ? field(`${root}.photo_alt`, "Describe the photo for visitors who cannot see it") : ""}`;
+  }
+
+  function rowList(path, kind, render, empty) {
+    const values = get(path) || [];
+    return `${!values.length && empty ? `<p class="sub">${empty}</p>` : ""}${values.map((row, i) => {
+      const key = `${path}.${i}`;
+      const title = row.title || row.name || (kind === "products" ? model.catalog[i]?.name || row.sku : row.old) || `${titles[kind]} ${i + 1}`;
+      if (kind === "sizes") return `<div class="bar">${field(`${key}.name`, "Size name")}${field(`${key}.price`, "Price", {type:"number"})}
+        <button type="button" class="secondary" data-web-delete="${key}">Remove size</button></div>`;
+      return `<details class="website-item"${values.length === 1 ? " open" : ""} data-website-item="${esc(key)}">
+        <summary>${esc(title)}${kind === "products" && row.listed === false ? " · Hidden" : ""}</summary>
+        ${render(key, row, i)}
+        <button type="button" class="secondary" data-web-delete="${key}">Remove ${titles[kind].toLowerCase()} from website</button></details>`;
+    }).join("")}${kind === "products" ? "" : `<button type="button" class="secondary" data-web-add="${path}">Add ${titles[kind].toLowerCase()}</button>`}`;
+  }
+
+  function showShop() {
+    return `<h4>Shop details</h4>${textFields("shop", [
+      ["name", "Shop name"], ["phone", "Public phone"], ["email", "Public email", {type:"email"}],
+      ["headline", "Homepage headline"], ["intro", "Homepage welcome message", {area:true}],
+      ["announcement", "Announcement or holiday notice"], ["order_url", "Online ordering link (optional)", {type:"url"}],
+    ])}${photoFields("shop")}
+      <details><summary>Social links</summary>${textFields("shop", [["instagram", "Instagram", {type:"url"}],
+        ["facebook", "Facebook", {type:"url"}], ["pinterest", "Pinterest", {type:"url"}]])}</details>
+      ${searchPreview("shop", "shop details")}`;
+  }
+
+  function showDelivery() {
+    return `<h4>Locations</h4>${rowList("locations", "locations", root =>
+      textFields(root, [["name", "Location name"], ["phone", "Phone"], ["address", "Street address"],
+        ["city", "City"], ["region", "State"], ["zip", "ZIP code"], ["hours", "Regular hours", {area:true}],
+        ["special_hours", "Holiday and special hours", {area:true}], ["directions_url", "Directions link (optional)", {type:"url"}],
+        ["description", "What visitors should know", {area:true}]]) + searchPreview(root, "location"),
+      "Add each storefront or pickup location with its own hours and contact details.")}
+      <h4>Delivery areas</h4>${field("shop.delivery", "Delivery instructions and policy", {area:true})}
+      ${rowList("areas", "areas", root => textFields(root, [["name", "Town or neighborhood"], ["region", "State"],
+        ["zips", "ZIP codes served"], ["description", "Delivery details for this area", {area:true}]]) + searchPreview(root, "delivery area"),
+        "Add the communities you deliver to. Include specific local details for each area.")}`;
+  }
+
+  function showCatalog() {
+    return `<h4>Products</h4>
+      <p class="sub">Product names and base prices come from the POS catalog. Edit the POS product to change its base price, then publish again.</p>
+      <form class="bar" data-web-search><label>Find a POS product <input type="search" value="${esc(search)}"></label>
+        <button type="submit" class="secondary">Search catalog</button></form><div data-web-results></div>
+      <datalist id="website-collection-names">${draft.collections.map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
+      ${rowList("products", "products", (root, row, i) => {
+        const item = model.catalog[i];
+        return `<p class="sub">${item ? `${esc(item.name)} · ${esc(item.sku || "")} · ${item.price === null ? "Call for price" :
+          esc(new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(item.price / 100))}`
+          : row.catalogName ? esc(row.catalogName) : "This item may have been removed from the POS catalog."}</p>
+          ${textFields(root, [["title", "Website name (optional)"], ["subtitle", "Short caption"],
+            ["description", "Product description", {area:true}], ["collection", "Collection", {list:"website-collection-names"}],
+            ["availability", "Availability", {options:[["call","Call for availability"], ["available","Available"], ["sold-out","Sold out"]]}],
+            ["order_url", "Product ordering link (optional)", {type:"url"}]])}
+          <div class="bar">${field(`${root}.listed`, "Show on the website", {type:"checkbox"})}
+          ${field(`${root}.featured`, "Feature on the homepage", {type:"checkbox"})}</div>
+          ${photoFields(root)}
+          <details><summary>Sizes and prices</summary>${rowList(`${root}.sizes`, "sizes")}</details>${searchPreview(root, "product details")}`;
+      }, "Search your catalog to add the products you want to show online.")}
+      <h4>Collections</h4>${rowList("collections", "collections", root => textFields(root,
+        [["name", "Collection name"], ["description", "Collection description", {area:true}]]) + searchPreview(root, "collection"),
+        "Set up collections for occasions, seasons, plants, or sympathy flowers. Products without a website collection use their POS category.")}`;
+  }
+
+  function showPages() {
+    return `<h4>Pages</h4>${field("shop.about", "About the shop", {area:true})}
+      ${rowList("pages", "pages", root => textFields(root, [
+        ["title", "Page title"], ["description", "Page text", {area:true}], ["link_url", "Button link (optional)", {type:"url"}],
+        ["link_label", "Button label (optional)"],
+      ]) + photoFields(root) + searchPreview(root, "page text"), "Add pages for weddings, your team, or other shop services.")}
+      <h4>Policies</h4>${textFields("shop", [["substitutions", "Substitutions", {area:true}],
+        ["returns", "Returns and satisfaction guarantee", {area:true}], ["privacy", "Privacy", {area:true}]])}`;
+  }
+
+  function showPublish() {
+    return `<h4>Publish your website</h4>
+      ${field("shop.website_url", "Public website address", {type:"url", placeholder:"https://www.yourflowershop.com"})}
+      <p class="sub">Use the address customers will visit. We create page links, search descriptions, and a sitemap automatically.</p>
+      <p class="sub" data-save-hint hidden>Save your changes before publishing.</p>
+      <div class="bar"><button type="button" data-website-publish>Publish saved draft</button>
+        ${model.has_published ? `<a href="${endpoint}/download">Download published website</a>` : ""}
+        ${model.has_published && model.live_enabled ? '<a href="/shop/" target="_blank" rel="noopener">View published website</a>' : ""}
+        <button type="button" class="secondary" data-website-unpublish>Unpublish</button></div>
+      ${model.has_published ? `<p class="sub">Last published ${esc(dateTimeLabel(model.published_at, true))}.</p>` : ""}
+      ${model.has_published && !model.live_enabled ? '<p class="sub">Use the download to update your separately hosted website.</p>' : ""}
+      <details><summary>Keep links from a previous website</summary><p class="sub">Ask your website host for help with old page links. Enter the old path and its new page path.</p>
+      ${rowList("redirects", "redirects", root => textFields(root, [["old", "Old page path", {placeholder:"/old-arrangement.html"}],
+        ["new", "New page path", {placeholder:"/products/new-arrangement/"}]]))}</details>`;
+  }
+
+  function draw(focusPath) {
+    const openRows = new Set([...fields.querySelectorAll("[data-website-item][open]")].map(el => el.dataset.websiteItem));
+    panel.querySelectorAll("[data-website-tab]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.websiteTab === current)));
+    fields.innerHTML = ({shop:showShop, delivery:showDelivery, catalog:showCatalog, content:showPages, publishing:showPublish})[current]();
+    for (const item of fields.querySelectorAll("[data-website-item]")) {
+      if (openRows.has(item.dataset.websiteItem) || item.dataset.websiteItem === focusPath) item.open = true;
+    }
+    if (current === "catalog") lookupCatalog();
+    updateActions();
+  }
+
+  async function lookupCatalog() {
+    const target = fields.querySelector("[data-web-results]");
+    if (!target) return;
+    const version = ++lookupVersion;
+    target.textContent = "Finding products…";
+    try {
+      const data = await jget("/api/catalog?" + new URLSearchParams({q:search, page:catalogPage}));
+      if (version !== lookupVersion || !target.isConnected) return;
+      target.innerHTML = data.rows.map((product, index) => {
+        const found = draft.products.some(row => row.sku === (product.sku || "") && row.fn_id === (product.fn_id || ""));
+        return `<div class="bar"><span>${esc(product.name || product.sku)}${product.sku ? ` · ${esc(product.sku)}` : ""}</span>
+          <button type="button" class="secondary" data-catalog-choice="${index}" ${found || !(product.sku || product.fn_id) ? "disabled" : ""}>${found ? "Added" : "Add"}</button></div>`;
+      }).join("") || '<p>No products found.</p>';
+      if (data.total > data.pageSize) target.insertAdjacentHTML("beforeend", `<div class="bar">
+        <button type="button" class="secondary" data-web-page="${data.page - 1}" ${data.page === 1 ? "disabled" : ""}>Previous</button>
+        <button type="button" class="secondary" data-web-page="${data.page + 1}" ${data.page * data.pageSize >= data.total ? "disabled" : ""}>Next</button></div>`);
+      target.querySelectorAll("[data-catalog-choice]").forEach(button => {
+        button.onclick = () => {
+          const product = data.rows[Number(button.dataset.catalogChoice)];
+          draft.products.push({sku:product.sku || "", fn_id:product.fn_id || "", catalogName:product.name,
+            listed:true, featured:false, availability:"call", sizes:[]});
+          changed();
+          draw(`products.${draft.products.length - 1}`);
+        };
+      });
+    } catch (error) {
+      if (target.isConnected) target.textContent = error.message;
+    }
+  }
+
+  async function commit(action) {
+    if (busy || !model) return;
+    busy = true;
+    updateActions();
+    const snapshot = JSON.stringify(draft);
+    try {
+      const next = action === "save"
+        ? await jpost(endpoint, {revision:model.revision, draft}, "PUT")
+        : await jpost(`${endpoint}/${action}`, {revision:model.revision});
+      model = next;
+      if (JSON.stringify(draft) === snapshot) {
+        draft = next.draft;
+        dirty = false;
+        draw();
+      }
+      status.textContent = dirty ? "Saved. You have more unsaved changes." :
+        ({save:"Draft saved. Preview it before publishing.", publish:"Website published.", unpublish:"Website unpublished."})[action];
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      busy = false;
+      updateActions();
+    }
+  }
+
+  fields.oninput = event => {
+    const path = event.target.dataset.websiteValue;
+    if (!path) return;
+    set(path, event.target.type === "checkbox" ? event.target.checked : event.target.value);
+    changed();
+  };
+  fields.onchange = async event => {
+    const path = event.target.dataset.webPhoto;
+    if (!path || !event.target.files[0]) return;
+    const file = event.target.files[0];
+    event.target.disabled = true;
+    const target = get(path);
+    status.textContent = "Uploading photo…";
+    try {
+      const response = await fetch(endpoint + "/photos", {method:"POST", body:file, headers:staffLocationHeaders()});
+      const result = await response.json();
+      if (!response.ok || !result.photo) throw new Error(result.error || result.detail || "The photo could not be uploaded.");
+      if (get(path) !== target) return;
+      target.photo = result.photo;
+      changed();
+      draw(path);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      event.target.disabled = false;
+    }
+  };
+  fields.onsubmit = event => {
+    if (!event.target.matches("[data-web-search]")) return;
+    event.preventDefault();
+    search = event.target.querySelector("input").value.trim();
+    catalogPage = 1;
+    lookupCatalog();
+  };
+  fields.onclick = event => {
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    const {webAdd, webDelete, clearWebPhoto, webPage} = button.dataset;
+    if (webPage !== undefined) { catalogPage = Number(webPage); lookupCatalog(); return; }
+    if (webAdd) {
+      if (!get(webAdd)) set(webAdd, []);
+      get(webAdd).push({});
+      changed(); draw(`${webAdd}.${get(webAdd).length - 1}`);
+    } else if (webDelete) {
+      const pieces = webDelete.split(".");
+      const index = Number(pieces.pop()), key = pieces.join(".");
+      get(key).splice(index, 1);
+      if (key === "products") model.catalog.splice(index, 1);
+      changed(); draw();
+    } else if (clearWebPhoto) {
+      set(`${clearWebPhoto}.photo`, "");
+      changed(); draw(clearWebPhoto);
+    } else if (button.matches("[data-website-publish]")) {
+      commit("publish");
+    } else if (button.matches("[data-website-unpublish]") && confirm("Unpublish the live website from the POS?")) {
+      commit("unpublish");
+    }
+  };
+
+  for (const button of panel.querySelectorAll("[data-website-tab]")) button.onclick = () => {
+    if (!model) return;
+    current = button.dataset.websiteTab;
+    draw();
+  };
+  save.onclick = () => commit("save");
+
+  try {
+    model = await jget(endpoint);
+    draft = model.draft;
+    draw();
+    status.textContent = help;
+  } catch (error) {
+    status.textContent = error.message;
+  }
+  updateActions();
+}

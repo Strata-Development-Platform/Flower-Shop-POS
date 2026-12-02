@@ -1,0 +1,485 @@
+"""Publish a florist's website from an explicitly selected set of POS data."""
+import base64
+from contextlib import closing
+import hashlib
+from io import BytesIO
+import json
+import os
+import re
+import sqlite3
+import unicodedata
+from urllib.parse import urlsplit
+from zipfile import ZIP_DEFLATED, ZipFile
+
+from fastapi import Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.concurrency import run_in_threadpool
+
+if __package__:
+    from . import financials, proposal_images, staff, storefront_pages
+    from .request_payloads import bounded_body, json_object
+else:
+    import financials, proposal_images, staff, storefront_pages
+    from request_payloads import bounded_body, json_object
+
+
+STATE_SCHEMA = """CREATE TABLE IF NOT EXISTS storefront (
+    id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL,
+    draft TEXT NOT NULL, published TEXT, published_at TEXT)"""
+PHOTO_SCHEMA = """CREATE TABLE IF NOT EXISTS storefront_photos (
+    name TEXT PRIMARY KEY, mime TEXT NOT NULL, data BLOB NOT NULL,
+    created_at TEXT NOT NULL)"""
+PHOTO = re.compile(r"[a-f0-9]{32}\.(?:jpg|png|webp)")
+EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
+SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+PATH = re.compile(r"/[a-zA-Z0-9_-]+(?:[./][a-zA-Z0-9_-]+)*/?")
+AVAILABILITY = {"call": "Call for availability", "available": "Available", "sold-out": "Sold out"}
+MAX_DOCUMENT = 1024 * 1024
+MAX_PHOTOS = 80 * 1024 * 1024
+
+SHOP_FIELDS = {
+    "name": 100, "headline": 120, "intro": 2000, "announcement": 200, "phone": 40, "email": 254,
+    "about": 7000, "delivery": 7000, "substitutions": 7000, "returns": 7000, "privacy": 7000,
+    "seo_title": 120, "seo_description": 300, "photo_alt": 220,
+}
+ENTRY_FIELDS = {
+    "locations": {"name": 100, "address": 200, "city": 100, "region": 80, "zip": 16, "phone": 40,
+                  "hours": 600, "special_hours": 600, "description": 3000},
+    "areas": {"name": 100, "region": 80, "zips": 250, "description": 4000},
+    "collections": {"name": 100, "description": 4000},
+    "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
+    "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "subtitle": 120},
+}
+LIMITS = {"locations": 20, "areas": 80, "collections": 40, "pages": 40, "products": 400, "redirects": 100}
+
+
+def migrate(db):
+    db.execute(STATE_SCHEMA)
+    db.execute(PHOTO_SCHEMA)
+
+
+def clean_text(source, key, limit):
+    value = source.get(key, "")
+    if not isinstance(value, str) or len(value) > limit or "\0" in value:
+        raise ValueError(f"Check {key.replace('_', ' ')}. Use up to {limit} characters.")
+    return value.strip()
+
+
+def https_url(source, key, *, website=False):
+    value = clean_text(source, key, 1500)
+    if not value:
+        return ""
+    # urlsplit strips certain controls before parsing. Reject them in the input.
+    if not value.isascii() or any(character.isspace() or ord(character) < 32 for character in value) or "\\" in value:
+        raise ValueError(f"Enter a valid HTTPS address for {key.replace('_', ' ')}.")
+    try:
+        url = urlsplit(value)
+        valid = (url.scheme == "https" and url.hostname and "." in url.hostname and not url.username
+                 and not url.password and url.port in (None, 443)
+                 and (not website or (not url.query and not url.fragment
+                                      and (url.path in ("", "/") or PATH.fullmatch(url.path)))))
+    except ValueError:
+        valid = False
+    if not valid:
+        raise ValueError(f"Enter a valid HTTPS address for {key.replace('_', ' ')}.")
+    return value.rstrip("/") if website else value
+
+
+def slugify(value):
+    ascii_value = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", ascii_value.lower()).strip("-")[:72].rstrip("-")
+
+
+def unique_slug(source, name, used, fallback):
+    supplied = clean_text(source, "slug", 90)
+    if supplied and not SLUG.fullmatch(supplied):
+        raise ValueError(f"Use lowercase words separated by hyphens for the page link for {name}.")
+    if supplied and supplied in used:
+        raise ValueError(f"The page link for {name} is already in use.")
+    root = supplied or slugify(name) or fallback
+    result = root
+    count = 2
+    while result in used:
+        result = f"{root}-{count}"
+        count += 1
+    used.add(result)
+    return result
+
+
+def photo(source):
+    name = clean_text(source, "photo", 40)
+    if name and not PHOTO.fullmatch(name):
+        raise ValueError("Choose an uploaded website photo.")
+    return name
+
+
+def rows(source, key, limit):
+    items = source.get(key, [])
+    if not isinstance(items, list) or len(items) > limit or any(not isinstance(item, dict) for item in items):
+        raise ValueError(f"Use up to {limit} entries in {key}.")
+    return items
+
+
+def catalog_product(db, source):
+    fn_id, sku = (clean_text(source, field, 240) for field in ("fn_id", "sku"))
+    if fn_id:
+        result = db.execute("SELECT fn_id,sku,name,price,category FROM catalog WHERE fn_id=? LIMIT 2", (fn_id,)).fetchall()
+        if len(result) == 1:
+            return result[0]
+    if not sku:
+        return None
+    return db.execute("""SELECT fn_id,sku,name,price,category FROM catalog
+        WHERE sku=? AND coalesce(fn_id,'')=?""", (sku, fn_id)).fetchone()
+
+
+def normalize(db, data):
+    source = data.get("shop", {})
+    if not isinstance(source, dict):
+        raise ValueError("Enter the shop information.")
+    shop = {key: clean_text(source, key, limit) for key, limit in SHOP_FIELDS.items()}
+    for key in ("website_url", "order_url", "instagram", "facebook", "pinterest"):
+        shop[key] = https_url(source, key, website=(key == "website_url"))
+    shop["photo"] = photo(source)
+    result = {"shop": shop}
+    for section, fields in ENTRY_FIELDS.items():
+        result[section] = []
+        used = set()
+        selected = set()
+        for item in rows(data, section, LIMITS[section]):
+            entry = {key: clean_text(item, key, limit) for key, limit in fields.items()}
+            entry.update(seo_title=clean_text(item, "seo_title", 120),
+                         seo_description=clean_text(item, "seo_description", 300))
+            if section == "products":
+                sku, fn_id = (clean_text(item, key, 240) for key in ("sku", "fn_id"))
+                if not (sku or fn_id) or (sku, fn_id) in selected:
+                    raise ValueError("Choose each product from the POS catalog once.")
+                selected.add((sku, fn_id))
+                entry.update(sku=sku, fn_id=fn_id)
+                choice = catalog_product(db, item)
+                name = entry["title"] or (choice["name"] if choice else None) or sku or "Product"
+                availability = clean_text(item, "availability", 20) or "call"
+                if availability not in AVAILABILITY:
+                    raise ValueError(f"Choose an availability for {name}.")
+                for flag in ("listed", "featured"):
+                    value = item.get(flag, flag == "listed")
+                    if type(value) is not bool:
+                        raise ValueError(f"Check the website display settings for {name}.")
+                    entry[flag] = value
+                entry.update(availability=availability, order_url=https_url(item, "order_url"))
+                entry["sizes"] = []
+                for size in rows(item, "sizes", 12):
+                    label = clean_text(size, "name", 80)
+                    cents = financials.cents(clean_text(size, "price", 20))
+                    if not label or cents is None or not 0 <= cents <= 100_000_000:
+                        raise ValueError(f"Enter a name and valid price for each size of {name}.")
+                    entry["sizes"].append({"name": label, "price": f"{cents // 100}.{cents % 100:02d}"})
+            else:
+                name = entry.get("name") or entry.get("title")
+                if not name:
+                    raise ValueError(f"Enter a name for each entry in {section}.")
+                if section == "collections":
+                    if name.casefold() in selected:
+                        raise ValueError(f"Use a different name for the collection {name}.")
+                    selected.add(name.casefold())
+                if section == "pages":
+                    entry["link_url"] = https_url(item, "link_url")
+                if section == "locations":
+                    entry["directions_url"] = https_url(item, "directions_url")
+            if "photo_alt" in fields:
+                entry["photo"] = photo(item)
+            entry["slug"] = unique_slug(item, name, used, section.rstrip("s"))
+            result[section].append(entry)
+    result["redirects"] = []
+    seen = set()
+    for row in rows(data, "redirects", LIMITS["redirects"]):
+        old = clean_text(row, "old", 200)
+        new = clean_text(row, "new", 200)
+        if not PATH.fullmatch(old) or not (new == "/" or PATH.fullmatch(new)) or old in seen:
+            raise ValueError("Enter two different website paths beginning with / for each old link. Use each old link once.")
+        seen.add(old)
+        result["redirects"].append({"old": old, "new": new})
+    images = photo_names(result)
+    if images:
+        found = db.execute(f"SELECT count(*) FROM storefront_photos WHERE name IN ({','.join('?' for _ in images)})",
+                           tuple(images)).fetchone()[0]
+        if found != len(images):
+            raise ValueError("A website photo is missing. Upload it again or remove it from the draft.")
+    return result
+
+
+def photo_names(data):
+    return {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"]) if entry.get("photo")}
+
+
+def serialized(data):
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def state(db, pos):
+    row = db.execute("SELECT * FROM storefront WHERE id=1").fetchone()
+    if row:
+        return row["revision"], json.loads(row["draft"]), row["published"], row["published_at"]
+    return 0, normalize(db, {"shop": {"name": pos.read_settings(db).get("shop_name") or ""}}), None, None
+
+
+def catalog_labels(db, draft):
+    labels = []
+    for item in draft["products"]:
+        row = catalog_product(db, item)
+        labels.append(None if row is None else {"name": row["name"], "price": financials.cents(row["price"]), "sku": row["sku"]})
+    return labels
+
+
+def snapshot(db, draft, *, publish=False):
+    shop = draft["shop"]
+    if publish and (not shop["name"] or not shop["website_url"]):
+        raise ValueError("Add the shop name and public website address before publishing.")
+    if publish and not (shop["phone"] or shop["email"] or shop["order_url"]):
+        raise ValueError("Add a public phone number, email address, or online ordering link before publishing.")
+    result = {**draft, "shop": {**shop, "name": shop["name"] or "Flower shop preview"}, "products": []}
+    seen = set()
+    for item in draft["products"]:
+        if not item["listed"]:
+            continue
+        row = catalog_product(db, item)
+        if row is None:
+            if publish:
+                raise ValueError(f"The catalog item {item['sku'] or item['title']} is missing. Hide it or select a replacement.")
+            continue
+        identity = (row["sku"], row["fn_id"])
+        if identity in seen:
+            raise ValueError("A POS product is listed twice. Remove the duplicate before publishing.")
+        seen.add(identity)
+        cents = financials.cents(row["price"])
+        if cents is None or not 0 <= cents <= 100_000_000:
+            cents = None
+        public = {key: value for key, value in item.items() if key not in {"fn_id", "sku", "listed"}}
+        result["products"].append({**public, "sku": row["sku"] or "",
+            "title": item["title"] or row["name"] or row["sku"] or "Arrangement", "price_cents": cents,
+            "collection": item["collection"] or (row["category"] or "")})
+    known = {row["name"].casefold() for row in result["collections"]}
+    used = {row["slug"] for row in result["collections"]}
+    result["collections"] = list(result["collections"])
+    for item in result["products"]:
+        name = item["collection"]
+        if name and name.casefold() not in known:
+            known.add(name.casefold())
+            result["collections"].append({"name": name, "slug": unique_slug({}, name, used, "collection"),
+                                          "description": "", "seo_title": "", "seo_description": ""})
+    if publish:
+        paths = storefront_pages.routes(result)
+        for redirect in result["redirects"]:
+            old = redirect["old"]
+            if (old.rstrip("/") + "/" in paths or old in {"", "/", "/robots.txt", "/sitemap.xml", "/storefront.json"}
+                    or old.startswith("/assets/") or redirect["new"] not in paths):
+                raise ValueError(f"Check the old link {old}. Use an unused path and an existing website page as its destination.")
+    return result
+
+
+def model(db, pos):
+    revision, draft, published, published_at = state(db, pos)
+    return {"revision": revision, "draft": draft, "published_at": published_at, "has_published": bool(published),
+            "catalog": catalog_labels(db, draft), "live_enabled": live_enabled()}
+
+
+class OutdatedDraft(ValueError):
+    pass
+
+
+def save(pos, body, *, publish=False, unpublish=False):
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        revision, draft, published, published_at = state(db, pos)
+        if type(body.get("revision")) is not int or body["revision"] != revision:
+            raise OutdatedDraft("Someone changed this website. Reload Website settings before saving again.")
+        if publish:
+            published = serialized(snapshot(db, draft, publish=True))
+            published_at = pos.now_iso()
+        elif unpublish:
+            published = published_at = None
+        else:
+            if not isinstance(body.get("draft"), dict):
+                raise ValueError("Send the website draft.")
+            draft = normalize(db, body["draft"])
+        db.execute("""INSERT INTO storefront VALUES (1,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,draft=excluded.draft,
+            published=excluded.published,published_at=excluded.published_at""",
+                   (revision + 1, serialized(draft), published, published_at))
+        operation = "publish" if publish else "unpublish" if unpublish else "save draft"
+        pos.audit(db, "storefront", 1, operation, revision, revision + 1)
+        return model(db, pos)
+
+
+def upload(pos, payload):
+    mime, data = proposal_images.clean_image(base64.b64encode(payload).decode("ascii"))
+    name = f"{hashlib.sha256(data).hexdigest()[:32]}.{EXTENSIONS[mime]}"
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM storefront_photos WHERE name=?", (name,)).fetchone():
+            return {"photo": name}
+        _, draft, published, _ = state(db, pos)
+        in_use = photo_names(draft) | (photo_names(json.loads(published)) if published else set())
+        db.executemany("DELETE FROM storefront_photos WHERE name=? AND created_at<datetime('now','-1 day')",
+                       [(row[0],) for row in db.execute("SELECT name FROM storefront_photos") if row[0] not in in_use])
+        stored = db.execute("SELECT coalesce(sum(length(data)),0) FROM storefront_photos").fetchone()[0]
+        if stored + len(data) > MAX_PHOTOS:
+            raise ValueError("Website photo storage is full. Remove unused photos or choose smaller images.")
+        db.execute("INSERT INTO storefront_photos VALUES (?,?,?,datetime('now'))", (name, mime, data))
+    return {"photo": name}
+
+
+def live_enabled():
+    return os.environ.get("POS_STOREFRONT_PUBLIC") == "1"
+
+
+def photo_response(db, name):
+    if not PHOTO.fullmatch(name):
+        return Response(status_code=404)
+    found = db.execute("SELECT mime,data FROM storefront_photos WHERE name=?", (name,)).fetchone()
+    if not found or found["mime"] not in EXTENSIONS:
+        return Response(status_code=404)
+    return Response(found["data"], media_type=found["mime"])
+
+
+def file_response(pos, route, *, draft=False):
+    with closing(pos.get_db()) as db, db:
+        db.execute("BEGIN")
+        _, edited, published, _ = state(db, pos)
+        if draft:
+            data = snapshot(db, edited)
+        elif published:
+            data = json.loads(published)
+        else:
+            return Response(status_code=404)
+        if route.startswith("/assets/") and PHOTO.fullmatch(route.rsplit("/", 1)[-1]):
+            name = route.removeprefix("/assets/")
+            if name not in photo_names(data):
+                return Response(status_code=404)
+            response = photo_response(db, name)
+        elif draft and route in {"/storefront.json", "/robots.txt", "/sitemap.xml"}:
+            return Response(status_code=404)
+        else:
+            rendered = storefront_pages.render(data, route, preview=draft)
+            if rendered:
+                content, mime = rendered
+                response = Response(content, media_type=mime)
+            elif not draft:
+                pages = storefront_pages.routes(data)
+                destination = next((row["new"] for row in data["redirects"] if row["old"] == route), route + "/")
+                if destination not in pages:
+                    return Response(status_code=404)
+                directory = route if route.endswith("/") else route.rsplit("/", 1)[0] + "/"
+                response = RedirectResponse(storefront_pages.relative(directory, destination), status_code=308)
+            else:
+                return Response(status_code=404)
+        response.headers["Cache-Control"] = "private, no-store" if draft else "public, max-age=60"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; img-src 'self'; style-src 'self'; frame-ancestors 'none'"
+        if draft:
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        return response
+
+
+def export(pos):
+    with closing(pos.get_db()) as db, db:
+        db.execute("BEGIN")
+        _, _, published, _ = state(db, pos)
+        if not published:
+            raise ValueError("Publish the website before downloading it.")
+        data = json.loads(published)
+        output = BytesIO()
+        with ZipFile(output, "w", compression=ZIP_DEFLATED) as archive:
+            for route in (*storefront_pages.routes(data), "/robots.txt", "/sitemap.xml", "/storefront.json", "/assets/site.css"):
+                content, _ = storefront_pages.render(data, route)
+                archive.writestr(route.strip("/") + ("/" if route != "/" else "") + "index.html"
+                                 if route.endswith("/") else route.strip("/"), content)
+            for name in photo_names(data):
+                image = db.execute("SELECT data FROM storefront_photos WHERE name=?", (name,)).fetchone()
+                if image is None or not PHOTO.fullmatch(name):
+                    raise ValueError("A published photo is missing. Review the draft and publish again.")
+                archive.writestr(f"assets/{name}", image[0])
+            if data["redirects"]:
+                routes = storefront_pages.routes(data)
+                if any(not PATH.fullmatch(row["old"]) or row["new"] not in routes for row in data["redirects"]):
+                    raise ValueError("A saved website redirect is invalid. Review the old links and publish again.")
+                archive.writestr("_redirects", "\n".join(f"{row['old']} {row['new']} 301" for row in data["redirects"]) + "\n")
+        return Response(output.getvalue(), media_type="application/zip",
+                        headers={"Content-Disposition": 'attachment; filename="flower-shop-website.zip"'})
+
+
+def install(pos):
+    app = pos.app
+    base = "/api/admin/storefront"
+
+    def denied():
+        actor = staff.CURRENT.get()
+        return pos.DEMO_MODE or not actor or not actor.admin or actor.must_change_password
+
+    def forbidden():
+        return JSONResponse({"error": "Sign in as an administrator to manage the website."}, 403)
+
+    async def action(operation, *args, **kwargs):
+        if denied():
+            return forbidden()
+        try:
+            return await run_in_threadpool(operation, *args, **kwargs)
+        except OutdatedDraft as exc:
+            return JSONResponse({"error": str(exc)}, 409)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        except sqlite3.Error:
+            pos.LOGGER.exception("Storefront failed")
+            return JSONResponse({"error": "The website could not be updated. Try again."}, 500)
+
+    def read_model():
+        with closing(pos.get_db()) as db, db:
+            db.execute("BEGIN")
+            return model(db, pos)
+
+    @app.get(base)
+    async def storefront_editor():
+        return await action(read_model)
+
+    @app.put(base)
+    async def save_storefront(request: Request):
+        if denied():
+            return forbidden()
+        return await action(save, pos, await json_object(request, MAX_DOCUMENT))
+
+    @app.post(base + "/publish")
+    async def publish_storefront(request: Request):
+        if denied():
+            return forbidden()
+        return await action(save, pos, await json_object(request), publish=True)
+
+    @app.post(base + "/unpublish")
+    async def unpublish_storefront(request: Request):
+        if denied():
+            return forbidden()
+        return await action(save, pos, await json_object(request), unpublish=True)
+
+    @app.post(base + "/photos")
+    async def upload_storefront_photo(request: Request):
+        if denied():
+            return forbidden()
+        return await action(upload, pos, await bounded_body(request, proposal_images.MAX_IMAGE_BYTES))
+
+    @app.get(base + "/photos/{name}")
+    async def storefront_photo(name: str):
+        def read_photo():
+            with closing(pos.get_db()) as db:
+                return photo_response(db, name)
+        return await action(read_photo)
+
+    @app.get(base + "/preview/{path:path}")
+    async def preview_storefront(path: str):
+        return await action(file_response, pos, "/" + path, draft=True)
+
+    @app.get(base + "/download")
+    async def export_storefront():
+        return await action(export, pos)
+
+    @app.api_route("/shop/{path:path}", methods=["GET", "HEAD"])
+    async def public_storefront(path: str):
+        if not live_enabled() or pos.DEMO_MODE:
+            return Response(status_code=404)
+        return await run_in_threadpool(file_response, pos, "/" + path)

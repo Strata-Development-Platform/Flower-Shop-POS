@@ -47,6 +47,10 @@ issue = {"request_key": "c" * 32, "amount": "25", "recipient": "Sample issue rep
 issued = client.post("/api/gift-cards", json=issue)
 assert issued.status_code == 200, issued.text
 Path("issued.json").write_text(issued.text)
+website = "/api/admin/storefront"
+site = {"shop":{"name":"Sample Storefront","website_url":"https://sample.example.test","phone":"8045550101"}}
+assert client.put(website, json={"revision":0,"draft":site}).status_code == 200
+assert client.post(website + "/publish", json={"revision":1}).status_code == 200
 main.PRINTS.mkdir()
 (main.PRINTS / "9-invoice.html.gz").write_bytes(gzip.compress(b'<link href="print.css"><p>Sample original print</p>'))
 (main.PRINTS / "archived-print.css").write_text("p { color: blue; }")
@@ -149,6 +153,13 @@ assert response.json()["email_needs_review"] == 2, response.text
 assert client.get("/api/admin/backup").status_code == 303
 assert client.post("/login", data={"username": "admin", "password": password}).status_code == 303
 assert client.get("/api/admin/backup").status_code == 200
+website = "/api/admin/storefront"
+assert client.get(website).json()["draft"]["shop"]["name"] == "Sample Storefront"
+assert client.get(website).json()["has_published"]
+download = client.get(website + "/download")
+assert download.status_code == 200, download.text
+with ZipFile(io.BytesIO(download.content)) as bundle:
+    assert b"Sample Storefront" in bundle.read("index.html")
 batch_key = "a" * 32
 status = client.get("/api/email/batches/" + batch_key).json()
 assert status["sent"] == ["customer:1"], status
