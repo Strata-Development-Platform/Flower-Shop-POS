@@ -257,6 +257,16 @@ function wireOutOrderPanel(order) {
           maxlength="24" pattern="[0-9]+" required></label><button>Link verified order</button></form></details>` : ""}
       <div data-wire-preview></div>` : ""}
     ${canOperate && draft.state === "sent" ? '<button type="button" class="secondary" data-wire-refresh>Check FSN status</button>' : ""}
+    ${draft.cancellation_verified && draft.remote_status !== "Cancelled" ? '<p class="notice">Cancellation documented by an administrator. FSN API status is shown separately above. Review refunds using Delete order.</p>' : ""}
+    ${permissions("approvals") && !order.removed && !order.removal_pending && draft.state === "sent" && draft.remote_id && draft.remote_status !== "Complete" && !draft.cancellation_verified ? `
+      <details><summary>FSN confirmed cancellation by phone or outside the POS</summary>
+        <p>Use only after FSN confirms cancellation of this exact order and you have reviewed any provider charges. This records your verification; it does not cancel or refund anything at FSN.</p>
+        <form data-wire-cancel-verify class="bar">
+          <label>FSN contact or confirmation reference <input name="reference" maxlength="200" required></label>
+          <label>Verification notes <input name="reason" maxlength="500" required></label>
+          <label><input type="checkbox" name="confirmed" required> FSN confirmed cancellation of this order</label>
+          <button type="submit">Record cancellation verification</button>
+        </form></details>` : ""}
     ${permissions("approvals") && !order.removed && draft.state === "uncertain" ? `
       <form class="bar" data-wire-attach><label>Verified FSN order number <input name="reference" inputmode="numeric"
           maxlength="24" pattern="[0-9]+" required></label><button>Link verified order</button></form>
@@ -331,6 +341,18 @@ function bindWireOutOrder(order, reload) {
   });
   const refresh = panel.querySelector("[data-wire-refresh]");
   if (refresh) refresh.onclick = () => act(refresh, async () => { await jpost(endpoint + "/refresh", {}); await reload(); });
+  const cancellation = panel.querySelector("[data-wire-cancel-verify]");
+  if (cancellation) cancellation.onsubmit = event => {
+    event.preventDefault();
+    void act(cancellation.querySelector("button"), async () => {
+      await jpost(endpoint + "/verify-cancellation", {
+        remote_id: order.wire_out.remote_id, environment: order.wire_out.environment,
+        reference: cancellation.elements.reference.value.trim(), reason: cancellation.elements.reason.value.trim(),
+        confirmed: cancellation.elements.confirmed.checked
+      });
+      await reload();
+    });
+  };
   for (const [selector, data] of [
     ["[data-wire-attach]", form => ({remote_id: form.elements.reference.value.trim()})],
     ["[data-wire-recover]", form => ({not_sent: true, reason: form.elements.reason.value.trim()})]
