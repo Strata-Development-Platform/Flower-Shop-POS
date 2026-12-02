@@ -94,6 +94,10 @@ function syncSettingsNavigation() {
 function bindAdminNavigation() {
   const options = $$("#admin-options [data-tab]:not([hidden])");
   $("#nav-admin").hidden = !options.length;
+  window.addEventListener("hashchange", () => {
+    const tab = location.hash.slice(1);
+    if ((adminTab(tab) || settingsTab(tab)) && mayOpen(tab)) show(tab);
+  });
   if (!options.length) return;
   const preference = `flower-pos:admin-expanded:${activeStaff.staff_id}`;
   const toggle = $("#admin-toggle");
@@ -105,10 +109,6 @@ function bindAdminNavigation() {
     try { localStorage.setItem(preference, String(open)); }
     catch { /* Navigation still works without browser storage. */ }
   };
-  window.addEventListener("hashchange", () => {
-    const tab = location.hash.slice(1);
-    if ((adminTab(tab) || settingsTab(tab)) && mayOpen(tab)) show(tab);
-  });
 }
 
 function setWorkspace(tab, page = tab) {
