@@ -1,0 +1,11 @@
+{
+  "id": "garden",
+  "name": "Garden",
+  "version": "1.0.0",
+  "engine_version": "1",
+  "templates": {},
+  "styles": [
+    "assets/site.css"
+  ],
+  "assets": []
+}
