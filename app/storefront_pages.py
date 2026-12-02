@@ -286,7 +286,9 @@ def render(data, path, *, preview=False, design="garden"):
     base = outside(shop["website_url"]).rstrip("/")
     pages = routes(data)
     if path == "/assets/site.css":
-        return STYLE.read_text(encoding="utf-8") + (theme.css() if theme else DESIGNS[design]["style"]), "text/css"
+        return STYLE.read_text(encoding="utf-8") + ("" if theme else DESIGNS[design]["style"]), "text/css"
+    if path == "/assets/theme.css":
+        return (theme.css(), "text/css") if theme else None
     if path == "/storefront.json":
         # Keep internal editor data and the POS schema away from integrators.
         return json.dumps({"schema_version": 1, "currency": "USD", **data}, ensure_ascii=False), "application/json"
@@ -356,27 +358,31 @@ def render(data, path, *, preview=False, design="garden"):
                 custom = theme.render(section, context)
                 if custom is not None:
                     # The order form is always supplied by the core, outside the page template.
-                    body = custom + (str(context["product_action"]) if section == "products" else "")
+                    body = custom
+                    if section == "products" and str(context["product_action"]) not in body:
+                        body += str(context["product_action"])
             context["content"] = storefront_themes.safe_fragment(body)
             layout = theme.render("layout", context)
             if layout is not None and str(context["content"]) not in layout:
                 raise ValueError("The storefront layout must include the core content.")
         except ValueError:
             return render(data, path, preview=preview, design="garden")
+        theme_style = f'<link rel="stylesheet" href="{esc(relative(path, "/assets/theme.css"))}">'
         if layout is not None:
-            return f"""<!doctype html>
+            theme_style = f'<link rel="stylesheet" href="{esc(relative(path, "/assets/theme.css"))}">' if theme else ""
+    return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description)}">
 {'<meta name="robots" content="noindex, nofollow">' if preview or section == "checkout" else ''}
 {canonical}<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}">
-{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{data_markup}{scripts}</head>
+{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{theme_style}{data_markup}{scripts}</head>
 <body data-storefront-design="{esc(design)}">{preview_note}{announcement}{layout}</body></html>""", "text/html"
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description)}">
 {'<meta name="robots" content="noindex, nofollow">' if preview or section == "checkout" else ''}
 {canonical}<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}">
-{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{data_markup}{scripts}</head>
+{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{theme_style}{data_markup}{scripts}</head>
 <body data-storefront-design="{esc(design)}"><a class="skip" href="#content">Skip to content</a>{preview_note}{announcement}
 <header class="top"><div class="top-inner">{link(path, "/", shop["name"], css="brand")}
 <nav aria-label="Main navigation">{nav_html}</nav></div></header>
