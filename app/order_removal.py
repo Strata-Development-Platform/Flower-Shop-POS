@@ -11,10 +11,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit
+    from . import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit
     from .request_payloads import json_object
 else:
-    import customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit
+    import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit
     from request_payloads import json_object
 
 
@@ -108,6 +108,8 @@ def preview(pos, db, eid):
         blockers.append(blocker)
     if order['source']!='clone' or order['payment_method']=='fsn-provider':
         block('Imported or provider-paid orders require verified correction in Accounting.','/#reports')
+    if gateway_checkout.linked_order(db, eid):
+        block('Gateway-linked payments require verified processor refunds before removal.','/#reports')
     flags = set(entry['flags'])
     if already_cancelled:
         # A canceled ticket has no live invoice. Its recorded tenders still
