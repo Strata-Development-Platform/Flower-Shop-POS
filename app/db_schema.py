@@ -158,6 +158,7 @@ def initialize(con):
     con.execute(gateway_reversals.SCHEMA)
     con.execute(gateway_refunds.SCHEMA)
     con.execute(gateway_collection_refunds.SCHEMA)
+    con.execute(gateway_collection_refunds.BATCH_SCHEMA)
     timeclock.migrate(con)
     terminal_print_queue.migrate(con)
     statement_email.migrate(con)

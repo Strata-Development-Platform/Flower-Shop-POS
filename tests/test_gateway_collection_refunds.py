@@ -21,6 +21,7 @@ class CollectionRefundTests(unittest.TestCase):
             INSERT INTO invoice_collections VALUES(1,7,2,'credit_card',6000,180,12,'collection-test-001');
             INSERT INTO invoice_collections VALUES(2,8,2,'credit_card',4000,120,8,'collection-test-001');""")
         self.db.execute(refunds.SCHEMA)
+        self.db.execute(refunds.BATCH_SCHEMA)
         self.db.commit()
         self.key=attempts.prepare(self.db,checkout_key="collection-test-001",provider="cardpointe",
             merchant="123",environment="production",amount_cents=10320,actor="1",context_hash="a"*64)["id"]
@@ -116,3 +117,51 @@ class CollectionRefundTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"original location"):
             refunds.plan_full_void(self.db,self.gateway,self.user,1)
         self.gateway.inquire.assert_not_called()
+
+    def test_full_void_posts_all_allocations_once(self):
+        self.original.update(setlstat='Queued for Capture',voidable='Y')
+        def void(ref):
+            self.original['setlstat']='Voided'
+        self.gateway.void.side_effect=void
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        result=refunds.send_batch(self.db,self.gateway,self.user,**request)
+        self.assertEqual(result['status'],'verified')
+        self.assertEqual(refunds.send_batch(self.db,self.gateway,self.user,**request),result)
+        self.gateway.void.assert_called_once()
+        posted=refunds.post_batch(self.pos,self.db,request['key'],self.user)
+        self.assertEqual(posted['status'],'posted')
+        self.assertEqual(refunds.post_batch(self.pos,self.db,request['key'],self.user),posted)
+        amounts=self.db.execute('SELECT entity_id,cents,fee_cents,fee_tax_cents FROM invoice_adjustments ORDER BY entity_id').fetchall()
+        self.assertEqual([tuple(row) for row in amounts],[(7,6000,180,12),(8,4000,120,8)])
+
+    def test_uncertain_batch_blocks_individual_refund_and_never_resends(self):
+        self.original.update(setlstat='Queued for Capture',voidable='Y')
+        self.gateway.void.side_effect=GatewayUncertain('timeout')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        self.assertEqual(refunds.send_batch(self.db,self.gateway,self.user,**request)['status'],'uncertain')
+        self.assertEqual(refunds.send_batch(self.db,self.gateway,self.user,**request)['status'],'uncertain')
+        with self.assertRaisesRegex(ValueError,'full void'):
+            self.send()
+        self.gateway.void.assert_called_once()
+        self.gateway.refund.assert_not_called()
+
+    def test_full_void_post_rolls_back_every_allocation_on_failure(self):
+        self.original.update(setlstat='Queued for Capture',voidable='Y')
+        self.gateway.void.side_effect=lambda ref:self.original.update(setlstat='Voided')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        self.assertEqual(refunds.send_batch(self.db,self.gateway,self.user,**request)['status'],'verified')
+        self.pos.save_version.side_effect=[None,RuntimeError('database write failed')]
+        with self.assertRaises(RuntimeError):
+            refunds.post_batch(self.pos,self.db,request['key'],self.user)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM invoice_adjustments').fetchone()[0],0)
+        self.assertEqual(refunds.batch_get(self.db,request['key'])['status'],'verified')
+
+    def test_full_void_rejects_changed_invoice_before_posting(self):
+        self.original.update(setlstat='Queued for Capture',voidable='Y')
+        self.gateway.void.side_effect=lambda ref:self.original.update(setlstat='Voided')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        refunds.send_batch(self.db,self.gateway,self.user,**request)
+        self.db.execute('UPDATE invoice_collections SET cents=3999 WHERE id=2');self.db.commit()
+        with self.assertRaisesRegex(ValueError,'allocations changed'):
+            refunds.post_batch(self.pos,self.db,request['key'],self.user)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM invoice_adjustments').fetchone()[0],0)

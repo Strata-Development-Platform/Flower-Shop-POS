@@ -12,7 +12,7 @@ if __package__:
     from .order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from .quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
     from .db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
-    from . import storefront, storefront_payments
+    from . import storefront, storefront_payments, gateway_collection_refunds
 else:
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
@@ -25,7 +25,7 @@ else:
     from order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
     from db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
-    import storefront, storefront_payments
+    import storefront, storefront_payments, gateway_collection_refunds
 
 OPTIONAL = {
     "storefront": storefront.STATE_SCHEMA,
@@ -44,6 +44,7 @@ OPTIONAL = {
     "gateway_reversals": GATEWAY_REVERSALS_SCHEMA,
     "gateway_refund_intents": GATEWAY_REFUNDS_SCHEMA,
     "gateway_collection_refund_intents": GATEWAY_COLLECTION_REFUNDS_SCHEMA,
+    "gateway_collection_void_batches": gateway_collection_refunds.BATCH_SCHEMA,
     "store_credit_entries": STORE_CREDIT_SCHEMA,
     "customer_account_links": """CREATE TABLE IF NOT EXISTS customer_account_links (
         customer_id INTEGER PRIMARY KEY REFERENCES customers(customer_id),
