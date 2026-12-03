@@ -195,6 +195,27 @@
       for(const id of ["fulfillment-date","pickup-time"])$(id).oninput=editSchedule;
       $("calculate-delivery").onclick=async()=>{const destination=contact("recipient").address;deliveryFeeOverride=false;try{const result=await api("/api/delivery/quote",{address:destination});if(destination!==contact("recipient").address)return;routeToken=result.token;if(!deliveryFeeOverride && result.charge!=null)$("delivery-fee").value=result.charge;$("delivery-status").textContent=result.warning||`Delivery fee ${money(result.charge)}`;changed();}catch(e){routeToken=null;status(e.message,true);}};
       $("payment-method").onchange=tender;$("complete-sale").onclick=checkout;
+      if (window.POSCardPointeSandbox) {
+        api("/api/settings/cardpointe/sandbox").then(config => {
+          if (!config.submit_enabled) return;
+          const test=document.createElement("button");
+          test.type="button";test.textContent="Test card payment (UAT)";
+          $("complete-sale").after(test);
+          test.onclick=async()=>{
+            if(locked()||!quote||!items.length||quote.delivery_pending||pendingScans) return;
+            if($("payment-method").value!=="credit_card"){status("Select credit card before testing.",true);return;}
+            const snapshot={...draft(),method:"credit_card",payment_amount:quote.base_total,
+              expected_total:quote.credit_total,expected_payment_total:quote.credit_total,request_key:crypto.randomUUID()};
+            busy=true;test.disabled=true;lock();
+            try {
+              await POSCardPointeSandbox.checkout(snapshot,{get:api,post:api},{
+                preflight:"/api/register/cardpointe/preflight",submit:"/api/register/cardpointe/uat-submit"});
+              status("Sandbox session closed. No sale saved.");
+            } catch(e){status(e.message,true);}
+            finally {busy=false;test.disabled=false;lock();changed(true);}
+          };
+        }).catch(()=>{});
+      }
       $("clear-sale").onclick=()=>{if(!locked()&&(!items.length||confirm("Clear this unsaved sale?")))reset();};
       $("wire-out").onclick=()=>openWorkflow("wire-out");$("house-payment").onclick=()=>openWorkflow("house-payment");
       $("close-workflow").onclick=()=>{window.POSTouchKeyboard?.close();if(confirm("Return to the register? Unsaved changes in this workflow will be discarded.")){$("workflow-dialog").close();$("workflow-frame").src="about:blank";workflow=null;}};
