@@ -79,3 +79,25 @@ class CollectionRefundTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.send(expected=3000)
         self.gateway.refund.assert_not_called()
+
+    def test_full_void_plan_covers_every_invoice_and_sends_nothing(self):
+        self.original.update(setlstat="Queued for Capture",voidable="Y")
+        result=refunds.plan_full_void(self.db,self.gateway,self.user,1)
+        self.assertEqual(result["amount_cents"],10320)
+        self.assertEqual([r["amount_cents"] for r in result["allocations"]],[6192,4128])
+        self.assertEqual([r["entity_id"] for r in result["allocations"]],[7,8])
+        self.gateway.void.assert_not_called()
+        self.gateway.refund.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM gateway_collection_refund_intents").fetchone()[0],0)
+
+    def test_full_void_plan_rejects_incomplete_or_previously_refunded_allocations(self):
+        self.original.update(setlstat="Queued for Capture",voidable="Y")
+        self.db.execute("UPDATE invoice_collections SET cents=3999 WHERE id=2")
+        with self.assertRaisesRegex(ValueError,"do not equal"):
+            refunds.plan_full_void(self.db,self.gateway,self.user,1)
+        self.db.execute("UPDATE invoice_collections SET cents=4000 WHERE id=2")
+        self.db.execute("INSERT INTO invoice_adjustments(collection_id,kind,cents) VALUES(2,'refund',1)")
+        with self.assertRaisesRegex(ValueError,"previously refunded"):
+            refunds.plan_full_void(self.db,self.gateway,self.user,1)
+        self.gateway.inquire.assert_not_called()
+        self.gateway.void.assert_not_called()

@@ -58,6 +58,42 @@ def allocation(db,user,eid,collection_id,principal):
         raise ValueError("Previous fee or tax reversal requires review.")
     return fee,tax
 
+def plan_full_void(db,gateway,user,collection_id):
+    """Review a complete account-payment void without writing or sending it.
+
+    The caller must hold the gateway lock and revalidate this plan atomically
+    before any future processor operation. This function does not reserve funds.
+    """
+    row=original(db,gateway,collection_id)
+    if not user.admin or not db.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active",
+                                       (user.register,user.location)).fetchone():
+        raise ValueError("Administrator and active collecting register required.")
+    if db.execute("SELECT 1 FROM gateway_collection_refund_intents WHERE attempt_id=?",(row["id"],)).fetchone():
+        raise ValueError("Existing refund evidence requires review.")
+    key=row["ledger_key"][len("account:"):]
+    collections=db.execute("""SELECT id,entity_id,location_id,method,cents,fee_cents,fee_tax_cents
+        FROM invoice_collections WHERE account_request_key=? ORDER BY id""",(key,)).fetchall()
+    if not collections:
+        raise ValueError("Original invoice allocations are missing.")
+    items=[]
+    for collection in collections:
+        cid,eid,location,method,principal,fee,tax=collection
+        if location!=user.location or method!="credit_card" or principal<=0:
+            raise ValueError("Invoice allocations require review at their original location.")
+        if db.execute("SELECT 1 FROM invoice_adjustments WHERE collection_id=? AND kind='refund'",(cid,)).fetchone():
+            raise ValueError("A previously refunded allocation requires review.")
+        actual_fee,actual_tax=allocation(db,user,eid,cid,principal)
+        if (actual_fee,actual_tax)!=(fee,tax):
+            raise ValueError("Invoice fee allocation changed.")
+        items.append({"collection_id":cid,"entity_id":eid,"principal_cents":principal,
+                      "fee_cents":fee,"tax_cents":tax,"amount_cents":principal+fee+tax})
+    if sum(item["amount_cents"] for item in items)!=row["amount_cents"]:
+        raise ValueError("Invoice allocations do not equal the processor payment.")
+    evidence=gateway.inquire(row["retrieval_ref"])
+    if refunds.operation(evidence,row,row["amount_cents"],0)!="void":
+        raise ValueError("The processor payment is not eligible for a full pre-settlement void.")
+    return {"attempt_id":row["id"],"amount_cents":row["amount_cents"],"allocations":items}
+
 def reserve(db,gateway,user,*,key,eid,collection_id,principal,expected,reason):
     order_refunds.validate_request(key,collection_id,principal,reason)
     if not user.admin or type(expected) is not int:
