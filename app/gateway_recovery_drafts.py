@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from cryptography.fernet import Fernet, InvalidToken
 
 SCHEMA="""CREATE TABLE IF NOT EXISTS gateway_recovery_drafts (
@@ -83,3 +84,40 @@ def get(db,secret,*,key,actor,location,register):
         return {'kind':row[3],'body':body}
     except (InvalidToken,KeyError,TypeError,json.JSONDecodeError):
         raise ValueError('Recovery draft cannot be verified.') from None
+
+def retention_plan(db,secret,days,*,now=None):
+    """List only old, unambiguous terminal attempts; never expose draft contents."""
+    if type(days) is not int or not 90<=days<=3650:
+        raise ValueError('Choose a retention period from 90 to 3650 days.')
+    if not isinstance(secret,bytes) or len(secret)<16:
+        raise ValueError('Recovery encryption key unavailable.')
+    clock=now or datetime.now(timezone.utc)
+    if clock.tzinfo is None:
+        raise ValueError('A timezone-aware clock is required.')
+    cutoff=(clock.astimezone(timezone.utc).date()-timedelta(days=days)).isoformat()
+    rows=db.execute("""SELECT d.checkout_key,d.digest,d.created_at,g.id,g.status,g.updated_at,g.ledger_key
+        FROM gateway_recovery_drafts d JOIN gateway_payment_attempts g
+          ON g.checkout_key=d.checkout_key AND g.actor=d.actor
+        WHERE g.provider='cardpointe' AND g.environment='production'
+          AND (g.status='declined' OR (g.status='posted' AND g.ledger_key IS NOT NULL))
+          AND (SELECT COUNT(*) FROM gateway_payment_attempts all_attempts
+               WHERE all_attempts.checkout_key=d.checkout_key)=1
+          AND julianday(d.created_at)<julianday(?) AND julianday(g.updated_at)<julianday(?)
+        ORDER BY d.checkout_key""",(cutoff,cutoff)).fetchall()
+    encoded=json.dumps({'days':days,'cutoff':cutoff,'rows':[list(row) for row in rows]},
+                       sort_keys=True,separators=(',',':')).encode()
+    digest=hmac.new(secret,b'flowershop-pos/cardpointe/retention/v1\0'+encoded,hashlib.sha256).hexdigest()
+    return {'days':days,'cutoff':cutoff,'count':len(rows),'review_hash':digest,'keys':[row[0] for row in rows]}
+
+def retention_apply(db,secret,days,review_hash,*,now=None):
+    """Delete only the reviewed eligible encrypted drafts inside an existing write transaction."""
+    if not db.in_transaction:
+        raise ValueError('Retention cleanup requires a write transaction.')
+    if not isinstance(review_hash,str) or not re.fullmatch(r'[a-f0-9]{64}',review_hash):
+        raise ValueError('Review cleanup before continuing.')
+    plan=retention_plan(db,secret,days,now=now)
+    if not hmac.compare_digest(plan['review_hash'],review_hash):
+        raise ValueError('The cleanup review changed. Review it again.')
+    for key in plan['keys']:
+        db.execute('DELETE FROM gateway_recovery_drafts WHERE checkout_key=?',(key,))
+    return {key:plan[key] for key in ('days','cutoff','count')}

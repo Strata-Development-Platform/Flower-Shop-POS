@@ -2552,6 +2552,44 @@ async def production_review_inquire(request: Request,attempt_id: str):
     return await run_in_threadpool(admin_production_inquire,attempt_id)
 
 
+def admin_recovery_retention_action(token,operator,body,operation):
+    try:
+        with closing(get_rw()) as db:
+            with gateway_attempts.transaction(db):
+                current=staff.session(db,token)
+                if (not current or not current.admin or current.must_change_password or
+                    (current.id,current.location,current.register)!=(operator.id,operator.location,operator.register)):
+                    return JSONResponse({"error":"Administrator session or register changed."},403)
+                if operation=='preview':
+                    if set(body)!={'days'}:
+                        raise ValueError('Choose a retention period.')
+                    plan=gateway_recovery_drafts.retention_plan(db,SECRET,body['days'])
+                    result={key:plan[key] for key in ('days','cutoff','count','review_hash')}
+                else:
+                    if set(body)!={'days','review_hash'}:
+                        raise ValueError('Review cleanup before continuing.')
+                    result=gateway_recovery_drafts.retention_apply(db,SECRET,body['days'],body['review_hash'])
+                    if result['count']:
+                        audit(db,'gateway_recovery_drafts','retention','cleanup',None,json.dumps(result),actor=current.username)
+                    result['ok']=True
+                return JSONResponse(result,headers={"Cache-Control":"no-store"})
+    except (ValueError,sqlite3.Error,OSError):
+        return JSONResponse({"error":"The cleanup could not be completed. Review the eligible drafts again."},409,
+                            headers={"Cache-Control":"no-store"})
+
+
+@app.post("/api/settings/cardpointe/production/recovery-retention/{operation}")
+async def admin_recovery_retention(request: Request,operation: str):
+    if denied:=await cardpointe_admin_guard(request): return denied
+    if operation not in ('preview','apply'):
+        return JSONResponse({"error":"Unknown action."},404)
+    if request.url.scheme!='https' or request.headers.get('origin')!=str(request.base_url).rstrip('/'):
+        return JSONResponse({"error":"Same-origin HTTPS required."},403)
+    body=await json_object(request,4096)
+    if not isinstance(body,dict): return JSONResponse({"error":"Invalid request."},400)
+    return await run_in_threadpool(admin_recovery_retention_action,request.cookies.get(COOKIE),staff.CURRENT.get(),body,operation)
+
+
 def admin_collection_void_action(token,operator,body,operation):
     if not cardpointe_production_enabled() or DEMO_MODE:
         return JSONResponse({"error":"Production gateway refunds are disabled."},403)

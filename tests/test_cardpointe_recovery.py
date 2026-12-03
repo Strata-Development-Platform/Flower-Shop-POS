@@ -209,6 +209,52 @@ class ProductionReviewTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)):
             self.assertEqual((await main.admin_collection_void(request,'submit')).status_code,403)
 
+    async def test_retention_route_requires_admin_and_same_origin_https(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from fastapi.responses import JSONResponse
+        from app import main
+        request=SimpleNamespace(url=SimpleNamespace(scheme='http'),headers={},base_url='http://pos.test/')
+        with patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=JSONResponse({'error':'admin'},403))):
+            self.assertEqual((await main.admin_recovery_retention(request,'apply')).status_code,403)
+        with patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)):
+            self.assertEqual((await main.admin_recovery_retention(request,'apply')).status_code,403)
+
+    async def test_retention_cleanup_requires_review_and_audits_atomically(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from app import main, gateway_recovery_drafts as drafts
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/'pos.db'
+            with sqlite3.connect(path) as db:
+                attempts.initialize(db);db.execute(drafts.SCHEMA)
+                db.execute('CREATE TABLE audit_log(at TEXT,actor TEXT,tbl TEXT,row_id TEXT,field TEXT,old TEXT,new TEXT)')
+                db.execute("INSERT INTO gateway_recovery_drafts VALUES('production-test-001','1',2,3,'order','digest',x'00','2020-01-01')")
+                db.execute("""INSERT INTO gateway_payment_attempts
+                    (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
+                    VALUES('attempt','production-test-001','cardpointe','123','production',100,'1','hash','declined','2020-01-01','2020-01-01')""")
+            user=SimpleNamespace(id=1,location=2,register=3,admin=True,must_change_password=False,username='admin')
+            connect=lambda:sqlite3.connect(path)
+            with patch.object(main,'get_rw',side_effect=connect),patch.object(main.staff,'session',return_value=user):
+                preview=main.admin_recovery_retention_action('session',user,{'days':90},'preview')
+                plan=json.loads(preview.body);self.assertEqual(plan['count'],1)
+                self.assertNotIn('keys',plan)
+                result=main.admin_recovery_retention_action('session',user,{'days':90,'review_hash':'0'*64},'apply')
+                self.assertEqual(result.status_code,409)
+                with patch.object(main,'audit',side_effect=sqlite3.OperationalError('simulated')):
+                    result=main.admin_recovery_retention_action('session',user,{'days':90,'review_hash':plan['review_hash']},'apply')
+                    self.assertEqual(result.status_code,409)
+                with connect() as db:self.assertEqual(db.execute('SELECT count(*) FROM gateway_recovery_drafts').fetchone()[0],1)
+                result=main.admin_recovery_retention_action('session',user,{'days':90,'review_hash':plan['review_hash']},'apply')
+                self.assertTrue(json.loads(result.body)['ok'])
+            with connect() as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM gateway_recovery_drafts').fetchone()[0],0)
+                self.assertEqual(db.execute('SELECT count(*) FROM gateway_payment_attempts').fetchone()[0],1)
+                self.assertEqual(db.execute('SELECT count(*) FROM audit_log').fetchone()[0],1)
+
     async def test_review_includes_only_recent_posted_production_evidence(self):
         import json
         from pathlib import Path

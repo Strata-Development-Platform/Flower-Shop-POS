@@ -77,3 +77,60 @@ class RecoveryDraftTests(unittest.TestCase):
         self.assertEqual(result['status'],'pending')
         self.assertEqual(drafts.get(self.db,self.secret,key=self.args['key'],actor='7',location=2,register=3)['body'],self.args['body'])
         gateway.authorize.assert_not_called()
+
+class RecoveryRetentionTests(unittest.TestCase):
+    def setUp(self):
+        from datetime import datetime, timezone
+        from app import gateway_attempts
+        self.db=sqlite3.connect(':memory:')
+        self.addCleanup(self.db.close)
+        gateway_attempts.initialize(self.db);self.db.execute(drafts.SCHEMA);self.db.commit()
+        self.secret=b'synthetic-test-secret-1234567890'
+        self.now=datetime(2027,1,1,tzinfo=timezone.utc)
+
+    def add(self,name,status,*,updated='2026-01-01T00:00:00+00:00',actor='7',kind='production'):
+        key='checkout-'+name.ljust(16,'x')
+        ledger='payments:'+name if status=='posted' else None
+        ref='ref-'+name if status in ('approved','posted') else None
+        self.db.execute('INSERT INTO gateway_recovery_drafts VALUES(?,?,?,?,?,?,?,?)',
+                        (key,'7',2,3,'order','digest',b'ciphertext','2026-01-01T00:00:00+00:00'))
+        self.db.execute("""INSERT INTO gateway_payment_attempts
+            (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,retrieval_ref,ledger_key,created_at,updated_at)
+            VALUES(?,?,'cardpointe','123',?,1000,?,'hash',?,?,?,?,?)""",
+            (name,key,kind,actor,status,ref,ledger,'2026-01-01T00:00:00+00:00',updated))
+        return key
+
+    def test_review_and_cleanup_preserve_unfinished_ambiguous_and_recent_drafts(self):
+        old_posted=self.add('posted','posted');old_declined=self.add('declined','declined')
+        kept=[self.add('pending','pending'),self.add('uncertain','uncertain'),self.add('review','review'),
+              self.add('approved','approved'),self.add('recent','posted',updated='2026-12-31T00:00:00+00:00'),
+              self.add('differentactor','declined',actor='8'),self.add('sandbox','declined',kind='uat')]
+        self.db.commit()
+        plan=drafts.retention_plan(self.db,self.secret,90,now=self.now)
+        self.assertEqual(set(plan['keys']),{old_posted,old_declined})
+        self.db.execute('BEGIN IMMEDIATE')
+        result=drafts.retention_apply(self.db,self.secret,90,plan['review_hash'],now=self.now)
+        self.db.commit()
+        self.assertEqual(result['count'],2)
+        self.assertEqual({row[0] for row in self.db.execute('SELECT checkout_key FROM gateway_recovery_drafts')},set(kept))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM gateway_payment_attempts').fetchone()[0],9)
+
+    def test_cleanup_rejects_stale_review_and_short_period_without_deleting(self):
+        key=self.add('posted','posted');self.db.commit()
+        with self.assertRaises(ValueError):drafts.retention_plan(self.db,self.secret,89,now=self.now)
+        plan=drafts.retention_plan(self.db,self.secret,90,now=self.now)
+        self.db.execute('UPDATE gateway_payment_attempts SET updated_at=? WHERE checkout_key=?',
+                        ('2026-12-30T00:00:00+00:00',key));self.db.commit()
+        self.db.execute('BEGIN IMMEDIATE')
+        with self.assertRaisesRegex(ValueError,'changed'):
+            drafts.retention_apply(self.db,self.secret,90,plan['review_hash'],now=self.now)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM gateway_recovery_drafts').fetchone()[0],1)
+
+    def test_ambiguous_and_missing_attempts_never_qualify(self):
+        key=self.add('declined','declined')
+        self.db.execute("""INSERT INTO gateway_payment_attempts
+            (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
+            VALUES('second',?,'cardpointe','123','production',1000,'7','hash','pending','2020-01-01','2020-01-01')""",(key,))
+        self.db.execute("INSERT INTO gateway_recovery_drafts VALUES('orphan-checkout-0001','7',2,3,'order','digest',x'00','2020-01-01')")
+        self.db.commit()
+        self.assertEqual(drafts.retention_plan(self.db,self.secret,90,now=self.now)['count'],0)

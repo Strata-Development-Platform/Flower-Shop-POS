@@ -5397,7 +5397,7 @@ function bindCardPointeFunding(panel) {
 
 async function bindCardPointeReview(panel) {
   const endpoint="/api/settings/cardpointe/production/review";
-  panel.innerHTML='<h3>Production payment review</h3><p>Review interrupted or approved-but-unposted payments. Inquiry never sends another charge.</p><button type="button" data-reload>Refresh review</button><p role="status"></p><div data-rows></div><h4>Recently recorded payments</h4><p>Check these before collecting again if a payment response was lost.</p><div data-posted></div>';
+  panel.innerHTML='<h3>Production payment review</h3><p>Review interrupted or approved-but-unposted payments. Inquiry never sends another charge.</p><button type="button" data-reload>Refresh review</button><p role="status"></p><div data-rows></div><h4>Recently recorded payments</h4><p>Check these before collecting again if a payment response was lost.</p><div data-posted></div><h4>Saved checkout retention</h4><p>Review old completed or declined checkout copies for cleanup. Unfinished payments and payment records are kept.</p><label>Keep checkout copies for at least <input type="number" data-retention-days min="90" max="3650" step="1" value="90"> days</label> <button type="button" data-retention-review>Review cleanup</button><p data-retention-status role="status"></p>';
   const status=panel.querySelector('[role="status"]'),target=panel.querySelector("[data-rows]");
   async function refresh(){
     const result=await jget(endpoint);
@@ -5450,6 +5450,21 @@ async function bindCardPointeReview(panel) {
     if(!(result.recent_posted || []).length)posted.textContent='No recent recorded CardPointe payments.';
   }
   panel.querySelector("[data-reload]").onclick=()=>refresh().catch(e=>status.textContent=e.message);
+  const retention=panel.querySelector("[data-retention-review]"),retentionStatus=panel.querySelector("[data-retention-status]");
+  retention.onclick=async()=>{
+    const days=Number(panel.querySelector("[data-retention-days]").value);
+    if(!Number.isSafeInteger(days)||days<90||days>3650){retentionStatus.textContent="Choose a period from 90 to 3650 days.";return;}
+    retention.disabled=true;retentionStatus.textContent="Reviewing saved checkout copies…";
+    try{
+      const plan=await jpost("/api/settings/cardpointe/production/recovery-retention/preview",{days});
+      if(!plan.count){retentionStatus.textContent="No checkout copies are eligible for cleanup.";return;}
+      if(!confirm(`Delete ${plan.count} saved checkout copies older than ${plan.cutoff}? Payment records and unfinished payments will be kept. These copies cannot be used to restore the checkout afterward.`)){
+        retentionStatus.textContent="Cleanup cancelled.";return;
+      }
+      const result=await jpost("/api/settings/cardpointe/production/recovery-retention/apply",{days,review_hash:plan.review_hash});
+      retentionStatus.textContent=`Deleted ${result.count} saved checkout copies. Payment records were kept.`;
+    }catch(error){retentionStatus.textContent=error.message;}finally{retention.disabled=false;}
+  };
   try{await refresh();}catch(e){status.textContent=e.message;}
 }
 

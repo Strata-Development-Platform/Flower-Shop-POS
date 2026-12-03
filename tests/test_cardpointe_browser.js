@@ -96,6 +96,30 @@ test('opening a checkout identifies the correct recovery screen without submitti
   assert.equal(result.calls.length,2);
 });
 
+test('retention cleanup requires a reviewed count and explicit confirmation', options, async t => {
+  const page=await browserPage(t);
+  const source=fs.readFileSync('app/static/app.js','utf8');
+  const start=source.indexOf('async function bindCardPointeReview('),end=source.indexOf('\nasync function bindCardPointeTerminal(',start);
+  assert.ok(start>=0 && end>start);
+  await page.evaluate(async code=>{
+    window.requests=[];window.money=x=>String(x);window.openOrder=()=>{};
+    window.jget=async()=>({attempts:[],refunds:[],recent_posted:[]});
+    window.jpost=async(url,body)=>{requests.push({url,body});return url.endsWith('/preview')?
+      {count:2,cutoff:'2026-01-01',review_hash:'a'.repeat(64)}:{ok:true,count:2};};
+    (0,eval)(code);await bindCardPointeReview(document.querySelector('#mount'));
+  },source.slice(start,end));
+  page.once('dialog',dialog=>dialog.dismiss());
+  await page.locator('[data-retention-review]').click();
+  assert.equal(await page.evaluate(()=>requests.length),1);
+  page.once('dialog',dialog=>dialog.accept());
+  await page.locator('[data-retention-review]').click();
+  await page.waitForFunction(()=>requests.length===3);
+  const requests=await page.evaluate(()=>window.requests);
+  assert.equal(requests[2].body.days,90);
+  assert.equal(requests[2].body.review_hash,'a'.repeat(64));
+  assert.match(await page.locator('[data-retention-status]').textContent(),/Payment records were kept/);
+});
+
 test('a concurrent staff checkout retains the earlier payment reference', options, async t => {
   const page=await browserPage(t);
   await page.addScriptTag({path:'app/static/cardpointe-production.js'});
