@@ -2479,6 +2479,12 @@ async def production_review_queue(request: Request):
             p.entity_id FROM gateway_payment_attempts g LEFT JOIN payments p ON g.ledger_key='payments:' || p.id
             WHERE g.provider='cardpointe' AND g.environment='production'
             AND g.status='posted' ORDER BY g.updated_at DESC LIMIT 50""")]
+        for row in posted:
+            row["invoices"]=[]
+            if row["ledger_key"].startswith("account:"):
+                row["invoices"]=[dict(invoice) for invoice in db.execute("""SELECT DISTINCT o.entity_id,o.increment_id
+                    FROM invoice_collections c JOIN orders o ON o.entity_id=c.entity_id
+                    WHERE c.account_request_key=? ORDER BY o.entity_id""",(row["ledger_key"][8:],))]
     return JSONResponse({"attempts":rows,"refunds":refunds,"recent_posted":posted},headers={"Cache-Control":"no-store"})
 
 

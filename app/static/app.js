@@ -5373,6 +5373,12 @@ async function bindCardPointeReview(panel) {
         const link=document.createElement('button');link.type='button';link.textContent='Open order';
         link.onclick=()=>openOrder(row.entity_id);line.append(' ',link);
       }
+      for(const invoice of row.invoices || []){
+        if(!Number.isSafeInteger(invoice.entity_id) || invoice.entity_id<=0)continue;
+        const link=document.createElement('button');link.type='button';
+        link.textContent='Open invoice '+(invoice.increment_id || invoice.entity_id);
+        link.onclick=()=>openOrder(invoice.entity_id);line.append(' ',link);
+      }
       posted.append(line);
     }
     if(!(result.recent_posted || []).length)posted.textContent='No recent recorded CardPointe payments.';

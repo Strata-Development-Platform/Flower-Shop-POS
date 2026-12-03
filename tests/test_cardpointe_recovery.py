@@ -98,19 +98,28 @@ class ProductionReviewTests(unittest.IsolatedAsyncioTestCase):
                 db.executescript('''CREATE TABLE storefront_payment_sessions(request_key TEXT);
                     CREATE TABLE payments(id INTEGER PRIMARY KEY,entity_id INTEGER);
                     INSERT INTO payments VALUES(1,42);
+                    CREATE TABLE orders(entity_id INTEGER PRIMARY KEY,increment_id TEXT);
+                    INSERT INTO orders VALUES(42,'INV-42'),(43,'INV-43');
+                    CREATE TABLE invoice_collections(account_request_key TEXT,entity_id INTEGER);
+                    INSERT INTO invoice_collections VALUES('account-payment-01',42),('account-payment-01',43);
                     CREATE TABLE gateway_refund_intents(request_key TEXT,attempt_id TEXT,status TEXT,amount_cents INTEGER,actor TEXT,updated_at TEXT,created_at TEXT);
                     CREATE TABLE gateway_collection_refund_intents(request_key TEXT,attempt_id TEXT,status TEXT,amount_cents INTEGER,actor TEXT,updated_at TEXT,created_at TEXT);''')
                 db.commit()
                 row=attempts.reserve_production(db,checkout_key='production-test-001',merchant='123',amount_cents=1000,actor='1',context_hash='a'*64)
                 attempts.claim(db,row['id']);attempts.record(db,row['id'],status='approved',retrieval_ref='12345')
                 attempts.post(db,row['id'],ledger_writer=lambda *_:'payments:1')
+                account=attempts.reserve_production(db,checkout_key='account-payment-01',merchant='123',amount_cents=2000,actor='1',context_hash='c'*64)
+                attempts.claim(db,account['id']);attempts.record(db,account['id'],status='approved',retrieval_ref='12346')
+                attempts.post(db,account['id'],ledger_writer=lambda *_:'account:account-payment-01')
                 attempts.reserve_production(db,checkout_key='production-test-002',merchant='123',amount_cents=2000,actor='1',context_hash='b'*64)
             def connect():
                 db=sqlite3.connect(path);db.row_factory=sqlite3.Row;return db
             with patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)),patch.object(main,'get_db',side_effect=connect):
                 result=await main.production_review_queue(SimpleNamespace(url=SimpleNamespace(scheme='https')))
             data=json.loads(result.body)
-            self.assertEqual([r['checkout_key'] for r in data['recent_posted']],['production-test-001'])
-            self.assertEqual(data['recent_posted'][0]['entity_id'],42)
+            posted={r['checkout_key']:r for r in data['recent_posted']}
+            self.assertEqual(set(posted),{'production-test-001','account-payment-01'})
+            self.assertEqual(posted['production-test-001']['entity_id'],42)
+            self.assertEqual([r['increment_id'] for r in posted['account-payment-01']['invoices']],['INV-42','INV-43'])
             self.assertEqual([r['checkout_key'] for r in data['attempts']],['production-test-002'])
             self.assertEqual(result.headers['cache-control'],'no-store')
