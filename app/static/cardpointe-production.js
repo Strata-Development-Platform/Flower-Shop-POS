@@ -15,7 +15,7 @@
   function declined(){const error=new Error("Card declined. Start a new reviewed checkout.");error.declined=true;return error;}
   async function checkout(order,api,routes){
     const config=await api.get(contextUrl);
-    const key=order.request_key;
+    let key=order.request_key;
     if(!config.enabled){
       const prior=pending();
       if(prior){
@@ -32,8 +32,13 @@
       let evidence;
       try{evidence=await api.get(recoveryUrl(previous));}
       catch(_){throw unresolved("A prior payment could not be verified.",previous);}
-      if(["posted","declined"].includes(evidence.status))clear(previous);
-      else throw unresolved("A prior payment is "+evidence.status+". Reopen its original checkout or ask an administrator to review it.",previous);
+      if(evidence.status==="declined")clear(previous);
+      else if(["sending","review","uncertain","approved","posted"].includes(evidence.status)){
+        if(!root.confirm("A previous card payment needs attention (reference "+previous+"). Have you re-entered the exact original checkout? Select OK to verify and recover it without another charge, or Cancel to stop."))
+          throw unresolved("The prior payment requires review.",previous);
+        key=previous;
+        order={...order,request_key:key};
+      }else throw unresolved("A prior payment is "+evidence.status+". Ask an administrator to review it.",previous);
     }
     let existing=null;
     try{existing=await api.get(recoveryUrl(key));}

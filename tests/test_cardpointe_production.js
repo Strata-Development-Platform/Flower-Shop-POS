@@ -5,9 +5,9 @@ const fs=require("node:fs");
 const path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"../app/static/cardpointe-production.js"),"utf8");
 const key="production-test-001",old="production-test-002";
-function app(previous){
+function app(previous,confirm=()=>false){
   const store=new Map(previous?[["pos-cardpointe-unresolved-reference",previous]]:[]);
-  const window={sessionStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}};
+  const window={confirm,sessionStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}};
   vm.runInNewContext(source,{window});
   return {checkout:window.POSCardPointeProduction.checkout,store};
 }
@@ -33,7 +33,33 @@ test("approved reference posts with null token rather than charging again",async
 });
 test("unknown previous reference blocks any new card checkout",async()=>{
   const {checkout}=app(old);
-  await assert.rejects(checkout({request_key:key},{get:async url=>url.endsWith("/context")?{enabled:true}:{status:"review"},post:async()=>assert.fail("No payment call")},routes),/prior payment is review/);
+  await assert.rejects(checkout({request_key:key},{get:async url=>url.endsWith("/context")?{enabled:true}:{status:"review"},post:async()=>assert.fail("No payment call")},routes),/prior payment requires review/);
+});
+test("re-entered checkout recovers the original approved reference without a charge",async()=>{
+  const {checkout,store}=app(old,()=>true),posts=[];
+  const result=await checkout({request_key:key,items:["flowers"]},{get:async url=>url.endsWith("/context")?{enabled:true}:{status:"approved"},post:async(url,body)=>{posts.push({url,body});return {ok:true,entity_id:1};}},routes);
+  assert.equal(result.result.entity_id,1);
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.checkout.request_key,old);
+  assert.equal(posts[0].body.token,null);
+  assert.equal(store.size,0);
+});
+test("recovery preserves the original reference when reconstructed checkout is rejected",async()=>{
+  const {checkout,store}=app(old,()=>true);
+  await assert.rejects(checkout({request_key:key},{get:async url=>url.endsWith("/context")?{enabled:true}:{status:"approved"},post:async()=>{throw new Error("Checkout changed");}},routes),/existing payment could not be posted/);
+  assert.equal(store.get("pos-cardpointe-unresolved-reference"),old);
+});
+test("uncertain prior payment is verified before posting with no card token",async()=>{
+  const {checkout}=app(old,()=>true),posts=[];
+  const result=await checkout({request_key:key},{get:async url=>url.endsWith("/context")?{enabled:true}:{status:"uncertain"},post:async(url,body)=>{posts.push({url,body});return url===routes.submit?{ok:true}:{status:"approved"};}},routes);
+  assert.equal(result.result.ok,true);
+  assert.match(posts[0].url,new RegExp(old+"$"));
+  assert.equal(posts[1].body.checkout.request_key,old);
+  assert.equal(posts[1].body.token,null);
+});
+test("a pending prior reference cannot start a new authorization",async()=>{
+  const {checkout}=app(old,()=>true);
+  await assert.rejects(checkout({request_key:key},{get:async url=>url.endsWith("/context")?{enabled:true}:{status:"pending"},post:async()=>assert.fail("No payment call")},routes),/prior payment is pending/);
 });
 test("decline releases saved reference without sending another authorization",async()=>{
   const {checkout,store}=app(key);

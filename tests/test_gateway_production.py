@@ -51,6 +51,15 @@ class ProductionTests(unittest.TestCase):
                 production.reserve_and_authorize(self.db,self.gateway,{**self.preflight,"amount_cents":amount},actor=actor)
         self.gateway.authorize.assert_not_called()
 
+    def test_reconstructed_checkout_must_match_original_context(self):
+        row=production.reserve_and_authorize(self.db,self.gateway,self.preflight,actor="1")
+        attempts.claim(self.db,row["id"])
+        attempts.record(self.db,row["id"],status="approved",retrieval_ref="123456789012")
+        changed={**self.preflight,"context_hash":"b"*64}
+        with self.assertRaises(ValueError):
+            production.reserve_and_authorize(self.db,self.gateway,changed,actor="1")
+        self.gateway.authorize.assert_not_called()
+
     def test_declined_reference_never_reused(self):
         row=production.reserve_and_authorize(self.db,self.gateway,self.preflight,actor="1")
         attempts.claim(self.db,row["id"])
