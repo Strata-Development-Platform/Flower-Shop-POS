@@ -33,6 +33,7 @@ app/gateway_checkout.py
 app/gateway_collection_refunds.py
 app/gateway_funding.py
 app/gateway_production.py
+app/gateway_recovery_drafts.py
 app/gateway_refunds.py
 app/gateway_reversals.py
 app/gateway_settlement.py

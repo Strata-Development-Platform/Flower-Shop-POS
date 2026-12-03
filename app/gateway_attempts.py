@@ -183,7 +183,7 @@ def reserve_uat(db, *, checkout_key, merchant, amount_cents, actor, context_hash
             (key,checkout_key,merchant,amount_cents,actor,context_hash,stamp,stamp))
         return get(db,key)
 
-def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, context_hash, staff_guard=False):
+def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, context_hash, staff_guard=False, on_reserve=None):
     """Reserve exactly one production intent per reference, even after a decline.
 
     The caller must perform authoritative checkout validation. This internal
@@ -193,7 +193,8 @@ def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, conte
             or not isinstance(merchant,str) or not re.fullmatch(r"[0-9]{1,32}",merchant)
             or not isinstance(actor,str) or not actor or len(actor)>128
             or not isinstance(context_hash,str) or not re.fullmatch(r"[a-f0-9]{64}",context_hash)
-            or type(amount_cents) is not int or not 0<amount_cents<=999999999 or type(staff_guard) is not bool):
+            or type(amount_cents) is not int or not 0<amount_cents<=999999999 or type(staff_guard) is not bool
+            or (on_reserve is not None and not callable(on_reserve))):
         raise ValueError("Invalid production payment context.")
     with transaction(db):
         rows=db.execute("SELECT id FROM gateway_payment_attempts WHERE checkout_key=? ORDER BY created_at DESC",
@@ -218,6 +219,8 @@ def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, conte
                     raise ValueError("This checkout has already been recorded.")
         key=uuid.uuid4().hex
         stamp=now()
+        if on_reserve is not None:
+            on_reserve(db,stamp)
         db.execute("""INSERT INTO gateway_payment_attempts
             (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
             VALUES(?,?,'cardpointe',?,'production',?,?,?,'pending',?,?)""",

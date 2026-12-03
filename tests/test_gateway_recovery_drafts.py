@@ -47,3 +47,33 @@ class RecoveryDraftTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM gateway_recovery_drafts').fetchone()[0],0)
         with self.assertRaisesRegex(ValueError,'reservation transaction'):
             drafts.put(self.db,self.secret,**self.args)
+
+    def test_draft_and_payment_reservation_rollback_together(self):
+        from app import gateway_attempts
+        self.db.rollback()
+        gateway_attempts.initialize(self.db)
+        self.db.execute("CREATE TRIGGER fail_attempt BEFORE INSERT ON gateway_payment_attempts BEGIN SELECT RAISE(ABORT,'simulated'); END")
+        self.db.commit()
+        def save(db,stamp):
+            drafts.put(db,self.secret,**{**self.args,'created_at':stamp})
+        with self.assertRaises(sqlite3.IntegrityError):
+            gateway_attempts.reserve_production(self.db,checkout_key=self.args['key'],merchant='123',amount_cents=1000,
+                actor='7',context_hash='a'*64,on_reserve=save)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM gateway_recovery_drafts').fetchone()[0],0)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM gateway_payment_attempts').fetchone()[0],0)
+
+    def test_gateway_reservation_can_store_draft_without_sending_payment(self):
+        from unittest.mock import Mock
+        from app import gateway_attempts, gateway_production
+        self.db.rollback()
+        gateway_attempts.initialize(self.db)
+        self.db.commit()
+        def save(db,stamp):
+            drafts.put(db,self.secret,**{**self.args,'created_at':stamp})
+        gateway=Mock(merchant_id='123',base='https://example.cardconnect.com/cardconnect/rest/')
+        quote={'ok':True,'charged':False,'saved':False,'checkout_key':self.args['key'],
+               'amount_cents':1000,'context_hash':'a'*64}
+        result=gateway_production.reserve_and_authorize(self.db,gateway,quote,actor='7',on_reserve=save)
+        self.assertEqual(result['status'],'pending')
+        self.assertEqual(drafts.get(self.db,self.secret,key=self.args['key'],actor='7',location=2,register=3)['body'],self.args['body'])
+        gateway.authorize.assert_not_called()

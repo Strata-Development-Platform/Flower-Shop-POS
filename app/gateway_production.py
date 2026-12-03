@@ -15,7 +15,7 @@ else:
     import gateway_attempts
     import cardpointe_execution
 
-def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,terminal=None,hsn=None,staff_guard=True):
+def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,terminal=None,hsn=None,staff_guard=True,on_reserve=None):
     if (not isinstance(preflight,dict) or preflight.get("ok") is not True
             or preflight.get("charged") is not False or preflight.get("saved") is not False):
         raise ValueError("An authoritative unpaid checkout preflight is required.")
@@ -31,7 +31,7 @@ def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,te
         raise ValueError("UAT credentials cannot authorize production checkout.")
     row=gateway_attempts.reserve_production(db,checkout_key=preflight["checkout_key"],
         merchant=gateway.merchant_id,amount_cents=preflight["amount_cents"],
-        actor=actor,context_hash=preflight["context_hash"],staff_guard=staff_guard)
+        actor=actor,context_hash=preflight["context_hash"],staff_guard=staff_guard,on_reserve=on_reserve)
     if row["status"]=="pending" and terminal is not None:
         return cardpointe_execution.execute_terminal(db,gateway,terminal,hsn,row["id"],environment="production")
     if row["status"]=="pending" and token is not None:
