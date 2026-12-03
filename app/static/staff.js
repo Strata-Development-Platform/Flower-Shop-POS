@@ -711,6 +711,30 @@ async function renderCollection() {
         const fingerprint = JSON.stringify([payment, quote.quote_hash]);
         if (pendingPayment?.fingerprint !== fingerprint) pendingPayment = {fingerprint, key: uniquePaymentKey()};
         const request_key = pendingPayment.key;
+        if (payment.method === "credit_card" && !quote.store_credit_cents && activeStaff.admin && window.POSCardPointeSandbox) {
+          jget("/api/settings/cardpointe/sandbox").then(config => {
+            if (!config.submit_enabled || !review.isConnected || current !== revision) return;
+            const test = document.createElement("button");
+            test.type = "button"; test.textContent = "Test account payment (UAT)";
+            button.after(test);
+            test.onclick = async () => {
+              if (paymentInProgress || current !== revision) return;
+              paymentInProgress = true; test.disabled = true; button.disabled = true;
+              for (const input of form.elements) input.disabled = true;
+              try {
+                await POSCardPointeSandbox.checkout({...payment,quote_hash:quote.quote_hash}, {get:jget,post:jpost},
+                  {preflight:endpoint+"/cardpointe/preflight",submit:endpoint+"/cardpointe/uat-submit"});
+                if (review.isConnected) review.querySelector("[data-payment-error]").textContent = "Sandbox session closed. No account payment recorded.";
+              } catch (error) {
+                if (review.isConnected) review.querySelector("[data-payment-error]").textContent = error.message;
+              } finally {
+                paymentInProgress = false; test.disabled = false; button.disabled = false;
+                for (const input of form.elements) input.disabled = false;
+                form.elements.cash_received.refreshCash();
+              }
+            };
+          }).catch(()=>{});
+        }
         button.onclick = async () => {
           if (paymentInProgress) return;
           const creditApproval = storeCreditConfirmation(quote.store_credit_cents, quote.name);
