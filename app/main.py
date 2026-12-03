@@ -2333,21 +2333,48 @@ def production_gateway():
     return cardpointe.CardPointe(**credentials)
 
 
+def assigned_production_terminal(u,gateway):
+    config=cardpointe_terminal_config.read(CARDPOINTE_CONFIG,"production")
+    if not config or config["merchant_id"]!=gateway.merchant_id:
+        raise ValueError("Matching production terminal merchant required.")
+    hsn=config["registers"].get(str(u.register))
+    if not hsn:
+        raise ValueError("No production terminal assigned to this register.")
+    return cardpointe_terminal.Terminal(config["merchant_id"],config["api_key"],environment="production"),hsn
+
+
 async def production_order_submit(request,body,token,expiry,**options):
     try:
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
             if denied:=production_payment_guard(request,"sell"):
                 return denied
+            gateway=production_gateway()
+            u=staff.CURRENT.get()
+            if request.query_params.get("terminal")=="1":
+                if token is not None or expiry is not None:
+                    raise ValueError("Choose one payment entry method.")
+                with cardpointe_terminal_config.lock(CARDPOINTE_CONFIG,"production"):
+                    terminal,hsn=assigned_production_terminal(u,gateway)
+                    return await gateway_production.complete_order(sys.modules[__name__],request,body,
+                        gateway=gateway,actor=str(u.id),terminal=terminal,hsn=hsn,**options)
             return await gateway_production.complete_order(sys.modules[__name__],request,body,
-                gateway=production_gateway(),actor=str(staff.CURRENT.get().id),token=token,expiry=expiry,**options)
+                gateway=gateway,actor=str(u.id),token=token,expiry=expiry,**options)
     except (ValueError,OSError):
         return JSONResponse({"error":"Payment service busy or unavailable. Keep the original checkout reference."},409)
 
 
-def production_collection_submit(customer_id,body,u,token,expiry):
+def production_collection_submit(customer_id,body,u,token,expiry,use_terminal=False):
     try:
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
-            return gateway_production.complete_collection(sys.modules[__name__],production_gateway(),customer_id,body,u,
+            gateway=production_gateway()
+            if use_terminal:
+                if token is not None or expiry is not None:
+                    raise ValueError("Choose one payment entry method.")
+                with cardpointe_terminal_config.lock(CARDPOINTE_CONFIG,"production"):
+                    terminal,hsn=assigned_production_terminal(u,gateway)
+                    return gateway_production.complete_collection(sys.modules[__name__],gateway,customer_id,body,u,
+                        preflight=gateway_account_preflight,post_collection=gateway_account_post,terminal=terminal,hsn=hsn)
+            return gateway_production.complete_collection(sys.modules[__name__],gateway,customer_id,body,u,
                 preflight=gateway_account_preflight,post_collection=gateway_account_post,token=token,expiry=expiry)
     except (ValueError,OSError):
         return JSONResponse({"error":"Payment service busy or unavailable. Keep the original collection reference."},409)
@@ -2362,7 +2389,15 @@ async def production_payment_context(request: Request):
         return JSONResponse({"error":"Payment permission required."},403)
     enabled=not DEMO_MODE and request.url.scheme=="https" and bool(u.location and u.register) and cardpointe_production_enabled()
     state=cardpointe_activation_status() if enabled else {}
-    return JSONResponse({"enabled":enabled,"site":state.get("site",""),"allow_external":state.get("allow_external",True)},
+    terminal_ready=False
+    if enabled:
+        try:
+            config=cardpointe_terminal_config.read(CARDPOINTE_CONFIG,"production")
+            terminal_ready=bool(config and config["merchant_id"]==state["merchant_id"] and config["registers"].get(str(u.register)))
+        except (ValueError,OSError):
+            pass
+    return JSONResponse({"enabled":enabled,"site":state.get("site",""),"allow_external":state.get("allow_external",True),
+        "terminal_enabled":terminal_ready},
         headers={"Cache-Control":"no-store"})
 
 
@@ -3581,11 +3616,11 @@ async def terminal_admin_guard(request, *, mutation=False):
 
 
 @app.get("/api/settings/cardpointe-terminal")
-async def terminal_config_status(request: Request):
+async def terminal_config_status(request: Request,environment: str="uat"):
     if denied := await terminal_admin_guard(request):
         return denied
     try:
-        result=cardpointe_terminal_config.public(CARDPOINTE_CONFIG)
+        result=cardpointe_terminal_config.public(CARDPOINTE_CONFIG,environment)
         with closing(get_db()) as db:
             result["available_registers"]=[dict(row) for row in db.execute(
                 "SELECT id,name,location_id FROM registers WHERE active ORDER BY location_id,name")]
@@ -3595,13 +3630,13 @@ async def terminal_config_status(request: Request):
 
 
 @app.put("/api/settings/cardpointe-terminal")
-async def terminal_config_save(request: Request):
+async def terminal_config_save(request: Request,environment: str="uat"):
     if denied := await terminal_admin_guard(request,mutation=True):
         return denied
     body=await json_object(request,65536)
     try:
-        with cardpointe_terminal_config.lock(CARDPOINTE_CONFIG):
-            old=cardpointe_terminal_config.read(CARDPOINTE_CONFIG)
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG), cardpointe_terminal_config.lock(CARDPOINTE_CONFIG,environment):
+            old=cardpointe_terminal_config.read(CARDPOINTE_CONFIG,environment)
             if body.get("api_key")=="" and old and old["merchant_id"]==body.get("merchant_id"):
                 body["api_key"]=old["api_key"]
             body=cardpointe_terminal_config.validate(body)
@@ -3609,7 +3644,13 @@ async def terminal_config_save(request: Request):
                 valid={str(row[0]) for row in db.execute("SELECT id FROM registers WHERE active")}
             if not set(body["registers"]).issubset(valid):
                 raise ValueError("Assign terminals only to active registers.")
-            cardpointe_terminal_config.save(CARDPOINTE_CONFIG,body)
+            credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,environment)
+            if not credentials or credentials["merchant_id"]!=body["merchant_id"]:
+                raise ValueError("Configure the matching gateway merchant first.")
+            other=cardpointe_terminal_config.read(CARDPOINTE_CONFIG,"production" if environment=="uat" else "uat")
+            if other and set(other["registers"].values()) & set(body["registers"].values()):
+                raise ValueError("Do not share assigned terminals between UAT and production.")
+            cardpointe_terminal_config.save(CARDPOINTE_CONFIG,body,environment)
         return {"ok":True}
     except ValueError as exc:
         return JSONResponse({"error":str(exc)},400)
@@ -3617,13 +3658,13 @@ async def terminal_config_save(request: Request):
         return JSONResponse({"error":"Terminal configuration is busy or unavailable."},409)
 
 
-def terminal_check(register_id=None):
+def terminal_check(register_id=None,environment="uat"):
     try:
         with cardpointe_terminal_config.lock(CARDPOINTE_CONFIG):
             config=cardpointe_terminal_config.read(CARDPOINTE_CONFIG)
             if not config:
                 raise ValueError("Save terminal credentials first.")
-            terminal=cardpointe_terminal.Terminal(config["merchant_id"],config["api_key"])
+            terminal=cardpointe_terminal.Terminal(config["merchant_id"],config["api_key"],environment=environment)
             devices=terminal.list_terminals()
             if register_id is None:
                 return {"terminals":devices,"charged":False}
@@ -3641,17 +3682,17 @@ def terminal_check(register_id=None):
 
 
 @app.post("/api/settings/cardpointe-terminal/discover")
-async def terminal_discover(request: Request):
+async def terminal_discover(request: Request,environment: str="uat"):
     if denied := await terminal_admin_guard(request,mutation=True):
         return denied
-    return await run_in_threadpool(terminal_check)
+    return await run_in_threadpool(terminal_check,environment=environment)
 
 
 @app.post("/api/settings/cardpointe-terminal/{register_id}/test")
-async def terminal_test(register_id: int,request: Request):
+async def terminal_test(register_id: int,request: Request,environment: str="uat"):
     if denied := await terminal_admin_guard(request,mutation=True):
         return denied
-    return await run_in_threadpool(terminal_check,register_id)
+    return await run_in_threadpool(terminal_check,register_id,environment)
 
 
 @app.get("/api/settings/google-keys")

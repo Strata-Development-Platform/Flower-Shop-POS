@@ -60,12 +60,14 @@
     if(!quote.ok||quote.checkout_key!==key||!Number.isSafeInteger(quote.amount_cents)||quote.amount_cents<=0)throw new Error("Invalid payment quote.");
     return new Promise((resolve,reject)=>{
       const dialog=document.createElement("dialog");
-      dialog.innerHTML='<h3>CardPointe card payment</h3><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><div class="bar"><button type="button" data-pay disabled>Charge card</button><button type="button" data-external hidden>Record completed external payment</button><button type="button" data-close>Cancel</button></div>';
+      dialog.innerHTML='<h3>CardPointe card payment</h3><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><div class="bar"><button type="button" data-pay disabled>Charge card</button><button type="button" data-terminal hidden>Charge assigned terminal</button><button type="button" data-external hidden>Record completed external payment</button><button type="button" data-close>Cancel</button></div>';
       document.body.append(dialog);
       const status=dialog.querySelector('[role="status"]'),pay=dialog.querySelector("[data-pay]"),close=dialog.querySelector("[data-close]");
       dialog.querySelector("[data-total]").textContent="Total to charge: "+(quote.amount_cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});
       dialog.querySelector("[data-reference]").textContent="Payment reference: "+key;
       let token=null,destroy=null,busy=false,done=false,submitted=false;
+      const terminal=dialog.querySelector("[data-terminal]");
+      terminal.hidden=!config.terminal_enabled;
       const external=dialog.querySelector("[data-external]");
       external.hidden=!config.allow_external||Boolean(existing);
       external.onclick=()=>{
@@ -82,13 +84,16 @@
       }
       dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)finish(submitted?unresolved("Payment outcome requires verification.",key):null,{cancelled:true});});
       close.onclick=()=>{if(!busy)finish(submitted?unresolved("Payment outcome requires verification.",key):null,{cancelled:true});};
-      pay.onclick=async()=>{
-        if(busy||!token||submitted)return;
+      async function submit(useTerminal){
+        if(busy||submitted||(!useTerminal&&!token)|| (useTerminal&&!config.terminal_enabled))return;
+        if(useTerminal&&!confirm("Send the displayed total to the assigned payment terminal?"))return;
         try{remember(key);}catch(_){finish(new Error("Payment reference storage unavailable. No charge sent."));return;}
-        busy=true;submitted=true;pay.disabled=true;close.disabled=true;external.disabled=true;status.textContent="Processing payment. Do not repeat.";
-        const data=token;token=null;
+        busy=true;submitted=true;pay.disabled=true;close.disabled=true;external.disabled=true;terminal.disabled=true;
+        status.textContent=useTerminal?"Follow the assigned terminal prompts. Do not repeat.":"Processing payment. Do not repeat.";
+        const data=token||{token:null,expiry:null};token=null;
+        if(destroy){destroy();destroy=null;}
         try{
-          const result=await api.post(routes.submit,{checkout:order,token:data.token,expiry:data.expiry});
+          const result=await api.post(routes.submit+(useTerminal?"?terminal=1":""),{checkout:order,token:useTerminal?null:data.token,expiry:useTerminal?null:data.expiry});
           clear(key);finish(null,{result});
         }catch(error){
           let evidence;
@@ -96,7 +101,8 @@
           if(evidence?.status==="declined"){clear(key);finish(declined());}
           else {status.textContent="Outcome not confirmed. Close and retry this same checkout to verify, never start a second charge.";close.textContent="Close and keep reference";}
         }finally{data.token="";data.expiry="";busy=false;close.disabled=false;}
-      };
+      }
+      pay.onclick=()=>submit(false);terminal.onclick=()=>submit(true);
       try{
         dialog.showModal();
         destroy=root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"),config.site,data=>{

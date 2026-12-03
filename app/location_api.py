@@ -1026,7 +1026,7 @@ def register_collections(app, pos, data, user, audit):
         if denied:=pos.production_payment_guard(request,"collect"): return denied
         try:
             body,token,expiry=pos.production_payment_payload(await data(request))
-            return await run_in_threadpool(pos.production_collection_submit,customer_id,body,user(),token,expiry)
+            return await run_in_threadpool(pos.production_collection_submit,customer_id,body,user(),token,expiry,request.query_params.get("terminal")=="1")
         except (ValueError,pos.DecimalException) as exc:
             return error(str(exc))
 

@@ -5336,13 +5336,14 @@ function bindCardPointeFunding(panel) {
   };
 }
 
-async function bindCardPointeTerminal(panel) {
-  const endpoint="/api/settings/cardpointe-terminal";
+async function bindCardPointeTerminal(panel,environment="uat") {
+  const endpoint="/api/settings/cardpointe-terminal", query="?environment="+environment;
   panel.innerHTML='<h3>Integrated payment terminals (UAT)</h3><p role="status">Loading terminal configuration…</p><div data-terminals></div>';
   const status=panel.querySelector('[role="status"]'), target=panel.querySelector('[data-terminals]');
   async function refresh() {
-    const config=await jget(endpoint);
-    target.innerHTML=`<p>Terminal testing only. No card charges are enabled.</p>
+    const config=await jget(endpoint+query);
+    panel.querySelector("h3").textContent="Integrated payment terminals ("+(environment==="uat"?"UAT":"Production")+")";
+    target.innerHTML=`<p>Configuration and connectivity tests do not charge cards.</p>
       <form autocomplete="off"><label>Terminal merchant ID <input name="merchant_id" required maxlength="32" value="${esc(config.merchant_id)}"></label>
       <label>Terminal API key <input name="api_key" type="password" autocomplete="new-password" maxlength="1024" ${config.configured?"":"required"}></label>
       <p class="sub">Leave the key blank to keep the saved key for the same merchant.</p>
@@ -5357,7 +5358,7 @@ async function bindCardPointeTerminal(panel) {
       label.append(input);row.append(label);
       const test=document.createElement("button");test.type="button";test.textContent="Test saved terminal";
       test.disabled=!config.registers[String(reg.id)];
-      test.onclick=()=>perform(async()=>{await jpost(endpoint+"/"+reg.id+"/test",{});status.textContent="Terminal session verified and released. No payment charged.";});
+      test.onclick=()=>perform(async()=>{await jpost(endpoint+"/"+reg.id+"/test"+query,{});status.textContent="Terminal session verified and released. No payment charged.";});
       row.append(test);rows.append(row);
     }
     async function perform(action) {
@@ -5373,10 +5374,10 @@ async function bindCardPointeTerminal(panel) {
         const value=values["register-"+reg.id]?.trim();if(value)registers[String(reg.id)]=value;
       }
       const body={merchant_id:values.merchant_id.trim(),api_key:values.api_key,registers};
-      perform(async()=>{try{await jpost(endpoint,body,"PUT");await refresh();status.textContent="Terminal settings saved.";}finally{body.api_key="";form.elements.api_key.value="";}});
+      perform(async()=>{try{await jpost(endpoint+query,body,"PUT");await refresh();status.textContent="Terminal settings saved.";}finally{body.api_key="";form.elements.api_key.value="";}});
     };
     form.querySelector("[data-discover]").onclick=()=>perform(async()=>{
-      const result=await jpost(endpoint+"/discover",{});
+      const result=await jpost(endpoint+"/discover"+query,{});
       form.querySelector("[data-devices]").textContent=result.terminals.length?"Merchant devices: "+result.terminals.join(", "):"No devices returned.";
       status.textContent="Discovery completed.";
     });
@@ -5408,6 +5409,7 @@ async function bindCardPointeSettings(panel) {
     target.appendChild(sandbox);
     POSCardPointeSandbox.bind(sandbox, {get: jget, post: jpost});
     const terminals=document.createElement('section');target.append(terminals);bindCardPointeTerminal(terminals);
+    const productionTerminals=document.createElement('section');target.append(productionTerminals);bindCardPointeTerminal(productionTerminals,'production');
     const settlement=document.createElement('section');target.append(settlement);bindCardPointeSettlement(settlement);
     const funding=document.createElement('section');target.append(funding);bindCardPointeFunding(funding);
     target.querySelectorAll("form[data-env]").forEach(form => {
