@@ -4,9 +4,9 @@ import re
 from urllib.request import Request, build_opener
 from urllib.error import URLError
 if __package__:
-    from .cardpointe import NoRedirect, GatewayUncertain
+    from .cardpointe import NoRedirect, GatewayUncertain, CardPointe
 else:
-    from cardpointe import NoRedirect, GatewayUncertain
+    from cardpointe import NoRedirect, GatewayUncertain, CardPointe
 
 class Terminal:
     def __init__(self, merchant_id, api_key, *, timeout=30):
@@ -26,7 +26,7 @@ class Terminal:
             raise ValueError("Invalid terminal serial number.")
         return value
 
-    def _post(self, endpoint, payload, session=None):
+    def _post(self, endpoint, payload, session=None, *, timeout=None):
         headers={"Authorization":self._key,"Content-Type":"application/json","Accept":"application/json"}
         if session is not None:
             if not isinstance(session,str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",session):
@@ -35,7 +35,7 @@ class Terminal:
         req=Request(self.base+endpoint,data=json.dumps({**payload,"merchantId":self.merchant_id}).encode(),
                     headers=headers,method="POST")
         try:
-            with self._opener.open(req,timeout=self.timeout) as response:
+            with self._opener.open(req,timeout=self.timeout if timeout is None else timeout) as response:
                 raw=response.read(1048577)
                 header=response.headers.get("x-cardconnect-sessionkey","")
             if len(raw)>1048576:
@@ -70,3 +70,21 @@ class Terminal:
         result,_=self._post("v2/disconnect",{"hsn":self.hsn(hsn)},session)
         if not isinstance(result,dict):
             raise GatewayUncertain("Terminal disconnect unverified.")
+
+    def authorize(self, hsn, session, *, cents, order_id):
+        # Terminal amounts are submitted in minor currency units.
+        CardPointe.amount(cents)
+        CardPointe.segment(order_id)
+        result,_=self._post("v4/authCard",{"hsn":self.hsn(hsn),"amount":str(cents),
+            "orderId":order_id,"capture":"true","confirmAmount":"true",
+            "includeSignature":"false","includePIN":"false","beep":"true"},session,timeout=180)
+        if not isinstance(result,dict):
+            raise GatewayUncertain("Terminal authorization unverified.")
+        return result
+
+    def cancel(self, hsn, session):
+        result,_=self._post("v2/cancel",{"hsn":self.hsn(hsn)},session)
+        if not isinstance(result,dict):
+            raise GatewayUncertain("Terminal cancellation unverified.")
+        # Cancellation is not proof that funds were not captured.
+        return True
