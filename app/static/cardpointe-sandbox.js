@@ -51,6 +51,27 @@
           };
           line.append(recover);
         }
+        if (row.reversal_status) {
+          const detail=document.createElement("span");
+          detail.textContent=" · "+row.reversal_kind+": "+row.reversal_status;
+          line.append(detail);
+        }
+        if (config.submit_enabled && row.status==="approved" && (!row.reversal_status || ["uncertain","review"].includes(row.reversal_status))) {
+          const reverse=document.createElement("button");reverse.type="button";
+          const retry=Boolean(row.reversal_status);
+          reverse.textContent=retry?"Verify reversal":"Reverse full test payment";
+          reverse.onclick=async()=>{
+            if(!retry && !confirm("Reverse this full sandbox payment? The processor will determine void or refund."))return;
+            reverse.disabled=true;
+            try {
+              const result=await api.post(endpoint+"/"+encodeURIComponent(row.id)+"/reversal/"+(retry?"reconcile":"reverse"),{});
+              await refresh();
+              status.textContent=result.kind+": "+result.status+". No accounting records changed.";
+            }catch(e){status.textContent=e.message;}
+            finally{reverse.disabled=false;}
+          };
+          line.append(reverse);
+        }
         content.append(line);
       }
       status.textContent = config.submit_enabled ? "Sandbox submission enabled." : "Sandbox inquiry only.";
