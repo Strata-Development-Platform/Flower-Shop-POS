@@ -8,10 +8,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_accounts, financials, order_refunds, payment_types, receivables, staff
+    from . import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff
     from .request_payloads import json_object
 else:
-    import customer_accounts, financials, order_refunds, payment_types, receivables, staff
+    import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff
     from request_payloads import json_object
 
 
@@ -23,6 +23,8 @@ def snapshot(db, eid):
         raise ValueError("Order not found.")
     if order["source"] != "clone":
         blocked = "Imported payment evidence must be corrected through Accounting review."
+    elif gateway_checkout.linked_order(db, eid):
+        blocked = "Gateway-linked payments cannot be reclassified. Review the processor transaction first."
     elif order["payment_method"] == "fsn-provider":
         blocked = "FSN processes this order’s payment. Review it in the Wire Service ledger."
     elif order_refunds.removed(db, eid) or financials.is_cancelled(order["status"], order["detail_status"]):
