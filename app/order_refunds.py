@@ -13,6 +13,11 @@ REMOVAL_SCHEMA = """CREATE TABLE IF NOT EXISTS refunded_order_removals (
 )"""
 
 
+if __package__:
+    from . import gateway_checkout
+else:
+    import gateway_checkout
+
 def migrate(db):
     db.execute("""CREATE TABLE IF NOT EXISTS checkout_refunds (
         id INTEGER PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
@@ -60,6 +65,8 @@ def record(db, eid, user, key, payment_id, amount, reason, posted_at):
         if previous["entity_id"] != eid or tuple(previous[field] for field in fields) != identity:
             raise ValueError("This refund reference is already in use.")
         return previous["id"], True
+    if gateway_checkout.linked_payment(db, payment_id):
+        raise ValueError('Use the verified gateway refund workflow for this payment.')
     available = next((row for row in refundable(db, eid, user.location) if row["id"] == payment_id), None)
     if not available or amount > available["remaining_cents"]:
         raise ValueError("Refund exceeds the remaining payment at this location.")
@@ -99,6 +106,8 @@ def record_collection(db, eid, user, body, posted_at):
                 amount + previous["fee_cents"] + previous["fee_tax_cents"]):
             raise ValueError("This refund reference is already in use.")
         return previous["id"], True
+    if gateway_checkout.linked_order(db, eid):
+        raise ValueError("Gateway-linked orders require verified processor refund handling.")
     payment = next((row for row in refundable_collections(db, eid, user.location) if row["id"] == payment_id), None)
     if payment is None:
         raise ValueError("Choose a collection with a refundable balance at this location.")
