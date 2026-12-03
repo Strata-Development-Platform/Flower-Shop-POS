@@ -43,6 +43,12 @@ def report(db,gateway,environment,batch_id):
                 AND r.kind='refund' AND r.retrieval_ref=?""",(gateway.merchant_id,environment,ref)).fetchall()
             expected=[(x[0],x[1],x[2],x[3],"sale") for x in matches]
             expected += [(x[0],-x[1],x[2],x[3],"refund") for x in refunds]
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_refund_intents'").fetchone():
+                native=db.execute("""SELECT r.id,r.amount_cents,r.status,r.refund_id
+                    FROM gateway_refund_intents r JOIN gateway_payment_attempts a ON a.id=r.attempt_id
+                    WHERE a.provider='cardpointe' AND a.merchant=? AND a.environment=?
+                    AND r.kind='refund' AND r.retrieval_ref=?""",(gateway.merchant_id,environment,ref)).fetchall()
+                expected += [(x[0],-x[1],x[2],f"checkout_refunds:{x[3]}" if x[3] else None,"refund") for x in native]
             result={"retref":ref,"amount_cents":amount,"processor_status":code,"local_id":None,
                     "expected_cents":None,"local_status":None,"ledger_key":None,"kind":None,"match":"unmatched"}
             if len(expected)>1:
@@ -57,9 +63,9 @@ def report(db,gateway,environment,batch_id):
                     result["match"]="amount_mismatch"
                 elif code!="Y":
                     result["match"]="processor_review"
-                elif local_status not in (("approved","posted") if kind=="sale" else ("verified",)):
+                elif local_status not in (("approved","posted") if kind=="sale" else ("verified","posted")):
                     result["match"]="local_review"
-                elif environment=="production" and (kind!="sale" or not ledger_key or local_status!="posted"):
+                elif environment=="production" and (not ledger_key or local_status!="posted"):
                     result["match"]="ledger_review"
                 else:
                     result["match"]="matched"
