@@ -1556,7 +1556,7 @@ function issueOrderRefund(order, onRecorded) {
         const plan=await jpost('/api/settings/cardpointe/production/account-void/preview',{collection_id:payment.id});
         const lines=plan.allocations.map(item=>'Invoice '+item.entity_id+': '+money(item.amount_cents/100)).join('\n');
         if(!confirm('Void the entire card payment '+money(plan.amount_cents/100)+'? This reverses every listed invoice allocation:\n'+lines))return;
-        fullVoidRequest={collection_id:payment.id,expected:plan.amount_cents,reason,
+        fullVoidRequest={collection_id:payment.id,expected:plan.amount_cents,reason,review_hash:plan.review_hash,
           request_key:crypto.randomUUID?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')};
       }
       await jpost('/api/settings/cardpointe/production/account-void/submit',fullVoidRequest);

@@ -130,7 +130,7 @@ test('full account void requires review and retries the same reference after a l
     window.activeStaff={admin:true};window.esc=x=>String(x);window.money=x=>'$'+Number(x).toFixed(2);
     window.toast=()=>{};window.requests=[];
     window.jpost=async(url,body)=>{requests.push({url,body});
-      if(url.endsWith('/preview'))return {amount_cents:10320,allocations:[{entity_id:7,amount_cents:6192},{entity_id:8,amount_cents:4128}]};
+      if(url.endsWith('/preview'))return {amount_cents:10320,review_hash:'a'.repeat(64),allocations:[{entity_id:7,amount_cents:6192},{entity_id:8,amount_cents:4128}]};
       throw new Error('Response lost');};
     (0,eval)(code);
     issueOrderRefund({increment_id:'123',entity_id:7,refund_collections:[{id:1,label:'Credit',remaining_cents:6000,

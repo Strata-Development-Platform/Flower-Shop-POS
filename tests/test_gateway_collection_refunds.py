@@ -36,6 +36,9 @@ class CollectionRefundTests(unittest.TestCase):
         self.pos=Mock()
         self.pos.cardpointe_production_enabled.return_value=True
         self.pos.now_iso.return_value="2026-12-02"
+        self.batch_hash=refunds.batch_review_hash({'attempt_id':self.key,'amount_cents':10320,'allocations':[
+            {'collection_id':1,'entity_id':7,'principal_cents':6000,'fee_cents':180,'tax_cents':12,'amount_cents':6192},
+            {'collection_id':2,'entity_id':8,'principal_cents':4000,'fee_cents':120,'tax_cents':8,'amount_cents':4128}]})
         self.request=dict(key="collection-refund-001",eid=7,collection_id=1,principal=3000,expected=3096,reason="Return")
 
     def send(self,**changes):
@@ -108,6 +111,17 @@ class CollectionRefundTests(unittest.TestCase):
             refunds.plan_full_void(self.db,self.gateway,self.user,1)
         self.gateway.void.assert_not_called()
 
+    def test_full_void_rejects_changed_allocations_even_when_total_is_unchanged(self):
+        self.original.update(setlstat='Queued for Capture',voidable='Y')
+        self.db.execute('UPDATE invoice_collections SET cents=5999 WHERE id=1')
+        self.db.execute('UPDATE invoice_collections SET cents=4001 WHERE id=2')
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError,'updated invoice allocations'):
+            refunds.send_batch(self.db,self.gateway,self.user,key='batch-void-test-001',collection_id=1,
+                expected=10320,reason='Full cancellation',review_hash=self.batch_hash)
+        self.gateway.void.assert_not_called()
+        self.assertIsNone(refunds.batch_get(self.db,'batch-void-test-001'))
+
     def test_full_void_plan_requires_an_admin_at_the_original_location(self):
         self.user.admin=False
         with self.assertRaisesRegex(ValueError,"Administrator"):
@@ -123,7 +137,7 @@ class CollectionRefundTests(unittest.TestCase):
         def void(ref):
             self.original['setlstat']='Voided'
         self.gateway.void.side_effect=void
-        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation',review_hash=self.batch_hash)
         result=refunds.send_batch(self.db,self.gateway,self.user,**request)
         self.assertEqual(result['status'],'verified')
         self.assertEqual(refunds.send_batch(self.db,self.gateway,self.user,**request),result)
@@ -137,7 +151,7 @@ class CollectionRefundTests(unittest.TestCase):
     def test_uncertain_batch_blocks_individual_refund_and_never_resends(self):
         self.original.update(setlstat='Queued for Capture',voidable='Y')
         self.gateway.void.side_effect=GatewayUncertain('timeout')
-        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation',review_hash=self.batch_hash)
         self.assertEqual(refunds.send_batch(self.db,self.gateway,self.user,**request)['status'],'uncertain')
         self.assertEqual(refunds.send_batch(self.db,self.gateway,self.user,**request)['status'],'uncertain')
         with self.assertRaisesRegex(ValueError,'full void'):
@@ -148,7 +162,7 @@ class CollectionRefundTests(unittest.TestCase):
     def test_full_void_post_rolls_back_every_allocation_on_failure(self):
         self.original.update(setlstat='Queued for Capture',voidable='Y')
         self.gateway.void.side_effect=lambda ref:self.original.update(setlstat='Voided')
-        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation',review_hash=self.batch_hash)
         self.assertEqual(refunds.send_batch(self.db,self.gateway,self.user,**request)['status'],'verified')
         self.pos.save_version.side_effect=[None,RuntimeError('database write failed')]
         with self.assertRaises(RuntimeError):
@@ -159,7 +173,7 @@ class CollectionRefundTests(unittest.TestCase):
     def test_interrupted_full_void_can_be_inquired_and_posted_without_resending(self):
         self.original.update(setlstat='Queued for Capture',voidable='Y')
         self.gateway.void.side_effect=GatewayUncertain('response lost')
-        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation',review_hash=self.batch_hash)
         self.assertEqual(refunds.send_batch(self.db,self.gateway,self.user,**request)['status'],'uncertain')
         self.original['setlstat']='Voided'
         self.assertEqual(refunds.reconcile_batch(self.db,self.gateway,request['key'],self.user)['status'],'verified')
@@ -170,7 +184,7 @@ class CollectionRefundTests(unittest.TestCase):
     def test_full_void_rejects_changed_invoice_before_posting(self):
         self.original.update(setlstat='Queued for Capture',voidable='Y')
         self.gateway.void.side_effect=lambda ref:self.original.update(setlstat='Voided')
-        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation',review_hash=self.batch_hash)
         refunds.send_batch(self.db,self.gateway,self.user,**request)
         self.db.execute('UPDATE invoice_collections SET cents=3999 WHERE id=2');self.db.commit()
         with self.assertRaisesRegex(ValueError,'allocations changed'):
@@ -180,7 +194,7 @@ class CollectionRefundTests(unittest.TestCase):
     def test_full_void_recovery_is_scoped_to_original_admin_and_register(self):
         self.original.update(setlstat='Queued for Capture',voidable='Y')
         self.gateway.void.side_effect=GatewayUncertain('response lost')
-        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation',review_hash=self.batch_hash)
         refunds.send_batch(self.db,self.gateway,self.user,**request)
         other=SimpleNamespace(id=2,location=2,register=3,admin=True,username='other')
         with self.assertRaisesRegex(ValueError,'another operator'):
@@ -211,7 +225,7 @@ class CollectionRefundTests(unittest.TestCase):
                  patch.object(main,'audit'),patch.object(main,'save_version'):
                 preview=main.admin_collection_void_action('token',self.user,{'collection_id':1},'preview')
                 self.assertEqual(json.loads(preview.body)['amount_cents'],10320)
-                body={'request_key':'batch-void-test-001','collection_id':1,'expected':10320,'reason':'Full cancellation'}
+                body={'request_key':'batch-void-test-001','collection_id':1,'expected':10320,'reason':'Full cancellation','review_hash':self.batch_hash}
                 result=main.admin_collection_void_action('token',self.user,body,'submit')
                 self.assertEqual(json.loads(result.body)['status'],'posted')
                 replay=main.admin_collection_void_action('token',self.user,body,'submit')

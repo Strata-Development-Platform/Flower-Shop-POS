@@ -2549,10 +2549,10 @@ def admin_collection_void_action(token,operator,body,operation):
                         return JSONResponse({"error":"The void is not verified. Retry only this reference.",
                             "request_key":body['request_key'],"status":intent['status']},409,headers={"Cache-Control":"no-store"})
                     return JSONResponse({"ok":True,"request_key":body['request_key'],"status":"posted"},headers={"Cache-Control":"no-store"})
-                if set(body)!={"collection_id","expected","reason","request_key"}:
+                if set(body)!={"collection_id","expected","reason","request_key","review_hash"}:
                     raise ValueError("Review the full void before submitting.")
                 intent=gateway_collection_refunds.send_batch(db,gateway,current,key=body['request_key'],
-                    collection_id=body['collection_id'],expected=body['expected'],reason=body['reason'])
+                    collection_id=body['collection_id'],expected=body['expected'],reason=body['reason'],review_hash=body['review_hash'])
                 if intent['status'] in ('sending','uncertain','review'):
                     intent=gateway_collection_refunds.reconcile_batch(db,gateway,body['request_key'],current)
                 if intent['status']=='verified':

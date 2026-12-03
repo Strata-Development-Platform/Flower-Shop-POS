@@ -5,6 +5,8 @@ Caller must hold the gateway credential lock for send/recovery/post.
 import uuid
 import re
 import json
+import hashlib
+import hmac
 if __package__:
     from . import gateway_attempts as attempts, gateway_refunds as refunds, gateway_reversals as reversals, order_refunds
     from .cardpointe import GatewayUncertain
@@ -68,6 +70,10 @@ def allocation(db,user,eid,collection_id,principal):
         raise ValueError("Previous fee or tax reversal requires review.")
     return fee,tax
 
+def batch_review_hash(plan):
+    payload=[plan['attempt_id'],plan['amount_cents'],plan['allocations']]
+    return hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+
 def plan_full_void(db,gateway,user,collection_id,*,evidence=None):
     """Review a complete account-payment void without writing or sending it.
 
@@ -105,21 +111,27 @@ def plan_full_void(db,gateway,user,collection_id,*,evidence=None):
         evidence=gateway.inquire(row["retrieval_ref"])
     if refunds.operation(evidence,row,row["amount_cents"],0)!="void":
         raise ValueError("The processor payment is not eligible for a full pre-settlement void.")
-    return {"attempt_id":row["id"],"amount_cents":row["amount_cents"],"allocations":items}
+    result={"attempt_id":row["id"],"amount_cents":row["amount_cents"],"allocations":items}
+    return {**result,"review_hash":batch_review_hash(result)}
 
 def batch_get(db,key):
     cursor=db.execute("SELECT * FROM gateway_collection_void_batches WHERE request_key=?",(key,))
     row=cursor.fetchone()
     return dict(zip((col[0] for col in cursor.description),row)) if row else None
 
-def reserve_batch(db,gateway,user,*,key,collection_id,expected,reason):
+def reserve_batch(db,gateway,user,*,key,collection_id,expected,reason,review_hash):
     order_refunds.validate_request(key,collection_id,expected,reason)
+    if not isinstance(review_hash,str) or not re.fullmatch(r'[a-f0-9]{64}',review_hash):
+        raise ValueError('Review the full void allocations first.')
     original_row=original(db,gateway,collection_id)
     identity=(original_row['id'],collection_id,user.id,user.location,user.register,expected,reason.strip())
     def existing():
         prior=batch_get(db,key)
         if prior and tuple(prior[k] for k in ('attempt_id','collection_id','actor','location_id','register_id','amount_cents','reason'))!=identity:
             raise ValueError('Void reference belongs to another request.')
+        if prior and not hmac.compare_digest(review_hash,batch_review_hash({'attempt_id':prior['attempt_id'],
+                'amount_cents':prior['amount_cents'],'allocations':json.loads(prior['allocations'])})):
+            raise ValueError('Void reference belongs to a different reviewed allocation.')
         return prior
     if not user.admin:
         raise ValueError('Administrator approval required.')
@@ -130,8 +142,8 @@ def reserve_batch(db,gateway,user,*,key,collection_id,expected,reason):
         if db.execute('SELECT 1 FROM gateway_collection_void_batches WHERE attempt_id=?',(original_row['id'],)).fetchone():
             raise ValueError('A void for this payment already exists.')
         plan=plan_full_void(db,gateway,user,collection_id,evidence=evidence)
-        if plan['amount_cents']!=expected:
-            raise ValueError('Review the full payment total before voiding.')
+        if plan['amount_cents']!=expected or not hmac.compare_digest(plan['review_hash'],review_hash):
+            raise ValueError('Review the updated invoice allocations before voiding.')
         stamp=attempts.now()
         db.execute('''INSERT INTO gateway_collection_void_batches
             (id,request_key,attempt_id,collection_id,actor,location_id,register_id,amount_cents,reason,allocations,status,created_at,updated_at)
