@@ -106,22 +106,26 @@ def record(db, attempt_id, *, status, retrieval_ref=None):
                    updated_at=? WHERE id=?""",(status,retrieval_ref,now(),attempt_id))
         return get(db,attempt_id)
 
+def post_in_transaction(db, attempt_id, *, ledger_writer):
+    """Join the existing POS write transaction; caller owns commit/rollback."""
+    if not db.in_transaction:
+        raise ValueError("An active POS transaction is required.")
+    row = get(db, attempt_id)
+    if row["status"] == "posted":
+        return row
+    if row["status"] != "approved":
+        raise ValueError("Only verified approved payments may be posted.")
+    key = ledger_writer(db, row)
+    if not isinstance(key, str) or not key or len(key) > 128:
+        raise ValueError("Missing ledger reference.")
+    db.execute("UPDATE gateway_payment_attempts SET status='posted',ledger_key=?,updated_at=? WHERE id=?",
+               (key, now(), attempt_id))
+    return get(db, attempt_id)
+
 def post(db, attempt_id, *, ledger_writer):
-    """Writer must use this same connection, never commit or perform external I/O.
-    It must validate current checkout context and return a stable ledger key.
-    """
+    """Writer must use the same connection and never commit or perform external I/O."""
     with transaction(db):
-        row = get(db,attempt_id)
-        if row["status"] == "posted":
-            return row
-        if row["status"] != "approved":
-            raise ValueError("Only verified approved payments may be posted.")
-        key = ledger_writer(db,row)
-        if not isinstance(key,str) or not key or len(key)>128:
-            raise ValueError("Missing ledger reference.")
-        db.execute("UPDATE gateway_payment_attempts SET status='posted',ledger_key=?,updated_at=? WHERE id=?",
-                   (key,now(),attempt_id))
-        return get(db,attempt_id)
+        return post_in_transaction(db, attempt_id, ledger_writer=ledger_writer)
 
 def unresolved(db):
     return [row[0] for row in db.execute("""SELECT id FROM gateway_payment_attempts
