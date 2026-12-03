@@ -30,7 +30,7 @@ def classify_inquiry(response, attempt):
         return "review", None
     if response.get("respcode") == "62" or response.get("timeoutresp"):
         return "review", ref
-    if response.get("respstat") == "B" and response.get("setlstat") == "Declined":
+    if response.get("respstat") == "C" and response.get("setlstat") == "Declined":
         return "declined", ref
     if (response.get("respstat") == "A" and amount_matches(response.get("amount"),attempt["amount_cents"])
             and response.get("setlstat") == "Queued for Capture"):
@@ -105,3 +105,32 @@ def reconcile(db, gateway, attempt_id, *, environment):
         db.execute("""UPDATE gateway_payment_attempts SET status=?,retrieval_ref=?,updated_at=?
                       WHERE id=?""",(status,ref,attempts.now(),attempt_id))
         return attempts.get(db,attempt_id)
+
+def execute_terminal(db, gateway, terminal, hsn, attempt_id):
+    """UAT-only; reserve before calling the terminal, verify through the gateway."""
+    row=attempts.get(db,attempt_id)
+    if (row["environment"]!="uat" or row["provider"]!="cardpointe"
+            or row["merchant"]!=gateway.merchant_id or row["merchant"]!=terminal.merchant_id):
+        raise ValueError("Terminal and gateway must share the configured UAT merchant.")
+    if row["status"]!="pending":
+        return row
+    session=terminal.connect(hsn)
+    ref=None
+    try:
+        if not attempts.claim(db,attempt_id):
+            return attempts.get(db,attempt_id)
+        try:
+            response=terminal.authorize(hsn,session,cents=row["amount_cents"],order_id=attempt_id)
+            ref=reference(response)
+            if not ref or response.get("merchid")!=row["merchant"]:
+                return attempts.record(db,attempt_id,status="review")
+            status,verified_ref=classify_inquiry(gateway.inquire(ref),{**row,"retrieval_ref":ref})
+            return attempts.record(db,attempt_id,status=status,retrieval_ref=verified_ref or ref)
+        except GatewayUncertain:
+            return attempts.record(db,attempt_id,status="uncertain",retrieval_ref=ref)
+    finally:
+        # Disconnect failure must not hide or reverse a recorded payment outcome.
+        try:
+            terminal.disconnect(hsn,session)
+        except GatewayUncertain:
+            pass
