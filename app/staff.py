@@ -435,7 +435,7 @@ ROUTES = {
     "api_customers": "account_history", "api_customer": "account_history", "api_customer_account": "account_history",
     "print_view": "order_print", "print_receipt": "sell", "print_index": "orders",
     "confirm_ticket_printed": "order_print",
-    "quote_order": "sell", "quote_delivery": "sell", "create_order": "sell", "order_address_lookup": "sell",
+    "quote_order": "sell", "quote_delivery": "sell", "create_order": "sell", "cardpointe_order_preflight": "sell", "cardpointe_attempt_status": "sell", "order_address_lookup": "sell",
     "order_status_selection": "orders", "bulk_order_status": "orders",
     "set_status": "orders", "add_note": "orders", "correct_order": "approvals",
     "void_item": "approvals", "queue_email_receipt": "sell", "record_credit_memo": "approvals",
