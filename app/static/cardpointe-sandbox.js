@@ -18,7 +18,7 @@
       if (config.submit_enabled) {
         const start = document.createElement("button");
         start.type = "button"; start.textContent = "Open test payment";
-        start.onclick = () => openTest(config.site);
+        start.onclick = () => openTest(config.site, null, {terminal:config.terminal_enabled ? '/api/orders/cardpointe/uat-terminal' : null});
         content.append(start);
       }
       for (const row of config.attempts) {
@@ -61,6 +61,7 @@
       document.body.append(dialog);
       const msg = dialog.querySelector('[role="status"]'), input = dialog.querySelector("textarea"), validate = dialog.querySelector("[data-validate]"), charge = dialog.querySelector("[data-charge]");
       let order, token, destroy, busy = false;
+      const terminal=document.createElement('button');terminal.type='button';terminal.textContent='Send test payment to assigned terminal';terminal.disabled=true;terminal.hidden=!routes.terminal;dialog.append(terminal);
       if (suppliedOrder) { input.value = JSON.stringify(suppliedOrder); input.readOnly = true; input.parentElement.hidden = true; }
       function cleanup() { if (destroy) destroy(); token = null; order = null; input.value = ""; dialog.remove(); }
       dialog.addEventListener("close", cleanup, {once:true});
@@ -78,8 +79,9 @@
           const result = await api.post(routes.preflight || "/api/orders/cardpointe/preflight", order);
           msg.textContent = "Validated $" + (result.amount_cents/100).toFixed(2) + " · " + order.request_key;
           input.readOnly = true;
+          terminal.disabled = false;
           destroy = root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"), site, data => {
-            token = data; charge.disabled = false;
+            if(!busy && !terminal.dataset.used){token = data; charge.disabled = false;}
           }, () => { msg.textContent = "Test card could not be tokenized."; });
         } catch (_) {
           msg.textContent = "Could not validate the test checkout or open secure card entry.";
@@ -88,7 +90,7 @@
       };
       charge.onclick = async () => {
         if (busy || !token || !order) return;
-        busy = true; charge.disabled = true;
+        busy = true; charge.disabled = true; terminal.disabled = true;
         const data = token; token = null;
         try {
           const result = await api.post(routes.submit || "/api/orders/cardpointe/uat-submit", {order, token:data.token, expiry:data.expiry});
@@ -99,6 +101,19 @@
           data.token = ""; data.expiry = ""; busy = false;
           if (panel.isConnected) refresh().catch(() => {});
         }
+      };
+      terminal.onclick=async()=>{
+        if(busy||!order||!routes.terminal||terminal.dataset.used)return;
+        if(!confirm("Use a Fiserv test card only. Send this sandbox amount to the assigned terminal?"))return;
+        busy=true;terminal.dataset.used="1";terminal.disabled=true;charge.disabled=true;validate.disabled=true;
+        if(destroy){destroy();destroy=null;}token=null;
+        msg.textContent="Follow the assigned terminal prompts. Do not close or repeat payment.";
+        try{
+          const result=await api.post(routes.terminal,order);
+          msg.textContent="Terminal sandbox result: "+result.status+" · "+result.id+". No order saved.";
+        }catch(_){
+          msg.textContent="Terminal outcome unknown. Do not resubmit. Review checkout reference "+order.request_key;
+        }finally{busy=false;if(panel.isConnected)refresh().catch(()=>{});}
       };
       dialog.showModal();
       if (suppliedOrder) validate.click();
@@ -111,6 +126,7 @@
   root.POSCardPointeSandbox = Object.freeze({bind, async checkout(order, api, routes) {
     const config = await api.get("/api/settings/cardpointe/sandbox");
     if (!config.submit_enabled) throw new Error("Sandbox submission is disabled.");
-    return bind(document.createElement("section"), {...api, checkout:order, site:config.site, routes});
+    const resolved={...routes, terminal:config.terminal_enabled ? (routes ? routes.terminal : '/api/orders/cardpointe/uat-terminal') : null};
+    return bind(document.createElement("section"), {...api, checkout:order, site:config.site, routes:resolved});
   }});
 })(window);
