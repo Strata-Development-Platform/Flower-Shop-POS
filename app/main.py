@@ -1986,6 +1986,41 @@ async def quote_delivery(request: Request):
             if quote["round_trip_miles"] is not None else None}
 
 
+def gateway_preview_allowed(request):
+    if (DEMO_MODE or os.environ.get("POS_CARDPOINTE_UAT_PREVIEW") != "1"
+            or request.url.scheme != "https"):
+        return JSONResponse({"error": "CardPointe UAT preview is disabled."}, 403)
+    if not staff.CURRENT.get().allows("sell"):
+        return JSONResponse({"error": "Selling permission required."}, 403)
+
+
+@app.post("/api/orders/cardpointe/preflight")
+async def cardpointe_order_preflight(request: Request):
+    if denied := await guard(request):
+        return denied
+    if denied := gateway_preview_allowed(request):
+        return denied
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    return await create_order_body(request, body, gateway_preflight=True)
+
+
+@app.get("/api/cardpointe/attempts/{attempt_id}")
+async def cardpointe_attempt_status(attempt_id: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    if denied := gateway_preview_allowed(request):
+        return denied
+    with closing(get_db()) as db:
+        try:
+            row = gateway_attempts.get(db, attempt_id)
+        except LookupError:
+            return JSONResponse({"error": "Payment attempt not found."}, 404)
+        if row["actor"] != str(staff.CURRENT.get().id) or row["environment"] != "uat":
+            return JSONResponse({"error": "Payment attempt not found."}, 404)
+        return JSONResponse({key: row[key] for key in ("id","status","amount_cents","updated_at")},
+                            headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/orders")
 async def create_order(request: Request):
     redir = await guard(request)
@@ -1995,7 +2030,7 @@ async def create_order(request: Request):
     return await create_order_body(request, body)
 
 
-async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None, approved_gateway_attempt=None):
+async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None, approved_gateway_attempt=None, gateway_preflight=False):
     if not isinstance(body, dict) or type(body.get("print_receipt", False)) is not bool:
         return JSONResponse({"error": "Send a valid order with an on or off receipt option."}, 400)
     if body.get("new_customer") is not None and not isinstance(body.get("new_customer"), dict):
@@ -2024,7 +2059,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
     request_key = body.get("request_key")
     if request_key is not None and (not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", request_key)):
         return JSONResponse({"error": "Invalid checkout reference."}, 400)
-    if approved_gateway_attempt is not None and (DEMO_MODE or paper_entry is not None or not request_key):
+    if (approved_gateway_attempt is not None or gateway_preflight) and (DEMO_MODE or paper_entry is not None or not request_key):
         return JSONResponse({"error": "Integrated payment requires a supported checkout reference."}, 400)
     if any(key in body for key in ('gateway_attempt_id', 'card_token', 'cardpointe_token')):
         return JSONResponse({"error": "Integrated payment is not available through this endpoint."}, 400)
@@ -2036,6 +2071,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
         if request_key:
             saved = con.execute("SELECT * FROM checkout_requests WHERE request_key=?", (request_key,)).fetchone()
             if saved:
+                if gateway_preflight:
+                    return JSONResponse({'error': 'Checkout is already completed.'}, 409)
                 if (saved["staff_id"], saved["location_id"], saved["register_id"], saved["payload_hash"]) != (
                         user.id, branch_id(), user.register, payload_hash):
                     return JSONResponse({"error": "This checkout reference is already in use."}, 409)
@@ -2044,6 +2081,9 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                         or order_refunds.removed(con, result["entity_id"])):
                     return JSONResponse({"error": "This checkout belongs to a deleted order. Start a new order."}, 409)
                 return result
+            active = con.execute("SELECT id FROM gateway_payment_attempts WHERE checkout_key=? AND status <> 'declined'", (request_key,)).fetchone()
+            if active and not gateway_preflight and approved_gateway_attempt != active[0]:
+                return JSONResponse({'error': 'Resolve the existing electronic payment before completing checkout.'}, 409)
         try:
             settings = read_settings(con, location=branch_id())
             if paper_entry is not None:
@@ -2077,22 +2117,33 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             if review['total'] and body.get('customer_match_review') != review['review_token']:
                 return JSONResponse({'error': 'Possible customer matches found. Review the sender matches and select an account or continue creating a new account.'}, 409)
         gateway_context = None
-        if approved_gateway_attempt is not None:
+        if gateway_preflight or approved_gateway_attempt is not None:
             try:
                 priced = checkout_price(body, settings, con, require_payment_type=True)
                 amount_cents = financials.cents(priced.payment_total)
                 digest = gateway_checkout.context_digest(body, staff_id=user.id, location_id=branch_id(),
                     register_id=user.register, amount_cents=amount_cents)
-                gateway_context = gateway_checkout.validate_approved(con, approved_gateway_attempt,
-                    checkout_key=request_key, actor=str(user.id), context_hash=digest, amount_cents=amount_cents)
-                if payment_types.checkout_method(con, body, required=True) != 'credit_card':
-                    raise ValueError('Integrated payment requires credit card tender.')
+                if payment_types.checkout_method(con, body, required=True) != 'credit_card' or not user.register:
+                    raise ValueError('Integrated payment requires credit card tender and an active register.')
+                if not amount_cents or priced.payment_total != priced.total:
+                    raise ValueError('Integrated checkout currently requires full payment, without overpayment.')
+                if body.get('wire_out') is not None:
+                    raise ValueError('Integrated wire-out checkout is not supported yet.')
+                if not gateway_preflight:
+                    gateway_context = gateway_checkout.validate_approved(con, approved_gateway_attempt,
+                        checkout_key=request_key, actor=str(user.id), context_hash=digest, amount_cents=amount_cents)
             except (ValueError, LookupError, DecimalException) as exc:
                 return JSONResponse({'error': str(exc)}, 409)
         result = insert_order(con, body, employee=employee,
                               estimated_round_trip_miles=route["round_trip_miles"] if route else None,
                               require_contacts=not retail_pickup, require_full_payment=retail_checkout, paper_entry=paper_entry,
                               gateway_context=gateway_context)
+        if gateway_preflight:
+            con.rollback()
+            if isinstance(result, Response):
+                return result
+            return {'ok': True, 'amount_cents': amount_cents, 'context_hash': digest,
+                    'checkout_key': request_key, 'charged': False, 'saved': False}
         if not isinstance(result, Response):
             if paper_entry is not None:
                 try:
