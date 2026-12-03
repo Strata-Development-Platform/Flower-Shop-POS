@@ -45,6 +45,8 @@ def identity(key,actor,location,register,kind):
         raise ValueError('Invalid recovery type.')
 
 def put(db,secret,*,key,actor,location,register,kind,body,created_at):
+    if not db.in_transaction:
+        raise ValueError('Recovery drafts require the payment reservation transaction.')
     identity(key,actor,location,register,kind)
     if not isinstance(body,dict) or body.get('request_key')!=key:
         raise ValueError('Recovery checkout reference mismatch.')

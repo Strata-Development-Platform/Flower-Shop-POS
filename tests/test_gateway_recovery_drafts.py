@@ -6,6 +6,7 @@ class RecoveryDraftTests(unittest.TestCase):
     def setUp(self):
         self.db=sqlite3.connect(':memory:')
         self.db.execute(drafts.SCHEMA)
+        self.db.execute('BEGIN IMMEDIATE')
         self.addCleanup(self.db.close)
         self.secret=b'synthetic-secret-for-testing-only'
         self.args=dict(key='checkout-test-0001',actor='7',location=2,register=3,kind='order',
@@ -39,3 +40,10 @@ class RecoveryDraftTests(unittest.TestCase):
         self.db.execute("UPDATE gateway_recovery_drafts SET ciphertext=x'010203'")
         with self.assertRaises(ValueError):
             drafts.get(self.db,self.secret,key=self.args['key'],actor='7',location=2,register=3)
+
+    def test_draft_rolls_back_with_reservation_and_requires_transaction(self):
+        drafts.put(self.db,self.secret,**self.args)
+        self.db.rollback()
+        self.assertEqual(self.db.execute('SELECT count(*) FROM gateway_recovery_drafts').fetchone()[0],0)
+        with self.assertRaisesRegex(ValueError,'reservation transaction'):
+            drafts.put(self.db,self.secret,**self.args)
