@@ -20,6 +20,11 @@ def cipher(secret):
     key=hmac.new(secret,b'flowershop-pos/cardpointe/recovery/v1',hashlib.sha256).digest()
     return Fernet(base64.urlsafe_b64encode(key))
 
+def body_digest(secret,encoded):
+    if not isinstance(secret,bytes) or len(secret)<16:
+        raise ValueError('Recovery encryption key unavailable.')
+    return hmac.new(secret,b'flowershop-pos/cardpointe/digest/v1\0'+encoded,hashlib.sha256).hexdigest()
+
 def validate_payload(value):
     if isinstance(value,dict):
         for key,child in value.items():
@@ -47,7 +52,7 @@ def put(db,secret,*,key,actor,location,register,kind,body,created_at):
     encoded=json.dumps(body,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
     if len(encoded)>128*1024:
         raise ValueError('Recovery draft is too large.')
-    digest=hashlib.sha256(encoded).hexdigest()
+    digest=body_digest(secret,encoded)
     previous=db.execute('SELECT actor,location_id,register_id,kind,digest FROM gateway_recovery_drafts WHERE checkout_key=?',(key,)).fetchone()
     if previous:
         if tuple(previous)!=(actor,location,register,kind,digest):
@@ -71,7 +76,7 @@ def get(db,secret,*,key,actor,location,register):
             raise ValueError('Recovery draft identity changed.')
         body=envelope['body'];validate_payload(body)
         encoded=json.dumps(body,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
-        if not hmac.compare_digest(hashlib.sha256(encoded).hexdigest(),row[4]):
+        if not hmac.compare_digest(body_digest(secret,encoded),row[4]):
             raise ValueError('Recovery draft integrity failed.')
         return {'kind':row[3],'body':body}
     except (InvalidToken,KeyError,TypeError,json.JSONDecodeError):

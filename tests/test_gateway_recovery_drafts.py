@@ -11,10 +11,15 @@ class RecoveryDraftTests(unittest.TestCase):
         self.args=dict(key='checkout-test-0001',actor='7',location=2,register=3,kind='order',
                        body={'request_key':'checkout-test-0001','sender_name':'Synthetic Customer'},created_at='2026-12-03')
     def test_encrypted_draft_is_scoped_and_idempotent(self):
+        import hashlib
+        import json
         drafts.put(self.db,self.secret,**self.args)
         drafts.put(self.db,self.secret,**self.args)
         raw=self.db.execute('SELECT ciphertext FROM gateway_recovery_drafts').fetchone()[0]
         self.assertNotIn(b'Synthetic Customer',raw)
+        digest=self.db.execute('SELECT digest FROM gateway_recovery_drafts').fetchone()[0]
+        encoded=json.dumps(self.args['body'],sort_keys=True,separators=(',',':')).encode()
+        self.assertNotEqual(digest,hashlib.sha256(encoded).hexdigest())
         result=drafts.get(self.db,self.secret,key=self.args['key'],actor='7',location=2,register=3)
         self.assertEqual(result['body'],self.args['body'])
         for actor,location,register in [('8',2,3),('7',4,3),('7',2,4)]:
