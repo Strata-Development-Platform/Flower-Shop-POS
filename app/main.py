@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation
+    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -2233,6 +2233,33 @@ async def cardpointe_settlement_report(request: Request):
     if set(payload)!={"environment","batch_id"} or payload["environment"] not in ("uat","production"):
         return JSONResponse({"error":"Choose an environment and batch ID."},400)
     return await run_in_threadpool(settlement_report,payload["environment"],payload["batch_id"])
+
+
+def funding_report(environment,funding_date,page,bank_cents):
+    try:
+        credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,environment)
+        if not credentials or credentials["site"].lower().endswith("-uat")!=(environment=="uat"):
+            raise ValueError("Configure credentials for the selected environment.")
+        gateway=cardpointe.CardPointe(**credentials)
+        with closing(get_db()) as db:
+            db.execute("BEGIN")
+            result=gateway_funding.report(db,gateway,environment,funding_date,page,bank_cents)
+        return JSONResponse(result,headers={"Cache-Control":"no-store"})
+    except (ValueError,TypeError,KeyError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
+        return JSONResponse({"error":"Funding report could not be verified."},409)
+
+
+@app.post("/api/settings/cardpointe-funding/report")
+async def cardpointe_funding_report(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/"):
+        return JSONResponse({"error":"Same-origin HTTPS request required."},403)
+    payload=await json_object(request,8192)
+    if set(payload)!={"environment","funding_date","page","bank_cents"}:
+        return JSONResponse({"error":"Choose environment, funding date and page."},400)
+    return await run_in_threadpool(funding_report,payload["environment"],payload["funding_date"],
+        payload["page"],payload["bank_cents"])
 
 
 def sandbox_reverse(attempt_id,actor,operation):

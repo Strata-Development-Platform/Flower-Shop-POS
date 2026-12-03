@@ -114,3 +114,15 @@ class CardPointe:
             raise ValueError("Enter a valid numeric settlement batch ID.")
         query=urlencode({"merchid":self.merchant_id,"batchid":batch_id})
         return self._request("settlestat?"+query,method="GET")
+
+
+    def funding(self, funding_date, *, page=1, limit=100):
+        from datetime import date
+        if not isinstance(funding_date,str):
+            raise ValueError("Enter a funding date.")
+        day=date.fromisoformat(funding_date)
+        if day.isoformat()!=funding_date or type(page) is not int or not 1<=page<=1000 or type(limit) is not int or not 1<=limit<=100:
+            raise ValueError("Invalid funding date or page.")
+        query=urlencode({"merchid":self.merchant_id,"date":day.strftime("%Y%m%d"),
+            "page":page,"limit":limit,"paymenttype":"card"})
+        return self._request("funding?"+query,method="GET")

@@ -5282,6 +5282,43 @@ function bindCardPointeSettlement(panel) {
   };
 }
 
+function bindCardPointeFunding(panel) {
+  panel.innerHTML='<h3>Processor funding reconciliation</h3><p>Compare processor-reported funding with a bank deposit total you have independently observed. This report does not connect to your bank.</p><form class="bar"><label>Environment <select name="environment"><option value="uat">Sandbox / UAT</option><option value="production">Production</option></select></label><label>Funding date <input name="funding_date" type="date" required></label><label>Observed bank total (optional) <input name="bank" type="number" step="0.01"></label><label>Transaction page <input name="page" type="number" min="1" max="1000" value="1" required></label><button>Check funding</button></form><p role="status"></p><div data-funding-results></div>';
+  const form=panel.querySelector("form"), status=panel.querySelector('[role="status"]'), results=panel.querySelector("[data-funding-results]");
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const fields=Object.fromEntries(new FormData(form)),button=form.querySelector("button");
+    const bank=fields.bank===""?null:Math.round(Number(fields.bank)*100);
+    button.disabled=true;results.replaceChildren();status.textContent="Checking processor funding…";
+    try {
+      const report=await jpost("/api/settings/cardpointe-funding/report",{
+        environment:fields.environment,funding_date:fields.funding_date,page:Number(fields.page),bank_cents:bank});
+      const summary=document.createElement("dl");
+      for(const [key,label] of [["netsales_cents","Net sales"],["fee_cents","Fees"],["interchangefee_cents","Interchange"],["servicecharge_cents","Service charges"],["reversal_cents","Reversals"],["adjustment_cents","Adjustments"],["thirdparty_cents","Third-party adjustments"],["otheradjustment_cents","Other adjustments"],["totalfunding_cents","Processor-reported funding"]]){
+        const dt=document.createElement("dt"),dd=document.createElement("dd");
+        dt.textContent=label;dd.textContent=money(report.summary[key]/100);summary.append(dt,dd);
+      }
+      if(report.bank_difference_cents!==null){
+        const dt=document.createElement("dt"),dd=document.createElement("dd");
+        dt.textContent="Observed bank total minus processor total";dd.textContent=money(report.bank_difference_cents/100);summary.append(dt,dd);
+      }
+      results.append(summary);
+      const table=document.createElement("table");
+      table.innerHTML="<thead><tr><th>Reference</th><th>Type</th><th>Amount</th><th>Local record</th><th>Match</th></tr></thead>";
+      const body=document.createElement("tbody");
+      for(const row of report.rows){
+        const tr=document.createElement("tr");
+        for(const value of [row.retref,row.kind,money(row.amount_cents/100),row.ledger_key||row.local_id||"—",row.match.replaceAll("_"," ")]){
+          const td=document.createElement("td");td.textContent=value;tr.append(td);
+        }
+        body.append(tr);
+      }
+      table.append(body);results.append(table);
+      status.textContent="Transaction page "+report.page+" · "+report.page_size+" rows"+(report.may_have_more?" · Additional pages may exist.":"")+". No ledger changes.";
+    }catch(e){status.textContent=e.message;}finally{button.disabled=false;}
+  };
+}
+
 async function bindCardPointeTerminal(panel) {
   const endpoint="/api/settings/cardpointe-terminal";
   panel.innerHTML='<h3>Integrated payment terminals (UAT)</h3><p role="status">Loading terminal configuration…</p><div data-terminals></div>';
@@ -5346,11 +5383,16 @@ async function bindCardPointeSettings(panel) {
         <label>API password <input name="password" type="password" autocomplete="new-password" required maxlength="1024"></label>
         <button type="submit">Save credentials</button><button type="button" data-test ${data.configured ? "" : "disabled"}>Test saved credentials</button><button type="button" data-remove class="secondary" ${data.configured ? "" : "disabled"}>Remove credentials</button></div></form>`;
     }).join("");
+    const activation=document.createElement("section");
+    activation.innerHTML='<h3>Production activation</h3><p></p>';
+    activation.querySelector("p").textContent=config.activation?.enabled?"Production enabled.":config.activation_available?"Merchant qualified; explicit activation required.":"Production remains disabled until the integration and this merchant are qualified.";
+    target.append(activation);
     const sandbox = document.createElement("section");
     target.appendChild(sandbox);
     POSCardPointeSandbox.bind(sandbox, {get: jget, post: jpost});
     const terminals=document.createElement('section');target.append(terminals);bindCardPointeTerminal(terminals);
     const settlement=document.createElement('section');target.append(settlement);bindCardPointeSettlement(settlement);
+    const funding=document.createElement('section');target.append(funding);bindCardPointeFunding(funding);
     target.querySelectorAll("form[data-env]").forEach(form => {
       const env = form.dataset.env;
       async function action(method, body) {
