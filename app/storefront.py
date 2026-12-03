@@ -437,9 +437,14 @@ def file_response(pos, route, *, draft=False):
 
 
 def install(pos):
+    if __package__:
+        from . import storefront_payments
+    else:
+        import storefront_payments
     app = pos.app
     base = "/api/admin/storefront"
     storefront_orders.install(pos, sys.modules[__name__])
+    storefront_payments.install(pos, sys.modules[__name__])
 
     def denied():
         actor = staff.CURRENT.get()

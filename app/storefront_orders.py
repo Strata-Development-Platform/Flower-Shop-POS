@@ -34,6 +34,11 @@ MAX_QUANTITY = 25
 
 
 def migrate(db):
+    if __package__:
+        from . import storefront_payments
+    else:
+        import storefront_payments
+    storefront_payments.migrate(db)
     db.execute(SCHEMA)
     db.execute("CREATE INDEX IF NOT EXISTS storefront_requests_client ON storefront_requests(client_hash,created_at)")
     db.execute("CREATE INDEX IF NOT EXISTS storefront_requests_status ON storefront_requests(status,created_at)")

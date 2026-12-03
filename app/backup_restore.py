@@ -497,6 +497,8 @@ def restore(db, archive, manifest, categories, audit, actor):
             db.execute("UPDATE gateway_reversals SET status='uncertain' WHERE status='sending'")
         if table_columns(db,"gateway_refund_intents"):
             db.execute("UPDATE gateway_refund_intents SET status='uncertain' WHERE status='sending'")
+        if table_columns(db,"storefront_payment_sessions"):
+            db.execute("UPDATE storefront_payment_sessions SET expires=0")
         if table_columns(db,"gateway_collection_refund_intents"):
             db.execute("UPDATE gateway_collection_refund_intents SET status='uncertain' WHERE status='sending'")
         for name, minimum in previous_sequences.items():
