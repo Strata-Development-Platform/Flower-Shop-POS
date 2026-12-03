@@ -11,6 +11,7 @@ app/cardpointe.py
 app/cardpointe_execution.py
 app/cardpointe_settings.py
 app/cardpointe_terminal.py
+app/cardpointe_terminal_config.py
 app/cash_tender.py
 app/customer_accounts.py
 app/customer_duplicates.py
