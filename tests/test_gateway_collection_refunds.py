@@ -156,6 +156,17 @@ class CollectionRefundTests(unittest.TestCase):
         self.assertEqual(self.db.execute('SELECT count(*) FROM invoice_adjustments').fetchone()[0],0)
         self.assertEqual(refunds.batch_get(self.db,request['key'])['status'],'verified')
 
+    def test_interrupted_full_void_can_be_inquired_and_posted_without_resending(self):
+        self.original.update(setlstat='Queued for Capture',voidable='Y')
+        self.gateway.void.side_effect=GatewayUncertain('response lost')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        self.assertEqual(refunds.send_batch(self.db,self.gateway,self.user,**request)['status'],'uncertain')
+        self.original['setlstat']='Voided'
+        self.assertEqual(refunds.reconcile_batch(self.db,self.gateway,request['key'],self.user)['status'],'verified')
+        self.assertEqual(refunds.post_batch(self.pos,self.db,request['key'],self.user)['status'],'posted')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM invoice_adjustments').fetchone()[0],2)
+        self.gateway.void.assert_called_once()
+
     def test_full_void_rejects_changed_invoice_before_posting(self):
         self.original.update(setlstat='Queued for Capture',voidable='Y')
         self.gateway.void.side_effect=lambda ref:self.original.update(setlstat='Voided')
@@ -165,3 +176,14 @@ class CollectionRefundTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'allocations changed'):
             refunds.post_batch(self.pos,self.db,request['key'],self.user)
         self.assertEqual(self.db.execute('SELECT count(*) FROM invoice_adjustments').fetchone()[0],0)
+
+    def test_full_void_recovery_is_scoped_to_original_admin_and_register(self):
+        self.original.update(setlstat='Queued for Capture',voidable='Y')
+        self.gateway.void.side_effect=GatewayUncertain('response lost')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation')
+        refunds.send_batch(self.db,self.gateway,self.user,**request)
+        other=SimpleNamespace(id=2,location=2,register=3,admin=True,username='other')
+        with self.assertRaisesRegex(ValueError,'another operator'):
+            refunds.reconcile_batch(self.db,self.gateway,request['key'],other)
+        self.assertEqual(refunds.batch_get(self.db,request['key'])['status'],'uncertain')
+        self.gateway.void.assert_called_once()

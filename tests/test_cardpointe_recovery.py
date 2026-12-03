@@ -84,6 +84,26 @@ class StaffRecoveryContextTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('staff-checkout-001',insecure.body.decode())
 
 class ProductionReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_full_account_void_cannot_execute_with_production_gate_closed(self):
+        from unittest.mock import patch
+        from app import main
+        with patch.object(main,'DEMO_MODE',False),patch.object(main,'cardpointe_production_enabled',return_value=False), \
+             patch.object(main,'production_gateway') as gateway:
+            result=main.admin_collection_void_action('session',None,{},'submit')
+        self.assertEqual(result.status_code,403)
+        gateway.assert_not_called()
+
+    async def test_account_void_route_requires_admin_and_same_origin_https(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from fastapi.responses import JSONResponse
+        from app import main
+        request=SimpleNamespace(url=SimpleNamespace(scheme='http'),headers={},base_url='http://pos.test/')
+        with patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=JSONResponse({'error':'admin'},403))):
+            self.assertEqual((await main.admin_collection_void(request,'submit')).status_code,403)
+        with patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)):
+            self.assertEqual((await main.admin_collection_void(request,'submit')).status_code,403)
+
     async def test_review_includes_only_recent_posted_production_evidence(self):
         import json
         from pathlib import Path
@@ -104,6 +124,7 @@ class ProductionReviewTests(unittest.IsolatedAsyncioTestCase):
                     INSERT INTO invoice_collections VALUES('account-payment-01',42),('account-payment-01',43);
                     CREATE TABLE gateway_refund_intents(request_key TEXT,attempt_id TEXT,status TEXT,amount_cents INTEGER,actor TEXT,updated_at TEXT,created_at TEXT);
                     CREATE TABLE gateway_collection_refund_intents(request_key TEXT,attempt_id TEXT,status TEXT,amount_cents INTEGER,actor TEXT,updated_at TEXT,created_at TEXT);''')
+                db.execute("CREATE TABLE gateway_collection_void_batches(request_key TEXT,attempt_id TEXT,status TEXT,amount_cents INTEGER,actor TEXT,updated_at TEXT,created_at TEXT)")
                 db.commit()
                 row=attempts.reserve_production(db,checkout_key='production-test-001',merchant='123',amount_cents=1000,actor='1',context_hash='a'*64)
                 attempts.claim(db,row['id']);attempts.record(db,row['id'],status='approved',retrieval_ref='12345')

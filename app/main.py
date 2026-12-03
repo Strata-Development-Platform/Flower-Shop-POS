@@ -2475,6 +2475,9 @@ async def production_review_queue(request: Request):
         refunds.extend({**dict(row),"channel":"collection"} for row in db.execute("""SELECT request_key,attempt_id,status,
             amount_cents,actor,updated_at FROM gateway_collection_refund_intents WHERE status!='posted'
             ORDER BY created_at DESC LIMIT 100"""))
+        refunds.extend({**dict(row),"channel":"account-void"} for row in db.execute("""SELECT request_key,attempt_id,status,
+            amount_cents,actor,updated_at FROM gateway_collection_void_batches WHERE status!='posted'
+            ORDER BY created_at DESC LIMIT 100"""))
         posted=[dict(row) for row in db.execute("""SELECT g.checkout_key,g.amount_cents,g.actor,g.updated_at,g.ledger_key,
             p.entity_id FROM gateway_payment_attempts g LEFT JOIN payments p ON g.ledger_key='payments:' || p.id
             WHERE g.provider='cardpointe' AND g.environment='production'
@@ -2516,6 +2519,66 @@ async def production_review_inquire(request: Request,attempt_id: str):
     if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/"):
         return JSONResponse({"error":"Same-origin HTTPS required."},403)
     return await run_in_threadpool(admin_production_inquire,attempt_id)
+
+
+def admin_collection_void_action(token,operator,body,operation):
+    if not cardpointe_production_enabled() or DEMO_MODE:
+        return JSONResponse({"error":"Production gateway refunds are disabled."},403)
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            if not cardpointe_production_enabled():
+                return JSONResponse({"error":"Production gateway refunds are disabled."},403)
+            with closing(get_rw()) as db:
+                current=staff.session(db,token)
+                if (not current or not current.admin or current.must_change_password or
+                    (current.id,current.location,current.register)!=(operator.id,operator.location,operator.register)):
+                    return JSONResponse({"error":"Administrator session or register changed."},403)
+                gateway=production_gateway()
+                if operation=='preview':
+                    if set(body)!={"collection_id"} or type(body['collection_id']) is not int:
+                        raise ValueError("Choose an account payment allocation.")
+                    result=gateway_collection_refunds.plan_full_void(db,gateway,current,body['collection_id'])
+                    return JSONResponse(result,headers={"Cache-Control":"no-store"})
+                if operation=='recover':
+                    if set(body)!={'request_key'} or not isinstance(body['request_key'],str):
+                        raise ValueError('Choose an existing void reference.')
+                    intent=gateway_collection_refunds.reconcile_batch(db,gateway,body['request_key'],current)
+                    if intent['status']=='verified':
+                        intent=gateway_collection_refunds.post_batch(sys.modules[__name__],db,body['request_key'],current)
+                    if intent['status']!='posted':
+                        return JSONResponse({"error":"The void is not verified. Retry only this reference.",
+                            "request_key":body['request_key'],"status":intent['status']},409,headers={"Cache-Control":"no-store"})
+                    return JSONResponse({"ok":True,"request_key":body['request_key'],"status":"posted"},headers={"Cache-Control":"no-store"})
+                if set(body)!={"collection_id","expected","reason","request_key"}:
+                    raise ValueError("Review the full void before submitting.")
+                intent=gateway_collection_refunds.send_batch(db,gateway,current,key=body['request_key'],
+                    collection_id=body['collection_id'],expected=body['expected'],reason=body['reason'])
+                if intent['status'] in ('sending','uncertain','review'):
+                    intent=gateway_collection_refunds.reconcile_batch(db,gateway,body['request_key'],current)
+                if intent['status']=='verified':
+                    intent=gateway_collection_refunds.post_batch(sys.modules[__name__],db,body['request_key'],current)
+                if intent['status']!='posted':
+                    return JSONResponse({"error":"The void is not verified. Retry only this reference.",
+                        "request_key":body['request_key'],"status":intent['status']},409,headers={"Cache-Control":"no-store"})
+                return JSONResponse({"ok":True,"request_key":body['request_key'],"status":"posted"},headers={"Cache-Control":"no-store"})
+    except (ValueError,LookupError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
+        if operation=='preview':
+            return JSONResponse({"error":"The full account void cannot be reviewed right now. No void was sent."},409,
+                headers={"Cache-Control":"no-store"})
+        return JSONResponse({"error":"The void could not be confirmed. Keep the original reference and do not send another.",
+            "request_key":body.get('request_key')},409,headers={"Cache-Control":"no-store"})
+
+
+@app.post("/api/settings/cardpointe/production/account-void/{operation}")
+async def admin_collection_void(request: Request,operation: str):
+    if denied:=await cardpointe_admin_guard(request): return denied
+    if operation not in ('preview','submit','recover'):
+        return JSONResponse({"error":"Unknown action."},404)
+    if request.url.scheme!='https' or request.headers.get('origin')!=str(request.base_url).rstrip('/'):
+        return JSONResponse({"error":"Same-origin HTTPS required."},403)
+    body=await json_object(request,4096)
+    if not isinstance(body,dict): return JSONResponse({"error":"Invalid request."},400)
+    return await run_in_threadpool(admin_collection_void_action,request.cookies.get(COOKIE),staff.CURRENT.get(),body,operation)
 
 
 @app.post("/api/orders/cardpointe/production/preflight")

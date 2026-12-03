@@ -185,7 +185,10 @@ def post_batch(pos,db,key,user):
         if (row['environment'],row['provider'],row['status'])!=('production','cardpointe','posted'):
             raise ValueError('Original payment linkage changed.')
         items=json.loads(intent['allocations'])
-        if not items or sum(item['amount_cents'] for item in items)!=row['amount_cents']:
+        if (not isinstance(items,list) or not items or row['amount_cents']!=intent['amount_cents']
+                or any(item['amount_cents']!=item['principal_cents']+item['fee_cents']+item['tax_cents'] for item in items)
+                or len({item['collection_id'] for item in items})!=len(items)
+                or sum(item['amount_cents'] for item in items)!=row['amount_cents']):
             raise ValueError('Void allocation evidence changed.')
         if not isinstance(row['ledger_key'],str) or not row['ledger_key'].startswith('account:'):
             raise ValueError('Original account payment linkage changed.')

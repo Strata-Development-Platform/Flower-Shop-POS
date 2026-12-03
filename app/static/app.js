@@ -1496,7 +1496,7 @@ function issueOrderRefund(order, onRecorded) {
       <label><input name="returned" type="checkbox" required> <span data-refund-confirm>Confirm the refund has been returned to the customer.</span></label>
       <p class="sub" data-refund-guidance>For card payments, issue the refund through your card processor before confirming.</p>
       <p role="alert" data-refund-error></p>
-      <div class="bar"><button type="submit">Record refund</button>
+      <div class="bar"><button type="submit">Record refund</button><button type="button" data-full-account-void hidden>Review full account payment void</button>
         <button type="button" class="secondary" data-close-refund>Cancel</button></div></form>`
      : `<p>${order.removed ? "This order was removed after the refund." :
        (activeStaff.register == null ? "Select the order’s selling location and an active register." :
@@ -1524,6 +1524,7 @@ function issueOrderRefund(order, onRecorded) {
     dialog.querySelector("[data-refund-confirm]").textContent=payment.gateway_linked?"Authorize CardPointe to return this amount to the original card.":"Confirm the refund has been returned to the customer.";
     dialog.querySelector("[data-refund-guidance]").textContent=payment.gateway_linked?(payment.kind==="collection"?"The POS will refund principal, proportional card fee and tax to the original card. Partial reversals require settlement.":"The POS will verify the processor reversal before recording it. Do not refund it separately."):"For card payments, issue the refund through your card processor before confirming.";
     const action=form.querySelector('[type="submit"]');
+    form.querySelector('[data-full-account-void]').hidden=!(activeStaff.admin && payment.gateway_linked && payment.kind==='collection');
     action.textContent=payment.gateway_linked?"Issue CardPointe refund":"Record refund";
     action.disabled=false;
     dialog.querySelector("[data-refund-total]").textContent = Number.isSafeInteger(cents) && cents > 0 && cents <= payment.remaining_cents
@@ -1538,10 +1539,36 @@ function issueOrderRefund(order, onRecorded) {
   fields.amount.oninput = preview;
   selectPayment();
   let lastRequest;
+  let fullVoidRequest,fullVoidBusy=false;
+  form.querySelector('[data-full-account-void]').onclick=async()=>{
+    if(fullVoidBusy)return;
+    const payment=selected(),feedback=dialog.querySelector('[data-refund-error]');
+    const reason=fields.reason.value.trim();
+    if(!reason){feedback.textContent='Enter a reason before reviewing the full void.';return;}
+    if(lastRequest?.uncertain){feedback.textContent='Resolve the original refund request first.';return;}
+    if(fullVoidRequest && (fullVoidRequest.collection_id!==payment.id || fullVoidRequest.reason!==reason)){
+      feedback.textContent='Resolve the original full void reference before changing the payment or reason.';return;
+    }
+    const button=form.querySelector('[data-full-account-void]'),normal=form.querySelector('[type="submit"]');
+    fullVoidBusy=true;button.disabled=true;normal.disabled=true;
+    try{
+      if(!fullVoidRequest){
+        const plan=await jpost('/api/settings/cardpointe/production/account-void/preview',{collection_id:payment.id});
+        const lines=plan.allocations.map(item=>'Invoice '+item.entity_id+': '+money(item.amount_cents/100)).join('\n');
+        if(!confirm('Void the entire card payment '+money(plan.amount_cents/100)+'? This reverses every listed invoice allocation:\n'+lines))return;
+        fullVoidRequest={collection_id:payment.id,expected:plan.amount_cents,reason,
+          request_key:crypto.randomUUID?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')};
+      }
+      await jpost('/api/settings/cardpointe/production/account-void/submit',fullVoidRequest);
+      fullVoidRequest=null;dialog.close();toast('Full account payment void recorded.');await onRecorded();
+    }catch(error){feedback.textContent=error.message+(fullVoidRequest?' Keep the reference '+fullVoidRequest.request_key+'.':'');}
+    finally{fullVoidBusy=false;button.disabled=false;normal.disabled=false;}
+  };
   form.onsubmit = async event => {
     event.preventDefault();
     const payment = selected(), cents = amount();
     const feedback = dialog.querySelector("[data-refund-error]");
+    if(fullVoidBusy || fullVoidRequest){feedback.textContent="Resolve the original full void reference first.";return;}
     if (!Number.isSafeInteger(cents) || cents <= 0 || cents > payment.remaining_cents || !fields.returned.checked) return;
     const payload = {kind:payment.kind, payment_id:payment.id, cents, reason:fields.reason.value.trim(),
       expected_refund_cents:total(payment, cents),...(payment.gateway_linked?{gateway_refund:true}:{})};
@@ -1555,6 +1582,7 @@ function issueOrderRefund(order, onRecorded) {
     }
     const button = event.submitter || form.querySelector('[type="submit"]');
     button.disabled = true;
+    const fullVoidButton=form.querySelector('[data-full-account-void]');fullVoidButton.disabled=true;
     try {
       if (fields.admin_password) {
         payload.admin = {username:fields.admin_username.value.trim(), password:fields.admin_password.value};
@@ -1572,6 +1600,7 @@ function issueOrderRefund(order, onRecorded) {
     } finally {
       if (payload.admin) payload.admin.password = "";
       button.disabled = false;
+      fullVoidButton.disabled=false;
     }
   };
   dialog.showModal();
@@ -5362,6 +5391,14 @@ async function bindCardPointeReview(panel) {
     for(const row of result.refunds){
       const line=document.createElement("p");
       line.textContent="Refund "+row.request_key+" · "+row.channel+" · "+money(row.amount_cents/100)+" · "+row.status;
+      if(row.channel==='account-void'){
+        const button=document.createElement('button');button.type='button';button.textContent='Verify full account void';
+        button.onclick=async()=>{button.disabled=true;try{
+          await jpost('/api/settings/cardpointe/production/account-void/recover',{request_key:row.request_key});
+          await refresh();status.textContent='Full account void verified and recorded.';
+        }catch(error){status.textContent=error.message;}finally{button.disabled=false;}};
+        line.append(' ',button);
+      }
       target.append(line);
     }
     if(!result.attempts.length&&!result.refunds.length)target.textContent="No unresolved production payment or refund records.";

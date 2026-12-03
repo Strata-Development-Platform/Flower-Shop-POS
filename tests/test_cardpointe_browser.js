@@ -121,3 +121,29 @@ test('tokenizer accepts messages only from its own trusted iframe', options, asy
   await page.waitForFunction(()=>received.length===1);
   assert.deepEqual(await page.evaluate(()=>received),[{token:'9000000000000000',expiry:'0129'}]);
 });
+
+test('full account void requires review and retries the same reference after a lost response', options, async t => {
+  const page=await browserPage(t);
+  const source=fs.readFileSync('app/static/app.js','utf8');
+  const start=source.indexOf('function issueOrderRefund('),end=source.indexOf('\nasync function openOrder(',start);
+  await page.evaluate(code=>{
+    window.activeStaff={admin:true};window.esc=x=>String(x);window.money=x=>'$'+Number(x).toFixed(2);
+    window.toast=()=>{};window.requests=[];
+    window.jpost=async(url,body)=>{requests.push({url,body});
+      if(url.endsWith('/preview'))return {amount_cents:10320,allocations:[{entity_id:7,amount_cents:6192},{entity_id:8,amount_cents:4128}]};
+      throw new Error('Response lost');};
+    (0,eval)(code);
+    issueOrderRefund({increment_id:'123',entity_id:7,refund_collections:[{id:1,label:'Credit',remaining_cents:6000,
+      cents:6000,fee_cents:180,fee_tax_cents:12,refunded_fee_cents:0,refunded_tax_cents:0,gateway_linked:true}]},()=>{});
+  },source.slice(start,end));
+  page.on('dialog',dialog=>dialog.accept());
+  await page.locator('[name="reason"]').fill('Full cancellation');
+  await page.locator('[data-full-account-void]').click();
+  await page.locator('[data-full-account-void]').click();
+  const requests=await page.evaluate(()=>window.requests);
+  assert.equal(requests.length,3);
+  assert.match(requests[0].url,/preview$/);
+  assert.match(requests[1].url,/submit$/);
+  assert.equal(requests[1].body.request_key,requests[2].body.request_key);
+  assert.equal(requests[1].body.expected,10320);
+});
