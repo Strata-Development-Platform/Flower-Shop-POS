@@ -1996,6 +1996,14 @@ def gateway_preview_allowed(request):
 
 
 def cardpointe_uat_submit(preflight, token, expiry, actor):
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            return _cardpointe_uat_submit(preflight,token,expiry,actor)
+    except (ValueError,OSError):
+        return JSONResponse({"error":"Gateway operation busy or unavailable. Review existing transaction evidence before retrying."},409)
+
+
+def _cardpointe_uat_submit(preflight, token, expiry, actor):
     # This route is for isolated test installations, not ordinary sales ledgers.
     if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1":
         return JSONResponse({"error": "Sandbox submission is disabled."}, 403)
@@ -2023,6 +2031,14 @@ def cardpointe_uat_submit(preflight, token, expiry, actor):
 
 
 def cardpointe_terminal_uat_submit(preflight, actor, register_id):
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            return _cardpointe_terminal_uat_submit(preflight,actor,register_id)
+    except (ValueError,OSError):
+        return JSONResponse({"error":"Gateway operation busy or unavailable. Review existing transaction evidence before retrying."},409)
+
+
+def _cardpointe_terminal_uat_submit(preflight, actor, register_id):
     if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")!="1" or os.environ.get("POS_CARDPOINTE_UAT_TERMINAL")!="1":
         return JSONResponse({"error":"Sandbox terminal payments are disabled."},403)
     try:
@@ -2157,6 +2173,14 @@ async def cardpointe_sandbox_inspect(request: Request, attempt_id: str):
 
 def sandbox_reconcile(attempt_id, actor):
     try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            return _sandbox_reconcile(attempt_id,actor)
+    except (ValueError,OSError):
+        return JSONResponse({"error":"Gateway operation busy or unavailable. Review existing transaction evidence before retrying."},409)
+
+
+def _sandbox_reconcile(attempt_id, actor):
+    try:
         with closing(get_rw()) as db:
             row=gateway_attempts.get(db,attempt_id)
             if row["actor"] != actor or row["environment"] != "uat":
@@ -2212,6 +2236,14 @@ async def cardpointe_settlement_report(request: Request):
 
 
 def sandbox_reverse(attempt_id,actor,operation):
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            return _sandbox_reverse(attempt_id,actor,operation)
+    except (ValueError,OSError):
+        return JSONResponse({"error":"Gateway operation busy or unavailable. Review existing transaction evidence before retrying."},409)
+
+
+def _sandbox_reverse(attempt_id,actor,operation):
     if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")!="1":
         return JSONResponse({"error":"Sandbox reversal is disabled."},403)
     try:
@@ -3220,9 +3252,16 @@ async def cardpointe_config_status(request: Request):
 async def cardpointe_config_save(environment: str, request: Request):
     if denied := await cardpointe_admin_guard(request):
         return denied
+    if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/"):
+        return JSONResponse({"error":"Same-origin HTTPS request required."},403)
     body = await json_object(request, 8192)
     try:
-        cardpointe_settings.save(CARDPOINTE_CONFIG, environment, body)
+        body=cardpointe_settings.validate_environment(body,environment)
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            old=cardpointe_settings.read(CARDPOINTE_CONFIG,environment)
+            with closing(get_db()) as db:
+                cardpointe_settings.ensure_identity_preserved(db,old,body,environment)
+            cardpointe_settings.save(CARDPOINTE_CONFIG, environment, body)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
     except OSError:
@@ -3234,8 +3273,14 @@ async def cardpointe_config_save(environment: str, request: Request):
 async def cardpointe_config_remove(environment: str, request: Request):
     if denied := await cardpointe_admin_guard(request):
         return denied
+    if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/"):
+        return JSONResponse({"error":"Same-origin HTTPS request required."},403)
     try:
-        cardpointe_settings.path_for(CARDPOINTE_CONFIG, environment).unlink(missing_ok=True)
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            old=cardpointe_settings.read(CARDPOINTE_CONFIG,environment)
+            with closing(get_db()) as db:
+                cardpointe_settings.ensure_identity_preserved(db,old,None,environment)
+            cardpointe_settings.path_for(CARDPOINTE_CONFIG, environment).unlink(missing_ok=True)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
     except OSError:
