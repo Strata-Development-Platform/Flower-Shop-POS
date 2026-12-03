@@ -723,7 +723,7 @@ async function renderCollection() {
               for (const input of form.elements) input.disabled = true;
               try {
                 await POSCardPointeSandbox.checkout({...payment,quote_hash:quote.quote_hash}, {get:jget,post:jpost},
-                  {preflight:endpoint+"/cardpointe/preflight",submit:endpoint+"/cardpointe/uat-submit"});
+                  {preflight:endpoint+"/cardpointe/preflight",submit:endpoint+"/cardpointe/uat-submit",terminal:endpoint+"/cardpointe/uat-terminal"});
                 if (review.isConnected) review.querySelector("[data-payment-error]").textContent = "Sandbox session closed. No account payment recorded.";
               } catch (error) {
                 if (review.isConnected) review.querySelector("[data-payment-error]").textContent = error.message;
