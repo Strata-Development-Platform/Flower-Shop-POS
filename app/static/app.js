@@ -2398,6 +2398,7 @@ async function renderNewOrder() {
       <div class="counter-actions">
         <p id="checkout-blocker" class="sub" role="status" hidden></p>
         <button id="save-order" class="primary" type="button" aria-describedby="checkout-blocker" disabled>Complete order</button>
+        <button id="recover-order" class="secondary" type="button">Recover previous card checkout</button>
         ${(["network", "cups"].includes(shopSettings.receipt_mode) || terminalPrint.hasReceipt()) ? '<button id="save-print-receipt" class="secondary" type="button" disabled>Complete &amp; print receipt</button>' : ""}
         <div id="save-msg" class="sub" role="status"></div>
       </div>
@@ -2650,6 +2651,27 @@ async function renderNewOrder() {
   $("#f-occasion").addEventListener("change", syncIntakeAcknowledgment);
   if (cust) fillSenderFromBuyer();
   $("#save-order").onclick = () => saveOrder(false);
+  $("#recover-order").onclick = async () => {
+    if (savingOrder || !window.POSCardPointeProduction) return;
+    const button = $("#recover-order"), status = $("#save-msg");
+    savingOrder = true; button.disabled = true; setOrderSaveDisabled(true);
+    status.classList.remove("err"); status.textContent = "Checking previous checkout…";
+    try {
+      const payment = await POSCardPointeProduction.restoreOrder({get:jget,post:jpost});
+      if (payment.cancelled) { status.textContent = "Recovery cancelled."; return; }
+      if (!payment.result?.ok) throw new Error("The saved checkout could not be completed. Ask an administrator to review it.");
+      toast(`Recovered order ${payment.result.increment_id}`);
+      formItems.length = 0; cust = null; pendingCheckout = null;
+      await show("orders");
+      if (state.tab === "orders") await openOrder(payment.result.entity_id);
+    } catch (err) {
+      if (status.isConnected) { status.textContent = err.message; status.classList.add("err"); }
+      else toast(err.message, false);
+    } finally {
+      savingOrder = false;
+      if (button.isConnected) { button.disabled = false; taxPreview(); }
+    }
+  };
   if (activeStaff.admin && window.POSCardPointeSandbox) {
     jget("/api/settings/cardpointe/sandbox").then(config => {
       if (!config.submit_enabled || state.tab !== "new" || !$("#save-order")) return;

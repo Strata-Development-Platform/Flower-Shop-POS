@@ -43,13 +43,22 @@
       catch(_){throw unresolved("A prior payment could not be verified.",previous);}
       if(evidence.status==="declined")clear(previous);
       else if(["pending","sending","review","uncertain","approved","posted"].includes(evidence.status)){
-        const prompt=evidence.status==="pending"
+        let restored=null;
+        if(routes.submit==='/api/orders/cardpointe/production/submit'){
+          try{
+            const draft=await api.get(recoveryUrl(previous)+'/draft');
+            if(draft?.kind==='order' && draft.body?.request_key===previous)restored=draft.body;
+          }catch(error){if(error.status!==404)throw unresolved("The saved checkout could not be retrieved.",previous);}
+        }
+        const prompt=restored
+          ?"Restore the original saved checkout (reference "+previous+")? "+(evidence.status==='pending'?"You may still need to charge the card.":"The existing payment will be checked without another charge.")
+          :evidence.status==="pending"
           ?"A previous checkout needs attention (reference "+previous+"). Have you re-entered the exact original checkout? Select OK to review it; you may still need to charge the card."
           :"A previous card payment needs attention (reference "+previous+"). Have you re-entered the exact original checkout? Select OK to verify and recover it without another charge, or Cancel to stop.";
         if(!root.confirm(prompt))
           throw unresolved("The prior payment requires review.",previous);
         key=previous;
-        order={...order,request_key:key};
+        order=restored || {...order,request_key:key};
       }else throw unresolved("A prior payment is "+evidence.status+". Ask an administrator to review it.",previous);
     }
     let existing=null;
@@ -137,5 +146,22 @@
       }catch(error){finish(error);}
     });
   }
-  root.POSCardPointeProduction=Object.freeze({checkout});
+  async function restoreOrder(api){
+    const config=await api.get(contextUrl);
+    if(!config.enabled)throw new Error("Integrated payments are unavailable. Ask an administrator to review the payment.");
+    const entries=Array.isArray(config.unresolved)?config.unresolved:[];
+    if(entries.length>1 || (pending() && entries.length && entries[0]?.reference!==pending()))
+      throw new Error("Multiple payment references require administrator review.");
+    const key=pending()||entries[0]?.reference;
+    if(typeof key!=="string"||!/^[A-Za-z0-9_-]{16,80}$/.test(key))throw new Error("No saved checkout is available for this employee and register.");
+    const draft=await api.get(recoveryUrl(key)+"/draft");
+    if(draft?.kind!=="order" || draft.body?.request_key!==key)throw new Error("The original Take Order checkout is unavailable. Ask an administrator to review it.");
+    const body=draft.body;
+    const amount=Number(body.expected_payment_total);
+    const details=["Reference: "+key,"Customer: "+(body.sender_name||"Not provided"),"Recipient: "+(body.recipient_name||"Not provided"),
+      "Payment: "+(Number.isFinite(amount)?amount.toLocaleString("en-US",{style:"currency",currency:"USD"}):"Unavailable")].join("\n");
+    if(!root.confirm("Recover this original Take Order checkout?\n\n"+details+"\n\nThe payment status will be checked. If no charge was sent, card entry may still be required."))return {cancelled:true};
+    return checkout(body,api,{preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit"});
+  }
+  root.POSCardPointeProduction=Object.freeze({checkout,restoreOrder});
 })(window);

@@ -40,7 +40,7 @@ def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,te
     return row
 
 async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None,
-                         retail_checkout=False,retail_pickup=False,retail_taken=False,terminal=None,hsn=None,staff_guard=True):
+                         retail_checkout=False,retail_pickup=False,retail_taken=False,terminal=None,hsn=None,staff_guard=True,on_reserve=None):
     """Internal orchestration only. The caller must hold the credential lock.
 
     Authenticated routes must explicitly allow production processing before
@@ -76,7 +76,7 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
                 return preflight
             def authorize():
                 with closing(pos.get_rw()) as db:
-                    return reserve_and_authorize(db,gateway,preflight,actor=actor,token=token,expiry=expiry,terminal=terminal,hsn=hsn,staff_guard=staff_guard)
+                    return reserve_and_authorize(db,gateway,preflight,actor=actor,token=token,expiry=expiry,terminal=terminal,hsn=hsn,staff_guard=staff_guard,on_reserve=on_reserve)
             row=await run_in_threadpool(authorize)
         if row["status"] not in ("approved","posted"):
             return JSONResponse({"error":"Payment is not verified for order posting.",

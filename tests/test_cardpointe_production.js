@@ -9,7 +9,7 @@ function app(previous,confirm=()=>false){
   const store=new Map(previous?[["pos-cardpointe-unresolved-reference",previous]]:[]);
   const window={confirm,sessionStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)}};
   vm.runInNewContext(source,{window});
-  return {checkout:window.POSCardPointeProduction.checkout,store};
+  return {...window.POSCardPointeProduction,store};
 }
 const routes={preflight:"/preflight",submit:"/submit"};
 test("disabled integration uses offline behavior when no unresolved reference exists",async()=>{
@@ -61,6 +61,38 @@ test("re-entered checkout recovers the original approved reference without a cha
   assert.equal(posts[0].body.checkout.request_key,old);
   assert.equal(posts[0].body.token,null);
   assert.equal(store.size,0);
+});
+test("saved Take Order draft replaces a newly entered checkout during recovery",async()=>{
+  const {checkout}=app(old,()=>true),posts=[];
+  const routes={preflight:'/api/orders/cardpointe/production/preflight',submit:'/api/orders/cardpointe/production/submit'};
+  const original={request_key:old,sender_name:'Synthetic original'};
+  const api={get:async url=>url.endsWith('/context')?{enabled:true}:
+      url.endsWith('/draft')?{kind:'order',body:original}:{status:'approved'},
+    post:async(url,body)=>{posts.push(body);return {ok:true};}};
+  await checkout({request_key:key,sender_name:'Different'},api,routes);
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].checkout.sender_name,'Synthetic original');
+  assert.equal(posts[0].checkout.request_key,old);
+  assert.equal(posts[0].token,null);
+});
+test("restore action uses the saved checkout and never recharges an approved payment",async()=>{
+  const {restoreOrder}=app(null,()=>true),posts=[];
+  const original={request_key:old,sender_name:'Example',expected_payment_total:45};
+  const api={get:async url=>url.endsWith('/context')?{enabled:true,unresolved:[{reference:old}]}:
+    url.endsWith('/draft')?{kind:'order',body:original}:{status:'approved'},
+    post:async(url,body)=>{posts.push({url,body});return {ok:true,entity_id:1};}};
+  const result=await restoreOrder(api);
+  assert.equal(result.result.entity_id,1);
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.checkout,original);
+  assert.equal(posts[0].body.token,null);
+});
+test("restore action requires confirmation and does not use offline fallback",async()=>{
+  const {restoreOrder}=app(null,()=>false);
+  const draft={kind:'order',body:{request_key:old}};
+  const result=await restoreOrder({get:async url=>url.endsWith('/context')?{enabled:true,unresolved:[{reference:old}]}:draft,post:async()=>assert.fail('must not post')});
+  assert.equal(result.cancelled,true);
+  await assert.rejects(restoreOrder({get:async()=>({enabled:false}),post:async()=>assert.fail('must not post')}),/unavailable/);
 });
 test("recovery preserves the original reference when reconstructed checkout is rejected",async()=>{
   const {checkout,store}=app(old,()=>true);

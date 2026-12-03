@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds
+    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -87,7 +87,7 @@ else:
     import gateway_checkout, gateway_attempts, cardpointe_execution
     import cardpointe_settings
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
-    import cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds
+    import cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     import cardpointe
     import print_contacts
     import proposal_contracts
@@ -2350,15 +2350,19 @@ async def production_order_submit(request,body,token,expiry,**options):
                 return denied
             gateway=production_gateway()
             u=staff.CURRENT.get()
+            def save_draft(db,stamp):
+                gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(u.id),
+                    location=u.location,register=u.register,kind='order',body=body,created_at=stamp)
+            recovery=None if options.get('retail_checkout') else save_draft
             if request.query_params.get("terminal")=="1":
                 if token is not None or expiry is not None:
                     raise ValueError("Choose one payment entry method.")
                 with cardpointe_terminal_config.lock(CARDPOINTE_CONFIG,"production"):
                     terminal,hsn=assigned_production_terminal(u,gateway)
                     return await gateway_production.complete_order(sys.modules[__name__],request,body,
-                        gateway=gateway,actor=str(u.id),terminal=terminal,hsn=hsn,**options)
+                        gateway=gateway,actor=str(u.id),terminal=terminal,hsn=hsn,on_reserve=recovery,**options)
             return await gateway_production.complete_order(sys.modules[__name__],request,body,
-                gateway=gateway,actor=str(u.id),token=token,expiry=expiry,**options)
+                gateway=gateway,actor=str(u.id),token=token,expiry=expiry,on_reserve=recovery,**options)
     except (ValueError,OSError):
         return JSONResponse({"error":"Payment service busy or unavailable. Keep the original checkout reference."},409)
 
@@ -2454,6 +2458,25 @@ async def production_payment_recovery(request: Request,checkout_key: str):
     if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/") or not (u.allows("sell") or u.allows("collect")):
         return JSONResponse({"error":"Same-origin HTTPS and payment permission required."},403)
     return await run_in_threadpool(production_recovery_lookup,checkout_key,u,reconcile=True)
+
+
+@app.get("/api/cardpointe/production/recovery/{checkout_key}/draft")
+async def production_payment_recovery_draft(request: Request,checkout_key: str):
+    if denied:=await guard(request):
+        return denied
+    u=staff.CURRENT.get()
+    if DEMO_MODE or request.url.scheme!="https" or not u or not u.allows("sell") or not u.location or not u.register:
+        return JSONResponse({"error":"Payment permission and HTTPS are required."},403,headers={"Cache-Control":"no-store"})
+    try:
+        with closing(get_db()) as db:
+            row=db.execute("""SELECT id FROM gateway_payment_attempts WHERE checkout_key=? AND actor=?
+                AND provider='cardpointe' AND environment='production' AND status!='declined'""",
+                (checkout_key,str(u.id))).fetchone()
+            if not row: raise LookupError
+            result=gateway_recovery_drafts.get(db,SECRET,key=checkout_key,actor=str(u.id),location=u.location,register=u.register)
+        return JSONResponse(result,headers={"Cache-Control":"no-store"})
+    except (LookupError,ValueError,sqlite3.Error,OSError):
+        return JSONResponse({"error":"Recovery draft not found or could not be verified."},404,headers={"Cache-Control":"no-store"})
 
 
 @app.get("/api/settings/cardpointe/production/review")

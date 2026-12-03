@@ -49,6 +49,59 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(execution.reconcile(self.db,self.gateway,self.key,environment="uat")["status"],"approved")
 
 class StaffRecoveryContextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_take_order_passes_encrypted_draft_hook_but_retail_does_not(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from app import main, staff, gateway_recovery_drafts as drafts
+        user=SimpleNamespace(id=1,location=2,register=3)
+        context=staff.CURRENT.set(user);self.addCleanup(staff.CURRENT.reset,context)
+        request=SimpleNamespace(query_params={})
+        body={'request_key':'staff-checkout-001','sender_name':'Synthetic'}
+        complete=AsyncMock(return_value={'ok':True})
+        with patch.object(main.cardpointe_settings,'lock',return_value=nullcontext()), \
+             patch.object(main,'production_payment_guard',return_value=None),patch.object(main,'production_gateway'), \
+             patch.object(main.gateway_production,'complete_order',new=complete):
+            await main.production_order_submit(request,body,None,None)
+            hook=complete.await_args.kwargs['on_reserve']
+            self.assertTrue(callable(hook))
+            db=sqlite3.connect(':memory:');self.addCleanup(db.close)
+            db.execute(drafts.SCHEMA);db.execute('BEGIN IMMEDIATE');hook(db,'2026-12-03')
+            self.assertEqual(drafts.get(db,main.SECRET,key=body['request_key'],actor='1',location=2,register=3)['body'],body)
+            await main.production_order_submit(request,body,None,None,retail_checkout=True)
+            self.assertIsNone(complete.await_args.kwargs['on_reserve'])
+
+    async def test_saved_order_draft_requires_original_staff_register_and_https(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from app import main, staff, gateway_recovery_drafts as drafts
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/'pos.db'
+            secret=b'synthetic-test-secret-1234567890'
+            key='staff-checkout-001'
+            with sqlite3.connect(path) as db:
+                attempts.initialize(db);db.execute(drafts.SCHEMA);db.commit()
+                def save(db,stamp):
+                    drafts.put(db,secret,key=key,actor='1',location=2,register=3,kind='order',
+                               body={'request_key':key,'sender_name':'Synthetic'},created_at=stamp)
+                attempts.reserve_production(db,checkout_key=key,merchant='123',amount_cents=1000,
+                    actor='1',context_hash='a'*64,on_reserve=save)
+            user=SimpleNamespace(id=1,location=2,register=3,allows=lambda permission:permission=='sell')
+            context=staff.CURRENT.set(user);self.addCleanup(staff.CURRENT.reset,context)
+            request=SimpleNamespace(url=SimpleNamespace(scheme='https'))
+            with patch.object(main,'guard',new=AsyncMock(return_value=None)),patch.object(main,'DEMO_MODE',False), \
+                 patch.object(main,'SECRET',secret),patch.object(main,'get_db',side_effect=lambda:sqlite3.connect(path)):
+                result=await main.production_payment_recovery_draft(request,key)
+                self.assertEqual(json.loads(result.body)['body']['sender_name'],'Synthetic')
+                self.assertEqual(result.headers['cache-control'],'no-store')
+                user.register=4
+                self.assertEqual((await main.production_payment_recovery_draft(request,key)).status_code,404)
+                user.register=3;request.url.scheme='http'
+                self.assertEqual((await main.production_payment_recovery_draft(request,key)).status_code,403)
+
     async def test_context_only_exposes_the_authenticated_staff_references(self):
         import json
         from pathlib import Path
