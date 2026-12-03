@@ -1,0 +1,84 @@
+/* Run with POS_TEST_CHROMIUM=/path/to/chromium and Playwright installed. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const executablePath = process.env.POS_TEST_CHROMIUM;
+const options = {skip: !executablePath && 'Set POS_TEST_CHROMIUM to run browser tests.'};
+async function browserPage(t) {
+  const {chromium} = require('playwright');
+  const browser = await chromium.launch({executablePath, headless:true, args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('http://pos.test/**', route => route.fulfill({contentType:'text/html',body:'<!doctype html><title>Test</title><div id="mount"></div>'}));
+  await page.goto('http://pos.test/');
+  return page;
+}
+
+test('reload recovery reuses the prior reference without sending a card token', options, async t => {
+  const page = await browserPage(t);
+  await page.evaluate(() => sessionStorage.setItem('pos-cardpointe-unresolved-reference','production-test-002'));
+  await page.reload();
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  page.on('dialog', dialog => dialog.accept());
+  const result = await page.evaluate(async () => {
+    const calls=[];
+    const api={get:async url=>url.endsWith('/context')?{enabled:true}:{status:'uncertain'},
+      post:async(url,body)=>{calls.push({url,body});return url==='/submit'?{ok:true}:{status:'approved'};}};
+    const outcome=await POSCardPointeProduction.checkout({request_key:'production-test-001'},api,
+      {preflight:'/preflight',submit:'/submit'});
+    return {outcome,calls,pending:sessionStorage.getItem('pos-cardpointe-unresolved-reference')};
+  });
+  assert.equal(result.calls.length,2);
+  assert.match(result.calls[0].url,/production-test-002$/);
+  assert.equal(result.calls[1].body.checkout.request_key,'production-test-002');
+  assert.equal(result.calls[1].body.token,null);
+  assert.equal(result.pending,null);
+  assert.equal(result.outcome.result.ok,true);
+});
+
+test('refund dialog allows edits only when the server confirms nothing was sent', options, async t => {
+  const page=await browserPage(t);
+  const source=fs.readFileSync('app/static/app.js','utf8');
+  const start=source.indexOf('function issueOrderRefund('), end=source.indexOf('\nasync function openOrder(',start);
+  assert.ok(start>=0 && end>start);
+  await page.evaluate(code=>{
+    window.activeStaff={admin:true}; window.esc=x=>String(x); window.money=x=>'$'+Number(x).toFixed(2);
+    window.toast=()=>{}; window.requests=[]; window.mode='not_sent';
+    window.jpost=async(url,body)=>{requests.push(body);const error=new Error('Refund rejected');error.status=409;
+      error.details={refund_status:mode,request_key:body.request_key};throw error;};
+    (0,eval)(code);
+  },source.slice(start,end));
+  async function attempt(mode) {
+    await page.evaluate(mode=>{document.querySelector('dialog')?.remove();window.mode=mode;window.requests=[];
+      issueOrderRefund({increment_id:'123',entity_id:1,checkout_refundable:[{id:1,label:'Credit',remaining_cents:10000,gateway_linked:true}]},()=>{});},mode);
+    await page.locator('[name="amount"]').fill('25');await page.locator('[name="reason"]').fill('Return');
+    await page.locator('[name="returned"]').check();await page.locator('button[type="submit"]').click();
+    await page.locator('[name="amount"]').fill('20');await page.locator('[name="returned"]').check();
+    await page.locator('button[type="submit"]').click();
+  }
+  await attempt('not_sent');
+  let keys=await page.evaluate(()=>requests.map(x=>x.request_key));
+  assert.equal(keys.length,2);assert.notEqual(keys[0],keys[1]);
+  await attempt('uncertain');
+  assert.equal(await page.evaluate(()=>requests.length),1);
+  assert.match(await page.locator('[data-refund-error]').textContent(),/Resolve the original/);
+});
+
+test('tokenizer accepts messages only from its own trusted iframe', options, async t => {
+  const page=await browserPage(t);
+  await page.route('https://example-uat.cardconnect.com/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><title>Mock tokenizer</title>'}));
+  await page.route('https://evil.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><title>Untrusted</title>'}));
+  await page.evaluate(()=>{for(const url of ['https://evil.test/','https://example-uat.cardconnect.com/other']){const frame=document.createElement('iframe');frame.src=url;document.body.append(frame);}});
+  await page.addScriptTag({path:'app/static/cardpointe-tokenizer.js'});
+  await page.evaluate(()=>{window.received=[];POSCardPointeTokenizer.mount(document.querySelector('#mount'),'example-uat',token=>received.push(token),()=>{});});
+  await page.waitForFunction(()=>document.querySelector('#mount iframe'));
+  const message=JSON.stringify({message:'9000000000000000',expiry:'0129'});
+  const evil=page.frame({url:'https://evil.test/'}), sibling=page.frame({url:'https://example-uat.cardconnect.com/other'});
+  await evil.waitForLoadState();await sibling.waitForLoadState();
+  await evil.evaluate(m=>parent.postMessage(m,'*'),message);await sibling.evaluate(m=>parent.postMessage(m,'*'),message);
+  await page.waitForTimeout(50);assert.equal(await page.evaluate(()=>received.length),0);
+  const trusted=page.frames().find(frame=>frame.url().includes('/itoke/ajax-tokenizer.html'));
+  assert.ok(trusted);await trusted.evaluate(m=>parent.postMessage(m,'*'),message);
+  await page.waitForFunction(()=>received.length===1);
+  assert.deepEqual(await page.evaluate(()=>received),[{token:'9000000000000000',expiry:'0129'}]);
+});
