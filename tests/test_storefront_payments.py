@@ -62,6 +62,35 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'evidence changed'):
             payments.read_status(self.pos,quote['request_key'],quote['secret'])
 
+    def test_posted_confirmation_requires_secret_and_matching_persisted_payment(self):
+        quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
+        key=quote['request_key']
+        with self.connect() as db:
+            db.executescript("""CREATE TABLE checkout_requests(request_key TEXT,staff_id INTEGER,location_id INTEGER,register_id INTEGER,response TEXT);
+                CREATE TABLE orders(entity_id INTEGER,increment_id TEXT);
+                CREATE TABLE payments(id INTEGER,entity_id INTEGER,method TEXT,amount REAL,paid_at TEXT,collection_location_id INTEGER,register_id INTEGER);
+                INSERT INTO orders VALUES(9,'100-Web');
+                INSERT INTO payments VALUES(4,9,'credit_card',10.00,'2026-12-03',2,3);""")
+            db.commit()
+            attempt=gateway_attempts.reserve_production(db,checkout_key=key,merchant='123',amount_cents=1000,
+                actor='7',context_hash='a'*64)
+            gateway_attempts.claim(db,attempt['id'])
+            gateway_attempts.record(db,attempt['id'],status='approved',retrieval_ref='12345')
+            gateway_attempts.post(db,attempt['id'],ledger_writer=lambda *_:'payments:4')
+            db.execute('INSERT INTO checkout_requests VALUES(?,?,?,?,?)',
+                       (key,7,2,3,json.dumps({'ok':True,'entity_id':9,'increment_id':'100-Web'})))
+        result=payments.read_status(self.pos,key,quote['secret'])
+        payload=json.loads(result.body)
+        self.assertEqual(result.headers['cache-control'],'no-store')
+        self.assertEqual(payload['confirmation'],{'order_number':'100-Web','amount_cents':1000,'payment_method':'credit_card'})
+        self.assertNotIn('synthetic flowers',result.body.decode())
+        with self.assertRaises(LookupError):payments.read_status(self.pos,key,'x'*43)
+        with self.connect() as db:db.execute('UPDATE payments SET amount=11 WHERE id=4')
+        with self.assertRaisesRegex(ValueError,'does not match'):
+            payments.read_status(self.pos,key,quote['secret'])
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT status FROM gateway_payment_attempts').fetchone()[0],'posted')
+
     def test_submit_limit_is_atomic_across_connections_and_expires(self):
         from concurrent.futures import ThreadPoolExecutor
         def attempt(_):

@@ -12,6 +12,7 @@ class Element {
   }
   append(...children) { this.children.push(...children); }
   replaceChildren(...children) { this.children = children; }
+  after(element) { this.next = element; }
 }
 
 test("the cart moves from the product page to checkout and retries the same request", async () => {
@@ -75,4 +76,22 @@ test("the cart moves from the product page to checkout and retries the same requ
   ]);
   assert.match(status.textContent, /received request 000000000000/);
   assert.equal(button.disabled, true);
+});
+
+test("a recovered payment displays the recorded order number and amount",async()=>{
+  const storage=new Map([["flower-shop-cart",JSON.stringify([{product:"rose",name:"Roses",size:0,unit_cents:1000,quantity:1}])]]);
+  const sessionStorage={getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};
+  const total=new Element(),lines=new Element(),status=new Element(),button=new Element(),delivery=new Element(),pickup=new Element();
+  let pending=true;
+  const payment={getPending:()=>pending?{}:null,context:async()=>({enabled:true}),
+    recover:async()=>{pending=false;return {reference:"ABC123",confirmation:{order_number:"100-Web",amount_cents:1000}};}};
+  const form={elements:{fulfillment:{value:"pickup"},recipient:{},recipient_phone:{},address:{},time:{}},
+    querySelector:selector=>({"[data-checkout-status]":status,'button[type="submit"]':button,"[data-pickup]":pickup,"[data-delivery]":delivery})[selector],
+    querySelectorAll:()=>[new Element()]};
+  vm.runInNewContext(source,{window:{POSStorefrontPayment:payment},sessionStorage,Intl,Number,
+    document:{querySelector:selector=>({"[data-storefront-checkout]":form,"[data-cart-lines]":lines,"[data-cart-total]":total})[selector],
+      querySelectorAll:()=>[],createElement:()=>new Element()}});
+  await button.next.onclick();
+  assert.match(status.textContent,/Payment recorded: \$10\.00\. Order 100-Web/);
+  assert.equal(storage.has("flower-shop-cart"),false);
 });

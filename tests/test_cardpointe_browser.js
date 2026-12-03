@@ -96,6 +96,48 @@ test('opening a checkout identifies the correct recovery screen without submitti
   assert.equal(result.calls.length,2);
 });
 
+test('storefront recovery displays only a verified order confirmation without another charge', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/storefront-payment.js'});
+  const result=await page.evaluate(async()=>{
+    const saved={request_key:'a'.repeat(32),secret:'b'.repeat(43),submitted:true},calls=[];
+    sessionStorage.setItem('flower-shop-payment-reference',JSON.stringify(saved));
+    window.fetch=async(url,options)=>{
+      calls.push({url,body:JSON.parse(options.body)});
+      return {ok:true,json:async()=>({status:'posted',reference:'AAAAAAAAAAAA',
+        confirmation:{order_number:'100-Web',amount_cents:1000,payment_method:'credit_card'}})};
+    };
+    const receipt=await POSStorefrontPayment.recover();
+    return {receipt,calls,pending:sessionStorage.getItem('flower-shop-payment-reference')};
+  });
+  assert.equal(result.receipt.confirmation.order_number,'100-Web');
+  assert.equal(result.receipt.confirmation.amount_cents,1000);
+  assert.equal(result.calls.length,1);
+  assert.match(result.calls[0].url,/\/status$/);
+  assert.equal(result.pending,null);
+});
+
+test('storefront keeps the payment reference if the order confirmation is missing', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/storefront-payment.js'});
+  await page.evaluate(()=>{
+    const key='a'.repeat(32),secret='b'.repeat(43);
+    window.fetch=async(url)=>({ok:true,json:async()=>url.endsWith('/quote')?
+      {request_key:key,secret,subtotal_cents:1000,tax_cents:0,amount_cents:1000}:
+      {status:'posted',reference:'AAAAAAAAAAAA'}});
+    window.POSCardPointeTokenizer={mount:(node,site,done)=>{
+      setTimeout(()=>done({token:'9000000000000000',expiry:'0129'}),0);return ()=>{};
+    }};
+    window.outcome=POSStorefrontPayment.pay({},{}).catch(error=>error.message);
+  });
+  await page.locator('[data-pay]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-close]').textContent.includes('keep payment reference'));
+  await page.locator('[data-close]').click();
+  const result=await page.evaluate(async()=>({outcome:await window.outcome,saved:JSON.parse(sessionStorage.getItem('flower-shop-payment-reference'))}));
+  assert.match(result.outcome,/Payment not confirmed/);
+  assert.equal(result.saved.submitted,true);
+});
+
 test('retention cleanup requires a reviewed count and explicit confirmation', options, async t => {
   const page=await browserPage(t);
   const source=fs.readFileSync('app/static/app.js','utf8');

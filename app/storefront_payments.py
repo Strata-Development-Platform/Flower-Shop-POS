@@ -4,6 +4,7 @@ Never persist a payment token, card number or raw processor response.
 """
 from contextlib import closing
 from datetime import date,datetime,timedelta
+from decimal import Decimal, InvalidOperation
 import hashlib
 import hmac
 import json
@@ -164,12 +165,46 @@ def reserve_submit(db,key,now):
     db.execute("""INSERT INTO storefront_payment_submit_limits(request_key,window,attempts) VALUES(?,?,1)
         ON CONFLICT(request_key,window) DO UPDATE SET attempts=attempts+1""",(key,window))
 
+def posted_confirmation(db,row,attempt):
+    """Return only verified order/payment evidence for the holder of the session secret."""
+    ledger=attempt.get("ledger_key")
+    if attempt["status"]!="posted" or not isinstance(ledger,str) or not re.fullmatch(r"payments:[1-9][0-9]{0,17}",ledger):
+        raise ValueError("Posted payment linkage unavailable.")
+    checkout=db.execute("""SELECT staff_id,location_id,register_id,response FROM checkout_requests
+        WHERE request_key=?""",(row["request_key"],)).fetchone()
+    if not checkout or tuple(checkout[:3])!=(row["actor"],row["location_id"],row["register_id"]):
+        raise ValueError("Checkout record unavailable.")
+    result=json.loads(checkout["response"])
+    if not isinstance(result,dict) or type(result.get("entity_id")) is not int or result["entity_id"]<=0:
+        raise ValueError("Checkout record unavailable.")
+    number=result.get("increment_id")
+    if not isinstance(number,str) or not number or len(number)>128:
+        raise ValueError("Order reference unavailable.")
+    payment=db.execute("""SELECT p.entity_id,p.method,p.amount,p.paid_at,p.collection_location_id,p.register_id,o.increment_id
+        FROM payments p JOIN orders o ON o.entity_id=p.entity_id WHERE p.id=?""",(int(ledger[9:]),)).fetchone()
+    if not payment:
+        raise ValueError("Payment record unavailable.")
+    try:
+        amount=Decimal(str(payment["amount"]))*100
+        if not amount.is_finite():
+            raise ValueError("Payment amount unavailable.")
+    except InvalidOperation:
+        raise ValueError("Payment amount unavailable.") from None
+    if (payment["entity_id"],payment["method"],payment["collection_location_id"],payment["register_id"],payment["increment_id"])!=(
+        result["entity_id"],"credit_card",row["location_id"],row["register_id"],number) or amount!=row["amount_cents"]:
+        raise ValueError("Payment record does not match checkout.")
+    return {"order_number":number,"amount_cents":row["amount_cents"],"payment_method":"credit_card"}
+
 def read_status(pos,key,secret):
     with closing(pos.get_db()) as db:
         row=session(db,key,secret)
         attempt=existing(db,row)
         status=attempt["status"] if attempt else ("expired" if row["expires"]<int(time.time()) else "ready")
-        return response({"request_key":key,"status":status,"amount_cents":row["amount_cents"]})
+        data={"request_key":key,"status":status,"amount_cents":row["amount_cents"]}
+        if status=="posted":
+            data["reference"]=key[:12].upper()
+            data["confirmation"]=posted_confirmation(db,row,attempt)
+        return response(data)
 
 async def submit(pos,request,key,secret,token,expiry):
     if not enabled(pos):
@@ -214,7 +249,7 @@ async def submit(pos,request,key,secret,token,expiry):
             if isinstance(result,Response):
                 return response({"error":"Payment outcome needs verification. Keep the original reference.",
                     "request_key":key},409)
-            return response({"reference":key[:12].upper(),"status":"posted","request_key":key})
+            return read_status(pos,key,secret)
     except LookupError:
         return fail("Checkout reference not found.",404)
     except SubmitRateLimited:

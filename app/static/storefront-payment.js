@@ -23,11 +23,14 @@
     const saved=getPending();
     if(!saved)return null;
     const evidence=await call("status",{request_key:saved.request_key,secret:saved.secret});
-    if(evidence.status==="posted"){clear();return {reference:saved.request_key.slice(0,12).toUpperCase()};}
+    if(evidence.status==="posted"){
+      if(!evidence.confirmation || !evidence.reference)throw new Error("Payment confirmation is unavailable. Keep the original reference and contact the shop.");
+      clear();return evidence;
+    }
     if(evidence.status==="declined"||evidence.status==="expired"&&!saved.submitted){clear();return {released:true};}
     if(saved.submitted){
       const result=await call("submit",{request_key:saved.request_key,secret:saved.secret,token:null,expiry:null});
-      if(result.status!=="posted")throw new Error("Payment is not yet verified.");
+      if(result.status!=="posted"||!result.confirmation||!result.reference)throw new Error("Payment is not yet verified.");
       clear();return result;
     }
     if(evidence.status==="ready"){clear();return {released:true};}
@@ -69,7 +72,7 @@
         if(destroy){destroy();destroy=null;}
         try{
           const result=await call("submit",{request_key:saved.request_key,secret:saved.secret,token:data.token,expiry:data.expiry});
-          if(result.status!=="posted")throw new Error("Payment not confirmed.");
+          if(result.status!=="posted"||!result.confirmation||!result.reference)throw new Error("Payment not confirmed.");
           clear();finish(null,result);
         }catch(_){
           status.textContent="The outcome needs verification. Close and check the original payment; do not send another order or charge.";

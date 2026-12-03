@@ -66,7 +66,10 @@
   function completePayment(result){
     finished=true;pending=null;cart=[];
     try{sessionStorage.removeItem(storageKey);}catch(_){}
-    status.textContent="Payment confirmed. Your order reference is "+result.reference+".";
+    const confirmation=result.confirmation;
+    status.textContent=confirmation && Number.isSafeInteger(confirmation.amount_cents) && typeof confirmation.order_number==="string"
+      ? "Payment recorded: "+dollars(confirmation.amount_cents)+". Order "+confirmation.order_number+". Payment reference "+result.reference+"."
+      : "Payment confirmed. Your order reference is "+result.reference+".";
   }
 
   function render() {

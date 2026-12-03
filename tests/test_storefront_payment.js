@@ -1,0 +1,41 @@
+const assert=require("node:assert/strict");
+const test=require("node:test");
+const vm=require("node:vm");
+const fs=require("node:fs");
+const source=fs.readFileSync("app/static/storefront-payment.js","utf8");
+const key="flower-shop-payment-reference";
+function fixture(status,submit){
+  const saved={request_key:"a".repeat(32),secret:"b".repeat(43),submitted:true};
+  const storage=new Map([[key,JSON.stringify(saved)]]),calls=[];
+  const sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  const window={};
+  vm.runInNewContext(source,{window,sessionStorage,fetch:async(url,options)=>{
+    calls.push({url,body:JSON.parse(options.body)});
+    const data=url.endsWith("/status")?status:submit;
+    return {ok:true,json:async()=>data};
+  }});
+  return {payment:window.POSStorefrontPayment,storage,calls,saved};
+}
+test("posted recovery returns only the verified confirmation and clears the reference",async()=>{
+  const confirmation={order_number:"100-Web",amount_cents:1000,payment_method:"credit_card"};
+  const app=fixture({status:"posted",reference:"AAAAAAAAAAAA",confirmation});
+  const result=await app.payment.recover();
+  assert.equal(result.confirmation.order_number,"100-Web");
+  assert.equal(result.confirmation.amount_cents,1000);
+  assert.equal(app.storage.has(key),false);
+  assert.equal(app.calls.length,1);
+});
+test("unverified posted confirmation retains the original reference",async()=>{
+  const app=fixture({status:"posted",reference:"AAAAAAAAAAAA"});
+  await assert.rejects(app.payment.recover(),/confirmation is unavailable/);
+  assert.equal(app.storage.has(key),true);
+  assert.equal(app.calls.length,1);
+});
+test("uncertain payment recovery never submits another card token",async()=>{
+  const app=fixture({status:"uncertain"},{status:"posted",reference:"AAAAAAAAAAAA",
+    confirmation:{order_number:"100-Web",amount_cents:1000,payment_method:"credit_card"}});
+  await app.payment.recover();
+  assert.equal(app.calls[1].body.token,null);
+  assert.equal(app.calls[1].body.expiry,null);
+  assert.equal(app.storage.has(key),false);
+});
