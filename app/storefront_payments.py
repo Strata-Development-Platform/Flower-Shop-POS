@@ -185,7 +185,7 @@ async def submit(pos,request,key,secret,token,expiry):
             marker=staff.CURRENT.set(u)
             try:
                 result=await pos.gateway_production.complete_order(pos,request,body,gateway=gateway,
-                    actor=str(u.id),token=token,expiry=expiry)
+                    actor=str(u.id),token=token,expiry=expiry,staff_guard=False)
             finally:
                 staff.CURRENT.reset(marker)
             if isinstance(result,Response):

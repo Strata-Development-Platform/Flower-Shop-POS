@@ -2387,6 +2387,17 @@ async def production_payment_context(request: Request):
     u=staff.CURRENT.get()
     if not u or not (u.allows("sell") or u.allows("collect")):
         return JSONResponse({"error":"Payment permission required."},403)
+    unresolved=[]
+    if not DEMO_MODE:
+        try:
+            with closing(get_db()) as db:
+                unresolved=gateway_attempts.unresolved_staff(db,str(u.id))
+        except (ValueError,sqlite3.Error,OSError):
+            return JSONResponse({"error":"Payment status is unavailable. Do not collect another card payment until it is checked."},503,
+                headers={"Cache-Control":"no-store"})
+        if unresolved and request.url.scheme!="https":
+            return JSONResponse({"error":"A prior card payment needs review. Sign in over HTTPS before collecting another card payment."},403,
+                headers={"Cache-Control":"no-store"})
     enabled=not DEMO_MODE and request.url.scheme=="https" and bool(u.location and u.register) and cardpointe_production_enabled()
     state=cardpointe_activation_status() if enabled else {}
     terminal_ready=False
@@ -2397,7 +2408,7 @@ async def production_payment_context(request: Request):
         except (ValueError,OSError):
             pass
     return JSONResponse({"enabled":enabled,"site":state.get("site",""),"allow_external":state.get("allow_external",True),
-        "terminal_enabled":terminal_ready},
+        "terminal_enabled":terminal_ready,"unresolved":unresolved},
         headers={"Cache-Control":"no-store"})
 
 

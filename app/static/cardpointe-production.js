@@ -16,6 +16,15 @@
   async function checkout(order,api,routes){
     const config=await api.get(contextUrl);
     let key=order.request_key;
+    if(Array.isArray(config.unresolved) && (config.unresolved.length>1 ||
+        (pending() && config.unresolved.length && config.unresolved[0]?.reference!==pending())))
+      throw unresolved("Multiple payment references require administrator review.",pending()||config.unresolved[0]?.reference);
+    if(!pending() && Array.isArray(config.unresolved) && config.unresolved.length){
+      const prior=config.unresolved[0]?.reference;
+      if(typeof prior!=="string"||!/^[A-Za-z0-9_-]{16,80}$/.test(prior))
+        throw new Error("A prior payment requires review. Ask an administrator before collecting another card payment.");
+      try{remember(prior);}catch(_){throw unresolved("Payment reference storage unavailable.",prior);}
+    }
     if(!config.enabled){
       const prior=pending();
       if(prior){
@@ -101,6 +110,15 @@
           const result=await api.post(routes.submit+(useTerminal?"?terminal=1":""),{checkout:order,token:useTerminal?null:data.token,expiry:useTerminal?null:data.expiry});
           clear(key);finish(null,{result});
         }catch(error){
+          const blocked=error.status===409 && error.details?.code==="prior_payment_unresolved" &&
+            error.details?.request_key===key && typeof error.details?.prior_reference==="string" &&
+            /^[A-Za-z0-9_-]{16,80}$/.test(error.details.prior_reference);
+          if(blocked){
+            const prior=error.details.prior_reference;
+            try{remember(prior);}catch(_){}
+            finish(unresolved("An earlier payment needs review; no new payment was sent.",prior));
+            return;
+          }
           let evidence;
           try{evidence=await api.get(recoveryUrl(key));}catch(_){}
           if(evidence?.status==="declined"){clear(key);finish(declined());}

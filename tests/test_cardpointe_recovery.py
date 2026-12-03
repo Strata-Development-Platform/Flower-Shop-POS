@@ -47,3 +47,38 @@ class RecoveryTests(unittest.TestCase):
         attempts.record(self.db,self.key,status="uncertain")
         self.gateway.inquire_order.return_value=[{**self.evidence,"setlstat":"Accepted"}]
         self.assertEqual(execution.reconcile(self.db,self.gateway,self.key,environment="uat")["status"],"approved")
+
+class StaffRecoveryContextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_context_only_exposes_the_authenticated_staff_references(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from app import main, staff
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/'pos.db'
+            with sqlite3.connect(path) as db:
+                attempts.initialize(db)
+                db.commit()
+                for actor,key in [('1','staff-checkout-001'),('2','staff-checkout-002')]:
+                    attempts.reserve_production(db,checkout_key=key,merchant='123',amount_cents=1000,
+                        actor=actor,context_hash='a'*64)
+            user=SimpleNamespace(id=1,location=1,register=1,allows=lambda permission:permission=='sell')
+            token=staff.CURRENT.set(user)
+            self.addCleanup(staff.CURRENT.reset,token)
+            request=SimpleNamespace(url=SimpleNamespace(scheme='https'))
+            with patch.object(main,'guard',new=AsyncMock(return_value=None)), \
+                 patch.object(main,'DEMO_MODE',False), patch.object(main,'get_db',side_effect=lambda:sqlite3.connect(path)), \
+                 patch.object(main,'cardpointe_production_enabled',return_value=False):
+                result=await main.production_payment_context(request)
+            data=json.loads(result.body)
+            self.assertFalse(data['enabled'])
+            self.assertEqual(data['unresolved'],[{'reference':'staff-checkout-001','status':'pending'}])
+            self.assertEqual(result.headers['cache-control'],'no-store')
+            request.url.scheme='http'
+            with patch.object(main,'guard',new=AsyncMock(return_value=None)), \
+                 patch.object(main,'DEMO_MODE',False), patch.object(main,'get_db',side_effect=lambda:sqlite3.connect(path)):
+                insecure=await main.production_payment_context(request)
+            self.assertEqual(insecure.status_code,403)
+            self.assertNotIn('staff-checkout-001',insecure.body.decode())

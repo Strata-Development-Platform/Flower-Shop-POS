@@ -25,6 +25,11 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS gateway_payment_attempts (
 ACTIVE_INDEX = """CREATE UNIQUE INDEX IF NOT EXISTS gateway_checkout_active
 ON gateway_payment_attempts(checkout_key) WHERE status <> 'declined'"""
 
+class StaffPaymentUnresolved(ValueError):
+    def __init__(self, reference):
+        super().__init__("Resolve the earlier card payment before starting another.")
+        self.reference=reference
+
 def initialize(db):
     db.execute(SCHEMA)
     db.execute(ACTIVE_INDEX)
@@ -131,6 +136,23 @@ def unresolved(db):
     return [row[0] for row in db.execute("""SELECT id FROM gateway_payment_attempts
         WHERE status IN ('sending','uncertain','review','approved') ORDER BY created_at""")]
 
+def unresolved_staff(db, actor):
+    """Return only this staff member's unfinished production references.
+
+    Storefront orders use a service identity and have their own recovery flow.
+    Only opaque references and statuses are exposed to the authenticated staff UI.
+    """
+    if not isinstance(actor,str) or not actor or len(actor)>128:
+        raise ValueError("Invalid payment actor.")
+    storefront = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='storefront_payment_sessions'").fetchone()
+    exclusion = ("AND NOT EXISTS (SELECT 1 FROM storefront_payment_sessions s WHERE s.request_key=g.checkout_key)"
+                 if storefront else "")
+    rows=db.execute(f"""SELECT g.checkout_key,g.status FROM gateway_payment_attempts g
+        WHERE g.provider='cardpointe' AND g.environment='production' AND g.actor=?
+        AND g.status IN ('pending','sending','uncertain','review','approved') {exclusion}
+        ORDER BY g.created_at,g.id LIMIT 21""",(actor,)).fetchall()
+    return [{"reference":row[0],"status":row[1]} for row in rows]
+
 def reserve_uat(db, *, checkout_key, merchant, amount_cents, actor, context_hash):
     """Reserve one sandbox submission per checkout, including declined attempts.
     Check existing checkout completion in the same write transaction.
@@ -161,7 +183,7 @@ def reserve_uat(db, *, checkout_key, merchant, amount_cents, actor, context_hash
             (key,checkout_key,merchant,amount_cents,actor,context_hash,stamp,stamp))
         return get(db,key)
 
-def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, context_hash):
+def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, context_hash, staff_guard=False):
     """Reserve exactly one production intent per reference, even after a decline.
 
     The caller must perform authoritative checkout validation. This internal
@@ -171,7 +193,7 @@ def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, conte
             or not isinstance(merchant,str) or not re.fullmatch(r"[0-9]{1,32}",merchant)
             or not isinstance(actor,str) or not actor or len(actor)>128
             or not isinstance(context_hash,str) or not re.fullmatch(r"[a-f0-9]{64}",context_hash)
-            or type(amount_cents) is not int or not 0<amount_cents<=999999999):
+            or type(amount_cents) is not int or not 0<amount_cents<=999999999 or type(staff_guard) is not bool):
         raise ValueError("Invalid production payment context.")
     with transaction(db):
         rows=db.execute("SELECT id FROM gateway_payment_attempts WHERE checkout_key=? ORDER BY created_at DESC",
@@ -183,7 +205,13 @@ def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, conte
             if (row["provider"],row["environment"],row["merchant"],row["actor"],row["context_hash"],row["amount_cents"])!=(
                     "cardpointe","production",merchant,actor,context_hash,amount_cents):
                 raise ValueError("Existing payment does not match this checkout.")
+            if staff_guard and row["status"]=="pending":
+                other=next((item for item in unresolved_staff(db,actor) if item["reference"]!=checkout_key),None)
+                if other:
+                    raise StaffPaymentUnresolved(other["reference"])
             return row
+        if staff_guard and (prior:=unresolved_staff(db,actor)):
+            raise StaffPaymentUnresolved(prior[0]["reference"])
         for table in ("checkout_requests","account_collection_requests"):
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
                 if db.execute(f"SELECT 1 FROM {table} WHERE request_key=?",(checkout_key,)).fetchone():

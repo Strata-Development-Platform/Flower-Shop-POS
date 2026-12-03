@@ -16,7 +16,7 @@
     try { response = await fetch(url, {method:body === undefined ? "GET" : "POST", credentials:"same-origin", headers, body:body === undefined ? undefined : JSON.stringify(body)}); } catch (e) { e.uncertain = true; throw e; }
     let data;
     try { data = await response.json(); } catch { const e = new Error("The POS response could not be read. Check your connection and retry."); e.uncertain = true; throw e; }
-    if (!response.ok || response.redirected) { const e = new Error(data.error || "Sign in again or check your register selection."); e.uncertain = response.status >= 500; e.status = response.status; throw e; }
+    if (!response.ok || response.redirected) { const e = new Error(data.error || "Sign in again or check your register selection."); e.uncertain = response.status >= 500; e.status = response.status; e.details=data; throw e; }
     return data;
   }
   function contact(role) { return Object.fromEntries(["name","phone","address","email"].map(key => [key,$(`${role}-${key}`).value.trim()])); }

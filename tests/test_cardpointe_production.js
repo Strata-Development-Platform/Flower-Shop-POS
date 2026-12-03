@@ -21,6 +21,24 @@ test("disabled integration cannot fall back offline after an uncertain payment",
   const {checkout}=app(old);
   await assert.rejects(checkout({request_key:key},{get:async url=>url.endsWith("/context")?{enabled:false}:{status:"uncertain"},post:async()=>assert.fail("No payment call")},routes),/prior payment remains unresolved/);
 });
+test("a fresh browser session finds an unresolved staff payment before any new charge",async()=>{
+  const {checkout,store}=app(null,()=>true),posts=[];
+  const result=await checkout({request_key:key},{get:async url=>url.endsWith("/context")
+    ?{enabled:true,unresolved:[{reference:old,status:"approved"}]}:{status:"approved"},
+    post:async(url,body)=>{posts.push({url,body});return {ok:true};}},routes);
+  assert.equal(result.result.ok,true);
+  assert.equal(posts.length,1);
+  assert.equal(posts[0].body.checkout.request_key,old);
+  assert.equal(posts[0].body.token,null);
+  assert.equal(store.size,0);
+});
+test("a fresh session cannot use offline fallback with an unresolved payment",async()=>{
+  const {checkout,store}=app();
+  await assert.rejects(checkout({request_key:key},{get:async url=>url.endsWith("/context")
+    ?{enabled:false,unresolved:[{reference:old,status:"uncertain"}]}:{status:"uncertain"},
+    post:async()=>assert.fail("No payment call")},routes),/prior payment remains unresolved/);
+  assert.equal(store.get("pos-cardpointe-unresolved-reference"),old);
+});
 test("approved reference posts with null token rather than charging again",async()=>{
   const {checkout,store}=app(key);
   const posts=[];

@@ -15,7 +15,7 @@ else:
     import gateway_attempts
     import cardpointe_execution
 
-def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,terminal=None,hsn=None):
+def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,terminal=None,hsn=None,staff_guard=True):
     if (not isinstance(preflight,dict) or preflight.get("ok") is not True
             or preflight.get("charged") is not False or preflight.get("saved") is not False):
         raise ValueError("An authoritative unpaid checkout preflight is required.")
@@ -31,7 +31,7 @@ def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,te
         raise ValueError("UAT credentials cannot authorize production checkout.")
     row=gateway_attempts.reserve_production(db,checkout_key=preflight["checkout_key"],
         merchant=gateway.merchant_id,amount_cents=preflight["amount_cents"],
-        actor=actor,context_hash=preflight["context_hash"])
+        actor=actor,context_hash=preflight["context_hash"],staff_guard=staff_guard)
     if row["status"]=="pending" and terminal is not None:
         return cardpointe_execution.execute_terminal(db,gateway,terminal,hsn,row["id"],environment="production")
     if row["status"]=="pending" and token is not None:
@@ -40,7 +40,7 @@ def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,te
     return row
 
 async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None,
-                         retail_checkout=False,retail_pickup=False,retail_taken=False,terminal=None,hsn=None):
+                         retail_checkout=False,retail_pickup=False,retail_taken=False,terminal=None,hsn=None,staff_guard=True):
     """Internal orchestration only. The caller must hold the credential lock.
 
     Authenticated routes must explicitly allow production processing before
@@ -76,7 +76,7 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
                 return preflight
             def authorize():
                 with closing(pos.get_rw()) as db:
-                    return reserve_and_authorize(db,gateway,preflight,actor=actor,token=token,expiry=expiry,terminal=terminal,hsn=hsn)
+                    return reserve_and_authorize(db,gateway,preflight,actor=actor,token=token,expiry=expiry,terminal=terminal,hsn=hsn,staff_guard=staff_guard)
             row=await run_in_threadpool(authorize)
         if row["status"] not in ("approved","posted"):
             return JSONResponse({"error":"Payment is not verified for order posting.",
@@ -88,6 +88,10 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
                 "attempt_id":row["id"],"payment_status":row["status"],"order_saved":False},
                 409,headers={"Cache-Control":"no-store"})
         return result
+    except gateway_attempts.StaffPaymentUnresolved as exc:
+        return JSONResponse({"error":"An earlier card payment needs review. No new payment was sent.",
+            "code":"prior_payment_unresolved","request_key":key,"prior_reference":exc.reference},
+            409,headers={"Cache-Control":"no-store"})
     except (ValueError,LookupError,sqlite3.Error,OSError):
         return JSONResponse({"error":"Checkout outcome could not be confirmed. Resolve the original reference before collecting another payment."},
             409,headers={"Cache-Control":"no-store"})
@@ -129,6 +133,10 @@ def complete_collection(pos,gateway,customer_id,body,user,*,preflight,post_colle
                 "attempt_id":row["id"],"payment_status":row["status"],"collection_saved":False},
                 409,headers={"Cache-Control":"no-store"})
         return result
+    except gateway_attempts.StaffPaymentUnresolved as exc:
+        return JSONResponse({"error":"An earlier card payment needs review. No new payment was sent.",
+            "code":"prior_payment_unresolved","request_key":key,"prior_reference":exc.reference},
+            409,headers={"Cache-Control":"no-store"})
     except (ValueError,LookupError,sqlite3.Error,OSError):
         return JSONResponse({"error":"Collection outcome could not be confirmed. Resolve the original reference before retrying."},
             409,headers={"Cache-Control":"no-store"})

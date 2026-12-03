@@ -31,6 +31,14 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(self.pay()["id"],first["id"])
         self.gateway.authorize.assert_called_once()
 
+    def test_other_checkout_cannot_charge_while_staff_payment_is_uncertain(self):
+        self.gateway.authorize.side_effect=GatewayUncertain("network")
+        self.assertEqual(self.pay()["status"],"uncertain")
+        other={**self.preflight,"checkout_key":"production-test-002"}
+        with self.assertRaises(attempts.StaffPaymentUnresolved):
+            production.reserve_and_authorize(self.db,self.gateway,other,actor="1",token=self.token,expiry="0129")
+        self.gateway.authorize.assert_called_once()
+
     def test_uat_endpoint_rejected(self):
         self.gateway.base="https://example-uat.cardconnect.com/cardconnect/rest/"
         with self.assertRaises(ValueError):
@@ -75,6 +83,34 @@ class ProductionOrderTests(unittest.IsolatedAsyncioTestCase):
         result=await production.complete_order(pos,None,{},gateway=Mock(),actor="1")
         self.assertEqual(result.status_code,403)
         pos.create_order_body.assert_not_called()
+
+    async def test_concurrent_checkout_reports_original_reference_without_sending(self):
+        import json
+        from unittest.mock import AsyncMock
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"pos.db"
+            def connect(): return sqlite3.connect(path)
+            db=connect();attempts.initialize(db);db.commit()
+            attempts.reserve_production(db,checkout_key="production-test-001",merchant="123",
+                amount_cents=1000,actor="1",context_hash="a"*64)
+            db.close()
+            pos=Mock(get_db=connect,get_rw=connect)
+            pos.cardpointe_production_enabled.return_value=True
+            preflight={"ok":True,"charged":False,"saved":False,"checkout_key":"production-test-002",
+                "amount_cents":1000,"context_hash":"b"*64}
+            pos.create_order_body=AsyncMock(return_value=preflight)
+            gateway=Mock(merchant_id="123",base="https://example.cardconnect.com/cardconnect/rest/")
+            result=await production.complete_order(pos,None,{"request_key":"production-test-002",
+                "payment":{"method":"credit_card"}},gateway=gateway,actor="1",
+                token="9000000000000000",expiry="0129")
+            self.assertEqual(result.status_code,409)
+            evidence=json.loads(result.body)
+            self.assertEqual(evidence["prior_reference"],"production-test-001")
+            self.assertEqual(evidence["request_key"],"production-test-002")
+            self.assertEqual(evidence["code"],"prior_payment_unresolved")
+            gateway.authorize.assert_not_called()
 
     async def test_authorized_order_uses_existing_checkout_adapter(self):
         from unittest.mock import AsyncMock

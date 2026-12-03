@@ -14,15 +14,13 @@ async function browserPage(t) {
   return page;
 }
 
-test('reload recovery reuses the prior reference without sending a card token', options, async t => {
+test('a fresh browser session recovers a prior reference without sending a card token', options, async t => {
   const page = await browserPage(t);
-  await page.evaluate(() => sessionStorage.setItem('pos-cardpointe-unresolved-reference','production-test-002'));
-  await page.reload();
   await page.addScriptTag({path:'app/static/cardpointe-production.js'});
   page.on('dialog', dialog => dialog.accept());
   const result = await page.evaluate(async () => {
     const calls=[];
-    const api={get:async url=>url.endsWith('/context')?{enabled:true}:{status:'uncertain'},
+    const api={get:async url=>url.endsWith('/context')?{enabled:true,unresolved:[{reference:'production-test-002',status:'uncertain'}]}:{status:'uncertain'},
       post:async(url,body)=>{calls.push({url,body});return url==='/submit'?{ok:true}:{status:'approved'};}};
     const outcome=await POSCardPointeProduction.checkout({request_key:'production-test-001'},api,
       {preflight:'/preflight',submit:'/submit'});
@@ -34,6 +32,27 @@ test('reload recovery reuses the prior reference without sending a card token', 
   assert.equal(result.calls[1].body.token,null);
   assert.equal(result.pending,null);
   assert.equal(result.outcome.result.ok,true);
+});
+
+test('a concurrent staff checkout retains the earlier payment reference', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  await page.evaluate(()=>{
+    window.POSCardPointeTokenizer={mount:(node,site,onToken)=>{setTimeout(()=>onToken({token:'9000000000000000',expiry:'0129'}),0);return ()=>{};}};
+    const current='production-test-001',prior='production-test-002';
+    const api={get:async url=>{if(url.endsWith('/context'))return {enabled:true,site:'example-uat',unresolved:[]};
+      const error=new Error('Not found');error.status=404;throw error;},
+      post:async(url,body)=>{if(url==='/preflight')return {ok:true,checkout_key:current,amount_cents:1000};
+        const error=new Error('Prior payment');error.status=409;error.details={code:'prior_payment_unresolved',
+          request_key:current,prior_reference:prior};throw error;}};
+    window.result=POSCardPointeProduction.checkout({request_key:current},api,{preflight:'/preflight',submit:'/submit'})
+      .then(()=>({ok:true}),error=>({error:error.message,uncertain:error.uncertain}));
+  });
+  await page.locator('[data-pay]').click();
+  const result=await page.evaluate(async()=>({outcome:await window.result,stored:sessionStorage.getItem('pos-cardpointe-unresolved-reference')}));
+  assert.equal(result.outcome.uncertain,true);
+  assert.match(result.outcome.error,/no new payment was sent/);
+  assert.equal(result.stored,'production-test-002');
 });
 
 test('refund dialog allows edits only when the server confirms nothing was sent', options, async t => {
