@@ -49,3 +49,15 @@ class CheckoutLinkTests(unittest.TestCase):
         args=dict(staff_id=1,location_id=2,register_id=3,amount_cents=12500)
         self.assertNotEqual(gateway_checkout.context_digest({},**args),
             gateway_checkout.context_digest({},**dict(args,register_id=4)))
+
+    def test_validate_approved_checkout(self):
+        args = dict(checkout_key="checkout", actor="employee", context_hash="a"*64, amount_cents=12500)
+        self.assertEqual(gateway_checkout.validate_approved(self.db,self.key,**args)["id"],self.key)
+        for change in ({"amount_cents":12400},{"actor":"other"},{"checkout_key":"other"},{"context_hash":"b"*64}):
+            with self.assertRaises(ValueError):
+                gateway_checkout.validate_approved(self.db,self.key,**dict(args,**change))
+        self.insert()
+        gateway_checkout.bind_payment(self.db,self.key,**self.args)
+        self.db.commit()
+        with self.assertRaises(ValueError):
+            gateway_checkout.validate_approved(self.db,self.key,**args)
