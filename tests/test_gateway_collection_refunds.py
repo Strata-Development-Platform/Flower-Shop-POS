@@ -191,6 +191,20 @@ class CollectionRefundTests(unittest.TestCase):
             refunds.post_batch(self.pos,self.db,request['key'],self.user)
         self.assertEqual(self.db.execute('SELECT count(*) FROM invoice_adjustments').fetchone()[0],0)
 
+    def test_full_void_rejects_tampered_allocation_evidence(self):
+        import json
+        self.original.update(setlstat='Queued for Capture',voidable='Y')
+        self.gateway.void.side_effect=lambda ref:self.original.update(setlstat='Voided')
+        request=dict(key='batch-void-test-001',collection_id=1,expected=10320,reason='Full cancellation',review_hash=self.batch_hash)
+        intent=refunds.send_batch(self.db,self.gateway,self.user,**request)
+        items=json.loads(intent['allocations'])
+        items[0]['principal_cents']-=1
+        self.db.execute('UPDATE gateway_collection_void_batches SET allocations=? WHERE request_key=?',
+                        (json.dumps(items),request['key']));self.db.commit()
+        with self.assertRaisesRegex(ValueError,'evidence changed'):
+            refunds.post_batch(self.pos,self.db,request['key'],self.user)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM invoice_adjustments').fetchone()[0],0)
+
     def test_full_void_recovery_is_scoped_to_original_admin_and_register(self):
         self.original.update(setlstat='Queued for Capture',voidable='Y')
         self.gateway.void.side_effect=GatewayUncertain('response lost')
