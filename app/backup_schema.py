@@ -6,6 +6,7 @@ if __package__:
     from .vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from .gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from .gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
+    from .gateway_refunds import SCHEMA as GATEWAY_REFUNDS_SCHEMA
     from .payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
     from .order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from .quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
@@ -17,6 +18,7 @@ else:
     from vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
+    from gateway_refunds import SCHEMA as GATEWAY_REFUNDS_SCHEMA
     from payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
     from order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
@@ -37,6 +39,7 @@ OPTIONAL = {
     "payment_detail_repairs": PAYMENT_DETAILS_SCHEMA,
     "gateway_payment_attempts": GATEWAY_ATTEMPTS_SCHEMA,
     "gateway_reversals": GATEWAY_REVERSALS_SCHEMA,
+    "gateway_refund_intents": GATEWAY_REFUNDS_SCHEMA,
     "store_credit_entries": STORE_CREDIT_SCHEMA,
     "customer_account_links": """CREATE TABLE IF NOT EXISTS customer_account_links (
         customer_id INTEGER PRIMARY KEY REFERENCES customers(customer_id),
