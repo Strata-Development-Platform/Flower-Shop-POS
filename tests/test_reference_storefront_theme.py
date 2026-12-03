@@ -1,11 +1,25 @@
 """Validate the shipped reference design against the storefront contract."""
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from src.validate_storefront_theme import validate
+from app import storefront_pages
 
 
 class ReferenceThemeTest(unittest.TestCase):
+    def test_checkout_rejects_an_extra_script(self):
+        root = Path(__file__).resolve().parents[1]
+        render = storefront_pages.render
+        def inject(data, path, **kwargs):
+            html, mime = render(data, path, **kwargs)
+            if path == "/checkout/" and not kwargs.get("preview"):
+                html += '<script src="https://example.test/unknown.js"></script>'
+            return html, mime
+        with patch.object(storefront_pages, "render", side_effect=inject):
+            with self.assertRaisesRegex(ValueError, "unexpected shared shopping scripts"):
+                validate(root / "themes" / "reference-botanical")
+
     def test_reference_theme_all_routes(self):
         root = Path(__file__).resolve().parents[1]
         label, count = validate(root / "themes" / "reference-botanical")
