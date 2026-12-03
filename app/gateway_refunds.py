@@ -28,6 +28,9 @@ SCHEMA="""CREATE TABLE IF NOT EXISTS gateway_refund_intents (
     CHECK((status='posted')=(refund_id IS NOT NULL))
 )"""
 
+class SettlementRequired(ValueError):
+    """The original payment cannot be partially reversed before settlement."""
+
 def get(db,key):
     cur=db.execute("SELECT * FROM gateway_refund_intents WHERE request_key=?",(key,))
     row=cur.fetchone()
@@ -49,7 +52,7 @@ def operation(evidence,row,amount,already_reserved):
         raise ValueError("Original processor amount differs.")
     if evidence.get("setlstat") in ("Authorized","Queued for Capture") and evidence.get("voidable")=="Y":
         if amount!=row["amount_cents"] or already_reserved:
-            raise ValueError("Wait for settlement before issuing a partial refund.")
+            raise SettlementRequired("Wait for settlement before issuing a partial refund.")
         return "void"
     if evidence.get("setlstat")=="Accepted" and evidence.get("refundable")=="Y":
         return "refund"

@@ -2,7 +2,7 @@ import sqlite3
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
-from app import gateway_attempts as attempts, gateway_collection_refunds as refunds
+from app import gateway_attempts as attempts, gateway_collection_refunds as refunds, gateway_refunds
 from app.cardpointe import GatewayUncertain
 
 class CollectionRefundTests(unittest.TestCase):
@@ -69,10 +69,11 @@ class CollectionRefundTests(unittest.TestCase):
 
     def test_partial_void_is_not_sent(self):
         self.original.update(setlstat="Queued for Capture",voidable="Y")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(gateway_refunds.SettlementRequired):
             self.send()
         self.gateway.void.assert_not_called()
         self.gateway.refund.assert_not_called()
+        self.assertIsNone(refunds.get(self.db,self.request["key"]))
 
     def test_fee_mismatch_is_not_sent(self):
         with self.assertRaises(ValueError):

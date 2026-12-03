@@ -70,10 +70,34 @@ class ProductionRefundTests(unittest.TestCase):
 
     def test_partial_void_refused(self):
         self.gateway.inquire.return_value.update(setlstat="Queued for Capture",voidable="Y")
-        with self.assertRaises(ValueError):
+        with self.assertRaises(refunds.SettlementRequired):
             self.send()
         self.gateway.void.assert_not_called()
         self.gateway.refund.assert_not_called()
+        self.assertIsNone(refunds.get(self.db,self.request["key"]))
+
+    def test_settlement_required_has_safe_operator_message(self):
+        import json
+        from unittest.mock import patch
+        from app import main
+        body={"request_key":"refund-request-001","payment_id":1,"cents":2500,"reason":"Return"}
+        with patch.object(main,"DEMO_MODE",False), patch.object(main,"cardpointe_production_enabled",return_value=True), \
+             patch.object(main.order_refunds,"validate_request",side_effect=refunds.SettlementRequired()):
+            result=main.save_gateway_order_refund(1,self.user,"session",body,None)
+        self.assertEqual(result.status_code,409)
+        message=json.loads(result.body)["error"]
+        self.assertIn("Wait for settlement",message)
+        self.assertIn("No refund was sent",message)
+
+    def test_other_refund_errors_do_not_claim_no_refund_was_sent(self):
+        import json
+        from unittest.mock import patch
+        from app import main
+        body={"request_key":"refund-request-001","payment_id":1,"cents":2500,"reason":"Return"}
+        with patch.object(main,"DEMO_MODE",False), patch.object(main,"cardpointe_production_enabled",return_value=True), \
+             patch.object(main.order_refunds,"validate_request",side_effect=ValueError()):
+            result=main.save_gateway_order_refund(1,self.user,"session",body,None)
+        self.assertIn("outcome could not be confirmed",json.loads(result.body)["error"])
 
     def test_excess_refund_refused(self):
         with self.assertRaises(ValueError):
