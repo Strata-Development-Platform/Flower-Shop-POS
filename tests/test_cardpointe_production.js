@@ -75,9 +75,9 @@ test("uncertain prior payment is verified before posting with no card token",asy
   assert.equal(posts[1].body.checkout.request_key,old);
   assert.equal(posts[1].body.token,null);
 });
-test("a pending prior reference cannot start a new authorization",async()=>{
-  const {checkout}=app(old,()=>true);
-  await assert.rejects(checkout({request_key:key},{get:async url=>url.endsWith("/context")?{enabled:true}:{status:"pending"},post:async()=>assert.fail("No payment call")},routes),/prior payment is pending/);
+test("a pending prior reference requires explicit review before authorization",async()=>{
+  const {checkout}=app(old,()=>false);
+  await assert.rejects(checkout({request_key:key},{get:async url=>url.endsWith("/context")?{enabled:true}:{status:"pending"},post:async()=>assert.fail("No payment call")},routes),/prior payment requires review/);
 });
 test("decline releases saved reference without sending another authorization",async()=>{
   const {checkout,store}=app(key);

@@ -42,8 +42,11 @@
       try{evidence=await api.get(recoveryUrl(previous));}
       catch(_){throw unresolved("A prior payment could not be verified.",previous);}
       if(evidence.status==="declined")clear(previous);
-      else if(["sending","review","uncertain","approved","posted"].includes(evidence.status)){
-        if(!root.confirm("A previous card payment needs attention (reference "+previous+"). Have you re-entered the exact original checkout? Select OK to verify and recover it without another charge, or Cancel to stop."))
+      else if(["pending","sending","review","uncertain","approved","posted"].includes(evidence.status)){
+        const prompt=evidence.status==="pending"
+          ?"A previous checkout needs attention (reference "+previous+"). Have you re-entered the exact original checkout? Select OK to review it; you may still need to charge the card."
+          :"A previous card payment needs attention (reference "+previous+"). Have you re-entered the exact original checkout? Select OK to verify and recover it without another charge, or Cancel to stop.";
+        if(!root.confirm(prompt))
           throw unresolved("The prior payment requires review.",previous);
         key=previous;
         order={...order,request_key:key};

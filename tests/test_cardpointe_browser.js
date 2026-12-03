@@ -55,6 +55,26 @@ test('a concurrent staff checkout retains the earlier payment reference', option
   assert.equal(result.stored,'production-test-002');
 });
 
+test('a never-sent pending checkout can be reviewed and continued with its original reference', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  page.on('dialog', dialog => dialog.accept());
+  await page.evaluate(()=>{
+    window.POSCardPointeTokenizer={mount:(node,site,onToken)=>{setTimeout(()=>onToken({token:'9000000000000000',expiry:'0129'}),0);return ()=>{};}};
+    const old='production-test-002';window.submits=[];
+    const api={get:async url=>url.endsWith('/context')?{enabled:true,site:'example-uat',unresolved:[{reference:old,status:'pending'}]}:{status:'pending'},
+      post:async(url,body)=>{if(url==='/preflight')return {ok:true,checkout_key:old,amount_cents:1000};
+        submits.push(body);return {ok:true};}};
+    window.result=POSCardPointeProduction.checkout({request_key:'production-test-001'},api,{preflight:'/preflight',submit:'/submit'});
+  });
+  await page.locator('[data-pay]').click();
+  const result=await page.evaluate(async()=>({outcome:await window.result,submits,stored:sessionStorage.getItem('pos-cardpointe-unresolved-reference')}));
+  assert.equal(result.outcome.result.ok,true);
+  assert.equal(result.submits.length,1);
+  assert.equal(result.submits[0].checkout.request_key,'production-test-002');
+  assert.equal(result.stored,null);
+});
+
 test('refund dialog allows edits only when the server confirms nothing was sent', options, async t => {
   const page=await browserPage(t);
   const source=fs.readFileSync('app/static/app.js','utf8');
