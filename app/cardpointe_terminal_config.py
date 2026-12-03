@@ -1,4 +1,4 @@
-"""Private UAT terminal configuration; no production credentials or card data."""
+"""Private environment-specific terminal configuration; no card data."""
 import json
 import os
 import stat
@@ -10,8 +10,10 @@ if __package__:
 else:
     from cardpointe_terminal import Terminal
 
-def path_for(base):
-    return base.with_name(base.name+"-terminal-uat")
+def path_for(base,environment="uat"):
+    if environment not in ("uat","production"):
+        raise ValueError("Invalid terminal environment.")
+    return base.with_name(base.name+"-terminal-"+environment)
 
 def validate(data):
     if not isinstance(data,dict) or set(data)!={"merchant_id","api_key","registers"}:
@@ -28,9 +30,9 @@ def validate(data):
         raise ValueError("A terminal can be assigned to only one register.")
     return {"merchant_id":data["merchant_id"],"api_key":data["api_key"],"registers":dict(assignments)}
 
-def read(base):
+def read(base,environment="uat"):
     try:
-        fd=os.open(path_for(base),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        fd=os.open(path_for(base,environment),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
     except FileNotFoundError:
         return None
     with os.fdopen(fd,"r",encoding="utf-8") as handle:
@@ -40,8 +42,8 @@ def read(base):
         return validate(json.loads(handle.read(65537)))
 
 @contextmanager
-def lock(base):
-    fd=os.open(path_for(base).with_suffix(".lock"),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+def lock(base,environment="uat"):
+    fd=os.open(path_for(base,environment).with_suffix(".lock"),os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode) or os.fstat(fd).st_mode&0o077:
             raise ValueError("Unsafe terminal configuration lock.")
@@ -50,9 +52,9 @@ def lock(base):
     finally:
         os.close(fd)
 
-def save(base,data):
+def save(base,data,environment="uat"):
     data=validate(data)
-    path=path_for(base)
+    path=path_for(base,environment)
     fd,temp=tempfile.mkstemp(prefix=".terminal-",dir=path.parent)
     try:
         with os.fdopen(fd,"w",encoding="utf-8") as handle:
@@ -65,8 +67,8 @@ def save(base,data):
         if os.path.exists(temp):
             os.unlink(temp)
 
-def public(base):
-    data=read(base)
+def public(base,environment="uat"):
+    data=read(base,environment)
     return {"configured":bool(data),"merchant_id":data["merchant_id"] if data else "",
-            "registers":data["registers"] if data else {},"environment":"uat",
+            "registers":data["registers"] if data else {},"environment":environment,
             "payment_enabled":False}

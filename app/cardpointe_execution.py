@@ -106,12 +106,13 @@ def reconcile(db, gateway, attempt_id, *, environment):
                       WHERE id=?""",(status,ref,attempts.now(),attempt_id))
         return attempts.get(db,attempt_id)
 
-def execute_terminal(db, gateway, terminal, hsn, attempt_id):
-    """UAT-only; reserve before calling the terminal, verify through the gateway."""
+def execute_terminal(db, gateway, terminal, hsn, attempt_id, *, environment="uat"):
+    """Reserve before calling the terminal, verify through the gateway."""
     row=attempts.get(db,attempt_id)
-    if (row["environment"]!="uat" or row["provider"]!="cardpointe"
+    if (environment not in ("uat","production") or row["environment"]!=environment
+            or getattr(terminal,"environment",None)!=environment or row["provider"]!="cardpointe"
             or row["merchant"]!=gateway.merchant_id or row["merchant"]!=terminal.merchant_id):
-        raise ValueError("Terminal and gateway must share the configured UAT merchant.")
+        raise ValueError("Terminal and gateway must share the configured merchant and environment.")
     if row["status"]!="pending":
         return row
     session=terminal.connect(hsn)

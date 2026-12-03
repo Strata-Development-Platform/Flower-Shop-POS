@@ -1,4 +1,4 @@
-"""Server-only CardPointe terminal connectivity; no live payment operations."""
+"""Server-only CardPointe terminal connectivity; caller must enforce activation."""
 import json
 import re
 from urllib.request import Request, build_opener
@@ -9,7 +9,7 @@ else:
     from cardpointe import NoRedirect, GatewayUncertain, CardPointe
 
 class Terminal:
-    def __init__(self, merchant_id, api_key, *, timeout=30):
+    def __init__(self, merchant_id, api_key, *, timeout=30, environment='uat'):
         if not isinstance(merchant_id,str) or not re.fullmatch(r"[0-9]{1,32}",merchant_id):
             raise ValueError("Invalid merchant ID.")
         if not isinstance(api_key,str) or not re.fullmatch(r"[!-~]{1,1024}",api_key):
@@ -18,7 +18,11 @@ class Terminal:
         self._key=api_key
         self._opener=build_opener(NoRedirect())
         self.timeout=timeout
-        self.base="https://bolt-uat.cardpointe.com/api/"
+        if environment not in ("uat","production"):
+            raise ValueError("Invalid terminal environment.")
+        self.environment=environment
+        self.base=("https://bolt-uat.cardpointe.com/api/" if environment=="uat"
+                   else "https://bolt.cardpointe.com/api/")
 
     @staticmethod
     def hsn(value):

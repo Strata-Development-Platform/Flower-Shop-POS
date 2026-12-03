@@ -15,10 +15,13 @@ else:
     import gateway_attempts
     import cardpointe_execution
 
-def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None):
+def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,terminal=None,hsn=None):
     if (not isinstance(preflight,dict) or preflight.get("ok") is not True
             or preflight.get("charged") is not False or preflight.get("saved") is not False):
         raise ValueError("An authoritative unpaid checkout preflight is required.")
+    if terminal is not None and (token is not None or expiry is not None or terminal.environment!="production"
+            or terminal.merchant_id!=gateway.merchant_id or not hsn):
+        raise ValueError("Production terminal and gateway identity must match.")
     if token is not None and (not isinstance(token,str) or not re.fullmatch(r"9[0-9]{15}",token)
             or not isinstance(expiry,str) or not re.fullmatch(r"(0[1-9]|1[0-2])[0-9]{2}",expiry)):
         raise ValueError("Expected a valid hosted card token and expiration.")
@@ -29,13 +32,15 @@ def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None):
     row=gateway_attempts.reserve_production(db,checkout_key=preflight["checkout_key"],
         merchant=gateway.merchant_id,amount_cents=preflight["amount_cents"],
         actor=actor,context_hash=preflight["context_hash"])
+    if row["status"]=="pending" and terminal is not None:
+        return cardpointe_execution.execute_terminal(db,gateway,terminal,hsn,row["id"],environment="production")
     if row["status"]=="pending" and token is not None:
         return cardpointe_execution.execute(db,gateway,row["id"],token=token,
             expiry=expiry,environment="production")
     return row
 
 async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None,
-                         retail_checkout=False,retail_pickup=False,retail_taken=False):
+                         retail_checkout=False,retail_pickup=False,retail_taken=False,terminal=None,hsn=None):
     """Internal orchestration only. The caller must hold the credential lock.
 
     Authenticated routes must explicitly allow production processing before
@@ -71,7 +76,7 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
                 return preflight
             def authorize():
                 with closing(pos.get_rw()) as db:
-                    return reserve_and_authorize(db,gateway,preflight,actor=actor,token=token,expiry=expiry)
+                    return reserve_and_authorize(db,gateway,preflight,actor=actor,token=token,expiry=expiry,terminal=terminal,hsn=hsn)
             row=await run_in_threadpool(authorize)
         if row["status"] not in ("approved","posted"):
             return JSONResponse({"error":"Payment is not verified for order posting.",
@@ -88,7 +93,7 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
             409,headers={"Cache-Control":"no-store"})
 
 
-def complete_collection(pos,gateway,customer_id,body,user,*,preflight,post_collection,token=None,expiry=None):
+def complete_collection(pos,gateway,customer_id,body,user,*,preflight,post_collection,token=None,expiry=None,terminal=None,hsn=None):
     """Internal account payment orchestration, caller owns the credentials lock."""
     if not getattr(pos,"cardpointe_production_enabled",lambda:False)():
         return JSONResponse({"error":"Production payments are disabled."},403)

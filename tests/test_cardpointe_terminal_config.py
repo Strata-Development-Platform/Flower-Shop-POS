@@ -40,3 +40,10 @@ class TerminalConfigTests(unittest.TestCase):
             with self.assertRaises(BlockingIOError):
                 with config.lock(self.base):
                     self.fail("Concurrent terminal operation was allowed")
+
+    def test_environment_files_are_isolated(self):
+        config.save(self.base,self.data)
+        config.save(self.base,{**self.data,"api_key":"other-key"},"production")
+        self.assertEqual(config.read(self.base)["api_key"],"test-key")
+        self.assertEqual(config.read(self.base,"production")["api_key"],"other-key")
+        self.assertNotEqual(config.path_for(self.base),config.path_for(self.base,"production"))

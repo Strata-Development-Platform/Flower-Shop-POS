@@ -42,3 +42,12 @@ class TerminalTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.terminal.connect("../other")
             post.assert_not_called()
+
+
+class TerminalEnvironmentTests(unittest.TestCase):
+    def test_explicit_production_host(self):
+        terminal=Terminal("123456","test-key",environment="production")
+        self.assertEqual(terminal.base,"https://bolt.cardpointe.com/api/")
+        self.assertEqual(terminal.environment,"production")
+        with self.assertRaises(ValueError):
+            Terminal("123456","test-key",environment="invalid")
