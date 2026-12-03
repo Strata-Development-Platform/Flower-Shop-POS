@@ -5256,7 +5256,10 @@ async function bindCardPointeSettings(panel) {
         <label>API password <input name="password" type="password" autocomplete="new-password" required maxlength="1024"></label>
         <button type="submit">Save credentials</button><button type="button" data-test ${data.configured ? "" : "disabled"}>Test saved credentials</button><button type="button" data-remove class="secondary" ${data.configured ? "" : "disabled"}>Remove credentials</button></div></form>`;
     }).join("");
-    target.querySelectorAll("form").forEach(form => {
+    const sandbox = document.createElement("section");
+    target.appendChild(sandbox);
+    POSCardPointeSandbox.bind(sandbox, {get: jget, post: jpost});
+    target.querySelectorAll("form[data-env]").forEach(form => {
       const env = form.dataset.env;
       async function action(method, body) {
         const buttons = [...form.querySelectorAll("button")];
