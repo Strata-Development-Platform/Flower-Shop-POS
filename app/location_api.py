@@ -892,6 +892,23 @@ def register_collections(app, pos, data, user, audit):
         except (ValueError,pos.DecimalException) as exc:
             return error(str(exc))
 
+    @app.post("/api/collections/accounts/{customer_id}/cardpointe/uat-terminal")
+    async def collection_cardpointe_terminal(customer_id: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        if denied := pos.sandbox_admin(request):
+            return denied
+        if request.headers.get("origin") != str(request.base_url).rstrip("/"):
+            return error("Same-origin HTTPS request required.",403)
+        try:
+            u=user()
+            preflight=await run_in_threadpool(collection_sandbox_preflight,customer_id,await data(request),u)
+            if isinstance(preflight,JSONResponse):
+                return preflight
+            return await run_in_threadpool(pos.cardpointe_terminal_uat_submit,preflight,str(u.id),u.register)
+        except (ValueError,pos.DecimalException) as exc:
+            return error(str(exc))
+
     def record_invoice_payment(con, eid, amount, method, u, key, *, account_request_key=None, fee=0, fee_tax=0, check_number=None):
         if pos.order_removal.pending(con,eid):
             raise ValueError('This order has a removal pending. Complete or cancel it before collecting payment.')
