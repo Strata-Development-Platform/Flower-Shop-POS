@@ -40,12 +40,13 @@
       }
       status.textContent = config.submit_enabled ? "Sandbox submission enabled." : "Sandbox inquiry only.";
     }
-    function openTest(site) {
+    function openTest(site, suppliedOrder, routes = {}) {
       const dialog = document.createElement("dialog");
       dialog.innerHTML = '<h3>CardPointe sandbox payment</h3><p>Use only a synthetic test order and Fiserv test card. This does not save an order.</p><label>Validated test checkout JSON<textarea rows="8" autocomplete="off"></textarea></label><div class="bar"><button type="button" data-validate>Validate test order</button><button type="button" data-close>Close</button></div><p role="status"></p><div data-frame></div><button type="button" data-charge disabled>Submit sandbox payment</button>';
       document.body.append(dialog);
       const msg = dialog.querySelector('[role="status"]'), input = dialog.querySelector("textarea"), validate = dialog.querySelector("[data-validate]"), charge = dialog.querySelector("[data-charge]");
       let order, token, destroy, busy = false;
+      if (suppliedOrder) { input.value = JSON.stringify(suppliedOrder); input.readOnly = true; input.parentElement.hidden = true; }
       function cleanup() { if (destroy) destroy(); token = null; order = null; input.value = ""; dialog.remove(); }
       dialog.addEventListener("close", cleanup, {once:true});
       dialog.addEventListener("cancel", e => { if(busy) e.preventDefault(); });
@@ -57,9 +58,9 @@
           order = JSON.parse(input.value);
           if (!order || typeof order !== "object" || Array.isArray(order)) throw new Error();
           // Keep the generated reference visible for recovery if the response is lost.
-          order.request_key = order.request_key || crypto.randomUUID();
+          order.request_key = suppliedOrder ? crypto.randomUUID() : order.request_key || crypto.randomUUID();
           input.value = JSON.stringify(order);
-          const result = await api.post("/api/orders/cardpointe/preflight", order);
+          const result = await api.post(routes.preflight || "/api/orders/cardpointe/preflight", order);
           msg.textContent = "Validated $" + (result.amount_cents/100).toFixed(2) + " · " + order.request_key;
           input.readOnly = true;
           destroy = root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"), site, data => {
@@ -67,7 +68,7 @@
           }, () => { msg.textContent = "Test card could not be tokenized."; });
         } catch (_) {
           msg.textContent = "Could not validate the test checkout or open secure card entry.";
-          input.readOnly = false; validate.disabled = false;
+          input.readOnly = Boolean(suppliedOrder); validate.disabled = false;
         } finally { busy = false; }
       };
       charge.onclick = async () => {
@@ -75,7 +76,7 @@
         busy = true; charge.disabled = true;
         const data = token; token = null;
         try {
-          const result = await api.post("/api/orders/cardpointe/uat-submit", {order, token:data.token, expiry:data.expiry});
+          const result = await api.post(routes.submit || "/api/orders/cardpointe/uat-submit", {order, token:data.token, expiry:data.expiry});
           msg.textContent = "Sandbox result: " + result.status + " · " + result.id + ". No order saved.";
         } catch (_) {
           msg.textContent = "Submission outcome unknown. Do not resubmit. Review attempts using checkout reference " + order.request_key;
@@ -85,9 +86,16 @@
         }
       };
       dialog.showModal();
+      if (suppliedOrder) validate.click();
+      return new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));
     }
+    if (api.checkout) return openTest(api.site, api.checkout, api.routes);
     try { await refresh(); }
     catch (_) { status.textContent = "Sandbox tools unavailable or disabled."; }
   }
-  root.POSCardPointeSandbox = Object.freeze({bind});
+  root.POSCardPointeSandbox = Object.freeze({bind, async checkout(order, api, routes) {
+    const config = await api.get("/api/settings/cardpointe/sandbox");
+    if (!config.submit_enabled) throw new Error("Sandbox submission is disabled.");
+    return bind(document.createElement("section"), {...api, checkout:order, site:config.site, routes});
+  }});
 })(window);
