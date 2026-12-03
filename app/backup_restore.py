@@ -26,7 +26,7 @@ CATEGORIES = {
                 "Orders, customers, payments, reports, deliveries, events, gift cards, timekeeping, locations and archived prints.",
                 """staff_accounts locations registers staff_locations staff_display_preferences customers
                 addresses orders order_items notes payments billing_invoices vendors vendor_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
-                report_daily_sales report_sales report_sales_tax search checkout_requests receipt_dispatches quick_ticket_entries
+                report_daily_sales report_sales report_sales_tax search checkout_requests gateway_payment_attempts receipt_dispatches quick_ticket_entries
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals order_removal_requests order_removal_returns order_reversals customer_account_links customer_order_links customer_merge_history customer_contact_versions receivable_reviews
                 imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
@@ -434,6 +434,11 @@ def restore(db, archive, manifest, categories, audit, actor):
         raise BackupError("The backup does not include the selected categories.")
     db.execute("PRAGMA defer_foreign_keys=ON")
     if "records" in categories:
+        # Restoring older records cannot establish whether external funds moved.
+        # Never overwrite existing production payment evidence through generic restore.
+        if table_columns(db, "gateway_payment_attempts") and db.execute(
+                "SELECT 1 FROM gateway_payment_attempts WHERE environment='production' OR status IN ('sending','uncertain','review') LIMIT 1").fetchone():
+            raise BackupError("Existing gateway transactions require processor reconciliation before restoring records.")
         previous_sequences = dict(db.execute("SELECT name,next FROM seq"))
         for table in ("wire_out_delivery_reads", "wire_out_deliveries"):
             if table_columns(db, table):
@@ -472,6 +477,13 @@ def restore(db, archive, manifest, categories, audit, actor):
             db.execute("UPDATE wire_out_orders SET auto_send=0 WHERE state='ready'")
             if 'house_send_approval' in table_columns(db,'wire_out_orders'):
                 db.execute("UPDATE wire_out_orders SET house_send_approval=NULL WHERE state='ready'")
+        if table_columns(db, "gateway_payment_attempts"):
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS gateway_checkout_active ON gateway_payment_attempts(checkout_key) WHERE status <> 'declined'")
+            # Pending restored attempts may have been sent after the backup.
+            db.execute("UPDATE gateway_payment_attempts SET status='uncertain' WHERE status IN ('pending','sending')")
+            if db.execute("""SELECT 1 FROM gateway_payment_attempts g WHERE status='posted'
+                AND NOT EXISTS (SELECT 1 FROM payments p WHERE g.ledger_key='payments:' || p.id) LIMIT 1""").fetchone():
+                raise BackupError("Restored gateway transactions have missing native payment records.")
         for name, minimum in previous_sequences.items():
             order_numbers.advance_sequence(db, name, minimum)
         order_numbers.advance_sequences(db)
