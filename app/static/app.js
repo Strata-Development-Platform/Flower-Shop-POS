@@ -2610,6 +2610,15 @@ async function renderNewOrder() {
   $("#f-occasion").addEventListener("change", syncIntakeAcknowledgment);
   if (cust) fillSenderFromBuyer();
   $("#save-order").onclick = () => saveOrder(false);
+  if (activeStaff.admin && window.POSCardPointeSandbox) {
+    jget("/api/settings/cardpointe/sandbox").then(config => {
+      if (!config.submit_enabled || state.tab !== "new" || !$("#save-order")) return;
+      const test = document.createElement("button");
+      test.type = "button"; test.className = "secondary"; test.textContent = "Test card payment (UAT)";
+      test.onclick = () => saveOrder(false, true);
+      $("#save-order").after(test);
+    }).catch(() => {});
+  }
   const printReceipt = $("#save-print-receipt");
   if (printReceipt) printReceipt.onclick = () => saveOrder(true);
   showSelectedCustomer();
@@ -3412,7 +3421,7 @@ function drawItems() {
   });
   taxPreview();
 }
-async function saveOrder(printReceipt) {
+async function saveOrder(printReceipt, sandbox = false) {
   setOrderSaveDisabled(!orderQuote || savingOrder);
   if (!orderQuote || savingOrder || $("#save-order").disabled) return;
   const status = $("#save-msg");
@@ -3492,6 +3501,11 @@ async function saveOrder(printReceipt) {
   setOrderSaveDisabled(true);
   $("#use-full-balance").disabled = true;
   try {
+    if (sandbox) {
+      await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost});
+      status.textContent = "Sandbox session closed. No order saved.";
+      return;
+    }
     const r = await jpost("/api/orders", body);
     if (!r.ok) throw new Error("Sign in again to save orders.");
     if (typeof retailWireOutSaved === "function") retailWireOutSaved(r);
@@ -3524,6 +3538,7 @@ async function saveOrder(printReceipt) {
     }
   } finally {
     savingOrder = false;
+    if (sandbox && status.isConnected) taxPreview();
   }
 }
 let cust = null;
