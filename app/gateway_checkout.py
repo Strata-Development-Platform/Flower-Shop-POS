@@ -15,6 +15,16 @@ def context_digest(body, *, staff_id, location_id, register_id, amount_cents):
         "register_id": register_id, "amount_cents": amount_cents,
     }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
+def validate_approved(db, attempt_id, *, checkout_key, actor, context_hash, amount_cents):
+    if not isinstance(attempt_id, str) or len(attempt_id) != 32:
+        raise ValueError("Invalid approved payment reference.")
+    row = gateway_attempts.get(db, attempt_id)
+    if (row["provider"] != "cardpointe" or row["status"] != "approved"
+            or row["checkout_key"] != checkout_key or row["actor"] != actor
+            or row["context_hash"] != context_hash or row["amount_cents"] != amount_cents):
+        raise ValueError("Approved gateway payment does not match this checkout.")
+    return row
+
 def bind_payment(db, attempt_id, *, payment_id, entity_id, context_hash,
                  checkout_key, actor, location_id, register_id, amount_cents):
     """Bind an approved attempt to the native checkout payment within its transaction."""
