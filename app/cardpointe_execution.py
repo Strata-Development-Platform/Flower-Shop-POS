@@ -30,7 +30,8 @@ def classify_inquiry(response, attempt):
         return "review", None
     if response.get("respcode") == "62" or response.get("timeoutresp"):
         return "review", ref
-    if response.get("respstat") == "C" and response.get("setlstat") == "Declined":
+    if (response.get("respstat") == "C" and response.get("setlstat") == "Declined"
+            and amount_matches(response.get("amount"), attempt["amount_cents"])):
         return "declined", ref
     if (response.get("respstat") == "A" and amount_matches(response.get("amount"),attempt["amount_cents"])
             and response.get("setlstat") in ("Queued for Capture","Accepted")):

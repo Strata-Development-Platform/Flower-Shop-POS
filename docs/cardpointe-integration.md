@@ -29,6 +29,8 @@ Settlement batch reports compare local sale/refund references and amounts to the
 
 ## Production qualification gates
 
+Decline reconciliation requires the processor inquiry to match the original merchant, order, retrieval reference, and amount. A missing or mismatched amount remains unresolved for review; it is not proof that another charge is safe. Confirm the decline inquiry fields with Fiserv during UAT.
+
 The deployment must set `POS_CARDPOINTE_QUALIFIED_MERCHANT` and `POS_CARDPOINTE_QUALIFIED_SITE` to the exact qualified production identity, and `POS_CARDPOINTE_PRODUCTION_ALLOWED=1` to permit activation. These are not credentials and do not by themselves enable payments. The separate administrator activation record is bound to the merchant and site; the build-level interface gate also must be open. Do not set these flags or remove the build gate merely to bypass testing.
 
 ## Outstanding implementation and acceptance

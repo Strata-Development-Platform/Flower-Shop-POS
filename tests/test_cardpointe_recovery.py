@@ -30,6 +30,18 @@ class RecoveryTests(unittest.TestCase):
         self.gateway.inquire_order.return_value=[{**self.evidence,"amount":"9.00"}]
         self.assertEqual(execution.reconcile(self.db,self.gateway,self.key,environment="uat")["status"],"uncertain")
 
+    def test_decline_requires_matching_amount_before_releasing_attempt(self):
+        attempts.record(self.db,self.key,status="uncertain")
+        decline={**self.evidence,"respstat":"C","setlstat":"Declined"}
+        for value in ("9.00", None, 10):
+            with self.subTest(amount=value):
+                self.gateway.inquire_order.return_value=[{**decline,"amount":value}]
+                self.assertEqual(execution.reconcile(self.db,self.gateway,self.key,environment="uat")["status"],"uncertain")
+                self.assertFalse(attempts.claim(self.db,self.key))
+        self.gateway.inquire_order.return_value=[decline]
+        self.assertEqual(execution.reconcile(self.db,self.gateway,self.key,environment="uat")["status"],"declined")
+        self.gateway.authorize.assert_not_called()
+
     def test_ambiguous_and_missing_evidence(self):
         attempts.record(self.db,self.key,status="review")
         for value in ([],[self.evidence,self.evidence]):
