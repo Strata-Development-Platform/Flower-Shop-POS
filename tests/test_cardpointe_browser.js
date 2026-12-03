@@ -34,6 +34,25 @@ test('a fresh browser session recovers a prior reference without sending a card 
   assert.equal(result.outcome.result.ok,true);
 });
 
+test('saved Take Order checkout can be recovered without re-entering the form', options, async t => {
+  const page = await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  page.on('dialog', dialog => dialog.accept());
+  const result = await page.evaluate(async () => {
+    const key='production-test-002',calls=[];
+    const original={request_key:key,sender_name:'Example customer',recipient_name:'Example recipient',expected_payment_total:45};
+    const api={get:async url=>url.endsWith('/context')?{enabled:true,unresolved:[{reference:key}]}:
+      url.endsWith('/draft')?{kind:'order',body:original}:{status:'approved'},
+      post:async(url,body)=>{calls.push({url,body});return {ok:true,entity_id:1};}};
+    const outcome=await POSCardPointeProduction.restoreOrder(api);
+    return {outcome,calls};
+  });
+  assert.equal(result.outcome.result.entity_id,1);
+  assert.equal(result.calls.length,1);
+  assert.equal(result.calls[0].body.checkout.sender_name,'Example customer');
+  assert.equal(result.calls[0].body.token,null);
+});
+
 test('a concurrent staff checkout retains the earlier payment reference', options, async t => {
   const page=await browserPage(t);
   await page.addScriptTag({path:'app/static/cardpointe-production.js'});
