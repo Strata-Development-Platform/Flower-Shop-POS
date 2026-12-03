@@ -2044,6 +2044,63 @@ async def cardpointe_order_uat_submit(request: Request):
                                    payload["expiry"], str(staff.CURRENT.get().id))
 
 
+def sandbox_admin(request):
+    if denied := gateway_preview_allowed(request):
+        return denied
+    if not staff.CURRENT.get().admin:
+        return JSONResponse({"error": "Sandbox tools require administrator access."}, 403)
+
+
+@app.get("/api/settings/cardpointe/sandbox")
+async def cardpointe_sandbox_context(request: Request):
+    if denied := await guard(request):
+        return denied
+    if denied := sandbox_admin(request):
+        return denied
+    try:
+        credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, "uat")
+    except (ValueError, OSError):
+        return JSONResponse({"error": "Cannot read sandbox configuration."}, 409)
+    site = credentials["site"] if credentials else ""
+    if not site.lower().endswith("-uat"):
+        return JSONResponse({"error": "Configure an assigned UAT site first."}, 409)
+    with closing(get_db()) as db:
+        rows = [dict(row) for row in db.execute("""SELECT id, checkout_key, amount_cents, status, updated_at
+            FROM gateway_payment_attempts WHERE environment='uat' AND provider='cardpointe'
+            AND actor=? ORDER BY created_at DESC LIMIT 100""", (str(staff.CURRENT.get().id),))]
+    return JSONResponse({"site": site, "submit_enabled": os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") == "1",
+                         "attempts": rows}, headers={"Cache-Control": "no-store"})
+
+
+def sandbox_inspect(attempt_id, actor):
+    try:
+        with closing(get_db()) as db:
+            row = gateway_attempts.get(db, attempt_id)
+        if row["actor"] != actor or row["environment"] != "uat":
+            raise LookupError
+        credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, "uat")
+        if not credentials or not credentials["site"].lower().endswith("-uat"):
+            raise ValueError
+        observed = cardpointe_execution.inspect_attempt(cardpointe.CardPointe(**credentials), row, environment="uat")
+    except LookupError:
+        return JSONResponse({"error": "Sandbox attempt not found."}, 404)
+    except (ValueError, OSError):
+        return JSONResponse({"error": "Unable to verify sandbox merchant configuration."}, 409)
+    return JSONResponse({"id": row["id"], "local_status": row["status"], **observed,
+                         "changed": False}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/settings/cardpointe/sandbox/{attempt_id}/inspect")
+async def cardpointe_sandbox_inspect(request: Request, attempt_id: str):
+    if denied := await guard(request):
+        return denied
+    if denied := sandbox_admin(request):
+        return denied
+    if request.headers.get("origin") != str(request.base_url).rstrip("/"):
+        return JSONResponse({"error": "Same-origin HTTPS request required."}, 403)
+    return await run_in_threadpool(sandbox_inspect, attempt_id, str(staff.CURRENT.get().id))
+
+
 @app.post("/api/orders/cardpointe/preflight")
 async def cardpointe_order_preflight(request: Request):
     if denied := await guard(request):
