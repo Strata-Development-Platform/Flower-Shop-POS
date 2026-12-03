@@ -5,7 +5,7 @@ import re
 from decimal import Decimal
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 class GatewayUncertain(RuntimeError):
     """A request may have reached the processor; reconcile before retrying."""
@@ -52,6 +52,8 @@ class CardPointe:
                 raw = response.read(1048577)
             if len(raw) > 1048576:
                 raise ValueError("Oversized response")
+            if endpoint.startswith("settlestat?") and raw.strip() in (b\'"Null Batches"\', b"Null Batches"):
+                return []
             result = json.loads(raw)
             if not isinstance(result, (dict, list)):
                 raise ValueError("Invalid response")
@@ -106,3 +108,9 @@ class CardPointe:
         if order_id is not None:
             payload.update(orderid=self.segment(order_id),receipt="y")
         return self._request("refund",payload)
+
+    def settlement_batch(self, batch_id):
+        if not isinstance(batch_id,str) or not re.fullmatch(r"[0-9]{1,12}",batch_id):
+            raise ValueError("Enter a valid numeric settlement batch ID.")
+        query=urlencode({"merchid":self.merchant_id,"batchid":batch_id})
+        return self._request("settlestat?"+query,method="GET")
