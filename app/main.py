@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal
+    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -2109,9 +2109,11 @@ async def cardpointe_sandbox_context(request: Request):
     if not site.lower().endswith("-uat"):
         return JSONResponse({"error": "Configure an assigned UAT site first."}, 409)
     with closing(get_db()) as db:
-        rows = [dict(row) for row in db.execute("""SELECT id, checkout_key, amount_cents, status, updated_at
-            FROM gateway_payment_attempts WHERE environment='uat' AND provider='cardpointe'
-            AND actor=? ORDER BY created_at DESC LIMIT 100""", (str(staff.CURRENT.get().id),))]
+        rows = [dict(row) for row in db.execute("""SELECT a.id,a.checkout_key,a.amount_cents,a.status,a.updated_at,
+                r.kind AS reversal_kind,r.status AS reversal_status
+            FROM gateway_payment_attempts a LEFT JOIN gateway_reversals r ON r.attempt_id=a.id
+            WHERE a.environment='uat' AND a.provider='cardpointe'
+            AND a.actor=? ORDER BY a.created_at DESC LIMIT 100""", (str(staff.CURRENT.get().id),))]
     terminal_enabled=False
     if os.environ.get("POS_CARDPOINTE_UAT_TERMINAL")=="1" and os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")=="1":
         try:
@@ -2181,6 +2183,36 @@ async def cardpointe_sandbox_reconcile(request: Request, attempt_id: str):
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
     return await run_in_threadpool(sandbox_reconcile,attempt_id,str(staff.CURRENT.get().id))
+
+
+def sandbox_reverse(attempt_id,actor,operation):
+    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")!="1":
+        return JSONResponse({"error":"Sandbox reversal is disabled."},403)
+    try:
+        credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,"uat")
+        if not credentials or not credentials["site"].lower().endswith("-uat"):
+            raise ValueError("Configure UAT merchant first.")
+        gateway=cardpointe.CardPointe(**credentials)
+        with closing(get_rw()) as db:
+            action=gateway_reversals.reverse if operation=="reverse" else gateway_reversals.reconcile
+            result=action(db,gateway,attempt_id,actor)
+        return JSONResponse({"id":result["id"],"kind":result["kind"],"status":result["status"],
+            "amount_cents":result["amount_cents"],"order_saved":False},headers={"Cache-Control":"no-store"})
+    except (ValueError,LookupError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
+        return JSONResponse({"error":"Reversal not confirmed. Review processor evidence before any further action."},409)
+
+
+@app.post("/api/settings/cardpointe/sandbox/{attempt_id}/reversal/{operation}")
+async def cardpointe_sandbox_reversal(request: Request,attempt_id: str,operation: str):
+    if denied := await guard(request):
+        return denied
+    if denied := sandbox_admin(request):
+        return denied
+    if operation not in ("reverse","reconcile"):
+        return JSONResponse({"error":"Unknown reversal action."},400)
+    if request.headers.get("origin")!=str(request.base_url).rstrip("/"):
+        return JSONResponse({"error":"Same-origin HTTPS request required."},403)
+    return await run_in_threadpool(sandbox_reverse,attempt_id,str(staff.CURRENT.get().id),operation)
 
 
 @app.post("/api/orders/cardpointe/preflight")
