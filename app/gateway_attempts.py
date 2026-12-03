@@ -66,8 +66,8 @@ def prepare(db, *, checkout_key, provider, merchant, environment, amount_cents, 
                          (checkout_key,)).fetchone()
         if row:
             existing = get(db, row[0])
-            expected = (provider, merchant, environment, amount_cents, context_hash)
-            if tuple(existing[k] for k in ("provider","merchant","environment","amount_cents","context_hash")) != expected:
+            expected = (provider, merchant, environment, amount_cents, context_hash, actor)
+            if tuple(existing[k] for k in ("provider","merchant","environment","amount_cents","context_hash","actor")) != expected:
                 raise ValueError("Checkout changed; resolve existing payment first.")
             return existing
         key = uuid.uuid4().hex
@@ -156,5 +156,40 @@ def reserve_uat(db, *, checkout_key, merchant, amount_cents, actor, context_hash
         db.execute("""INSERT INTO gateway_payment_attempts
             (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
             VALUES(?,?,'cardpointe',?,'uat',?,?,?,'pending',?,?)""",
+            (key,checkout_key,merchant,amount_cents,actor,context_hash,stamp,stamp))
+        return get(db,key)
+
+def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, context_hash):
+    """Reserve exactly one production intent per reference, even after a decline.
+
+    The caller must perform authoritative checkout validation. This internal
+    function neither authorizes a card nor enables a public production route.
+    """
+    if (not isinstance(checkout_key,str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}",checkout_key)
+            or not isinstance(merchant,str) or not re.fullmatch(r"[0-9]{1,32}",merchant)
+            or not isinstance(actor,str) or not actor or len(actor)>128
+            or not isinstance(context_hash,str) or not re.fullmatch(r"[a-f0-9]{64}",context_hash)
+            or type(amount_cents) is not int or not 0<amount_cents<=999999999):
+        raise ValueError("Invalid production payment context.")
+    with transaction(db):
+        rows=db.execute("SELECT id FROM gateway_payment_attempts WHERE checkout_key=? ORDER BY created_at DESC",
+                        (checkout_key,)).fetchall()
+        if rows:
+            if len(rows)!=1:
+                raise ValueError("Ambiguous checkout reference; reconcile before collecting payment.")
+            row=get(db,rows[0][0])
+            if (row["provider"],row["environment"],row["merchant"],row["actor"],row["context_hash"],row["amount_cents"])!=(
+                    "cardpointe","production",merchant,actor,context_hash,amount_cents):
+                raise ValueError("Existing payment does not match this checkout.")
+            return row
+        for table in ("checkout_requests","account_collection_requests"):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+                if db.execute(f"SELECT 1 FROM {table} WHERE request_key=?",(checkout_key,)).fetchone():
+                    raise ValueError("This checkout has already been recorded.")
+        key=uuid.uuid4().hex
+        stamp=now()
+        db.execute("""INSERT INTO gateway_payment_attempts
+            (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
+            VALUES(?,?,'cardpointe',?,'production',?,?,?,'pending',?,?)""",
             (key,checkout_key,merchant,amount_cents,actor,context_hash,stamp,stamp))
         return get(db,key)
