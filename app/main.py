@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe
+    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -84,6 +84,7 @@ else:
     import order_ticket
     import payment_type_report
     import payment_types
+    import gateway_checkout, gateway_attempts
     import cardpointe_settings
     import cardpointe
     import print_contacts
@@ -1994,7 +1995,7 @@ async def create_order(request: Request):
     return await create_order_body(request, body)
 
 
-async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None):
+async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None, approved_gateway_attempt=None):
     if not isinstance(body, dict) or type(body.get("print_receipt", False)) is not bool:
         return JSONResponse({"error": "Send a valid order with an on or off receipt option."}, 400)
     if body.get("new_customer") is not None and not isinstance(body.get("new_customer"), dict):
@@ -2023,7 +2024,13 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
     request_key = body.get("request_key")
     if request_key is not None and (not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", request_key)):
         return JSONResponse({"error": "Invalid checkout reference."}, 400)
+    if approved_gateway_attempt is not None and (DEMO_MODE or paper_entry is not None or not request_key):
+        return JSONResponse({"error": "Integrated payment requires a supported checkout reference."}, 400)
+    if any(key in body for key in ('gateway_attempt_id', 'card_token', 'cardpointe_token')):
+        return JSONResponse({"error": "Integrated payment is not available through this endpoint."}, 400)
     payload_hash = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if approved_gateway_attempt is not None:
+        payload_hash = hashlib.sha256((payload_hash + ':' + approved_gateway_attempt).encode()).hexdigest()
     with closing(get_rw()) as con:
         con.execute("BEGIN IMMEDIATE")
         if request_key:
@@ -2069,9 +2076,23 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             review = customer_accounts.possible_matches(customer_accounts.Accounts(con), profile)
             if review['total'] and body.get('customer_match_review') != review['review_token']:
                 return JSONResponse({'error': 'Possible customer matches found. Review the sender matches and select an account or continue creating a new account.'}, 409)
+        gateway_context = None
+        if approved_gateway_attempt is not None:
+            try:
+                priced = checkout_price(body, settings, con, require_payment_type=True)
+                amount_cents = financials.cents(priced.payment_total)
+                digest = gateway_checkout.context_digest(body, staff_id=user.id, location_id=branch_id(),
+                    register_id=user.register, amount_cents=amount_cents)
+                gateway_context = gateway_checkout.validate_approved(con, approved_gateway_attempt,
+                    checkout_key=request_key, actor=str(user.id), context_hash=digest, amount_cents=amount_cents)
+                if payment_types.checkout_method(con, body, required=True) != 'credit_card':
+                    raise ValueError('Integrated payment requires credit card tender.')
+            except (ValueError, LookupError, DecimalException) as exc:
+                return JSONResponse({'error': str(exc)}, 409)
         result = insert_order(con, body, employee=employee,
                               estimated_round_trip_miles=route["round_trip_miles"] if route else None,
-                              require_contacts=not retail_pickup, require_full_payment=retail_checkout, paper_entry=paper_entry)
+                              require_contacts=not retail_pickup, require_full_payment=retail_checkout, paper_entry=paper_entry,
+                              gateway_context=gateway_context)
         if not isinstance(result, Response):
             if paper_entry is not None:
                 try:
@@ -2105,7 +2126,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
 
 
 def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, require_payment_type=True, require_contacts=True,
-                 require_full_payment=False, paper_entry=None):
+                 require_full_payment=False, paper_entry=None, gateway_context=None):
     st = read_settings(con, location=branch_id())
     pickup = order_intake.is_pickup(body)
     omit_recipient = not order_intake.needs_recipient(body)
@@ -2299,6 +2320,16 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
                      paper_entry['payment_at'] if paper_entry is not None else None))
     if recorded_payment is not None:
         cash_tender.save(con, 'payments', payment_row.lastrowid, cash)
+    if gateway_context is not None:
+        if recorded_payment is None:
+            return JSONResponse({'error': 'Approved gateway payment requires a native payment record.'}, 409)
+        try:
+            gateway_checkout.bind_payment(con, gateway_context['id'], payment_id=payment_row.lastrowid,
+                entity_id=eid, context_hash=gateway_context['context_hash'], checkout_key=gateway_context['checkout_key'],
+                actor=str(user.id), location_id=branch_id(), register_id=user.register,
+                amount_cents=financials.cents(priced.payment_total))
+        except (ValueError, LookupError, sqlite3.IntegrityError):
+            return JSONResponse({'error': 'Approved payment could not be linked; recover the existing attempt before retrying.'}, 409)
     if excess:
         store_credit.post(sys.modules[__name__], con, cid, excess, source_key=f"order:{eid}",
             reference=inc, entity_id=eid, method=payment_method, check_number=check_number)
