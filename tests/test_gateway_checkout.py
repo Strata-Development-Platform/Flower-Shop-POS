@@ -13,7 +13,7 @@ class CheckoutLinkTests(unittest.TestCase):
         self.args = dict(payment_id=1, entity_id=7, context_hash="a"*64, checkout_key="checkout",
                          actor="employee", location_id=2, register_id=3, amount_cents=12500)
         self.key = gateway_attempts.prepare(self.db, checkout_key="checkout", actor="employee",
-            provider="cardpointe", merchant="123", environment="uat", amount_cents=12500,
+            provider="cardpointe", merchant="123", environment="production", amount_cents=12500,
             context_hash="a"*64)["id"]
         gateway_attempts.claim(self.db,self.key)
         gateway_attempts.record(self.db,self.key,status="approved",retrieval_ref="123456789012")
@@ -61,3 +61,14 @@ class CheckoutLinkTests(unittest.TestCase):
         self.db.commit()
         with self.assertRaises(ValueError):
             gateway_checkout.validate_approved(self.db,self.key,**args)
+
+    def test_sandbox_cannot_link(self):
+        self.db.execute("UPDATE gateway_payment_attempts SET environment='uat' WHERE id=?", (self.key,))
+        self.db.commit()
+        self.insert()
+        with self.assertRaises(ValueError):
+            gateway_checkout.bind_payment(self.db,self.key,**self.args)
+        with self.assertRaises(ValueError):
+            gateway_checkout.validate_approved(self.db,self.key,checkout_key="checkout",actor="employee",
+                context_hash="a"*64,amount_cents=12500)
+        self.db.rollback()
