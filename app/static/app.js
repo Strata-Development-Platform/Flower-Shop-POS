@@ -5256,6 +5256,32 @@ const SETTINGS_PANELS = [
 ];
 let settingsPanel = "shop";
 
+function bindCardPointeSettlement(panel) {
+  panel.innerHTML='<h3>Settlement reconciliation</h3><p>Read-only batch comparison. Settlement does not prove bank funding.</p><form class="bar"><label>Environment <select name="environment"><option value="uat">Sandbox / UAT</option><option value="production">Production</option></select></label><label>Processor batch ID <input name="batch_id" inputmode="numeric" pattern="[0-9]{1,12}" maxlength="12" required></label><button>Check batch</button></form><p role="status"></p><div data-results></div>';
+  const form=panel.querySelector("form"), status=panel.querySelector('[role="status"]'), results=panel.querySelector("[data-results]");
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const body=Object.fromEntries(new FormData(form)),button=form.querySelector("button");
+    button.disabled=true;results.replaceChildren();status.textContent="Checking settlement batch…";
+    try{
+      const report=await jpost("/api/settings/cardpointe-settlement/report",body);
+      status.textContent=report.transaction_count ? report.matched_count+" matched · "+report.review_count+" require review · Net "+money(report.net_cents/100) : "No transactions returned for this batch.";
+      const table=document.createElement("table");
+      table.innerHTML="<thead><tr><th>Processor reference</th><th>Amount</th><th>Processor status</th><th>Local record</th><th>Reconciliation</th></tr></thead>";
+      const tbody=document.createElement("tbody");
+      for(const row of report.rows){
+        const tr=document.createElement("tr");
+        for(const value of [row.retref,money(row.amount_cents/100),row.processor_status,row.ledger_key||row.local_id||"—",row.match.replaceAll("_"," ")]){
+          const td=document.createElement("td");td.textContent=value;tr.append(td);
+        }
+        tbody.append(tr);
+      }
+      table.append(tbody);results.append(table);
+    }catch(e){status.textContent=e.message;}
+    finally{button.disabled=false;}
+  };
+}
+
 async function bindCardPointeTerminal(panel) {
   const endpoint="/api/settings/cardpointe-terminal";
   panel.innerHTML='<h3>Integrated payment terminals (UAT)</h3><p role="status">Loading terminal configuration…</p><div data-terminals></div>';
@@ -5324,6 +5350,7 @@ async function bindCardPointeSettings(panel) {
     target.appendChild(sandbox);
     POSCardPointeSandbox.bind(sandbox, {get: jget, post: jpost});
     const terminals=document.createElement('section');target.append(terminals);bindCardPointeTerminal(terminals);
+    const settlement=document.createElement('section');target.append(settlement);bindCardPointeSettlement(settlement);
     target.querySelectorAll("form[data-env]").forEach(form => {
       const env = form.dataset.env;
       async function action(method, body) {
