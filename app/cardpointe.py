@@ -101,5 +101,8 @@ class CardPointe:
     def void(self, retref):
         return self._request("void", {"retref": self.segment(retref)})
 
-    def refund(self, retref, cents):
-        return self._request("refund", {"retref": self.segment(retref), "amount": self.amount(cents)})
+    def refund(self, retref, cents, *, order_id=None):
+        payload={"retref":self.segment(retref),"amount":self.amount(cents)}
+        if order_id is not None:
+            payload.update(orderid=self.segment(order_id),receipt="y")
+        return self._request("refund",payload)
