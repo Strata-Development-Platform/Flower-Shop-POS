@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts
+    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -84,7 +84,7 @@ else:
     import order_ticket
     import payment_type_report
     import payment_types
-    import gateway_checkout, gateway_attempts
+    import gateway_checkout, gateway_attempts, cardpointe_execution
     import cardpointe_settings
     import cardpointe
     import print_contacts
@@ -1992,6 +1992,56 @@ def gateway_preview_allowed(request):
         return JSONResponse({"error": "CardPointe UAT preview is disabled."}, 403)
     if not staff.CURRENT.get().allows("sell"):
         return JSONResponse({"error": "Selling permission required."}, 403)
+
+
+def cardpointe_uat_submit(preflight, token, expiry, actor):
+    # This route is for isolated test installations, not ordinary sales ledgers.
+    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1":
+        return JSONResponse({"error": "Sandbox submission is disabled."}, 403)
+    if not isinstance(token, str) or not re.fullmatch(r"9[0-9]{15}", token):
+        return JSONResponse({"error": "Expected a CardSecure test token."}, 400)
+    if not isinstance(expiry, str) or not re.fullmatch(r"(0[1-9]|1[0-2])[0-9]{2}", expiry):
+        return JSONResponse({"error": "Enter a valid test card expiration."}, 400)
+    try:
+        credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, "uat")
+        if not credentials or not credentials["site"].lower().endswith("-uat"):
+            return JSONResponse({"error": "Configure the assigned UAT gateway site ending in -uat."}, 409)
+        gateway = cardpointe.CardPointe(**credentials)
+        with closing(get_rw()) as db:
+            row = gateway_attempts.reserve_uat(db, checkout_key=preflight["checkout_key"],
+                merchant=gateway.merchant_id, amount_cents=preflight["amount_cents"],
+                actor=actor, context_hash=preflight["context_hash"])
+            if row["status"] == "pending":
+                row = cardpointe_execution.execute(db, gateway, row["id"], token=token,
+                                                   expiry=expiry, environment="uat")
+    except (ValueError, LookupError, OSError, sqlite3.Error):
+        return JSONResponse({"error": "Sandbox payment could not be confirmed. Do not submit another charge; review the checkout reference."}, 409)
+    return JSONResponse({"id": row["id"], "status": row["status"],
+                         "amount_cents": row["amount_cents"], "sandbox": True,
+                         "order_saved": False}, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/orders/cardpointe/uat-submit")
+async def cardpointe_order_uat_submit(request: Request):
+    if denied := await guard(request):
+        return denied
+    if denied := gateway_preview_allowed(request):
+        return denied
+    if not staff.CURRENT.get().admin:
+        return JSONResponse({"error": "Sandbox submission requires administrator access."}, 403)
+    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1":
+        return JSONResponse({"error": "Sandbox submission is disabled."}, 403)
+    # Require same-origin browser requests; do not accept cross-site form posts.
+    if request.headers.get("origin") != str(request.base_url).rstrip("/"):
+        return JSONResponse({"error": "Same-origin HTTPS request required."}, 403)
+    payload = await json_object(request, STANDARD_JSON_LIMIT)
+    if set(payload) != {"order", "token", "expiry"} or not isinstance(payload["order"], dict):
+        return JSONResponse({"error": "Send a checkout and test token."}, 400)
+    preflight = await create_order_body(request, payload["order"], gateway_preflight=True)
+    if isinstance(preflight, Response):
+        return preflight
+    return await run_in_threadpool(cardpointe_uat_submit, preflight, payload["token"],
+                                   payload["expiry"], str(staff.CURRENT.get().id))
 
 
 @app.post("/api/orders/cardpointe/preflight")
