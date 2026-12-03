@@ -2445,6 +2445,58 @@ async def production_payment_recovery(request: Request,checkout_key: str):
     return await run_in_threadpool(production_recovery_lookup,checkout_key,u,reconcile=True)
 
 
+@app.get("/api/settings/cardpointe/production/review")
+async def production_review_queue(request: Request):
+    if denied:=await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme!="https":
+        return JSONResponse({"error":"HTTPS required."},403)
+    with closing(get_db()) as db:
+        rows=[dict(row) for row in db.execute("""SELECT g.id,g.checkout_key,g.status,g.amount_cents,g.actor,g.updated_at,
+                CASE WHEN EXISTS(SELECT 1 FROM storefront_payment_sessions s WHERE s.request_key=g.checkout_key)
+                    THEN 'storefront' ELSE 'staff' END AS channel
+            FROM gateway_payment_attempts g WHERE g.provider='cardpointe' AND g.environment='production'
+            AND g.status IN ('pending','sending','uncertain','review','approved')
+            ORDER BY g.created_at DESC LIMIT 200""")]
+        refunds=[{**dict(row),"channel":"checkout"} for row in db.execute("""SELECT request_key,attempt_id,status,
+            amount_cents,actor,updated_at FROM gateway_refund_intents WHERE status!='posted'
+            ORDER BY created_at DESC LIMIT 100""")]
+        refunds.extend({**dict(row),"channel":"collection"} for row in db.execute("""SELECT request_key,attempt_id,status,
+            amount_cents,actor,updated_at FROM gateway_collection_refund_intents WHERE status!='posted'
+            ORDER BY created_at DESC LIMIT 100"""))
+    return JSONResponse({"attempts":rows,"refunds":refunds},headers={"Cache-Control":"no-store"})
+
+
+def admin_production_inquire(attempt_id):
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            with closing(get_rw()) as db:
+                row=gateway_attempts.get(db,attempt_id)
+                if row["provider"]!="cardpointe" or row["environment"]!="production":
+                    raise LookupError
+                gateway=production_gateway()
+                if row["merchant"]!=gateway.merchant_id:
+                    raise ValueError("Merchant identity changed.")
+                if row["status"] in ("sending","uncertain","review"):
+                    row=gateway_attempts.recover_interrupted_sender(db,row["id"])
+                    row=cardpointe_execution.reconcile(db,gateway,row["id"],environment="production")
+                return JSONResponse({k:row[k] for k in ("id","checkout_key","status","amount_cents","ledger_key","updated_at")},
+                    headers={"Cache-Control":"no-store"})
+    except LookupError:
+        return JSONResponse({"error":"Payment reference not found."},404)
+    except (ValueError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
+        return JSONResponse({"error":"Processor outcome remains unverified. Do not charge again."},409)
+
+
+@app.post("/api/settings/cardpointe/production/review/{attempt_id}/inquire")
+async def production_review_inquire(request: Request,attempt_id: str):
+    if denied:=await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/"):
+        return JSONResponse({"error":"Same-origin HTTPS required."},403)
+    return await run_in_threadpool(admin_production_inquire,attempt_id)
+
+
 @app.post("/api/orders/cardpointe/production/preflight")
 async def production_order_preflight(request: Request):
     if denied:=await guard(request):

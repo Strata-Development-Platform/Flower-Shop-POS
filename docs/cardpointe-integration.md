@@ -7,7 +7,7 @@
 - Settings > Payment Processing: separate UAT and production gateway credentials, connection checks, terminal UAT credentials and register assignments, transaction inquiry/recovery, sandbox full reversal, settlement batch and processor funding reports.
 - Take Order, Retail Register and House Account review: explicitly labeled sandbox hosted card entry and assigned test terminal actions; test payments never post orders, invoices, or balances.
 - Durable transaction attempts and reversal evidence, atomic ledger linkage for production checkout and account collections, internal production partial checkout refund service, credential identity preservation, and backup/restore protections.
-- Merchant-bound production activation policy. The build-level `CARDPOINTE_PRODUCTION_INTERFACES_READY` gate remains false. No public production payment or refund route is enabled.
+- Merchant-bound production activation policy. The build-level `CARDPOINTE_PRODUCTION_INTERFACES_READY` gate remains false. Production staff routes, terminal flows, refunds, and pickup storefront routes exist but cannot process live funds while the build gate is closed.
 
 ## Isolated UAT configuration
 
@@ -32,9 +32,9 @@ The deployment must set `POS_CARDPOINTE_QUALIFIED_MERCHANT` and `POS_CARDPOINTE_
 
 ## Outstanding implementation and acceptance
 
-- Finish public-but-authenticated production staff checkout routes and their hosted card-entry UI, production terminal configuration and card-present processing, and explicit external card recording policy. Preserve the original reference after an interrupted payment, including browser reload and approved-but-unposted recovery.
-- Finish production refund integration with native administrator workflow and multi-invoice collection adjustments, including partial/full principal and fee/tax reversals. Ensure an order removal cannot bypass verified refunds.
-- Finish storefront checkout using authoritative published prices, delivery/tax confirmation, anti-carding controls, public payment authorization and exactly-once order posting. Preserve existing request-to-draft workflow until this is available.
+- Production staff routes, hosted entry, physical terminal assignment and explicit external card recording are implemented behind the qualification gate. Review interrupted transactions using the administrator production review queue. Durable recovery of the original staff checkout form after a browser reload still requires completion.
+- Production checkout and single-invoice House Account processor refunds now integrate with the administrator workflow, including proportional fee/tax reversal. A multi-invoice charge requires settlement before refunding individual invoice allocations; full multi-invoice pre-settlement void orchestration remains outstanding.
+- Pickup storefront payment uses published prices, server-calculated tax, opaque expiring quotes, a dedicated non-admin selling identity and local request limits. It is separately gated by POS_CARDPOINTE_STOREFRONT_ALLOWED=1, POS_CARDPOINTE_STOREFRONT_STAFF, and POS_CARDPOINTE_STOREFRONT_REGISTER. Delivery and shops with configured card surcharges retain request-to-draft review. Additional card-not-present fraud controls, CVV/AVS requirements, receipt qualification and end-to-end verification are required before public activation.
 - Qualify processor response schemas, token/expiry/CVV flow, merchant surcharge rules, terminal models and receipt requirements. Confirm PCI DSS scope, hosted page security and applicable Fiserv onboarding/certification.
 - Test duplicate submissions, declined and partial authorizations, timeouts, interrupted posting, recovery, refund limits, concurrent sessions, authorization/CSRF, demo isolation, backup restore and settlement/funding comparisons. Run full CI and distribution tests on the exact merge candidate; perform physical device and merchant UAT before activation.
 

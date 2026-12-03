@@ -5336,6 +5336,39 @@ function bindCardPointeFunding(panel) {
   };
 }
 
+async function bindCardPointeReview(panel) {
+  const endpoint="/api/settings/cardpointe/production/review";
+  panel.innerHTML='<h3>Production payment review</h3><p>Review interrupted or approved-but-unposted payments. Inquiry never sends another charge.</p><button type="button" data-reload>Refresh review</button><p role="status"></p><div data-rows></div>';
+  const status=panel.querySelector('[role="status"]'),target=panel.querySelector("[data-rows]");
+  async function refresh(){
+    const result=await jget(endpoint);
+    target.replaceChildren();
+    for(const row of result.attempts){
+      const line=document.createElement("div");line.className="bar";
+      const label=document.createElement("span");
+      label.textContent=row.checkout_key+" · "+row.channel+" · "+money(row.amount_cents/100)+" · "+row.status;
+      line.append(label);
+      if(["sending","uncertain","review"].includes(row.status)){
+        const button=document.createElement("button");button.type="button";button.textContent="Verify original payment";
+        button.onclick=async()=>{button.disabled=true;try{
+          const checked=await jpost(endpoint+"/"+encodeURIComponent(row.id)+"/inquire",{});
+          await refresh();status.textContent="Verified status: "+checked.status+". No additional charge sent.";
+        }catch(error){status.textContent=error.message;}finally{button.disabled=false;}};
+        line.append(button);
+      }
+      target.append(line);
+    }
+    for(const row of result.refunds){
+      const line=document.createElement("p");
+      line.textContent="Refund "+row.request_key+" · "+row.channel+" · "+money(row.amount_cents/100)+" · "+row.status;
+      target.append(line);
+    }
+    if(!result.attempts.length&&!result.refunds.length)target.textContent="No unresolved production payment or refund records.";
+  }
+  panel.querySelector("[data-reload]").onclick=()=>refresh().catch(e=>status.textContent=e.message);
+  try{await refresh();}catch(e){status.textContent=e.message;}
+}
+
 async function bindCardPointeTerminal(panel,environment="uat") {
   const endpoint="/api/settings/cardpointe-terminal", query="?environment="+environment;
   panel.innerHTML='<h3>Integrated payment terminals (UAT)</h3><p role="status">Loading terminal configuration…</p><div data-terminals></div>';
@@ -5412,6 +5445,7 @@ async function bindCardPointeSettings(panel) {
     const productionTerminals=document.createElement('section');target.append(productionTerminals);bindCardPointeTerminal(productionTerminals,'production');
     const settlement=document.createElement('section');target.append(settlement);bindCardPointeSettlement(settlement);
     const funding=document.createElement('section');target.append(funding);bindCardPointeFunding(funding);
+    const review=document.createElement('section');target.append(review);bindCardPointeReview(review);
     target.querySelectorAll("form[data-env]").forEach(form => {
       const env = form.dataset.env;
       async function action(method, body) {

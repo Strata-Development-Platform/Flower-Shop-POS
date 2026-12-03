@@ -3,6 +3,7 @@ All refund intents for the original card payment share a processor amount cap.
 Caller must hold the gateway credential lock for send/recovery/post.
 """
 import uuid
+import re
 if __package__:
     from . import gateway_attempts as attempts, gateway_refunds as refunds, gateway_reversals as reversals, order_refunds
     from .cardpointe import GatewayUncertain
@@ -39,7 +40,7 @@ def original(db,gateway,collection_id):
         AND g.status='posted' AND g.merchant=? AND c.method='credit_card'""",(collection_id,gateway.merchant_id)).fetchone()
     if not row:
         raise ValueError("Collection is not linked to this production merchant.")
-    if not gateway.base.startswith("https://") or gateway.base.split(".cardconnect.com/",1)[0].lower().endswith("-uat"):
+    if not re.fullmatch(r"https://[A-Za-z0-9-]+\.cardconnect\.com/cardconnect/rest/",gateway.base) or gateway.base.split(".cardconnect.com/",1)[0].lower().endswith("-uat"):
         raise ValueError("Production gateway required.")
     return attempts.get(db,row[0])
 
