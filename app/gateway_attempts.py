@@ -130,3 +130,31 @@ def post(db, attempt_id, *, ledger_writer):
 def unresolved(db):
     return [row[0] for row in db.execute("""SELECT id FROM gateway_payment_attempts
         WHERE status IN ('sending','uncertain','review','approved') ORDER BY created_at""")]
+
+def reserve_uat(db, *, checkout_key, merchant, amount_cents, actor, context_hash):
+    """Reserve one sandbox submission per checkout, including declined attempts.
+    Check existing checkout completion in the same write transaction.
+    """
+    if (not isinstance(checkout_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", checkout_key)
+            or not isinstance(context_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", context_hash)
+            or type(amount_cents) is not int or not 0 < amount_cents <= 999999999):
+        raise ValueError("Invalid sandbox checkout.")
+    with transaction(db):
+        if db.execute("SELECT 1 FROM checkout_requests WHERE request_key=?", (checkout_key,)).fetchone():
+            raise ValueError("Checkout is already completed.")
+        existing = db.execute("""SELECT id FROM gateway_payment_attempts WHERE checkout_key=?
+            ORDER BY created_at DESC LIMIT 1""", (checkout_key,)).fetchone()
+        if existing:
+            row = get(db, existing[0])
+            if (row["provider"], row["merchant"], row["environment"], row["actor"],
+                    row["context_hash"], row["amount_cents"]) != (
+                    "cardpointe", merchant, "uat", actor, context_hash, amount_cents):
+                raise ValueError("Sandbox checkout changed.")
+            return row
+        key = uuid.uuid4().hex
+        stamp = now()
+        db.execute("""INSERT INTO gateway_payment_attempts
+            (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
+            VALUES(?,?,'cardpointe',?,'uat',?,?,?,'pending',?,?)""",
+            (key,checkout_key,merchant,amount_cents,actor,context_hash,stamp,stamp))
+        return get(db,key)
