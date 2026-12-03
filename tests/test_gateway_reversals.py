@@ -40,7 +40,7 @@ class ReversalTests(unittest.TestCase):
     def test_settled_refund_requires_distinct_verified_reference(self):
         def inquiry(ref):
             if ref=="123456789012":
-                return {**self.original,"setlstat":"Settled","refundable":"Y"}
+                return {**self.original,"setlstat":"Accepted","refundable":"Y"}
             row=reversals.get(self.db,self.key)
             return {**self.original,"retref":"123456789013","orderid":row["id"],"amount":"-10.00"}
         self.gateway.inquire.side_effect=inquiry
