@@ -33,7 +33,7 @@ def classify_inquiry(response, attempt):
     if response.get("respstat") == "C" and response.get("setlstat") == "Declined":
         return "declined", ref
     if (response.get("respstat") == "A" and amount_matches(response.get("amount"),attempt["amount_cents"])
-            and response.get("setlstat") == "Queued for Capture"):
+            and response.get("setlstat") in ("Queued for Capture","Accepted")):
         return "approved", ref
     return "review", ref
 
