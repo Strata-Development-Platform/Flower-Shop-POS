@@ -187,3 +187,35 @@ class CollectionRefundTests(unittest.TestCase):
             refunds.reconcile_batch(self.db,self.gateway,request['key'],other)
         self.assertEqual(refunds.batch_get(self.db,request['key'])['status'],'uncertain')
         self.gateway.void.assert_called_once()
+
+    def test_administrator_service_reviews_and_posts_full_void_once(self):
+        import json
+        from contextlib import nullcontext
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from app import main
+        self.original.update(setlstat='Queued for Capture',voidable='Y')
+        self.gateway.void.side_effect=lambda ref:self.original.update(setlstat='Voided')
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/'pos.db'
+            with sqlite3.connect(path) as target:
+                self.db.backup(target)
+            def connect():
+                db=sqlite3.connect(path);db.row_factory=sqlite3.Row;return db
+            self.user.must_change_password=False
+            with patch.object(main,'DEMO_MODE',False),patch.object(main,'cardpointe_production_enabled',return_value=True), \
+                 patch.object(main.cardpointe_settings,'lock',return_value=nullcontext()), \
+                 patch.object(main,'get_rw',side_effect=connect),patch.object(main.staff,'session',return_value=self.user), \
+                 patch.object(main,'production_gateway',return_value=self.gateway),patch.object(main,'now_iso',return_value='2026-12-02'), \
+                 patch.object(main,'audit'),patch.object(main,'save_version'):
+                preview=main.admin_collection_void_action('token',self.user,{'collection_id':1},'preview')
+                self.assertEqual(json.loads(preview.body)['amount_cents'],10320)
+                body={'request_key':'batch-void-test-001','collection_id':1,'expected':10320,'reason':'Full cancellation'}
+                result=main.admin_collection_void_action('token',self.user,body,'submit')
+                self.assertEqual(json.loads(result.body)['status'],'posted')
+                replay=main.admin_collection_void_action('token',self.user,body,'submit')
+                self.assertEqual(json.loads(replay.body)['status'],'posted')
+            self.gateway.void.assert_called_once()
+            with connect() as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM invoice_adjustments').fetchone()[0],2)
