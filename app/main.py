@@ -2475,7 +2475,10 @@ async def production_review_queue(request: Request):
         refunds.extend({**dict(row),"channel":"collection"} for row in db.execute("""SELECT request_key,attempt_id,status,
             amount_cents,actor,updated_at FROM gateway_collection_refund_intents WHERE status!='posted'
             ORDER BY created_at DESC LIMIT 100"""))
-    return JSONResponse({"attempts":rows,"refunds":refunds},headers={"Cache-Control":"no-store"})
+        posted=[dict(row) for row in db.execute("""SELECT checkout_key,amount_cents,actor,updated_at,ledger_key
+            FROM gateway_payment_attempts WHERE provider='cardpointe' AND environment='production'
+            AND status='posted' ORDER BY updated_at DESC LIMIT 50""")]
+    return JSONResponse({"attempts":rows,"refunds":refunds,"recent_posted":posted},headers={"Cache-Control":"no-store"})
 
 
 def admin_production_inquire(attempt_id):

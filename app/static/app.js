@@ -5339,7 +5339,7 @@ function bindCardPointeFunding(panel) {
 
 async function bindCardPointeReview(panel) {
   const endpoint="/api/settings/cardpointe/production/review";
-  panel.innerHTML='<h3>Production payment review</h3><p>Review interrupted or approved-but-unposted payments. Inquiry never sends another charge.</p><button type="button" data-reload>Refresh review</button><p role="status"></p><div data-rows></div>';
+  panel.innerHTML='<h3>Production payment review</h3><p>Review interrupted or approved-but-unposted payments. Inquiry never sends another charge.</p><button type="button" data-reload>Refresh review</button><p role="status"></p><div data-rows></div><h4>Recently recorded payments</h4><p>Check these before collecting again if a payment response was lost.</p><div data-posted></div>';
   const status=panel.querySelector('[role="status"]'),target=panel.querySelector("[data-rows]");
   async function refresh(){
     const result=await jget(endpoint);
@@ -5365,6 +5365,13 @@ async function bindCardPointeReview(panel) {
       target.append(line);
     }
     if(!result.attempts.length&&!result.refunds.length)target.textContent="No unresolved production payment or refund records.";
+    const posted=panel.querySelector('[data-posted]');posted.replaceChildren();
+    for(const row of result.recent_posted || []){
+      const line=document.createElement('p');
+      line.textContent=row.checkout_key+' · '+money(row.amount_cents/100)+' · '+row.updated_at+' · '+row.ledger_key;
+      posted.append(line);
+    }
+    if(!(result.recent_posted || []).length)posted.textContent='No recent recorded CardPointe payments.';
   }
   panel.querySelector("[data-reload]").onclick=()=>refresh().catch(e=>status.textContent=e.message);
   try{await refresh();}catch(e){status.textContent=e.message;}
