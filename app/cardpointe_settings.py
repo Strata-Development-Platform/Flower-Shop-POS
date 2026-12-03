@@ -4,6 +4,8 @@ import os
 import re
 import stat
 import tempfile
+import fcntl
+from contextlib import contextmanager
 
 ENVIRONMENTS = ("uat", "production")
 FIELDS = ("site", "merchant_id", "username", "password")
@@ -65,3 +67,38 @@ def public_status(base):
                                      "merchant_id": data["merchant_id"] if data else "",
                                      "username": data["username"] if data else ""}
     return {"provider": "offline", "activation_available": False, "environments": environments}
+
+@contextmanager
+def lock(base):
+    """Serialize credential changes with processor operations across worker processes."""
+    path=base.with_name(base.name+"-credentials.lock")
+    fd=os.open(path,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    try:
+        info=os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077:
+            raise ValueError("Unsafe gateway configuration lock.")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+def validate_environment(data,environment):
+    if environment not in ENVIRONMENTS:
+        raise ValueError("Choose UAT or production.")
+    data=validate(data)
+    if data["site"].lower().endswith("-uat") != (environment=="uat"):
+        raise ValueError("Use the assigned gateway site for the selected environment.")
+    return data
+
+def ensure_identity_preserved(db,old,new,environment):
+    """Credentials may rotate, but historical transaction identity must survive."""
+    if old and new and (old["site"].casefold(),old["merchant_id"])==(new["site"].casefold(),new["merchant_id"]):
+        return
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_payment_attempts'").fetchone():
+        return
+    merchants={row[0] for row in db.execute(
+        "SELECT DISTINCT merchant FROM gateway_payment_attempts WHERE provider='cardpointe' AND environment=?",
+        (environment,))}
+    if merchants and (not new or not old or merchants!={new["merchant_id"]} or
+                      old["site"].casefold()!=new["site"].casefold()):
+        raise ValueError("Existing gateway transactions require the original merchant and site for reconciliation.")
