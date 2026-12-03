@@ -1,0 +1,93 @@
+/* Qualified staff checkout only. Never retain card tokens or checkout PII. */
+(function(root){
+  "use strict";
+  const storageKey="pos-cardpointe-unresolved-reference";
+  const contextUrl="/api/cardpointe/production/context";
+  const recoveryUrl=key=>"/api/cardpointe/production/recovery/"+encodeURIComponent(key);
+  function pending(){return root.sessionStorage.getItem(storageKey);}
+  function remember(key){root.sessionStorage.setItem(storageKey,key);}
+  function clear(key){if(pending()===key)root.sessionStorage.removeItem(storageKey);}
+  function unresolved(message,key){
+    const error=new Error(message+" Reference: "+key+". Do not collect another card payment until this is resolved.");
+    error.uncertain=true;
+    return error;
+  }
+  async function checkout(order,api,routes){
+    const config=await api.get(contextUrl);
+    if(!config.enabled)return {offline:true};
+    const key=order.request_key;
+    if(typeof key!=="string"||!/^[A-Za-z0-9_-]{16,80}$/.test(key))throw new Error("Stable payment reference required.");
+    const previous=pending();
+    if(previous && previous!==key){
+      let evidence;
+      try{evidence=await api.get(recoveryUrl(previous));}
+      catch(_){throw unresolved("A prior payment could not be verified.",previous);}
+      if(["posted","declined"].includes(evidence.status))clear(previous);
+      else throw unresolved("A prior payment is "+evidence.status+". Reopen its original checkout or ask an administrator to review it.",previous);
+    }
+    let existing=null;
+    try{existing=await api.get(recoveryUrl(key));}
+    catch(error){if(error.status!==404)throw unresolved("Payment status unavailable.",key);}
+    if(existing){
+      if(existing.status==="declined"){clear(key);throw new Error("This card payment was declined. Start a new reviewed checkout.");}
+      if(existing.status!=="pending"){
+        remember(key);
+        if(["sending","review","uncertain"].includes(existing.status)){
+          try{existing=await api.post(recoveryUrl(key),{});}catch(_){throw unresolved("Processor verification unavailable.",key);}
+        }
+        if(existing.status==="declined"){clear(key);throw new Error("The original payment was declined. Start a new reviewed checkout.");}
+        if(!["approved","posted"].includes(existing.status))throw unresolved("Payment status is "+existing.status+".",key);
+        try{
+          const result=await api.post(routes.submit,{checkout:order,token:null,expiry:null});
+          clear(key);return {result};
+        }catch(_){throw unresolved("The existing payment could not be posted.",key);}
+      }
+    }else if(pending()===key){
+      // A lost submit may still be in progress. A missing row is not permission to re-charge.
+      throw unresolved("The previous submission has no verified processor record.",key);
+    }
+    const quote=await api.post(routes.preflight,order);
+    if(!quote.ok||quote.checkout_key!==key||!Number.isSafeInteger(quote.amount_cents)||quote.amount_cents<=0)throw new Error("Invalid payment quote.");
+    return new Promise((resolve,reject)=>{
+      const dialog=document.createElement("dialog");
+      dialog.innerHTML='<h3>CardPointe card payment</h3><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><div class="bar"><button type="button" data-pay disabled>Charge card</button><button type="button" data-close>Cancel</button></div>';
+      document.body.append(dialog);
+      const status=dialog.querySelector('[role="status"]'),pay=dialog.querySelector("[data-pay]"),close=dialog.querySelector("[data-close]");
+      dialog.querySelector("[data-total]").textContent="Total to charge: "+(quote.amount_cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});
+      dialog.querySelector("[data-reference]").textContent="Payment reference: "+key;
+      let token=null,destroy=null,busy=false,done=false,submitted=false;
+      function finish(error,value){
+        if(done)return;
+        done=true;
+        if(destroy)destroy();
+        if(token){token.token="";token.expiry="";token=null;}
+        dialog.close();dialog.remove();
+        if(error)reject(error);else resolve(value);
+      }
+      dialog.addEventListener("cancel",e=>{e.preventDefault();if(!busy)finish(submitted?unresolved("Payment outcome requires verification.",key):null,{cancelled:true});});
+      close.onclick=()=>{if(!busy)finish(submitted?unresolved("Payment outcome requires verification.",key):null,{cancelled:true});};
+      pay.onclick=async()=>{
+        if(busy||!token||submitted)return;
+        try{remember(key);}catch(_){finish(new Error("Payment reference storage unavailable. No charge sent."));return;}
+        busy=true;submitted=true;pay.disabled=true;close.disabled=true;status.textContent="Processing payment. Do not repeat.";
+        const data=token;token=null;
+        try{
+          const result=await api.post(routes.submit,{checkout:order,token:data.token,expiry:data.expiry});
+          clear(key);finish(null,{result});
+        }catch(error){
+          let evidence;
+          try{evidence=await api.get(recoveryUrl(key));}catch(_){}
+          if(evidence?.status==="declined"){clear(key);finish(new Error("Card declined. Start a new reviewed checkout."));}
+          else {status.textContent="Outcome not confirmed. Close and retry this same checkout to verify, never start a second charge.";close.textContent="Close and keep reference";}
+        }finally{data.token="";data.expiry="";busy=false;close.disabled=false;}
+      };
+      try{
+        dialog.showModal();
+        destroy=root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"),config.site,data=>{
+          if(!submitted&&!done){token=data;pay.disabled=false;status.textContent="Card token received. Confirm the total before charging.";}
+        },()=>{status.textContent="Card entry could not be tokenized.";});
+      }catch(error){finish(error);}
+    });
+  }
+  root.POSCardPointeProduction=Object.freeze({checkout});
+})(window);

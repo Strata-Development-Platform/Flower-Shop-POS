@@ -743,7 +743,14 @@ async function renderCollection() {
           for (const input of form.elements) input.disabled = true;
           button.disabled = true;
           try {
-            const result = await jpost(endpoint, {...payment, ...creditApproval, request_key, quote_hash:quote.quote_hash});
+            const body={...payment,...creditApproval,request_key,quote_hash:quote.quote_hash};
+            let result;
+            if(payment.method==="credit_card"&&window.POSCardPointeProduction){
+              const integrated=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
+                preflight:endpoint+"/cardpointe/production/preflight",submit:endpoint+"/cardpointe/production/submit"});
+              if(integrated.cancelled){button.disabled=false;return;}
+              result=integrated.offline?await jpost(endpoint,body):integrated.result;
+            }else result=await jpost(endpoint,body);
             if (!review.isConnected) return;
             showPayment(result);
             loadAccount(customerId);

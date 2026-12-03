@@ -80,6 +80,7 @@ app/statement_email.py
 app/static/app.css
 app/static/app.js
 app/static/backup.js
+app/static/cardpointe-production.js
 app/static/cardpointe-sandbox.js
 app/static/cardpointe-tokenizer.js
 app/static/catalog-barcode.js

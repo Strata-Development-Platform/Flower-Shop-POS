@@ -30,7 +30,8 @@ async function jget(url, signal) {
   const data = await response.json().catch(() => null);
   if (!response.ok || data === null) {
     const message = [data?.error, data?.detail].find(value => typeof value === "string" && value.trim());
-    throw new Error(message || "The POS could not load this data. Try again.");
+    const error=new Error(message || "The POS could not load this data. Try again.");
+    error.status=response.status;throw error;
   }
   return data;
 }
@@ -3506,7 +3507,13 @@ async function saveOrder(printReceipt, sandbox = false) {
       status.textContent = "Sandbox session closed. No order saved.";
       return;
     }
-    const r = await jpost("/api/orders", body);
+    let r;
+    if(body.payment?.method==="credit_card" && window.POSCardPointeProduction){
+      const payment=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
+        preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit"});
+      if(payment.cancelled){status.textContent="Card payment cancelled. No charge submitted.";return;}
+      r=payment.offline?await jpost("/api/orders",body):payment.result;
+    }else r=await jpost("/api/orders",body);
     if (!r.ok) throw new Error("Sign in again to save orders.");
     if (typeof retailWireOutSaved === "function") retailWireOutSaved(r);
     toast(r.wire_out_queued ? `${body.charge_to_house_account ? 'Charged to House Account' : 'Paid'} · Order ${r.increment_id} queued to send through FSN`
@@ -3538,7 +3545,7 @@ async function saveOrder(printReceipt, sandbox = false) {
     }
   } finally {
     savingOrder = false;
-    if (sandbox && status.isConnected) taxPreview();
+    if (status.isConnected) taxPreview();
   }
 }
 let cust = null;
