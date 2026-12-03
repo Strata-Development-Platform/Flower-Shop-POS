@@ -36,7 +36,22 @@
           } catch (_) { status.textContent = "Inquiry failed. Do not retry the charge."; }
           finally { inspect.disabled = false; }
         };
-        line.append(label, inspect); content.append(line);
+        line.append(label, inspect);
+        if (["uncertain","review"].includes(row.status)) {
+          const recover=document.createElement("button");
+          recover.type="button";recover.textContent="Reconcile";
+          recover.onclick=async()=>{
+            recover.disabled=true;
+            try {
+              const result=await api.post(endpoint+"/"+encodeURIComponent(row.id)+"/reconcile",{});
+              await refresh();
+              status.textContent="Verified status: "+result.status+". No payment resent or order saved.";
+            } catch(e){status.textContent=e.message;}
+            finally {recover.disabled=false;}
+          };
+          line.append(recover);
+        }
+        content.append(line);
       }
       status.textContent = config.submit_enabled ? "Sandbox submission enabled." : "Sandbox inquiry only.";
     }
