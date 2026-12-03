@@ -1,0 +1,78 @@
+"""Encrypted, staff-scoped checkout drafts with explicit card fields rejected."""
+import base64
+import hashlib
+import hmac
+import json
+import re
+from cryptography.fernet import Fernet, InvalidToken
+
+SCHEMA="""CREATE TABLE IF NOT EXISTS gateway_recovery_drafts (
+    checkout_key TEXT PRIMARY KEY, actor TEXT NOT NULL, location_id INTEGER NOT NULL,
+    register_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('order','register','collection')),
+    digest TEXT NOT NULL, ciphertext BLOB NOT NULL, created_at TEXT NOT NULL
+)"""
+FORBIDDEN={'token','card_token','cardpointe_token','card_number','cardnumber','pan','cvv','cvc',
+           'expiry','password','authorization','admin_password','track','trackdata','track_data'}
+
+def cipher(secret):
+    if not isinstance(secret,bytes) or len(secret)<16:
+        raise ValueError('Recovery encryption key unavailable.')
+    key=hmac.new(secret,b'flowershop-pos/cardpointe/recovery/v1',hashlib.sha256).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+def validate_payload(value):
+    if isinstance(value,dict):
+        for key,child in value.items():
+            if not isinstance(key,str) or key.lower() in FORBIDDEN or (key.lower()=='raw' and child not in (None,'')):
+                raise ValueError('Payment credentials are not allowed in recovery drafts.')
+            validate_payload(child)
+    elif isinstance(value,list):
+        for child in value: validate_payload(child)
+    elif value is not None and not isinstance(value,(str,int,float,bool)):
+        raise ValueError('Invalid recovery draft.')
+
+def identity(key,actor,location,register,kind):
+    if not isinstance(key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}',key):
+        raise ValueError('Invalid checkout reference.')
+    if not isinstance(actor,str) or not actor or len(actor)>128 or type(location) is not int or location<1 or type(register) is not int or register<1:
+        raise ValueError('Invalid recovery identity.')
+    if kind not in ('order','register','collection'):
+        raise ValueError('Invalid recovery type.')
+
+def put(db,secret,*,key,actor,location,register,kind,body,created_at):
+    identity(key,actor,location,register,kind)
+    if not isinstance(body,dict) or body.get('request_key')!=key:
+        raise ValueError('Recovery checkout reference mismatch.')
+    validate_payload(body)
+    encoded=json.dumps(body,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    if len(encoded)>128*1024:
+        raise ValueError('Recovery draft is too large.')
+    digest=hashlib.sha256(encoded).hexdigest()
+    previous=db.execute('SELECT actor,location_id,register_id,kind,digest FROM gateway_recovery_drafts WHERE checkout_key=?',(key,)).fetchone()
+    if previous:
+        if tuple(previous)!=(actor,location,register,kind,digest):
+            raise ValueError('Recovery draft does not match the original checkout.')
+        return
+    envelope=json.dumps({'key':key,'actor':actor,'location':location,'register':register,'kind':kind,'body':body},
+                        sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+    db.execute('INSERT INTO gateway_recovery_drafts VALUES(?,?,?,?,?,?,?,?)',
+               (key,actor,location,register,kind,digest,cipher(secret).encrypt(envelope),created_at))
+
+def get(db,secret,*,key,actor,location,register):
+    if not isinstance(key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}',key):
+        raise LookupError('Recovery draft not found.')
+    row=db.execute('SELECT actor,location_id,register_id,kind,digest,ciphertext FROM gateway_recovery_drafts WHERE checkout_key=?',(key,)).fetchone()
+    if not row or tuple(row[:3])!=(actor,location,register):
+        raise LookupError('Recovery draft not found.')
+    identity(key,actor,location,register,row[3])
+    try:
+        envelope=json.loads(cipher(secret).decrypt(row[5]))
+        if (envelope['key'],envelope['actor'],envelope['location'],envelope['register'],envelope['kind'])!=(key,actor,location,register,row[3]):
+            raise ValueError('Recovery draft identity changed.')
+        body=envelope['body'];validate_payload(body)
+        encoded=json.dumps(body,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+        if not hmac.compare_digest(hashlib.sha256(encoded).hexdigest(),row[4]):
+            raise ValueError('Recovery draft integrity failed.')
+        return {'kind':row[3],'body':body}
+    except (InvalidToken,KeyError,TypeError,json.JSONDecodeError):
+        raise ValueError('Recovery draft cannot be verified.') from None
