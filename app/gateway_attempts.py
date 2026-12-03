@@ -140,8 +140,10 @@ def reserve_uat(db, *, checkout_key, merchant, amount_cents, actor, context_hash
             or type(amount_cents) is not int or not 0 < amount_cents <= 999999999):
         raise ValueError("Invalid sandbox checkout.")
     with transaction(db):
-        if db.execute("SELECT 1 FROM checkout_requests WHERE request_key=?", (checkout_key,)).fetchone():
-            raise ValueError("Checkout is already completed.")
+        for table in ("checkout_requests","account_collection_requests"):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+                if db.execute(f"SELECT 1 FROM {table} WHERE request_key=?",(checkout_key,)).fetchone():
+                    raise ValueError("Checkout is already completed.")
         existing = db.execute("""SELECT id FROM gateway_payment_attempts WHERE checkout_key=?
             ORDER BY created_at DESC LIMIT 1""", (checkout_key,)).fetchone()
         if existing:

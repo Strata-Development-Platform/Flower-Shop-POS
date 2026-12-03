@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding
+    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_refunds
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -86,7 +86,8 @@ else:
     import payment_types
     import gateway_checkout, gateway_attempts, cardpointe_execution
     import cardpointe_settings
-    import cardpointe_terminal_config, cardpointe_terminal
+    import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
+    import cardpointe_activation, gateway_funding, gateway_production, gateway_refunds
     import cardpointe
     import print_contacts
     import proposal_contracts
@@ -2298,6 +2299,89 @@ async def cardpointe_sandbox_reversal(request: Request,attempt_id: str,operation
     if request.headers.get("origin")!=str(request.base_url).rstrip("/"):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
     return await run_in_threadpool(sandbox_reverse,attempt_id,str(staff.CURRENT.get().id),operation)
+
+
+def production_payment_guard(request,permission):
+    u=staff.CURRENT.get()
+    if DEMO_MODE or not cardpointe_production_enabled():
+        return JSONResponse({"error":"Production payments are disabled."},403)
+    if not u or not u.allows(permission) or not u.location or not u.register:
+        return JSONResponse({"error":"An authorized collecting register is required."},403)
+    if request.url.scheme!="https" or (request.method=="POST" and request.headers.get("origin")!=str(request.base_url).rstrip("/")):
+        return JSONResponse({"error":"Same-origin HTTPS request required."},403)
+
+
+def production_payment_payload(payload):
+    if set(payload)!={"checkout","token","expiry"} or not isinstance(payload["checkout"],dict):
+        raise ValueError("Send a reviewed checkout and hosted payment token.")
+    token,expiry=payload["token"],payload["expiry"]
+    if token is None and expiry is None:
+        return payload["checkout"],None,None
+    if not isinstance(token,str) or not re.fullmatch(r"9[0-9]{15}",token) or not isinstance(expiry,str) or not re.fullmatch(r"(0[1-9]|1[0-2])[0-9]{2}",expiry):
+        raise ValueError("Expected hosted card token and expiration.")
+    return payload["checkout"],token,expiry
+
+
+def production_gateway():
+    credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,"production")
+    if not credentials or credentials["site"].lower().endswith("-uat"):
+        raise ValueError("Production gateway unavailable.")
+    return cardpointe.CardPointe(**credentials)
+
+
+async def production_order_submit(request,body,token,expiry,**options):
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            if denied:=production_payment_guard(request,"sell"):
+                return denied
+            return await gateway_production.complete_order(sys.modules[__name__],request,body,
+                gateway=production_gateway(),actor=str(staff.CURRENT.get().id),token=token,expiry=expiry,**options)
+    except (ValueError,OSError):
+        return JSONResponse({"error":"Payment service busy or unavailable. Keep the original checkout reference."},409)
+
+
+def production_collection_submit(customer_id,body,u,token,expiry):
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            return gateway_production.complete_collection(sys.modules[__name__],production_gateway(),customer_id,body,u,
+                preflight=gateway_account_preflight,post_collection=gateway_account_post,token=token,expiry=expiry)
+    except (ValueError,OSError):
+        return JSONResponse({"error":"Payment service busy or unavailable. Keep the original collection reference."},409)
+
+
+@app.get("/api/cardpointe/production/context")
+async def production_payment_context(request: Request):
+    if denied:=await guard(request):
+        return denied
+    u=staff.CURRENT.get()
+    if not u or not (u.allows("sell") or u.allows("collect")):
+        return JSONResponse({"error":"Payment permission required."},403)
+    enabled=not DEMO_MODE and request.url.scheme=="https" and bool(u.location and u.register) and cardpointe_production_enabled()
+    state=cardpointe_activation_status() if enabled else {}
+    return JSONResponse({"enabled":enabled,"site":state.get("site",""),"allow_external":state.get("allow_external",True)},
+        headers={"Cache-Control":"no-store"})
+
+
+@app.post("/api/orders/cardpointe/production/preflight")
+async def production_order_preflight(request: Request):
+    if denied:=await guard(request):
+        return denied
+    if denied:=production_payment_guard(request,"sell"):
+        return denied
+    return await create_order_body(request,await json_object(request,STANDARD_JSON_LIMIT),gateway_preflight=True)
+
+
+@app.post("/api/orders/cardpointe/production/submit")
+async def production_order_payment(request: Request):
+    if denied:=await guard(request):
+        return denied
+    if denied:=production_payment_guard(request,"sell"):
+        return denied
+    try:
+        body,token,expiry=production_payment_payload(await json_object(request,STANDARD_JSON_LIMIT))
+    except ValueError as exc:
+        return JSONResponse({"error":str(exc)},400)
+    return await production_order_submit(request,body,token,expiry)
 
 
 @app.post("/api/orders/cardpointe/preflight")

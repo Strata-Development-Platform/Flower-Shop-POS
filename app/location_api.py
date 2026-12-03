@@ -1007,6 +1007,25 @@ def register_collections(app, pos, data, user, audit):
         except (ValueError, LookupError, pos.DecimalException) as exc:
             return error(str(exc))
 
+    @app.post("/api/collections/accounts/{customer_id}/cardpointe/production/preflight")
+    async def production_collection_preflight(customer_id: str,request: Request):
+        if denied:=await pos.guard(request): return denied
+        if denied:=pos.production_payment_guard(request,"collect"): return denied
+        try:
+            return await run_in_threadpool(collection_sandbox_preflight,customer_id,await data(request),user())
+        except (ValueError,pos.DecimalException) as exc:
+            return error(str(exc))
+
+    @app.post("/api/collections/accounts/{customer_id}/cardpointe/production/submit")
+    async def production_collection_payment(customer_id: str,request: Request):
+        if denied:=await pos.guard(request): return denied
+        if denied:=pos.production_payment_guard(request,"collect"): return denied
+        try:
+            body,token,expiry=pos.production_payment_payload(await data(request))
+            return await run_in_threadpool(pos.production_collection_submit,customer_id,body,user(),token,expiry)
+        except (ValueError,pos.DecimalException) as exc:
+            return error(str(exc))
+
     # Private adapters for the qualified production orchestration service.
     pos.gateway_account_preflight=collection_sandbox_preflight
     pos.gateway_account_post=collect_account_body

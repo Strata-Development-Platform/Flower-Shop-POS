@@ -244,3 +244,29 @@ def install(pos):
         if isinstance(preflight,Response): return preflight
         user=staff.CURRENT.get()
         return await run_in_threadpool(pos.cardpointe_terminal_uat_submit,preflight,str(user.id),user.register)
+
+
+    @pos.app.post('/api/register/cardpointe/production/preflight')
+    async def production_retail_preflight(request: Request):
+        if denied:=await pos.guard(request): return denied
+        if denied:=pos.production_payment_guard(request,"sell"): return denied
+        prepared=checkout_input(await json_object(request,128*1024),sandbox=True)
+        if isinstance(prepared,Response): return prepared
+        body,method,pickup,taken=prepared
+        return await pos.create_order_body(request,body,retail_checkout=True,retail_pickup=pickup,
+            retail_taken=taken,gateway_preflight=True)
+
+    @pos.app.post('/api/register/cardpointe/production/submit')
+    async def production_retail_payment(request: Request):
+        if denied:=await pos.guard(request): return denied
+        if denied:=pos.production_payment_guard(request,"sell"): return denied
+        try:
+            raw,token,expiry=pos.production_payment_payload(await json_object(request,128*1024))
+        except ValueError as exc: return fail(str(exc))
+        prepared=checkout_input(raw,sandbox=True)
+        if isinstance(prepared,Response): return prepared
+        body,method,pickup,taken=prepared
+        result=await pos.production_order_submit(request,body,token,expiry,retail_checkout=True,
+            retail_pickup=pickup,retail_taken=taken)
+        if isinstance(result,Response): return result
+        return {**result,'change':'0.00','receipt_url':f'/print/{result["entity_id"]}/receipt'}
