@@ -2027,7 +2027,8 @@ def _cardpointe_uat_submit(preflight, token, expiry, actor):
                 actor=actor, context_hash=preflight["context_hash"])
             if row["status"] == "pending":
                 row = cardpointe_execution.execute(db, gateway, row["id"], token=token,
-                                                   expiry=expiry, environment="uat")
+                                                   expiry=expiry, environment="uat",
+                                                   receipt_preview=os.environ.get("POS_CARDPOINTE_UAT_RECEIPT_PREVIEW")=="1")
     except (ValueError, LookupError, OSError, sqlite3.Error):
         return JSONResponse({"error": "Sandbox payment could not be confirmed. Do not submit another charge; review the checkout reference."}, 409)
     return JSONResponse({"id": row["id"], "status": row["status"],
@@ -2174,6 +2175,34 @@ async def cardpointe_sandbox_inspect(request: Request, attempt_id: str):
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
         return JSONResponse({"error": "Same-origin HTTPS request required."}, 403)
     return await run_in_threadpool(sandbox_inspect, attempt_id, str(staff.CURRENT.get().id))
+
+
+def sandbox_receipt_preview(attempt_id,actor):
+    try:
+        with closing(get_db()) as db:
+            row=gateway_attempts.get(db,attempt_id)
+        if row["actor"]!=actor or row["environment"]!="uat":
+            raise LookupError
+        credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,"uat")
+        if not credentials or not credentials["site"].lower().endswith("-uat"):
+            raise ValueError
+        evidence=cardpointe_execution.inspect_test_receipt(cardpointe.CardPointe(**credentials),row,environment="uat")
+        return JSONResponse({"id":row["id"],"sandbox":True,"preview":evidence},
+                            headers={"Cache-Control":"no-store"})
+    except LookupError:
+        return JSONResponse({"error":"Sandbox attempt not found."},404)
+    except (ValueError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
+        return JSONResponse({"error":"Sandbox receipt evidence could not be verified. No payment was sent."},409,
+                            headers={"Cache-Control":"no-store"})
+
+
+@app.post("/api/settings/cardpointe/sandbox/{attempt_id}/receipt-preview")
+async def cardpointe_sandbox_receipt_preview(request: Request,attempt_id: str):
+    if denied:=await guard(request): return denied
+    if denied:=sandbox_admin(request): return denied
+    if request.headers.get("origin")!=str(request.base_url).rstrip("/"):
+        return JSONResponse({"error":"Same-origin HTTPS request required."},403)
+    return await run_in_threadpool(sandbox_receipt_preview,attempt_id,str(staff.CURRENT.get().id))
 
 
 def sandbox_reconcile(attempt_id, actor):

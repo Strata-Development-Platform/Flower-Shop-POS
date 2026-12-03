@@ -37,6 +37,26 @@
           finally { inspect.disabled = false; }
         };
         line.append(label, inspect);
+        if(row.status==="approved"){
+          const receipt=document.createElement("button");receipt.type="button";receipt.textContent="Review test receipt data";
+          receipt.onclick=async()=>{
+            receipt.disabled=true;
+            try{
+              const result=await api.post(endpoint+"/"+encodeURIComponent(row.id)+"/receipt-preview",{});
+              const data=result.preview;
+              status.textContent="Sandbox only · $"+(data.amount_cents/100).toFixed(2)+
+                " · Retrieval reference "+data.retrieval_reference+
+                " · Auth "+(data.authorization_code||"not returned")+
+                " · AVS "+(data.avs_code||"not returned")+
+                " · CVV result "+(data.cvv_code||"not returned")+
+                " · Receipt data "+(data.receipt_data_present?"available":"not returned")+
+                " · EMV data "+(data.emv_data_present?"available":"not returned")+
+                ". Preview only; not a complete or qualified receipt.";
+            }catch(_){status.textContent="Test receipt evidence could not be verified. No payment sent.";}
+            finally{receipt.disabled=false;}
+          };
+          line.append(receipt);
+        }
         if (["uncertain","review"].includes(row.status)) {
           const recover=document.createElement("button");
           recover.type="button";recover.textContent="Reconcile";

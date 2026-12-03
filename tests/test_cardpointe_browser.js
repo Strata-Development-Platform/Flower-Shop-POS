@@ -138,6 +138,27 @@ test('storefront keeps the payment reference if the order confirmation is missin
   assert.equal(result.saved.submitted,true);
 });
 
+test('sandbox receipt preview only displays validated test fields', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-sandbox.js'});
+  await page.evaluate(async()=>{
+    window.calls=[];
+    const api={get:async()=>({site:'example-uat',submit_enabled:false,attempts:[
+      {id:'a'.repeat(32),amount_cents:1000,status:'approved'}]}),
+      post:async(url,body)=>{calls.push({url,body});return {preview:{
+        amount_cents:1000,retrieval_reference:'123456789012',authorization_code:'A12345',
+        avs_code:'Y',cvv_code:'M',receipt_data_present:true,emv_data_present:false}};}};
+    await POSCardPointeSandbox.bind(document.querySelector('#mount'),api);
+  });
+  await page.getByRole('button',{name:'Review test receipt data'}).click();
+  const status=await page.locator('[role="status"]').textContent();
+  assert.match(status,/Sandbox only/);assert.match(status,/AVS Y/);
+  assert.match(status,/not a complete or qualified receipt/);
+  const calls=await page.evaluate(()=>window.calls);
+  assert.equal(calls.length,1);assert.match(calls[0].url,/receipt-preview$/);
+  assert.deepEqual(calls[0].body,{});
+});
+
 test('retention cleanup requires a reviewed count and explicit confirmation', options, async t => {
   const page=await browserPage(t);
   const source=fs.readFileSync('app/static/app.js','utf8');

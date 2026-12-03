@@ -17,6 +17,7 @@
 4. Discover terminals and assign each device to one active POS register. Use Test saved terminal to establish and release a session without a charge.
 5. Use only Fiserv test cards. Review the exact server-calculated amount before submitting. If the outcome is unknown, retain the original checkout reference and use the sandbox transaction list. Do not send a new payment to resolve a lost response.
 6. Test full reversals using the sandbox reversal action. Uncertain results must be verified, not resubmitted.
+7. For hosted test payments only, set `POS_CARDPOINTE_UAT_RECEIPT_PREVIEW=1` to request Fiserv's receipt data on new UAT authorizations. For an approved UAT attempt, use Review test receipt data to inquire once and show only validated authorization, AVS/CVV response codes, the retrieval reference, and whether receipt or EMV data is present. The preview does not expose or store raw receipt data, card numbers, security codes, tokens, cardholder names or EMV fields. It is not a complete receipt or a fraud decision; qualify actual processor and card-brand responses with Fiserv. The UAT flag does not affect production authorizations or terminal settings.
 
 ## Accounting and backup behavior
 

@@ -48,7 +48,94 @@ class RecoveryTests(unittest.TestCase):
         self.gateway.inquire_order.return_value=[{**self.evidence,"setlstat":"Accepted"}]
         self.assertEqual(execution.reconcile(self.db,self.gateway,self.key,environment="uat")["status"],"approved")
 
+    def test_sandbox_receipt_preview_is_read_only_and_rejects_sensitive_fields(self):
+        import json
+        attempts.record(self.db,self.key,status="approved",retrieval_ref="123456789012")
+        row=attempts.get(self.db,self.key)
+        self.gateway.base="https://example-uat.cardconnect.com/cardconnect/rest/"
+        self.gateway.inquire.return_value={**self.evidence,"authcode":"A12345","avsresp":"Y","cvvresp":"M",
+            "receiptData":{"nameOnCard":"Synthetic Customer","card":"4111111111111111"},
+            "account":"4111111111111111","token":"9000000000000000","emvTagData":"sensitive"}
+        result=execution.inspect_test_receipt(self.gateway,row,environment="uat")
+        self.assertEqual(result["authorization_code"],"A12345")
+        self.assertEqual(result["avs_code"],"Y");self.assertEqual(result["cvv_code"],"M")
+        self.assertTrue(result["receipt_data_present"]);self.assertTrue(result["emv_data_present"])
+        encoded=json.dumps(result)
+        for value in ("Synthetic Customer","4111111111111111","9000000000000000","sensitive"):
+            self.assertNotIn(value,encoded)
+        self.assertEqual(attempts.get(self.db,self.key),row)
+        self.gateway.authorize.assert_not_called()
+        self.gateway.inquire.return_value.update(authcode="4111111111111111",avsresp="<script>",cvvresp="123")
+        result=execution.inspect_test_receipt(self.gateway,row,environment="uat")
+        self.assertIsNone(result["authorization_code"]);self.assertIsNone(result["avs_code"]);self.assertIsNone(result["cvv_code"])
+        self.gateway.inquire.return_value.update(receiptData="unexpected",emvTagData={"unexpected":True})
+        result=execution.inspect_test_receipt(self.gateway,row,environment="uat")
+        self.assertFalse(result["receipt_data_present"]);self.assertFalse(result["emv_data_present"])
+
+    def test_receipt_preview_rejects_production_and_unmatched_evidence(self):
+        attempts.record(self.db,self.key,status="approved",retrieval_ref="123456789012")
+        row=attempts.get(self.db,self.key)
+        self.gateway.base="https://example-uat.cardconnect.com/cardconnect/rest/"
+        self.gateway.inquire.return_value={**self.evidence,"amount":"9.00"}
+        with self.assertRaises(ValueError):execution.inspect_test_receipt(self.gateway,row,environment="uat")
+        self.gateway.inquire.reset_mock()
+        self.gateway.base="https://example.cardconnect.com/cardconnect/rest/"
+        with self.assertRaises(ValueError):execution.inspect_test_receipt(self.gateway,row,environment="uat")
+        self.gateway.inquire.assert_not_called()
+
+    def test_receipt_request_is_opt_in_and_restricted_to_sandbox(self):
+        row=attempts.prepare(self.db,checkout_key="another-checkout",provider="cardpointe",merchant="123",
+            environment="uat",amount_cents=1000,actor="1",context_hash="b"*64)
+        self.gateway.base="https://example.cardconnect.com/cardconnect/rest/"
+        with self.assertRaises(ValueError):
+            execution.execute(self.db,self.gateway,row["id"],token="9000000000000000",
+                              expiry="0129",environment="uat",receipt_preview=True)
+        self.assertEqual(attempts.get(self.db,row["id"])["status"],"pending")
+        self.gateway.base="https://example-uat.cardconnect.com/cardconnect/rest/"
+        self.gateway.authorize.return_value={"merchid":"123","retref":"123456789012"}
+        self.gateway.inquire.return_value={**self.evidence,"orderid":row["id"]}
+        result=execution.execute(self.db,self.gateway,row["id"],token="9000000000000000",
+                                 expiry="0129",environment="uat",receipt_preview=True)
+        self.assertEqual(result["status"],"approved")
+        self.assertIs(self.gateway.authorize.call_args.kwargs["receipt"],True)
+
 class StaffRecoveryContextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_sandbox_receipt_preview_requires_admin_and_same_origin(self):
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from fastapi.responses import JSONResponse
+        from app import main
+        request=SimpleNamespace(headers={},base_url='https://pos.test/')
+        with patch.object(main,'guard',new=AsyncMock(return_value=None)), \
+             patch.object(main,'sandbox_admin',return_value=JSONResponse({'error':'admin'},403)):
+            self.assertEqual((await main.cardpointe_sandbox_receipt_preview(request,'id')).status_code,403)
+        with patch.object(main,'guard',new=AsyncMock(return_value=None)), \
+             patch.object(main,'sandbox_admin',return_value=None):
+            self.assertEqual((await main.cardpointe_sandbox_receipt_preview(request,'id')).status_code,403)
+
+    async def test_sandbox_receipt_preview_is_limited_to_original_operator(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from app import main
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/'pos.db'
+            with sqlite3.connect(path) as db:
+                attempts.initialize(db);db.commit()
+                row=attempts.prepare(db,checkout_key='sandbox-checkout',provider='cardpointe',
+                    merchant='123',environment='uat',amount_cents=1000,actor='1',context_hash='a'*64)
+                attempts.claim(db,row['id']);attempts.record(db,row['id'],status='approved',retrieval_ref='123456789012')
+            gateway=Mock(merchant_id='123',base='https://example-uat.cardconnect.com/cardconnect/rest/')
+            gateway.inquire.return_value={'merchid':'123','orderid':row['id'],'retref':'123456789012',
+                'respstat':'A','respcode':'000','setlstat':'Queued for Capture','amount':'10.00'}
+            with patch.object(main,'get_db',side_effect=lambda:sqlite3.connect(path)), \
+                 patch.object(main.cardpointe_settings,'read',return_value={'site':'example-uat'}), \
+                 patch.object(main.cardpointe,'CardPointe',return_value=gateway):
+                self.assertEqual(main.sandbox_receipt_preview(row['id'],'2').status_code,404)
+                gateway.inquire.assert_not_called()
+                response=main.sandbox_receipt_preview(row['id'],'1')
+                self.assertEqual(response.status_code,200)
+                self.assertEqual(response.headers['cache-control'],'no-store')
     async def test_order_and_retail_pass_scoped_draft_hooks(self):
         from contextlib import nullcontext
         from types import SimpleNamespace

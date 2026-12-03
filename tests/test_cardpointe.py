@@ -13,6 +13,10 @@ class CardPointeTests(unittest.TestCase):
             "account": "9000000000000000", "amount": "12.34",
             "orderid": "attempt-1", "capture": "Y"})
 
+    def test_optional_sandbox_receipt_request_uses_documented_flag(self):
+        self.gateway.authorize(token="9000000000000000",cents=1234,order_id="attempt-1",receipt=True)
+        self.assertEqual(self.gateway._request.call_args.args[1]["receipt"],"y")
+
     def test_reject_pan(self):
         with self.assertRaises(ValueError):
             self.gateway.authorize(token="4111111111111111", cents=100, order_id="attempt-1")
