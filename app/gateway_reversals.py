@@ -35,7 +35,7 @@ def select_operation(evidence,row):
     state=str(evidence.get("setlstat","")).casefold()
     if state in ("authorized","queued for capture") and evidence.get("voidable")=="Y":
         return "void"
-    if state=="settled" and evidence.get("refundable")=="Y":
+    if state=="accepted" and evidence.get("refundable")=="Y":
         return "refund"
     raise ValueError("Processor does not currently confirm a supported full reversal.")
 
@@ -46,7 +46,7 @@ def verified_refund(evidence, original, reversal):
     if (not ref or ref==original["retrieval_ref"] or evidence.get("merchid")!=original["merchant"]
             or evidence.get("orderid",evidence.get("orderId"))!=reversal["id"]
             or evidence.get("respstat")!="A" or evidence.get("timeoutresp")
-            or str(evidence.get("setlstat","")).casefold() not in ("queued for capture","settled")):
+            or str(evidence.get("setlstat","")).casefold() not in ("queued for capture","accepted")):
         return None
     try:
         amount=Decimal(str(evidence.get("amount")))
