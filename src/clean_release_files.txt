@@ -165,6 +165,7 @@ app/timeclock_sheet.py
 app/vendor_billing.py
 app/wire_ledger.py
 app/wire_out.py
+docs/cardpointe-integration.md
 docs/clean-install.md
 docs/features.md
 docs/fsn-capabilities.md
