@@ -118,7 +118,7 @@ def complete_collection(pos,gateway,customer_id,body,user,*,preflight,post_colle
             if isinstance(checked,Response):
                 return checked
             with closing(pos.get_rw()) as db:
-                row=reserve_and_authorize(db,gateway,checked,actor=str(user.id),token=token,expiry=expiry)
+                row=reserve_and_authorize(db,gateway,checked,actor=str(user.id),token=token,expiry=expiry,terminal=terminal,hsn=hsn)
         if row["status"] not in ("approved","posted"):
             return JSONResponse({"error":"Payment is not verified for collection posting.",
                 "attempt_id":row["id"],"payment_status":row["status"],"collection_saved":False},

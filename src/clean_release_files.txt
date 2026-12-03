@@ -30,6 +30,7 @@ app/fsn_reference.py
 app/fsn_workspace.py
 app/gateway_attempts.py
 app/gateway_checkout.py
+app/gateway_collection_refunds.py
 app/gateway_funding.py
 app/gateway_production.py
 app/gateway_refunds.py

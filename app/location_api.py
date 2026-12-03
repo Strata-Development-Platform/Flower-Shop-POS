@@ -1181,6 +1181,8 @@ def register_collections(app, pos, data, user, audit):
                                           (collection_id,eid,u.location)).fetchone()
                     if not payment:
                         return error("Choose a collection at this location.", 404)
+                    if gateway_checkout.linked_payment(con,payment["payment_id"]):
+                        return error("Use the administrator verified processor refund on the original order.",409)
                     refunded, refunded_fee, refunded_tax = con.execute("""SELECT coalesce(sum(cents),0),
                         coalesce(sum(fee_cents),0),coalesce(sum(fee_tax_cents),0) FROM invoice_adjustments WHERE collection_id=?""",
                         (collection_id,)).fetchone()
