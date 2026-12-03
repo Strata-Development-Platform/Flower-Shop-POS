@@ -2102,6 +2102,36 @@ async def cardpointe_sandbox_inspect(request: Request, attempt_id: str):
     return await run_in_threadpool(sandbox_inspect, attempt_id, str(staff.CURRENT.get().id))
 
 
+def sandbox_reconcile(attempt_id, actor):
+    try:
+        with closing(get_rw()) as db:
+            row=gateway_attempts.get(db,attempt_id)
+            if row["actor"] != actor or row["environment"] != "uat":
+                raise LookupError
+            credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,"uat")
+            if not credentials or not credentials["site"].lower().endswith("-uat"):
+                raise ValueError
+            resolved=cardpointe_execution.reconcile(db,cardpointe.CardPointe(**credentials),
+                attempt_id,environment="uat")
+        return JSONResponse({"id":row["id"],"status":resolved["status"],
+            "changed":row["status"]!=resolved["status"],"order_saved":False},headers={"Cache-Control":"no-store"})
+    except LookupError:
+        return JSONResponse({"error":"Sandbox attempt not found."},404)
+    except (ValueError,OSError,sqlite3.Error):
+        return JSONResponse({"error":"Attempt could not be reconciled. Do not resend payment."},409)
+
+
+@app.post("/api/settings/cardpointe/sandbox/{attempt_id}/reconcile")
+async def cardpointe_sandbox_reconcile(request: Request, attempt_id: str):
+    if denied := await guard(request):
+        return denied
+    if denied := sandbox_admin(request):
+        return denied
+    if request.headers.get("origin") != str(request.base_url).rstrip("/"):
+        return JSONResponse({"error":"Same-origin HTTPS request required."},403)
+    return await run_in_threadpool(sandbox_reconcile,attempt_id,str(staff.CURRENT.get().id))
+
+
 @app.post("/api/orders/cardpointe/preflight")
 async def cardpointe_order_preflight(request: Request):
     if denied := await guard(request):
