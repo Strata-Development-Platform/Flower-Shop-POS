@@ -1,0 +1,88 @@
+/* Public storefront: server-priced pickup checkout. No card data stored. */
+(function(root){
+  "use strict";
+  const storageKey="flower-shop-payment-reference";
+  async function call(endpoint,body){
+    const response=await fetch("/checkout/payment/"+endpoint,body===undefined?{}:{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const result=await response.json();
+    if(!response.ok){const error=new Error(result.error||"Online payment unavailable.");error.status=response.status;throw error;}
+    return result;
+  }
+  function getPending(){
+    const data=JSON.parse(sessionStorage.getItem(storageKey)||"null");
+    if(data===null)return null;
+    if(!data||typeof data.request_key!=="string"||typeof data.secret!=="string")throw new Error("Original payment reference is unavailable.");
+    return data;
+  }
+  function save(data){sessionStorage.setItem(storageKey,JSON.stringify(data));}
+  function clear(){sessionStorage.removeItem(storageKey);}
+  async function context(){return call("context");}
+  function money(cents){return (cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});}
+  async function recover(){
+    const saved=getPending();
+    if(!saved)return null;
+    const evidence=await call("status",{request_key:saved.request_key,secret:saved.secret});
+    if(evidence.status==="posted"){clear();return {reference:saved.request_key.slice(0,12).toUpperCase()};}
+    if(evidence.status==="declined"||evidence.status==="expired"&&!saved.submitted){clear();return {released:true};}
+    if(saved.submitted){
+      const result=await call("submit",{request_key:saved.request_key,secret:saved.secret,token:null,expiry:null});
+      if(result.status!=="posted")throw new Error("Payment is not yet verified.");
+      clear();return result;
+    }
+    if(evidence.status==="ready"){clear();return {released:true};}
+    throw new Error("The original payment requires review. Contact the shop with reference "+saved.request_key+".");
+  }
+  async function pay(order,config){
+    if(getPending())throw new Error("Recover the original payment before starting another.");
+    const quote=await call("quote",order);
+    if(!Number.isSafeInteger(quote.amount_cents)||quote.amount_cents<=0)throw new Error("Invalid payment quote.");
+    const saved={request_key:quote.request_key,secret:quote.secret,submitted:false};
+    save(saved);
+    return new Promise((resolve,reject)=>{
+      const dialog=document.createElement("dialog");
+      dialog.innerHTML='<h2>Review pickup payment</h2><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><button type="button" data-pay disabled>Pay now</button> <button type="button" data-close>Cancel</button>';
+      document.body.append(dialog);
+      dialog.querySelector("[data-total]").textContent="Subtotal "+money(quote.subtotal_cents)+" + tax "+money(quote.tax_cents)+" = "+money(quote.amount_cents);
+      dialog.querySelector("[data-reference]").textContent="Payment reference: "+saved.request_key;
+      const status=dialog.querySelector('[role="status"]'),button=dialog.querySelector("[data-pay]"),close=dialog.querySelector("[data-close]");
+      let token=null,destroy=null,busy=false,done=false;
+      function finish(error,result){
+        if(done)return;done=true;if(destroy)destroy();
+        if(token){token.token="";token.expiry="";token=null;}
+        dialog.close();dialog.remove();if(error)reject(error);else resolve(result);
+      }
+      function dismiss(){
+        if(busy)return;
+        if(saved.submitted){finish(new Error("Payment not confirmed. Check your original payment reference "+saved.request_key+"."));}
+        else {clear();finish(null,{cancelled:true});}
+      }
+      close.onclick=dismiss;
+      dialog.addEventListener("cancel",e=>{e.preventDefault();dismiss();});
+      button.onclick=async()=>{
+        if(!token||busy||saved.submitted)return;
+        saved.submitted=true;
+        try{save(saved);}catch(_){saved.submitted=false;finish(new Error("Payment reference unavailable; no charge sent."));return;}
+        busy=true;button.disabled=true;close.disabled=true;
+        status.textContent="Processing. Do not submit again.";
+        const data=token;token=null;
+        if(destroy){destroy();destroy=null;}
+        try{
+          const result=await call("submit",{request_key:saved.request_key,secret:saved.secret,token:data.token,expiry:data.expiry});
+          if(result.status!=="posted")throw new Error("Payment not confirmed.");
+          clear();finish(null,result);
+        }catch(_){
+          status.textContent="The outcome needs verification. Close and check the original payment; do not send another order or charge.";
+          close.textContent="Close and keep payment reference";
+        }finally{data.token="";data.expiry="";busy=false;close.disabled=false;}
+      };
+      try{
+        dialog.showModal();
+        destroy=root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"),config.site,value=>{
+          if(!done&&!saved.submitted){token=value;button.disabled=false;status.textContent="Confirm the total before paying.";}
+        },()=>{status.textContent="Card entry incomplete.";});
+      }catch(error){clear();finish(error);}
+    });
+  }
+  root.POSStorefrontPayment=Object.freeze({context,pay,recover,getPending});
+})(window);

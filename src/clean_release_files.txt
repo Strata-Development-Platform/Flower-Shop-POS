@@ -135,6 +135,7 @@ app/static/retail-workflow.js
 app/static/staff.js
 app/static/storefront-cart.js
 app/static/storefront-editor.js
+app/static/storefront-payment.js
 app/static/storefront.css
 app/static/terminal-print.js
 app/static/timeclock.js

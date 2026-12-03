@@ -55,6 +55,19 @@
   const status = checkout.querySelector("[data-checkout-status]");
   const submit = checkout.querySelector('button[type="submit"]');
   const fields = checkout.querySelectorAll("fieldset");
+  const payment=typeof window!=="undefined"?window.POSStorefrontPayment:null;
+  let online=null,payButton=null;
+  if(payment){
+    payButton=document.createElement("button");
+    payButton.type="button";payButton.hidden=true;payButton.textContent="Pay online for pickup";
+    submit.after(payButton);
+  }
+  function hasPayment(){try{return Boolean(payment?.getPending());}catch(_){return true;}}
+  function completePayment(result){
+    finished=true;pending=null;cart=[];
+    try{sessionStorage.removeItem(storageKey);}catch(_){}
+    status.textContent="Payment confirmed. Your order reference is "+result.reference+".";
+  }
 
   function render() {
     lines.replaceChildren();
@@ -70,7 +83,7 @@
       const remove = document.createElement("button");
       remove.type = "button";
       remove.textContent = "Remove";
-      remove.disabled = Boolean(pending) || finished;
+      remove.disabled = Boolean(pending) || finished || sending || hasPayment();
       remove.onclick = () => {
         cart = cart.filter(line => lineKey(line) !== lineKey(item));
         save();
@@ -81,8 +94,13 @@
     }
     total.textContent = cart.length ? "Product subtotal " + dollars(cart.reduce(
       (sum, item) => sum + item.quantity * item.unit_cents, 0)) : "";
-    for (const field of fields) field.disabled = Boolean(pending) || finished;
-    submit.disabled = !cart.length || sending || finished;
+    for (const field of fields) field.disabled = Boolean(pending) || finished || sending || hasPayment();
+    submit.disabled = !cart.length || sending || finished || hasPayment();
+    if(payButton){
+      payButton.hidden=!hasPayment()&&!(online?.enabled&&checkout.elements.fulfillment.value==="pickup");
+      payButton.disabled=sending||finished||(!hasPayment()&&(!cart.length||Boolean(pending)));
+      payButton.textContent=hasPayment()?"Check original payment":"Pay online for pickup";
+    }
     submit.textContent = sending ? "Sending…" : pending ? "Retry order request" : "Send order request";
   }
 
@@ -92,12 +110,13 @@
     checkout.elements.time.required = !delivery;
     checkout.querySelector("[data-delivery]").hidden = !delivery;
     checkout.querySelector("[data-pickup]").hidden = delivery;
+    if(payButton)render();
   }
 
   checkout.elements.fulfillment.onchange = fulfillment;
   checkout.onsubmit = async event => {
     event.preventDefault();
-    if (sending || finished || !cart.length) return;
+    if (sending || finished || !cart.length || hasPayment()) return;
     if (!pending) {
       const contacts = Object.fromEntries(new FormData(checkout));
       pending = {...contacts, request_key: crypto.randomUUID().replaceAll("-", ""),
@@ -129,6 +148,27 @@
       render();
     }
   };
+  if(payButton)payButton.onclick=async()=>{
+    if(sending||finished)return;
+    const recovering=hasPayment();
+    if(!recovering&&(!online?.enabled||checkout.elements.fulfillment.value!=="pickup"||!checkout.reportValidity()))return;
+    const raw=recovering?null:{...Object.fromEntries(new FormData(checkout)),
+      items:cart.map(({product,size,variant,unit_cents,quantity})=>({product,size,variant,unit_cents,quantity}))};
+    sending=true;render();
+    try{
+      if(recovering){
+        const result=await payment.recover();
+        if(result?.reference)completePayment(result);
+        else status.textContent="Previous quote released. Review a new payment.";
+      }else{
+        const result=await payment.pay(raw,online);
+        if(result?.reference)completePayment(result);
+        else status.textContent="Payment cancelled; no charge submitted.";
+      }
+    }catch(error){status.textContent=error.message;}
+    finally{sending=false;render();}
+  };
   fulfillment();
   render();
+  if(payment)payment.context().then(value=>{online=value;render();}).catch(()=>render());
 })();
