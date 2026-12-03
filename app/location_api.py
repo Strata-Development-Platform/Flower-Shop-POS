@@ -834,6 +834,64 @@ def register_collections(app, pos, data, user, audit):
         except (ValueError, pos.DecimalException) as exc:
             return error(str(exc))
 
+    def collection_sandbox_preflight(customer_id, body, u):
+        method, amount = account_payment_inputs(body)
+        key = body.get("request_key")
+        if method != "credit_card" or not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
+            raise ValueError("Choose credit card and a unique sandbox reference.")
+        customer_id = int(customer_id) if customer_id.isdecimal() else customer_id
+        with closing(pos.get_db()) as con:
+            con.execute("BEGIN")
+            if not con.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active", (u.register,u.location)).fetchone():
+                return error("Select an active collecting register.")
+            if con.execute("SELECT 1 FROM account_collection_requests WHERE request_key=?", (key,)).fetchone():
+                return error("Collection already recorded.",409)
+            quote = account_quote(con,customer_id,method,amount,u.location,u.register)
+            if isinstance(quote,JSONResponse):
+                return quote
+            if quote["quote_hash"] != body.get("quote_hash"):
+                return error("Review the updated account payment total.",409)
+            if quote["store_credit_cents"] or not quote["allocations"]:
+                return error("Sandbox collections currently exclude overpayments.",409)
+            for allocation in quote["allocations"]:
+                if pos.order_removal.pending(con,allocation["entity_id"]):
+                    return error("An allocated invoice has a pending removal.",409)
+            digest = sha256(json.dumps(["account-collection",customer_id,key,u.id,u.location,u.register,quote["quote_hash"]],
+                                      separators=(",",":")).encode()).hexdigest()
+            return {"ok":True,"checkout_key":key,"context_hash":digest,
+                    "amount_cents":quote["total_cents"],"charged":False,"saved":False}
+
+    @app.post("/api/collections/accounts/{customer_id}/cardpointe/preflight")
+    async def collection_cardpointe_preflight(customer_id: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        if denied := pos.sandbox_admin(request):
+            return denied
+        try:
+            return await run_in_threadpool(collection_sandbox_preflight,customer_id,await data(request),user())
+        except (ValueError,pos.DecimalException) as exc:
+            return error(str(exc))
+
+    @app.post("/api/collections/accounts/{customer_id}/cardpointe/uat-submit")
+    async def collection_cardpointe_submit(customer_id: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        if denied := pos.sandbox_admin(request):
+            return denied
+        if request.headers.get("origin") != str(request.base_url).rstrip("/"):
+            return error("Same-origin HTTPS request required.",403)
+        payload = await data(request)
+        if set(payload) != {"order","token","expiry"} or not isinstance(payload["order"],dict):
+            return error("Send a test collection and token.")
+        try:
+            u = user()
+            preflight = await run_in_threadpool(collection_sandbox_preflight,customer_id,payload["order"],u)
+            if isinstance(preflight,JSONResponse):
+                return preflight
+            return await run_in_threadpool(pos.cardpointe_uat_submit,preflight,payload["token"],payload["expiry"],str(u.id))
+        except (ValueError,pos.DecimalException) as exc:
+            return error(str(exc))
+
     def record_invoice_payment(con, eid, amount, method, u, key, *, account_request_key=None, fee=0, fee_tax=0, check_number=None):
         if pos.order_removal.pending(con,eid):
             raise ValueError('This order has a removal pending. Complete or cancel it before collecting payment.')
