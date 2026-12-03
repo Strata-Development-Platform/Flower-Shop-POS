@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from app import storefront_payments as payments
+from app import storefront_payments as payments, gateway_attempts
 
 class StorefrontPaymentQuoteTests(unittest.TestCase):
     def setUp(self):
@@ -13,8 +13,9 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
         self.path=Path(self.tmp)/'pos.db'
         with self.connect() as db:
             payments.migrate(db)
+            gateway_attempts.initialize(db)
         self.user=SimpleNamespace(id=7,location=2,register=3)
-        self.pos=SimpleNamespace(SECRET=b'synthetic-secret',get_rw=self.connect)
+        self.pos=SimpleNamespace(SECRET=b'synthetic-secret',get_rw=self.connect,get_db=self.connect)
         self.enterContext(patch.object(payments,'enabled',return_value=True))
         self.operator=self.enterContext(patch.object(payments,'operator',return_value=self.user))
         self.checkout=self.enterContext(patch.object(payments,'server_checkout',return_value=(
@@ -39,3 +40,14 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
         with patch.object(payments,'enabled',return_value=False):
             self.assertEqual(payments.create_quote(self.pos,{},'192.0.2.1').status_code,403)
         self.checkout.assert_not_called()
+    def test_status_requires_secret_and_detects_changed_checkout(self):
+        quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
+        status=payments.read_status(self.pos,quote['request_key'],quote['secret'])
+        self.assertEqual(json.loads(status.body)['status'],'ready')
+        self.assertNotIn('synthetic flowers',status.body.decode())
+        with self.assertRaises(LookupError):
+            payments.read_status(self.pos,quote['request_key'],'x'*43)
+        with self.connect() as db:
+            db.execute("UPDATE storefront_payment_sessions SET checkout='{}' WHERE request_key=?",(quote['request_key'],))
+        with self.assertRaisesRegex(ValueError,'evidence changed'):
+            payments.read_status(self.pos,quote['request_key'],quote['secret'])
