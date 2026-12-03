@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
+    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -3229,6 +3229,23 @@ async def remove_shop_logo(request: Request):
     return {"ok": True}
 
 
+# Do not lift this build-level gate until all production interfaces and
+# merchant qualification checks are implemented and tested.
+CARDPOINTE_PRODUCTION_INTERFACES_READY = False
+
+
+def cardpointe_activation_status():
+    return cardpointe_activation.status(CARDPOINTE_CONFIG,os.environ,demo=DEMO_MODE,
+        ready=CARDPOINTE_PRODUCTION_INTERFACES_READY)
+
+
+def cardpointe_production_enabled():
+    try:
+        return cardpointe_activation_status()["enabled"]
+    except (ValueError,OSError):
+        return False
+
+
 async def cardpointe_admin_guard(request):
     if denied := await guard(request):
         return denied
@@ -3243,7 +3260,11 @@ async def cardpointe_config_status(request: Request):
     if denied := await cardpointe_admin_guard(request):
         return denied
     try:
-        return cardpointe_settings.public_status(CARDPOINTE_CONFIG)
+        status=cardpointe_settings.public_status(CARDPOINTE_CONFIG)
+        activation=cardpointe_activation_status()
+        status.update(activation=activation,activation_available=activation["qualified"],
+            provider="cardpointe" if activation["enabled"] else "offline")
+        return JSONResponse(status,headers={"Cache-Control":"no-store"})
     except (ValueError, OSError):
         return JSONResponse({"error": "Could not read private gateway configuration."}, 500)
 
@@ -3304,6 +3325,24 @@ async def cardpointe_config_test(environment: str, request: Request):
     if denied := await cardpointe_admin_guard(request):
         return denied
     return await run_in_threadpool(cardpointe_check, environment)
+
+
+@app.put("/api/settings/cardpointe-activation")
+async def cardpointe_activation_save(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/"):
+        return JSONResponse({"error":"Same-origin HTTPS request required."},403)
+    body=await json_object(request,8192)
+    if set(body)!={"enabled","allow_external","confirmation"} or body["confirmation"]!="ACTIVATE" and body["enabled"] is not False:
+        return JSONResponse({"error":"Confirm the requested production payment change."},400)
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            result=cardpointe_activation.save(CARDPOINTE_CONFIG,os.environ,enabled=body["enabled"],
+                allow_external=body["allow_external"],demo=DEMO_MODE,ready=CARDPOINTE_PRODUCTION_INTERFACES_READY)
+        return JSONResponse(result,headers={"Cache-Control":"no-store"})
+    except (ValueError,OSError) as exc:
+        return JSONResponse({"error":str(exc) if isinstance(exc,ValueError) else "Activation settings unavailable."},409)
 
 
 async def terminal_admin_guard(request, *, mutation=False):
