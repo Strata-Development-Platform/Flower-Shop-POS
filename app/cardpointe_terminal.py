@@ -18,7 +18,7 @@ class Terminal:
         self._key=api_key
         self._opener=build_opener(NoRedirect())
         self.timeout=timeout
-        self.base="https://uat.cardpointe.com/api/"
+        self.base="https://bolt-uat.cardpointe.com/api/"
 
     @staticmethod
     def hsn(value):
