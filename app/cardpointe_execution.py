@@ -60,7 +60,7 @@ def execute(db, gateway, attempt_id, *, token, environment, expiry=None):
     except GatewayUncertain:
         return attempts.record(db,attempt_id,status="uncertain",retrieval_ref=ref)
 
-def inspect_attempt(gateway, row, *, environment):
+def inquiry_evidence(gateway, row, *, environment):
     """Read-only inquiry; never authorize, capture, or update a local attempt.
     A missing or ambiguous response is not proof of a decline.
     """
@@ -68,7 +68,7 @@ def inspect_attempt(gateway, row, *, environment):
             or row["environment"] != environment):
         raise ValueError("Gateway identity does not match payment attempt.")
     if row["status"] == "pending":
-        return {"observed_status": "not_submitted"}
+        return "not_submitted", None
     try:
         if row["retrieval_ref"]:
             response = gateway.inquire(row["retrieval_ref"])
@@ -76,9 +76,32 @@ def inspect_attempt(gateway, row, *, environment):
             response = gateway.inquire_order(row["id"])
             if isinstance(response, list):
                 if len(response) != 1:
-                    return {"observed_status": "review"}
+                    return "review", None
                 response = response[0]
         status, ref = classify_inquiry(response, row)
-        return {"observed_status": status, "retrieval_reference_verified": bool(ref)}
+        return status, ref
     except GatewayUncertain:
-        return {"observed_status": "uncertain"}
+        return "uncertain", None
+
+def inspect_attempt(gateway, row, *, environment):
+    status, ref = inquiry_evidence(gateway,row,environment=environment)
+    return {"observed_status":status,"retrieval_reference_verified":bool(ref)}
+
+def reconcile(db, gateway, attempt_id, *, environment):
+    """Resolve an uncertain/review attempt using read-only processor evidence.
+    Sending attempts are deliberately excluded: an active sender may still own them.
+    Never authorize or post accounting entries from this operation.
+    """
+    row = attempts.get(db,attempt_id)
+    if row["status"] not in ("uncertain","review"):
+        raise ValueError("Only uncertain or review attempts may be reconciled.")
+    status,ref = inquiry_evidence(gateway,row,environment=environment)
+    if status not in ("approved","declined") or not ref:
+        return row
+    with attempts.transaction(db):
+        current=attempts.get(db,attempt_id)
+        if current != row:
+            raise ValueError("Attempt changed during inquiry.")
+        db.execute("""UPDATE gateway_payment_attempts SET status=?,retrieval_ref=?,updated_at=?
+                      WHERE id=?""",(status,ref,attempts.now(),attempt_id))
+        return attempts.get(db,attempt_id)
