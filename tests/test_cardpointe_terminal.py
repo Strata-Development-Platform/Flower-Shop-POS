@@ -8,7 +8,7 @@ class TerminalTests(unittest.TestCase):
         self.terminal = Terminal("123456","test-key")
 
     def test_fixed_uat_host(self):
-        self.assertEqual(self.terminal.base,"https://uat.cardpointe.com/api/")
+        self.assertEqual(self.terminal.base,"https://bolt-uat.cardpointe.com/api/")
 
     def test_invalid_credentials(self):
         for merchant,key in (("bad","test"),("123","bad\nkey"),("123","")):
