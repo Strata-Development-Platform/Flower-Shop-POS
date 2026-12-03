@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution
+    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -86,6 +86,7 @@ else:
     import payment_types
     import gateway_checkout, gateway_attempts, cardpointe_execution
     import cardpointe_settings
+    import cardpointe_terminal_config, cardpointe_terminal
     import cardpointe
     import print_contacts
     import proposal_contracts
@@ -3119,6 +3120,89 @@ async def cardpointe_config_test(environment: str, request: Request):
     if denied := await cardpointe_admin_guard(request):
         return denied
     return await run_in_threadpool(cardpointe_check, environment)
+
+
+async def terminal_admin_guard(request, *, mutation=False):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme != "https":
+        return JSONResponse({"error":"HTTPS required."},403)
+    if mutation and request.headers.get("origin") != str(request.base_url).rstrip("/"):
+        return JSONResponse({"error":"Same-origin HTTPS request required."},403)
+
+
+@app.get("/api/settings/cardpointe-terminal")
+async def terminal_config_status(request: Request):
+    if denied := await terminal_admin_guard(request):
+        return denied
+    try:
+        result=cardpointe_terminal_config.public(CARDPOINTE_CONFIG)
+        with closing(get_db()) as db:
+            result["available_registers"]=[dict(row) for row in db.execute(
+                "SELECT id,name,location_id FROM registers WHERE active ORDER BY location_id,name")]
+        return JSONResponse(result,headers={"Cache-Control":"no-store"})
+    except (ValueError,OSError):
+        return JSONResponse({"error":"Could not read terminal configuration."},500)
+
+
+@app.put("/api/settings/cardpointe-terminal")
+async def terminal_config_save(request: Request):
+    if denied := await terminal_admin_guard(request,mutation=True):
+        return denied
+    body=await json_object(request,65536)
+    try:
+        with cardpointe_terminal_config.lock(CARDPOINTE_CONFIG):
+            old=cardpointe_terminal_config.read(CARDPOINTE_CONFIG)
+            if body.get("api_key")=="" and old and old["merchant_id"]==body.get("merchant_id"):
+                body["api_key"]=old["api_key"]
+            body=cardpointe_terminal_config.validate(body)
+            with closing(get_db()) as db:
+                valid={str(row[0]) for row in db.execute("SELECT id FROM registers WHERE active")}
+            if not set(body["registers"]).issubset(valid):
+                raise ValueError("Assign terminals only to active registers.")
+            cardpointe_terminal_config.save(CARDPOINTE_CONFIG,body)
+        return {"ok":True}
+    except ValueError as exc:
+        return JSONResponse({"error":str(exc)},400)
+    except OSError:
+        return JSONResponse({"error":"Terminal configuration is busy or unavailable."},409)
+
+
+def terminal_check(register_id=None):
+    try:
+        with cardpointe_terminal_config.lock(CARDPOINTE_CONFIG):
+            config=cardpointe_terminal_config.read(CARDPOINTE_CONFIG)
+            if not config:
+                raise ValueError("Save terminal credentials first.")
+            terminal=cardpointe_terminal.Terminal(config["merchant_id"],config["api_key"])
+            devices=terminal.list_terminals()
+            if register_id is None:
+                return {"terminals":devices,"charged":False}
+            hsn=config["registers"].get(str(register_id))
+            if not hsn or hsn not in devices:
+                raise ValueError("Assigned terminal is not available for this merchant.")
+            session=terminal.connect(hsn)
+            try:
+                terminal.ping(hsn,session)
+            finally:
+                terminal.disconnect(hsn,session)
+            return {"ok":True,"charged":False}
+    except (ValueError,OSError,cardpointe.GatewayUncertain):
+        return JSONResponse({"error":"Terminal discovery or connection could not be verified."},409)
+
+
+@app.post("/api/settings/cardpointe-terminal/discover")
+async def terminal_discover(request: Request):
+    if denied := await terminal_admin_guard(request,mutation=True):
+        return denied
+    return await run_in_threadpool(terminal_check)
+
+
+@app.post("/api/settings/cardpointe-terminal/{register_id}/test")
+async def terminal_test(register_id: int,request: Request):
+    if denied := await terminal_admin_guard(request,mutation=True):
+        return denied
+    return await run_in_threadpool(terminal_check,register_id)
 
 
 @app.get("/api/settings/google-keys")
