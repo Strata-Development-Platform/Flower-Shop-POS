@@ -65,6 +65,11 @@ def report(db,gateway,environment,funding_date,page,bank_cents=None):
                     FROM gateway_refund_intents r JOIN gateway_payment_attempts a ON a.id=r.attempt_id
                     WHERE a.provider='cardpointe' AND a.merchant=? AND a.environment=?
                     AND r.kind='refund' AND r.retrieval_ref=?""",(gateway.merchant_id,environment,ref)).fetchall()
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_collection_refund_intents'").fetchone():
+                matches+=db.execute("""SELECT r.id,-r.amount_cents,r.status,'invoice_adjustments:' || r.adjustment_id
+                    FROM gateway_collection_refund_intents r JOIN gateway_payment_attempts a ON a.id=r.attempt_id
+                    WHERE a.provider='cardpointe' AND a.merchant=? AND a.environment=?
+                    AND r.kind='refund' AND r.retrieval_ref=?""",(gateway.merchant_id,environment,ref)).fetchall()
         item={"retref":ref,"amount_cents":amount,"kind":kind if kind in ("SALE","REFUND") else "other",
               "processor_status":processor_status if processor_status in ("Processed","Rejected","Pending") else "review",
               "local_id":None,"ledger_key":None,"match":"unmatched"}

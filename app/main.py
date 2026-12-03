@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_refunds
+    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -87,7 +87,7 @@ else:
     import gateway_checkout, gateway_attempts, cardpointe_execution
     import cardpointe_settings
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
-    import cardpointe_activation, gateway_funding, gateway_production, gateway_refunds
+    import cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds
     import cardpointe
     import print_contacts
     import proposal_contracts
@@ -2921,8 +2921,9 @@ async def record_checkout_refund(eid: int, request: Request):
 def save_gateway_order_refund(eid,operator,token,body,approved):
     if not cardpointe_production_enabled() or DEMO_MODE:
         return JSONResponse({"error":"Production gateway refunds are disabled."},403)
-    if body.get("kind","checkout")!="checkout":
-        return JSONResponse({"error":"Integrated House Account refund posting is not yet available."},409)
+    kind=body.get("kind","checkout")
+    if kind not in ("checkout","collection"):
+        return JSONResponse({"error":"Choose a supported refund type."},400)
     key,payment_id,amount,reason=(body.get(k) for k in ("request_key","payment_id","cents","reason"))
     try:
         order_refunds.validate_request(key,payment_id,amount,reason)
@@ -2945,10 +2946,26 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
                 order=con.execute("SELECT * FROM orders WHERE entity_id=?",(eid,)).fetchone()
                 if not order or (order["selling_location_id"] or 1)!=operator.location:
                     return JSONResponse({"error":"Open the order at its selling location."},403)
-                prior=gateway_refunds.get(con,key)
+                prior=(gateway_collection_refunds.get(con,key) if kind=="collection" else gateway_refunds.get(con,key))
                 if not prior and (order["is_draft"] or order_removal.pending(con,eid) or order_refunds.removed(con,eid)
                         or financials.is_cancelled(order["status"],order["detail_status"])):
                     return JSONResponse({"error":"Refunds require an active posted order."},409)
+                if kind=="collection":
+                    if not prior:
+                        invoice=receivables.Receivables(con,financials.OrderLedger(con,entity_id=eid)).invoice(eid)
+                        if not invoice or invoice["open_balance"] is None:
+                            return JSONResponse({"error":"Verify the invoice balance in Accounting first."},409)
+                    gateway=production_gateway()
+                    intent=gateway_collection_refunds.send(con,gateway,authorizer,key=key,eid=eid,
+                        collection_id=payment_id,principal=amount,expected=body.get("expected_refund_cents"),reason=reason)
+                    if intent["status"] in ("sending","uncertain","review"):
+                        intent=gateway_collection_refunds.reconcile(con,gateway,key,authorizer)
+                    if intent["status"]=="verified":
+                        intent=gateway_collection_refunds.post(sys.modules[__name__],con,key,authorizer)
+                    if intent["status"]!="posted":
+                        return JSONResponse({"error":"Processor reversal not verified. Retry the original reference for inquiry only.",
+                            "refund_status":intent["status"],"request_key":key},409,headers={"Cache-Control":"no-store"})
+                    return {"ok":True,"id":intent["adjustment_id"],"replayed":bool(prior)}
                 linked=con.execute("""SELECT id FROM gateway_payment_attempts
                     WHERE ledger_key=? AND environment='production' AND status='posted'""",(f"payments:{payment_id}",)).fetchone()
                 if not linked:

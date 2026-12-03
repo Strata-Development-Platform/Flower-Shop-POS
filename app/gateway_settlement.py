@@ -49,6 +49,12 @@ def report(db,gateway,environment,batch_id):
                     WHERE a.provider='cardpointe' AND a.merchant=? AND a.environment=?
                     AND r.kind='refund' AND r.retrieval_ref=?""",(gateway.merchant_id,environment,ref)).fetchall()
                 expected += [(x[0],-x[1],x[2],f"checkout_refunds:{x[3]}" if x[3] else None,"refund") for x in native]
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_collection_refund_intents'").fetchone():
+                collections=db.execute("""SELECT r.id,r.amount_cents,r.status,r.adjustment_id
+                    FROM gateway_collection_refund_intents r JOIN gateway_payment_attempts a ON a.id=r.attempt_id
+                    WHERE a.provider='cardpointe' AND a.merchant=? AND a.environment=?
+                    AND r.kind='refund' AND r.retrieval_ref=?""",(gateway.merchant_id,environment,ref)).fetchall()
+                expected += [(x[0],-x[1],x[2],f"invoice_adjustments:{x[3]}" if x[3] else None,"refund") for x in collections]
             result={"retref":ref,"amount_cents":amount,"processor_status":code,"local_id":None,
                     "expected_cents":None,"local_status":None,"ledger_key":None,"kind":None,"match":"unmatched"}
             if len(expected)>1:

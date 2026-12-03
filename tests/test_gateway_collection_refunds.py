@@ -1,0 +1,80 @@
+import sqlite3
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock
+from app import gateway_attempts as attempts, gateway_collection_refunds as refunds
+from app.cardpointe import GatewayUncertain
+
+class CollectionRefundTests(unittest.TestCase):
+    def setUp(self):
+        self.db=sqlite3.connect(":memory:")
+        self.db.row_factory=sqlite3.Row
+        self.addCleanup(self.db.close)
+        attempts.initialize(self.db)
+        self.db.executescript("""CREATE TABLE registers(id INTEGER,location_id INTEGER,active INTEGER);
+            CREATE TABLE invoice_collections(id INTEGER PRIMARY KEY,entity_id INTEGER,location_id INTEGER,
+            method TEXT,cents INTEGER,fee_cents INTEGER,fee_tax_cents INTEGER,account_request_key TEXT);
+            CREATE TABLE invoice_adjustments(id INTEGER PRIMARY KEY,request_key TEXT UNIQUE,entity_id INTEGER,
+            collection_id INTEGER,location_id INTEGER,register_id INTEGER,staff_id INTEGER,kind TEXT,cents INTEGER,
+            reason TEXT,posted_at TEXT,fee_cents INTEGER,fee_tax_cents INTEGER);
+            INSERT INTO registers VALUES(3,2,1);
+            INSERT INTO invoice_collections VALUES(1,7,2,'credit_card',6000,180,12,'collection-test-001');
+            INSERT INTO invoice_collections VALUES(2,8,2,'credit_card',4000,120,8,'collection-test-001');""")
+        self.db.execute(refunds.SCHEMA)
+        self.db.commit()
+        self.key=attempts.prepare(self.db,checkout_key="collection-test-001",provider="cardpointe",
+            merchant="123",environment="production",amount_cents=10320,actor="1",context_hash="a"*64)["id"]
+        attempts.claim(self.db,self.key)
+        attempts.record(self.db,self.key,status="approved",retrieval_ref="123456789012")
+        attempts.post(self.db,self.key,ledger_writer=lambda *_:"account:collection-test-001")
+        self.user=SimpleNamespace(id=1,location=2,register=3,admin=True,username="admin")
+        self.gateway=Mock(merchant_id="123",base="https://example.cardconnect.com/cardconnect/rest/")
+        self.original={"merchid":"123","retref":"123456789012","orderid":self.key,"respstat":"A",
+            "amount":"103.20","setlstat":"Accepted","refundable":"Y"}
+        self.gateway.inquire.return_value=self.original
+        self.pos=Mock()
+        self.pos.cardpointe_production_enabled.return_value=True
+        self.pos.now_iso.return_value="2026-12-02"
+        self.request=dict(key="collection-refund-001",eid=7,collection_id=1,principal=3000,expected=3096,reason="Return")
+
+    def send(self,**changes):
+        return refunds.send(self.db,self.gateway,self.user,**{**self.request,**changes})
+
+    def approve(self):
+        def refund(ref,amount,order_id):
+            self.gateway.inquire.side_effect=lambda ref: self.original if ref=="123456789012" else {
+                "merchid":"123","retref":"123456789013","orderid":order_id,"respstat":"A",
+                "amount":f"{-amount/100:.2f}","setlstat":"Queued for Capture"}
+            return {"merchid":"123","retref":"123456789013"}
+        self.gateway.refund.side_effect=refund
+
+    def test_verified_partial_refund_posts_principal_fee_tax_once(self):
+        self.approve()
+        result=self.send()
+        self.assertEqual(result["status"],"verified")
+        self.assertEqual(self.send(),result)
+        self.gateway.refund.assert_called_once()
+        posted=refunds.post(self.pos,self.db,self.request["key"],self.user)
+        self.assertEqual(posted["status"],"posted")
+        self.assertEqual(refunds.post(self.pos,self.db,self.request["key"],self.user),posted)
+        row=self.db.execute("SELECT cents,fee_cents,fee_tax_cents FROM invoice_adjustments").fetchone()
+        self.assertEqual(tuple(row),(3000,90,6))
+
+    def test_uncertain_refund_blocks_other_invoice_on_same_charge(self):
+        self.gateway.refund.side_effect=GatewayUncertain("timeout")
+        self.assertEqual(self.send()["status"],"uncertain")
+        with self.assertRaises(ValueError):
+            self.send(key="collection-refund-002",eid=8,collection_id=2,principal=1000,expected=1032)
+        self.gateway.refund.assert_called_once()
+
+    def test_partial_void_is_not_sent(self):
+        self.original.update(setlstat="Queued for Capture",voidable="Y")
+        with self.assertRaises(ValueError):
+            self.send()
+        self.gateway.void.assert_not_called()
+        self.gateway.refund.assert_not_called()
+
+    def test_fee_mismatch_is_not_sent(self):
+        with self.assertRaises(ValueError):
+            self.send(expected=3000)
+        self.gateway.refund.assert_not_called()

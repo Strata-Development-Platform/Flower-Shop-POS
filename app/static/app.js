@@ -1522,10 +1522,10 @@ function issueOrderRefund(order, onRecorded) {
     const payment = selected(), cents = amount();
     fields.returned.checked = false;
     dialog.querySelector("[data-refund-confirm]").textContent=payment.gateway_linked?"Authorize CardPointe to return this amount to the original card.":"Confirm the refund has been returned to the customer.";
-    dialog.querySelector("[data-refund-guidance]").textContent=payment.gateway_linked?(payment.kind==="collection"?"Integrated House Account refunds are not yet available.":"The POS will verify the processor reversal before recording it. Do not refund it separately."):"For card payments, issue the refund through your card processor before confirming.";
+    dialog.querySelector("[data-refund-guidance]").textContent=payment.gateway_linked?(payment.kind==="collection"?"The POS will refund principal, proportional card fee and tax to the original card. Partial reversals require settlement.":"The POS will verify the processor reversal before recording it. Do not refund it separately."):"For card payments, issue the refund through your card processor before confirming.";
     const action=form.querySelector('[type="submit"]');
     action.textContent=payment.gateway_linked?"Issue CardPointe refund":"Record refund";
-    action.disabled=Boolean(payment.gateway_linked&&payment.kind==="collection");
+    action.disabled=false;
     dialog.querySelector("[data-refund-total]").textContent = Number.isSafeInteger(cents) && cents > 0 && cents <= payment.remaining_cents
       ? `Total to return ${money(total(payment, cents) / 100)}` : "";
   };
