@@ -68,3 +68,23 @@ class GatewayAttemptsTests(unittest.TestCase):
         key = self.prepare()["id"]
         with self.assertRaises(ValueError):
             attempts.post(self.db,key,ledger_writer=lambda *_: "invalid")
+
+    def test_uat_reservation_is_idempotent_after_decline(self):
+        self.db.execute("CREATE TABLE checkout_requests(request_key TEXT PRIMARY KEY)")
+        self.db.commit()
+        args = dict(checkout_key="checkout-test-0001", merchant="12345",
+                    amount_cents=1000, actor="1", context_hash="a"*64)
+        first = attempts.reserve_uat(self.db, **args)
+        attempts.claim(self.db,first["id"])
+        attempts.record(self.db,first["id"],status="declined")
+        self.assertEqual(attempts.reserve_uat(self.db,**args)["id"], first["id"])
+        with self.assertRaises(ValueError):
+            attempts.reserve_uat(self.db,**dict(args,actor="2"))
+
+    def test_uat_cannot_reserve_completed_checkout(self):
+        self.db.execute("CREATE TABLE checkout_requests(request_key TEXT PRIMARY KEY)")
+        self.db.execute("INSERT INTO checkout_requests VALUES ('checkout-test-0001')")
+        self.db.commit()
+        with self.assertRaises(ValueError):
+            attempts.reserve_uat(self.db,checkout_key="checkout-test-0001",
+                merchant="12345",amount_cents=1000,actor="1",context_hash="a"*64)
