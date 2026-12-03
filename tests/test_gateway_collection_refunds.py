@@ -101,3 +101,18 @@ class CollectionRefundTests(unittest.TestCase):
             refunds.plan_full_void(self.db,self.gateway,self.user,1)
         self.gateway.inquire.assert_not_called()
         self.gateway.void.assert_not_called()
+
+    def test_full_void_plan_rejects_settled_payment(self):
+        with self.assertRaisesRegex(ValueError,"not eligible"):
+            refunds.plan_full_void(self.db,self.gateway,self.user,1)
+        self.gateway.void.assert_not_called()
+
+    def test_full_void_plan_requires_an_admin_at_the_original_location(self):
+        self.user.admin=False
+        with self.assertRaisesRegex(ValueError,"Administrator"):
+            refunds.plan_full_void(self.db,self.gateway,self.user,1)
+        self.user.admin=True
+        self.db.execute("UPDATE invoice_collections SET location_id=9 WHERE id=2")
+        with self.assertRaisesRegex(ValueError,"original location"):
+            refunds.plan_full_void(self.db,self.gateway,self.user,1)
+        self.gateway.inquire.assert_not_called()
