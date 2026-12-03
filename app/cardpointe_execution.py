@@ -59,3 +59,26 @@ def execute(db, gateway, attempt_id, *, token, environment, expiry=None):
         return attempts.record(db,attempt_id,status=status,retrieval_ref=verified_ref or ref)
     except GatewayUncertain:
         return attempts.record(db,attempt_id,status="uncertain",retrieval_ref=ref)
+
+def inspect_attempt(gateway, row, *, environment):
+    """Read-only inquiry; never authorize, capture, or update a local attempt.
+    A missing or ambiguous response is not proof of a decline.
+    """
+    if (row["provider"] != "cardpointe" or row["merchant"] != gateway.merchant_id
+            or row["environment"] != environment):
+        raise ValueError("Gateway identity does not match payment attempt.")
+    if row["status"] == "pending":
+        return {"observed_status": "not_submitted"}
+    try:
+        if row["retrieval_ref"]:
+            response = gateway.inquire(row["retrieval_ref"])
+        else:
+            response = gateway.inquire_order(row["id"])
+            if isinstance(response, list):
+                if len(response) != 1:
+                    return {"observed_status": "review"}
+                response = response[0]
+        status, ref = classify_inquiry(response, row)
+        return {"observed_status": status, "retrieval_reference_verified": bool(ref)}
+    except GatewayUncertain:
+        return {"observed_status": "uncertain"}
