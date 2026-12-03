@@ -53,6 +53,31 @@ test('saved Take Order checkout can be recovered without re-entering the form', 
   assert.equal(result.calls[0].body.token,null);
 });
 
+test('saved account and register checkouts retain their original details in a browser', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  page.on('dialog', dialog=>dialog.accept());
+  const result=await page.evaluate(async()=>{
+    const key='production-test-002',calls=[];
+    let kind='register';
+    const register={request_key:key,method:'credit_card',sender:{name:'Example'}};
+    const collection={request_key:key,method:'credit_card',amount:'10'};
+    const api={get:async url=>url.endsWith('/context')?{enabled:true,unresolved:[{reference:key}]}:
+      url.endsWith('/draft')?{kind,body:kind==='register'?register:{request_key:key,customer_id:'42',checkout:collection}}:{status:'approved'},
+      post:async(url,body)=>{calls.push({url,body});return {ok:true};}};
+    await POSCardPointeProduction.restoreRegister(api);
+    kind='collection';
+    await POSCardPointeProduction.restoreCollection(api,'42');
+    return calls;
+  });
+  assert.equal(result.length,2);
+  assert.equal(result[0].url,'/api/register/cardpointe/production/submit');
+  assert.equal(result[0].body.checkout.sender.name,'Example');
+  assert.equal(result[1].url,'/api/collections/accounts/42/cardpointe/production/submit');
+  assert.equal(result[1].body.checkout.amount,'10');
+  assert.ok(result.every(call=>call.body.token===null));
+});
+
 test('a concurrent staff checkout retains the earlier payment reference', options, async t => {
   const page=await browserPage(t);
   await page.addScriptTag({path:'app/static/cardpointe-production.js'});

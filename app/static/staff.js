@@ -673,6 +673,22 @@ async function renderCollection() {
   function bindAccountPayment(form, review, customerId, balance) {
     const endpoint = `/api/collections/accounts/${encodeURIComponent(customerId)}`;
     const submit = form.querySelector('[type="submit"]');
+    if(window.POSCardPointeProduction){
+      const recover=document.createElement("button");
+      recover.type="button";recover.className="secondary";recover.textContent="Recover previous card payment";
+      form.append(recover);
+      recover.onclick=async()=>{
+        if(paymentInProgress)return;
+        paymentInProgress=true;recover.disabled=true;review.textContent="Checking previous card payment…";
+        try{
+          const payment=await POSCardPointeProduction.restoreCollection({get:jget,post:jpost},customerId);
+          if(payment.cancelled){review.textContent="Recovery cancelled.";return;}
+          if(!payment.result?.ok)throw new Error("The saved payment could not be completed. Ask an administrator to review it.");
+          showPayment(payment.result);loadAccount(customerId);
+        }catch(error){if(review.isConnected)review.textContent=error.message;}
+        finally{paymentInProgress=false;recover.disabled=false;}
+      };
+    }
     let revision = 0, pendingPayment;
     const invalidate = () => { ++revision; review.replaceChildren(); };
     form.oninput = invalidate;

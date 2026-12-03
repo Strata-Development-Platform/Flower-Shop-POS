@@ -267,7 +267,7 @@ def install(pos):
         prepared=checkout_input(raw,sandbox=True)
         if isinstance(prepared,Response): return prepared
         body,method,pickup,taken=prepared
-        result=await pos.production_order_submit(request,body,token,expiry,retail_checkout=True,
+        result=await pos.production_order_submit(request,body,token,expiry,recovery_body=raw,retail_checkout=True,
             retail_pickup=pickup,retail_taken=taken)
         if isinstance(result,Response): return result
         return {**result,'change':'0.00','receipt_url':f'/print/{result["entity_id"]}/receipt'}

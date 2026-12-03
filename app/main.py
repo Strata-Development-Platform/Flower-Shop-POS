@@ -2343,7 +2343,7 @@ def assigned_production_terminal(u,gateway):
     return cardpointe_terminal.Terminal(config["merchant_id"],config["api_key"],environment="production"),hsn
 
 
-async def production_order_submit(request,body,token,expiry,**options):
+async def production_order_submit(request,body,token,expiry,*,recovery_body=None,**options):
     try:
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
             if denied:=production_payment_guard(request,"sell"):
@@ -2351,9 +2351,11 @@ async def production_order_submit(request,body,token,expiry,**options):
             gateway=production_gateway()
             u=staff.CURRENT.get()
             def save_draft(db,stamp):
+                kind='register' if options.get('retail_checkout') else 'order'
+                saved=recovery_body if kind=='register' else body
                 gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(u.id),
-                    location=u.location,register=u.register,kind='order',body=body,created_at=stamp)
-            recovery=None if options.get('retail_checkout') else save_draft
+                    location=u.location,register=u.register,kind=kind,body=saved,created_at=stamp)
+            recovery=save_draft
             if request.query_params.get("terminal")=="1":
                 if token is not None or expiry is not None:
                     raise ValueError("Choose one payment entry method.")
@@ -2371,15 +2373,19 @@ def production_collection_submit(customer_id,body,u,token,expiry,use_terminal=Fa
     try:
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
             gateway=production_gateway()
+            def save_draft(db,stamp):
+                saved={'request_key':body['request_key'],'customer_id':str(customer_id),'checkout':body}
+                gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(u.id),
+                    location=u.location,register=u.register,kind='collection',body=saved,created_at=stamp)
             if use_terminal:
                 if token is not None or expiry is not None:
                     raise ValueError("Choose one payment entry method.")
                 with cardpointe_terminal_config.lock(CARDPOINTE_CONFIG,"production"):
                     terminal,hsn=assigned_production_terminal(u,gateway)
                     return gateway_production.complete_collection(sys.modules[__name__],gateway,customer_id,body,u,
-                        preflight=gateway_account_preflight,post_collection=gateway_account_post,terminal=terminal,hsn=hsn)
+                        preflight=gateway_account_preflight,post_collection=gateway_account_post,terminal=terminal,hsn=hsn,on_reserve=save_draft)
             return gateway_production.complete_collection(sys.modules[__name__],gateway,customer_id,body,u,
-                preflight=gateway_account_preflight,post_collection=gateway_account_post,token=token,expiry=expiry)
+                preflight=gateway_account_preflight,post_collection=gateway_account_post,token=token,expiry=expiry,on_reserve=save_draft)
     except (ValueError,OSError):
         return JSONResponse({"error":"Payment service busy or unavailable. Keep the original collection reference."},409)
 
@@ -2465,7 +2471,7 @@ async def production_payment_recovery_draft(request: Request,checkout_key: str):
     if denied:=await guard(request):
         return denied
     u=staff.CURRENT.get()
-    if DEMO_MODE or request.url.scheme!="https" or not u or not u.allows("sell") or not u.location or not u.register:
+    if DEMO_MODE or request.url.scheme!="https" or not u or not (u.allows("sell") or u.allows("collect")) or not u.location or not u.register:
         return JSONResponse({"error":"Payment permission and HTTPS are required."},403,headers={"Cache-Control":"no-store"})
     try:
         with closing(get_db()) as db:
@@ -2474,6 +2480,8 @@ async def production_payment_recovery_draft(request: Request,checkout_key: str):
                 (checkout_key,str(u.id))).fetchone()
             if not row: raise LookupError
             result=gateway_recovery_drafts.get(db,SECRET,key=checkout_key,actor=str(u.id),location=u.location,register=u.register)
+            if not u.allows("collect" if result["kind"]=="collection" else "sell"):
+                raise LookupError
         return JSONResponse(result,headers={"Cache-Control":"no-store"})
     except (LookupError,ValueError,sqlite3.Error,OSError):
         return JSONResponse({"error":"Recovery draft not found or could not be verified."},404,headers={"Cache-Control":"no-store"})

@@ -44,10 +44,18 @@
       if(evidence.status==="declined")clear(previous);
       else if(["pending","sending","review","uncertain","approved","posted"].includes(evidence.status)){
         let restored=null;
-        if(routes.submit==='/api/orders/cardpointe/production/submit'){
+        {
           try{
             const draft=await api.get(recoveryUrl(previous)+'/draft');
-            if(draft?.kind==='order' && draft.body?.request_key===previous)restored=draft.body;
+            const collection=routes.submit.match(/^\/api\/collections\/accounts\/([^/]+)\/cardpointe\/production\/submit$/);
+            const expected=routes.submit==='/api/orders/cardpointe/production/submit'?'order':
+              routes.submit==='/api/register/cardpointe/production/submit'?'register':collection?'collection':null;
+            if(draft?.kind && expected && draft.kind!==expected)
+              throw unresolved("The saved payment belongs to a different checkout. Recover it from its original screen.",previous);
+            if(draft?.kind==='collection' && collection && draft.body?.customer_id!==decodeURIComponent(collection[1]))
+              throw unresolved("The saved payment belongs to a different customer.",previous);
+            const saved=draft?.kind==='collection'?draft.body?.checkout:draft?.body;
+            if(draft?.kind===expected && saved?.request_key===previous)restored=saved;
           }catch(error){if(error.status!==404)throw unresolved("The saved checkout could not be retrieved.",previous);}
         }
         const prompt=restored
@@ -146,7 +154,7 @@
       }catch(error){finish(error);}
     });
   }
-  async function restoreOrder(api){
+  async function restore(kind,api,customerId){
     const config=await api.get(contextUrl);
     if(!config.enabled)throw new Error("Integrated payments are unavailable. Ask an administrator to review the payment.");
     const entries=Array.isArray(config.unresolved)?config.unresolved:[];
@@ -155,13 +163,21 @@
     const key=pending()||entries[0]?.reference;
     if(typeof key!=="string"||!/^[A-Za-z0-9_-]{16,80}$/.test(key))throw new Error("No saved checkout is available for this employee and register.");
     const draft=await api.get(recoveryUrl(key)+"/draft");
-    if(draft?.kind!=="order" || draft.body?.request_key!==key)throw new Error("The original Take Order checkout is unavailable. Ask an administrator to review it.");
-    const body=draft.body;
-    const amount=Number(body.expected_payment_total);
-    const details=["Reference: "+key,"Customer: "+(body.sender_name||"Not provided"),"Recipient: "+(body.recipient_name||"Not provided"),
-      "Payment: "+(Number.isFinite(amount)?amount.toLocaleString("en-US",{style:"currency",currency:"USD"}):"Unavailable")].join("\n");
-    if(!root.confirm("Recover this original Take Order checkout?\n\n"+details+"\n\nThe payment status will be checked. If no charge was sent, card entry may still be required."))return {cancelled:true};
-    return checkout(body,api,{preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit"});
+    if(draft?.kind!==kind)throw new Error("The saved checkout belongs to a different screen. Recover it there.");
+    if(kind==="collection" && draft.body?.customer_id!==String(customerId))throw new Error("The saved payment belongs to a different customer. Select the original customer.");
+    const body=kind==="collection"?draft.body?.checkout:draft.body;
+    if(body?.request_key!==key)throw new Error("The original checkout is unavailable. Ask an administrator to review it.");
+    const amount=body.expected_payment_total==null?NaN:Number(body.expected_payment_total);
+    const accountAmount=body.amount==null?NaN:Number(body.amount);
+    const details=["Reference: "+key,kind==="collection"?"Customer account: "+customerId:"Customer: "+(body.sender_name||body.sender?.name||"Not provided"),
+      ...(kind==="collection"?[]:["Recipient: "+(body.recipient_name||body.recipient?.name||"Not provided")]),
+      ...(Number.isFinite(amount)?["Payment: "+amount.toLocaleString("en-US",{style:"currency",currency:"USD"})]:
+        kind==="collection" && Number.isFinite(accountAmount)?["Account payment before card fees: "+accountAmount.toLocaleString("en-US",{style:"currency",currency:"USD"})]:[])].join("\n");
+    if(!root.confirm("Recover this original "+(kind==="collection"?"account payment":kind==="register"?"register sale":"Take Order checkout")+"?\n\n"+details+"\n\nThe payment status will be checked. If no charge was sent, card entry may still be required."))return {cancelled:true};
+    const endpoint=kind==="collection"?"/api/collections/accounts/"+encodeURIComponent(customerId):
+      kind==="register"?"/api/register":"/api/orders";
+    return checkout(body,api,{preflight:endpoint+"/cardpointe/production/preflight",submit:endpoint+"/cardpointe/production/submit"});
   }
-  root.POSCardPointeProduction=Object.freeze({checkout,restoreOrder});
+  root.POSCardPointeProduction=Object.freeze({checkout,restoreOrder:api=>restore("order",api),
+    restoreRegister:api=>restore("register",api),restoreCollection:(api,id)=>restore("collection",api,id)});
 })(window);

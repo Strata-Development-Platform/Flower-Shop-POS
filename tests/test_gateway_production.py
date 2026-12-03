@@ -158,12 +158,14 @@ class ProductionCollectionTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from pathlib import Path
         from types import SimpleNamespace
+        from app import gateway_recovery_drafts
         with TemporaryDirectory() as tmp:
             path=Path(tmp)/"pos.db"
             def connect():
                 return sqlite3.connect(path)
             db=connect()
             attempts.initialize(db)
+            db.execute(gateway_recovery_drafts.SCHEMA)
             db.commit()
             db.close()
             pos=Mock(get_db=connect,get_rw=connect)
@@ -179,8 +181,15 @@ class ProductionCollectionTests(unittest.TestCase):
                 return {"merchid":"123","retref":"123456789012"}
             gateway.authorize.side_effect=authorize
             user=SimpleNamespace(id=1,allows=lambda permission:permission=="collect")
+            secret=b'synthetic-test-secret-1234567890'
+            def save(db,stamp):
+                gateway_recovery_drafts.put(db,secret,key=body["request_key"],actor="1",location=2,register=3,
+                    kind="collection",body={"request_key":body["request_key"],"customer_id":"5","checkout":body},created_at=stamp)
             result=production.complete_collection(pos,gateway,5,body,user,preflight=preflight,
-                post_collection=post,token="9000000000000000",expiry="0129")
+                post_collection=post,token="9000000000000000",expiry="0129",on_reserve=save)
             self.assertEqual(result,{"collection_id":1})
             self.assertEqual(gateway.authorize.call_count,1)
             self.assertTrue(post.call_args.kwargs["approved_gateway_attempt"])
+            with connect() as db:
+                saved=gateway_recovery_drafts.get(db,secret,key=body["request_key"],actor="1",location=2,register=3)
+                self.assertEqual(saved["body"]["checkout"],body)

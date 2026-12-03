@@ -97,7 +97,7 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
             409,headers={"Cache-Control":"no-store"})
 
 
-def complete_collection(pos,gateway,customer_id,body,user,*,preflight,post_collection,token=None,expiry=None,terminal=None,hsn=None):
+def complete_collection(pos,gateway,customer_id,body,user,*,preflight,post_collection,token=None,expiry=None,terminal=None,hsn=None,on_reserve=None):
     """Internal account payment orchestration, caller owns the credentials lock."""
     if not getattr(pos,"cardpointe_production_enabled",lambda:False)():
         return JSONResponse({"error":"Production payments are disabled."},403)
@@ -122,7 +122,7 @@ def complete_collection(pos,gateway,customer_id,body,user,*,preflight,post_colle
             if isinstance(checked,Response):
                 return checked
             with closing(pos.get_rw()) as db:
-                row=reserve_and_authorize(db,gateway,checked,actor=str(user.id),token=token,expiry=expiry,terminal=terminal,hsn=hsn)
+                row=reserve_and_authorize(db,gateway,checked,actor=str(user.id),token=token,expiry=expiry,terminal=terminal,hsn=hsn,on_reserve=on_reserve)
         if row["status"] not in ("approved","posted"):
             return JSONResponse({"error":"Payment is not verified for collection posting.",
                 "attempt_id":row["id"],"payment_status":row["status"],"collection_saved":False},

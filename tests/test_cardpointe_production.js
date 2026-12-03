@@ -94,6 +94,35 @@ test("restore action requires confirmation and does not use offline fallback",as
   assert.equal(result.cancelled,true);
   await assert.rejects(restoreOrder({get:async()=>({enabled:false}),post:async()=>assert.fail('must not post')}),/unavailable/);
 });
+test("register recovery posts the original register request without another charge",async()=>{
+  const {restoreRegister}=app(null,()=>true),posts=[];
+  const original={request_key:old,method:'credit_card',sender:{name:'Example'}};
+  const api={get:async url=>url.endsWith('/context')?{enabled:true,unresolved:[{reference:old}]}:
+    url.endsWith('/draft')?{kind:'register',body:original}:{status:'approved'},
+    post:async(url,body)=>{posts.push({url,body});return {ok:true};}};
+  await restoreRegister(api);
+  assert.equal(posts[0].url,'/api/register/cardpointe/production/submit');
+  assert.equal(posts[0].body.checkout,original);assert.equal(posts[0].body.token,null);
+});
+test("account recovery binds the saved payment to the original customer",async()=>{
+  const {restoreCollection}=app(null,()=>true),posts=[];
+  const original={request_key:old,method:'credit_card',amount:'10'};
+  const api={get:async url=>url.endsWith('/context')?{enabled:true,unresolved:[{reference:old}]}:
+    url.endsWith('/draft')?{kind:'collection',body:{request_key:old,customer_id:'42',checkout:original}}:{status:'approved'},
+    post:async(url,body)=>{posts.push({url,body});return {ok:true};}};
+  await assert.rejects(restoreCollection(api,'43'),/different customer/);
+  assert.equal(posts.length,0);
+  await restoreCollection(api,'42');
+  assert.equal(posts[0].url,'/api/collections/accounts/42/cardpointe/production/submit');
+  assert.equal(posts[0].body.checkout,original);assert.equal(posts[0].body.token,null);
+});
+test("a saved account payment cannot be recovered from a different checkout screen",async()=>{
+  const {checkout}=app(old,()=>true);
+  const api={get:async url=>url.endsWith('/context')?{enabled:true}:
+    url.endsWith('/draft')?{kind:'collection',body:{request_key:old,customer_id:'42',checkout:{request_key:old}}}:{status:'approved'},
+    post:async()=>assert.fail('must not post')};
+  await assert.rejects(checkout({request_key:key},api,{preflight:'/api/register/cardpointe/production/preflight',submit:'/api/register/cardpointe/production/submit'}),/saved checkout could not be retrieved/);
+});
 test("recovery preserves the original reference when reconstructed checkout is rejected",async()=>{
   const {checkout,store}=app(old,()=>true);
   await assert.rejects(checkout({request_key:key},{get:async url=>url.endsWith("/context")?{enabled:true}:{status:"approved"},post:async()=>{throw new Error("Checkout changed");}},routes),/existing payment could not be posted/);
