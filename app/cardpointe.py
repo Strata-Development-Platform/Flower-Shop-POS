@@ -52,7 +52,7 @@ class CardPointe:
                 raw = response.read(1048577)
             if len(raw) > 1048576:
                 raise ValueError("Oversized response")
-            if endpoint.startswith("settlestat?") and raw.strip() in (b\'"Null Batches"\', b"Null Batches"):
+            if endpoint.startswith("settlestat?") and raw.strip() in (b'"Null Batches"', b"Null Batches"):
                 return []
             result = json.loads(raw)
             if not isinstance(result, (dict, list)):
