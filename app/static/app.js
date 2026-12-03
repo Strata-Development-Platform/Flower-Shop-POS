@@ -5256,6 +5256,55 @@ const SETTINGS_PANELS = [
 ];
 let settingsPanel = "shop";
 
+async function bindCardPointeTerminal(panel) {
+  const endpoint="/api/settings/cardpointe-terminal";
+  panel.innerHTML='<h3>Integrated payment terminals (UAT)</h3><p role="status">Loading terminal configuration…</p><div data-terminals></div>';
+  const status=panel.querySelector('[role="status"]'), target=panel.querySelector('[data-terminals]');
+  async function refresh() {
+    const config=await jget(endpoint);
+    target.innerHTML=`<p>Terminal testing only. No card charges are enabled.</p>
+      <form autocomplete="off"><label>Terminal merchant ID <input name="merchant_id" required maxlength="32" value="${esc(config.merchant_id)}"></label>
+      <label>Terminal API key <input name="api_key" type="password" autocomplete="new-password" maxlength="1024" ${config.configured?"":"required"}></label>
+      <p class="sub">Leave the key blank to keep the saved key for the same merchant.</p>
+      <div data-registers></div><button type="submit">Save terminal settings</button>
+      <button type="button" data-discover ${config.configured?"":"disabled"}>Discover terminals</button><p data-devices></p></form>`;
+    const form=target.querySelector("form"), rows=form.querySelector("[data-registers]");
+    for (const reg of config.available_registers) {
+      const row=document.createElement("div");row.className="bar";
+      const label=document.createElement("label");label.textContent=reg.name+" (location "+reg.location_id+") ";
+      const input=document.createElement("input");input.name="register-"+reg.id;input.maxLength=40;
+      input.placeholder="Terminal HSN";input.value=config.registers[String(reg.id)]||"";
+      label.append(input);row.append(label);
+      const test=document.createElement("button");test.type="button";test.textContent="Test saved terminal";
+      test.disabled=!config.registers[String(reg.id)];
+      test.onclick=()=>perform(async()=>{await jpost(endpoint+"/"+reg.id+"/test",{});status.textContent="Terminal session verified and released. No payment charged.";});
+      row.append(test);rows.append(row);
+    }
+    async function perform(action) {
+      const controls=[...form.elements], original=controls.map(el=>el.disabled);
+      controls.forEach(el=>el.disabled=true);
+      try {await action();}catch(e){status.textContent=e.message;}
+      finally {controls.forEach((el,i)=>el.disabled=original[i]);}
+    }
+    form.onsubmit=e=>{
+      e.preventDefault();
+      const values=Object.fromEntries(new FormData(form)), registers={};
+      for(const reg of config.available_registers) {
+        const value=values["register-"+reg.id]?.trim();if(value)registers[String(reg.id)]=value;
+      }
+      const body={merchant_id:values.merchant_id.trim(),api_key:values.api_key,registers};
+      perform(async()=>{try{await jpost(endpoint,body,"PUT");await refresh();status.textContent="Terminal settings saved.";}finally{body.api_key="";form.elements.api_key.value="";}});
+    };
+    form.querySelector("[data-discover]").onclick=()=>perform(async()=>{
+      const result=await jpost(endpoint+"/discover",{});
+      form.querySelector("[data-devices]").textContent=result.terminals.length?"Merchant devices: "+result.terminals.join(", "):"No devices returned.";
+      status.textContent="Discovery completed.";
+    });
+    status.textContent="";
+  }
+  try{await refresh();}catch(e){status.textContent=e.message;}
+}
+
 async function bindCardPointeSettings(panel) {
   const endpoint = "/api/settings/cardpointe";
   const status = panel.querySelector('[role="status"]');
@@ -5274,6 +5323,7 @@ async function bindCardPointeSettings(panel) {
     const sandbox = document.createElement("section");
     target.appendChild(sandbox);
     POSCardPointeSandbox.bind(sandbox, {get: jget, post: jpost});
+    const terminals=document.createElement('section');target.append(terminals);bindCardPointeTerminal(terminals);
     target.querySelectorAll("form[data-env]").forEach(form => {
       const env = form.dataset.env;
       async function action(method, body) {
