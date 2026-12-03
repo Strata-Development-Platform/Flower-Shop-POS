@@ -88,6 +88,8 @@ class ProductionRefundTests(unittest.TestCase):
         message=json.loads(result.body)["error"]
         self.assertIn("Wait for settlement",message)
         self.assertIn("No refund was sent",message)
+        self.assertEqual(json.loads(result.body)["refund_status"],"not_sent")
+        self.assertEqual(json.loads(result.body)["request_key"],body["request_key"])
 
     def test_other_refund_errors_do_not_claim_no_refund_was_sent(self):
         import json

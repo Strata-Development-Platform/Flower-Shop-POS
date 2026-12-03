@@ -3037,7 +3037,7 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
                 return {"ok":True,"id":intent["refund_id"],"replayed":bool(prior)}
     except gateway_refunds.SettlementRequired:
         return JSONResponse({"error":"This payment has not settled. Wait for settlement before refunding part of it. No refund was sent for this request.",
-            "request_key":key},409,headers={"Cache-Control":"no-store"})
+            "request_key":key,"refund_status":"not_sent"},409,headers={"Cache-Control":"no-store"})
     except (ValueError,LookupError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
         return JSONResponse({"error":"Refund outcome could not be confirmed. Keep the original reference and do not issue another refund.",
             "request_key":key},409,headers={"Cache-Control":"no-store"})

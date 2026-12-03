@@ -1565,8 +1565,9 @@ function issueOrderRefund(order, onRecorded) {
       toast("Refund recorded.");
       await onRecorded();
     } catch (error) {
-      if(payment.gateway_linked)lastRequest.uncertain=true;
-      feedback.textContent = error.message+(payment.gateway_linked?" Keep the reference "+lastRequest.key+".":"");
+      const notSent=payment.gateway_linked && error.status===409 && error.details?.refund_status==="not_sent" && error.details?.request_key===lastRequest.key;
+      if(payment.gateway_linked)lastRequest.uncertain=!notSent;
+      feedback.textContent = error.message+(payment.gateway_linked&&!notSent?" Keep the reference "+lastRequest.key+".":"");
       fields.admin_password?.focus();
     } finally {
       if (payload.admin) payload.admin.password = "";
