@@ -32,9 +32,17 @@ SCHEMA="""CREATE TABLE IF NOT EXISTS storefront_payment_sessions (
     location_id INTEGER NOT NULL, register_id INTEGER NOT NULL, digest TEXT NOT NULL,
     checkout TEXT NOT NULL, amount_cents INTEGER NOT NULL CHECK(amount_cents>0)
 )"""
+SUBMIT_LIMIT_SCHEMA="""CREATE TABLE IF NOT EXISTS storefront_payment_submit_limits (
+    request_key TEXT NOT NULL, window INTEGER NOT NULL, attempts INTEGER NOT NULL,
+    PRIMARY KEY (request_key,window)
+)"""
+
+class SubmitRateLimited(Exception):
+    pass
 
 def migrate(db):
     db.execute(SCHEMA)
+    db.execute(SUBMIT_LIMIT_SCHEMA)
     db.execute("CREATE INDEX IF NOT EXISTS storefront_payment_client ON storefront_payment_sessions(client_hash,created)")
 
 def response(data,status=200):
@@ -143,6 +151,19 @@ def existing(db,row):
         raise ValueError("Payment evidence does not match this quote.")
     return attempt
 
+def reserve_submit(db,key,now):
+    """Bound repeated public submission/inquiry calls across application processes."""
+    if not db.in_transaction:
+        raise ValueError("A transaction is required for the payment limit.")
+    window=now//900
+    db.execute("DELETE FROM storefront_payment_submit_limits WHERE window<?",(window-1,))
+    previous=db.execute("SELECT attempts FROM storefront_payment_submit_limits WHERE request_key=? AND window=?",
+                        (key,window)).fetchone()
+    if previous and previous[0]>=6:
+        raise SubmitRateLimited
+    db.execute("""INSERT INTO storefront_payment_submit_limits(request_key,window,attempts) VALUES(?,?,1)
+        ON CONFLICT(request_key,window) DO UPDATE SET attempts=attempts+1""",(key,window))
+
 def read_status(pos,key,secret):
     with closing(pos.get_db()) as db:
         row=session(db,key,secret)
@@ -157,11 +178,13 @@ async def submit(pos,request,key,secret,token,expiry):
         with pos.cardpointe_settings.lock(pos.CARDPOINTE_CONFIG):
             if not enabled(pos):
                 return fail("Online payment is not available.",403)
-            with closing(pos.get_db()) as db:
+            with closing(pos.get_rw()) as db,db:
+                db.execute("BEGIN IMMEDIATE")
                 row=session(db,key,secret)
                 u=operator(db)
                 if (u.id,u.location,u.register)!=(row["actor"],row["location_id"],row["register_id"]):
                     raise ValueError("Online checkout configuration changed.")
+                reserve_submit(db,key,int(time.time()))
                 attempt=existing(db,row)
             if not attempt and row["expires"]<int(time.time()):
                 return fail("The quote expired. Review a new order.")
@@ -194,6 +217,8 @@ async def submit(pos,request,key,secret,token,expiry):
             return response({"reference":key[:12].upper(),"status":"posted","request_key":key})
     except LookupError:
         return fail("Checkout reference not found.",404)
+    except SubmitRateLimited:
+        return fail("Too many payment checks. Keep the original reference and contact the shop.",429)
     except (ValueError,OSError,sqlite3.Error,GatewayUncertain):
         return fail("Payment outcome could not be verified. Keep the original reference and contact the shop.")
 

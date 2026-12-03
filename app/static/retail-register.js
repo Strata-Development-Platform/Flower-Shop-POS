@@ -153,7 +153,7 @@
   $("cash-given").oninput = () => cashChange();
   function tender() {cashChange();const method=$("payment-method").value;$("cash-given-label").hidden=method!=="cash";$("check-number-label").hidden=method!=="check";$("card-confirmation").hidden=method!=="credit_card";$("house-charge-note").hidden=method!=="house_account";lock();}
   function showSale(result) {
-    completed=true;frozen=null;const area=$("sale-result");area.replaceChildren();area.hidden=false;const p=document.createElement("p");p.textContent=`Sale ${result.increment_id} saved.${Number(result.change)>0?" Change: "+money(result.change):""}`;const receipt=document.createElement("a");receipt.href=result.receipt_url;receipt.target="_blank";receipt.rel="noopener";receipt.textContent="Print receipt";const ticket=document.createElement("a");ticket.href=`/pos?register-ticket=${result.entity_id}`;ticket.textContent="Open ticket";const next=document.createElement("button");next.type="button";next.textContent="New sale";next.onclick=reset;area.append(p,receipt,ticket,next);status(p.textContent);
+    completed=true;frozen=null;$("recovery-sale-notice").hidden=true;const area=$("sale-result");area.replaceChildren();area.hidden=false;const p=document.createElement("p");p.textContent=`Sale ${result.increment_id} saved.${Number(result.change)>0?" Change: "+money(result.change):""}`;const receipt=document.createElement("a");receipt.href=result.receipt_url;receipt.target="_blank";receipt.rel="noopener";receipt.textContent="Print receipt";const ticket=document.createElement("a");ticket.href=`/pos?register-ticket=${result.entity_id}`;ticket.textContent="Open ticket";const next=document.createElement("button");next.type="button";next.textContent="New sale";next.onclick=reset;area.append(p,receipt,ticket,next);status(p.textContent);
   }
   async function checkout() {
     if(busy||completed||pendingScans>0||(!quote&&!frozen))return;
@@ -206,6 +206,11 @@
       for(const id of ["fulfillment-date","pickup-time"])$(id).oninput=editSchedule;
       $("calculate-delivery").onclick=async()=>{const destination=contact("recipient").address;deliveryFeeOverride=false;try{const result=await api("/api/delivery/quote",{address:destination});if(destination!==contact("recipient").address)return;routeToken=result.token;if(!deliveryFeeOverride && result.charge!=null)$("delivery-fee").value=result.charge;$("delivery-status").textContent=result.warning||`Delivery fee ${money(result.charge)}`;changed();}catch(e){routeToken=null;status(e.message,true);}};
       $("payment-method").onchange=tender;$("complete-sale").onclick=checkout;
+      if(window.POSCardPointeProduction?.recoveryNotice){
+        POSCardPointeProduction.recoveryNotice({get:api},"register").then(message=>{
+          if(message&&!completed){$("recovery-sale-notice").textContent=message;$("recovery-sale-notice").hidden=false;}
+        }).catch(()=>{});
+      }
       $("recover-sale").onclick=async()=>{
         if(busy||completed||!window.POSCardPointeProduction)return;
         busy=true;$("recover-sale").disabled=true;lock();status("Checking previous card sale…");
@@ -213,6 +218,7 @@
           const payment=await POSCardPointeProduction.restoreRegister({get:api,post:api});
           if(payment.cancelled){status("Recovery cancelled.");return;}
           if(!payment.result?.ok)throw new Error("The saved sale could not be completed. Ask an administrator to review it.");
+          $("recovery-sale-notice").hidden=true;
           showSale(payment.result);
         }catch(error){status(error.message,true);}
         finally{busy=false;$("recover-sale").disabled=false;lock();}

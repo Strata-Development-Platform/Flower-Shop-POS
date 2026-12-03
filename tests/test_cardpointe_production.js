@@ -12,6 +12,25 @@ function app(previous,confirm=()=>false){
   return {...window.POSCardPointeProduction,store};
 }
 const routes={preflight:"/preflight",submit:"/submit"};
+test("recovery notice names the right screen without exposing checkout details",async()=>{
+  const {recoveryNotice}=app();
+  let kind='register';
+  const api={get:async url=>url.endsWith('/context')?{enabled:true,unresolved:[{reference:old}]}:
+    {kind,body:{customer_id:'42',sender_name:'Private customer'}}};
+  assert.match(await recoveryNotice(api,'order'),/Retail Register/);
+  assert.match(await recoveryNotice(api,'register'),/recovery button/);
+  kind='collection';
+  assert.match(await recoveryNotice(api,'collection','43'),/original customer/);
+  const message=await recoveryNotice(api,'collection','42');
+  assert.match(message,/recovery button/);assert.doesNotMatch(message,/Private customer/);
+});
+test("recovery notice remains cautious when drafts or payment service are unavailable",async()=>{
+  const {recoveryNotice}=app();
+  assert.equal(await recoveryNotice({get:async()=>({enabled:true,unresolved:[]})},'order'),'');
+  assert.match(await recoveryNotice({get:async()=>({enabled:false,unresolved:[{reference:old}]})},'order'),/administrator/);
+  assert.match(await recoveryNotice({get:async url=>{if(url.endsWith('/context'))return {enabled:true,unresolved:[{reference:old}]};throw Error('missing');}},'order'),/original register/);
+  assert.match(await recoveryNotice({get:async()=>({enabled:true,unresolved:[{reference:old},{reference:key}]})},'order'),/Multiple/);
+});
 test("disabled integration uses offline behavior when no unresolved reference exists",async()=>{
   const {checkout}=app();
   const result=await checkout({request_key:key},{get:async()=>({enabled:false}),post:async()=>assert.fail("No payment call")},routes);

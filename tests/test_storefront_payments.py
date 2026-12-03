@@ -61,3 +61,39 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
             db.execute("UPDATE storefront_payment_sessions SET checkout='{}' WHERE request_key=?",(quote['request_key'],))
         with self.assertRaisesRegex(ValueError,'evidence changed'):
             payments.read_status(self.pos,quote['request_key'],quote['secret'])
+
+    def test_submit_limit_is_atomic_across_connections_and_expires(self):
+        from concurrent.futures import ThreadPoolExecutor
+        def attempt(_):
+            with self.connect() as db:
+                db.execute('BEGIN IMMEDIATE')
+                try:
+                    payments.reserve_submit(db,'a'*32,1800)
+                    return True
+                except payments.SubmitRateLimited:
+                    return False
+        with ThreadPoolExecutor(max_workers=10) as executor:
+            self.assertEqual(sum(executor.map(attempt,range(20))),6)
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            payments.reserve_submit(db,'a'*32,2700)
+            self.assertEqual(db.execute('SELECT attempts FROM storefront_payment_submit_limits WHERE window=3').fetchone()[0],1)
+
+    def test_submit_limit_checks_secret_before_consuming_capacity(self):
+        import asyncio
+        from contextlib import nullcontext
+        with patch.object(payments.time,'time',return_value=1800):
+            quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
+            self.pos.CARDPOINTE_CONFIG='synthetic'
+            self.pos.cardpointe_settings=SimpleNamespace(lock=lambda _:nullcontext())
+            self.pos.production_gateway=Mock(return_value=Mock())
+            for _ in range(8):
+                result=asyncio.run(payments.submit(self.pos,None,quote['request_key'],'x'*43,None,None))
+                self.assertEqual(result.status_code,404)
+            for _ in range(6):
+                result=asyncio.run(payments.submit(self.pos,None,quote['request_key'],quote['secret'],None,None))
+                self.assertEqual(result.status_code,400)
+            result=asyncio.run(payments.submit(self.pos,None,quote['request_key'],quote['secret'],None,None))
+            self.assertEqual(result.status_code,429)
+            self.assertNotIn(quote['secret'],result.body.decode())
+            self.assertEqual(self.pos.production_gateway.call_count,6)

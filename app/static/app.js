@@ -2399,6 +2399,7 @@ async function renderNewOrder() {
         <p id="checkout-blocker" class="sub" role="status" hidden></p>
         <button id="save-order" class="primary" type="button" aria-describedby="checkout-blocker" disabled>Complete order</button>
         <button id="recover-order" class="secondary" type="button">Recover previous card checkout</button>
+        <p id="recovery-order-notice" class="notice" role="status" hidden></p>
         ${(["network", "cups"].includes(shopSettings.receipt_mode) || terminalPrint.hasReceipt()) ? '<button id="save-print-receipt" class="secondary" type="button" disabled>Complete &amp; print receipt</button>' : ""}
         <div id="save-msg" class="sub" role="status"></div>
       </div>
@@ -2651,6 +2652,12 @@ async function renderNewOrder() {
   $("#f-occasion").addEventListener("change", syncIntakeAcknowledgment);
   if (cust) fillSenderFromBuyer();
   $("#save-order").onclick = () => saveOrder(false);
+  if(window.POSCardPointeProduction?.recoveryNotice){
+    const notice=$("#recovery-order-notice");
+    POSCardPointeProduction.recoveryNotice({get:jget},"order").then(message=>{
+      if(notice.isConnected && message){notice.textContent=message;notice.hidden=false;}
+    }).catch(()=>{});
+  }
   $("#recover-order").onclick = async () => {
     if (savingOrder || !window.POSCardPointeProduction) return;
     const button = $("#recover-order"), status = $("#save-msg");

@@ -677,6 +677,13 @@ async function renderCollection() {
       const recover=document.createElement("button");
       recover.type="button";recover.className="secondary";recover.textContent="Recover previous card payment";
       form.append(recover);
+      if(POSCardPointeProduction.recoveryNotice){
+        const notice=document.createElement("p");notice.className="notice";notice.hidden=true;notice.setAttribute("role","status");
+        form.append(notice);
+        POSCardPointeProduction.recoveryNotice({get:jget},"collection",customerId).then(message=>{
+          if(notice.isConnected && message){notice.textContent=message;notice.hidden=false;}
+        }).catch(()=>{});
+      }
       recover.onclick=async()=>{
         if(paymentInProgress)return;
         paymentInProgress=true;recover.disabled=true;review.textContent="Checking previous card payment…";

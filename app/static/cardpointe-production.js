@@ -154,6 +154,30 @@
       }catch(error){finish(error);}
     });
   }
+  async function recoveryNotice(api,screen,customerId){
+    const config=await api.get(contextUrl);
+    const entries=Array.isArray(config.unresolved)?config.unresolved:[];
+    const local=pending();
+    if(entries.length>1 || (local && entries.length && entries[0]?.reference!==local))
+      return "Multiple previous card payments need administrator review. Do not collect another card payment.";
+    const key=local||entries[0]?.reference;
+    if(!key)return "";
+    if(typeof key!=="string"||!/^[A-Za-z0-9_-]{16,80}$/.test(key))
+      return "A previous card payment needs administrator review. Do not collect another card payment.";
+    if(!config.enabled)
+      return "A previous card payment needs review while integrated payments are unavailable. Ask an administrator before collecting another card payment.";
+    let draft;
+    try{draft=await api.get(recoveryUrl(key)+"/draft");}
+    catch(_){return "A previous card payment needs review. Use the original register or ask an administrator before collecting another card payment.";}
+    if(!["order","register","collection"].includes(draft?.kind))
+      return "A previous card payment needs administrator review. Do not collect another card payment.";
+    const name={order:"Take Order",register:"Retail Register",collection:"House Account payments"}[draft.kind];
+    if(draft.kind!==screen)
+      return "A previous card payment needs review. Open "+name+" to recover it before collecting another card payment.";
+    if(screen==="collection" && draft.body?.customer_id!==String(customerId))
+      return "A previous House Account payment needs review. Select its original customer before collecting another card payment.";
+    return "A previous card payment needs review. Select the recovery button before collecting another card payment.";
+  }
   async function restore(kind,api,customerId){
     const config=await api.get(contextUrl);
     if(!config.enabled)throw new Error("Integrated payments are unavailable. Ask an administrator to review the payment.");
@@ -178,6 +202,6 @@
       kind==="register"?"/api/register":"/api/orders";
     return checkout(body,api,{preflight:endpoint+"/cardpointe/production/preflight",submit:endpoint+"/cardpointe/production/submit"});
   }
-  root.POSCardPointeProduction=Object.freeze({checkout,restoreOrder:api=>restore("order",api),
+  root.POSCardPointeProduction=Object.freeze({checkout,recoveryNotice,restoreOrder:api=>restore("order",api),
     restoreRegister:api=>restore("register",api),restoreCollection:(api,id)=>restore("collection",api,id)});
 })(window);

@@ -78,6 +78,24 @@ test('saved account and register checkouts retain their original details in a br
   assert.ok(result.every(call=>call.body.token===null));
 });
 
+test('opening a checkout identifies the correct recovery screen without submitting payment', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  const result=await page.evaluate(async()=>{
+    const calls=[];
+    const api={get:async url=>{calls.push(url);return url.endsWith('/context')?
+      {enabled:true,unresolved:[{reference:'production-test-002'}]}:
+      {kind:'register',body:{request_key:'production-test-002',sender:{name:'Private name'}}};},
+      post:async()=>{throw Error('unexpected payment call');}};
+    const message=await POSCardPointeProduction.recoveryNotice(api,'order');
+    document.querySelector('#mount').textContent=message;
+    return {message,calls};
+  });
+  assert.match(result.message,/Retail Register/);
+  assert.doesNotMatch(result.message,/Private name/);
+  assert.equal(result.calls.length,2);
+});
+
 test('a concurrent staff checkout retains the earlier payment reference', options, async t => {
   const page=await browserPage(t);
   await page.addScriptTag({path:'app/static/cardpointe-production.js'});
