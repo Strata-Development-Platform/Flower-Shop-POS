@@ -11,13 +11,13 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import fsn_orders, local_time, order_refunds
+    from . import fsn_orders, local_time, order_refunds, gateway_checkout
     from .request_payloads import STANDARD_JSON_LIMIT, json_object
     from . import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
 else:
     import fsn_orders, local_time
     from request_payloads import STANDARD_JSON_LIMIT, json_object
-    import order_refunds
+    import order_refunds, gateway_checkout
     import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
 
 
@@ -856,8 +856,7 @@ def register_collections(app, pos, data, user, audit):
             for allocation in quote["allocations"]:
                 if pos.order_removal.pending(con,allocation["entity_id"]):
                     return error("An allocated invoice has a pending removal.",409)
-            digest = sha256(json.dumps(["account-collection",customer_id,key,u.id,u.location,u.register,quote["quote_hash"]],
-                                      separators=(",",":")).encode()).hexdigest()
+            digest = gateway_checkout.collection_digest(customer_id,key,u,quote["quote_hash"])
             return {"ok":True,"checkout_key":key,"context_hash":digest,
                     "amount_cents":quote["total_cents"],"charged":False,"saved":False}
 
@@ -935,24 +934,34 @@ def register_collections(app, pos, data, user, audit):
     async def collect_account(customer_id: str, request: Request):
         if denied := await pos.guard(request):
             return denied
+        return collect_account_body(customer_id,await data(request),user())
+
+    def collect_account_body(customer_id,body,u,*,approved_gateway_attempt=None):
         try:
-            body = await data(request)
             method, amount = account_payment_inputs(body)
             check_number = payment_types.check_number(body.get("check_number"), method)
-            customer_id = int(customer_id) if customer_id.isdecimal() else customer_id
+            customer_id = int(customer_id) if isinstance(customer_id,str) and customer_id.isdecimal() else customer_id
             key, quoted = body.get("request_key"), body.get("quote_hash")
             if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
                 raise ValueError("A unique collection reference is required.")
             if not isinstance(quoted, str) or not re.fullmatch(r"[a-f0-9]{64}", quoted):
                 raise ValueError("Review the payment total before recording it.")
-            u = user()
+            if approved_gateway_attempt is not None and not getattr(pos,"cardpointe_production_enabled",lambda:False)():
+                return error("Production payments are disabled.",403)
+            if any(field in body for field in ("gateway_attempt_id","card_token","cardpointe_token")):
+                return error("Integrated payment requires the verified payment service.")
             with closing(pos.get_rw()) as con, con:
                 con.execute("BEGIN IMMEDIATE")
+                active=con.execute("SELECT id,status,ledger_key FROM gateway_payment_attempts WHERE checkout_key=? AND environment='production'",(key,)).fetchall()
+                if active and (len(active)!=1 or approved_gateway_attempt!=active[0][0]):
+                    return error("Resolve the existing electronic payment before recording this collection.",409)
                 if not con.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active", (u.register,u.location)).fetchone():
                     return error("Select an active collecting register.")
                 previous = con.execute("SELECT * FROM account_collection_requests WHERE request_key=?", (key,)).fetchone()
                 fingerprint = (customer_id,u.location,u.id,u.register,method,amount,quoted)
                 if previous:
+                    if approved_gateway_attempt is not None and (not active or active[0][1]!="posted" or active[0][2]!="account:"+key):
+                        return error("Collection is not linked to the verified processor payment.",409)
                     fields = ("customer_id", "location_id", "staff_id", "register_id", "method", "cents", "quote_hash")
                     if tuple(previous[field] for field in fields) != fingerprint:
                         return error("This collection reference is already in use.", 409)
@@ -970,6 +979,12 @@ def register_collections(app, pos, data, user, audit):
                     return quote
                 if quote["quote_hash"] != quoted:
                     return error("The account balance or payment total changed. Review the updated amounts before recording.", 409)
+                if approved_gateway_attempt is not None:
+                    if method!="credit_card" or quote["store_credit_cents"]:
+                        return error("Integrated collection requires credit card without overpayment.",409)
+                    gateway_checkout.validate_approved(con,approved_gateway_attempt,checkout_key=key,
+                        actor=str(u.id),context_hash=gateway_checkout.collection_digest(customer_id,key,u,quoted),
+                        amount_cents=quote["total_cents"])
                 pos.store_credit.confirmed(body, quote["store_credit_cents"])
                 cash = pos.cash_tender.quote(method, quote['total_cents'], body.get('cash_received'))
                 con.execute("INSERT INTO account_collection_requests VALUES(?,?,?,?,?,?,?,?,'{}')", (key,*fingerprint))
@@ -985,8 +1000,11 @@ def register_collections(app, pos, data, user, audit):
                 pos.cash_tender.collection_save(con, ids[0], cash)
                 result.update(ok=True, collection_id=ids[0], **cash)
                 con.execute("UPDATE account_collection_requests SET response=? WHERE request_key=?", (json.dumps(result),key))
+                if approved_gateway_attempt is not None:
+                    gateway_checkout.bind_collection(con,approved_gateway_attempt,key=key,user=u,
+                        customer_id=customer_id,quote=quote)
             return result
-        except (ValueError, pos.DecimalException) as exc:
+        except (ValueError, LookupError, pos.DecimalException) as exc:
             return error(str(exc))
 
     @app.get("/api/collections/lookup")

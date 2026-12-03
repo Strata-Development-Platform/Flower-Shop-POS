@@ -59,11 +59,47 @@ def bind_payment(db, attempt_id, *, payment_id, entity_id, context_hash,
 def linked_payment(db, payment_id):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_payment_attempts'").fetchone():
         return False
-    return bool(db.execute("SELECT 1 FROM gateway_payment_attempts WHERE ledger_key=?",
-                           (f"payments:{payment_id}",)).fetchone())
+    if db.execute("SELECT 1 FROM gateway_payment_attempts WHERE ledger_key=?",
+                  (f"payments:{payment_id}",)).fetchone():
+        return True
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='invoice_collections'").fetchone():
+        return False
+    return bool(db.execute("""SELECT 1 FROM invoice_collections c JOIN gateway_payment_attempts g
+        ON g.ledger_key='account:' || c.account_request_key WHERE c.payment_id=?""",(payment_id,)).fetchone())
 
 def linked_order(db, entity_id):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_payment_attempts'").fetchone():
         return False
-    return bool(db.execute("""SELECT 1 FROM payments p JOIN gateway_payment_attempts g
-        ON g.ledger_key='payments:' || p.id WHERE p.entity_id=?""", (entity_id,)).fetchone())
+    return any(linked_payment(db,row[0]) for row in db.execute(
+        "SELECT id FROM payments WHERE entity_id=?",(entity_id,)))
+
+def collection_digest(customer_id,key,user,quote_hash):
+    return hashlib.sha256(json.dumps(["account-collection",customer_id,key,user.id,user.location,
+        user.register,quote_hash],separators=(",",":")).encode()).hexdigest()
+
+def bind_collection(db,attempt_id,*,key,user,customer_id,quote):
+    """Bind one processor payment to all native invoice allocations atomically."""
+    if not db.in_transaction:
+        raise ValueError("Collection linkage requires a transaction.")
+    digest=collection_digest(customer_id,key,user,quote["quote_hash"])
+    validate_approved(db,attempt_id,checkout_key=key,actor=str(user.id),
+        context_hash=digest,amount_cents=quote["total_cents"])
+    if quote["store_credit_cents"] or not quote["allocations"]:
+        raise ValueError("Integrated collections currently exclude overpayments.")
+    def link(con,row):
+        actual=con.execute("""SELECT c.entity_id,c.cents,c.fee_cents,c.fee_tax_cents,c.method,
+                c.location_id,c.register_id,c.staff_id,p.amount,p.method,p.entity_id,
+                p.collection_location_id,p.register_id
+            FROM invoice_collections c JOIN payments p ON p.id=c.payment_id
+            WHERE c.account_request_key=? ORDER BY c.entity_id""",(key,)).fetchall()
+        expected=sorted((a["entity_id"],a["cents"],a["fee_cents"],a["fee_tax_cents"]) for a in quote["allocations"])
+        if [tuple(r[:4]) for r in actual]!=expected:
+            raise ValueError("Native invoice allocations differ from the approved quote.")
+        if sum(r[1]+r[2]+r[3] for r in actual)!=row["amount_cents"]:
+            raise ValueError("Collection total differs from the approved payment.")
+        for r in actual:
+            if (tuple(r[4:8])!=("credit_card",user.location,user.register,user.id)
+                    or Decimal(str(r[8]))*100!=r[1] or tuple(r[9:])!=("credit_card",r[0],user.location,user.register)):
+                raise ValueError("Native collection tender differs from the approved payment.")
+        return "account:"+key
+    return gateway_attempts.post_in_transaction(db,attempt_id,ledger_writer=link)

@@ -484,7 +484,10 @@ def restore(db, archive, manifest, categories, audit, actor):
             # Pending restored attempts may have been sent after the backup.
             db.execute("UPDATE gateway_payment_attempts SET status='uncertain' WHERE status IN ('pending','sending')")
             if db.execute("""SELECT 1 FROM gateway_payment_attempts g WHERE status='posted'
-                AND NOT EXISTS (SELECT 1 FROM payments p WHERE g.ledger_key='payments:' || p.id) LIMIT 1""").fetchone():
+                AND NOT EXISTS (SELECT 1 FROM payments p WHERE g.ledger_key='payments:' || p.id)
+                AND NOT EXISTS (SELECT 1 FROM account_collection_requests a
+                    WHERE g.ledger_key='account:' || a.request_key AND EXISTS
+                    (SELECT 1 FROM invoice_collections c WHERE c.account_request_key=a.request_key)) LIMIT 1""").fetchone():
                 raise BackupError("Restored gateway transactions have missing native payment records.")
         if table_columns(db,"gateway_reversals"):
             db.execute("UPDATE gateway_reversals SET status='uncertain' WHERE status='sending'")
