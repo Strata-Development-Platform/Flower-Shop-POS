@@ -5254,7 +5254,7 @@ async function bindCardPointeSettings(panel) {
         <label>Merchant ID <input name="merchant_id" required maxlength="32" value="${esc(data.merchant_id)}"></label>
         <label>API username <input name="username" required value="${esc(data.username)}"></label>
         <label>API password <input name="password" type="password" autocomplete="new-password" required maxlength="1024"></label>
-        <button type="submit">Save credentials</button><button type="button" data-remove class="secondary" ${data.configured ? "" : "disabled"}>Remove credentials</button></div></form>`;
+        <button type="submit">Save credentials</button><button type="button" data-test ${data.configured ? "" : "disabled"}>Test saved credentials</button><button type="button" data-remove class="secondary" ${data.configured ? "" : "disabled"}>Remove credentials</button></div></form>`;
     }).join("");
     target.querySelectorAll("form").forEach(form => {
       const env = form.dataset.env;
@@ -5276,6 +5276,15 @@ async function bindCardPointeSettings(panel) {
       form.onsubmit = event => {
         event.preventDefault();
         action("PUT", Object.fromEntries(new FormData(form)));
+      };
+      form.querySelector("[data-test]").onclick = async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await jpost(endpoint + "/" + env + "/test", {});
+          status.textContent = "Saved credentials verified. No payment charged.";
+        } catch (err) { status.textContent = err.message; }
+        finally { button.disabled = false; }
       };
       form.querySelector("[data-remove]").onclick = () => {
         if (confirm("Remove these saved gateway credentials?")) action("DELETE", {});
