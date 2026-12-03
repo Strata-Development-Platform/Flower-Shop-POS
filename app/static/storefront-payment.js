@@ -2,6 +2,7 @@
 (function(root){
   "use strict";
   const storageKey="flower-shop-payment-reference";
+  let paymentInProgress=false;
   async function call(endpoint,body){
     const response=await fetch("/checkout/payment/"+endpoint,body===undefined?{}:{
       method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
@@ -20,6 +21,7 @@
   async function context(){return call("context");}
   function money(cents){return (cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});}
   async function recover(){
+    if(paymentInProgress)throw new Error("A payment is already in progress.");
     const saved=getPending();
     if(!saved)return null;
     const evidence=await call("status",{request_key:saved.request_key,secret:saved.secret});
@@ -37,12 +39,15 @@
     throw new Error("The original payment requires review. Contact the shop with reference "+saved.request_key+".");
   }
   async function pay(order,config){
+    if(paymentInProgress)throw new Error("A payment is already in progress.");
+    paymentInProgress=true;
+    try{
     if(getPending())throw new Error("Recover the original payment before starting another.");
     const quote=await call("quote",order);
     if(!Number.isSafeInteger(quote.amount_cents)||quote.amount_cents<=0)throw new Error("Invalid payment quote.");
     const saved={request_key:quote.request_key,secret:quote.secret,submitted:false};
     save(saved);
-    return new Promise((resolve,reject)=>{
+    return await new Promise((resolve,reject)=>{
       const dialog=document.createElement("dialog");
       dialog.innerHTML='<h2>Review pickup payment</h2><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><button type="button" data-pay disabled>Pay now</button> <button type="button" data-close>Cancel</button>';
       document.body.append(dialog);
@@ -86,6 +91,7 @@
         },()=>{status.textContent="Card entry incomplete.";});
       }catch(error){clear();finish(error);}
     });
+    }finally{paymentInProgress=false;}
   }
   root.POSStorefrontPayment=Object.freeze({context,pay,recover,getPending});
 })(window);

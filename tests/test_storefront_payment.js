@@ -39,3 +39,22 @@ test("uncertain payment recovery never submits another card token",async()=>{
   assert.equal(app.calls[1].body.expiry,null);
   assert.equal(app.storage.has(key),false);
 });
+test("simultaneous payment starts request only one quote and unlock after failure",async()=>{
+  const storage=new Map(),calls=[];
+  const sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  let release;
+  const waiting=new Promise(resolve=>{release=resolve;});
+  const window={};
+  vm.runInNewContext(source,{window,sessionStorage,fetch:async(url)=>{
+    calls.push(url);await waiting;
+    return {ok:false,status:429,json:async()=>({error:"Quote unavailable"})};
+  }});
+  const first=window.POSStorefrontPayment.pay({},{});
+  await assert.rejects(window.POSStorefrontPayment.pay({},{}),/already in progress/);
+  await assert.rejects(window.POSStorefrontPayment.recover(),/already in progress/);
+  assert.equal(calls.length,1);
+  release();
+  await assert.rejects(first,/Quote unavailable/);
+  await assert.rejects(window.POSStorefrontPayment.pay({},{}),/Quote unavailable/);
+  assert.equal(calls.length,2);
+});
