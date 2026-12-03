@@ -121,7 +121,7 @@ test("a saved account payment cannot be recovered from a different checkout scre
   const api={get:async url=>url.endsWith('/context')?{enabled:true}:
     url.endsWith('/draft')?{kind:'collection',body:{request_key:old,customer_id:'42',checkout:{request_key:old}}}:{status:'approved'},
     post:async()=>assert.fail('must not post')};
-  await assert.rejects(checkout({request_key:key},api,{preflight:'/api/register/cardpointe/production/preflight',submit:'/api/register/cardpointe/production/submit'}),/saved checkout could not be retrieved/);
+  await assert.rejects(checkout({request_key:key},api,{preflight:'/api/register/cardpointe/production/preflight',submit:'/api/register/cardpointe/production/submit'}),/different checkout/);
 });
 test("recovery preserves the original reference when reconstructed checkout is rejected",async()=>{
   const {checkout,store}=app(old,()=>true);

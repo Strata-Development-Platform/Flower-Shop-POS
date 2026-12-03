@@ -56,7 +56,7 @@
               throw unresolved("The saved payment belongs to a different customer.",previous);
             const saved=draft?.kind==='collection'?draft.body?.checkout:draft?.body;
             if(draft?.kind===expected && saved?.request_key===previous)restored=saved;
-          }catch(error){if(error.status!==404)throw unresolved("The saved checkout could not be retrieved.",previous);}
+          }catch(error){if(error.uncertain)throw error;if(error.status!==404)throw unresolved("The saved checkout could not be retrieved.",previous);}
         }
         const prompt=restored
           ?"Restore the original saved checkout (reference "+previous+")? "+(evidence.status==='pending'?"You may still need to charge the card.":"The existing payment will be checked without another charge.")
