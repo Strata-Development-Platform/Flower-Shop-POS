@@ -229,3 +229,18 @@ def install(pos):
         if isinstance(preflight,Response): return preflight
         return await run_in_threadpool(pos.cardpointe_uat_submit,preflight,payload['token'],
                                        payload['expiry'],str(staff.CURRENT.get().id))
+
+    @pos.app.post('/api/register/cardpointe/uat-terminal')
+    async def retail_cardpointe_terminal(request: Request):
+        if denied:=await pos.guard(request): return denied
+        if denied:=pos.sandbox_admin(request): return denied
+        if request.headers.get('origin') != str(request.base_url).rstrip('/'):
+            return fail('Same-origin HTTPS request required.',403)
+        prepared=checkout_input(await json_object(request,128*1024),sandbox=True)
+        if isinstance(prepared,Response): return prepared
+        body, method, pickup, taken=prepared
+        preflight=await pos.create_order_body(request,body,retail_checkout=True,retail_pickup=pickup,
+                                              retail_taken=taken,gateway_preflight=True)
+        if isinstance(preflight,Response): return preflight
+        user=staff.CURRENT.get()
+        return await run_in_threadpool(pos.cardpointe_terminal_uat_submit,preflight,str(user.id),user.register)
