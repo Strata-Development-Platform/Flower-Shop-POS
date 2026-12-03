@@ -42,3 +42,8 @@ class RecoveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             execution.reconcile(self.db,self.gateway,self.key,environment="uat")
         self.gateway.inquire_order.assert_not_called()
+
+    def test_accepted_for_funding_recovery(self):
+        attempts.record(self.db,self.key,status="uncertain")
+        self.gateway.inquire_order.return_value=[{**self.evidence,"setlstat":"Accepted"}]
+        self.assertEqual(execution.reconcile(self.db,self.gateway,self.key,environment="uat")["status"],"approved")
