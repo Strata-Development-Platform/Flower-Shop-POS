@@ -37,17 +37,20 @@ def classify_inquiry(response, attempt):
         return "approved", ref
     return "review", ref
 
-def execute(db, gateway, attempt_id, *, token, environment):
+def execute(db, gateway, attempt_id, *, token, environment, expiry=None):
     row = attempts.get(db,attempt_id)
     # Caller must supply a trusted configured gateway, not browser-derived identity.
     if row["provider"] != "cardpointe" or row["merchant"] != gateway.merchant_id or row["environment"] != environment:
         raise ValueError("Gateway identity does not match payment attempt.")
     if not isinstance(token,str) or not re.fullmatch(r"9[0-9]{15}",token):
         raise ValueError("Expected CardSecure token.")
+    if expiry is not None and (not isinstance(expiry,str) or not re.fullmatch(r'(0[1-9]|1[0-2])[0-9]{2}',expiry)):
+        raise ValueError('Invalid card expiration.')
     if not attempts.claim(db,attempt_id):
         return attempts.get(db,attempt_id)
+    ref = None
     try:
-        response = gateway.authorize(token=token,cents=row["amount_cents"],order_id=attempt_id,capture=True)
+        response = gateway.authorize(token=token,cents=row["amount_cents"],order_id=attempt_id,capture=True,expiry=expiry)
         ref = reference(response) if isinstance(response,dict) else None
         if not ref or response.get("merchid") != row["merchant"]:
             return attempts.record(db,attempt_id,status="review")
@@ -55,4 +58,4 @@ def execute(db, gateway, attempt_id, *, token, environment):
         status, verified_ref = classify_inquiry(evidence,{**row,"retrieval_ref":ref})
         return attempts.record(db,attempt_id,status=status,retrieval_ref=verified_ref or ref)
     except GatewayUncertain:
-        return attempts.record(db,attempt_id,status="uncertain")
+        return attempts.record(db,attempt_id,status="uncertain",retrieval_ref=ref)
