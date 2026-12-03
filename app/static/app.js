@@ -1493,8 +1493,8 @@ function issueOrderRefund(order, onRecorded) {
         <label>Administrator username or email <input name="admin_username" autocomplete="off" autocapitalize="none" maxlength="254" required></label>
         <label>Administrator password <input name="admin_password" type="password" autocomplete="off" maxlength="256" required></label>
       </fieldset>`}
-      <label><input name="returned" type="checkbox" required> Confirm the refund has been returned to the customer.</label>
-      <p class="sub">For card payments, issue the refund through your card processor before confirming.</p>
+      <label><input name="returned" type="checkbox" required> <span data-refund-confirm>Confirm the refund has been returned to the customer.</span></label>
+      <p class="sub" data-refund-guidance>For card payments, issue the refund through your card processor before confirming.</p>
       <p role="alert" data-refund-error></p>
       <div class="bar"><button type="submit">Record refund</button>
         <button type="button" class="secondary" data-close-refund>Cancel</button></div></form>`
@@ -1521,6 +1521,11 @@ function issueOrderRefund(order, onRecorded) {
   const preview = () => {
     const payment = selected(), cents = amount();
     fields.returned.checked = false;
+    dialog.querySelector("[data-refund-confirm]").textContent=payment.gateway_linked?"Authorize CardPointe to return this amount to the original card.":"Confirm the refund has been returned to the customer.";
+    dialog.querySelector("[data-refund-guidance]").textContent=payment.gateway_linked?(payment.kind==="collection"?"Integrated House Account refunds are not yet available.":"The POS will verify the processor reversal before recording it. Do not refund it separately."):"For card payments, issue the refund through your card processor before confirming.";
+    const action=form.querySelector('[type="submit"]');
+    action.textContent=payment.gateway_linked?"Issue CardPointe refund":"Record refund";
+    action.disabled=Boolean(payment.gateway_linked&&payment.kind==="collection");
     dialog.querySelector("[data-refund-total]").textContent = Number.isSafeInteger(cents) && cents > 0 && cents <= payment.remaining_cents
       ? `Total to return ${money(total(payment, cents) / 100)}` : "";
   };
@@ -1539,8 +1544,11 @@ function issueOrderRefund(order, onRecorded) {
     const feedback = dialog.querySelector("[data-refund-error]");
     if (!Number.isSafeInteger(cents) || cents <= 0 || cents > payment.remaining_cents || !fields.returned.checked) return;
     const payload = {kind:payment.kind, payment_id:payment.id, cents, reason:fields.reason.value.trim(),
-      expected_refund_cents:total(payment, cents)};
+      expected_refund_cents:total(payment, cents),...(payment.gateway_linked?{gateway_refund:true}:{})};
     const fingerprint = JSON.stringify(payload);
+    if(lastRequest?.uncertain&&lastRequest.fingerprint!==fingerprint){
+      feedback.textContent="Resolve the original refund request before changing its amount or payment.";return;
+    }
     if (lastRequest?.fingerprint !== fingerprint) {
       lastRequest = {fingerprint, key:crypto.randomUUID ? crypto.randomUUID() :
         Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("")};
@@ -1557,7 +1565,8 @@ function issueOrderRefund(order, onRecorded) {
       toast("Refund recorded.");
       await onRecorded();
     } catch (error) {
-      feedback.textContent = error.message;
+      if(payment.gateway_linked)lastRequest.uncertain=true;
+      feedback.textContent = error.message+(payment.gateway_linked?" Keep the reference "+lastRequest.key+".":"");
       fields.admin_password?.focus();
     } finally {
       if (payload.admin) payload.admin.password = "";

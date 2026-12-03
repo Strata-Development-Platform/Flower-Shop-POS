@@ -169,3 +169,15 @@ def post(pos,db,key,user):
         db.execute("UPDATE gateway_refund_intents SET status='posted',refund_id=?,updated_at=? WHERE id=?",
             (refund_id,attempts.now(),intent["id"]))
         return get(db,key)
+
+
+def recover_interrupted_sender(db,key):
+    """Caller holds the same gateway lock as all refund senders."""
+    with attempts.transaction(db):
+        intent=get(db,key)
+        if not intent:
+            raise ValueError("Refund reference not found.")
+        if intent["status"]=="sending":
+            db.execute("UPDATE gateway_refund_intents SET status='uncertain',updated_at=? WHERE id=?",
+                (attempts.now(),intent["id"]))
+        return get(db,key)

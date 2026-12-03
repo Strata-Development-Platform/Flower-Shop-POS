@@ -1075,11 +1075,15 @@ def order_detail(eid):
         if (user and user.location and user.register and not removed and not o["is_draft"]
                 and not financials.is_cancelled(o["status"], o["detail_status"])):
             out["checkout_refundable"] = [
-                {**row, "label": payment_types.label(con, row["method"])}
+                {**row, "label": payment_types.label(con, row["method"]),
+                 "gateway_linked":gateway_checkout.linked_payment(con,row["id"])}
                 for row in order_refunds.refundable(con, eid, user.location)
             ]
             out["refund_collections"] = [
-                {**row, "label": payment_types.label(con, row["method"])}
+                {**row, "label": payment_types.label(con, row["method"]),
+                 "gateway_linked":bool(con.execute("""SELECT 1 FROM invoice_collections c
+                    JOIN gateway_payment_attempts g ON g.ledger_key='account:' || c.account_request_key
+                    WHERE c.id=?""",(row["id"],)).fetchone())}
                 for row in order_refunds.refundable_collections(con, eid, user.location)
             ]
         out["addresses"] = [dict(r) for r in con.execute(
@@ -2872,7 +2876,64 @@ async def record_checkout_refund(eid: int, request: Request):
         if not approved or approved["company_role"] not in {"owner", "admin"} or approved["must_change_password"]:
             await asyncio.sleep(1.5)
             return JSONResponse({"error": "Enter valid administrator credentials."}, 401)
+    if body.get("gateway_refund") is True:
+        if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/"):
+            return JSONResponse({"error":"Same-origin HTTPS request required."},403)
+        return await run_in_threadpool(save_gateway_order_refund,eid,operator,request.cookies.get(COOKIE),body,approved)
     return await run_in_threadpool(save_order_refund, eid, operator, request.cookies.get(COOKIE), body, approved)
+
+
+def save_gateway_order_refund(eid,operator,token,body,approved):
+    if not cardpointe_production_enabled() or DEMO_MODE:
+        return JSONResponse({"error":"Production gateway refunds are disabled."},403)
+    if body.get("kind","checkout")!="checkout":
+        return JSONResponse({"error":"Integrated House Account refund posting is not yet available."},409)
+    key,payment_id,amount,reason=(body.get(k) for k in ("request_key","payment_id","cents","reason"))
+    try:
+        order_refunds.validate_request(key,payment_id,amount,reason)
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            if not cardpointe_production_enabled():
+                return JSONResponse({"error":"Production gateway refunds are disabled."},403)
+            with closing(get_rw()) as con:
+                session=staff.session(con,token)
+                if (not session or session.must_change_password or not session.allows("orders")
+                        or (session.id,session.location,session.register)!=(operator.id,operator.location,operator.register)):
+                    return JSONResponse({"error":"Your POS session changed. Open the order again."},409)
+                identity=approved["id"] if approved else operator.id
+                current=con.execute("""SELECT id,username,name,password_hash,company_role,must_change_password
+                    FROM staff_accounts WHERE id=? AND active=1""",(identity,)).fetchone()
+                if (not current or current["company_role"] not in ("owner","admin") or current["must_change_password"]
+                        or approved and current["password_hash"]!=approved["password_hash"]):
+                    return JSONResponse({"error":"Administrator approval expired."},403)
+                authorizer=replace(operator,id=current["id"],username=current["username"],name=current["name"],
+                    company_role=current["company_role"])
+                order=con.execute("SELECT * FROM orders WHERE entity_id=?",(eid,)).fetchone()
+                if not order or (order["selling_location_id"] or 1)!=operator.location:
+                    return JSONResponse({"error":"Open the order at its selling location."},403)
+                prior=gateway_refunds.get(con,key)
+                if not prior and (order["is_draft"] or order_removal.pending(con,eid) or order_refunds.removed(con,eid)
+                        or financials.is_cancelled(order["status"],order["detail_status"])):
+                    return JSONResponse({"error":"Refunds require an active posted order."},409)
+                linked=con.execute("""SELECT id FROM gateway_payment_attempts
+                    WHERE ledger_key=? AND environment='production' AND status='posted'""",(f"payments:{payment_id}",)).fetchone()
+                if not linked:
+                    return JSONResponse({"error":"This payment is not linked to a verified production gateway transaction."},409)
+                gateway=production_gateway()
+                intent=gateway_refunds.send(con,gateway,linked[0],authorizer,key=key,eid=eid,
+                    payment_id=payment_id,amount=amount,reason=reason)
+                if intent["status"]=="sending":
+                    intent=gateway_refunds.recover_interrupted_sender(con,key)
+                if intent["status"] in ("uncertain","review"):
+                    intent=gateway_refunds.reconcile(con,gateway,key,authorizer)
+                if intent["status"]=="verified":
+                    intent=gateway_refunds.post(sys.modules[__name__],con,key,authorizer)
+                if intent["status"]!="posted":
+                    return JSONResponse({"error":"Processor reversal not verified. Retry the same refund reference for inquiry only.",
+                        "refund_status":intent["status"],"request_key":key},409,headers={"Cache-Control":"no-store"})
+                return {"ok":True,"id":intent["refund_id"],"replayed":bool(prior)}
+    except (ValueError,LookupError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
+        return JSONResponse({"error":"Refund outcome could not be confirmed. Keep the original reference and do not issue another refund.",
+            "request_key":key},409,headers={"Cache-Control":"no-store"})
 
 
 def save_order_refund(eid, operator, token, body, approved):
