@@ -35,6 +35,16 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
             self.assertEqual(payments.create_quote(self.pos,{},f'192.0.2.{i}').status_code,200)
         self.assertEqual(payments.create_quote(self.pos,{},'198.51.100.1').status_code,429)
         self.assertEqual(self.checkout.call_count,40)
+    def test_client_limit_expires_without_retaining_payment_tokens(self):
+        with patch.object(payments.time,'time',return_value=1000):
+            for _ in range(4):
+                self.assertEqual(payments.create_quote(self.pos,{},'192.0.2.1').status_code,200)
+            self.assertEqual(payments.create_quote(self.pos,{},'192.0.2.1').status_code,429)
+        with patch.object(payments.time,'time',return_value=1901):
+            self.assertEqual(payments.create_quote(self.pos,{},'192.0.2.1').status_code,200)
+        with self.connect() as db:
+            columns=[row[1] for row in db.execute('PRAGMA table_info(storefront_payment_sessions)')]
+        self.assertNotIn('token',columns)
     def test_invalid_or_disabled_quotes_never_calculate_checkout(self):
         self.assertEqual(payments.create_quote(self.pos,[], '192.0.2.1').status_code,400)
         with patch.object(payments,'enabled',return_value=False):
