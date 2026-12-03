@@ -4,6 +4,11 @@ Only an approved integration may supply authoritative preflight results. No raw
 card data, customer contact details, or tokens are persisted here.
 """
 import re
+import sqlite3
+from contextlib import closing
+from copy import deepcopy
+from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 if __package__:
     from . import gateway_attempts, cardpointe_execution
 else:
@@ -28,3 +33,56 @@ def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None):
         return cardpointe_execution.execute(db,gateway,row["id"],token=token,
             expiry=expiry,environment="production")
     return row
+
+async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None,
+                         retail_checkout=False,retail_pickup=False,retail_taken=False):
+    """Internal orchestration only. The caller must hold the credential lock.
+
+    No public route calls this yet. A separate qualification/activation policy
+    must explicitly allow production processing before this service is usable.
+    """
+    if not getattr(pos,"cardpointe_production_enabled",lambda:False)():
+        return JSONResponse({"error":"Production payments are disabled."},403)
+    if not isinstance(body,dict) or not isinstance(body.get("payment"),dict):
+        return JSONResponse({"error":"Send a valid card checkout."},400)
+    if body["payment"].get("method")!="credit_card" or body["payment"].get("raw") not in (None,""):
+        return JSONResponse({"error":"Only hosted card payment data is supported."},400)
+    key=body.get("request_key")
+    if not isinstance(key,str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}",key):
+        return JSONResponse({"error":"A stable checkout reference is required."},400)
+    options=dict(retail_checkout=retail_checkout,retail_pickup=retail_pickup,retail_taken=retail_taken)
+    def existing():
+        with closing(pos.get_db()) as db:
+            rows=db.execute("SELECT id FROM gateway_payment_attempts WHERE checkout_key=?",(key,)).fetchall()
+            if len(rows)>1:
+                raise ValueError("Ambiguous payment reference.")
+            if not rows:
+                return None
+            row=gateway_attempts.get(db,rows[0][0])
+            if (row["provider"],row["environment"],row["merchant"],row["actor"])!=(
+                    "cardpointe","production",gateway.merchant_id,actor):
+                raise ValueError("Checkout belongs to another payment context.")
+            return row
+    try:
+        row=await run_in_threadpool(existing)
+        if not row or row["status"]!="posted":
+            preflight=await pos.create_order_body(request,deepcopy(body),gateway_preflight=True,**options)
+            if isinstance(preflight,Response):
+                return preflight
+            def authorize():
+                with closing(pos.get_rw()) as db:
+                    return reserve_and_authorize(db,gateway,preflight,actor=actor,token=token,expiry=expiry)
+            row=await run_in_threadpool(authorize)
+        if row["status"] not in ("approved","posted"):
+            return JSONResponse({"error":"Payment is not verified for order posting.",
+                "attempt_id":row["id"],"payment_status":row["status"],"order_saved":False},
+                409,headers={"Cache-Control":"no-store"})
+        result=await pos.create_order_body(request,deepcopy(body),approved_gateway_attempt=row["id"],**options)
+        if isinstance(result,Response):
+            return JSONResponse({"error":"Payment exists but order posting could not be verified. Recover the existing checkout; do not charge again.",
+                "attempt_id":row["id"],"payment_status":row["status"],"order_saved":False},
+                409,headers={"Cache-Control":"no-store"})
+        return result
+    except (ValueError,LookupError,sqlite3.Error,OSError):
+        return JSONResponse({"error":"Checkout outcome could not be confirmed. Resolve the original reference before collecting another payment."},
+            409,headers={"Cache-Control":"no-store"})

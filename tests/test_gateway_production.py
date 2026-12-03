@@ -57,3 +57,42 @@ class ProductionTests(unittest.TestCase):
         attempts.record(self.db,row["id"],status="declined",retrieval_ref="123456789012")
         self.assertEqual(self.pay()["status"],"declined")
         self.gateway.authorize.assert_not_called()
+
+
+class ProductionOrderTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disabled_service_does_not_call_checkout(self):
+        pos=Mock()
+        pos.cardpointe_production_enabled.return_value=False
+        result=await production.complete_order(pos,None,{},gateway=Mock(),actor="1")
+        self.assertEqual(result.status_code,403)
+        pos.create_order_body.assert_not_called()
+
+    async def test_authorized_order_uses_existing_checkout_adapter(self):
+        from unittest.mock import AsyncMock
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"pos.db"
+            def connect():
+                return sqlite3.connect(path)
+            db=connect()
+            attempts.initialize(db)
+            db.commit()
+            db.close()
+            pos=Mock(get_db=connect,get_rw=connect)
+            pos.cardpointe_production_enabled.return_value=True
+            preflight={"ok":True,"charged":False,"saved":False,"checkout_key":"production-test-001","amount_cents":1000,"context_hash":"a"*64}
+            body={"request_key":preflight["checkout_key"],"payment":{"method":"credit_card"}}
+            pos.create_order_body=AsyncMock(side_effect=[preflight,{"entity_id":1}])
+            gateway=Mock(merchant_id="123",base="https://example.cardconnect.com/cardconnect/rest/")
+            def authorize(**kwargs):
+                gateway.inquire.return_value={"merchid":"123","orderid":kwargs["order_id"],
+                    "retref":"123456789012","respstat":"A","amount":"10.00","setlstat":"Queued for Capture"}
+                return {"merchid":"123","retref":"123456789012"}
+            gateway.authorize.side_effect=authorize
+            result=await production.complete_order(pos,None,body,gateway=gateway,actor="1",
+                token="9000000000000000",expiry="0129")
+            self.assertEqual(result,{"entity_id":1})
+            gateway.authorize.assert_called_once()
+            self.assertTrue(pos.create_order_body.await_args_list[0].kwargs["gateway_preflight"])
+            self.assertTrue(pos.create_order_body.await_args_list[1].kwargs["approved_gateway_attempt"])
