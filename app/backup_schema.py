@@ -4,6 +4,7 @@ if __package__:
     from .customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from .store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from .vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
+    from .gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from .payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
     from .order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from .quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
@@ -13,6 +14,7 @@ else:
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
+    from gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
     from order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
@@ -31,6 +33,7 @@ OPTIONAL = {
     "vendors": VENDORS_SCHEMA,
     "vendor_invoices": INVOICES_SCHEMA,
     "payment_detail_repairs": PAYMENT_DETAILS_SCHEMA,
+    "gateway_payment_attempts": GATEWAY_ATTEMPTS_SCHEMA,
     "store_credit_entries": STORE_CREDIT_SCHEMA,
     "customer_account_links": """CREATE TABLE IF NOT EXISTS customer_account_links (
         customer_id INTEGER PRIMARY KEY REFERENCES customers(customer_id),
