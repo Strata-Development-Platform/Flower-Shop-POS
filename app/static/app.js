@@ -5369,6 +5369,10 @@ async function bindCardPointeReview(panel) {
     for(const row of result.recent_posted || []){
       const line=document.createElement('p');
       line.textContent=row.checkout_key+' · '+money(row.amount_cents/100)+' · '+row.updated_at+' · '+row.ledger_key;
+      if(Number.isSafeInteger(row.entity_id) && row.entity_id>0){
+        const link=document.createElement('button');link.type='button';link.textContent='Open order';
+        link.onclick=()=>openOrder(row.entity_id);line.append(' ',link);
+      }
       posted.append(line);
     }
     if(!(result.recent_posted || []).length)posted.textContent='No recent recorded CardPointe payments.';

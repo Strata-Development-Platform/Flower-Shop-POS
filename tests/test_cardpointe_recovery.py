@@ -96,6 +96,8 @@ class ProductionReviewTests(unittest.IsolatedAsyncioTestCase):
             with sqlite3.connect(path) as db:
                 attempts.initialize(db)
                 db.executescript('''CREATE TABLE storefront_payment_sessions(request_key TEXT);
+                    CREATE TABLE payments(id INTEGER PRIMARY KEY,entity_id INTEGER);
+                    INSERT INTO payments VALUES(1,42);
                     CREATE TABLE gateway_refund_intents(request_key TEXT,attempt_id TEXT,status TEXT,amount_cents INTEGER,actor TEXT,updated_at TEXT,created_at TEXT);
                     CREATE TABLE gateway_collection_refund_intents(request_key TEXT,attempt_id TEXT,status TEXT,amount_cents INTEGER,actor TEXT,updated_at TEXT,created_at TEXT);''')
                 db.commit()
@@ -109,5 +111,6 @@ class ProductionReviewTests(unittest.IsolatedAsyncioTestCase):
                 result=await main.production_review_queue(SimpleNamespace(url=SimpleNamespace(scheme='https')))
             data=json.loads(result.body)
             self.assertEqual([r['checkout_key'] for r in data['recent_posted']],['production-test-001'])
+            self.assertEqual(data['recent_posted'][0]['entity_id'],42)
             self.assertEqual([r['checkout_key'] for r in data['attempts']],['production-test-002'])
             self.assertEqual(result.headers['cache-control'],'no-store')
