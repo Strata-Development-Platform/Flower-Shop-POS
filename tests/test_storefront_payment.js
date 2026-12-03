@@ -58,3 +58,32 @@ test("simultaneous payment starts request only one quote and unlock after failur
   await assert.rejects(window.POSStorefrontPayment.pay({},{}),/Quote unavailable/);
   assert.equal(calls.length,2);
 });
+test("payment recovery serializes other recovery and payment starts",async()=>{
+  const saved={request_key:"a".repeat(32),secret:"b".repeat(43),submitted:false};
+  const storage=new Map([[key,JSON.stringify(saved)]]),calls=[];
+  const sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  let release;
+  const waiting=new Promise(resolve=>{release=resolve;});
+  const window={};
+  vm.runInNewContext(source,{window,sessionStorage,fetch:async(url)=>{
+    calls.push(url);await waiting;
+    return {ok:true,json:async()=>({status:"ready"})};
+  }});
+  const first=window.POSStorefrontPayment.recover();
+  await assert.rejects(window.POSStorefrontPayment.recover(),/already in progress/);
+  await assert.rejects(window.POSStorefrontPayment.pay({},{}),/already in progress/);
+  assert.equal(calls.length,1);
+  assert.equal(storage.has(key),true);
+  release();
+  assert.equal((await first).released,true);
+  assert.equal(storage.has(key),false);
+  assert.equal(await window.POSStorefrontPayment.recover(),null);
+});
+test("failed recovery retains its reference and allows another recovery",async()=>{
+  const app=fixture({status:"uncertain"},{status:"review"});
+  await assert.rejects(app.payment.recover(),/not yet verified/);
+  assert.equal(app.storage.has(key),true);
+  await assert.rejects(app.payment.recover(),/not yet verified/);
+  assert.equal(app.storage.has(key),true);
+  assert.equal(app.calls.length,4);
+});

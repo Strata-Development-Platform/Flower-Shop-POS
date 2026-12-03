@@ -22,6 +22,8 @@
   function money(cents){return (cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});}
   async function recover(){
     if(paymentInProgress)throw new Error("A payment is already in progress.");
+    paymentInProgress=true;
+    try{
     const saved=getPending();
     if(!saved)return null;
     const evidence=await call("status",{request_key:saved.request_key,secret:saved.secret});
@@ -37,6 +39,7 @@
     }
     if(evidence.status==="ready"){clear();return {released:true};}
     throw new Error("The original payment requires review. Contact the shop with reference "+saved.request_key+".");
+    }finally{paymentInProgress=false;}
   }
   async function pay(order,config){
     if(paymentInProgress)throw new Error("A payment is already in progress.");
