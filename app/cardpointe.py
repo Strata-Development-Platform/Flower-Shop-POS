@@ -59,6 +59,19 @@ class CardPointe:
         except (URLError, OSError, ValueError) as exc:
             raise GatewayUncertain("Gateway outcome unverified; inquire before retrying.") from None
 
+    def test_connection(self):
+        req = Request(self.base, data=json.dumps({'merchid': self.merchant_id}).encode(),
+                      method='PUT', headers={'Authorization': self._authorization,
+                      'Content-Type': 'application/json'})
+        try:
+            with self._opener.open(req, timeout=self.timeout) as response:
+                raw = response.read(4097)
+            if raw.strip() != b'CardConnect REST Servlet':
+                raise ValueError('Unexpected connection response')
+        except (URLError, OSError, ValueError):
+            raise GatewayUncertain('Unable to validate gateway credentials.') from None
+        return True
+
     def authorize(self, *, token, cents, order_id, capture=True):
         # Accept tokenized account input only; CardSecure tokens begin with 9.
         if not isinstance(token, str) or not re.fullmatch(r"9[0-9]{15}", token):
