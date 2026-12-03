@@ -157,10 +157,7 @@ def install(pos):
             return await run_in_threadpool(preview,pos,await json_object(request,128*1024))
         except (ValueError,ArithmeticError) as exc: return fail(str(exc))
 
-    @pos.app.post('/api/register/checkout')
-    async def retail_register_checkout(request: Request):
-        if denied:=await pos.guard(request): return denied
-        raw=await json_object(request,128*1024)
+    def checkout_input(raw, *, sandbox=False):
         user=staff.CURRENT.get()
         if user.location is None or user.register is None: return fail('Select a selling location and register.',409)
         try:
@@ -176,7 +173,7 @@ def install(pos):
                     body.update(charge_to_house_account=True,payment_method=method)
                 else:
                     # Shared checkout validates availability for new sales after looking up saved retries.
-                    if method=='credit_card' and raw.get('card_confirmed') is not True:
+                    if method=='credit_card' and not sandbox and raw.get('card_confirmed') is not True:
                         raise ValueError('Confirm the card payment was completed on the terminal.')
                     body['payment']={'method':method,'amount':str(order_pricing.amount(raw.get('payment_amount'),'Payment amount'))}
                     if method=='cash':
@@ -188,8 +185,47 @@ def install(pos):
         except (ValueError,ArithmeticError) as exc: return fail(str(exc))
         pickup=raw.get('fulfillment','pickup')=='pickup'
         taken=pickup and (str(body['delivery_date']),str(body['pickup_time'])) <= (now.date().isoformat(),now.strftime('%H:%M'))
+        if sandbox and method != 'credit_card': return fail('Choose credit card for sandbox payment.')
+        return body, method, pickup, taken
+
+    @pos.app.post('/api/register/checkout')
+    async def retail_register_checkout(request: Request):
+        if denied:=await pos.guard(request): return denied
+        raw=await json_object(request,128*1024)
+        prepared=checkout_input(raw)
+        if isinstance(prepared,Response): return prepared
+        body, method, pickup, taken=prepared
         result=await pos.create_order_body(request,body,retail_checkout=True,retail_pickup=pickup,retail_taken=taken)
         if isinstance(result,Response): return result
         change=order_pricing.ZERO
         if method=='cash': change=order_pricing.amount(body['retail_cash_given'],'Cash received')-Decimal(str(result['grand_total']))
         return {**result,'change':str(change),'receipt_url':f'/print/{result["entity_id"]}/receipt'}
+
+    @pos.app.post('/api/register/cardpointe/preflight')
+    async def retail_cardpointe_preflight(request: Request):
+        if denied:=await pos.guard(request): return denied
+        if denied:=pos.sandbox_admin(request): return denied
+        raw=await json_object(request,128*1024)
+        prepared=checkout_input(raw,sandbox=True)
+        if isinstance(prepared,Response): return prepared
+        body, method, pickup, taken=prepared
+        return await pos.create_order_body(request,body,retail_checkout=True,retail_pickup=pickup,
+                                           retail_taken=taken,gateway_preflight=True)
+
+    @pos.app.post('/api/register/cardpointe/uat-submit')
+    async def retail_cardpointe_submit(request: Request):
+        if denied:=await pos.guard(request): return denied
+        if denied:=pos.sandbox_admin(request): return denied
+        if request.headers.get('origin') != str(request.base_url).rstrip('/'):
+            return fail('Same-origin HTTPS request required.',403)
+        payload=await json_object(request,128*1024)
+        if set(payload)!={'order','token','expiry'} or not isinstance(payload['order'],dict):
+            return fail('Send a test checkout and token.')
+        prepared=checkout_input(payload['order'],sandbox=True)
+        if isinstance(prepared,Response): return prepared
+        body, method, pickup, taken=prepared
+        preflight=await pos.create_order_body(request,body,retail_checkout=True,retail_pickup=pickup,
+                                              retail_taken=taken,gateway_preflight=True)
+        if isinstance(preflight,Response): return preflight
+        return await run_in_threadpool(pos.cardpointe_uat_submit,preflight,payload['token'],
+                                       payload['expiry'],str(staff.CURRENT.get().id))
