@@ -195,3 +195,13 @@ def reserve_production(db, *, checkout_key, merchant, amount_cents, actor, conte
             VALUES(?,?,'cardpointe',?,'production',?,?,?,'pending',?,?)""",
             (key,checkout_key,merchant,amount_cents,actor,context_hash,stamp,stamp))
         return get(db,key)
+
+
+def recover_interrupted_sender(db, attempt_id):
+    """Caller must own the same exclusive processor lock as every sender."""
+    with transaction(db):
+        row=get(db,attempt_id)
+        if row["status"]=="sending":
+            db.execute("UPDATE gateway_payment_attempts SET status='uncertain',updated_at=? WHERE id=?",
+                (now(),attempt_id))
+        return get(db,attempt_id)

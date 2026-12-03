@@ -1,4 +1,4 @@
-"""Internal production checkout service; deliberately not exposed by a route.
+"""Production checkout service behind the explicit qualification gate.
 
 Only an approved integration may supply authoritative preflight results. No raw
 card data, customer contact details, or tokens are persisted here.
@@ -38,8 +38,8 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
                          retail_checkout=False,retail_pickup=False,retail_taken=False):
     """Internal orchestration only. The caller must hold the credential lock.
 
-    No public route calls this yet. A separate qualification/activation policy
-    must explicitly allow production processing before this service is usable.
+    Authenticated routes must explicitly allow production processing before
+    invoking this service.
     """
     if not getattr(pos,"cardpointe_production_enabled",lambda:False)():
         return JSONResponse({"error":"Production payments are disabled."},403)

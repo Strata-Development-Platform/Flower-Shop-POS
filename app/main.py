@@ -2362,6 +2362,50 @@ async def production_payment_context(request: Request):
         headers={"Cache-Control":"no-store"})
 
 
+def production_recovery_lookup(checkout_key,u,*,reconcile=False):
+    if DEMO_MODE or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}",checkout_key):
+        return JSONResponse({"error":"Payment reference not found."},404)
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            with closing(get_rw() if reconcile else get_db()) as db:
+                rows=db.execute("""SELECT id FROM gateway_payment_attempts
+                    WHERE provider='cardpointe' AND environment='production' AND checkout_key=? AND actor=?""",
+                    (checkout_key,str(u.id))).fetchall()
+                if len(rows)!=1:
+                    return JSONResponse({"error":"Payment reference not found."},404)
+                row=gateway_attempts.get(db,rows[0][0])
+                if reconcile and row["status"] in ("sending","uncertain","review"):
+                    gateway=production_gateway()
+                    if gateway.merchant_id!=row["merchant"]:
+                        raise ValueError("Merchant configuration does not match the payment.")
+                    row=gateway_attempts.recover_interrupted_sender(db,row["id"])
+                    row=cardpointe_execution.reconcile(db,gateway,row["id"],environment="production")
+                return JSONResponse({k:row[k] for k in ("id","checkout_key","status","amount_cents","ledger_key","updated_at")},
+                    headers={"Cache-Control":"no-store"})
+    except (ValueError,LookupError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
+        return JSONResponse({"error":"Payment evidence is unavailable. Do not submit a new charge."},409)
+
+
+@app.get("/api/cardpointe/production/recovery/{checkout_key}")
+async def production_payment_recovery_status(request: Request,checkout_key: str):
+    if denied:=await guard(request):
+        return denied
+    u=staff.CURRENT.get()
+    if request.url.scheme!="https" or not (u.allows("sell") or u.allows("collect")):
+        return JSONResponse({"error":"Payment permission and HTTPS required."},403)
+    return await run_in_threadpool(production_recovery_lookup,checkout_key,u)
+
+
+@app.post("/api/cardpointe/production/recovery/{checkout_key}")
+async def production_payment_recovery(request: Request,checkout_key: str):
+    if denied:=await guard(request):
+        return denied
+    u=staff.CURRENT.get()
+    if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/") or not (u.allows("sell") or u.allows("collect")):
+        return JSONResponse({"error":"Same-origin HTTPS and payment permission required."},403)
+    return await run_in_threadpool(production_recovery_lookup,checkout_key,u,reconcile=True)
+
+
 @app.post("/api/orders/cardpointe/production/preflight")
 async def production_order_preflight(request: Request):
     if denied:=await guard(request):
@@ -2449,6 +2493,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
     request_key = body.get("request_key")
     if request_key is not None and (not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", request_key)):
         return JSONResponse({"error": "Invalid checkout reference."}, 400)
+    if approved_gateway_attempt is not None and not cardpointe_production_enabled():
+        return JSONResponse({"error":"Production payments are disabled."},403)
     if (approved_gateway_attempt is not None or gateway_preflight) and (DEMO_MODE or paper_entry is not None or not request_key):
         return JSONResponse({"error": "Integrated payment requires a supported checkout reference."}, 400)
     if any(key in body for key in ('gateway_attempt_id', 'card_token', 'cardpointe_token')):
