@@ -157,6 +157,7 @@
     const method=$("payment-method").value;
     if(!frozen){
       if(method==="house_account"&&!customer){status("Choose a registered customer before charging a house account.",true);return;}
+      if(method==="credit_card"&&!window.POSCardPointeProduction&&!$("card-confirmed").checked){status("Complete the card payment on the terminal, then confirm it here.",true);return;}
       frozen={...draft(),method,payment_amount:quote.base_total,cash_given:$("cash-given").value || quote.base_total,check_number:$("check-number").value,card_confirmed:$("card-confirmed").checked,expected_total:method==="credit_card"?quote.credit_total:quote.base_total,expected_payment_total:method==="house_account"?"0":method==="credit_card"?quote.credit_total:quote.base_total,request_key:crypto.randomUUID()};
     }
     window.POSTouchKeyboard?.close();busy=true;lock();status("Saving sale…");
