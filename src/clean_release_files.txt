@@ -29,6 +29,7 @@ app/fsn_reference.py
 app/fsn_workspace.py
 app/gateway_attempts.py
 app/gateway_checkout.py
+app/gateway_reversals.py
 app/google_keys.py
 app/historical_review.py
 app/imported_payments.py
