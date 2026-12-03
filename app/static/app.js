@@ -3512,7 +3512,7 @@ async function saveOrder(printReceipt, sandbox = false) {
       const payment=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
         preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit"});
       if(payment.cancelled){status.textContent="Card payment cancelled. No charge submitted.";return;}
-      r=payment.offline?await jpost("/api/orders",body):payment.result;
+      r=payment.offline||payment.external?await jpost("/api/orders",payment.external?{...body,external_card_confirmed:true}:body):payment.result;
     }else r=await jpost("/api/orders",body);
     if (!r.ok) throw new Error("Sign in again to save orders.");
     if (typeof retailWireOutSaved === "function") retailWireOutSaved(r);
@@ -3534,6 +3534,7 @@ async function saveOrder(printReceipt, sandbox = false) {
       if (state.tab === "orders") await openOrder(r.entity_id, undefined, receiptFeedback);
     }
   } catch (err) {
+    if(err.declined)pendingCheckout=null;
     if (status.isConnected) {
       if (!showWireAddressError(err, status)) status.textContent = err.message;
       status.classList.add("err");

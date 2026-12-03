@@ -2553,6 +2553,14 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             if review['total'] and body.get('customer_match_review') != review['review_token']:
                 return JSONResponse({'error': 'Possible customer matches found. Review the sender matches and select an account or continue creating a new account.'}, 409)
         gateway_context = None
+        if not gateway_preflight and approved_gateway_attempt is None and cardpointe_production_enabled():
+            try:
+                method=payment_types.checkout_method(con,body,required=True)
+                if method=="credit_card" and (not cardpointe_activation_status()["allow_external"]
+                        or body.get("external_card_confirmed") is not True):
+                    return JSONResponse({"error":"Use integrated card processing, or an explicitly permitted completed external card payment."},409)
+            except (ValueError,OSError) as exc:
+                return JSONResponse({"error":str(exc)},409)
         if gateway_preflight or approved_gateway_attempt is not None:
             try:
                 priced = checkout_price(body, settings, con, require_payment_type=True)

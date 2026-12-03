@@ -182,6 +182,7 @@ def install(pos):
                     if key not in raw: raise ValueError('Refresh the receipt totals before completing this sale.')
                     body[key]=raw[key]
                 body['check_number']=raw.get('check_number')
+                if raw.get('external_card_confirmed') is True: body['external_card_confirmed']=True
         except (ValueError,ArithmeticError) as exc: return fail(str(exc))
         pickup=raw.get('fulfillment','pickup')=='pickup'
         taken=pickup and (str(body['delivery_date']),str(body['pickup_time'])) <= (now.date().isoformat(),now.strftime('%H:%M'))

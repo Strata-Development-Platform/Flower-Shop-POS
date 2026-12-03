@@ -749,12 +749,13 @@ async function renderCollection() {
               const integrated=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
                 preflight:endpoint+"/cardpointe/production/preflight",submit:endpoint+"/cardpointe/production/submit"});
               if(integrated.cancelled){button.disabled=false;return;}
-              result=integrated.offline?await jpost(endpoint,body):integrated.result;
+              result=integrated.offline||integrated.external?await jpost(endpoint,integrated.external?{...body,external_card_confirmed:true}:body):integrated.result;
             }else result=await jpost(endpoint,body);
             if (!review.isConnected) return;
             showPayment(result);
             loadAccount(customerId);
           } catch (error) {
+            if(error.declined){pendingPayment=null;review.replaceChildren();return;}
             if (!review.isConnected) return;
             review.querySelector("[data-payment-error]").textContent = error instanceof TypeError
               ? "Payment confirmation was unavailable. Retry Record payment to check the same transaction." : error.message;

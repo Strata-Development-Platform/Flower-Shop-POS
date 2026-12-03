@@ -166,7 +166,7 @@
           preflight:"/api/register/cardpointe/production/preflight",submit:"/api/register/cardpointe/production/submit"});
         if(integrated.cancelled){frozen=null;status("Card payment cancelled. No charge submitted.");return;}
         if(integrated.offline&&!frozen.card_confirmed){frozen=null;status("Complete the card payment on the terminal, then confirm it here.",true);return;}
-        result=integrated.offline?await api("/api/register/checkout",frozen):integrated.result;
+        result=integrated.offline||integrated.external?await api("/api/register/checkout",integrated.external?{...frozen,external_card_confirmed:true,card_confirmed:true}:frozen):integrated.result;
       }else result=await api("/api/register/checkout",frozen);
       completed=true;frozen=null;const area=$("sale-result");area.replaceChildren();area.hidden=false;const p=document.createElement("p");p.textContent=`Sale ${result.increment_id} saved.${Number(result.change)>0?" Change: "+money(result.change):""}`;const receipt=document.createElement("a");receipt.href=result.receipt_url;receipt.target="_blank";receipt.rel="noopener";receipt.textContent="Print receipt";const ticket=document.createElement("a");ticket.href=`/pos?register-ticket=${result.entity_id}`;ticket.textContent="Open ticket";const next=document.createElement("button");next.type="button";next.textContent="New sale";next.onclick=reset;area.append(p,receipt,ticket,next);status(p.textContent);
     }catch(e){if(!e.uncertain){frozen=null;lastError=e.message;status(e.message,true);}else status("The save result is unknown. Retry the same sale to check it safely. "+e.message,true);}

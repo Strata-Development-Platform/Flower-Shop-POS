@@ -12,10 +12,20 @@
     error.uncertain=true;
     return error;
   }
+  function declined(){const error=new Error("Card declined. Start a new reviewed checkout.");error.declined=true;return error;}
   async function checkout(order,api,routes){
     const config=await api.get(contextUrl);
-    if(!config.enabled)return {offline:true};
     const key=order.request_key;
+    if(!config.enabled){
+      const prior=pending();
+      if(prior){
+        let evidence;
+        try{evidence=await api.get(recoveryUrl(prior));}catch(_){throw unresolved("A prior card payment remains unresolved.",prior);}
+        if(["posted","declined"].includes(evidence.status))clear(prior);
+        else throw unresolved("Integrated payments are disabled but a prior payment remains unresolved.",prior);
+      }
+      return {offline:true};
+    }
     if(typeof key!=="string"||!/^[A-Za-z0-9_-]{16,80}$/.test(key))throw new Error("Stable payment reference required.");
     const previous=pending();
     if(previous && previous!==key){
@@ -29,13 +39,13 @@
     try{existing=await api.get(recoveryUrl(key));}
     catch(error){if(error.status!==404)throw unresolved("Payment status unavailable.",key);}
     if(existing){
-      if(existing.status==="declined"){clear(key);throw new Error("This card payment was declined. Start a new reviewed checkout.");}
+      if(existing.status==="declined"){clear(key);throw declined();}
       if(existing.status!=="pending"){
         remember(key);
         if(["sending","review","uncertain"].includes(existing.status)){
           try{existing=await api.post(recoveryUrl(key),{});}catch(_){throw unresolved("Processor verification unavailable.",key);}
         }
-        if(existing.status==="declined"){clear(key);throw new Error("The original payment was declined. Start a new reviewed checkout.");}
+        if(existing.status==="declined"){clear(key);throw declined();}
         if(!["approved","posted"].includes(existing.status))throw unresolved("Payment status is "+existing.status+".",key);
         try{
           const result=await api.post(routes.submit,{checkout:order,token:null,expiry:null});
@@ -50,12 +60,18 @@
     if(!quote.ok||quote.checkout_key!==key||!Number.isSafeInteger(quote.amount_cents)||quote.amount_cents<=0)throw new Error("Invalid payment quote.");
     return new Promise((resolve,reject)=>{
       const dialog=document.createElement("dialog");
-      dialog.innerHTML='<h3>CardPointe card payment</h3><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><div class="bar"><button type="button" data-pay disabled>Charge card</button><button type="button" data-close>Cancel</button></div>';
+      dialog.innerHTML='<h3>CardPointe card payment</h3><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><div class="bar"><button type="button" data-pay disabled>Charge card</button><button type="button" data-external hidden>Record completed external payment</button><button type="button" data-close>Cancel</button></div>';
       document.body.append(dialog);
       const status=dialog.querySelector('[role="status"]'),pay=dialog.querySelector("[data-pay]"),close=dialog.querySelector("[data-close]");
       dialog.querySelector("[data-total]").textContent="Total to charge: "+(quote.amount_cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});
       dialog.querySelector("[data-reference]").textContent="Payment reference: "+key;
       let token=null,destroy=null,busy=false,done=false,submitted=false;
+      const external=dialog.querySelector("[data-external]");
+      external.hidden=!config.allow_external||Boolean(existing);
+      external.onclick=()=>{
+        if(busy||submitted||existing||!config.allow_external)return;
+        if(confirm("Confirm that the full displayed amount was already successfully paid on a separate terminal. This records payment only and does not charge the card."))finish(null,{external:true});
+      };
       function finish(error,value){
         if(done)return;
         done=true;
@@ -69,7 +85,7 @@
       pay.onclick=async()=>{
         if(busy||!token||submitted)return;
         try{remember(key);}catch(_){finish(new Error("Payment reference storage unavailable. No charge sent."));return;}
-        busy=true;submitted=true;pay.disabled=true;close.disabled=true;status.textContent="Processing payment. Do not repeat.";
+        busy=true;submitted=true;pay.disabled=true;close.disabled=true;external.disabled=true;status.textContent="Processing payment. Do not repeat.";
         const data=token;token=null;
         try{
           const result=await api.post(routes.submit,{checkout:order,token:data.token,expiry:data.expiry});
@@ -77,7 +93,7 @@
         }catch(error){
           let evidence;
           try{evidence=await api.get(recoveryUrl(key));}catch(_){}
-          if(evidence?.status==="declined"){clear(key);finish(new Error("Card declined. Start a new reviewed checkout."));}
+          if(evidence?.status==="declined"){clear(key);finish(declined());}
           else {status.textContent="Outcome not confirmed. Close and retry this same checkout to verify, never start a second charge.";close.textContent="Close and keep reference";}
         }finally{data.token="";data.expiry="";busy=false;close.disabled=false;}
       };

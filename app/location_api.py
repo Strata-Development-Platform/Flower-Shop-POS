@@ -974,6 +974,10 @@ def register_collections(app, pos, data, user, audit):
                     if count != len(response["allocations"]):
                         return error("This payment was recorded and one of its invoices has since been removed.", 409)
                     return {**response, "replayed": True}
+                if (approved_gateway_attempt is None and method=="credit_card"
+                        and getattr(pos,"cardpointe_production_enabled",lambda:False)()):
+                    if not pos.cardpointe_activation_status()["allow_external"] or body.get("external_card_confirmed") is not True:
+                        return error("Use integrated card processing, or an explicitly permitted completed external payment.",409)
                 quote = account_quote(con, customer_id, method, amount, u.location, u.register, check_number)
                 if isinstance(quote, JSONResponse):
                     return quote
