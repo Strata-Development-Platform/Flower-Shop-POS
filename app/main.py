@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings
+    from . import cardpointe_settings, cardpointe
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -85,6 +85,7 @@ else:
     import payment_type_report
     import payment_types
     import cardpointe_settings
+    import cardpointe
     import print_contacts
     import proposal_contracts
     import proposal_images
@@ -2911,6 +2912,24 @@ async def cardpointe_config_remove(environment: str, request: Request):
     except OSError:
         return JSONResponse({"error": "Could not remove private gateway configuration."}, 500)
     return {"ok": True}
+
+
+def cardpointe_check(environment):
+    try:
+        credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, environment)
+        if not credentials:
+            return JSONResponse({"error": "Save gateway credentials first."}, 400)
+        cardpointe.CardPointe(**credentials).test_connection()
+    except (ValueError, OSError, cardpointe.GatewayUncertain):
+        return JSONResponse({"error": "Could not verify gateway credentials. Check the assigned site and account."}, 502)
+    return {"ok": True, "charged": False}
+
+
+@app.post("/api/settings/cardpointe/{environment}/test")
+async def cardpointe_config_test(environment: str, request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    return await run_in_threadpool(cardpointe_check, environment)
 
 
 @app.get("/api/settings/google-keys")
