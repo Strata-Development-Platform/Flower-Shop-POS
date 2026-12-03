@@ -82,3 +82,32 @@ class StaffRecoveryContextTests(unittest.IsolatedAsyncioTestCase):
                 insecure=await main.production_payment_context(request)
             self.assertEqual(insecure.status_code,403)
             self.assertNotIn('staff-checkout-001',insecure.body.decode())
+
+class ProductionReviewTests(unittest.IsolatedAsyncioTestCase):
+    async def test_review_includes_only_recent_posted_production_evidence(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from app import main
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/'pos.db'
+            with sqlite3.connect(path) as db:
+                attempts.initialize(db)
+                db.executescript('''CREATE TABLE storefront_payment_sessions(request_key TEXT);
+                    CREATE TABLE gateway_refund_intents(request_key TEXT,attempt_id TEXT,status TEXT,amount_cents INTEGER,actor TEXT,updated_at TEXT,created_at TEXT);
+                    CREATE TABLE gateway_collection_refund_intents(request_key TEXT,attempt_id TEXT,status TEXT,amount_cents INTEGER,actor TEXT,updated_at TEXT,created_at TEXT);''')
+                db.commit()
+                row=attempts.reserve_production(db,checkout_key='production-test-001',merchant='123',amount_cents=1000,actor='1',context_hash='a'*64)
+                attempts.claim(db,row['id']);attempts.record(db,row['id'],status='approved',retrieval_ref='12345')
+                attempts.post(db,row['id'],ledger_writer=lambda *_:'payments:1')
+                attempts.reserve_production(db,checkout_key='production-test-002',merchant='123',amount_cents=2000,actor='1',context_hash='b'*64)
+            def connect():
+                db=sqlite3.connect(path);db.row_factory=sqlite3.Row;return db
+            with patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)),patch.object(main,'get_db',side_effect=connect):
+                result=await main.production_review_queue(SimpleNamespace(url=SimpleNamespace(scheme='https')))
+            data=json.loads(result.body)
+            self.assertEqual([r['checkout_key'] for r in data['recent_posted']],['production-test-001'])
+            self.assertEqual([r['checkout_key'] for r in data['attempts']],['production-test-002'])
+            self.assertEqual(result.headers['cache-control'],'no-store')
