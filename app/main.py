@@ -2022,6 +2022,49 @@ def cardpointe_uat_submit(preflight, token, expiry, actor):
                          "order_saved": False}, headers={"Cache-Control": "no-store"})
 
 
+def cardpointe_terminal_uat_submit(preflight, actor, register_id):
+    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")!="1" or os.environ.get("POS_CARDPOINTE_UAT_TERMINAL")!="1":
+        return JSONResponse({"error":"Sandbox terminal payments are disabled."},403)
+    try:
+        with cardpointe_terminal_config.lock(CARDPOINTE_CONFIG):
+            config=cardpointe_terminal_config.read(CARDPOINTE_CONFIG)
+            credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,"uat")
+            if (not config or not credentials or not credentials["site"].lower().endswith("-uat")
+                    or config["merchant_id"]!=credentials["merchant_id"]):
+                raise ValueError("Configure matching UAT gateway and terminal merchants.")
+            hsn=config["registers"].get(str(register_id))
+            if not hsn:
+                raise ValueError("Assign a UAT terminal to the collecting register.")
+            gateway=cardpointe.CardPointe(**credentials)
+            terminal=cardpointe_terminal.Terminal(config["merchant_id"],config["api_key"])
+            with closing(get_rw()) as db:
+                row=gateway_attempts.reserve_uat(db,checkout_key=preflight["checkout_key"],
+                    merchant=gateway.merchant_id,amount_cents=preflight["amount_cents"],
+                    actor=actor,context_hash=preflight["context_hash"])
+                if row["status"]=="pending":
+                    row=cardpointe_execution.execute_terminal(db,gateway,terminal,hsn,row["id"])
+        return JSONResponse({"id":row["id"],"status":row["status"],"amount_cents":row["amount_cents"],
+            "sandbox":True,"order_saved":False},headers={"Cache-Control":"no-store"})
+    except (ValueError,LookupError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
+        return JSONResponse({"error":"Terminal payment could not be confirmed. Do not resend; review the checkout reference."},409)
+
+
+@app.post("/api/orders/cardpointe/uat-terminal")
+async def cardpointe_order_uat_terminal(request: Request):
+    if denied := await guard(request):
+        return denied
+    if denied := sandbox_admin(request):
+        return denied
+    if request.headers.get("origin")!=str(request.base_url).rstrip("/"):
+        return JSONResponse({"error":"Same-origin HTTPS request required."},403)
+    body=await json_object(request,STANDARD_JSON_LIMIT)
+    preflight=await create_order_body(request,body,gateway_preflight=True)
+    if isinstance(preflight,Response):
+        return preflight
+    user=staff.CURRENT.get()
+    return await run_in_threadpool(cardpointe_terminal_uat_submit,preflight,str(user.id),user.register)
+
+
 @app.post("/api/orders/cardpointe/uat-submit")
 async def cardpointe_order_uat_submit(request: Request):
     if denied := await guard(request):
@@ -2069,8 +2112,16 @@ async def cardpointe_sandbox_context(request: Request):
         rows = [dict(row) for row in db.execute("""SELECT id, checkout_key, amount_cents, status, updated_at
             FROM gateway_payment_attempts WHERE environment='uat' AND provider='cardpointe'
             AND actor=? ORDER BY created_at DESC LIMIT 100""", (str(staff.CURRENT.get().id),))]
+    terminal_enabled=False
+    if os.environ.get("POS_CARDPOINTE_UAT_TERMINAL")=="1" and os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")=="1":
+        try:
+            config=cardpointe_terminal_config.read(CARDPOINTE_CONFIG)
+            terminal_enabled=bool(config and config["merchant_id"]==credentials["merchant_id"]
+                and config["registers"].get(str(staff.CURRENT.get().register)))
+        except (ValueError,OSError):
+            pass
     return JSONResponse({"site": site, "submit_enabled": os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") == "1",
-                         "attempts": rows}, headers={"Cache-Control": "no-store"})
+                         "terminal_enabled":terminal_enabled,"attempts": rows}, headers={"Cache-Control": "no-store"})
 
 
 def sandbox_inspect(attempt_id, actor):
