@@ -109,13 +109,13 @@ def create_quote(pos,raw,client):
     client_hash=hashlib.sha256(pos.SECRET+str(client or "unknown").encode()).hexdigest()
     with closing(pos.get_rw()) as db,db:
         db.execute("BEGIN IMMEDIATE")
-        u=operator(db)
-        body,totals=server_checkout(pos,db,raw,u,key)
         # Bound quote creation and global authorization exposure. No automatic retry.
         if db.execute("SELECT count(*) FROM storefront_payment_sessions WHERE client_hash=? AND created>?",
                       (client_hash,now-900)).fetchone()[0]>=4 or db.execute(
                 "SELECT count(*) FROM storefront_payment_sessions WHERE created>?",(now-900,)).fetchone()[0]>=40:
             return fail("Online payment temporarily unavailable. Contact the shop.",429)
+        u=operator(db)
+        body,totals=server_checkout(pos,db,raw,u,key)
         frozen=json.dumps(body,sort_keys=True,separators=(",",":"))
         digest=hashlib.sha256(frozen.encode()).hexdigest()
         db.execute("INSERT INTO storefront_payment_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?)",

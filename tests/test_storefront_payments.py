@@ -1,0 +1,41 @@
+import json
+import sqlite3
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from app import storefront_payments as payments
+
+class StorefrontPaymentQuoteTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=self.enterContext(TemporaryDirectory())
+        self.path=Path(self.tmp)/'pos.db'
+        with self.connect() as db:
+            payments.migrate(db)
+        self.user=SimpleNamespace(id=7,location=2,register=3)
+        self.pos=SimpleNamespace(SECRET=b'synthetic-secret',get_rw=self.connect)
+        self.enterContext(patch.object(payments,'enabled',return_value=True))
+        self.operator=self.enterContext(patch.object(payments,'operator',return_value=self.user))
+        self.checkout=self.enterContext(patch.object(payments,'server_checkout',return_value=(
+            {'items':[{'name':'synthetic flowers'}]}, {'subtotal_cents':1000,'tax_cents':0,'amount_cents':1000})))
+    def connect(self):
+        db=sqlite3.connect(self.path);db.row_factory=sqlite3.Row;return db
+    def test_client_limit_rejects_fifth_quote_before_checkout_calculation(self):
+        for _ in range(4):
+            self.assertEqual(payments.create_quote(self.pos,{},'192.0.2.1').status_code,200)
+        rejected=payments.create_quote(self.pos,{},'192.0.2.1')
+        self.assertEqual(rejected.status_code,429)
+        self.assertEqual(self.checkout.call_count,4)
+        self.assertEqual(self.operator.call_count,4)
+        self.assertEqual(payments.create_quote(self.pos,{},'192.0.2.2').status_code,200)
+    def test_global_limit_rejects_distributed_quotes_before_checkout_calculation(self):
+        for i in range(40):
+            self.assertEqual(payments.create_quote(self.pos,{},f'192.0.2.{i}').status_code,200)
+        self.assertEqual(payments.create_quote(self.pos,{},'198.51.100.1').status_code,429)
+        self.assertEqual(self.checkout.call_count,40)
+    def test_invalid_or_disabled_quotes_never_calculate_checkout(self):
+        self.assertEqual(payments.create_quote(self.pos,[], '192.0.2.1').status_code,400)
+        with patch.object(payments,'enabled',return_value=False):
+            self.assertEqual(payments.create_quote(self.pos,{},'192.0.2.1').status_code,403)
+        self.checkout.assert_not_called()
