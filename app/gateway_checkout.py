@@ -53,3 +53,15 @@ def bind_payment(db, attempt_id, *, payment_id, entity_id, context_hash,
             raise ValueError("Native payment row does not match approved payment.")
         return expected_key
     return gateway_attempts.post_in_transaction(db, attempt_id, ledger_writer=link)
+
+def linked_payment(db, payment_id):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_payment_attempts'").fetchone():
+        return False
+    return bool(db.execute("SELECT 1 FROM gateway_payment_attempts WHERE ledger_key=?",
+                           (f"payments:{payment_id}",)).fetchone())
+
+def linked_order(db, entity_id):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_payment_attempts'").fetchone():
+        return False
+    return bool(db.execute("""SELECT 1 FROM payments p JOIN gateway_payment_attempts g
+        ON g.ledger_key='payments:' || p.id WHERE p.entity_id=?""", (entity_id,)).fetchone())
