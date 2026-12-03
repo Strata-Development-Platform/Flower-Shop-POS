@@ -1007,6 +1007,10 @@ def register_collections(app, pos, data, user, audit):
         except (ValueError, LookupError, pos.DecimalException) as exc:
             return error(str(exc))
 
+    # Private adapters for the qualified production orchestration service.
+    pos.gateway_account_preflight=collection_sandbox_preflight
+    pos.gateway_account_post=collect_account_body
+
     @app.get("/api/collections/lookup")
     async def lookup_collection(request: Request):
         if denied := await pos.guard(request):

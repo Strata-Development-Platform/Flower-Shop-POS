@@ -86,3 +86,44 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
     except (ValueError,LookupError,sqlite3.Error,OSError):
         return JSONResponse({"error":"Checkout outcome could not be confirmed. Resolve the original reference before collecting another payment."},
             409,headers={"Cache-Control":"no-store"})
+
+
+def complete_collection(pos,gateway,customer_id,body,user,*,preflight,post_collection,token=None,expiry=None):
+    """Internal account payment orchestration, caller owns the credentials lock."""
+    if not getattr(pos,"cardpointe_production_enabled",lambda:False)():
+        return JSONResponse({"error":"Production payments are disabled."},403)
+    if not isinstance(body,dict) or body.get("method")!="credit_card":
+        return JSONResponse({"error":"Choose credit card."},400)
+    if not user.allows("collect"):
+        return JSONResponse({"error":"Collection permission required."},403)
+    key=body.get("request_key")
+    if not isinstance(key,str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}",key):
+        return JSONResponse({"error":"A stable collection reference is required."},400)
+    try:
+        with closing(pos.get_db()) as db:
+            rows=db.execute("SELECT id FROM gateway_payment_attempts WHERE checkout_key=?",(key,)).fetchall()
+            if len(rows)>1:
+                raise ValueError("Ambiguous payment reference.")
+            row=gateway_attempts.get(db,rows[0][0]) if rows else None
+        if row and (row["provider"],row["environment"],row["merchant"],row["actor"])!=(
+                "cardpointe","production",gateway.merchant_id,str(user.id)):
+            raise ValueError("Collection belongs to another payment context.")
+        if not row or row["status"]!="posted":
+            checked=preflight(customer_id,deepcopy(body),user)
+            if isinstance(checked,Response):
+                return checked
+            with closing(pos.get_rw()) as db:
+                row=reserve_and_authorize(db,gateway,checked,actor=str(user.id),token=token,expiry=expiry)
+        if row["status"] not in ("approved","posted"):
+            return JSONResponse({"error":"Payment is not verified for collection posting.",
+                "attempt_id":row["id"],"payment_status":row["status"],"collection_saved":False},
+                409,headers={"Cache-Control":"no-store"})
+        result=post_collection(customer_id,deepcopy(body),user,approved_gateway_attempt=row["id"])
+        if isinstance(result,Response):
+            return JSONResponse({"error":"Payment exists but collection posting could not be verified. Recover the original reference; do not charge again.",
+                "attempt_id":row["id"],"payment_status":row["status"],"collection_saved":False},
+                409,headers={"Cache-Control":"no-store"})
+        return result
+    except (ValueError,LookupError,sqlite3.Error,OSError):
+        return JSONResponse({"error":"Collection outcome could not be confirmed. Resolve the original reference before retrying."},
+            409,headers={"Cache-Control":"no-store"})

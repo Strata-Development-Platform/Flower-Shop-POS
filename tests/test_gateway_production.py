@@ -96,3 +96,46 @@ class ProductionOrderTests(unittest.IsolatedAsyncioTestCase):
             gateway.authorize.assert_called_once()
             self.assertTrue(pos.create_order_body.await_args_list[0].kwargs["gateway_preflight"])
             self.assertTrue(pos.create_order_body.await_args_list[1].kwargs["approved_gateway_attempt"])
+
+
+class ProductionCollectionTests(unittest.TestCase):
+    def test_disabled_service_does_not_inquire_or_post(self):
+        pos=Mock()
+        pos.cardpointe_production_enabled.return_value=False
+        preflight=Mock()
+        post=Mock()
+        result=production.complete_collection(pos,Mock(),1,{},Mock(),preflight=preflight,post_collection=post)
+        self.assertEqual(result.status_code,403)
+        preflight.assert_not_called()
+        post.assert_not_called()
+
+    def test_verified_collection_passes_single_attempt_to_native_adapter(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        from types import SimpleNamespace
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"pos.db"
+            def connect():
+                return sqlite3.connect(path)
+            db=connect()
+            attempts.initialize(db)
+            db.commit()
+            db.close()
+            pos=Mock(get_db=connect,get_rw=connect)
+            pos.cardpointe_production_enabled.return_value=True
+            checked={"ok":True,"charged":False,"saved":False,"checkout_key":"production-test-001","amount_cents":1030,"context_hash":"a"*64}
+            body={"method":"credit_card","request_key":checked["checkout_key"]}
+            preflight=Mock(return_value=checked)
+            post=Mock(return_value={"collection_id":1})
+            gateway=Mock(merchant_id="123",base="https://example.cardconnect.com/cardconnect/rest/")
+            def authorize(**kwargs):
+                gateway.inquire.return_value={"merchid":"123","orderid":kwargs["order_id"],
+                    "retref":"123456789012","respstat":"A","amount":"10.30","setlstat":"Queued for Capture"}
+                return {"merchid":"123","retref":"123456789012"}
+            gateway.authorize.side_effect=authorize
+            user=SimpleNamespace(id=1,allows=lambda permission:permission=="collect")
+            result=production.complete_collection(pos,gateway,5,body,user,preflight=preflight,
+                post_collection=post,token="9000000000000000",expiry="0129")
+            self.assertEqual(result,{"collection_id":1})
+            self.assertEqual(gateway.authorize.call_count,1)
+            self.assertTrue(post.call_args.kwargs["approved_gateway_attempt"])
