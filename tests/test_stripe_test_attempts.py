@@ -22,6 +22,11 @@ class StripeAttemptTest(unittest.TestCase):
     def connect(self):
         return sqlite3.connect(self.path,timeout=10)
 
+    def test_checkout_rejects_nested_stripe_and_card_credentials(self):
+        for field in ('cvv','card_number','client_secret','payment_method_id'):
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                stripe.validate_checkout({'items':[{'details':{field:'sensitive'}}]})
+
     def test_concurrent_creation_sends_once_and_never_stores_secret(self):
         def call(_):
             with self.connect() as db:return stripe.create(db,self.gateway,**self.args)

@@ -3788,7 +3788,9 @@ async def stripe_test_settings_get(request: Request):
     except (ValueError,OSError):
         return JSONResponse({'error':'Could not read Stripe test settings.'},500)
     return JSONResponse({'configured':data is not None,'publishable_key':data['publishable_key'] if data else '',
-                         'live_enabled':False},headers={'Cache-Control':'no-store'})
+                         'live_enabled':False,
+                         'uat_enabled':request.url.scheme=='https' and os.environ.get('POS_STRIPE_UAT_SUBMIT')=='1'
+                             and staff.CURRENT.get().allows('sell')},headers={'Cache-Control':'no-store'})
 
 
 @app.put('/api/settings/stripe/test')
@@ -3844,6 +3846,11 @@ async def stripe_order_uat_create(request: Request):
     if denied := await cardpointe_admin_guard(request):return denied
     if denied := stripe_uat_guard(request):return denied
     body=await json_object(request,STANDARD_JSON_LIMIT)
+    try:
+        stripe_test_attempts.validate_checkout(body)
+    except ValueError:
+        return JSONResponse({'error':'Card credentials are not allowed in the checkout.'},400,
+                            headers={'Cache-Control':'no-store'})
     preflight=await create_order_body(request,body,gateway_preflight=True)
     if isinstance(preflight,Response):return preflight
     def create():
@@ -3863,6 +3870,20 @@ async def stripe_order_uat_create(request: Request):
             return JSONResponse({'error':'Test payment outcome could not be verified. Keep the original reference.'},409,
                                 headers={'Cache-Control':'no-store'})
     return await run_in_threadpool(create)
+
+
+@app.get('/api/settings/stripe/test/attempts')
+async def stripe_uat_attempts(request: Request):
+    if denied := await cardpointe_admin_guard(request):return denied
+    if (request.url.scheme!='https' or os.environ.get('POS_STRIPE_UAT_SUBMIT')!='1'):
+        return JSONResponse({'error':'Stripe sandbox payments are disabled.'},403)
+    if not staff.CURRENT.get().allows('sell'):
+        return JSONResponse({'error':'Selling permission required.'},403)
+    with closing(get_db()) as db:
+        rows=[dict(row) for row in db.execute("""SELECT id,checkout_key,amount_cents,status,updated_at
+            FROM gateway_payment_attempts WHERE provider='stripe' AND environment='uat' AND actor=?
+            ORDER BY created_at DESC LIMIT 100""",(str(staff.CURRENT.get().id),))]
+    return JSONResponse({'attempts':rows},headers={'Cache-Control':'no-store'})
 
 
 @app.post('/api/settings/stripe/test/attempt/{attempt_id}/reconcile')

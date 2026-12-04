@@ -88,9 +88,35 @@ class StripeRouteTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await main.stripe_order_uat_create(request)).status_code,403)
                 validate.assert_not_called();create.assert_not_called()
             with patch.dict(main.os.environ,{'POS_STRIPE_UAT_SUBMIT':'1'}):
+                with patch.object(main,'json_object',new=AsyncMock(return_value={'payment':{'cvv':'123'}})):
+                    self.assertEqual((await main.stripe_order_uat_create(request)).status_code,400)
+                    validate.assert_not_called();create.assert_not_called()
                 response=await main.stripe_order_uat_create(request)
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.headers['cache-control'],'no-store')
             self.assertFalse(json.loads(response.body)['order_saved'])
             self.assertEqual(create.call_args.kwargs['amount_cents'],1000)
             self.assertEqual(create.call_args.kwargs['actor'],'5')
+
+    async def test_uat_attempt_list_is_scoped_and_contains_no_secrets(self):
+        from app import main,staff,gateway_attempts
+        request=SimpleNamespace(url=SimpleNamespace(scheme='https'))
+        user=SimpleNamespace(id=5,allows=lambda permission:permission=='sell')
+        marker=staff.CURRENT.set(user);self.addCleanup(staff.CURRENT.reset,marker)
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/'test.db'
+            with sqlite3.connect(path) as db:
+                gateway_attempts.initialize(db);db.commit()
+                for actor in ('5','6'):
+                    gateway_attempts.prepare(db,checkout_key='synthetic-key-'+actor,provider='stripe',
+                        merchant='acct_12345678',environment='uat',amount_cents=1000,actor=actor,context_hash='a'*64)
+            def connect():
+                db=sqlite3.connect(path);db.row_factory=sqlite3.Row;return db
+            with patch.object(main,'DEMO_MODE',False),patch.object(main,'get_db',side_effect=connect), \
+                 patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)), \
+                 patch.dict(main.os.environ,{'POS_STRIPE_UAT_SUBMIT':'1'}):
+                result=await main.stripe_uat_attempts(request)
+            data=json.loads(result.body)
+            self.assertEqual([row['checkout_key'] for row in data['attempts']],['synthetic-key-5'])
+            self.assertNotIn('client_secret',result.body.decode())
+            self.assertEqual(result.headers['cache-control'],'no-store')

@@ -5,10 +5,25 @@ is returned once to a trusted caller and is never saved in the database.
 """
 if __package__:
     from . import gateway_attempts as attempts
+    from . import gateway_recovery_drafts
     from .stripe_gateway import StripeUncertain, verify_test_intent
 else:
     import gateway_attempts as attempts
+    import gateway_recovery_drafts
     from stripe_gateway import StripeUncertain, verify_test_intent
+
+
+def validate_checkout(body):
+    gateway_recovery_drafts.validate_payload(body)
+    def inspect(value):
+        if isinstance(value,dict):
+            for key,child in value.items():
+                if key.lower() in {'client_secret','payment_method','payment_method_id','stripe_token','stripe_payment_method'}:
+                    raise ValueError('Stripe credentials are not allowed in the checkout.')
+                inspect(child)
+        elif isinstance(value,list):
+            for child in value:inspect(child)
+    inspect(body)
 
 
 def create(db,gateway,*,checkout_key,actor,context_hash,amount_cents):

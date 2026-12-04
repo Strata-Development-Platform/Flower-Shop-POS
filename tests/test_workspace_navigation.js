@@ -40,7 +40,8 @@ test("Stripe settings save test keys without showing the saved secret", async ()
   const fields={publishable_key:{value:""},secret_key:{value:""}};
   const submit={disabled:false},testButton={disabled:true};
   const form={elements:fields,querySelector:()=>testButton,querySelectorAll:()=>[submit,testButton]};
-  const status={textContent:""},panel={querySelector:s=>s==="form"?form:status};
+  const status={textContent:""},attemptsPanel={hidden:true,querySelector:()=>({})};
+  const panel={querySelector:s=>s==="form"?form:s==='[data-stripe-attempts]'?attemptsPanel:status};
   const writes=[];
   context.jget=async()=>({configured:true,publishable_key:"pk_test_12345678",live_enabled:false});
   context.jpost=async(url,body,method)=>{writes.push({url,body,method});return {ok:true}};
@@ -54,6 +55,27 @@ test("Stripe settings save test keys without showing the saved secret", async ()
   assert.equal(fields.secret_key.value,"");
   assert.doesNotMatch(status.textContent,/sk_test/);
   assert.equal(testButton.disabled,false);
+});
+
+test("Stripe test attempts show only operator references and allow review without charging", async () => {
+  const {context}=loadApp();
+  const fields={publishable_key:{value:""},secret_key:{value:""}},submit={disabled:false},testButton={disabled:true};
+  const form={elements:fields,querySelector:()=>testButton,querySelectorAll:()=>[submit,testButton]};
+  const status={textContent:""},note={textContent:""},reload={},children=[];
+  const list={replaceChildren(){children.length=0},append(item){children.push(item)}};
+  const attemptsPanel={hidden:true,querySelector:s=>s==='[data-attempt-list]'?list:s==='[data-refresh-attempts]'?reload:note};
+  const panel={querySelector:s=>s==='form'?form:s==='[data-stripe-attempts]'?attemptsPanel:status};
+  context.document.createElement=()=>({children:[],append(...nodes){this.children.push(...nodes)}});
+  context.jget=async url=>url.endsWith('/attempts')?{attempts:[{id:'attempt1',checkout_key:'TEST-REF',amount_cents:1200,status:'uncertain'}]}:
+    {configured:true,publishable_key:'pk_test_12345678',uat_enabled:true};
+  let call;
+  context.jpost=async(url,body)=>{call={url,body};return {status:'review'}};
+  await context.bindStripeTestSettings(panel);
+  assert.equal(attemptsPanel.hidden,false);
+  assert.match(children[0].children[0].textContent,/TEST-REF/);
+  await children[0].children[1].onclick();
+  assert.equal(call.url,'/api/settings/stripe/test/attempt/attempt1/reconcile');
+  assert.match(note.textContent,/No order was saved/);
 });
 
 test("overpayment prompts require a deliberate choice and bind the exact store-credit amount", () => {
