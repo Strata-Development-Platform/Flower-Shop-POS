@@ -26,7 +26,13 @@ def validate_checkout(body):
     inspect(body)
 
 
+def validate_amount(amount_cents):
+    if type(amount_cents) is not int or not 50<=amount_cents<=99999999:
+        raise ValueError('Invalid Stripe test payment amount.')
+
+
 def create(db,gateway,*,checkout_key,actor,context_hash,amount_cents):
+    validate_amount(amount_cents)
     merchant=gateway.account_id()
     row=attempts.prepare(db,checkout_key=checkout_key,provider='stripe',merchant=merchant,
         environment='uat',amount_cents=amount_cents,actor=actor,context_hash=context_hash)

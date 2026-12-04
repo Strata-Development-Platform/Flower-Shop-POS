@@ -3900,6 +3900,11 @@ async def stripe_order_uat_preflight(request: Request):
                             headers={'Cache-Control':'no-store'})
     result=await create_order_body(request,body,gateway_preflight=True)
     if isinstance(result,Response):return result
+    try:
+        stripe_test_attempts.validate_amount(result['amount_cents'])
+    except (ValueError,KeyError):
+        return JSONResponse({'error':'The amount is not eligible for a Stripe test payment.'},400,
+                            headers={'Cache-Control':'no-store'})
     return JSONResponse({'amount_cents':result['amount_cents'],'order_saved':False},headers={'Cache-Control':'no-store'})
 
 

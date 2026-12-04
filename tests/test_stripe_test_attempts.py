@@ -27,6 +27,12 @@ class StripeAttemptTest(unittest.TestCase):
             with self.subTest(field=field),self.assertRaises(ValueError):
                 stripe.validate_checkout({'items':[{'details':{field:'sensitive'}}]})
 
+    def test_invalid_amount_is_rejected_before_reservation_or_provider_call(self):
+        with self.connect() as db:
+            with self.assertRaises(ValueError):stripe.create(db,self.gateway,**{**self.args,'amount_cents':49})
+            self.assertEqual(db.execute('SELECT count(*) FROM gateway_payment_attempts').fetchone()[0],0)
+        self.gateway.account_id.assert_not_called()
+
     def test_concurrent_creation_sends_once_and_never_stores_secret(self):
         def call(_):
             with self.connect() as db:return stripe.create(db,self.gateway,**self.args)
