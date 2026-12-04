@@ -1,0 +1,174 @@
+(function(root) {
+  "use strict";
+  async function bind(panel, api) {
+    panel.innerHTML = '<h3>Sandbox payment tools</h3><p role="status">Loading sandbox…</p><div data-content></div>';
+    const status = panel.querySelector('[role="status"]'), content = panel.querySelector('[data-content]');
+    const endpoint = "/api/settings/cardpointe/sandbox";
+    let config;
+    async function refresh() {
+      config = await api.get(endpoint);
+      content.replaceChildren();
+      const note = document.createElement("p");
+      note.textContent = "Test cards only. No orders or sales ledger entries will be created.";
+      content.append(note);
+      const reload = document.createElement("button");
+      reload.type = "button"; reload.textContent = "Refresh attempts";
+      reload.onclick = () => refresh().catch(() => {status.textContent = "Could not refresh sandbox attempts.";});
+      content.append(reload);
+      if (config.submit_enabled) {
+        const start = document.createElement("button");
+        start.type = "button"; start.textContent = "Open test payment";
+        start.onclick = () => openTest(config.site, null, {terminal:config.terminal_enabled ? '/api/orders/cardpointe/uat-terminal' : null});
+        content.append(start);
+      }
+      for (const row of config.attempts) {
+        const line = document.createElement("div");
+        line.className = "bar";
+        const label = document.createElement("span");
+        label.textContent = row.id + " · $" + (row.amount_cents/100).toFixed(2) + " · " + row.status;
+        const inspect = document.createElement("button");
+        inspect.type = "button"; inspect.textContent = "Check gateway";
+        inspect.onclick = async () => {
+          inspect.disabled = true;
+          try {
+            const result = await api.post(endpoint + "/" + encodeURIComponent(row.id) + "/inspect", {});
+            status.textContent = "Local: " + result.local_status + " · Gateway: " + result.observed_status + ". No records changed.";
+          } catch (_) { status.textContent = "Inquiry failed. Do not retry the charge."; }
+          finally { inspect.disabled = false; }
+        };
+        line.append(label, inspect);
+        if(row.status==="approved"){
+          const receipt=document.createElement("button");receipt.type="button";receipt.textContent="Review test receipt data";
+          receipt.onclick=async()=>{
+            receipt.disabled=true;
+            try{
+              const result=await api.post(endpoint+"/"+encodeURIComponent(row.id)+"/receipt-preview",{});
+              const data=result.preview;
+              status.textContent="Sandbox only · $"+(data.amount_cents/100).toFixed(2)+
+                " · Retrieval reference "+data.retrieval_reference+
+                " · Auth "+(data.authorization_code||"not returned")+
+                " · AVS "+(data.avs_code||"not returned")+
+                " · CVV result "+(data.cvv_code||"not returned")+
+                " · Receipt data "+(data.receipt_data_present?"available":"not returned")+
+                " · EMV data "+(data.emv_data_present?"available":"not returned")+
+                ". Preview only; not a complete or qualified receipt.";
+            }catch(_){status.textContent="Test receipt evidence could not be verified. No payment sent.";}
+            finally{receipt.disabled=false;}
+          };
+          line.append(receipt);
+        }
+        if (["uncertain","review"].includes(row.status)) {
+          const recover=document.createElement("button");
+          recover.type="button";recover.textContent="Reconcile";
+          recover.onclick=async()=>{
+            recover.disabled=true;
+            try {
+              const result=await api.post(endpoint+"/"+encodeURIComponent(row.id)+"/reconcile",{});
+              await refresh();
+              status.textContent="Verified status: "+result.status+". No payment resent or order saved.";
+            } catch(e){status.textContent=e.message;}
+            finally {recover.disabled=false;}
+          };
+          line.append(recover);
+        }
+        if (row.reversal_status) {
+          const detail=document.createElement("span");
+          detail.textContent=" · "+row.reversal_kind+": "+row.reversal_status;
+          line.append(detail);
+        }
+        if (config.submit_enabled && row.status==="approved" && (!row.reversal_status || ["uncertain","review"].includes(row.reversal_status))) {
+          const reverse=document.createElement("button");reverse.type="button";
+          const retry=Boolean(row.reversal_status);
+          reverse.textContent=retry?"Verify reversal":"Reverse full test payment";
+          reverse.onclick=async()=>{
+            if(!retry && !confirm("Reverse this full sandbox payment? The processor will determine void or refund."))return;
+            reverse.disabled=true;
+            try {
+              const result=await api.post(endpoint+"/"+encodeURIComponent(row.id)+"/reversal/"+(retry?"reconcile":"reverse"),{});
+              await refresh();
+              status.textContent=result.kind+": "+result.status+". No accounting records changed.";
+            }catch(e){status.textContent=e.message;}
+            finally{reverse.disabled=false;}
+          };
+          line.append(reverse);
+        }
+        content.append(line);
+      }
+      status.textContent = config.submit_enabled ? "Sandbox submission enabled." : "Sandbox inquiry only.";
+    }
+    function openTest(site, suppliedOrder, routes = {}) {
+      const dialog = document.createElement("dialog");
+      dialog.innerHTML = '<h3>CardPointe sandbox payment</h3><p>Use only a synthetic test order and Fiserv test card. This does not save an order.</p><label>Validated test checkout JSON<textarea rows="8" autocomplete="off"></textarea></label><label><input type="checkbox" data-uat-cvv> Include CVV in Fiserv test card entry</label><div class="bar"><button type="button" data-validate>Validate test order</button><button type="button" data-close>Close</button></div><p role="status"></p><div data-frame></div><button type="button" data-charge disabled>Submit sandbox payment</button>';
+      document.body.append(dialog);
+      const msg = dialog.querySelector('[role="status"]'), input = dialog.querySelector("textarea"), validate = dialog.querySelector("[data-validate]"), charge = dialog.querySelector("[data-charge]");
+      const cvv = dialog.querySelector("[data-uat-cvv]");
+      let order, token, destroy, busy = false;
+      const terminal=document.createElement('button');terminal.type='button';terminal.textContent='Send test payment to assigned terminal';terminal.disabled=true;terminal.hidden=!routes.terminal;dialog.append(terminal);
+      if (suppliedOrder) { input.value = JSON.stringify(suppliedOrder); input.readOnly = true; input.parentElement.hidden = true; }
+      function cleanup() { if (destroy) destroy(); token = null; order = null; input.value = ""; dialog.remove(); }
+      dialog.addEventListener("close", cleanup, {once:true});
+      dialog.addEventListener("cancel", e => { if(busy) e.preventDefault(); });
+      dialog.querySelector("[data-close]").onclick = () => { if (!busy) dialog.close(); };
+      validate.onclick = async () => {
+        if (busy) return;
+        busy = true; validate.disabled = true;
+        try {
+          order = JSON.parse(input.value);
+          if (!order || typeof order !== "object" || Array.isArray(order)) throw new Error();
+          // Keep the generated reference visible for recovery if the response is lost.
+          order.request_key = suppliedOrder ? crypto.randomUUID() : order.request_key || crypto.randomUUID();
+          input.value = JSON.stringify(order);
+          const result = await api.post(routes.preflight || "/api/orders/cardpointe/preflight", order);
+          msg.textContent = "Validated $" + (result.amount_cents/100).toFixed(2) + " · " + order.request_key;
+          input.readOnly = true;
+          terminal.disabled = false;
+          cvv.disabled = true;
+          destroy = root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"), site, data => {
+            if(!busy && !terminal.dataset.used){token = data; charge.disabled = false;}
+          }, () => { msg.textContent = "Test card could not be tokenized."; }, {uatCvv:cvv.checked});
+        } catch (_) {
+          msg.textContent = "Could not validate the test checkout or open secure card entry.";
+          input.readOnly = Boolean(suppliedOrder); validate.disabled = false; cvv.disabled = false;
+        } finally { busy = false; }
+      };
+      charge.onclick = async () => {
+        if (busy || !token || !order) return;
+        busy = true; charge.disabled = true; terminal.disabled = true;
+        const data = token; token = null;
+        try {
+          const result = await api.post(routes.submit || "/api/orders/cardpointe/uat-submit", {order, token:data.token, expiry:data.expiry});
+          msg.textContent = "Sandbox result: " + result.status + " · " + result.id + ". No order saved.";
+        } catch (_) {
+          msg.textContent = "Submission outcome unknown. Do not resubmit. Review attempts using checkout reference " + order.request_key;
+        } finally {
+          data.token = ""; data.expiry = ""; busy = false;
+          if (panel.isConnected) refresh().catch(() => {});
+        }
+      };
+      terminal.onclick=async()=>{
+        if(busy||!order||!routes.terminal||terminal.dataset.used)return;
+        if(!confirm("Use a Fiserv test card only. Send this sandbox amount to the assigned terminal?"))return;
+        busy=true;terminal.dataset.used="1";terminal.disabled=true;charge.disabled=true;validate.disabled=true;
+        if(destroy){destroy();destroy=null;}token=null;
+        msg.textContent="Follow the assigned terminal prompts. Do not close or repeat payment.";
+        try{
+          const result=await api.post(routes.terminal,order);
+          msg.textContent="Terminal sandbox result: "+result.status+" · "+result.id+". No order saved.";
+        }catch(_){
+          msg.textContent="Terminal outcome unknown. Do not resubmit. Review checkout reference "+order.request_key;
+        }finally{busy=false;if(panel.isConnected)refresh().catch(()=>{});}
+      };
+      dialog.showModal();
+      return new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));
+    }
+    if (api.checkout) return openTest(api.site, api.checkout, api.routes);
+    try { await refresh(); }
+    catch (_) { status.textContent = "Sandbox tools unavailable or disabled."; }
+  }
+  root.POSCardPointeSandbox = Object.freeze({bind, async checkout(order, api, routes) {
+    const config = await api.get("/api/settings/cardpointe/sandbox");
+    if (!config.submit_enabled) throw new Error("Sandbox submission is disabled.");
+    const resolved={...routes, terminal:config.terminal_enabled ? (routes ? routes.terminal : '/api/orders/cardpointe/uat-terminal') : null};
+    return bind(document.createElement("section"), {...api, checkout:order, site:config.site, routes:resolved});
+  }});
+})(window);

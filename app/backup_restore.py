@@ -26,14 +26,14 @@ CATEGORIES = {
                 "Orders, customers, payments, reports, deliveries, events, gift cards, timekeeping, locations and archived prints.",
                 """staff_accounts locations registers staff_locations staff_display_preferences customers
                 addresses orders order_items notes payments billing_invoices vendors vendor_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
-                report_daily_sales report_sales report_sales_tax search checkout_requests receipt_dispatches quick_ticket_entries
+                report_daily_sales report_sales report_sales_tax search checkout_requests gateway_payment_attempts gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts receipt_dispatches quick_ticket_entries
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals order_removal_requests order_removal_returns order_reversals customer_account_links customer_order_links customer_merge_history customer_contact_versions receivable_reviews
                 imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_images proposal_payments
                 proposal_contracts delivery_assignments delivery_log_proof delivery_log_paper delivery_log_delivery_locations delivery_log_report_removals fsn_orders fsn_settlements fsn_order_references fsn_product_images
-                wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_requests
+                wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_requests storefront_payment_sessions
                 time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_breaks
                 time_corrections time_periods time_exports time_history time_break_policy
                 payroll_settings payroll_workers payroll_runs payroll_lines payroll_events payroll_exports""".split()),
@@ -434,6 +434,21 @@ def restore(db, archive, manifest, categories, audit, actor):
         raise BackupError("The backup does not include the selected categories.")
     db.execute("PRAGMA defer_foreign_keys=ON")
     if "records" in categories:
+        # Restoring older records cannot establish whether external funds moved.
+        # Never overwrite existing production payment evidence through generic restore.
+        if table_columns(db, "gateway_payment_attempts") and db.execute(
+                "SELECT 1 FROM gateway_payment_attempts WHERE environment='production' OR status IN ('sending','uncertain','review') LIMIT 1").fetchone():
+            raise BackupError("Existing gateway transactions require processor reconciliation before restoring records.")
+        if table_columns(db,"gateway_reversals") and db.execute("SELECT 1 FROM gateway_reversals LIMIT 1").fetchone():
+            raise BackupError("Reversal evidence must be preserved and reconciled before restoring records.")
+        if table_columns(db,"gateway_collection_refund_intents") and db.execute("SELECT 1 FROM gateway_collection_refund_intents LIMIT 1").fetchone():
+            raise BackupError("Production collection refund evidence must be preserved before restoring records.")
+        if table_columns(db,"gateway_collection_void_batches") and db.execute("SELECT 1 FROM gateway_collection_void_batches LIMIT 1").fetchone():
+            raise BackupError("Production collection void evidence must be preserved before restoring records.")
+        if table_columns(db,"gateway_recovery_drafts") and db.execute("SELECT 1 FROM gateway_recovery_drafts LIMIT 1").fetchone():
+            raise BackupError("Existing payment recovery drafts must be preserved before restoring records.")
+        if table_columns(db,"gateway_refund_intents") and db.execute("SELECT 1 FROM gateway_refund_intents LIMIT 1").fetchone():
+            raise BackupError("Production refund evidence must be preserved before restoring records.")
         previous_sequences = dict(db.execute("SELECT name,next FROM seq"))
         for table in ("wire_out_delivery_reads", "wire_out_deliveries"):
             if table_columns(db, table):
@@ -472,6 +487,26 @@ def restore(db, archive, manifest, categories, audit, actor):
             db.execute("UPDATE wire_out_orders SET auto_send=0 WHERE state='ready'")
             if 'house_send_approval' in table_columns(db,'wire_out_orders'):
                 db.execute("UPDATE wire_out_orders SET house_send_approval=NULL WHERE state='ready'")
+        if table_columns(db, "gateway_payment_attempts"):
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS gateway_checkout_active ON gateway_payment_attempts(checkout_key) WHERE status <> 'declined'")
+            # Pending restored attempts may have been sent after the backup.
+            db.execute("UPDATE gateway_payment_attempts SET status='uncertain' WHERE status IN ('pending','sending')")
+            if db.execute("""SELECT 1 FROM gateway_payment_attempts g WHERE status='posted'
+                AND NOT EXISTS (SELECT 1 FROM payments p WHERE g.ledger_key='payments:' || p.id)
+                AND NOT EXISTS (SELECT 1 FROM account_collection_requests a
+                    WHERE g.ledger_key='account:' || a.request_key AND EXISTS
+                    (SELECT 1 FROM invoice_collections c WHERE c.account_request_key=a.request_key)) LIMIT 1""").fetchone():
+                raise BackupError("Restored gateway transactions have missing native payment records.")
+        if table_columns(db,"gateway_reversals"):
+            db.execute("UPDATE gateway_reversals SET status='uncertain' WHERE status='sending'")
+        if table_columns(db,"gateway_refund_intents"):
+            db.execute("UPDATE gateway_refund_intents SET status='uncertain' WHERE status='sending'")
+        if table_columns(db,"storefront_payment_sessions"):
+            db.execute("UPDATE storefront_payment_sessions SET expires=0")
+        if table_columns(db,"gateway_collection_refund_intents"):
+            db.execute("UPDATE gateway_collection_refund_intents SET status='uncertain' WHERE status='sending'")
+        if table_columns(db,"gateway_collection_void_batches"):
+            db.execute("UPDATE gateway_collection_void_batches SET status='uncertain' WHERE status='sending'")
         for name, minimum in previous_sequences.items():
             order_numbers.advance_sequence(db, name, minimum)
         order_numbers.advance_sequences(db)

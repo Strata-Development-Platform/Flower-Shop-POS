@@ -26,6 +26,12 @@ jobs:
           node --check app/static/pos-common.js
           node --test tests/test_workflow_consolidation.js
           node --check app/static/app.js
+          node --check app/static/cardpointe-tokenizer.js
+          node --test tests/test_cardpointe_tokenizer.js
+          node --check app/static/cardpointe-sandbox.js
+          node --test tests/test_cardpointe_sandbox.js
+          node --check app/static/cardpointe-production.js
+          node --test tests/test_cardpointe_production.js
           node --check app/static/retail-register.js
           node --check app/static/quick-ticket.js
           node --test tests/test_quick_ticket.js

@@ -1,0 +1,319 @@
+/* Run with POS_TEST_CHROMIUM=/path/to/chromium and Playwright installed. */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const executablePath = process.env.POS_TEST_CHROMIUM;
+const options = {skip: !executablePath && 'Set POS_TEST_CHROMIUM to run browser tests.'};
+async function browserPage(t) {
+  const {chromium} = require('playwright');
+  const browser = await chromium.launch({executablePath, headless:true, args:['--no-sandbox','--disable-dev-shm-usage']});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('https://pos.test/**', route => route.fulfill({contentType:'text/html',body:'<!doctype html><title>Test</title><div id="mount"></div>'}));
+  await page.goto('https://pos.test/');
+  return page;
+}
+
+test('a fresh browser session recovers a prior reference without sending a card token', options, async t => {
+  const page = await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  page.on('dialog', dialog => dialog.accept());
+  const result = await page.evaluate(async () => {
+    const calls=[];
+    const api={get:async url=>url.endsWith('/context')?{enabled:true,unresolved:[{reference:'production-test-002',status:'uncertain'}]}:{status:'uncertain'},
+      post:async(url,body)=>{calls.push({url,body});return url==='/submit'?{ok:true}:{status:'approved'};}};
+    const outcome=await POSCardPointeProduction.checkout({request_key:'production-test-001'},api,
+      {preflight:'/preflight',submit:'/submit'});
+    return {outcome,calls,pending:sessionStorage.getItem('pos-cardpointe-unresolved-reference')};
+  });
+  assert.equal(result.calls.length,2);
+  assert.match(result.calls[0].url,/production-test-002$/);
+  assert.equal(result.calls[1].body.checkout.request_key,'production-test-002');
+  assert.equal(result.calls[1].body.token,null);
+  assert.equal(result.pending,null);
+  assert.equal(result.outcome.result.ok,true);
+});
+
+test('saved Take Order checkout can be recovered without re-entering the form', options, async t => {
+  const page = await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  page.on('dialog', dialog => dialog.accept());
+  const result = await page.evaluate(async () => {
+    const key='production-test-002',calls=[];
+    const original={request_key:key,sender_name:'Example customer',recipient_name:'Example recipient',expected_payment_total:45};
+    const api={get:async url=>url.endsWith('/context')?{enabled:true,unresolved:[{reference:key}]}:
+      url.endsWith('/draft')?{kind:'order',body:original}:{status:'approved'},
+      post:async(url,body)=>{calls.push({url,body});return {ok:true,entity_id:1};}};
+    const outcome=await POSCardPointeProduction.restoreOrder(api);
+    return {outcome,calls};
+  });
+  assert.equal(result.outcome.result.entity_id,1);
+  assert.equal(result.calls.length,1);
+  assert.equal(result.calls[0].body.checkout.sender_name,'Example customer');
+  assert.equal(result.calls[0].body.token,null);
+});
+
+test('saved account and register checkouts retain their original details in a browser', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  page.on('dialog', dialog=>dialog.accept());
+  const result=await page.evaluate(async()=>{
+    const key='production-test-002',calls=[];
+    let kind='register';
+    const register={request_key:key,method:'credit_card',sender:{name:'Example'}};
+    const collection={request_key:key,method:'credit_card',amount:'10'};
+    const api={get:async url=>url.endsWith('/context')?{enabled:true,unresolved:[{reference:key}]}:
+      url.endsWith('/draft')?{kind,body:kind==='register'?register:{request_key:key,customer_id:'42',checkout:collection}}:{status:'approved'},
+      post:async(url,body)=>{calls.push({url,body});return {ok:true};}};
+    await POSCardPointeProduction.restoreRegister(api);
+    kind='collection';
+    await POSCardPointeProduction.restoreCollection(api,'42');
+    return calls;
+  });
+  assert.equal(result.length,2);
+  assert.equal(result[0].url,'/api/register/cardpointe/production/submit');
+  assert.equal(result[0].body.checkout.sender.name,'Example');
+  assert.equal(result[1].url,'/api/collections/accounts/42/cardpointe/production/submit');
+  assert.equal(result[1].body.checkout.amount,'10');
+  assert.ok(result.every(call=>call.body.token===null));
+});
+
+test('opening a checkout identifies the correct recovery screen without submitting payment', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  const result=await page.evaluate(async()=>{
+    const calls=[];
+    const api={get:async url=>{calls.push(url);return url.endsWith('/context')?
+      {enabled:true,unresolved:[{reference:'production-test-002'}]}:
+      {kind:'register',body:{request_key:'production-test-002',sender:{name:'Private name'}}};},
+      post:async()=>{throw Error('unexpected payment call');}};
+    const message=await POSCardPointeProduction.recoveryNotice(api,'order');
+    document.querySelector('#mount').textContent=message;
+    return {message,calls};
+  });
+  assert.match(result.message,/Retail Register/);
+  assert.doesNotMatch(result.message,/Private name/);
+  assert.equal(result.calls.length,2);
+});
+
+test('storefront recovery displays only a verified order confirmation without another charge', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/storefront-payment.js'});
+  const result=await page.evaluate(async()=>{
+    const saved={request_key:'a'.repeat(32),secret:'b'.repeat(43),submitted:true},calls=[];
+    sessionStorage.setItem('flower-shop-payment-reference',JSON.stringify(saved));
+    window.fetch=async(url,options)=>{
+      calls.push({url,body:JSON.parse(options.body)});
+      return {ok:true,json:async()=>({status:'posted',reference:'AAAAAAAAAAAA',
+        confirmation:{order_number:'100-Web',amount_cents:1000,payment_method:'credit_card'}})};
+    };
+    const receipt=await POSStorefrontPayment.recover();
+    return {receipt,calls,pending:sessionStorage.getItem('flower-shop-payment-reference')};
+  });
+  assert.equal(result.receipt.confirmation.order_number,'100-Web');
+  assert.equal(result.receipt.confirmation.amount_cents,1000);
+  assert.equal(result.calls.length,1);
+  assert.match(result.calls[0].url,/\/status$/);
+  assert.equal(result.pending,null);
+});
+
+test('storefront keeps the payment reference if the order confirmation is missing', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/storefront-payment.js'});
+  await page.evaluate(()=>{
+    const key='a'.repeat(32),secret='b'.repeat(43);
+    window.fetch=async(url)=>({ok:true,json:async()=>url.endsWith('/quote')?
+      {request_key:key,secret,subtotal_cents:1000,tax_cents:0,amount_cents:1000}:
+      {status:'posted',reference:'AAAAAAAAAAAA'}});
+    window.POSCardPointeTokenizer={mount:(node,site,done)=>{
+      setTimeout(()=>done({token:'9000000000000000',expiry:'0129'}),0);return ()=>{};
+    }};
+    window.outcome=POSStorefrontPayment.pay({},{}).catch(error=>error.message);
+  });
+  await page.locator('[data-pay]').click();
+  await page.waitForFunction(()=>document.querySelector('[data-close]').textContent.includes('keep payment reference'));
+  await page.locator('[data-close]').click();
+  const result=await page.evaluate(async()=>({outcome:await window.outcome,saved:JSON.parse(localStorage.getItem('flower-shop-payment-reference'))}));
+  assert.match(result.outcome,/Payment not confirmed/);
+  assert.equal(result.saved.submitted,true);
+});
+
+test('sandbox receipt preview only displays validated test fields', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-sandbox.js'});
+  await page.evaluate(async()=>{
+    window.calls=[];
+    const api={get:async()=>({site:'example-uat',submit_enabled:false,attempts:[
+      {id:'a'.repeat(32),amount_cents:1000,status:'approved'}]}),
+      post:async(url,body)=>{calls.push({url,body});return {preview:{
+        amount_cents:1000,retrieval_reference:'123456789012',authorization_code:'A12345',
+        avs_code:'Y',cvv_code:'M',receipt_data_present:true,emv_data_present:false}};}};
+    await POSCardPointeSandbox.bind(document.querySelector('#mount'),api);
+  });
+  await page.getByRole('button',{name:'Review test receipt data'}).click();
+  const status=await page.locator('[role="status"]').textContent();
+  assert.match(status,/Sandbox only/);assert.match(status,/AVS Y/);
+  assert.match(status,/not a complete or qualified receipt/);
+  const calls=await page.evaluate(()=>window.calls);
+  assert.equal(calls.length,1);assert.match(calls[0].url,/receipt-preview$/);
+  assert.deepEqual(calls[0].body,{});
+});
+
+test('sandbox checkout allows selecting hosted CVV before validating', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-sandbox.js'});
+  await page.evaluate(()=>{
+    window.mounts=[];window.preflights=[];
+    window.POSCardPointeTokenizer={mount:(node,site,done,failed,config)=>{
+      mounts.push({site,config});return ()=>{};
+    }};
+    const api={get:async()=>({site:'example-uat',submit_enabled:true,terminal_enabled:false}),
+      post:async(url,body)=>{preflights.push({url,body});return {amount_cents:1000};}};
+    window.flow=POSCardPointeSandbox.checkout({payment:{method:'credit_card'}},api,{});
+  });
+  await page.locator('[data-uat-cvv]').check();
+  assert.equal(await page.evaluate(()=>preflights.length),0);
+  await page.locator('[data-validate]').click();
+  await page.waitForFunction(()=>mounts.length===1);
+  assert.deepEqual(await page.evaluate(()=>mounts[0]),{site:'example-uat',config:{uatCvv:true}});
+  assert.equal(await page.locator('[data-uat-cvv]').isDisabled(),true);
+  await page.locator('[data-close]').click();
+});
+
+test('retention cleanup requires a reviewed count and explicit confirmation', options, async t => {
+  const page=await browserPage(t);
+  const source=fs.readFileSync('app/static/app.js','utf8');
+  const start=source.indexOf('async function bindCardPointeReview('),end=source.indexOf('\nasync function bindCardPointeTerminal(',start);
+  assert.ok(start>=0 && end>start);
+  await page.evaluate(async code=>{
+    window.requests=[];window.money=x=>String(x);window.openOrder=()=>{};
+    window.jget=async()=>({attempts:[],refunds:[],recent_posted:[]});
+    window.jpost=async(url,body)=>{requests.push({url,body});return url.endsWith('/preview')?
+      {count:2,cutoff:'2026-01-01',review_hash:'a'.repeat(64)}:{ok:true,count:2};};
+    (0,eval)(code);await bindCardPointeReview(document.querySelector('#mount'));
+  },source.slice(start,end));
+  page.once('dialog',dialog=>dialog.dismiss());
+  await page.locator('[data-retention-review]').click();
+  assert.equal(await page.evaluate(()=>requests.length),1);
+  page.once('dialog',dialog=>dialog.accept());
+  await page.locator('[data-retention-review]').click();
+  await page.waitForFunction(()=>requests.length===3);
+  const requests=await page.evaluate(()=>window.requests);
+  assert.equal(requests[2].body.days,90);
+  assert.equal(requests[2].body.review_hash,'a'.repeat(64));
+  assert.match(await page.locator('[data-retention-status]').textContent(),/Payment records were kept/);
+});
+
+test('a concurrent staff checkout retains the earlier payment reference', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  await page.evaluate(()=>{
+    window.POSCardPointeTokenizer={mount:(node,site,onToken)=>{setTimeout(()=>onToken({token:'9000000000000000',expiry:'0129'}),0);return ()=>{};}};
+    const current='production-test-001',prior='production-test-002';
+    const api={get:async url=>{if(url.endsWith('/context'))return {enabled:true,site:'example-uat',unresolved:[]};
+      const error=new Error('Not found');error.status=404;throw error;},
+      post:async(url,body)=>{if(url==='/preflight')return {ok:true,checkout_key:current,amount_cents:1000};
+        const error=new Error('Prior payment');error.status=409;error.details={code:'prior_payment_unresolved',
+          request_key:current,prior_reference:prior};throw error;}};
+    window.result=POSCardPointeProduction.checkout({request_key:current},api,{preflight:'/preflight',submit:'/submit'})
+      .then(()=>({ok:true}),error=>({error:error.message,uncertain:error.uncertain}));
+  });
+  await page.locator('[data-pay]').click();
+  const result=await page.evaluate(async()=>({outcome:await window.result,stored:sessionStorage.getItem('pos-cardpointe-unresolved-reference')}));
+  assert.equal(result.outcome.uncertain,true);
+  assert.match(result.outcome.error,/no new payment was sent/);
+  assert.equal(result.stored,'production-test-002');
+});
+
+test('a never-sent pending checkout can be reviewed and continued with its original reference', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-production.js'});
+  page.on('dialog', dialog => dialog.accept());
+  await page.evaluate(()=>{
+    window.POSCardPointeTokenizer={mount:(node,site,onToken)=>{setTimeout(()=>onToken({token:'9000000000000000',expiry:'0129'}),0);return ()=>{};}};
+    const old='production-test-002';window.submits=[];
+    const api={get:async url=>url.endsWith('/context')?{enabled:true,site:'example-uat',unresolved:[{reference:old,status:'pending'}]}:{status:'pending'},
+      post:async(url,body)=>{if(url==='/preflight')return {ok:true,checkout_key:old,amount_cents:1000};
+        submits.push(body);return {ok:true};}};
+    window.result=POSCardPointeProduction.checkout({request_key:'production-test-001'},api,{preflight:'/preflight',submit:'/submit'});
+  });
+  await page.locator('[data-pay]').click();
+  const result=await page.evaluate(async()=>({outcome:await window.result,submits,stored:sessionStorage.getItem('pos-cardpointe-unresolved-reference')}));
+  assert.equal(result.outcome.result.ok,true);
+  assert.equal(result.submits.length,1);
+  assert.equal(result.submits[0].checkout.request_key,'production-test-002');
+  assert.equal(result.stored,null);
+});
+
+test('refund dialog allows edits only when the server confirms nothing was sent', options, async t => {
+  const page=await browserPage(t);
+  const source=fs.readFileSync('app/static/app.js','utf8');
+  const start=source.indexOf('function issueOrderRefund('), end=source.indexOf('\nasync function openOrder(',start);
+  assert.ok(start>=0 && end>start);
+  await page.evaluate(code=>{
+    window.activeStaff={admin:true}; window.esc=x=>String(x); window.money=x=>'$'+Number(x).toFixed(2);
+    window.toast=()=>{}; window.requests=[]; window.mode='not_sent';
+    window.jpost=async(url,body)=>{requests.push(body);const error=new Error('Refund rejected');error.status=409;
+      error.details={refund_status:mode,request_key:body.request_key};throw error;};
+    (0,eval)(code);
+  },source.slice(start,end));
+  async function attempt(mode) {
+    await page.evaluate(mode=>{document.querySelector('dialog')?.remove();window.mode=mode;window.requests=[];
+      issueOrderRefund({increment_id:'123',entity_id:1,checkout_refundable:[{id:1,label:'Credit',remaining_cents:10000,gateway_linked:true}]},()=>{});},mode);
+    await page.locator('[name="amount"]').fill('25');await page.locator('[name="reason"]').fill('Return');
+    await page.locator('[name="returned"]').check();await page.locator('button[type="submit"]').click();
+    await page.locator('[name="amount"]').fill('20');await page.locator('[name="returned"]').check();
+    await page.locator('button[type="submit"]').click();
+  }
+  await attempt('not_sent');
+  let keys=await page.evaluate(()=>requests.map(x=>x.request_key));
+  assert.equal(keys.length,2);assert.notEqual(keys[0],keys[1]);
+  await attempt('uncertain');
+  assert.equal(await page.evaluate(()=>requests.length),1);
+  assert.match(await page.locator('[data-refund-error]').textContent(),/Resolve the original/);
+});
+
+test('tokenizer accepts messages only from its own trusted iframe', options, async t => {
+  const page=await browserPage(t);
+  await page.route('https://example-uat.cardconnect.com/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><title>Mock tokenizer</title>'}));
+  await page.route('https://evil.test/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><title>Untrusted</title>'}));
+  await page.evaluate(()=>{for(const url of ['https://evil.test/','https://example-uat.cardconnect.com/other']){const frame=document.createElement('iframe');frame.src=url;document.body.append(frame);}});
+  await page.addScriptTag({path:'app/static/cardpointe-tokenizer.js'});
+  await page.evaluate(()=>{window.received=[];POSCardPointeTokenizer.mount(document.querySelector('#mount'),'example-uat',token=>received.push(token),()=>{});});
+  await page.waitForFunction(()=>document.querySelector('#mount iframe'));
+  const message=JSON.stringify({message:'9000000000000000',expiry:'0129'});
+  const evil=page.frame({url:'https://evil.test/'}), sibling=page.frame({url:'https://example-uat.cardconnect.com/other'});
+  await evil.waitForLoadState();await sibling.waitForLoadState();
+  await evil.evaluate(m=>parent.postMessage(m,'*'),message);await sibling.evaluate(m=>parent.postMessage(m,'*'),message);
+  await page.waitForTimeout(50);assert.equal(await page.evaluate(()=>received.length),0);
+  const trusted=page.frames().find(frame=>frame.url().includes('/itoke/ajax-tokenizer.html'));
+  assert.ok(trusted);await trusted.evaluate(m=>parent.postMessage(m,'*'),message);
+  await page.waitForFunction(()=>received.length===1);
+  assert.deepEqual(await page.evaluate(()=>received),[{token:'9000000000000000',expiry:'0129'}]);
+});
+
+test('full account void requires review and retries the same reference after a lost response', options, async t => {
+  const page=await browserPage(t);
+  const source=fs.readFileSync('app/static/app.js','utf8');
+  const start=source.indexOf('function issueOrderRefund('),end=source.indexOf('\nasync function openOrder(',start);
+  await page.evaluate(code=>{
+    window.activeStaff={admin:true};window.esc=x=>String(x);window.money=x=>'$'+Number(x).toFixed(2);
+    window.toast=()=>{};window.requests=[];
+    window.jpost=async(url,body)=>{requests.push({url,body});
+      if(url.endsWith('/preview'))return {amount_cents:10320,review_hash:'a'.repeat(64),allocations:[{entity_id:7,amount_cents:6192},{entity_id:8,amount_cents:4128}]};
+      throw new Error('Response lost');};
+    (0,eval)(code);
+    issueOrderRefund({increment_id:'123',entity_id:7,refund_collections:[{id:1,label:'Credit',remaining_cents:6000,
+      cents:6000,fee_cents:180,fee_tax_cents:12,refunded_fee_cents:0,refunded_tax_cents:0,gateway_linked:true}]},()=>{});
+  },source.slice(start,end));
+  page.on('dialog',dialog=>dialog.accept());
+  await page.locator('[name="reason"]').fill('Full cancellation');
+  await page.locator('[data-full-account-void]').click();
+  await page.locator('[data-full-account-void]').click();
+  const requests=await page.evaluate(()=>window.requests);
+  assert.equal(requests.length,3);
+  assert.match(requests[0].url,/preview$/);
+  assert.match(requests[1].url,/submit$/);
+  assert.equal(requests[1].body.request_key,requests[2].body.request_key);
+  assert.equal(requests[1].body.expected,10320);
+});

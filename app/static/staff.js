@@ -673,6 +673,29 @@ async function renderCollection() {
   function bindAccountPayment(form, review, customerId, balance) {
     const endpoint = `/api/collections/accounts/${encodeURIComponent(customerId)}`;
     const submit = form.querySelector('[type="submit"]');
+    if(window.POSCardPointeProduction){
+      const recover=document.createElement("button");
+      recover.type="button";recover.className="secondary";recover.textContent="Recover previous card payment";
+      form.append(recover);
+      if(POSCardPointeProduction.recoveryNotice){
+        const notice=document.createElement("p");notice.className="notice";notice.hidden=true;notice.setAttribute("role","status");
+        form.append(notice);
+        POSCardPointeProduction.recoveryNotice({get:jget},"collection",customerId).then(message=>{
+          if(notice.isConnected && message){notice.textContent=message;notice.hidden=false;}
+        }).catch(()=>{});
+      }
+      recover.onclick=async()=>{
+        if(paymentInProgress)return;
+        paymentInProgress=true;recover.disabled=true;review.textContent="Checking previous card payment…";
+        try{
+          const payment=await POSCardPointeProduction.restoreCollection({get:jget,post:jpost},customerId);
+          if(payment.cancelled){review.textContent="Recovery cancelled.";return;}
+          if(!payment.result?.ok)throw new Error("The saved payment could not be completed. Ask an administrator to review it.");
+          showPayment(payment.result);loadAccount(customerId);
+        }catch(error){if(review.isConnected)review.textContent=error.message;}
+        finally{paymentInProgress=false;recover.disabled=false;}
+      };
+    }
     let revision = 0, pendingPayment;
     const invalidate = () => { ++revision; review.replaceChildren(); };
     form.oninput = invalidate;
@@ -711,6 +734,30 @@ async function renderCollection() {
         const fingerprint = JSON.stringify([payment, quote.quote_hash]);
         if (pendingPayment?.fingerprint !== fingerprint) pendingPayment = {fingerprint, key: uniquePaymentKey()};
         const request_key = pendingPayment.key;
+        if (payment.method === "credit_card" && !quote.store_credit_cents && activeStaff.admin && window.POSCardPointeSandbox) {
+          jget("/api/settings/cardpointe/sandbox").then(config => {
+            if (!config.submit_enabled || !review.isConnected || current !== revision) return;
+            const test = document.createElement("button");
+            test.type = "button"; test.textContent = "Test account payment (UAT)";
+            button.after(test);
+            test.onclick = async () => {
+              if (paymentInProgress || current !== revision) return;
+              paymentInProgress = true; test.disabled = true; button.disabled = true;
+              for (const input of form.elements) input.disabled = true;
+              try {
+                await POSCardPointeSandbox.checkout({...payment,quote_hash:quote.quote_hash}, {get:jget,post:jpost},
+                  {preflight:endpoint+"/cardpointe/preflight",submit:endpoint+"/cardpointe/uat-submit",terminal:endpoint+"/cardpointe/uat-terminal"});
+                if (review.isConnected) review.querySelector("[data-payment-error]").textContent = "Sandbox session closed. No account payment recorded.";
+              } catch (error) {
+                if (review.isConnected) review.querySelector("[data-payment-error]").textContent = error.message;
+              } finally {
+                paymentInProgress = false; test.disabled = false; button.disabled = false;
+                for (const input of form.elements) input.disabled = false;
+                form.elements.cash_received.refreshCash();
+              }
+            };
+          }).catch(()=>{});
+        }
         button.onclick = async () => {
           if (paymentInProgress) return;
           const creditApproval = storeCreditConfirmation(quote.store_credit_cents, quote.name);
@@ -719,11 +766,19 @@ async function renderCollection() {
           for (const input of form.elements) input.disabled = true;
           button.disabled = true;
           try {
-            const result = await jpost(endpoint, {...payment, ...creditApproval, request_key, quote_hash:quote.quote_hash});
+            const body={...payment,...creditApproval,request_key,quote_hash:quote.quote_hash};
+            let result;
+            if(payment.method==="credit_card"&&window.POSCardPointeProduction){
+              const integrated=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
+                preflight:endpoint+"/cardpointe/production/preflight",submit:endpoint+"/cardpointe/production/submit"});
+              if(integrated.cancelled){button.disabled=false;return;}
+              result=integrated.offline||integrated.external?await jpost(endpoint,integrated.external?{...body,external_card_confirmed:true}:body):integrated.result;
+            }else result=await jpost(endpoint,body);
             if (!review.isConnected) return;
             showPayment(result);
             loadAccount(customerId);
           } catch (error) {
+            if(error.declined){pendingPayment=null;review.replaceChildren();return;}
             if (!review.isConnected) return;
             review.querySelector("[data-payment-error]").textContent = error instanceof TypeError
               ? "Payment confirmation was unavailable. Retry Record payment to check the same transaction." : error.message;

@@ -1,0 +1,33 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const source=fs.readFileSync('app/static/cardpointe-tokenizer.js','utf8');
+
+function fixture(){
+  const listeners={},frames=[];
+  const window={addEventListener:(key,fn)=>{listeners[key]=fn},removeEventListener:key=>{delete listeners[key]}};
+  const document={createElement:()=>{const frame={style:{},contentWindow:{},remove(){}};frames.push(frame);return frame;}};
+  vm.runInNewContext(source,{window,document,URL});
+  return {window,listeners,frames,container:{appendChild(){}}};
+}
+
+test('CVV iframe option is UAT only and is off by default',()=>{
+  const f=fixture(), mount=f.window.POSCardPointeTokenizer.mount;
+  mount(f.container,'example-uat',()=>{},()=>{});
+  assert.equal(new URL(f.frames[0].src).searchParams.has('usecvv'),false);
+  mount(f.container,'example-uat',()=>{},()=>{},{uatCvv:true});
+  assert.equal(new URL(f.frames[1].src).searchParams.get('usecvv'),'true');
+  assert.throws(()=>mount(f.container,'example',()=>{},()=>{},{uatCvv:true}),/UAT site/);
+  assert.throws(()=>mount(f.container,'example-uat',()=>{},()=>{},{uatCvv:'true'}),/Invalid tokenizer options/);
+});
+
+test('UAT CVV tokenization does not pass iframe CVV data to the POS callback',()=>{
+  const f=fixture(),received=[];
+  f.window.POSCardPointeTokenizer.mount(f.container,'example-uat',value=>received.push(value),()=>{},{uatCvv:true});
+  f.listeners.message({origin:'https://example-uat.cardconnect.com',source:f.frames[0].contentWindow,
+    data:JSON.stringify({message:'9000000000000000',expiry:'1229',cvv:'123'})});
+  assert.equal(received.length,1);
+  assert.deepEqual(JSON.parse(JSON.stringify(received[0])),{token:'9000000000000000',expiry:'1229'});
+  assert.equal(f.listeners.message,undefined);
+});

@@ -333,6 +333,8 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
     preview_note = '<div class="preview">Website preview</div>' if preview else ""
     data_markup = "" if preview else structured(data, path, section, item)
     scripts = "" if preview else f'<script defer src="{esc(relative(path, "/assets/cart.js"))}"></script>'
+    if not preview and path=="/checkout/":
+        scripts="".join(f'<script defer src="{esc(relative(path, asset))}"></script>' for asset in ("/assets/cardpointe-tokenizer.js","/assets/storefront-payment.js"))+scripts
     if theme:
         def public_row(row, prefix):
             return {**row, "url": relative(path, url_for(prefix, row)),

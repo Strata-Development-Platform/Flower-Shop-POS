@@ -71,8 +71,11 @@ def validate(directory):
                     raise ValueError(f"{path}: shared checkout missing or duplicated.")
                 if preview and parser.scripts:
                     raise ValueError(f"{path}: preview must not load a shopping script.")
-                if not preview and len(parser.scripts) != 1:
-                    raise ValueError(f"{path}: expected the shared shopping script only.")
+                assets = [] if preview else (["/assets/cardpointe-tokenizer.js", "/assets/storefront-payment.js"]
+                                               if section == "checkout" else []) + ["/assets/cart.js"]
+                expected_scripts = [storefront_pages.relative(path, asset) for asset in assets]
+                if parser.scripts != expected_scripts:
+                    raise ValueError(f"{path}: unexpected shared shopping scripts.")
         return theme.label, len(paths)
 
 

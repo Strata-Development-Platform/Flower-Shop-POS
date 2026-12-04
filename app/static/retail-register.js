@@ -16,7 +16,7 @@
     try { response = await fetch(url, {method:body === undefined ? "GET" : "POST", credentials:"same-origin", headers, body:body === undefined ? undefined : JSON.stringify(body)}); } catch (e) { e.uncertain = true; throw e; }
     let data;
     try { data = await response.json(); } catch { const e = new Error("The POS response could not be read. Check your connection and retry."); e.uncertain = true; throw e; }
-    if (!response.ok || response.redirected) { const e = new Error(data.error || "Sign in again or check your register selection."); e.uncertain = response.status >= 500; e.status = response.status; throw e; }
+    if (!response.ok || response.redirected) { const e = new Error(data.error || "Sign in again or check your register selection."); e.uncertain = response.status >= 500; e.status = response.status; e.details=data; throw e; }
     return data;
   }
   function contact(role) { return Object.fromEntries(["name","phone","address","email"].map(key => [key,$(`${role}-${key}`).value.trim()])); }
@@ -152,16 +152,27 @@
   }
   $("cash-given").oninput = () => cashChange();
   function tender() {cashChange();const method=$("payment-method").value;$("cash-given-label").hidden=method!=="cash";$("check-number-label").hidden=method!=="check";$("card-confirmation").hidden=method!=="credit_card";$("house-charge-note").hidden=method!=="house_account";lock();}
+  function showSale(result) {
+    completed=true;frozen=null;$("recovery-sale-notice").hidden=true;const area=$("sale-result");area.replaceChildren();area.hidden=false;const p=document.createElement("p");p.textContent=`Sale ${result.increment_id} saved.${Number(result.change)>0?" Change: "+money(result.change):""}`;const receipt=document.createElement("a");receipt.href=result.receipt_url;receipt.target="_blank";receipt.rel="noopener";receipt.textContent="Print receipt";const ticket=document.createElement("a");ticket.href=`/pos?register-ticket=${result.entity_id}`;ticket.textContent="Open ticket";const next=document.createElement("button");next.type="button";next.textContent="New sale";next.onclick=reset;area.append(p,receipt,ticket,next);status(p.textContent);
+  }
   async function checkout() {
     if(busy||completed||pendingScans>0||(!quote&&!frozen))return;
     const method=$("payment-method").value;
     if(!frozen){
       if(method==="house_account"&&!customer){status("Choose a registered customer before charging a house account.",true);return;}
-      if(method==="credit_card"&&!$("card-confirmed").checked){status("Complete the card payment on the terminal, then confirm it here.",true);return;}
+      if(method==="credit_card"&&!window.POSCardPointeProduction&&!$("card-confirmed").checked){status("Complete the card payment on the terminal, then confirm it here.",true);return;}
       frozen={...draft(),method,payment_amount:quote.base_total,cash_given:$("cash-given").value || quote.base_total,check_number:$("check-number").value,card_confirmed:$("card-confirmed").checked,expected_total:method==="credit_card"?quote.credit_total:quote.base_total,expected_payment_total:method==="house_account"?"0":method==="credit_card"?quote.credit_total:quote.base_total,request_key:crypto.randomUUID()};
     }
     window.POSTouchKeyboard?.close();busy=true;lock();status("Saving sale…");
-    try {const result=await api("/api/register/checkout",frozen);completed=true;frozen=null;const area=$("sale-result");area.replaceChildren();area.hidden=false;const p=document.createElement("p");p.textContent=`Sale ${result.increment_id} saved.${Number(result.change)>0?" Change: "+money(result.change):""}`;const receipt=document.createElement("a");receipt.href=result.receipt_url;receipt.target="_blank";receipt.rel="noopener";receipt.textContent="Print receipt";const ticket=document.createElement("a");ticket.href=`/pos?register-ticket=${result.entity_id}`;ticket.textContent="Open ticket";const next=document.createElement("button");next.type="button";next.textContent="New sale";next.onclick=reset;area.append(p,receipt,ticket,next);status(p.textContent);
+    try {let result;
+      if(frozen.method==="credit_card"&&window.POSCardPointeProduction){
+        const integrated=await POSCardPointeProduction.checkout(frozen,{get:api,post:api},{
+          preflight:"/api/register/cardpointe/production/preflight",submit:"/api/register/cardpointe/production/submit"});
+        if(integrated.cancelled){frozen=null;status("Card payment cancelled. No charge submitted.");return;}
+        if(integrated.offline&&!frozen.card_confirmed){frozen=null;status("Complete the card payment on the terminal, then confirm it here.",true);return;}
+        result=integrated.offline||integrated.external?await api("/api/register/checkout",integrated.external?{...frozen,external_card_confirmed:true,card_confirmed:true}:frozen):integrated.result;
+      }else result=await api("/api/register/checkout",frozen);
+      showSale(result);
     }catch(e){if(!e.uncertain){frozen=null;lastError=e.message;status(e.message,true);}else status("The save result is unknown. Retry the same sale to check it safely. "+e.message,true);}
     finally{busy=false;lock();if(!frozen&&!completed)changed(true);}
   }
@@ -195,6 +206,44 @@
       for(const id of ["fulfillment-date","pickup-time"])$(id).oninput=editSchedule;
       $("calculate-delivery").onclick=async()=>{const destination=contact("recipient").address;deliveryFeeOverride=false;try{const result=await api("/api/delivery/quote",{address:destination});if(destination!==contact("recipient").address)return;routeToken=result.token;if(!deliveryFeeOverride && result.charge!=null)$("delivery-fee").value=result.charge;$("delivery-status").textContent=result.warning||`Delivery fee ${money(result.charge)}`;changed();}catch(e){routeToken=null;status(e.message,true);}};
       $("payment-method").onchange=tender;$("complete-sale").onclick=checkout;
+      if(window.POSCardPointeProduction?.recoveryNotice){
+        POSCardPointeProduction.recoveryNotice({get:api},"register").then(message=>{
+          if(message&&!completed){$("recovery-sale-notice").textContent=message;$("recovery-sale-notice").hidden=false;}
+        }).catch(()=>{});
+      }
+      $("recover-sale").onclick=async()=>{
+        if(busy||completed||!window.POSCardPointeProduction)return;
+        busy=true;$("recover-sale").disabled=true;lock();status("Checking previous card sale…");
+        try {
+          const payment=await POSCardPointeProduction.restoreRegister({get:api,post:api});
+          if(payment.cancelled){status("Recovery cancelled.");return;}
+          if(!payment.result?.ok)throw new Error("The saved sale could not be completed. Ask an administrator to review it.");
+          $("recovery-sale-notice").hidden=true;
+          showSale(payment.result);
+        }catch(error){status(error.message,true);}
+        finally{busy=false;$("recover-sale").disabled=false;lock();}
+      };
+      if (window.POSCardPointeSandbox) {
+        api("/api/settings/cardpointe/sandbox").then(config => {
+          if (!config.submit_enabled) return;
+          const test=document.createElement("button");
+          test.type="button";test.textContent="Test card payment (UAT)";
+          $("complete-sale").after(test);
+          test.onclick=async()=>{
+            if(locked()||!quote||!items.length||quote.delivery_pending||pendingScans) return;
+            if($("payment-method").value!=="credit_card"){status("Select credit card before testing.",true);return;}
+            const snapshot={...draft(),method:"credit_card",payment_amount:quote.base_total,
+              expected_total:quote.credit_total,expected_payment_total:quote.credit_total,request_key:crypto.randomUUID()};
+            busy=true;test.disabled=true;lock();
+            try {
+              await POSCardPointeSandbox.checkout(snapshot,{get:api,post:api},{
+                preflight:"/api/register/cardpointe/preflight",submit:"/api/register/cardpointe/uat-submit",terminal:"/api/register/cardpointe/uat-terminal"});
+              status("Sandbox session closed. No sale saved.");
+            } catch(e){status(e.message,true);}
+            finally {busy=false;test.disabled=false;lock();changed(true);}
+          };
+        }).catch(()=>{});
+      }
       $("clear-sale").onclick=()=>{if(!locked()&&(!items.length||confirm("Clear this unsaved sale?")))reset();};
       $("wire-out").onclick=()=>openWorkflow("wire-out");$("house-payment").onclick=()=>openWorkflow("house-payment");
       $("close-workflow").onclick=()=>{window.POSTouchKeyboard?.close();if(confirm("Return to the register? Unsaved changes in this workflow will be discarded.")){$("workflow-dialog").close();$("workflow-frame").src="about:blank";workflow=null;}};

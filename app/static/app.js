@@ -30,7 +30,8 @@ async function jget(url, signal) {
   const data = await response.json().catch(() => null);
   if (!response.ok || data === null) {
     const message = [data?.error, data?.detail].find(value => typeof value === "string" && value.trim());
-    throw new Error(message || "The POS could not load this data. Try again.");
+    const error=new Error(message || "The POS could not load this data. Try again.");
+    error.status=response.status;throw error;
   }
   return data;
 }
@@ -1492,10 +1493,10 @@ function issueOrderRefund(order, onRecorded) {
         <label>Administrator username or email <input name="admin_username" autocomplete="off" autocapitalize="none" maxlength="254" required></label>
         <label>Administrator password <input name="admin_password" type="password" autocomplete="off" maxlength="256" required></label>
       </fieldset>`}
-      <label><input name="returned" type="checkbox" required> Confirm the refund has been returned to the customer.</label>
-      <p class="sub">For card payments, issue the refund through your card processor before confirming.</p>
+      <label><input name="returned" type="checkbox" required> <span data-refund-confirm>Confirm the refund has been returned to the customer.</span></label>
+      <p class="sub" data-refund-guidance>For card payments, issue the refund through your card processor before confirming.</p>
       <p role="alert" data-refund-error></p>
-      <div class="bar"><button type="submit">Record refund</button>
+      <div class="bar"><button type="submit">Record refund</button><button type="button" data-full-account-void hidden>Review full account payment void</button>
         <button type="button" class="secondary" data-close-refund>Cancel</button></div></form>`
      : `<p>${order.removed ? "This order was removed after the refund." :
        (activeStaff.register == null ? "Select the order’s selling location and an active register." :
@@ -1520,6 +1521,12 @@ function issueOrderRefund(order, onRecorded) {
   const preview = () => {
     const payment = selected(), cents = amount();
     fields.returned.checked = false;
+    dialog.querySelector("[data-refund-confirm]").textContent=payment.gateway_linked?"Authorize CardPointe to return this amount to the original card.":"Confirm the refund has been returned to the customer.";
+    dialog.querySelector("[data-refund-guidance]").textContent=payment.gateway_linked?(payment.kind==="collection"?"The POS will refund principal, proportional card fee and tax to the original card. Partial reversals require settlement.":"The POS will verify the processor reversal before recording it. Do not refund it separately."):"For card payments, issue the refund through your card processor before confirming.";
+    const action=form.querySelector('[type="submit"]');
+    form.querySelector('[data-full-account-void]').hidden=!(activeStaff.admin && payment.gateway_linked && payment.kind==='collection');
+    action.textContent=payment.gateway_linked?"Issue CardPointe refund":"Record refund";
+    action.disabled=false;
     dialog.querySelector("[data-refund-total]").textContent = Number.isSafeInteger(cents) && cents > 0 && cents <= payment.remaining_cents
       ? `Total to return ${money(total(payment, cents) / 100)}` : "";
   };
@@ -1532,20 +1539,50 @@ function issueOrderRefund(order, onRecorded) {
   fields.amount.oninput = preview;
   selectPayment();
   let lastRequest;
+  let fullVoidRequest,fullVoidBusy=false;
+  form.querySelector('[data-full-account-void]').onclick=async()=>{
+    if(fullVoidBusy)return;
+    const payment=selected(),feedback=dialog.querySelector('[data-refund-error]');
+    const reason=fields.reason.value.trim();
+    if(!reason){feedback.textContent='Enter a reason before reviewing the full void.';return;}
+    if(lastRequest?.uncertain){feedback.textContent='Resolve the original refund request first.';return;}
+    if(fullVoidRequest && (fullVoidRequest.collection_id!==payment.id || fullVoidRequest.reason!==reason)){
+      feedback.textContent='Resolve the original full void reference before changing the payment or reason.';return;
+    }
+    const button=form.querySelector('[data-full-account-void]'),normal=form.querySelector('[type="submit"]');
+    fullVoidBusy=true;button.disabled=true;normal.disabled=true;
+    try{
+      if(!fullVoidRequest){
+        const plan=await jpost('/api/settings/cardpointe/production/account-void/preview',{collection_id:payment.id});
+        const lines=plan.allocations.map(item=>'Invoice '+item.entity_id+': '+money(item.amount_cents/100)).join('\n');
+        if(!confirm('Void the entire card payment '+money(plan.amount_cents/100)+'? This reverses every listed invoice allocation:\n'+lines))return;
+        fullVoidRequest={collection_id:payment.id,expected:plan.amount_cents,reason,review_hash:plan.review_hash,
+          request_key:crypto.randomUUID?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')};
+      }
+      await jpost('/api/settings/cardpointe/production/account-void/submit',fullVoidRequest);
+      fullVoidRequest=null;dialog.close();toast('Full account payment void recorded.');await onRecorded();
+    }catch(error){feedback.textContent=error.message+(fullVoidRequest?' Keep the reference '+fullVoidRequest.request_key+'.':'');}
+    finally{fullVoidBusy=false;button.disabled=false;normal.disabled=false;}
+  };
   form.onsubmit = async event => {
     event.preventDefault();
     const payment = selected(), cents = amount();
     const feedback = dialog.querySelector("[data-refund-error]");
+    if(fullVoidBusy || fullVoidRequest){feedback.textContent="Resolve the original full void reference first.";return;}
     if (!Number.isSafeInteger(cents) || cents <= 0 || cents > payment.remaining_cents || !fields.returned.checked) return;
     const payload = {kind:payment.kind, payment_id:payment.id, cents, reason:fields.reason.value.trim(),
-      expected_refund_cents:total(payment, cents)};
+      expected_refund_cents:total(payment, cents),...(payment.gateway_linked?{gateway_refund:true}:{})};
     const fingerprint = JSON.stringify(payload);
+    if(lastRequest?.uncertain&&lastRequest.fingerprint!==fingerprint){
+      feedback.textContent="Resolve the original refund request before changing its amount or payment.";return;
+    }
     if (lastRequest?.fingerprint !== fingerprint) {
       lastRequest = {fingerprint, key:crypto.randomUUID ? crypto.randomUUID() :
         Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("")};
     }
     const button = event.submitter || form.querySelector('[type="submit"]');
     button.disabled = true;
+    const fullVoidButton=form.querySelector('[data-full-account-void]');fullVoidButton.disabled=true;
     try {
       if (fields.admin_password) {
         payload.admin = {username:fields.admin_username.value.trim(), password:fields.admin_password.value};
@@ -1556,11 +1593,14 @@ function issueOrderRefund(order, onRecorded) {
       toast("Refund recorded.");
       await onRecorded();
     } catch (error) {
-      feedback.textContent = error.message;
+      const notSent=payment.gateway_linked && error.status===409 && error.details?.refund_status==="not_sent" && error.details?.request_key===lastRequest.key;
+      if(payment.gateway_linked)lastRequest.uncertain=!notSent;
+      feedback.textContent = error.message+(payment.gateway_linked&&!notSent?" Keep the reference "+lastRequest.key+".":"");
       fields.admin_password?.focus();
     } finally {
       if (payload.admin) payload.admin.password = "";
       button.disabled = false;
+      fullVoidButton.disabled=false;
     }
   };
   dialog.showModal();
@@ -2358,6 +2398,8 @@ async function renderNewOrder() {
       <div class="counter-actions">
         <p id="checkout-blocker" class="sub" role="status" hidden></p>
         <button id="save-order" class="primary" type="button" aria-describedby="checkout-blocker" disabled>Complete order</button>
+        <button id="recover-order" class="secondary" type="button">Recover previous card checkout</button>
+        <p id="recovery-order-notice" class="notice" role="status" hidden></p>
         ${(["network", "cups"].includes(shopSettings.receipt_mode) || terminalPrint.hasReceipt()) ? '<button id="save-print-receipt" class="secondary" type="button" disabled>Complete &amp; print receipt</button>' : ""}
         <div id="save-msg" class="sub" role="status"></div>
       </div>
@@ -2610,6 +2652,42 @@ async function renderNewOrder() {
   $("#f-occasion").addEventListener("change", syncIntakeAcknowledgment);
   if (cust) fillSenderFromBuyer();
   $("#save-order").onclick = () => saveOrder(false);
+  if(window.POSCardPointeProduction?.recoveryNotice){
+    const notice=$("#recovery-order-notice");
+    POSCardPointeProduction.recoveryNotice({get:jget},"order").then(message=>{
+      if(notice.isConnected && message){notice.textContent=message;notice.hidden=false;}
+    }).catch(()=>{});
+  }
+  $("#recover-order").onclick = async () => {
+    if (savingOrder || !window.POSCardPointeProduction) return;
+    const button = $("#recover-order"), status = $("#save-msg");
+    savingOrder = true; button.disabled = true; setOrderSaveDisabled(true);
+    status.classList.remove("err"); status.textContent = "Checking previous checkout…";
+    try {
+      const payment = await POSCardPointeProduction.restoreOrder({get:jget,post:jpost});
+      if (payment.cancelled) { status.textContent = "Recovery cancelled."; return; }
+      if (!payment.result?.ok) throw new Error("The saved checkout could not be completed. Ask an administrator to review it.");
+      toast(`Recovered order ${payment.result.increment_id}`);
+      formItems.length = 0; cust = null; pendingCheckout = null;
+      await show("orders");
+      if (state.tab === "orders") await openOrder(payment.result.entity_id);
+    } catch (err) {
+      if (status.isConnected) { status.textContent = err.message; status.classList.add("err"); }
+      else toast(err.message, false);
+    } finally {
+      savingOrder = false;
+      if (button.isConnected) { button.disabled = false; taxPreview(); }
+    }
+  };
+  if (activeStaff.admin && window.POSCardPointeSandbox) {
+    jget("/api/settings/cardpointe/sandbox").then(config => {
+      if (!config.submit_enabled || state.tab !== "new" || !$("#save-order")) return;
+      const test = document.createElement("button");
+      test.type = "button"; test.className = "secondary"; test.textContent = "Test card payment (UAT)";
+      test.onclick = () => saveOrder(false, true);
+      $("#save-order").after(test);
+    }).catch(() => {});
+  }
   const printReceipt = $("#save-print-receipt");
   if (printReceipt) printReceipt.onclick = () => saveOrder(true);
   showSelectedCustomer();
@@ -3412,7 +3490,7 @@ function drawItems() {
   });
   taxPreview();
 }
-async function saveOrder(printReceipt) {
+async function saveOrder(printReceipt, sandbox = false) {
   setOrderSaveDisabled(!orderQuote || savingOrder);
   if (!orderQuote || savingOrder || $("#save-order").disabled) return;
   const status = $("#save-msg");
@@ -3492,7 +3570,18 @@ async function saveOrder(printReceipt) {
   setOrderSaveDisabled(true);
   $("#use-full-balance").disabled = true;
   try {
-    const r = await jpost("/api/orders", body);
+    if (sandbox) {
+      await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost});
+      status.textContent = "Sandbox session closed. No order saved.";
+      return;
+    }
+    let r;
+    if(body.payment?.method==="credit_card" && window.POSCardPointeProduction){
+      const payment=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
+        preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit"});
+      if(payment.cancelled){status.textContent="Card payment cancelled. No charge submitted.";return;}
+      r=payment.offline||payment.external?await jpost("/api/orders",payment.external?{...body,external_card_confirmed:true}:body):payment.result;
+    }else r=await jpost("/api/orders",body);
     if (!r.ok) throw new Error("Sign in again to save orders.");
     if (typeof retailWireOutSaved === "function") retailWireOutSaved(r);
     toast(r.wire_out_queued ? `${body.charge_to_house_account ? 'Charged to House Account' : 'Paid'} · Order ${r.increment_id} queued to send through FSN`
@@ -3513,6 +3602,7 @@ async function saveOrder(printReceipt) {
       if (state.tab === "orders") await openOrder(r.entity_id, undefined, receiptFeedback);
     }
   } catch (err) {
+    if(err.declined)pendingCheckout=null;
     if (status.isConnected) {
       if (!showWireAddressError(err, status)) status.textContent = err.message;
       status.classList.add("err");
@@ -3524,6 +3614,7 @@ async function saveOrder(printReceipt) {
     }
   } finally {
     savingOrder = false;
+    if (status.isConnected) taxPreview();
   }
 }
 let cust = null;
@@ -5233,13 +5324,269 @@ async function renderProposalTemplateSettings(selected = "event") {
 }
 const loginThemeSettingKeys = ["login_theme", "login_theme_hemisphere", "login_theme_holidays"];
 const SETTINGS_PANELS = [
-  ["shop", "Shop"], ["login", "Login screen"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["printing", "Printing"], ["delivery", "Delivery"],
+  ["shop", "Shop"], ["login", "Login screen"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["payment-processing", "Payment processing"], ["printing", "Printing"], ["delivery", "Delivery"],
   ["proposals", "Proposals"], ["connections", "Network & email"], ["reference", "Reference data"],
   ["backup", "Backup & restore"],
   ["website", "Website"],
   ["payment-repairs", "Payment repairs"],
 ];
 let settingsPanel = "shop";
+
+function bindCardPointeSettlement(panel) {
+  panel.innerHTML='<h3>Settlement reconciliation</h3><p>Read-only batch comparison. Settlement does not prove bank funding.</p><form class="bar"><label>Environment <select name="environment"><option value="uat">Sandbox / UAT</option><option value="production">Production</option></select></label><label>Processor batch ID <input name="batch_id" inputmode="numeric" pattern="[0-9]{1,12}" maxlength="12" required></label><button>Check batch</button></form><p role="status"></p><div data-results></div>';
+  const form=panel.querySelector("form"), status=panel.querySelector('[role="status"]'), results=panel.querySelector("[data-results]");
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const body=Object.fromEntries(new FormData(form)),button=form.querySelector("button");
+    button.disabled=true;results.replaceChildren();status.textContent="Checking settlement batch…";
+    try{
+      const report=await jpost("/api/settings/cardpointe-settlement/report",body);
+      status.textContent=report.transaction_count ? report.matched_count+" matched · "+report.review_count+" require review · Net "+money(report.net_cents/100) : "No transactions returned for this batch.";
+      const table=document.createElement("table");
+      table.innerHTML="<thead><tr><th>Processor reference</th><th>Amount</th><th>Processor status</th><th>Local record</th><th>Reconciliation</th></tr></thead>";
+      const tbody=document.createElement("tbody");
+      for(const row of report.rows){
+        const tr=document.createElement("tr");
+        for(const value of [row.retref,money(row.amount_cents/100),row.processor_status,row.ledger_key||row.local_id||"—",row.match.replaceAll("_"," ")]){
+          const td=document.createElement("td");td.textContent=value;tr.append(td);
+        }
+        tbody.append(tr);
+      }
+      table.append(tbody);results.append(table);
+    }catch(e){status.textContent=e.message;}
+    finally{button.disabled=false;}
+  };
+}
+
+function bindCardPointeFunding(panel) {
+  panel.innerHTML='<h3>Processor funding reconciliation</h3><p>Compare processor-reported funding with a bank deposit total you have independently observed. This report does not connect to your bank.</p><form class="bar"><label>Environment <select name="environment"><option value="uat">Sandbox / UAT</option><option value="production">Production</option></select></label><label>Funding date <input name="funding_date" type="date" required></label><label>Observed bank total (optional) <input name="bank" type="number" step="0.01"></label><label>Transaction page <input name="page" type="number" min="1" max="1000" value="1" required></label><button>Check funding</button></form><p role="status"></p><div data-funding-results></div>';
+  const form=panel.querySelector("form"), status=panel.querySelector('[role="status"]'), results=panel.querySelector("[data-funding-results]");
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const fields=Object.fromEntries(new FormData(form)),button=form.querySelector("button");
+    const bank=fields.bank===""?null:Math.round(Number(fields.bank)*100);
+    button.disabled=true;results.replaceChildren();status.textContent="Checking processor funding…";
+    try {
+      const report=await jpost("/api/settings/cardpointe-funding/report",{
+        environment:fields.environment,funding_date:fields.funding_date,page:Number(fields.page),bank_cents:bank});
+      const summary=document.createElement("dl");
+      for(const [key,label] of [["netsales_cents","Net sales"],["fee_cents","Fees"],["interchangefee_cents","Interchange"],["servicecharge_cents","Service charges"],["reversal_cents","Reversals"],["adjustment_cents","Adjustments"],["thirdparty_cents","Third-party adjustments"],["otheradjustment_cents","Other adjustments"],["totalfunding_cents","Processor-reported funding"]]){
+        const dt=document.createElement("dt"),dd=document.createElement("dd");
+        dt.textContent=label;dd.textContent=money(report.summary[key]/100);summary.append(dt,dd);
+      }
+      if(report.bank_difference_cents!==null){
+        const dt=document.createElement("dt"),dd=document.createElement("dd");
+        dt.textContent="Observed bank total minus processor total";dd.textContent=money(report.bank_difference_cents/100);summary.append(dt,dd);
+      }
+      results.append(summary);
+      const table=document.createElement("table");
+      table.innerHTML="<thead><tr><th>Reference</th><th>Type</th><th>Amount</th><th>Local record</th><th>Match</th></tr></thead>";
+      const body=document.createElement("tbody");
+      for(const row of report.rows){
+        const tr=document.createElement("tr");
+        for(const value of [row.retref,row.kind,money(row.amount_cents/100),row.ledger_key||row.local_id||"—",row.match.replaceAll("_"," ")]){
+          const td=document.createElement("td");td.textContent=value;tr.append(td);
+        }
+        body.append(tr);
+      }
+      table.append(body);results.append(table);
+      status.textContent="Transaction page "+report.page+" · "+report.page_size+" rows"+(report.may_have_more?" · Additional pages may exist.":"")+". No ledger changes.";
+    }catch(e){status.textContent=e.message;}finally{button.disabled=false;}
+  };
+}
+
+async function bindCardPointeReview(panel) {
+  const endpoint="/api/settings/cardpointe/production/review";
+  panel.innerHTML='<h3>Production payment review</h3><p>Review interrupted or approved-but-unposted payments. Inquiry never sends another charge.</p><button type="button" data-reload>Refresh review</button><p role="status"></p><div data-rows></div><h4>Recently recorded payments</h4><p>Check these before collecting again if a payment response was lost.</p><div data-posted></div><h4>Saved checkout retention</h4><p>Review old completed or declined checkout copies for cleanup. Unfinished payments and payment records are kept.</p><label>Keep checkout copies for at least <input type="number" data-retention-days min="90" max="3650" step="1" value="90"> days</label> <button type="button" data-retention-review>Review cleanup</button><p data-retention-status role="status"></p>';
+  const status=panel.querySelector('[role="status"]'),target=panel.querySelector("[data-rows]");
+  async function refresh(){
+    const result=await jget(endpoint);
+    target.replaceChildren();
+    for(const row of result.attempts){
+      const line=document.createElement("div");line.className="bar";
+      const label=document.createElement("span");
+      label.textContent=row.checkout_key+" · "+row.channel+" · "+money(row.amount_cents/100)+" · "+row.status;
+      line.append(label);
+      if(["sending","uncertain","review"].includes(row.status)){
+        const button=document.createElement("button");button.type="button";button.textContent="Verify original payment";
+        button.onclick=async()=>{button.disabled=true;try{
+          const checked=await jpost(endpoint+"/"+encodeURIComponent(row.id)+"/inquire",{});
+          await refresh();status.textContent="Verified status: "+checked.status+". No additional charge sent.";
+        }catch(error){status.textContent=error.message;}finally{button.disabled=false;}};
+        line.append(button);
+      }
+      target.append(line);
+    }
+    for(const row of result.refunds){
+      const line=document.createElement("p");
+      line.textContent="Refund "+row.request_key+" · "+row.channel+" · "+money(row.amount_cents/100)+" · "+row.status;
+      if(row.channel==='account-void'){
+        const button=document.createElement('button');button.type='button';button.textContent='Verify full account void';
+        button.onclick=async()=>{button.disabled=true;try{
+          await jpost('/api/settings/cardpointe/production/account-void/recover',{request_key:row.request_key});
+          await refresh();status.textContent='Full account void verified and recorded.';
+        }catch(error){status.textContent=error.message;}finally{button.disabled=false;}};
+        line.append(' ',button);
+      }
+      target.append(line);
+    }
+    if(!result.attempts.length&&!result.refunds.length)target.textContent="No unresolved production payment or refund records.";
+    const posted=panel.querySelector('[data-posted]');posted.replaceChildren();
+    for(const row of result.recent_posted || []){
+      const line=document.createElement('p');
+      line.textContent=row.checkout_key+' · '+money(row.amount_cents/100)+' · '+row.updated_at+' · '+row.ledger_key;
+      if(Number.isSafeInteger(row.entity_id) && row.entity_id>0){
+        const link=document.createElement('button');link.type='button';link.textContent='Open order';
+        link.onclick=()=>openOrder(row.entity_id);line.append(' ',link);
+      }
+      for(const invoice of row.invoices || []){
+        if(!Number.isSafeInteger(invoice.entity_id) || invoice.entity_id<=0)continue;
+        const link=document.createElement('button');link.type='button';
+        link.textContent='Open invoice '+(invoice.increment_id || invoice.entity_id);
+        link.onclick=()=>openOrder(invoice.entity_id);line.append(' ',link);
+      }
+      posted.append(line);
+    }
+    if(!(result.recent_posted || []).length)posted.textContent='No recent recorded CardPointe payments.';
+  }
+  panel.querySelector("[data-reload]").onclick=()=>refresh().catch(e=>status.textContent=e.message);
+  const retention=panel.querySelector("[data-retention-review]"),retentionStatus=panel.querySelector("[data-retention-status]");
+  retention.onclick=async()=>{
+    const days=Number(panel.querySelector("[data-retention-days]").value);
+    if(!Number.isSafeInteger(days)||days<90||days>3650){retentionStatus.textContent="Choose a period from 90 to 3650 days.";return;}
+    retention.disabled=true;retentionStatus.textContent="Reviewing saved checkout copies…";
+    try{
+      const plan=await jpost("/api/settings/cardpointe/production/recovery-retention/preview",{days});
+      if(!plan.count){retentionStatus.textContent="No checkout copies are eligible for cleanup.";return;}
+      if(!confirm(`Delete ${plan.count} saved checkout copies older than ${plan.cutoff}? Payment records and unfinished payments will be kept. These copies cannot be used to restore the checkout afterward.`)){
+        retentionStatus.textContent="Cleanup cancelled.";return;
+      }
+      const result=await jpost("/api/settings/cardpointe/production/recovery-retention/apply",{days,review_hash:plan.review_hash});
+      retentionStatus.textContent=`Deleted ${result.count} saved checkout copies. Payment records were kept.`;
+    }catch(error){retentionStatus.textContent=error.message;}finally{retention.disabled=false;}
+  };
+  try{await refresh();}catch(e){status.textContent=e.message;}
+}
+
+async function bindCardPointeTerminal(panel,environment="uat") {
+  const endpoint="/api/settings/cardpointe-terminal", query="?environment="+environment;
+  panel.innerHTML='<h3>Integrated payment terminals (UAT)</h3><p role="status">Loading terminal configuration…</p><div data-terminals></div>';
+  const status=panel.querySelector('[role="status"]'), target=panel.querySelector('[data-terminals]');
+  async function refresh() {
+    const config=await jget(endpoint+query);
+    panel.querySelector("h3").textContent="Integrated payment terminals ("+(environment==="uat"?"UAT":"Production")+")";
+    target.innerHTML=`<p>Configuration and connectivity tests do not charge cards.</p>
+      <form autocomplete="off"><label>Terminal merchant ID <input name="merchant_id" required maxlength="32" value="${esc(config.merchant_id)}"></label>
+      <label>Terminal API key <input name="api_key" type="password" autocomplete="new-password" maxlength="1024" ${config.configured?"":"required"}></label>
+      <p class="sub">Leave the key blank to keep the saved key for the same merchant.</p>
+      <div data-registers></div><button type="submit">Save terminal settings</button>
+      <button type="button" data-discover ${config.configured?"":"disabled"}>Discover terminals</button><p data-devices></p></form>`;
+    const form=target.querySelector("form"), rows=form.querySelector("[data-registers]");
+    for (const reg of config.available_registers) {
+      const row=document.createElement("div");row.className="bar";
+      const label=document.createElement("label");label.textContent=reg.name+" (location "+reg.location_id+") ";
+      const input=document.createElement("input");input.name="register-"+reg.id;input.maxLength=40;
+      input.placeholder="Terminal HSN";input.value=config.registers[String(reg.id)]||"";
+      label.append(input);row.append(label);
+      const test=document.createElement("button");test.type="button";test.textContent="Test saved terminal";
+      test.disabled=!config.registers[String(reg.id)];
+      test.onclick=()=>perform(async()=>{await jpost(endpoint+"/"+reg.id+"/test"+query,{});status.textContent="Terminal session verified and released. No payment charged.";});
+      row.append(test);rows.append(row);
+    }
+    async function perform(action) {
+      const controls=[...form.elements], original=controls.map(el=>el.disabled);
+      controls.forEach(el=>el.disabled=true);
+      try {await action();}catch(e){status.textContent=e.message;}
+      finally {controls.forEach((el,i)=>el.disabled=original[i]);}
+    }
+    form.onsubmit=e=>{
+      e.preventDefault();
+      const values=Object.fromEntries(new FormData(form)), registers={};
+      for(const reg of config.available_registers) {
+        const value=values["register-"+reg.id]?.trim();if(value)registers[String(reg.id)]=value;
+      }
+      const body={merchant_id:values.merchant_id.trim(),api_key:values.api_key,registers};
+      perform(async()=>{try{await jpost(endpoint+query,body,"PUT");await refresh();status.textContent="Terminal settings saved.";}finally{body.api_key="";form.elements.api_key.value="";}});
+    };
+    form.querySelector("[data-discover]").onclick=()=>perform(async()=>{
+      const result=await jpost(endpoint+"/discover"+query,{});
+      form.querySelector("[data-devices]").textContent=result.terminals.length?"Merchant devices: "+result.terminals.join(", "):"No devices returned.";
+      status.textContent="Discovery completed.";
+    });
+    status.textContent="";
+  }
+  try{await refresh();}catch(e){status.textContent=e.message;}
+}
+
+async function bindCardPointeSettings(panel) {
+  const endpoint = "/api/settings/cardpointe";
+  const status = panel.querySelector('[role="status"]');
+  const target = panel.querySelector("[data-cardpointe-config]");
+  async function refresh() {
+    const config = await jget(endpoint);
+    target.innerHTML = ["uat", "production"].map(env => {
+      const data = config.environments[env];
+      return `<form data-env="${env}" autocomplete="off"><h4>${env === "uat" ? "Sandbox / UAT" : "Production"} — ${data.configured ? "Configured" : "Not configured"}</h4>
+        <div class="bar"><label>Gateway site <input name="site" required maxlength="63" value="${esc(data.site)}"></label>
+        <label>Merchant ID <input name="merchant_id" required maxlength="32" value="${esc(data.merchant_id)}"></label>
+        <label>API username <input name="username" required value="${esc(data.username)}"></label>
+        <label>API password <input name="password" type="password" autocomplete="new-password" required maxlength="1024"></label>
+        <button type="submit">Save credentials</button><button type="button" data-test ${data.configured ? "" : "disabled"}>Test saved credentials</button><button type="button" data-remove class="secondary" ${data.configured ? "" : "disabled"}>Remove credentials</button></div></form>`;
+    }).join("");
+    const activation=document.createElement("section");
+    activation.innerHTML='<h3>Production activation</h3><p></p>';
+    activation.querySelector("p").textContent=config.activation?.enabled?"Production enabled.":config.activation_available?"Merchant qualified; explicit activation required.":"Production remains disabled until the integration and this merchant are qualified.";
+    target.append(activation);
+    const sandbox = document.createElement("section");
+    target.appendChild(sandbox);
+    POSCardPointeSandbox.bind(sandbox, {get: jget, post: jpost});
+    const terminals=document.createElement('section');target.append(terminals);bindCardPointeTerminal(terminals);
+    const productionTerminals=document.createElement('section');target.append(productionTerminals);bindCardPointeTerminal(productionTerminals,'production');
+    const settlement=document.createElement('section');target.append(settlement);bindCardPointeSettlement(settlement);
+    const funding=document.createElement('section');target.append(funding);bindCardPointeFunding(funding);
+    const review=document.createElement('section');target.append(review);bindCardPointeReview(review);
+    target.querySelectorAll("form[data-env]").forEach(form => {
+      const env = form.dataset.env;
+      async function action(method, body) {
+        const buttons = [...form.querySelectorAll("button")];
+        const original = buttons.map(b => b.disabled);
+        buttons.forEach(b => b.disabled = true);
+        try {
+          await jpost(endpoint + "/" + env, body, method);
+          await refresh();
+          status.textContent = method === "DELETE" ? "Credentials removed." : "Credentials saved. Payment processing remains offline.";
+        } catch (err) {
+          status.textContent = err.message;
+        } finally {
+          form.elements.password.value = "";
+          buttons.forEach((b,i) => b.disabled = original[i]);
+        }
+      }
+      form.onsubmit = event => {
+        event.preventDefault();
+        action("PUT", Object.fromEntries(new FormData(form)));
+      };
+      form.querySelector("[data-test]").onclick = async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+          await jpost(endpoint + "/" + env + "/test", {});
+          status.textContent = "Saved credentials verified. No payment charged.";
+        } catch (err) { status.textContent = err.message; }
+        finally { button.disabled = false; }
+      };
+      form.querySelector("[data-remove]").onclick = () => {
+        if (confirm("Remove these saved gateway credentials?")) action("DELETE", {});
+      };
+    });
+  }
+  try {
+    await refresh();
+    status.textContent = "";
+  } catch (err) {
+    status.textContent = err.message;
+  }
+}
 
 async function bindPaymentTypeSettings(panel) {
   const endpoint = "/api/settings/payment-types";
@@ -5471,6 +5818,7 @@ async function renderSettings() {
       <form class="bar"><label>New payment type <input name="name" list="historical-payment-types" maxlength="100" required></label>
         <datalist id="historical-payment-types"></datalist><button type="submit" disabled>Add payment type</button></form>
       <div data-custom-types></div><p class="sub" role="status">Loading payment types…</p></section></div>
+    <div id="settings-payment-processing" data-settings-panel="payment-processing" hidden><section><h3>CardPointe / Fiserv</h3><p class="sub">Credit cards remain offline. Gateway activation is not available yet.</p><div data-cardpointe-config></div><p role="status">Loading configuration…</p></section></div>
     <div id="settings-printing" data-settings-panel="printing" hidden>
     ${terminalPrint.editor()}
     <section><h3>Receipt printer</h3>${fields(receiptSettingKeys)}
@@ -5565,6 +5913,7 @@ async function renderSettings() {
     designers: () => bindOrderDesigners($("#order-designer-settings")),
     printing: () => terminalPrint.bind($("#terminal-printer-settings")),
     "payment-types": () => bindPaymentTypeSettings($("#settings-payment-types")),
+    "payment-processing": () => bindCardPointeSettings($("#settings-payment-processing")),
     delivery: () => {
       bindGoogleKeys($("#google-key-settings"));
       bindAddressShortcutSettings($("#address-shortcut-settings"));

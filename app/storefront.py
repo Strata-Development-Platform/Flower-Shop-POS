@@ -412,6 +412,9 @@ def file_response(pos, route, *, draft=False):
             response = photo_response(db, name)
         elif route == "/assets/cart.js" and not draft:
             response = Response(storefront_orders.ASSET.read_text(encoding="utf-8"), media_type="text/javascript")
+        elif route in ("/assets/cardpointe-tokenizer.js","/assets/storefront-payment.js") and not draft:
+            asset=storefront_orders.ASSET.parent / route.rsplit("/",1)[1]
+            response=Response(asset.read_text(encoding="utf-8"),media_type="text/javascript")
         elif draft and route in {"/storefront.json", "/robots.txt", "/sitemap.xml", "/checkout/"}:
             return Response(status_code=404)
         else:
@@ -431,15 +434,27 @@ def file_response(pos, route, *, draft=False):
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["Content-Security-Policy"] = ("default-src 'none'; img-src 'self'; style-src 'self'; "
                                                        "script-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
+        if not draft and route=="/checkout/" and getattr(pos,"cardpointe_production_enabled",lambda:False)():
+            try:
+                site=pos.cardpointe_activation_status()["site"]
+                if re.fullmatch(r"[A-Za-z0-9-]{1,63}",site):
+                    response.headers["Content-Security-Policy"]+="; frame-src https://"+site+".cardconnect.com"
+            except (ValueError,OSError,KeyError):
+                pass
         if draft or route == "/checkout/":
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
 
 
 def install(pos):
+    if __package__:
+        from . import storefront_payments
+    else:
+        import storefront_payments
     app = pos.app
     base = "/api/admin/storefront"
     storefront_orders.install(pos, sys.modules[__name__])
+    storefront_payments.install(pos, sys.modules[__name__])
 
     def denied():
         actor = staff.CURRENT.get()

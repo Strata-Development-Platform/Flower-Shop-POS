@@ -1,0 +1,166 @@
+"""Internal gateway execution; not exposed to checkout until ledger integration."""
+import re
+from decimal import Decimal, InvalidOperation
+if __package__:
+    from . import gateway_attempts as attempts
+    from .cardpointe import GatewayUncertain
+else:
+    import gateway_attempts as attempts
+    from cardpointe import GatewayUncertain
+
+def amount_matches(value, cents):
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", value):
+        return False
+    try:
+        return Decimal(value)*100 == cents
+    except InvalidOperation:
+        return False
+
+def reference(response):
+    value = response.get("retref")
+    return value if isinstance(value,str) and re.fullmatch(r"[0-9]{12}",value) else None
+
+def classify_inquiry(response, attempt):
+    if not isinstance(response,dict):
+        return "review", None
+    ref = reference(response)
+    order = response.get("orderid",response.get("orderId"))
+    if (not ref or response.get("merchid") != attempt["merchant"] or order != attempt["id"]
+            or (attempt["retrieval_ref"] and ref != attempt["retrieval_ref"])):
+        return "review", None
+    if response.get("respcode") == "62" or response.get("timeoutresp"):
+        return "review", ref
+    if (response.get("respstat") == "C" and response.get("setlstat") == "Declined"
+            and amount_matches(response.get("amount"), attempt["amount_cents"])):
+        return "declined", ref
+    if (response.get("respstat") == "A" and amount_matches(response.get("amount"),attempt["amount_cents"])
+            and response.get("setlstat") in ("Queued for Capture","Accepted")):
+        return "approved", ref
+    return "review", ref
+
+def execute(db, gateway, attempt_id, *, token, environment, expiry=None, receipt_preview=False):
+    row = attempts.get(db,attempt_id)
+    # Caller must supply a trusted configured gateway, not browser-derived identity.
+    if row["provider"] != "cardpointe" or row["merchant"] != gateway.merchant_id or row["environment"] != environment:
+        raise ValueError("Gateway identity does not match payment attempt.")
+    if not isinstance(token,str) or not re.fullmatch(r"9[0-9]{15}",token):
+        raise ValueError("Expected CardSecure token.")
+    if expiry is not None and (not isinstance(expiry,str) or not re.fullmatch(r'(0[1-9]|1[0-2])[0-9]{2}',expiry)):
+        raise ValueError('Invalid card expiration.')
+    if (type(receipt_preview) is not bool or
+            (receipt_preview and (environment!="uat" or not isinstance(gateway.base,str) or
+             not re.fullmatch(r"https://[A-Za-z0-9-]+-uat\.cardconnect\.com/cardconnect/rest/",gateway.base,re.IGNORECASE)))):
+        raise ValueError("Receipt preview is restricted to sandbox payments.")
+    if not attempts.claim(db,attempt_id):
+        return attempts.get(db,attempt_id)
+    ref = None
+    try:
+        extra={"receipt":True} if receipt_preview else {}
+        response = gateway.authorize(token=token,cents=row["amount_cents"],order_id=attempt_id,capture=True,expiry=expiry,**extra)
+        ref = reference(response) if isinstance(response,dict) else None
+        if not ref or response.get("merchid") != row["merchant"]:
+            return attempts.record(db,attempt_id,status="review")
+        evidence = gateway.inquire(ref)
+        status, verified_ref = classify_inquiry(evidence,{**row,"retrieval_ref":ref})
+        return attempts.record(db,attempt_id,status=status,retrieval_ref=verified_ref or ref)
+    except GatewayUncertain:
+        return attempts.record(db,attempt_id,status="uncertain",retrieval_ref=ref)
+
+def inquiry_evidence(gateway, row, *, environment):
+    """Read-only inquiry; never authorize, capture, or update a local attempt.
+    A missing or ambiguous response is not proof of a decline.
+    """
+    if (row["provider"] != "cardpointe" or row["merchant"] != gateway.merchant_id
+            or row["environment"] != environment):
+        raise ValueError("Gateway identity does not match payment attempt.")
+    if row["status"] == "pending":
+        return "not_submitted", None
+    try:
+        if row["retrieval_ref"]:
+            response = gateway.inquire(row["retrieval_ref"])
+        else:
+            response = gateway.inquire_order(row["id"])
+            if isinstance(response, list):
+                if len(response) != 1:
+                    return "review", None
+                response = response[0]
+        status, ref = classify_inquiry(response, row)
+        return status, ref
+    except GatewayUncertain:
+        return "uncertain", None
+
+def inspect_attempt(gateway, row, *, environment):
+    status, ref = inquiry_evidence(gateway,row,environment=environment)
+    return {"observed_status":status,"retrieval_reference_verified":bool(ref)}
+
+def inspect_test_receipt(gateway,row,*,environment):
+    """Read-only UAT evidence preview; never return or retain raw receipt data."""
+    if (environment!="uat" or row["environment"]!="uat" or row["provider"]!="cardpointe"
+            or row["merchant"]!=gateway.merchant_id or row["status"]!="approved"
+            or not row["retrieval_ref"] or not isinstance(gateway.base,str)
+            or not re.fullmatch(r"https://[A-Za-z0-9-]+-uat\.cardconnect\.com/cardconnect/rest/",gateway.base,re.IGNORECASE)):
+        raise ValueError("An approved sandbox payment is required.")
+    evidence=gateway.inquire(row["retrieval_ref"])
+    status,ref=classify_inquiry(evidence,row)
+    if status!="approved" or ref!=row["retrieval_ref"]:
+        raise ValueError("Sandbox payment evidence does not match.")
+    def code(name,pattern):
+        value=evidence.get(name)
+        return value if isinstance(value,str) and re.fullmatch(pattern,value) else None
+    receipt=evidence.get("receiptData") or evidence.get("receiptObj")
+    emv=evidence.get("emvTagData")
+    return {"amount_cents":row["amount_cents"],"retrieval_reference":ref,
+            "authorization_code":code("authcode",r"[A-Za-z0-9]{1,6}"),
+            "avs_code":code("avsresp",r"[A-Za-z0-9]{1,2}"),
+            "cvv_code":code("cvvresp",r"[A-Za-z0-9]"),
+            "receipt_data_present":isinstance(receipt,(dict,list)) and bool(receipt),
+            "emv_data_present":isinstance(emv,str) and bool(emv)}
+
+def reconcile(db, gateway, attempt_id, *, environment):
+    """Resolve an uncertain/review attempt using read-only processor evidence.
+    Sending attempts are deliberately excluded: an active sender may still own them.
+    Never authorize or post accounting entries from this operation.
+    """
+    row = attempts.get(db,attempt_id)
+    if row["status"] not in ("uncertain","review"):
+        raise ValueError("Only uncertain or review attempts may be reconciled.")
+    status,ref = inquiry_evidence(gateway,row,environment=environment)
+    if status not in ("approved","declined") or not ref:
+        return row
+    with attempts.transaction(db):
+        current=attempts.get(db,attempt_id)
+        if current != row:
+            raise ValueError("Attempt changed during inquiry.")
+        db.execute("""UPDATE gateway_payment_attempts SET status=?,retrieval_ref=?,updated_at=?
+                      WHERE id=?""",(status,ref,attempts.now(),attempt_id))
+        return attempts.get(db,attempt_id)
+
+def execute_terminal(db, gateway, terminal, hsn, attempt_id, *, environment="uat"):
+    """Reserve before calling the terminal, verify through the gateway."""
+    row=attempts.get(db,attempt_id)
+    if (environment not in ("uat","production") or row["environment"]!=environment
+            or getattr(terminal,"environment",None)!=environment or row["provider"]!="cardpointe"
+            or row["merchant"]!=gateway.merchant_id or row["merchant"]!=terminal.merchant_id):
+        raise ValueError("Terminal and gateway must share the configured merchant and environment.")
+    if row["status"]!="pending":
+        return row
+    session=terminal.connect(hsn)
+    ref=None
+    try:
+        if not attempts.claim(db,attempt_id):
+            return attempts.get(db,attempt_id)
+        try:
+            response=terminal.authorize(hsn,session,cents=row["amount_cents"],order_id=attempt_id)
+            ref=reference(response)
+            if not ref or response.get("merchid")!=row["merchant"]:
+                return attempts.record(db,attempt_id,status="review")
+            status,verified_ref=classify_inquiry(gateway.inquire(ref),{**row,"retrieval_ref":ref})
+            return attempts.record(db,attempt_id,status=status,retrieval_ref=verified_ref or ref)
+        except GatewayUncertain:
+            return attempts.record(db,attempt_id,status="uncertain",retrieval_ref=ref)
+    finally:
+        # Disconnect failure must not hide or reverse a recorded payment outcome.
+        try:
+            terminal.disconnect(hsn,session)
+        except GatewayUncertain:
+            pass
