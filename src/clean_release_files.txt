@@ -14,6 +14,8 @@ app/cardpointe_settings.py
 app/stripe_gateway.py
 app/stripe_settings.py
 app/stripe_test_attempts.py
+app/templates/stripe-sandbox.html
+app/static/stripe-sandbox.js
 app/cardpointe_terminal.py
 app/cardpointe_terminal_config.py
 app/cash_tender.py

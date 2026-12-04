@@ -3841,6 +3841,22 @@ def stripe_uat_guard(request):
         return JSONResponse({'error':'Selling permission required.'},403)
 
 
+@app.get('/stripe-uat')
+async def stripe_uat_page(request: Request):
+    if denied := await cardpointe_admin_guard(request):return denied
+    if (request.url.scheme!='https' or os.environ.get('POS_STRIPE_UAT_SUBMIT')!='1'
+            or not staff.CURRENT.get().allows('sell')):
+        return JSONResponse({'error':'Stripe sandbox payments are disabled.'},403)
+    page=(APP/'templates'/'stripe-sandbox.html').read_text(encoding='utf-8')
+    return HTMLResponse(page,headers={
+        'Cache-Control':'private, no-store',
+        'Content-Security-Policy':"default-src 'none'; script-src 'self' https://js.stripe.com; "
+            "style-src 'self' 'unsafe-inline'; connect-src 'self' https://api.stripe.com https://m.stripe.com https://m.stripe.network; "
+            "frame-src https://js.stripe.com https://hooks.stripe.com; img-src 'self' data: https://q.stripe.com; "
+            "base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'",
+    })
+
+
 @app.post('/api/orders/stripe/uat-create')
 async def stripe_order_uat_create(request: Request):
     if denied := await cardpointe_admin_guard(request):return denied
@@ -3870,6 +3886,21 @@ async def stripe_order_uat_create(request: Request):
             return JSONResponse({'error':'Test payment outcome could not be verified. Keep the original reference.'},409,
                                 headers={'Cache-Control':'no-store'})
     return await run_in_threadpool(create)
+
+
+@app.post('/api/orders/stripe/uat-preflight')
+async def stripe_order_uat_preflight(request: Request):
+    if denied := await cardpointe_admin_guard(request):return denied
+    if denied := stripe_uat_guard(request):return denied
+    body=await json_object(request,STANDARD_JSON_LIMIT)
+    try:
+        stripe_test_attempts.validate_checkout(body)
+    except ValueError:
+        return JSONResponse({'error':'Card credentials are not allowed in the checkout.'},400,
+                            headers={'Cache-Control':'no-store'})
+    result=await create_order_body(request,body,gateway_preflight=True)
+    if isinstance(result,Response):return result
+    return JSONResponse({'amount_cents':result['amount_cents'],'order_saved':False},headers={'Cache-Control':'no-store'})
 
 
 @app.get('/api/settings/stripe/test/attempts')

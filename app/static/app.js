@@ -5625,6 +5625,7 @@ async function bindStripeTestSettings(panel) {
   const form=panel.querySelector('form'),status=panel.querySelector('[role="status"]');
   const test=form.querySelector('[data-test]');
   const attemptsPanel=panel.querySelector('[data-stripe-attempts]');
+  const sandboxLink=panel.querySelector('[data-stripe-uat-link]');
   async function refreshAttempts(){
     const list=attemptsPanel.querySelector('[data-attempt-list]'),note=attemptsPanel.querySelector('[role="status"]');
     const data=await jget('/api/settings/stripe/test/attempts');
@@ -5657,6 +5658,7 @@ async function bindStripeTestSettings(panel) {
     form.elements.publishable_key.value=config.publishable_key||'';
     form.elements.secret_key.value='';
     test.disabled=!config.configured;
+    sandboxLink.hidden=!(config.uat_enabled&&config.configured);
     attemptsPanel.hidden=!config.uat_enabled;
     if(config.uat_enabled)await refreshAttempts();
     status.textContent=config.configured?'Test keys saved. Live payments are unavailable.':'No Stripe test keys saved.';
@@ -5915,7 +5917,7 @@ async function renderSettings() {
       <label>Provider settings <select data-payment-provider>${settingOptions([["cardpointe", "CardPointe / Fiserv"], ["stripe", "Stripe"], ["external", "External terminal"]], byKey.payment_settings_provider?.value || "cardpointe")}</select></label>
       <p class="sub">Choose which settings to display. This selection does not activate a processor or change how payments are routed.</p><p role="status" data-provider-status></p>
       <div data-provider-panel="cardpointe" hidden><h3>CardPointe / Fiserv</h3><p class="sub">Credit cards remain offline. Gateway activation is not available yet.</p><div data-cardpointe-config></div><p role="status">Loading configuration…</p></div>
-      <div data-provider-panel="stripe" hidden><h3>Stripe</h3><p>Test configuration only. Stripe checkout and live processing are not yet available.</p><form autocomplete="off"><label>Test publishable key <input name="publishable_key" required></label><label>Test secret or restricted key <input name="secret_key" type="password" autocomplete="new-password" required></label><button>Save test keys</button><button type="button" data-test disabled>Test saved secret key</button></form><p role="status">Loading Stripe test settings…</p><section data-stripe-attempts hidden><h4>Stripe test attempts</h4><button type="button" data-refresh-attempts>Refresh attempts</button><div data-attempt-list></div><p role="status"></p></section></div>
+      <div data-provider-panel="stripe" hidden><h3>Stripe</h3><p>Test configuration only. Stripe checkout and live processing are not yet available.</p><form autocomplete="off"><label>Test publishable key <input name="publishable_key" required></label><label>Test secret or restricted key <input name="secret_key" type="password" autocomplete="new-password" required></label><button>Save test keys</button><button type="button" data-test disabled>Test saved secret key</button></form><p role="status">Loading Stripe test settings…</p><p><a href="/stripe-uat" data-stripe-uat-link hidden>Open Stripe sandbox payment</a></p><section data-stripe-attempts hidden><h4>Stripe test attempts</h4><button type="button" data-refresh-attempts>Refresh attempts</button><div data-attempt-list></div><p role="status"></p></section></div>
       <div data-provider-panel="external" hidden><h3>External terminal</h3><p>Process cards on your separate terminal and record the payment in the POS.</p></div>
     </section></div>
     <div id="settings-printing" data-settings-panel="printing" hidden>

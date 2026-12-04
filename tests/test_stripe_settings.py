@@ -91,6 +91,11 @@ class StripeRouteTest(unittest.IsolatedAsyncioTestCase):
                 with patch.object(main,'json_object',new=AsyncMock(return_value={'payment':{'cvv':'123'}})):
                     self.assertEqual((await main.stripe_order_uat_create(request)).status_code,400)
                     validate.assert_not_called();create.assert_not_called()
+                    self.assertEqual((await main.stripe_order_uat_preflight(request)).status_code,400)
+                    validate.assert_not_called();create.assert_not_called()
+                quote=await main.stripe_order_uat_preflight(request)
+                self.assertEqual(json.loads(quote.body),{'amount_cents':1000,'order_saved':False})
+                create.assert_not_called()
                 response=await main.stripe_order_uat_create(request)
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.headers['cache-control'],'no-store')
@@ -120,3 +125,22 @@ class StripeRouteTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([row['checkout_key'] for row in data['attempts']],['synthetic-key-5'])
             self.assertNotIn('client_secret',result.body.decode())
             self.assertEqual(result.headers['cache-control'],'no-store')
+
+    async def test_uat_page_requires_flag_https_and_admin(self):
+        from app import main,staff
+        from fastapi.responses import JSONResponse
+        request=SimpleNamespace(url=SimpleNamespace(scheme='https'))
+        marker=staff.CURRENT.set(SimpleNamespace(allows=lambda permission:permission=='sell'))
+        self.addCleanup(staff.CURRENT.reset,marker)
+        with patch.object(main,'DEMO_MODE',False),patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)):
+            with patch.dict(main.os.environ,{'POS_STRIPE_UAT_SUBMIT':'0'}):
+                self.assertEqual((await main.stripe_uat_page(request)).status_code,403)
+            with patch.dict(main.os.environ,{'POS_STRIPE_UAT_SUBMIT':'1'}):
+                result=await main.stripe_uat_page(request)
+                self.assertEqual(result.status_code,200)
+                self.assertEqual(result.headers['cache-control'],'private, no-store')
+                self.assertIn('https://js.stripe.com',result.headers['content-security-policy'])
+                self.assertNotIn('sk_test_',result.body.decode())
+                self.assertEqual((await main.stripe_uat_page(SimpleNamespace(url=SimpleNamespace(scheme='http')))).status_code,403)
+        with patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=JSONResponse({'error':'admin'},403))):
+            self.assertEqual((await main.stripe_uat_page(request)).status_code,403)

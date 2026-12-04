@@ -42,10 +42,12 @@ def create(db,gateway,*,checkout_key,actor,context_hash,amount_cents):
 
 def reconcile(db,gateway,attempt_id):
     row=attempts.get(db,attempt_id)
-    if row['provider']!='stripe' or row['environment']!='uat' or row['status'] not in ('review','uncertain'):
+    if row['provider']!='stripe' or row['environment']!='uat' or row['status'] not in ('review','uncertain','approved'):
         raise ValueError('Only unresolved Stripe test payments can be reconciled.')
     if gateway.account_id()!=row['merchant']:
         raise ValueError('Stripe account does not match the original payment.')
+    if row['status']=='approved':
+        return row
     if not row['retrieval_ref']:
         return row
     try:

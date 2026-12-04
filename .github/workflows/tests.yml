@@ -28,6 +28,8 @@ jobs:
           node --check app/static/app.js
           node --check app/static/cardpointe-tokenizer.js
           node --test tests/test_cardpointe_tokenizer.js
+          node --check app/static/stripe-sandbox.js
+          node --test tests/test_stripe_sandbox.js
           node --check app/static/cardpointe-sandbox.js
           node --test tests/test_cardpointe_sandbox.js
           node --check app/static/cardpointe-production.js

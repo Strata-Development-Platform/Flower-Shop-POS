@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stripe sandbox payment</title><link rel="stylesheet" href="/static/app.css">
+<script src="https://js.stripe.com/v3/" defer></script><script src="/static/stripe-sandbox.js" defer></script></head>
+<body><main><h1>Stripe sandbox payment</h1>
+<p>Use only synthetic orders and Stripe test cards. This test does not create a POS order or ledger entry.</p>
+<p><a href="/pos">Return to POS</a></p>
+<label for="test-order">Test checkout JSON</label><textarea id="test-order" rows="12" autocomplete="off"></textarea>
+<p><button type="button" id="create-test">Validate order and open card entry</button></p>
+<p id="test-reference"></p><div id="stripe-card"></div>
+<p><button type="button" id="confirm-test" disabled>Submit test payment</button>
+<button type="button" id="verify-test" disabled>Check original payment</button>
+<button type="button" id="finish-test" disabled>Finish verified test</button></p>
+<p id="stripe-status" role="status" aria-live="polite"></p>
+</main></body></html>
