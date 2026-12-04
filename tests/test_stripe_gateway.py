@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock
 from urllib.error import URLError
 
-from app.stripe_gateway import StripeTestGateway, StripeUncertain, verify_test_intent
+from app.stripe_gateway import StripeTestGateway, StripeUncertain, verify_test_intent, verify_terminal_test_intent
 
 
 class StripeGatewayTest(unittest.TestCase):
@@ -76,3 +76,48 @@ class StripeGatewayTest(unittest.TestCase):
         self.assertNotIn('192.0.2.1',str(result))
         self.gateway._request.return_value={'object':'list','has_more':False,'data':[{**reader,'livemode':True}]}
         with self.assertRaises(StripeUncertain):self.gateway.list_readers()
+
+    def test_terminal_intent_creation_is_card_present_test_only_and_redacted(self):
+        created={**self.response,'status':'requires_payment_method','amount_received':0,
+                 'payment_method_types':['card_present'],'client_secret':'do not expose'}
+        self.gateway._request=Mock(return_value=created)
+        self.assertEqual(self.gateway.create_terminal_intent(amount_cents=1000,attempt_id=self.attempt),{'id':self.intent})
+        args=self.gateway._request.call_args
+        self.assertEqual(args.kwargs['data']['allowed_payment_method_types[]'],'card_present')
+        self.assertEqual(args.kwargs['data']['capture_method'],'automatic')
+        self.assertEqual(args.kwargs['idempotency_key'],'pos_terminal_'+self.attempt)
+        for bad in ({'livemode':True},{'amount':999},{'payment_method_types':['card']},
+                    {'metadata':{}},{'status':'succeeded'}):
+            self.gateway._request.return_value={**created,**bad}
+            with self.assertRaises(StripeUncertain):
+                self.gateway.create_terminal_intent(amount_cents=1000,attempt_id=self.attempt)
+        with self.assertRaises(ValueError):self.gateway.create_terminal_intent(amount_cents=True,attempt_id=self.attempt)
+
+    def test_reader_handoff_acknowledges_action_without_approving_payment(self):
+        reader='tmr_1234567890'
+        result={'object':'terminal.reader','livemode':False,'id':reader,'serial_number':'private',
+                'action':{'type':'process_payment_intent','status':'in_progress',
+                          'process_payment_intent':{'payment_intent':self.intent}}}
+        self.gateway._request=Mock(return_value=result)
+        value=self.gateway.process_terminal_intent(reader_id=reader,intent_id=self.intent,attempt_id=self.attempt)
+        self.assertEqual(value,{'action_status':'in_progress'})
+        self.gateway._request.assert_called_once_with('terminal/readers/'+reader+'/process_payment_intent',
+            data={'payment_intent':self.intent},idempotency_key='pos_reader_'+self.attempt)
+        for change in ({'livemode':True},{'id':'tmr_different'}, {'action':None},
+                       {'action':{**result['action'],'process_payment_intent':{'payment_intent':'pi_different'}}}):
+            self.gateway._request.return_value={**result,**change}
+            with self.assertRaises(StripeUncertain):
+                self.gateway.process_terminal_intent(reader_id=reader,intent_id=self.intent,attempt_id=self.attempt)
+        self.gateway._request.return_value={**result,'action':{**result['action'],'status':'succeeded'}}
+        self.assertEqual(self.gateway.process_terminal_intent(reader_id=reader,intent_id=self.intent,attempt_id=self.attempt),
+                         {'action_status':'succeeded'})
+        with self.assertRaises(ValueError):
+            self.gateway.process_terminal_intent(reader_id='../readers',intent_id=self.intent,attempt_id=self.attempt)
+
+    def test_terminal_approval_requires_matching_card_present_evidence(self):
+        evidence={**self.response,'payment_method_types':['card_present'],'capture_method':'automatic'}
+        kw={'intent_id':self.intent,'attempt_id':self.attempt,'amount_cents':1000}
+        self.assertEqual(verify_terminal_test_intent(evidence,**kw),'approved')
+        for change in ({'payment_method_types':['card']},{'capture_method':'manual'},
+                       {'amount_received':0},{'livemode':True},{'metadata':{}}):
+            self.assertEqual(verify_terminal_test_intent({**evidence,**change},**kw),'review')

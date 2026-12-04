@@ -70,6 +70,46 @@ class StripeTestGateway:
             raise StripeUncertain('Stripe test payment creation could not be verified.')
         return {'id':intent,'client_secret':secret}
 
+    def create_terminal_intent(self, *, amount_cents, attempt_id):
+        """Create a test card-present intent; caller must reserve before calling.
+
+        This low-level operation is not wired to checkout. The caller must store
+        its result and must never resend an uncertain creation as a new attempt.
+        """
+        if type(amount_cents) is not int or not 50<=amount_cents<=99999999:
+            raise ValueError('Invalid test payment amount.')
+        if not isinstance(attempt_id,str) or not re.fullmatch(r'[a-f0-9]{32}',attempt_id):
+            raise ValueError('Invalid payment attempt.')
+        result=self._request('payment_intents',data={'amount':str(amount_cents),'currency':'usd',
+            'allowed_payment_method_types[]':'card_present','capture_method':'automatic',
+            'metadata[pos_attempt]':attempt_id},idempotency_key='pos_terminal_'+attempt_id)
+        intent=result.get('id')
+        if (not isinstance(intent,str) or not re.fullmatch(r'pi_[A-Za-z0-9]{8,128}',intent)
+                or result.get('object')!='payment_intent' or result.get('livemode') is not False
+                or type(result.get('amount')) is not int or result['amount']!=amount_cents
+                or result.get('currency')!='usd' or result.get('status')!='requires_payment_method'
+                or result.get('payment_method_types')!=['card_present']
+                or not isinstance(result.get('metadata'),dict) or result['metadata'].get('pos_attempt')!=attempt_id):
+            raise StripeUncertain('Stripe test terminal payment creation could not be verified.')
+        return {'id':intent}
+
+    def process_terminal_intent(self, *, reader_id, intent_id, attempt_id):
+        """Hand off once after durable reservation; a response is not approval.
+
+        Callers must verify account, assignment and intent, serialize reader
+        access, and reserve the action before calling. Never retry an uncertain
+        action without a separate, verified recovery protocol.
+        """
+        if not isinstance(reader_id,str) or not re.fullmatch(r'tmr_[A-Za-z0-9]{8,128}',reader_id):
+            raise ValueError('Invalid Stripe reader reference.')
+        if not isinstance(intent_id,str) or not re.fullmatch(r'pi_[A-Za-z0-9]{8,128}',intent_id):
+            raise ValueError('Invalid Stripe payment reference.')
+        if not isinstance(attempt_id,str) or not re.fullmatch(r'[a-f0-9]{32}',attempt_id):
+            raise ValueError('Invalid payment attempt.')
+        result=self._request('terminal/readers/'+reader_id+'/process_payment_intent',
+            data={'payment_intent':intent_id},idempotency_key='pos_reader_'+attempt_id)
+        return verify_test_reader_action(result,reader_id=reader_id,intent_id=intent_id)
+
     def test_connection(self):
         result=self._request('balance')
         if result.get('object')!='balance' or result.get('livemode') is not False:
@@ -119,6 +159,19 @@ class StripeTestGateway:
         self._request('payment_intents/'+intent_id+'/cancel',data={},idempotency_key='pos_cancel_'+attempt_id)
 
 
+def verify_test_reader_action(response, *, reader_id, intent_id):
+    """Return only an action state, never approval or raw reader details."""
+    if not isinstance(response,dict) or response.get('object')!='terminal.reader' or response.get('livemode') is not False or response.get('id')!=reader_id:
+        raise StripeUncertain('Stripe test reader response could not be verified.')
+    action=response.get('action')
+    if (not isinstance(action,dict) or action.get('type')!='process_payment_intent'
+            or action.get('status') not in ('in_progress','succeeded','failed')
+            or not isinstance(action.get('process_payment_intent'),dict)
+            or action['process_payment_intent'].get('payment_intent')!=intent_id):
+        raise StripeUncertain('Stripe test reader action could not be verified.')
+    return {'action_status':action['status']}
+
+
 def verify_test_intent(response, *, intent_id, attempt_id, amount_cents):
     """Classify server-retrieved test evidence without retaining raw response."""
     if not isinstance(response,dict) or response.get('object')!='payment_intent':
@@ -134,3 +187,11 @@ def verify_test_intent(response, *, intent_id, attempt_id, amount_cents):
     if response.get('status')=='canceled' and type(response.get('amount_received')) is int and response['amount_received']==0:
         return 'canceled'
     return 'review'
+
+
+def verify_terminal_test_intent(response, *, intent_id, attempt_id, amount_cents):
+    """Require card-present evidence as well as the original test attempt."""
+    if (not isinstance(response,dict) or response.get('payment_method_types')!=['card_present']
+            or response.get('capture_method')!='automatic'):
+        return 'review'
+    return verify_test_intent(response,intent_id=intent_id,attempt_id=attempt_id,amount_cents=amount_cents)
