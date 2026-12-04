@@ -99,6 +99,8 @@ class Theme:
 
 def load(key):
     directory = os.environ.get("POS_STOREFRONT_THEME_DIR")
+    if not directory and key in {"sunlit-florist", "blue-botanical", "country-garden", "modern-botanical", "romantic-boutique", "timeless-elegance"}:
+        directory = str(Path(__file__).resolve().parent.parent / "themes")
     if not directory or not isinstance(key, str) or len(key) > 80 or not ID.fullmatch(key):
         raise ValueError("The hosting service has not assigned a valid storefront design.")
     root = Path(directory).resolve() / key
@@ -110,3 +112,4 @@ def load(key):
 def safe_fragment(value):
     """Only core-generated, already escaped HTML may be marked safe."""
     return Markup(value)
+

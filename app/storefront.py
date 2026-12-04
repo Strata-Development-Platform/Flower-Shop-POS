@@ -285,12 +285,12 @@ def snapshot(db, draft, *, publish=False):
 
 def model(db, pos):
     revision, draft, published, published_at = state(db, pos)
-    hosting = hosting_available()
+    hosting = hosting_available(db)
     enabled = activation_enabled(db)
     return {"revision": revision, "draft": draft, "published_at": published_at, "has_published": bool(published),
             "catalog": catalog_labels(db, draft), "hosting_available": hosting, "enabled": enabled,
             "live_enabled": hosting and enabled,
-            "design": design_label()}
+            "design": design_label(db)}
 
 
 class OutdatedDraft(ValueError):
@@ -313,7 +313,7 @@ def save(pos, body, *, operation="save draft"):
             enabled = body.get("enabled")
             if type(enabled) is not bool:
                 raise ValueError("Choose whether to enable the hosted storefront.")
-            if enabled and not hosting_available():
+            if enabled and not hosting_available(db):
                 raise ValueError("Hosted storefronts are not available on this installation.")
             if enabled and not published:
                 raise ValueError("Publish a saved draft before enabling the storefront.")
@@ -349,8 +349,14 @@ def upload(pos, payload):
     return {"photo": name}
 
 
-def hosting_available():
-    return os.environ.get("POS_STOREFRONT_PUBLIC") == "1"
+def operator_setting(db, key, fallback):
+    row = db.execute("SELECT v FROM meta WHERE k=?", (key,)).fetchone()
+    return row[0] if row is not None else fallback
+
+
+def hosting_available(db=None):
+    fallback = os.environ.get("POS_STOREFRONT_PUBLIC", "0")
+    return (operator_setting(db, "operator_storefront_hosting", fallback) if db is not None else fallback) == "1"
 
 
 def activation_enabled(db):
@@ -365,17 +371,17 @@ def set_activation(db, enabled):
 
 
 def live_enabled(db):
-    return hosting_available() and activation_enabled(db)
+    return hosting_available(db) and activation_enabled(db)
 
 
-def design_key():
-    key = os.environ.get("POS_STOREFRONT_DESIGN", "garden")
-    return key
+def design_key(db=None):
+    fallback = os.environ.get("POS_STOREFRONT_DESIGN", "garden")
+    return operator_setting(db, "operator_storefront_design", fallback) if db is not None else fallback
 
 
-def design_label():
+def design_label(db=None):
     try:
-        return storefront_pages.design_label(design_key())
+        return storefront_pages.design_label(design_key(db))
     except ValueError:
         return "Garden (assigned theme unavailable)"
 
@@ -422,7 +428,7 @@ def file_response(pos, route, *, draft=False):
         elif draft and route in {"/storefront.json", "/robots.txt", "/sitemap.xml", "/checkout/"}:
             return Response(status_code=404)
         else:
-            rendered = storefront_pages.render(data, route, preview=draft, design=design_key())
+            rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db))
             if rendered:
                 content, mime = rendered
                 response = Response(content, media_type=mime)
@@ -545,4 +551,5 @@ async def public_page(pos, path):
         return await run_in_threadpool(file_response, pos, path)
     except ValueError:
         return Response("The website is temporarily unavailable.", 503, media_type="text/plain")
+
 

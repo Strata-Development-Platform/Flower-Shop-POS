@@ -25,6 +25,14 @@ Administrators review requests in **Settings → Website → Website orders**. C
 
 ## Hosting and design assignment
 
+### Hidden operator page
+
+An authorized hosting operator who is also signed in as a POS administrator can open `/api/operator/website` over HTTPS. Enter the operator credentials to view the hosting controls, choose an installed design and whether hosting is available, then enter the credentials again to save. This page is not linked in the shop navigation. The six bundled designs are available without an external theme directory; a configured `POS_STOREFRONT_THEME_DIR` continues to select the host-managed theme directory instead. An unavailable or invalid theme is not offered.
+
+Enabling hosting does not publish or activate the website. Save and preview the draft, publish it, and explicitly enable it in Settings > Website. Disabling hosting also clears the website activation so that re-enabling hosting cannot unexpectedly make it public. Shop content, the domain address and custom pages remain in the website editor. DNS, HTTPS certificates and reverse proxy configuration remain server-hosting tasks.
+
+The built-in operator credential is shared across installations and must be treated as sensitive; access also requires a POS administrator session and HTTPS. No password or other credential should be placed in a URL or log.
+
 Set `POS_STOREFRONT_PUBLIC=1` on the customer’s POS instance to make hosting available and point the shop’s HTTPS domain at the instance. A shop administrator explicitly enables the storefront in POS when ready. Set `POS_STOREFRONT_DESIGN` to the assigned built-in design ID (`garden` or `atelier`). The assigned design is read from hosting configuration and shown in the editor. Additional external designs can be installed by the hosting team without changing POS source. See the theme contract below. Customers edit content within the assigned design.
 
 The shop's public address should be the HTTPS domain at the root. Forward it to the POS service without rewriting paths. Keep trusted proxy and HTTPS settings consistent with the POS deployment. `/pos`, `/login`, `/register`, `/api`, and other existing POS paths keep their own authentication behavior. Serve the website over HTTPS and honor its no-store cache headers so routing changes take effect when the shop enables or disables the site.
@@ -112,3 +120,4 @@ The source theme library also includes `timeless-elegance`, `modern-botanical`, 
 ### Local graphical design manager
 
 Run `python -m src.storefront_design_manager --root /var/lib/flower-shop-pos/storefront-themes` on an authorized Linux host desktop with Tkinter installed (often python3-tk). It lists installed design IDs, versions and manifest status; installs reviewed directories, validates packages, rolls back the previous version, and copies a host design assignment line. Apply that line in the service configuration yourself. Stop the web service during replacement and keep backups. This tool has no HTTP listener, no POS endpoint, and no access through shop administrator credentials. It does not yet provide browser previews, remote fleet management or automatic service configuration.
+
