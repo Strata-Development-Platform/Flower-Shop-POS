@@ -43,6 +43,11 @@ class SubmitRateLimited(Exception):
 
 def migrate(db):
     db.execute(SCHEMA)
+    if __package__:
+        from . import stripe_storefront_test
+    else:
+        import stripe_storefront_test
+    db.execute(stripe_storefront_test.SCHEMA)
     db.execute(SUBMIT_LIMIT_SCHEMA)
     db.execute("CREATE INDEX IF NOT EXISTS storefront_payment_client ON storefront_payment_sessions(client_hash,created)")
 

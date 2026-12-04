@@ -34,8 +34,11 @@ def validate_amount(amount_cents):
 
 
 def _terminal(db,attempt_id):
-    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stripe_test_terminal_intents'").fetchone()
-        and db.execute('SELECT 1 FROM stripe_test_terminal_intents WHERE attempt_id=?',(attempt_id,)).fetchone())
+    for table in ('stripe_test_terminal_intents','stripe_test_storefront_sessions'):
+        if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone()
+                and db.execute(f'SELECT 1 FROM {table} WHERE attempt_id=?',(attempt_id,)).fetchone()):
+            return True
+    return False
 
 
 def create(db,gateway,*,checkout_key,actor,context_hash,amount_cents):

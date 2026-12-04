@@ -97,7 +97,7 @@ def record(db, attempt_id, *, status, retrieval_ref=None):
     if status not in ("uncertain","declined","review","approved"):
         raise ValueError("Invalid gateway outcome.")
     if retrieval_ref is not None and (not isinstance(retrieval_ref,str) or
-            not re.fullmatch(r"[A-Za-z0-9_-]{1,64}",retrieval_ref)):
+            not re.fullmatch(r"[A-Za-z0-9_-]{1,256}",retrieval_ref)):
         raise ValueError("Invalid retrieval reference.")
     if status == "approved" and not retrieval_ref:
         raise ValueError("Approved payments require a retrieval reference.")

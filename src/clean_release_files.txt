@@ -13,6 +13,7 @@ app/cardpointe_execution.py
 app/cardpointe_settings.py
 app/stripe_gateway.py
 app/stripe_settings.py
+app/stripe_storefront_test.py
 app/stripe_test_attempts.py
 app/stripe_terminal_config.py
 app/stripe_terminal_actions.py

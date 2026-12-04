@@ -6,7 +6,7 @@ and reconcile uncertain outcomes. Never log or persist returned client secrets.
 import json
 import re
 from urllib.error import URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 
 
@@ -92,6 +92,42 @@ class StripeTestGateway:
                 or not isinstance(result.get('metadata'),dict) or result['metadata'].get('pos_attempt')!=attempt_id):
             raise StripeUncertain('Stripe test terminal payment creation could not be verified.')
         return {'id':intent}
+
+    def create_storefront_session(self, *, amount_cents, attempt_id, return_origin):
+        """Create a Stripe-hosted card checkout; caller reserves the attempt first."""
+        if type(amount_cents) is not int or not 50<=amount_cents<=250000:
+            raise ValueError('Invalid storefront test payment amount.')
+        if not isinstance(attempt_id,str) or not re.fullmatch(r'[a-f0-9]{32}',attempt_id):
+            raise ValueError('Invalid payment attempt.')
+        if not isinstance(return_origin,str) or len(return_origin)>255:
+            raise ValueError('Invalid storefront origin.')
+        try:
+            origin=urlsplit(return_origin)
+            if (origin.scheme!='https' or not origin.hostname or origin.username or origin.password
+                    or origin.path or origin.query or origin.fragment or origin.port not in (None,443)
+                    or return_origin!='https://'+origin.netloc
+                    or not re.fullmatch(r'[A-Za-z0-9.-]+(?::443)?',origin.netloc)):
+                raise ValueError('Invalid storefront origin.')
+        except ValueError:
+            raise ValueError('Invalid storefront origin.') from None
+        result=self._request('checkout/sessions',data={'mode':'payment','payment_method_types[]':'card',
+            'line_items[0][price_data][currency]':'usd','line_items[0][price_data][unit_amount]':str(amount_cents),
+            'line_items[0][price_data][product_data][name]':'Flower shop order',
+            'line_items[0][quantity]':'1','client_reference_id':attempt_id,
+            'metadata[pos_attempt]':attempt_id,'success_url':return_origin+'/checkout/?stripe=success',
+            'cancel_url':return_origin+'/checkout/?stripe=cancel'},idempotency_key='pos_checkout_'+attempt_id)
+        session_id=result.get('id')
+        url=result.get('url')
+        if (not isinstance(session_id,str) or not re.fullmatch(r'cs_test_[A-Za-z0-9]{8,200}',session_id)
+                or not valid_test_checkout_url(url,session_id) or verify_test_checkout_session(result,session_id=session_id,
+                    attempt_id=attempt_id,amount_cents=amount_cents)!='open'):
+            raise StripeUncertain('Stripe test checkout creation could not be verified.')
+        return {'id':session_id,'url':url}
+
+    def retrieve_storefront_session(self, session_id):
+        if not isinstance(session_id,str) or not re.fullmatch(r'cs_test_[A-Za-z0-9]{8,200}',session_id):
+            raise ValueError('Invalid Stripe checkout reference.')
+        return self._request('checkout/sessions/'+session_id)
 
     def process_terminal_intent(self, *, reader_id, intent_id, attempt_id):
         """Hand off once after durable reservation; a response is not approval.
@@ -184,6 +220,28 @@ def verify_test_reader_action(response, *, reader_id, intent_id):
             or action['process_payment_intent'].get('payment_intent')!=intent_id):
         raise StripeUncertain('Stripe test reader action could not be verified.')
     return {'action_status':action['status']}
+
+
+def valid_test_checkout_url(url,session_id):
+    if not isinstance(url,str) or len(url)>4096 or not isinstance(session_id,str):return False
+    try:parsed=urlsplit(url)
+    except ValueError:return False
+    return parsed.scheme=='https' and parsed.netloc=='checkout.stripe.com' and parsed.path=='/c/pay/'+session_id
+
+
+def verify_test_checkout_session(response, *, session_id, attempt_id, amount_cents):
+    """Classify retrieved hosted checkout evidence without exposing it."""
+    if (not isinstance(response,dict) or response.get('object')!='checkout.session'
+            or response.get('id')!=session_id or response.get('livemode') is not False
+            or response.get('mode')!='payment' or response.get('currency')!='usd'
+            or type(response.get('amount_total')) is not int or response['amount_total']!=amount_cents
+            or response.get('payment_method_types')!=['card'] or response.get('client_reference_id')!=attempt_id
+            or not isinstance(response.get('metadata'),dict) or response['metadata'].get('pos_attempt')!=attempt_id):
+        return 'review'
+    if response.get('status')=='complete' and response.get('payment_status')=='paid':return 'paid'
+    if response.get('status')=='open' and response.get('payment_status')=='unpaid':return 'open'
+    if response.get('status')=='expired' and response.get('payment_status')=='unpaid':return 'expired'
+    return 'review'
 
 
 def verify_test_intent(response, *, intent_id, attempt_id, amount_cents):

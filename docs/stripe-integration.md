@@ -1,5 +1,7 @@
 # Stripe integration: test-mode foundation
 
+The current integration scope is website credit-card checkout. The reader work below is deferred and is not required for the website release.
+
 Stripe checkout and live processing are not implemented or enabled. Do not use this foundation to collect payments.
 
 Administrators can save a Stripe test publishable key and a test secret or restricted key in Settings → Payment Processing → Stripe. Live keys are rejected. The test secret is kept in a deployment-local file with mode 0600 and is not returned to the browser or included in POS records backups. Protect and back it up separately. The connection check queries the Stripe test balance and makes no payment; a restricted key must have the necessary permission. The check verifies the secret key, not whether the publishable key belongs to the same account.
@@ -11,6 +13,10 @@ The test-mode PaymentIntent adapter reserves before creation, blocks duplicate c
 For an unresolved test with a known intent, the administrator may explicitly cancel it. The POS reserves one cancellation, never automatically resends an uncertain request, and clears the browser reference only after Stripe confirms that the matching test intent is canceled with no funds received. If the original intent cannot be identified, or the result remains uncertain, retain the reference and investigate before another test. The tool is limited to one browser profile and cannot prevent a separate attempt from another profile or device. Stripe production checkout and physical terminals, native order and account ledger posting, refunds, durable recovery, webhooks, and merchant qualification remain unfinished. Never retain a PaymentIntent client secret in logs, order data, or backups.
 
 References: https://docs.stripe.com/api/payment_intents/create and https://docs.stripe.com/api/idempotent_requests
+
+### Website checkout foundation
+
+The test-only website adapter reserves a Stripe-hosted card checkout against the existing server-priced storefront quote and verifies the account, quote secret, amount, currency, attempt reference and Stripe session status before recording a test approval. The hosted URL is returned transiently and is not persisted. An uncertain creation is never automatically sent a second time. This adapter has no public route and does not create an order or ledger entry; website UI, recovery for a lost creation response, posting, webhooks, production credentials and live qualification remain unfinished. The storefront's existing quote rules currently support pickup orders and require the shop to handle card-fee configurations separately.
 
 ### Test reader assignments
 

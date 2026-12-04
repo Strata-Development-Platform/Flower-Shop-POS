@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock
 from urllib.error import URLError
 
-from app.stripe_gateway import StripeTestGateway, StripeUncertain, verify_test_intent, verify_terminal_test_intent
+from app.stripe_gateway import StripeTestGateway, StripeUncertain, verify_test_intent, verify_terminal_test_intent, verify_test_checkout_session
 
 
 class StripeGatewayTest(unittest.TestCase):
@@ -128,3 +128,39 @@ class StripeGatewayTest(unittest.TestCase):
         self.gateway._request.assert_called_once_with('terminal/readers/tmr_12345678/cancel_action',
             data={},idempotency_key='pos_reader_cancel_'+self.attempt)
         with self.assertRaises(ValueError):self.gateway.cancel_reader_action('../other',attempt_id=self.attempt)
+
+    def test_storefront_checkout_is_card_only_and_bound_to_reviewed_amount(self):
+        sid='cs_test_1234567890'
+        session={'object':'checkout.session','id':sid,'livemode':False,'mode':'payment','currency':'usd',
+            'amount_total':1000,'payment_method_types':['card'],'client_reference_id':self.attempt,
+            'metadata':{'pos_attempt':self.attempt},'status':'open','payment_status':'unpaid',
+            'url':'https://checkout.stripe.com/c/pay/'+sid+'#private-session'}
+        self.gateway._request=Mock(return_value=session)
+        result=self.gateway.create_storefront_session(amount_cents=1000,attempt_id=self.attempt,return_origin='https://shop.example')
+        self.assertEqual(result,{'id':sid,'url':session['url']})
+        args=self.gateway._request.call_args.kwargs
+        self.assertEqual(args['data']['payment_method_types[]'],'card')
+        self.assertEqual(args['data']['line_items[0][price_data][unit_amount]'],'1000')
+        self.assertEqual(args['idempotency_key'],'pos_checkout_'+self.attempt)
+        self.assertNotIn(self.attempt,args['data']['success_url'])
+        for bad in ({'livemode':True},{'amount_total':999},{'payment_method_types':['card','cashapp']},
+                    {'url':'https://checkout.stripe.com.evil.example/c/pay/'+sid},
+                    {'url':'https://checkout.stripe.com/c/pay/'+sid+'evil'},{'client_reference_id':'wrong'}):
+            self.gateway._request.return_value={**session,**bad}
+            with self.assertRaises(StripeUncertain):
+                self.gateway.create_storefront_session(amount_cents=1000,attempt_id=self.attempt,return_origin='https://shop.example')
+        for origin in ('http://shop.example','https://user@shop.example','https://shop.example/path','https://shop.example?token=x'):
+            with self.assertRaises(ValueError):
+                self.gateway.create_storefront_session(amount_cents=1000,attempt_id=self.attempt,return_origin=origin)
+
+    def test_storefront_paid_requires_matching_server_retrieved_session(self):
+        sid='cs_test_1234567890'
+        evidence={'object':'checkout.session','id':sid,'livemode':False,'mode':'payment','currency':'usd',
+            'amount_total':1000,'payment_method_types':['card'],'client_reference_id':self.attempt,
+            'metadata':{'pos_attempt':self.attempt},'status':'complete','payment_status':'paid'}
+        kw={'session_id':sid,'attempt_id':self.attempt,'amount_cents':1000}
+        self.assertEqual(verify_test_checkout_session(evidence,**kw),'paid')
+        for bad in ({'payment_status':'unpaid'},{'status':'open'},{'amount_total':999},
+                    {'livemode':True},{'metadata':{}},{'payment_method_types':['cashapp']}):
+            self.assertEqual(verify_test_checkout_session({**evidence,**bad},**kw),'review')
+        self.assertEqual(verify_test_checkout_session({**evidence,'status':'expired','payment_status':'unpaid'},**kw),'expired')

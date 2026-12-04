@@ -15,7 +15,7 @@ if __package__:
     from .order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from .quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
     from .db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
-    from . import storefront, storefront_payments, gateway_collection_refunds, gateway_recovery_drafts
+    from . import storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts
 else:
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
@@ -31,13 +31,14 @@ else:
     from order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
     from db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
-    import storefront, storefront_payments, gateway_collection_refunds, gateway_recovery_drafts
+    import storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts
 
 OPTIONAL = {
     "storefront": storefront.STATE_SCHEMA,
     "storefront_photos": storefront.PHOTO_SCHEMA,
     "storefront_requests": storefront.storefront_orders.SCHEMA,
     "storefront_payment_sessions": storefront_payments.SCHEMA,
+    "stripe_test_storefront_sessions": stripe_storefront_test.SCHEMA,
     "quick_ticket_entries": QUICK_TICKET_SCHEMA,
     "gift_card_redemptions": GIFT_CARD_REDEMPTIONS_SCHEMA,
     "gift_card_issues": GIFT_CARD_ISSUES_SCHEMA,
