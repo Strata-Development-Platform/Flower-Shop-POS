@@ -2,14 +2,19 @@
    integration and Fiserv UAT are complete. No persistent browser storage. */
 (function (root) {
   "use strict";
-  function mount(container, site, onToken, onError) {
+  function mount(container, site, onToken, onError, options = {}) {
     if (!/^[a-zA-Z0-9-]{1,63}$/.test(site)) throw new Error("Invalid tokenizer site");
     if (typeof onToken !== "function" || typeof onError !== "function") throw new Error("Missing callbacks");
+    if (!options || typeof options !== "object" || Array.isArray(options) ||
+        Object.keys(options).some(key => key !== "uatCvv") ||
+        (options.uatCvv !== undefined && typeof options.uatCvv !== "boolean")) throw new Error("Invalid tokenizer options");
+    if (options.uatCvv && !site.toLowerCase().endsWith("-uat")) throw new Error("CVV testing requires a UAT site");
     const origin = "https://" + site + ".cardconnect.com";
     const url = new URL("/itoke/ajax-tokenizer.html", origin);
     url.searchParams.set("useexpiry", "true");
     url.searchParams.set("enhancedresponse", "true");
-    // CVV transport deliberately deferred until merchant requirements are verified.
+    // UAT only: Fiserv collects CVV inside its iframe and associates it with the token.
+    if (options.uatCvv) url.searchParams.set("usecvv", "true");
     const frame = document.createElement("iframe");
     frame.title = "Secure CardPointe card entry";
     frame.src = url.href;

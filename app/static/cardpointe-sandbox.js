@@ -98,9 +98,10 @@
     }
     function openTest(site, suppliedOrder, routes = {}) {
       const dialog = document.createElement("dialog");
-      dialog.innerHTML = '<h3>CardPointe sandbox payment</h3><p>Use only a synthetic test order and Fiserv test card. This does not save an order.</p><label>Validated test checkout JSON<textarea rows="8" autocomplete="off"></textarea></label><div class="bar"><button type="button" data-validate>Validate test order</button><button type="button" data-close>Close</button></div><p role="status"></p><div data-frame></div><button type="button" data-charge disabled>Submit sandbox payment</button>';
+      dialog.innerHTML = '<h3>CardPointe sandbox payment</h3><p>Use only a synthetic test order and Fiserv test card. This does not save an order.</p><label>Validated test checkout JSON<textarea rows="8" autocomplete="off"></textarea></label><label><input type="checkbox" data-uat-cvv> Include CVV in Fiserv test card entry</label><div class="bar"><button type="button" data-validate>Validate test order</button><button type="button" data-close>Close</button></div><p role="status"></p><div data-frame></div><button type="button" data-charge disabled>Submit sandbox payment</button>';
       document.body.append(dialog);
       const msg = dialog.querySelector('[role="status"]'), input = dialog.querySelector("textarea"), validate = dialog.querySelector("[data-validate]"), charge = dialog.querySelector("[data-charge]");
+      const cvv = dialog.querySelector("[data-uat-cvv]");
       let order, token, destroy, busy = false;
       const terminal=document.createElement('button');terminal.type='button';terminal.textContent='Send test payment to assigned terminal';terminal.disabled=true;terminal.hidden=!routes.terminal;dialog.append(terminal);
       if (suppliedOrder) { input.value = JSON.stringify(suppliedOrder); input.readOnly = true; input.parentElement.hidden = true; }
@@ -121,12 +122,13 @@
           msg.textContent = "Validated $" + (result.amount_cents/100).toFixed(2) + " · " + order.request_key;
           input.readOnly = true;
           terminal.disabled = false;
+          cvv.disabled = true;
           destroy = root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"), site, data => {
             if(!busy && !terminal.dataset.used){token = data; charge.disabled = false;}
-          }, () => { msg.textContent = "Test card could not be tokenized."; });
+          }, () => { msg.textContent = "Test card could not be tokenized."; }, {uatCvv:cvv.checked});
         } catch (_) {
           msg.textContent = "Could not validate the test checkout or open secure card entry.";
-          input.readOnly = Boolean(suppliedOrder); validate.disabled = false;
+          input.readOnly = Boolean(suppliedOrder); validate.disabled = false; cvv.disabled = false;
         } finally { busy = false; }
       };
       charge.onclick = async () => {
