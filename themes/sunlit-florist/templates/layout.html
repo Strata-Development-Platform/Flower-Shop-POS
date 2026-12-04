@@ -1,0 +1,4 @@
+<a class="skip" href="#content">Skip to content</a>
+<header class="sunlit-header"><div class="sunlit-top"><a href="{{ urls.home }}" class="sunlit-brand"><img src="{{ theme.asset_base }}logo.webp" alt="{{ shop.name }} home"></a><div class="sunlit-details">{% for location in locations %}<a href="{{ location.url }}">{{ location.name }}</a>{% endfor %}{% if shop.phone %}<span>{{ shop.phone }}</span>{% endif %}</div></div><nav class="sunlit-nav" aria-label="Main navigation">{{ navigation_html }}</nav></header>
+<main id="content" class="sunlit-main">{{ content }}</main>
+<footer class="sunlit-footer"><div><strong>{{ shop.name }}</strong>{% if shop.phone %}<p>{{ shop.phone }}</p>{% endif %}{% if shop.email %}<p>{{ shop.email }}</p>{% endif %}</div><nav aria-label="Policies and social links">{{ footer_links }}</nav></footer>
