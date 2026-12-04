@@ -3,6 +3,15 @@
   "use strict";
   const storageKey="flower-shop-payment-reference";
   let paymentInProgress=false;
+  async function withPaymentLock(action){
+    const locks=root.navigator && root.navigator.locks;
+    if(!locks || typeof locks.request!=="function")
+      throw new Error("Online payment needs a browser that supports secure payment coordination. Contact the shop.");
+    return locks.request("flower-shop-storefront-payment",{mode:"exclusive",ifAvailable:true},async lock=>{
+      if(!lock)throw new Error("A payment is already in progress in another tab. Return to that tab.");
+      return await action();
+    });
+  }
   async function call(endpoint,body){
     const response=await fetch("/checkout/payment/"+endpoint,body===undefined?{}:{
       method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
@@ -24,6 +33,7 @@
     if(paymentInProgress)throw new Error("A payment is already in progress.");
     paymentInProgress=true;
     try{
+    return await withPaymentLock(async()=>{
     const saved=getPending();
     if(!saved)return null;
     const evidence=await call("status",{request_key:saved.request_key,secret:saved.secret});
@@ -39,12 +49,14 @@
     }
     if(evidence.status==="ready"){clear();return {released:true};}
     throw new Error("The original payment requires review. Contact the shop with reference "+saved.request_key+".");
+    });
     }finally{paymentInProgress=false;}
   }
   async function pay(order,config){
     if(paymentInProgress)throw new Error("A payment is already in progress.");
     paymentInProgress=true;
     try{
+    return await withPaymentLock(async()=>{
     if(getPending())throw new Error("Recover the original payment before starting another.");
     const quote=await call("quote",order);
     if(!Number.isSafeInteger(quote.amount_cents)||quote.amount_cents<=0)throw new Error("Invalid payment quote.");
@@ -93,6 +105,7 @@
           if(!done&&!saved.submitted){token=value;button.disabled=false;status.textContent="Confirm the total before paying.";}
         },()=>{status.textContent="Card entry incomplete.";});
       }catch(error){clear();finish(error);}
+    });
     });
     }finally{paymentInProgress=false;}
   }
