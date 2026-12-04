@@ -1,4 +1,5 @@
 import json
+import sqlite3
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +22,17 @@ class StripeSettingsTest(unittest.TestCase):
             path.chmod(0o644)
             with self.assertRaises(ValueError):stripe_settings.read(path)
 
+    def test_test_key_cannot_change_after_a_stripe_attempt(self):
+        from app import gateway_attempts
+        db=sqlite3.connect(':memory:');self.addCleanup(db.close)
+        gateway_attempts.initialize(db);db.commit()
+        old={'publishable_key':'pk_test_12345678','secret_key':'sk_test_12345678'}
+        gateway_attempts.prepare(db,checkout_key='test-checkout',provider='stripe',merchant='acct_12345678',
+            environment='uat',amount_cents=1000,actor='1',context_hash='a'*64)
+        stripe_settings.ensure_key_preserved(db,old,{**old,'publishable_key':'pk_test_87654321'})
+        with self.assertRaises(ValueError):
+            stripe_settings.ensure_key_preserved(db,old,{**old,'secret_key':'sk_test_87654321'})
+
 
 class StripeRouteTest(unittest.IsolatedAsyncioTestCase):
     async def test_admin_same_origin_and_secret_redaction(self):
@@ -31,7 +43,8 @@ class StripeRouteTest(unittest.IsolatedAsyncioTestCase):
             request=SimpleNamespace(url=SimpleNamespace(scheme='https'),base_url='https://pos.example/',
                 headers={'origin':'https://pos.example'})
             keys={'publishable_key':'pk_test_12345678','secret_key':'sk_test_12345678'}
-            with patch.object(main,'SECRET_FILE',secret_path),patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)), \
+            with patch.object(main,'SECRET_FILE',secret_path),patch.object(main,'get_db',side_effect=lambda:sqlite3.connect(':memory:')), \
+                 patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)), \
                  patch.object(main,'json_object',new=AsyncMock(return_value=keys)):
                 denied=SimpleNamespace(url=SimpleNamespace(scheme='http'),base_url='http://pos.example/',headers={})
                 self.assertEqual((await main.stripe_test_settings_save(denied)).status_code,403)
@@ -51,3 +64,33 @@ class StripeRouteTest(unittest.IsolatedAsyncioTestCase):
                     gateway.return_value.test_connection.assert_called_once_with()
             with patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=JSONResponse({'error':'admin'},403))):
                 self.assertEqual((await main.stripe_test_settings_get(request)).status_code,403)
+
+    async def test_uat_creation_is_gated_and_uses_authoritative_preflight(self):
+        from app import main,staff
+        from contextlib import nullcontext
+        request=SimpleNamespace(url=SimpleNamespace(scheme='https'),base_url='https://pos.example/',
+            headers={'origin':'https://pos.example'})
+        user=SimpleNamespace(id=5,allows=lambda permission:permission=='sell')
+        marker=staff.CURRENT.set(user)
+        self.addCleanup(staff.CURRENT.reset,marker)
+        preflight={'checkout_key':'checkout-test-001','context_hash':'a'*64,'amount_cents':1000}
+        row={'id':'a'*32,'status':'review','amount_cents':1000}
+        result={'attempt':row,'client_secret':'pi_test_secret_synthetic'}
+        with patch.object(main,'DEMO_MODE',False),patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)), \
+             patch.object(main,'create_order_body',new=AsyncMock(return_value=preflight)) as validate, \
+             patch.object(main,'json_object',new=AsyncMock(return_value={'items':[]})), \
+             patch.object(main.stripe_settings,'lock',return_value=nullcontext()), \
+             patch.object(main.stripe_settings,'read',return_value={'publishable_key':'pk_test_12345678','secret_key':'sk_test_12345678'}), \
+             patch.object(main,'get_rw',side_effect=lambda:sqlite3.connect(':memory:')), \
+             patch.object(main.stripe_test_attempts,'create',return_value=result) as create, \
+             patch.object(main.stripe_gateway,'StripeTestGateway'):
+            with patch.dict(main.os.environ,{'POS_STRIPE_UAT_SUBMIT':'0'}):
+                self.assertEqual((await main.stripe_order_uat_create(request)).status_code,403)
+                validate.assert_not_called();create.assert_not_called()
+            with patch.dict(main.os.environ,{'POS_STRIPE_UAT_SUBMIT':'1'}):
+                response=await main.stripe_order_uat_create(request)
+            self.assertEqual(response.status_code,200)
+            self.assertEqual(response.headers['cache-control'],'no-store')
+            self.assertFalse(json.loads(response.body)['order_saved'])
+            self.assertEqual(create.call_args.kwargs['amount_cents'],1000)
+            self.assertEqual(create.call_args.kwargs['actor'],'5')

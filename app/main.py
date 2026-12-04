@@ -40,7 +40,7 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
-    from . import stripe_settings, stripe_gateway
+    from . import stripe_settings, stripe_gateway, stripe_test_attempts
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -90,7 +90,7 @@ else:
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
     import cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     import cardpointe
-    import stripe_settings, stripe_gateway
+    import stripe_settings, stripe_gateway, stripe_test_attempts
     import print_contacts
     import proposal_contracts
     import proposal_images
@@ -3799,7 +3799,11 @@ async def stripe_test_settings_save(request: Request):
         return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
     body=await json_object(request,4096)
     try:
-        stripe_settings.save(stripe_test_path(),body)
+        body=stripe_settings.validate(body)
+        with stripe_settings.lock(stripe_test_path()):
+            old=stripe_settings.read(stripe_test_path())
+            with closing(get_db()) as db:stripe_settings.ensure_key_preserved(db,old,body)
+            stripe_settings.save(stripe_test_path(),body)
     except ValueError as exc:
         return JSONResponse({'error':str(exc)},400)
     except OSError:
@@ -3824,6 +3828,61 @@ async def stripe_test_settings_connection(request: Request):
         except (OSError,stripe_gateway.StripeUncertain):
             return JSONResponse({'error':'Could not verify Stripe test credentials.'},502)
     return await run_in_threadpool(check)
+
+
+def stripe_uat_guard(request):
+    if (DEMO_MODE or request.url.scheme!='https' or os.environ.get('POS_STRIPE_UAT_SUBMIT')!='1'):
+        return JSONResponse({'error':'Stripe sandbox payments are disabled.'},403)
+    if request.headers.get('origin')!=str(request.base_url).rstrip('/'):
+        return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
+    if not staff.CURRENT.get().allows('sell'):
+        return JSONResponse({'error':'Selling permission required.'},403)
+
+
+@app.post('/api/orders/stripe/uat-create')
+async def stripe_order_uat_create(request: Request):
+    if denied := await cardpointe_admin_guard(request):return denied
+    if denied := stripe_uat_guard(request):return denied
+    body=await json_object(request,STANDARD_JSON_LIMIT)
+    preflight=await create_order_body(request,body,gateway_preflight=True)
+    if isinstance(preflight,Response):return preflight
+    def create():
+        try:
+            with stripe_settings.lock(stripe_test_path()):
+                config=stripe_settings.read(stripe_test_path())
+                if not config:raise ValueError('Save Stripe test keys first.')
+                with closing(get_rw()) as db:
+                    result=stripe_test_attempts.create(db,stripe_gateway.StripeTestGateway(config['secret_key']),
+                        checkout_key=preflight['checkout_key'],actor=str(staff.CURRENT.get().id),
+                        context_hash=preflight['context_hash'],amount_cents=preflight['amount_cents'])
+            row=result['attempt']
+            return JSONResponse({'attempt_id':row['id'],'status':row['status'],
+                'client_secret':result['client_secret'],'publishable_key':config['publishable_key'],
+                'amount_cents':row['amount_cents'],'order_saved':False},headers={'Cache-Control':'no-store'})
+        except (ValueError,LookupError,OSError,sqlite3.Error,stripe_gateway.StripeUncertain):
+            return JSONResponse({'error':'Test payment outcome could not be verified. Keep the original reference.'},409,
+                                headers={'Cache-Control':'no-store'})
+    return await run_in_threadpool(create)
+
+
+@app.post('/api/settings/stripe/test/attempt/{attempt_id}/reconcile')
+async def stripe_uat_reconcile(request: Request,attempt_id: str):
+    if denied := await cardpointe_admin_guard(request):return denied
+    if denied := stripe_uat_guard(request):return denied
+    def reconcile():
+        try:
+            with stripe_settings.lock(stripe_test_path()):
+                config=stripe_settings.read(stripe_test_path())
+                if not config:raise ValueError('Stripe test configuration unavailable.')
+                with closing(get_rw()) as db:
+                    row=gateway_attempts.get(db,attempt_id)
+                    if row['actor']!=str(staff.CURRENT.get().id):raise LookupError
+                    row=stripe_test_attempts.reconcile(db,stripe_gateway.StripeTestGateway(config['secret_key']),attempt_id)
+            return JSONResponse({'attempt_id':row['id'],'status':row['status'],'order_saved':False},headers={'Cache-Control':'no-store'})
+        except (ValueError,LookupError,OSError,sqlite3.Error,stripe_gateway.StripeUncertain):
+            return JSONResponse({'error':'Test payment could not be verified. Keep the original reference.'},409,
+                                headers={'Cache-Control':'no-store'})
+    return await run_in_threadpool(reconcile)
 
 
 @app.get("/api/settings/cardpointe")

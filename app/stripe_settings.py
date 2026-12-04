@@ -4,6 +4,8 @@ import os
 import re
 import stat
 import tempfile
+import fcntl
+from contextlib import contextmanager
 
 
 def validate(data):
@@ -41,3 +43,25 @@ def save(path,data):
         os.replace(temp,path)
     finally:
         if os.path.exists(temp):os.unlink(temp)
+
+
+@contextmanager
+def lock(path):
+    lockpath=path.with_name(path.name+'.lock')
+    fd=os.open(lockpath,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    try:
+        info=os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_mode&0o077:
+            raise ValueError('Unsafe Stripe configuration lock.')
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        yield
+    finally:
+        os.close(fd)
+
+
+def ensure_key_preserved(db,old,new):
+    if old and old['secret_key']==new['secret_key']:
+        return
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_payment_attempts'").fetchone():
+        if db.execute("SELECT 1 FROM gateway_payment_attempts WHERE provider='stripe' LIMIT 1").fetchone():
+            raise ValueError('Existing Stripe attempts require the original test secret for reconciliation.')

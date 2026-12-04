@@ -3,8 +3,12 @@
 An unknown creation response is never automatically resent. The client secret
 is returned once to a trusted caller and is never saved in the database.
 """
-from . import gateway_attempts as attempts
-from .stripe_gateway import StripeUncertain, verify_test_intent
+if __package__:
+    from . import gateway_attempts as attempts
+    from .stripe_gateway import StripeUncertain, verify_test_intent
+else:
+    import gateway_attempts as attempts
+    from stripe_gateway import StripeUncertain, verify_test_intent
 
 
 def create(db,gateway,*,checkout_key,actor,context_hash,amount_cents):
