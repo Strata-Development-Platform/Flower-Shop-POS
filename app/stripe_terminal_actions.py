@@ -28,12 +28,19 @@ INTENT_SCHEMA = """CREATE TABLE IF NOT EXISTS stripe_test_terminal_intents (
     attempt_id TEXT PRIMARY KEY REFERENCES gateway_payment_attempts(id),
     register_id TEXT NOT NULL
 )"""
+CANCEL_SCHEMA = """CREATE TABLE IF NOT EXISTS stripe_test_terminal_cancellations (
+    attempt_id TEXT PRIMARY KEY REFERENCES gateway_payment_attempts(id),
+    reader_state TEXT NOT NULL CHECK(reader_state IN ('none','sending','uncertain','verified')),
+    intent_state TEXT NOT NULL CHECK(intent_state IN ('none','sending','uncertain','verified')),
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+)"""
 READER_INDEX = """CREATE UNIQUE INDEX IF NOT EXISTS stripe_test_reader_active
 ON stripe_test_reader_actions(account_id,reader_id) WHERE status <> 'verified'"""
 
 
 def initialize(db):
     db.execute(INTENT_SCHEMA)
+    db.execute(CANCEL_SCHEMA)
     db.execute(SCHEMA)
     db.execute(READER_INDEX)
 
@@ -138,6 +145,8 @@ def send(db,gateway,*,attempt_id,actor,register_id,config):
     if not isinstance(register_id,str) or not re.fullmatch(r'[1-9][0-9]{0,9}',register_id):
         raise ValueError('Invalid register.')
     row=_identity(db,gateway,attempt_id,actor)
+    if db.execute('SELECT 1 FROM stripe_test_terminal_cancellations WHERE attempt_id=?',(attempt_id,)).fetchone():
+        raise ValueError('This terminal payment is being canceled or reviewed.')
     if db.execute('SELECT register_id FROM stripe_test_terminal_intents WHERE attempt_id=?',(attempt_id,)).fetchone()[0]!=register_id:
         raise ValueError('The terminal payment belongs to another register.')
     existing=get(db,attempt_id)
@@ -158,6 +167,8 @@ def send(db,gateway,*,attempt_id,actor,register_id,config):
     with attempts.transaction(db):
         if attempts.get(db,attempt_id)!=row:
             raise ValueError('Payment changed during reader verification.')
+        if db.execute('SELECT 1 FROM stripe_test_terminal_cancellations WHERE attempt_id=?',(attempt_id,)).fetchone():
+            raise ValueError('This terminal payment is being canceled or reviewed.')
         if not db.execute('SELECT 1 FROM registers WHERE id=? AND active', (register_id,)).fetchone():
             raise ValueError('The register is no longer active.')
         existing=get(db,attempt_id)
@@ -207,3 +218,112 @@ def reconcile(db,gateway,*,attempt_id,actor):
         db.execute("UPDATE stripe_test_reader_actions SET status='verified',updated_at=? WHERE attempt_id=?",
                    (attempts.now(),attempt_id))
         return get(db,attempt_id)
+
+
+def cancellation(db,attempt_id):
+    cursor=db.execute('SELECT * FROM stripe_test_terminal_cancellations WHERE attempt_id=?',(attempt_id,))
+    row=cursor.fetchone()
+    return dict(zip((col[0] for col in cursor.description),row)) if row else None
+
+
+def _reader_state(evidence,action,*,allow_idle):
+    if (not isinstance(evidence,dict) or evidence.get('object')!='terminal.reader'
+            or evidence.get('livemode') is not False or evidence.get('id')!=action['reader_id']):
+        return 'unknown'
+    current=evidence.get('action')
+    if current is None:
+        return 'stopped' if allow_idle else 'unknown'
+    if (not isinstance(current,dict) or current.get('type')!='process_payment_intent'
+            or not isinstance(current.get('process_payment_intent'),dict)
+            or current['process_payment_intent'].get('payment_intent')!=action['intent_id']):
+        return 'unknown'
+    if current.get('status')=='in_progress':return 'in_progress'
+    if current.get('status')=='failed':return 'stopped'
+    return 'unknown'
+
+
+def cancel(db,gateway,*,attempt_id,actor):
+    """Cancel an isolated test payment once; caller holds the Stripe settings lock.
+
+    A reader action is canceled only after observing the matching active action.
+    Reader cancellation targets the current reader action, so this test service
+    requires exclusive control of the reader by this POS. An unknown outcome is
+    never resent; both reader and intent must be independently rechecked.
+    """
+    row=_identity(db,gateway,attempt_id,actor)
+    action=get(db,attempt_id)
+    if action and (action['account_id']!=row['merchant'] or action['intent_id']!=row['retrieval_ref']):
+        raise ValueError('The reader action does not match this payment.')
+    existing=cancellation(db,attempt_id)
+    if not existing:
+        if row['status'] not in ('review','uncertain'):
+            raise ValueError('Only an unresolved test payment may be canceled.')
+        with attempts.transaction(db):
+            if attempts.get(db,attempt_id)!=row or get(db,attempt_id)!=action:
+                raise ValueError('Payment changed during cancellation review.')
+            if not cancellation(db,attempt_id):
+                stamp=attempts.now()
+                db.execute('INSERT INTO stripe_test_terminal_cancellations VALUES(?,?,?,?,?)',
+                           (attempt_id,'none' if action else 'verified','none',stamp,stamp))
+    record=cancellation(db,attempt_id)
+    if record['intent_state']=='verified':return record
+    if action and record['reader_state']!='verified':
+        try:
+            state=_reader_state(gateway.retrieve_reader(action['reader_id']),action,
+                                allow_idle=record['reader_state'] in ('sending','uncertain'))
+        except StripeUncertain:
+            return record
+        if state=='in_progress' and record['reader_state']=='none':
+            with attempts.transaction(db):
+                if cancellation(db,attempt_id)!=record:raise ValueError('Cancellation changed during review.')
+                db.execute("UPDATE stripe_test_terminal_cancellations SET reader_state='sending',updated_at=? WHERE attempt_id=?",
+                           (attempts.now(),attempt_id))
+            try:
+                gateway.cancel_reader_action(action['reader_id'],attempt_id=attempt_id)
+            except StripeUncertain:
+                with attempts.transaction(db):
+                    db.execute("UPDATE stripe_test_terminal_cancellations SET reader_state='uncertain',updated_at=? WHERE attempt_id=? AND reader_state='sending'",
+                               (attempts.now(),attempt_id))
+            record=cancellation(db,attempt_id)
+            try:state=_reader_state(gateway.retrieve_reader(action['reader_id']),action,allow_idle=True)
+            except StripeUncertain:return record
+        if state!='stopped':return cancellation(db,attempt_id)
+        with attempts.transaction(db):
+            if cancellation(db,attempt_id)!=record:raise ValueError('Cancellation changed during review.')
+            db.execute("UPDATE stripe_test_terminal_cancellations SET reader_state='verified',updated_at=? WHERE attempt_id=?",
+                       (attempts.now(),attempt_id))
+        record=cancellation(db,attempt_id)
+    try:evidence=gateway.retrieve_intent(row['retrieval_ref'])
+    except StripeUncertain:return record
+    outcome=verify_terminal_test_intent(evidence,intent_id=row['retrieval_ref'],attempt_id=attempt_id,amount_cents=row['amount_cents'])
+    if outcome=='approved':
+        if action:reconcile(db,gateway,attempt_id=attempt_id,actor=actor)
+        return cancellation(db,attempt_id)
+    if outcome!='canceled' and record['intent_state']=='none':
+        if not _pending(evidence,row):return record
+        with attempts.transaction(db):
+            if cancellation(db,attempt_id)!=record or attempts.get(db,attempt_id)!=row:
+                raise ValueError('Payment changed during cancellation review.')
+            db.execute("UPDATE stripe_test_terminal_cancellations SET intent_state='sending',updated_at=? WHERE attempt_id=?",
+                       (attempts.now(),attempt_id))
+        try:gateway.cancel_intent(row['retrieval_ref'],attempt_id=attempt_id)
+        except StripeUncertain:
+            with attempts.transaction(db):
+                db.execute("UPDATE stripe_test_terminal_cancellations SET intent_state='uncertain',updated_at=? WHERE attempt_id=? AND intent_state='sending'",
+                           (attempts.now(),attempt_id))
+        record=cancellation(db,attempt_id)
+        try:evidence=gateway.retrieve_intent(row['retrieval_ref'])
+        except StripeUncertain:return record
+        outcome=verify_terminal_test_intent(evidence,intent_id=row['retrieval_ref'],attempt_id=attempt_id,amount_cents=row['amount_cents'])
+    if outcome=='approved':
+        if action:reconcile(db,gateway,attempt_id=attempt_id,actor=actor)
+        return cancellation(db,attempt_id)
+    if outcome!='canceled':return cancellation(db,attempt_id)
+    with attempts.transaction(db):
+        if attempts.get(db,attempt_id)!=row or cancellation(db,attempt_id)!=record or get(db,attempt_id)!=action:
+            raise ValueError('Payment changed during cancellation verification.')
+        db.execute("UPDATE gateway_payment_attempts SET status='declined',updated_at=? WHERE id=?",(attempts.now(),attempt_id))
+        if action:
+            db.execute("UPDATE stripe_test_reader_actions SET status='verified',updated_at=? WHERE attempt_id=?",(attempts.now(),attempt_id))
+        db.execute("UPDATE stripe_test_terminal_cancellations SET intent_state='verified',updated_at=? WHERE attempt_id=?",(attempts.now(),attempt_id))
+        return cancellation(db,attempt_id)

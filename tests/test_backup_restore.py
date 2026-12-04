@@ -74,6 +74,7 @@ with closing(main.get_rw()) as db, db:
     db.execute("INSERT INTO stripe_test_reader_actions VALUES(?,?,?,?,?,'sending',?,?)",
         ('a'*32,'acct_12345678','tmr_12345678','pi_12345678','1','now','now'))
     db.execute("INSERT INTO stripe_test_terminal_intents VALUES(?,?)",('a'*32,'1'))
+    db.execute("INSERT INTO stripe_test_terminal_cancellations VALUES(?,'sending','none',?,?)",('a'*32,'now','now'))
     admin_id = db.execute("SELECT id FROM staff_accounts WHERE username='admin'").fetchone()[0]
     db.execute("INSERT INTO statement_email_requests VALUES (?,?,'approval',?)", (
         batch_key, admin_id, json.dumps({"skipped": [], "sent": [], "failed": [],
@@ -109,6 +110,7 @@ with ZipFile(io.BytesIO(full.content)) as zipped:
     assert "data/smtp_email_queue.jsonl" not in zipped.namelist()
     assert b'tmr_12345678' in zipped.read('data/stripe_test_reader_actions.jsonl')
     assert b'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' in zipped.read('data/stripe_test_terminal_intents.jsonl')
+    assert b'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' in zipped.read('data/stripe_test_terminal_cancellations.jsonl')
 Path("full.zip").write_bytes(full.content)
 Path("catalog.zip").write_bytes(catalog.content)
 '''
@@ -162,6 +164,7 @@ with closing(main.get_db()) as db:
 response = restore("category=records&category=branding&category=settings&category=reference", full)
 with closing(main.get_rw()) as db:
     assert db.execute("SELECT status FROM stripe_test_reader_actions WHERE attempt_id=?",('a'*32,)).fetchone()[0] == 'uncertain'
+    assert db.execute("SELECT reader_state FROM stripe_test_terminal_cancellations WHERE attempt_id=?",('a'*32,)).fetchone()[0] == 'uncertain'
 assert response.status_code == 200, response.text
 assert response.json()["email_needs_review"] == 2, response.text
 assert client.get("/api/admin/backup").status_code == 303

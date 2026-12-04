@@ -150,5 +150,79 @@ class StripeReaderActionTest(unittest.TestCase):
             self.assertEqual(actions.reconcile(db,self.gateway,attempt_id=row['id'],actor='1')['status'],'verified')
             self.assertEqual(attempts.get(db,row['id'])['status'],'approved')
 
+    def test_cancel_before_handoff_requires_verified_zero_received(self):
+        self.gateway.retrieve_intent.side_effect=[self.pending,{**self.pending,'status':'canceled'}]
+        with self.connect() as db:
+            record=actions.cancel(db,self.gateway,attempt_id=self.row['id'],actor='1')
+            self.assertEqual(record['intent_state'],'verified')
+            self.assertEqual(attempts.get(db,self.row['id'])['status'],'declined')
+            with self.assertRaises(ValueError):
+                actions.send(db,self.gateway,attempt_id=self.row['id'],actor='1',register_id='1',config=self.config)
+        self.gateway.cancel_intent.assert_called_once()
+        self.gateway.cancel_reader_action.assert_not_called()
+
+    def test_cancel_active_reader_then_verify_intent(self):
+        self.send()
+        running={'object':'terminal.reader','id':self.reader,'livemode':False,'action':{
+            'type':'process_payment_intent','status':'in_progress',
+            'process_payment_intent':{'payment_intent':self.row['retrieval_ref']}}}
+        self.gateway.retrieve_reader.side_effect=[running,{**running,'action':None}]
+        self.gateway.retrieve_intent.side_effect=[self.pending,{**self.pending,'status':'canceled'}]
+        with self.connect() as db:
+            result=actions.cancel(db,self.gateway,attempt_id=self.row['id'],actor='1')
+            self.assertEqual((result['reader_state'],result['intent_state']),('verified','verified'))
+            self.assertEqual(actions.get(db,self.row['id'])['status'],'verified')
+            self.assertEqual(attempts.get(db,self.row['id'])['status'],'declined')
+        self.gateway.cancel_reader_action.assert_called_once()
+        self.gateway.cancel_intent.assert_called_once()
+
+    def test_unknown_reader_cancel_never_retries_or_cancels_intent_while_active(self):
+        self.send()
+        running={'object':'terminal.reader','id':self.reader,'livemode':False,'action':{
+            'type':'process_payment_intent','status':'in_progress',
+            'process_payment_intent':{'payment_intent':self.row['retrieval_ref']}}}
+        self.gateway.retrieve_reader.return_value=running
+        self.gateway.cancel_reader_action.side_effect=StripeUncertain('timeout')
+        with self.connect() as db:
+            result=actions.cancel(db,self.gateway,attempt_id=self.row['id'],actor='1')
+            self.assertEqual(result['reader_state'],'uncertain')
+            self.assertEqual(actions.cancel(db,self.gateway,attempt_id=self.row['id'],actor='1')['reader_state'],'uncertain')
+            self.assertEqual(attempts.get(db,self.row['id'])['status'],'review')
+        self.gateway.cancel_reader_action.assert_called_once()
+        self.gateway.cancel_intent.assert_not_called()
+
+    def test_cancel_never_targets_an_unrelated_reader_action(self):
+        self.send()
+        self.gateway.retrieve_reader.return_value={'object':'terminal.reader','id':self.reader,'livemode':False,
+            'action':{'type':'process_payment_intent','status':'in_progress',
+                      'process_payment_intent':{'payment_intent':'pi_other123'}}}
+        with self.connect() as db:
+            result=actions.cancel(db,self.gateway,attempt_id=self.row['id'],actor='1')
+            self.assertEqual((result['reader_state'],result['intent_state']),('none','none'))
+        self.gateway.cancel_reader_action.assert_not_called()
+        self.gateway.cancel_intent.assert_not_called()
+
+    def test_unknown_intent_cancel_is_not_resent(self):
+        self.gateway.cancel_intent.side_effect=StripeUncertain('timeout')
+        self.gateway.retrieve_intent.return_value=self.pending
+        with self.connect() as db:
+            self.assertEqual(actions.cancel(db,self.gateway,attempt_id=self.row['id'],actor='1')['intent_state'],'uncertain')
+            self.assertEqual(actions.cancel(db,self.gateway,attempt_id=self.row['id'],actor='1')['intent_state'],'uncertain')
+            self.gateway.retrieve_intent.return_value={**self.pending,'status':'canceled'}
+            self.assertEqual(actions.cancel(db,self.gateway,attempt_id=self.row['id'],actor='1')['intent_state'],'verified')
+        self.gateway.cancel_intent.assert_called_once()
+
+    def test_approved_payment_during_cancel_is_not_marked_declined(self):
+        self.send()
+        self.gateway.retrieve_reader.return_value={'object':'terminal.reader','id':self.reader,'livemode':False,
+            'action':{'type':'process_payment_intent','status':'failed',
+                      'process_payment_intent':{'payment_intent':self.row['retrieval_ref']}}}
+        self.gateway.retrieve_intent.return_value={**self.pending,'status':'succeeded','amount_received':1000}
+        with self.connect() as db:
+            result=actions.cancel(db,self.gateway,attempt_id=self.row['id'],actor='1')
+            self.assertNotEqual(result['intent_state'],'verified')
+            self.assertEqual(attempts.get(db,self.row['id'])['status'],'approved')
+        self.gateway.cancel_intent.assert_not_called()
+
 
 if __name__=='__main__':unittest.main()

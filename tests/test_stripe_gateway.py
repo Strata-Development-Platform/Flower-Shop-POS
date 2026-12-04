@@ -121,3 +121,10 @@ class StripeGatewayTest(unittest.TestCase):
         for change in ({'payment_method_types':['card']},{'capture_method':'manual'},
                        {'amount_received':0},{'livemode':True},{'metadata':{}}):
             self.assertEqual(verify_terminal_test_intent({**evidence,**change},**kw),'review')
+
+    def test_reader_cancel_uses_stable_reference_without_exposing_response(self):
+        self.gateway._request=Mock(return_value={'serial_number':'sensitive'})
+        self.assertIsNone(self.gateway.cancel_reader_action('tmr_12345678',attempt_id=self.attempt))
+        self.gateway._request.assert_called_once_with('terminal/readers/tmr_12345678/cancel_action',
+            data={},idempotency_key='pos_reader_cancel_'+self.attempt)
+        with self.assertRaises(ValueError):self.gateway.cancel_reader_action('../other',attempt_id=self.attempt)
