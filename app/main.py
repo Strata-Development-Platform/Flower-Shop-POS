@@ -3942,6 +3942,28 @@ async def stripe_uat_reconcile(request: Request,attempt_id: str):
     return await run_in_threadpool(reconcile)
 
 
+@app.post('/api/settings/stripe/test/attempt/{attempt_id}/cancel')
+async def stripe_uat_cancel(request: Request,attempt_id: str):
+    if denied := await cardpointe_admin_guard(request):return denied
+    if denied := stripe_uat_guard(request):return denied
+    body=await json_object(request,4096)
+    if body!={'confirmation':'CANCEL TEST'}:
+        return JSONResponse({'error':'Confirm cancellation of the Stripe test payment.'},400)
+    def cancel():
+        try:
+            with stripe_settings.lock(stripe_test_path()):
+                config=stripe_settings.read(stripe_test_path())
+                if not config:raise ValueError('Stripe test configuration unavailable.')
+                with closing(get_rw()) as db:
+                    row=stripe_test_attempts.cancel(db,stripe_gateway.StripeTestGateway(config['secret_key']),
+                        attempt_id,str(staff.CURRENT.get().id))
+            return JSONResponse({'attempt_id':row['id'],'status':row['status'],'order_saved':False},headers={'Cache-Control':'no-store'})
+        except (ValueError,LookupError,OSError,sqlite3.Error,stripe_gateway.StripeUncertain):
+            return JSONResponse({'error':'Cancellation was not verified. Check the original test before another action.'},409,
+                                headers={'Cache-Control':'no-store'})
+    return await run_in_threadpool(cancel)
+
+
 @app.get("/api/settings/cardpointe")
 async def cardpointe_config_status(request: Request):
     if denied := await cardpointe_admin_guard(request):

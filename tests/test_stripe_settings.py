@@ -148,3 +148,26 @@ class StripeRouteTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await main.stripe_uat_page(SimpleNamespace(url=SimpleNamespace(scheme='http')))).status_code,403)
         with patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=JSONResponse({'error':'admin'},403))):
             self.assertEqual((await main.stripe_uat_page(request)).status_code,403)
+
+    async def test_uat_cancel_requires_explicit_confirmation_and_sandbox_guard(self):
+        from app import main,staff
+        from contextlib import nullcontext
+        request=SimpleNamespace(url=SimpleNamespace(scheme='https'),base_url='https://pos.example/',
+            headers={'origin':'https://pos.example'})
+        marker=staff.CURRENT.set(SimpleNamespace(id=5,allows=lambda permission:permission=='sell'))
+        self.addCleanup(staff.CURRENT.reset,marker)
+        row={'id':'a'*32,'status':'declined'}
+        with patch.object(main,'DEMO_MODE',False),patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)), \
+             patch.object(main.stripe_settings,'lock',return_value=nullcontext()), \
+             patch.object(main.stripe_settings,'read',return_value={'secret_key':'sk_test_12345678'}), \
+             patch.object(main,'get_rw',side_effect=lambda:sqlite3.connect(':memory:')), \
+             patch.object(main.stripe_gateway,'StripeTestGateway'), \
+             patch.object(main.stripe_test_attempts,'cancel',return_value=row) as cancel, \
+             patch.dict(main.os.environ,{'POS_STRIPE_UAT_SUBMIT':'1'}):
+            with patch.object(main,'json_object',new=AsyncMock(return_value={})):
+                self.assertEqual((await main.stripe_uat_cancel(request,'a'*32)).status_code,400)
+                cancel.assert_not_called()
+            with patch.object(main,'json_object',new=AsyncMock(return_value={'confirmation':'CANCEL TEST'})):
+                result=await main.stripe_uat_cancel(request,'a'*32)
+            self.assertEqual(json.loads(result.body)['status'],'declined')
+            self.assertEqual(cancel.call_args.args[-1],'5')

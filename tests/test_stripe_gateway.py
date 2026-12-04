@@ -38,6 +38,8 @@ class StripeGatewayTest(unittest.TestCase):
         for change in ({'livemode':True},{'amount':999},{'amount_received':999},
                        {'currency':'cad'},{'metadata':{}},{'status':'requires_action'}):
             self.assertEqual(verify_test_intent({**self.response,**change},**kw),'review')
+        self.assertEqual(verify_test_intent({**self.response,'status':'canceled','amount_received':0},**kw),'canceled')
+        self.assertEqual(verify_test_intent({**self.response,'status':'canceled','amount_received':1},**kw),'review')
 
     def test_mismatched_creation_never_exposes_client_secret(self):
         bad={**self.response,'status':'requires_payment_method','livemode':True,
@@ -53,3 +55,10 @@ class StripeGatewayTest(unittest.TestCase):
         with self.assertRaises(StripeUncertain) as err:self.gateway.retrieve_intent(self.intent)
         self.assertNotIn('sk_test',str(err.exception))
         self.assertNotIn('private response',str(err.exception))
+
+    def test_test_cancel_uses_stable_reference_and_discards_response(self):
+        self.gateway._request=Mock(return_value={'client_secret':'must not escape'})
+        self.assertIsNone(self.gateway.cancel_intent(self.intent,attempt_id=self.attempt))
+        self.gateway._request.assert_called_once_with('payment_intents/'+self.intent+'/cancel',
+            data={},idempotency_key='pos_cancel_'+self.attempt)
+        with self.assertRaises(ValueError):self.gateway.cancel_intent('../other',attempt_id=self.attempt)

@@ -4,6 +4,7 @@
   const key='pos-stripe-uat-reference';
   const doc=root.document, input=doc.querySelector('#test-order'),create=doc.querySelector('#create-test');
   const confirm=doc.querySelector('#confirm-test'),verify=doc.querySelector('#verify-test'),finish=doc.querySelector('#finish-test');
+  const cancel=doc.querySelector('#cancel-test');
   const status=doc.querySelector('#stripe-status'),reference=doc.querySelector('#test-reference');
   let stripe=null,card=null,clientSecret=null,ownAttempt=null,verifiedReference=null;
   function read(){
@@ -15,7 +16,7 @@
     return row;
   }
   function save(row){root.localStorage.setItem(key,JSON.stringify(row));}
-  function show(row){reference.textContent=row?'Checkout reference: '+row.reference:'';create.disabled=Boolean(row);verify.disabled=!row;}
+  function show(row){reference.textContent=row?'Checkout reference: '+row.reference:'';create.disabled=Boolean(row);verify.disabled=!row;cancel.disabled=!row;}
   async function locked(fn){
     if(!root.navigator?.locks?.request)throw new Error('This browser cannot safely coordinate payment tests.');
     return root.navigator.locks.request('pos-stripe-uat',{mode:'exclusive',ifAvailable:true},async lock=>{
@@ -74,11 +75,29 @@
         row.attempt=matches[0].id;save(row);
       }
       const result=await api('/api/settings/stripe/test/attempt/'+encodeURIComponent(row.attempt)+'/reconcile',{});
-      verifiedReference=result.status==='approved'?{reference:row.reference,attempt:row.attempt}:null;
+      verifiedReference=['approved','declined'].includes(result.status)?{reference:row.reference,attempt:row.attempt}:null;
       finish.disabled=!verifiedReference;
       status.textContent='Stripe test status: '+result.status+'. No POS order was saved.';
     });}catch(err){status.textContent=err.message||'The original test could not be verified.';}
     finally{verify.disabled=false;}
+  };
+  cancel.onclick=async()=>{
+    if(!root.confirm('Cancel this unresolved Stripe test payment?'))return;
+    cancel.disabled=true;confirm.disabled=true;
+    try{await locked(async()=>{
+      const row=read();if(!row)throw new Error('No saved test reference.');
+      if(!row.attempt){
+        const data=await api('/api/settings/stripe/test/attempts');
+        const matches=data.attempts.filter(item=>item.checkout_key===row.reference);
+        if(matches.length!==1)throw new Error('The test cannot be identified. Keep the reference and contact the administrator.');
+        row.attempt=matches[0].id;save(row);
+      }
+      const result=await api('/api/settings/stripe/test/attempt/'+encodeURIComponent(row.attempt)+'/cancel',{confirmation:'CANCEL TEST'});
+      verifiedReference=['approved','declined'].includes(result.status)?{reference:row.reference,attempt:row.attempt}:null;
+      finish.disabled=!verifiedReference;
+      status.textContent='Stripe test status: '+result.status+'. No POS order was saved.';
+    });}catch(err){status.textContent=err.message||'Cancellation was not verified. Keep the original reference.';}
+    finally{cancel.disabled=false;}
   };
   finish.onclick=async()=>{
     try{await locked(async()=>{
@@ -91,5 +110,5 @@
     });}catch(err){status.textContent=err.message;}
   };
   try{show(read());status.textContent=read()?'Check the existing test before starting another.':'Ready for a Stripe test.';}
-  catch(err){create.disabled=true;verify.disabled=true;status.textContent=err.message;}
+  catch(err){create.disabled=true;verify.disabled=true;cancel.disabled=true;status.textContent=err.message;}
 })(window);

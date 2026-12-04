@@ -88,6 +88,13 @@ class StripeTestGateway:
             raise ValueError('Invalid Stripe payment reference.')
         return self._request('payment_intents/'+intent_id)
 
+    def cancel_intent(self, intent_id, *, attempt_id):
+        if not isinstance(intent_id,str) or not re.fullmatch(r'pi_[A-Za-z0-9]{8,128}',intent_id):
+            raise ValueError('Invalid Stripe payment reference.')
+        if not isinstance(attempt_id,str) or not re.fullmatch(r'[a-f0-9]{32}',attempt_id):
+            raise ValueError('Invalid payment attempt.')
+        self._request('payment_intents/'+intent_id+'/cancel',data={},idempotency_key='pos_cancel_'+attempt_id)
+
 
 def verify_test_intent(response, *, intent_id, attempt_id, amount_cents):
     """Classify server-retrieved test evidence without retaining raw response."""
@@ -101,6 +108,6 @@ def verify_test_intent(response, *, intent_id, attempt_id, amount_cents):
         return 'review'
     if response.get('status')=='succeeded' and response.get('amount_received')==amount_cents:
         return 'approved'
-    if response.get('status')=='canceled':
+    if response.get('status')=='canceled' and type(response.get('amount_received')) is int and response['amount_received']==0:
         return 'canceled'
     return 'review'
