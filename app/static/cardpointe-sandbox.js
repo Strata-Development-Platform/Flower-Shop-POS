@@ -159,7 +159,6 @@
         }finally{busy=false;if(panel.isConnected)refresh().catch(()=>{});}
       };
       dialog.showModal();
-      if (suppliedOrder) validate.click();
       return new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));
     }
     if (api.checkout) return openTest(api.site, api.checkout, api.routes);

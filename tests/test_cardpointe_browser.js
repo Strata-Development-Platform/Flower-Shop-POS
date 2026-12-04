@@ -9,8 +9,8 @@ async function browserPage(t) {
   const browser = await chromium.launch({executablePath, headless:true, args:['--no-sandbox','--disable-dev-shm-usage']});
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.route('http://pos.test/**', route => route.fulfill({contentType:'text/html',body:'<!doctype html><title>Test</title><div id="mount"></div>'}));
-  await page.goto('http://pos.test/');
+  await page.route('https://pos.test/**', route => route.fulfill({contentType:'text/html',body:'<!doctype html><title>Test</title><div id="mount"></div>'}));
+  await page.goto('https://pos.test/');
   return page;
 }
 
@@ -133,7 +133,7 @@ test('storefront keeps the payment reference if the order confirmation is missin
   await page.locator('[data-pay]').click();
   await page.waitForFunction(()=>document.querySelector('[data-close]').textContent.includes('keep payment reference'));
   await page.locator('[data-close]').click();
-  const result=await page.evaluate(async()=>({outcome:await window.outcome,saved:JSON.parse(sessionStorage.getItem('flower-shop-payment-reference'))}));
+  const result=await page.evaluate(async()=>({outcome:await window.outcome,saved:JSON.parse(localStorage.getItem('flower-shop-payment-reference'))}));
   assert.match(result.outcome,/Payment not confirmed/);
   assert.equal(result.saved.submitted,true);
 });
@@ -157,6 +157,27 @@ test('sandbox receipt preview only displays validated test fields', options, asy
   const calls=await page.evaluate(()=>window.calls);
   assert.equal(calls.length,1);assert.match(calls[0].url,/receipt-preview$/);
   assert.deepEqual(calls[0].body,{});
+});
+
+test('sandbox checkout allows selecting hosted CVV before validating', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-sandbox.js'});
+  await page.evaluate(()=>{
+    window.mounts=[];window.preflights=[];
+    window.POSCardPointeTokenizer={mount:(node,site,done,failed,config)=>{
+      mounts.push({site,config});return ()=>{};
+    }};
+    const api={get:async()=>({site:'example-uat',submit_enabled:true,terminal_enabled:false}),
+      post:async(url,body)=>{preflights.push({url,body});return {amount_cents:1000};}};
+    window.flow=POSCardPointeSandbox.checkout({payment:{method:'credit_card'}},api,{});
+  });
+  await page.locator('[data-uat-cvv]').check();
+  assert.equal(await page.evaluate(()=>preflights.length),0);
+  await page.locator('[data-validate]').click();
+  await page.waitForFunction(()=>mounts.length===1);
+  assert.deepEqual(await page.evaluate(()=>mounts[0]),{site:'example-uat',config:{uatCvv:true}});
+  assert.equal(await page.locator('[data-uat-cvv]').isDisabled(),true);
+  await page.locator('[data-close]').click();
 });
 
 test('retention cleanup requires a reviewed count and explicit confirmation', options, async t => {
