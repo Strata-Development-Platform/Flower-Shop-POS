@@ -20,13 +20,21 @@
     return result;
   }
   function getPending(){
-    const data=JSON.parse(sessionStorage.getItem(storageKey)||"null");
-    if(data===null)return null;
-    if(!data||typeof data.request_key!=="string"||typeof data.secret!=="string")throw new Error("Original payment reference is unavailable.");
-    return data;
+    function read(storage){
+      const data=JSON.parse(storage.getItem(storageKey)||"null");
+      if(data===null)return null;
+      if(!data||typeof data.request_key!=="string"||typeof data.secret!=="string"||typeof data.submitted!=="boolean")
+        throw new Error("Original payment reference is unavailable.");
+      return data;
+    }
+    const shared=read(localStorage),legacy=read(sessionStorage);
+    if(shared&&legacy&&(shared.request_key!==legacy.request_key||shared.secret!==legacy.secret))
+      throw new Error("Multiple payment references require shop review.");
+    if(shared&&legacy)return {...shared,submitted:shared.submitted||legacy.submitted};
+    return shared||legacy;
   }
-  function save(data){sessionStorage.setItem(storageKey,JSON.stringify(data));}
-  function clear(){sessionStorage.removeItem(storageKey);}
+  function save(data){localStorage.setItem(storageKey,JSON.stringify(data));sessionStorage.removeItem(storageKey);}
+  function clear(){sessionStorage.removeItem(storageKey);localStorage.removeItem(storageKey);}
   async function context(){return call("context");}
   function money(cents){return (cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});}
   async function recover(){
@@ -36,6 +44,8 @@
     return await withPaymentLock(async()=>{
     const saved=getPending();
     if(!saved)return null;
+    // Preserve legacy tab-only references before starting an asynchronous inquiry.
+    save(saved);
     const evidence=await call("status",{request_key:saved.request_key,secret:saved.secret});
     if(evidence.status==="posted"){
       if(!evidence.confirmation || !evidence.reference)throw new Error("Payment confirmation is unavailable. Keep the original reference and contact the shop.");

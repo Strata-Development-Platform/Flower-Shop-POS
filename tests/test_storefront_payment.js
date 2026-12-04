@@ -17,9 +17,10 @@ function lockManager(){
 function fixture(status,submit){
   const saved={request_key:"a".repeat(32),secret:"b".repeat(43),submitted:true};
   const storage=new Map([[key,JSON.stringify(saved)]]),calls=[];
-  const sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  const legacy=new Map(),sessionStorage={getItem:k=>legacy.get(k)||null,setItem:(k,v)=>legacy.set(k,v),removeItem:k=>legacy.delete(k)};
   const window={navigator:{locks:lockManager()}};
-  vm.runInNewContext(source,{window,sessionStorage,fetch:async(url,options)=>{
+  vm.runInNewContext(source,{window,sessionStorage,localStorage,fetch:async(url,options)=>{
     calls.push({url,body:JSON.parse(options.body)});
     const data=url.endsWith("/status")?status:submit;
     return {ok:true,json:async()=>data};
@@ -51,11 +52,12 @@ test("uncertain payment recovery never submits another card token",async()=>{
 });
 test("simultaneous payment starts request only one quote and unlock after failure",async()=>{
   const storage=new Map(),calls=[];
-  const sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  const legacy=new Map(),sessionStorage={getItem:k=>legacy.get(k)||null,setItem:(k,v)=>legacy.set(k,v),removeItem:k=>legacy.delete(k)};
   let release;
   const waiting=new Promise(resolve=>{release=resolve;});
   const window={navigator:{locks:lockManager()}};
-  vm.runInNewContext(source,{window,sessionStorage,fetch:async(url)=>{
+  vm.runInNewContext(source,{window,sessionStorage,localStorage,fetch:async(url)=>{
     calls.push(url);await waiting;
     return {ok:false,status:429,json:async()=>({error:"Quote unavailable"})};
   }});
@@ -71,11 +73,12 @@ test("simultaneous payment starts request only one quote and unlock after failur
 test("payment recovery serializes other recovery and payment starts",async()=>{
   const saved={request_key:"a".repeat(32),secret:"b".repeat(43),submitted:false};
   const storage=new Map([[key,JSON.stringify(saved)]]),calls=[];
-  const sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  const legacy=new Map(),sessionStorage={getItem:k=>legacy.get(k)||null,setItem:(k,v)=>legacy.set(k,v),removeItem:k=>legacy.delete(k)};
   let release;
   const waiting=new Promise(resolve=>{release=resolve;});
   const window={navigator:{locks:lockManager()}};
-  vm.runInNewContext(source,{window,sessionStorage,fetch:async(url)=>{
+  vm.runInNewContext(source,{window,sessionStorage,localStorage,fetch:async(url)=>{
     calls.push(url);await waiting;
     return {ok:true,json:async()=>({status:"ready"})};
   }});
@@ -103,9 +106,10 @@ test("different tabs cannot start simultaneous payment actions",async()=>{
   const pending=new Promise(resolve=>{release=resolve;});
   function tab(){
     const storage=new Map();
-    const sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+    const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  const legacy=new Map(),sessionStorage={getItem:k=>legacy.get(k)||null,setItem:(k,v)=>legacy.set(k,v),removeItem:k=>legacy.delete(k)};
     const window={navigator:{locks}};
-    vm.runInNewContext(source,{window,sessionStorage,fetch:async url=>{
+    vm.runInNewContext(source,{window,sessionStorage,localStorage,fetch:async url=>{
       calls.push(url);await pending;
       return {ok:false,status:429,json:async()=>({error:"Quote unavailable"})};
     }});
@@ -123,9 +127,57 @@ test("different tabs cannot start simultaneous payment actions",async()=>{
 });
 test("missing browser lock support fails closed before creating a quote",async()=>{
   const storage=new Map(),calls=[];
-  const sessionStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+  const legacy=new Map(),sessionStorage={getItem:k=>legacy.get(k)||null,setItem:(k,v)=>legacy.set(k,v),removeItem:k=>legacy.delete(k)};
   const window={navigator:{}};
-  vm.runInNewContext(source,{window,sessionStorage,fetch:async url=>{calls.push(url);}});
+  vm.runInNewContext(source,{window,sessionStorage,localStorage,fetch:async url=>{calls.push(url);}});
   await assert.rejects(window.POSStorefrontPayment.pay({},{}),/browser that supports/);
   assert.equal(calls.length,0);
+});
+test("another tab recovers a shared unresolved payment without sending a card token",async()=>{
+  const shared=new Map([[key,JSON.stringify({request_key:"a".repeat(32),secret:"b".repeat(43),submitted:true})]]);
+  const localStorage={getItem:k=>shared.get(k)||null,setItem:(k,v)=>shared.set(k,v),removeItem:k=>shared.delete(k)};
+  const legacy=new Map(),sessionStorage={getItem:k=>legacy.get(k)||null,setItem:(k,v)=>legacy.set(k,v),removeItem:k=>legacy.delete(k)};
+  const calls=[],window={navigator:{locks:lockManager()}};
+  vm.runInNewContext(source,{window,localStorage,sessionStorage,fetch:async(url,options)=>{
+    calls.push({url,body:JSON.parse(options.body)});
+    return {ok:true,json:async()=>url.endsWith('/status')?{status:'uncertain'}:
+      {status:'posted',reference:'A'.repeat(12),confirmation:{order_number:'100-Web',amount_cents:1000}}};
+  }});
+  await assert.rejects(window.POSStorefrontPayment.pay({},{}),/Recover the original/);
+  const result=await window.POSStorefrontPayment.recover();
+  assert.equal(result.status,'posted');
+  assert.equal(calls[1].body.token,null);
+  assert.equal(calls[1].body.expiry,null);
+  assert.equal(shared.has(key),false);
+});
+test("legacy recovery migrates before inquiry and retains unresolved evidence",async()=>{
+  const shared=new Map(),legacy=new Map([[key,JSON.stringify({request_key:'a'.repeat(32),secret:'b'.repeat(43),submitted:true})]]);
+  const localStorage={getItem:k=>shared.get(k)||null,setItem:(k,v)=>shared.set(k,v),removeItem:k=>shared.delete(k)};
+  const sessionStorage={getItem:k=>legacy.get(k)||null,setItem:(k,v)=>legacy.set(k,v),removeItem:k=>legacy.delete(k)};
+  const window={navigator:{locks:lockManager()}};
+  vm.runInNewContext(source,{window,localStorage,sessionStorage,fetch:async()=>{
+    assert.equal(shared.has(key),true);assert.equal(legacy.has(key),false);throw Error('network down');
+  }});
+  await assert.rejects(window.POSStorefrontPayment.recover(),/network down/);
+  assert.equal(JSON.parse(shared.get(key)).submitted,true);
+});
+test("conflicting legacy and shared references fail closed",async()=>{
+  const localStorage={getItem:()=>JSON.stringify({request_key:'a'.repeat(32),secret:'b'.repeat(43),submitted:true})};
+  const sessionStorage={getItem:()=>JSON.stringify({request_key:'c'.repeat(32),secret:'d'.repeat(43),submitted:false})};
+  let calls=0;const window={navigator:{locks:lockManager()}};
+  vm.runInNewContext(source,{window,localStorage,sessionStorage,fetch:async()=>{calls++;}});
+  await assert.rejects(window.POSStorefrontPayment.recover(),/Multiple payment references/);
+  await assert.rejects(window.POSStorefrontPayment.pay({},{}),/Multiple payment references/);
+  assert.equal(calls,0);
+});
+test("unavailable shared storage blocks payment and preserves legacy reference",async()=>{
+  const legacy=new Map([[key,JSON.stringify({request_key:'a'.repeat(32),secret:'b'.repeat(43),submitted:true})]]);
+  const localStorage={getItem:()=>{throw Error('storage unavailable')}};
+  const sessionStorage={getItem:k=>legacy.get(k)||null,setItem:(k,v)=>legacy.set(k,v),removeItem:k=>legacy.delete(k)};
+  let calls=0;const window={navigator:{locks:lockManager()}};
+  vm.runInNewContext(source,{window,localStorage,sessionStorage,fetch:async()=>{calls++;}});
+  await assert.rejects(window.POSStorefrontPayment.recover(),/storage unavailable/);
+  await assert.rejects(window.POSStorefrontPayment.pay({},{}),/storage unavailable/);
+  assert.equal(legacy.has(key),true);assert.equal(calls,0);
 });
