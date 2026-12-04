@@ -109,8 +109,8 @@ def unique_slug(source, name, used, fallback):
     return result
 
 
-def photo(source):
-    name = clean_text(source, "photo", 40)
+def photo(source, field="photo"):
+    name = clean_text(source, field, 40)
     if name and not PHOTO.fullmatch(name):
         raise ValueError("Choose an uploaded website photo.")
     return name
@@ -143,6 +143,7 @@ def normalize(db, data):
     for key in ("website_url", "order_url", "instagram", "facebook", "pinterest"):
         shop[key] = https_url(source, key, website=(key == "website_url"))
     shop["photo"] = photo(source)
+    shop["logo"] = photo(source, "logo")
     result = {"shop": shop}
     for section, fields in ENTRY_FIELDS.items():
         result[section] = []
@@ -211,7 +212,10 @@ def normalize(db, data):
 
 
 def photo_names(data):
-    return {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"]) if entry.get("photo")}
+    names = {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"]) if entry.get("photo")}
+    if data["shop"].get("logo"):
+        names.add(data["shop"]["logo"])
+    return names
 
 
 def serialized(data):
@@ -541,3 +545,4 @@ async def public_page(pos, path):
         return await run_in_threadpool(file_response, pos, path)
     except ValueError:
         return Response("The website is temporarily unavailable.", 503, media_type="text/plain")
+

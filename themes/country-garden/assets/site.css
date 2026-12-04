@@ -15,3 +15,6 @@ body[data-storefront-design="country-garden"]{background:var(--paper);color:var(
 .premium-visit{padding:2rem;background:#e3e6cd}
 .premium-header{border-bottom:4px double var(--accent)}.premium-hero img{border:6px solid var(--paper)}.premium-card{border:3px double var(--rule)}
 @media(max-width:700px){.premium-hero{grid-template-columns:1fr}.premium-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr))}.premium-header{align-items:flex-start}}
+
+
+.theme-shop-logo{display:block;width:auto;max-width:180px;max-height:110px;object-fit:contain}

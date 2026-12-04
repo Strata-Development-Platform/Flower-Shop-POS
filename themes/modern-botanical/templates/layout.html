@@ -1,4 +1,5 @@
 <a class="skip" href="#content">Skip to content</a>
-<header class="premium-header"><a class="premium-brand" href="{{ urls.home }}">{{ shop.name }}</a><nav aria-label="Main navigation">{{ navigation_html }}</nav></header>
+<header class="premium-header"><a class="premium-brand" href="{{ urls.home }}">{% if shop.logo_url %}<img class="theme-shop-logo" src="{{ shop.logo_url }}" alt="{{ shop.name }}">{% else %}{{ shop.name }}{% endif %}</a><nav aria-label="Main navigation">{{ navigation_html }}</nav></header>
 <main id="content" class="premium-main">{{ content }}</main>
 <footer class="premium-footer"><div><strong>{{ shop.name }}</strong><p>{{ shop.phone }}</p><p>{{ shop.email }}</p></div><nav aria-label="Policies and social links">{{ footer_links }}</nav></footer>
+

@@ -347,7 +347,8 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
         if preview:
             urls.pop("checkout")
         context = {
-            "shop": {**shop, "photo_url": relative(path, "/assets/" + shop["photo"]) if ASSET.fullmatch(shop.get("photo", "")) else ""},
+            "shop": {**shop, "photo_url": relative(path, "/assets/" + shop["photo"]) if ASSET.fullmatch(shop.get("photo", "")) else "",
+                     "logo_url": relative(path, "/assets/" + shop["logo"]) if ASSET.fullmatch(shop.get("logo", "")) else ""},
             "section": section, "preview": preview, "title": title, "description": description,
             "urls": urls, "navigation": [{"url": relative(path, target), "label": label} for target, label in nav],
             "products": public_products,
@@ -398,3 +399,4 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
 <main id="content">{body}</main>
 <footer><div><strong>{esc(shop["name"])}</strong> {phone(shop["phone"])} {email(shop["email"])}</div>
 <nav aria-label="Policies and social links">{" ".join(notices)}</nav></footer></body></html>""", "text/html"
+
