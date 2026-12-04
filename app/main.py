@@ -182,6 +182,7 @@ CHECKOUT_SETTINGS = {
 }
 SETTING_DEFAULTS = {**login_themes.SETTINGS, **CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ticket.SETTINGS,
                     **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS,
+                    "payment_settings_provider": ("cardpointe", "Payment provider settings view", "text"),
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
                     fsn.SETTING: ("0", "Enable Flower Shop Network", "bool"),
                     fsn.ALERT_ENABLED_SETTING: ("1", "Enable new wire-order alert sound for all users", "bool"),
@@ -3630,6 +3631,8 @@ async def api_settings_set(request: Request):
         return redir
     body = await json_object(request, STANDARD_JSON_LIMIT)
     try:
+        if "payment_settings_provider" in body and body["payment_settings_provider"] not in ("cardpointe", "stripe", "external"):
+            raise ValueError("Choose an available payment provider settings view.")
         for key in ("tax_delivery", "credit_card_fee_enabled", "tax_credit_card_fee", "receipt_cut", "smtp_enabled", "delivery_distance_enabled",
                     fsn.SETTING, fsn.ALERT_ENABLED_SETTING, wire_out.LIVE_SETTING):
             if key in body:
