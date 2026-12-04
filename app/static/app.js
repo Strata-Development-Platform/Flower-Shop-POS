@@ -5626,6 +5626,8 @@ async function bindStripeTestSettings(panel) {
   const test=form.querySelector('[data-test]');
   const attemptsPanel=panel.querySelector('[data-stripe-attempts]');
   const sandboxLink=panel.querySelector('[data-stripe-uat-link]');
+  const readersPanel=panel.querySelector('[data-stripe-readers]');
+  let readersLoaded=false;
   async function refreshAttempts(){
     const list=attemptsPanel.querySelector('[data-attempt-list]'),note=attemptsPanel.querySelector('[role="status"]');
     const data=await jget('/api/settings/stripe/test/attempts');
@@ -5659,6 +5661,8 @@ async function bindStripeTestSettings(panel) {
     form.elements.secret_key.value='';
     test.disabled=!config.configured;
     sandboxLink.hidden=!(config.uat_enabled&&config.configured);
+    readersPanel.hidden=!(config.terminal_enabled&&config.configured);
+    if(!readersPanel.hidden&&!readersLoaded){readersLoaded=true;bindStripeTestReaders(readersPanel);}
     attemptsPanel.hidden=!config.uat_enabled;
     if(config.uat_enabled)await refreshAttempts();
     status.textContent=config.configured?'Test keys saved. Live payments are unavailable.':'No Stripe test keys saved.';
@@ -5681,6 +5685,54 @@ async function bindStripeTestSettings(panel) {
     finally{test.disabled=false;}
   };
   try{await refresh()}catch(err){status.textContent=err.message||'Could not load Stripe test settings.';}
+}
+
+async function bindStripeTestReaders(panel) {
+  const endpoint='/api/settings/stripe/test/readers',status=panel.querySelector('[role="status"]');
+  const list=panel.querySelector('[data-reader-list]'),discover=panel.querySelector('[data-discover]'),save=panel.querySelector('[data-save-readers]');
+  let config,account='',available=[];
+  function render(){
+    list.replaceChildren();
+    for(const register of config.registers){
+      const label=document.createElement('label'),select=document.createElement('select');
+      label.textContent=register.name+' · Location '+register.location_id+' ';
+      select.dataset.register=String(register.id);
+      function option(value,text){const item=document.createElement('option');item.value=value;item.textContent=text;select.append(item);}
+      option('','Not assigned');
+      const saved=config.assignments[String(register.id)];
+      if(saved&&!available.some(reader=>reader.id===saved&&reader.supported))option(saved,'Previously assigned — discover or change');
+      for(const reader of available.filter(reader=>reader.supported))option(reader.id,reader.label+' · '+reader.type+' · '+reader.status);
+      select.value=saved||'';label.append(select);list.append(label);
+    }
+  }
+  try{config=await jget(endpoint);render();status.textContent='Discover Stripe test readers before saving assignments.';}
+  catch(err){status.textContent=err.message||'Could not load test reader settings.';return;}
+  discover.onclick=async()=>{
+    discover.disabled=save.disabled=true;
+    try{
+      const result=await jpost(endpoint+'/discover',{});
+      account=result.account_id;available=result.readers;render();save.disabled=false;
+      status.textContent=result.has_more?'Showing the first 100 readers. Only shown compatible readers can be assigned.':'Select a compatible test reader for each register.';
+    }catch(err){status.textContent=err.message||'Could not discover test readers.';}
+    finally{discover.disabled=false;}
+  };
+  save.onclick=async()=>{
+    const assignments={};
+    for(const select of list.querySelectorAll('select')){
+      if(select.value){
+        if(!available.some(reader=>reader.id===select.value&&reader.supported)){
+          status.textContent='Change or remove an unavailable reader before saving.';return;
+        }
+        assignments[select.dataset.register]=select.value;
+      }
+    }
+    save.disabled=discover.disabled=true;
+    try{
+      await jpost(endpoint,{account_id:account,registers:assignments},'PUT');
+      config=await jget(endpoint);render();status.textContent='Stripe test reader assignments saved. No payment was sent.';
+    }catch(err){status.textContent=err.message||'Could not save test reader assignments.';}
+    finally{save.disabled=discover.disabled=false;}
+  };
 }
 
 async function bindPaymentTypeSettings(panel) {
@@ -5917,7 +5969,7 @@ async function renderSettings() {
       <label>Provider settings <select data-payment-provider>${settingOptions([["cardpointe", "CardPointe / Fiserv"], ["stripe", "Stripe"], ["external", "External terminal"]], byKey.payment_settings_provider?.value || "cardpointe")}</select></label>
       <p class="sub">Choose which settings to display. This selection does not activate a processor or change how payments are routed.</p><p role="status" data-provider-status></p>
       <div data-provider-panel="cardpointe" hidden><h3>CardPointe / Fiserv</h3><p class="sub">Credit cards remain offline. Gateway activation is not available yet.</p><div data-cardpointe-config></div><p role="status">Loading configuration…</p></div>
-      <div data-provider-panel="stripe" hidden><h3>Stripe</h3><p>Test configuration only. Stripe checkout and live processing are not yet available.</p><form autocomplete="off"><label>Test publishable key <input name="publishable_key" required></label><label>Test secret or restricted key <input name="secret_key" type="password" autocomplete="new-password" required></label><button>Save test keys</button><button type="button" data-test disabled>Test saved secret key</button></form><p role="status">Loading Stripe test settings…</p><p><a href="/stripe-uat" data-stripe-uat-link hidden>Open Stripe sandbox payment</a></p><section data-stripe-attempts hidden><h4>Stripe test attempts</h4><button type="button" data-refresh-attempts>Refresh attempts</button><div data-attempt-list></div><p role="status"></p></section></div>
+      <div data-provider-panel="stripe" hidden><h3>Stripe</h3><p>Test configuration only. Stripe checkout and live processing are not yet available.</p><form autocomplete="off"><label>Test publishable key <input name="publishable_key" required></label><label>Test secret or restricted key <input name="secret_key" type="password" autocomplete="new-password" required></label><button>Save test keys</button><button type="button" data-test disabled>Test saved secret key</button></form><p role="status">Loading Stripe test settings…</p><p><a href="/stripe-uat" data-stripe-uat-link hidden>Open Stripe sandbox payment</a></p><section data-stripe-readers hidden><h4>Stripe test readers</h4><p>Discovery supports compatible server-driven test readers. Reader payments are not enabled.</p><button type="button" data-discover>Discover test readers</button><div data-reader-list></div><button type="button" data-save-readers disabled>Save test reader assignments</button><p role="status"></p></section><section data-stripe-attempts hidden><h4>Stripe test attempts</h4><button type="button" data-refresh-attempts>Refresh attempts</button><div data-attempt-list></div><p role="status"></p></section></div>
       <div data-provider-panel="external" hidden><h3>External terminal</h3><p>Process cards on your separate terminal and record the payment in the POS.</p></div>
     </section></div>
     <div id="settings-printing" data-settings-panel="printing" hidden>

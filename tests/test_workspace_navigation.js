@@ -78,6 +78,30 @@ test("Stripe test attempts show only operator references and allow review withou
   assert.match(note.textContent,/No order was saved/);
 });
 
+test("Stripe test reader discovery only saves selected compatible assignments", async () => {
+  const {context}=loadApp();
+  const note={textContent:""},discover={},save={disabled:true},labels=[];
+  const list={replaceChildren(){labels.length=0},append(node){labels.push(node)},
+    querySelectorAll(){return labels.map(label=>label.children[0])}};
+  const panel={querySelector:s=>s==='[role="status"]'?note:s==='[data-reader-list]'?list:s==='[data-discover]'?discover:save};
+  context.document.createElement=()=>({dataset:{},children:[],append(node){this.children.push(node)}});
+  const config={registers:[{id:1,name:'Front',location_id:2}],assignments:{}};
+  context.jget=async()=>config;
+  let saved;
+  context.jpost=async(url,body,method)=>url.endsWith('/discover')?
+    {account_id:'acct_12345678',has_more:false,readers:[{id:'tmr_12345678',label:'Counter',type:'simulated_wisepos_e',status:'online',supported:true}]}:
+    (saved={url,body,method},{ok:true});
+  await context.bindStripeTestReaders(panel);
+  assert.equal(save.disabled,true);
+  await discover.onclick();
+  labels[0].children[0].value='tmr_12345678';
+  await save.onclick();
+  assert.equal(saved.method,'PUT');
+  assert.equal(saved.body.account_id,'acct_12345678');
+  assert.equal(saved.body.registers['1'],'tmr_12345678');
+  assert.match(note.textContent,/No payment was sent/);
+});
+
 test("overpayment prompts require a deliberate choice and bind the exact store-credit amount", () => {
   const {context} = loadApp();
   let prompt, allow = false;

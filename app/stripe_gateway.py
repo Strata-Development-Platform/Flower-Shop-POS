@@ -83,6 +83,29 @@ class StripeTestGateway:
             raise StripeUncertain('Stripe test account could not be verified.')
         return account
 
+    def list_readers(self):
+        """Return non-sensitive, test-mode readers; never initiate a reader action."""
+        result=self._request('terminal/readers?limit=100')
+        if result.get('object')!='list' or type(result.get('has_more')) is not bool or not isinstance(result.get('data'),list):
+            raise StripeUncertain('Stripe test readers could not be verified.')
+        supported={'bbpos_wisepos_e','stripe_s700','stripe_s710',
+                   'simulated_wisepos_e','simulated_stripe_s700','simulated_stripe_s710'}
+        readers=[]
+        for item in result['data']:
+            if (not isinstance(item,dict) or item.get('object')!='terminal.reader' or item.get('livemode') is not False
+                    or not isinstance(item.get('id'),str) or not re.fullmatch(r'tmr_[A-Za-z0-9]{8,128}',item['id'])
+                    or not isinstance(item.get('device_type'),str)):
+                raise StripeUncertain('Stripe returned an unverified reader.')
+            label=item.get('label')
+            if not isinstance(label,str) or not label.isprintable() or len(label)>100:
+                label='Stripe test reader'
+            readers.append({'id':item['id'],'label':label,'type':item['device_type'],
+                'status':item.get('status') if item.get('status') in ('online','offline') else 'unknown',
+                'supported':item['device_type'] in supported})
+        if len({reader['id'] for reader in readers})!=len(readers):
+            raise StripeUncertain('Stripe returned duplicate readers.')
+        return {'readers':readers,'has_more':result['has_more']}
+
     def retrieve_intent(self, intent_id):
         if not isinstance(intent_id,str) or not re.fullmatch(r'pi_[A-Za-z0-9]{8,128}',intent_id):
             raise ValueError('Invalid Stripe payment reference.')

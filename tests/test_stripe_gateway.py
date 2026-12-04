@@ -62,3 +62,17 @@ class StripeGatewayTest(unittest.TestCase):
         self.gateway._request.assert_called_once_with('payment_intents/'+self.intent+'/cancel',
             data={},idempotency_key='pos_cancel_'+self.attempt)
         with self.assertRaises(ValueError):self.gateway.cancel_intent('../other',attempt_id=self.attempt)
+
+    def test_reader_discovery_is_test_only_and_redacts_device_details(self):
+        reader={'id':'tmr_12345678','object':'terminal.reader','livemode':False,
+                'label':'Counter','device_type':'simulated_wisepos_e','status':'online',
+                'serial_number':'private-serial','ip_address':'192.0.2.1'}
+        self.gateway._request=Mock(return_value={'object':'list','has_more':True,'data':[reader]})
+        result=self.gateway.list_readers()
+        self.assertTrue(result['has_more'])
+        self.assertEqual(result['readers'][0]['label'],'Counter')
+        self.assertTrue(result['readers'][0]['supported'])
+        self.assertNotIn('private-serial',str(result))
+        self.assertNotIn('192.0.2.1',str(result))
+        self.gateway._request.return_value={'object':'list','has_more':False,'data':[{**reader,'livemode':True}]}
+        with self.assertRaises(StripeUncertain):self.gateway.list_readers()

@@ -40,7 +40,7 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
-    from . import stripe_settings, stripe_gateway, stripe_test_attempts
+    from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -90,7 +90,7 @@ else:
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
     import cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     import cardpointe
-    import stripe_settings, stripe_gateway, stripe_test_attempts
+    import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config
     import print_contacts
     import proposal_contracts
     import proposal_images
@@ -3779,6 +3779,10 @@ def stripe_test_path():
     return SECRET_FILE.with_name('stripe-test-config')
 
 
+def stripe_test_readers_path():
+    return SECRET_FILE.with_name('stripe-test-readers')
+
+
 @app.get('/api/settings/stripe/test')
 async def stripe_test_settings_get(request: Request):
     if denied := await cardpointe_admin_guard(request):
@@ -3790,7 +3794,9 @@ async def stripe_test_settings_get(request: Request):
     return JSONResponse({'configured':data is not None,'publishable_key':data['publishable_key'] if data else '',
                          'live_enabled':False,
                          'uat_enabled':request.url.scheme=='https' and os.environ.get('POS_STRIPE_UAT_SUBMIT')=='1'
-                             and staff.CURRENT.get().allows('sell')},headers={'Cache-Control':'no-store'})
+                             and staff.CURRENT.get().allows('sell'),
+                         'terminal_enabled':request.url.scheme=='https' and os.environ.get('POS_STRIPE_UAT_TERMINAL')=='1'},
+                        headers={'Cache-Control':'no-store'})
 
 
 @app.put('/api/settings/stripe/test')
@@ -3962,6 +3968,73 @@ async def stripe_uat_cancel(request: Request,attempt_id: str):
             return JSONResponse({'error':'Cancellation was not verified. Check the original test before another action.'},409,
                                 headers={'Cache-Control':'no-store'})
     return await run_in_threadpool(cancel)
+
+
+async def stripe_terminal_guard(request,*,mutation=False):
+    if denied := await cardpointe_admin_guard(request):return denied
+    if request.url.scheme!='https' or os.environ.get('POS_STRIPE_UAT_TERMINAL')!='1':
+        return JSONResponse({'error':'Stripe test reader settings are disabled.'},403)
+    if mutation and request.headers.get('origin')!=str(request.base_url).rstrip('/'):
+        return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
+
+
+@app.get('/api/settings/stripe/test/readers')
+async def stripe_test_readers_get(request: Request):
+    if denied := await stripe_terminal_guard(request):return denied
+    try:
+        config=stripe_terminal_config.read(stripe_test_readers_path())
+        with closing(get_db()) as db:
+            registers=[dict(row) for row in db.execute('SELECT id,name,location_id FROM registers WHERE active ORDER BY location_id,name')]
+        return JSONResponse({'account_id':config['account_id'] if config else '',
+            'assignments':config['registers'] if config else {},'registers':registers,'payment_enabled':False},
+            headers={'Cache-Control':'no-store'})
+    except (OSError,ValueError,sqlite3.Error):
+        return JSONResponse({'error':'Could not read Stripe test reader settings.'},500)
+
+
+def stripe_reader_discovery():
+    config=stripe_settings.read(stripe_test_path())
+    if not config:raise ValueError('Save Stripe test keys first.')
+    gateway=stripe_gateway.StripeTestGateway(config['secret_key'])
+    account=gateway.account_id()
+    return account,gateway.list_readers()
+
+
+@app.post('/api/settings/stripe/test/readers/discover')
+async def stripe_test_readers_discover(request: Request):
+    if denied := await stripe_terminal_guard(request,mutation=True):return denied
+    def discover():
+        try:
+            with stripe_settings.lock(stripe_test_path()):account,result=stripe_reader_discovery()
+            return JSONResponse({'account_id':account,**result},headers={'Cache-Control':'no-store'})
+        except (ValueError,OSError,stripe_gateway.StripeUncertain):
+            return JSONResponse({'error':'Could not verify Stripe test readers.'},409)
+    return await run_in_threadpool(discover)
+
+
+@app.put('/api/settings/stripe/test/readers')
+async def stripe_test_readers_save(request: Request):
+    if denied := await stripe_terminal_guard(request,mutation=True):return denied
+    body=await json_object(request,65536)
+    def save():
+        try:
+            choice=stripe_terminal_config.validate(body)
+            with stripe_settings.lock(stripe_test_path()):
+                account,found=stripe_reader_discovery()
+                if account!=choice['account_id']:raise ValueError('The Stripe test account changed.')
+                available={reader['id'] for reader in found['readers'] if reader['supported']}
+                if not set(choice['registers'].values()).issubset(available):
+                    raise ValueError('Choose a discovered compatible test reader.')
+                with closing(get_db()) as db:
+                    active={str(row[0]) for row in db.execute('SELECT id FROM registers WHERE active')}
+                if not set(choice['registers']).issubset(active):raise ValueError('Choose an active POS register.')
+                stripe_terminal_config.save(stripe_test_readers_path(),choice)
+            return {'ok':True,'payment_enabled':False}
+        except ValueError as exc:
+            return JSONResponse({'error':str(exc)},400)
+        except (OSError,sqlite3.Error,stripe_gateway.StripeUncertain):
+            return JSONResponse({'error':'Could not verify or save Stripe test readers.'},409)
+    return await run_in_threadpool(save)
 
 
 @app.get("/api/settings/cardpointe")
