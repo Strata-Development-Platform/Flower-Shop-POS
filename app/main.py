@@ -40,6 +40,7 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
+    from . import stripe_settings, stripe_gateway
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -89,6 +90,7 @@ else:
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
     import cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     import cardpointe
+    import stripe_settings, stripe_gateway
     import print_contacts
     import proposal_contracts
     import proposal_images
@@ -3771,6 +3773,57 @@ async def cardpointe_admin_guard(request):
         return JSONResponse({"error": "Administrator access required."}, 403)
     if DEMO_MODE:
         return JSONResponse({"error": "Payment gateway configuration is disabled in demo mode."}, 403)
+
+
+def stripe_test_path():
+    return SECRET_FILE.with_name('stripe-test-config')
+
+
+@app.get('/api/settings/stripe/test')
+async def stripe_test_settings_get(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    try:
+        data=stripe_settings.read(stripe_test_path())
+    except (ValueError,OSError):
+        return JSONResponse({'error':'Could not read Stripe test settings.'},500)
+    return JSONResponse({'configured':data is not None,'publishable_key':data['publishable_key'] if data else '',
+                         'live_enabled':False},headers={'Cache-Control':'no-store'})
+
+
+@app.put('/api/settings/stripe/test')
+async def stripe_test_settings_save(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme!='https' or request.headers.get('origin')!=str(request.base_url).rstrip('/'):
+        return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
+    body=await json_object(request,4096)
+    try:
+        stripe_settings.save(stripe_test_path(),body)
+    except ValueError as exc:
+        return JSONResponse({'error':str(exc)},400)
+    except OSError:
+        return JSONResponse({'error':'Could not save Stripe test settings.'},500)
+    return JSONResponse({'ok':True,'live_enabled':False},headers={'Cache-Control':'no-store'})
+
+
+@app.post('/api/settings/stripe/test/connection')
+async def stripe_test_settings_connection(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme!='https' or request.headers.get('origin')!=str(request.base_url).rstrip('/'):
+        return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
+    def check():
+        try:
+            data=stripe_settings.read(stripe_test_path())
+            if not data:raise ValueError('Save Stripe test keys first.')
+            stripe_gateway.StripeTestGateway(data['secret_key']).test_connection()
+            return JSONResponse({'ok':True,'charged':False},headers={'Cache-Control':'no-store'})
+        except ValueError as exc:
+            return JSONResponse({'error':str(exc)},400)
+        except (OSError,stripe_gateway.StripeUncertain):
+            return JSONResponse({'error':'Could not verify Stripe test credentials.'},502)
+    return await run_in_threadpool(check)
 
 
 @app.get("/api/settings/cardpointe")

@@ -1,0 +1,55 @@
+import io
+import json
+import unittest
+from unittest.mock import Mock
+from urllib.error import URLError
+
+from app.stripe_gateway import StripeTestGateway, StripeUncertain, verify_test_intent
+
+
+class StripeGatewayTest(unittest.TestCase):
+    def setUp(self):
+        self.gateway=StripeTestGateway('sk_test_12345678')
+        self.attempt='a'*32
+        self.intent='pi_1234567890'
+        self.response={'object':'payment_intent','id':self.intent,'livemode':False,
+            'amount':1000,'amount_received':1000,'currency':'usd',
+            'metadata':{'pos_attempt':self.attempt},'status':'succeeded'}
+
+    def test_rejects_live_key_and_uses_idempotent_test_intent(self):
+        with self.assertRaises(ValueError):StripeTestGateway('sk_live_12345678')
+        created={**self.response,'status':'requires_payment_method','amount_received':0,
+                 'client_secret':self.intent+'_secret_12345678','unexpected_sensitive':'do not expose'}
+        response=io.BytesIO(json.dumps(created).encode())
+        self.gateway._opener=Mock()
+        self.gateway._opener.open.return_value.__enter__=Mock(return_value=response)
+        self.gateway._opener.open.return_value.__exit__=Mock(return_value=False)
+        result=self.gateway.create_intent(amount_cents=1000,attempt_id=self.attempt)
+        self.assertEqual(set(result),{'id','client_secret'})
+        request=self.gateway._opener.open.call_args.args[0]
+        self.assertEqual(request.full_url,'https://api.stripe.com/v1/payment_intents')
+        self.assertEqual(request.get_header('Idempotency-key'),'pos_test_'+self.attempt)
+        self.assertIn(b'payment_method_types%5B%5D=card',request.data)
+        self.assertNotIn(b'confirm=true',request.data)
+
+    def test_unverified_evidence_never_approves(self):
+        kw={'intent_id':self.intent,'attempt_id':self.attempt,'amount_cents':1000}
+        self.assertEqual(verify_test_intent(self.response,**kw),'approved')
+        for change in ({'livemode':True},{'amount':999},{'amount_received':999},
+                       {'currency':'cad'},{'metadata':{}},{'status':'requires_action'}):
+            self.assertEqual(verify_test_intent({**self.response,**change},**kw),'review')
+
+    def test_mismatched_creation_never_exposes_client_secret(self):
+        bad={**self.response,'status':'requires_payment_method','livemode':True,
+             'client_secret':self.intent+'_secret_12345678'}
+        self.gateway._request=Mock(return_value=bad)
+        with self.assertRaises(StripeUncertain) as error:
+            self.gateway.create_intent(amount_cents=1000,attempt_id=self.attempt)
+        self.assertNotIn(bad['client_secret'],str(error.exception))
+
+    def test_transport_error_does_not_expose_credentials(self):
+        self.gateway._opener=Mock()
+        self.gateway._opener.open.side_effect=URLError('private response')
+        with self.assertRaises(StripeUncertain) as err:self.gateway.retrieve_intent(self.intent)
+        self.assertNotIn('sk_test',str(err.exception))
+        self.assertNotIn('private response',str(err.exception))

@@ -19,6 +19,7 @@ test("payment provider settings display only the saved selection and recover fro
   },querySelectorAll:()=>views};
   let loaded=0,writes=[];
   context.bindCardPointeSettings=()=>{loaded++};
+  context.bindStripeTestSettings=()=>{};
   context.jpost=async(url,body)=>{writes.push({url,body});return {ok:true}};
   context.bindPaymentProcessingSettings(panel);
   assert.deepEqual(views.map(view=>view.hidden),[false,true,true]);
@@ -32,6 +33,27 @@ test("payment provider settings display only the saved selection and recover fro
   assert.equal(select.value,"cardpointe");
   assert.deepEqual(views.map(view=>view.hidden),[true,false,true]);
   assert.equal(status.textContent,"Save failed");
+});
+
+test("Stripe settings save test keys without showing the saved secret", async () => {
+  const {context}=loadApp();
+  const fields={publishable_key:{value:""},secret_key:{value:""}};
+  const submit={disabled:false},testButton={disabled:true};
+  const form={elements:fields,querySelector:()=>testButton,querySelectorAll:()=>[submit,testButton]};
+  const status={textContent:""},panel={querySelector:s=>s==="form"?form:status};
+  const writes=[];
+  context.jget=async()=>({configured:true,publishable_key:"pk_test_12345678",live_enabled:false});
+  context.jpost=async(url,body,method)=>{writes.push({url,body,method});return {ok:true}};
+  context.FormData=function(){return Object.entries(fields).map(([key,field])=>[key,field.value]);};
+  await context.bindStripeTestSettings(panel);
+  assert.equal(fields.publishable_key.value,"pk_test_12345678");
+  assert.equal(fields.secret_key.value,"");
+  fields.secret_key.value="sk_test_12345678";
+  await form.onsubmit({preventDefault(){}});
+  assert.equal(writes[0].body.secret_key,"sk_test_12345678");
+  assert.equal(fields.secret_key.value,"");
+  assert.doesNotMatch(status.textContent,/sk_test/);
+  assert.equal(testButton.disabled,false);
 });
 
 test("overpayment prompts require a deliberate choice and bind the exact store-credit amount", () => {

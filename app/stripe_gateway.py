@@ -1,0 +1,99 @@
+"""Stripe test-mode PaymentIntent transport. Not connected to checkout or live payments.
+
+Callers must persist a reservation before creation, retain the PaymentIntent ID,
+and reconcile uncertain outcomes. Never log or persist returned client secrets.
+"""
+import json
+import re
+from urllib.error import URLError
+from urllib.parse import urlencode
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+
+class StripeUncertain(RuntimeError):
+    """Stripe may have received a request; resolve the original reference."""
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class StripeTestGateway:
+    """Explicitly test-only transport; does not expose PAN or confirm payments."""
+    def __init__(self, secret_key, *, timeout=30):
+        if not isinstance(secret_key,str) or not re.fullmatch(r'(?:sk|rk)_test_[A-Za-z0-9]{8,200}',secret_key):
+            raise ValueError('A Stripe test secret key is required.')
+        self._secret=secret_key
+        self._opener=build_opener(_NoRedirect())
+        self.timeout=timeout
+
+    def _request(self, path, *, data=None, idempotency_key=None):
+        headers={'Authorization':'Bearer '+self._secret,'Accept':'application/json',
+                 'Stripe-Version':'2026-11-18.endive'}
+        if idempotency_key is not None:
+            if not re.fullmatch(r'[A-Za-z0-9_-]{16,80}',idempotency_key):
+                raise ValueError('Invalid request reference.')
+            headers['Idempotency-Key']=idempotency_key
+        body=None if data is None else urlencode(data).encode('ascii')
+        if body is not None:
+            headers['Content-Type']='application/x-www-form-urlencoded'
+        req=Request('https://api.stripe.com/v1/'+path,data=body,headers=headers,method='GET' if body is None else 'POST')
+        try:
+            with self._opener.open(req,timeout=self.timeout) as response:
+                raw=response.read(1048577)
+            if len(raw)>1048576:
+                raise ValueError('Oversized response.')
+            result=json.loads(raw)
+            if not isinstance(result,dict):
+                raise ValueError('Unexpected response.')
+            return result
+        except (URLError,OSError,ValueError):
+            raise StripeUncertain('Stripe response could not be verified.') from None
+
+    def create_intent(self, *, amount_cents, attempt_id):
+        if type(amount_cents) is not int or not 50<=amount_cents<=99999999:
+            raise ValueError('Invalid test payment amount.')
+        if not isinstance(attempt_id,str) or not re.fullmatch(r'[a-f0-9]{32}',attempt_id):
+            raise ValueError('Invalid payment attempt.')
+        result=self._request('payment_intents',data={'amount':str(amount_cents),'currency':'usd',
+            'payment_method_types[]':'card','metadata[pos_attempt]':attempt_id},
+            idempotency_key='pos_test_'+attempt_id)
+        intent=result.get('id')
+        secret=result.get('client_secret')
+        if (not isinstance(intent,str) or not re.fullmatch(r'pi_[A-Za-z0-9]{8,128}',intent)
+                or not isinstance(secret,str) or not re.fullmatch(re.escape(intent)+r'_secret_[A-Za-z0-9]{8,200}',secret)
+                or result.get('object')!='payment_intent' or result.get('livemode') is not False
+                or type(result.get('amount')) is not int or result['amount']!=amount_cents
+                or result.get('currency')!='usd' or result.get('status')!='requires_payment_method'
+                or not isinstance(result.get('metadata'),dict) or result['metadata'].get('pos_attempt')!=attempt_id):
+            raise StripeUncertain('Stripe test payment creation could not be verified.')
+        return {'id':intent,'client_secret':secret}
+
+    def test_connection(self):
+        result=self._request('balance')
+        if result.get('object')!='balance' or result.get('livemode') is not False:
+            raise StripeUncertain('Stripe test connection could not be verified.')
+        return True
+
+    def retrieve_intent(self, intent_id):
+        if not isinstance(intent_id,str) or not re.fullmatch(r'pi_[A-Za-z0-9]{8,128}',intent_id):
+            raise ValueError('Invalid Stripe payment reference.')
+        return self._request('payment_intents/'+intent_id)
+
+
+def verify_test_intent(response, *, intent_id, attempt_id, amount_cents):
+    """Classify server-retrieved test evidence without retaining raw response."""
+    if not isinstance(response,dict) or response.get('object')!='payment_intent':
+        return 'review'
+    metadata=response.get('metadata')
+    if (response.get('id')!=intent_id or response.get('livemode') is not False
+            or type(response.get('amount')) is not int or response['amount']!=amount_cents
+            or response.get('currency')!='usd' or not isinstance(metadata,dict)
+            or metadata.get('pos_attempt')!=attempt_id):
+        return 'review'
+    if response.get('status')=='succeeded' and response.get('amount_received')==amount_cents:
+        return 'approved'
+    if response.get('status')=='canceled':
+        return 'canceled'
+    return 'review'
