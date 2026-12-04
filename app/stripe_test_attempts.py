@@ -1,0 +1,45 @@
+"""Durable Stripe test-intent reservations. No routes or ledger posting.
+
+An unknown creation response is never automatically resent. The client secret
+is returned once to a trusted caller and is never saved in the database.
+"""
+from . import gateway_attempts as attempts
+from .stripe_gateway import StripeUncertain, verify_test_intent
+
+
+def create(db,gateway,*,checkout_key,actor,context_hash,amount_cents):
+    merchant=gateway.account_id()
+    row=attempts.prepare(db,checkout_key=checkout_key,provider='stripe',merchant=merchant,
+        environment='uat',amount_cents=amount_cents,actor=actor,context_hash=context_hash)
+    if not attempts.claim(db,row['id']):
+        return {'attempt':attempts.get(db,row['id']),'client_secret':None}
+    try:
+        result=gateway.create_intent(amount_cents=amount_cents,attempt_id=row['id'])
+    except StripeUncertain:
+        return {'attempt':attempts.record(db,row['id'],status='uncertain'),'client_secret':None}
+    row=attempts.record(db,row['id'],status='review',retrieval_ref=result['id'])
+    return {'attempt':row,'client_secret':result['client_secret']}
+
+
+def reconcile(db,gateway,attempt_id):
+    row=attempts.get(db,attempt_id)
+    if row['provider']!='stripe' or row['environment']!='uat' or row['status'] not in ('review','uncertain'):
+        raise ValueError('Only unresolved Stripe test payments can be reconciled.')
+    if gateway.account_id()!=row['merchant']:
+        raise ValueError('Stripe account does not match the original payment.')
+    if not row['retrieval_ref']:
+        return row
+    try:
+        response=gateway.retrieve_intent(row['retrieval_ref'])
+    except StripeUncertain:
+        return row
+    status=verify_test_intent(response,intent_id=row['retrieval_ref'],attempt_id=row['id'],amount_cents=row['amount_cents'])
+    if status!='approved':
+        return row
+    with attempts.transaction(db):
+        current=attempts.get(db,attempt_id)
+        if current!=row:
+            raise ValueError('Payment changed during Stripe inquiry.')
+        db.execute("UPDATE gateway_payment_attempts SET status='approved',updated_at=? WHERE id=?",
+                   (attempts.now(),attempt_id))
+        return attempts.get(db,attempt_id)

@@ -76,6 +76,13 @@ class StripeTestGateway:
             raise StripeUncertain('Stripe test connection could not be verified.')
         return True
 
+    def account_id(self):
+        result=self._request('account')
+        account=result.get('id')
+        if result.get('object')!='account' or not isinstance(account,str) or not re.fullmatch(r'acct_[A-Za-z0-9]{8,128}',account):
+            raise StripeUncertain('Stripe test account could not be verified.')
+        return account
+
     def retrieve_intent(self, intent_id):
         if not isinstance(intent_id,str) or not re.fullmatch(r'pi_[A-Za-z0-9]{8,128}',intent_id):
             raise ValueError('Invalid Stripe payment reference.')
