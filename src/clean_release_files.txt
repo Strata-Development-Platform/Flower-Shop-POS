@@ -20,6 +20,7 @@ app/stripe_terminal_config.py
 app/stripe_terminal_actions.py
 app/templates/stripe-sandbox.html
 app/static/stripe-sandbox.js
+app/static/stripe-pos-sandbox.js
 app/cardpointe_terminal.py
 app/cardpointe_terminal_config.py
 app/cash_tender.py

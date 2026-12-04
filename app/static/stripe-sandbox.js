@@ -7,6 +7,7 @@
   const cancel=doc.querySelector('#cancel-test');
   const status=doc.querySelector('#stripe-status'),reference=doc.querySelector('#test-reference');
   let stripe=null,card=null,clientSecret=null,ownAttempt=null,verifiedReference=null;
+  let imported=false;
   function read(){
     const row=JSON.parse(root.localStorage.getItem(key)||'null');
     if(row===null)return null;
@@ -111,4 +112,18 @@
   };
   try{show(read());status.textContent=read()?'Check the existing test before starting another.':'Ready for a Stripe test.';}
   catch(err){create.disabled=true;verify.disabled=true;cancel.disabled=true;status.textContent=err.message;}
+  if(root.opener && typeof root.addEventListener==='function'){
+    root.addEventListener('message',event=>{
+      if(imported || event.origin!==root.location.origin || event.source!==root.opener || event.data?.type!=='STRIPE_SANDBOX_ORDER')return;
+      try{
+        if(read())throw new Error('Check the existing test before importing another.');
+        if(typeof event.data.order!=='string' || event.data.order.length>200000)throw new Error('The test order is invalid.');
+        const order=JSON.parse(event.data.order);
+        if(!order || typeof order!=='object' || Array.isArray(order))throw new Error('The test order is invalid.');
+        input.value=JSON.stringify(order,null,2);imported=true;
+        status.textContent='POS order loaded. Use synthetic details, then validate before entering a test card.';
+      }catch(err){status.textContent=err.message||'The test order could not be loaded.';}
+    });
+    root.opener.postMessage({type:'STRIPE_SANDBOX_READY'},root.location.origin);
+  }
 })(window);

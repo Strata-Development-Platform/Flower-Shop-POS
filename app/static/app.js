@@ -2688,6 +2688,15 @@ async function renderNewOrder() {
       $("#save-order").after(test);
     }).catch(() => {});
   }
+  if (activeStaff.admin && window.POSStripeSandbox) {
+    jget('/api/settings/stripe/test').then(config=>{
+      if (!config.uat_enabled || !config.configured || state.tab !== 'new' || !$('#save-order')) return;
+      const test=document.createElement('button');
+      test.type='button';test.className='secondary';test.textContent='Test Stripe card payment (UAT)';
+      test.onclick=()=>saveOrder(false,'stripe');
+      $('#save-order').after(test);
+    }).catch(()=>{});
+  }
   const printReceipt = $("#save-print-receipt");
   if (printReceipt) printReceipt.onclick = () => saveOrder(true);
   showSelectedCustomer();
@@ -3570,6 +3579,11 @@ async function saveOrder(printReceipt, sandbox = false) {
   setOrderSaveDisabled(true);
   $("#use-full-balance").disabled = true;
   try {
+    if (sandbox === 'stripe') {
+      await POSStripeSandbox.checkout(body);
+      status.textContent = 'Stripe test opened. No order saved.';
+      return;
+    }
     if (sandbox) {
       await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost});
       status.textContent = "Sandbox session closed. No order saved.";

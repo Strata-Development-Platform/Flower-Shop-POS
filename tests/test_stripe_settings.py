@@ -73,7 +73,7 @@ class StripeRouteTest(unittest.IsolatedAsyncioTestCase):
         user=SimpleNamespace(id=5,allows=lambda permission:permission=='sell')
         marker=staff.CURRENT.set(user)
         self.addCleanup(staff.CURRENT.reset,marker)
-        preflight={'checkout_key':'checkout-test-001','context_hash':'a'*64,'amount_cents':1000}
+        preflight={'ok':True,'charged':False,'saved':False,'checkout_key':'checkout-test-001','context_hash':'a'*64,'amount_cents':1000}
         row={'id':'a'*32,'status':'review','amount_cents':1000}
         result={'attempt':row,'client_secret':'pi_test_secret_synthetic'}
         with patch.object(main,'DEMO_MODE',False),patch.object(main,'cardpointe_admin_guard',new=AsyncMock(return_value=None)), \

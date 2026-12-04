@@ -40,7 +40,7 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
-    from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config
+    from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
@@ -90,7 +90,7 @@ else:
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
     import cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     import cardpointe
-    import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config
+    import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     import print_contacts
     import proposal_contracts
     import proposal_images
@@ -3881,9 +3881,8 @@ async def stripe_order_uat_create(request: Request):
                 config=stripe_settings.read(stripe_test_path())
                 if not config:raise ValueError('Save Stripe test keys first.')
                 with closing(get_rw()) as db:
-                    result=stripe_test_attempts.create(db,stripe_gateway.StripeTestGateway(config['secret_key']),
-                        checkout_key=preflight['checkout_key'],actor=str(staff.CURRENT.get().id),
-                        context_hash=preflight['context_hash'],amount_cents=preflight['amount_cents'])
+                    result=stripe_pos_test.create(db,stripe_gateway.StripeTestGateway(config['secret_key']),
+                        preflight=preflight,actor=str(staff.CURRENT.get().id))
             row=result['attempt']
             return JSONResponse({'attempt_id':row['id'],'status':row['status'],
                 'client_secret':result['client_secret'],'publishable_key':config['publishable_key'],

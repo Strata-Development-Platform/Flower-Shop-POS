@@ -5,7 +5,7 @@ const vm=require('node:vm');
 const source=fs.readFileSync('app/static/stripe-sandbox.js','utf8');
 const key='pos-stripe-uat-reference',id='a'.repeat(32),ref='synthetic-uuid-123456';
 
-function fixture({failCreate=false,failStorage=false}={}){
+function fixture({failCreate=false,failStorage=false,withOpener=false}={}){
   const nodes=new Map(['test-order','create-test','confirm-test','verify-test','cancel-test','finish-test','stripe-status','test-reference'].map(id=>['#'+id,{value:'',disabled:false,textContent:''}]));
   const saved=new Map(),calls=[];let confirmations=0;
   const storage={getItem:k=>saved.get(k)||null,setItem:(k,v)=>{if(failStorage)throw Error('blocked');saved.set(k,v)},removeItem:k=>saved.delete(k)};
@@ -24,9 +24,27 @@ function fixture({failCreate=false,failStorage=false}={}){
       if(url.endsWith('/cancel'))return {ok:true,json:async()=>({status:'declined'})};
       return {ok:true,json:async()=>({status:'approved'})};
     }};
+  const listeners={};
+  if(withOpener){window.location={origin:'https://pos.example'};window.opener={postMessage(message,origin){calls.push({message,origin})}};
+    window.addEventListener=(name,fn)=>{listeners[name]=fn};}
   vm.runInNewContext(source,{window});
-  return {nodes,saved,calls,get confirmations(){return confirmations}};
+  return {nodes,saved,calls,window,listeners,get confirmations(){return confirmations}};
 }
+
+test('POS order transfer accepts only its same-origin opener and refuses a pending test',()=>{
+  const f=fixture({withOpener:true}), message=f.listeners.message, order=JSON.stringify({items:[{name:'Test'}]});
+  assert.equal(f.calls[0].message.type,'STRIPE_SANDBOX_READY');
+  message({origin:'https://evil.example',source:f.window.opener,data:{type:'STRIPE_SANDBOX_ORDER',order}});
+  message({origin:'https://pos.example',source:{},data:{type:'STRIPE_SANDBOX_ORDER',order}});
+  assert.equal(f.nodes.get('#test-order').value,'');
+  message({origin:'https://pos.example',source:f.window.opener,data:{type:'STRIPE_SANDBOX_ORDER',order}});
+  assert.equal(JSON.parse(f.nodes.get('#test-order').value).items[0].name,'Test');
+  const g=fixture({withOpener:true});
+  g.saved.set(key,JSON.stringify({reference:ref,attempt:id,submitted:true}));
+  g.listeners.message({origin:'https://pos.example',source:g.window.opener,data:{type:'STRIPE_SANDBOX_ORDER',order}});
+  assert.equal(g.nodes.get('#test-order').value,'');
+  assert.match(g.nodes.get('#stripe-status').textContent,/existing test/);
+});
 
 test('sandbox confirms once and never stores the client secret',async()=>{
   const f=fixture();f.nodes.get('#test-order').value='{"items":[]}';
