@@ -68,6 +68,11 @@ with closing(main.get_rw()) as db, db:
     db.execute("INSERT INTO pos_users(entity_id,name,timeclock_pincode) VALUES (20,'Imported worker','legacy-pin')")
     worker = staff.new_session(db, 102, 600)
     db.execute("UPDATE settings SET value='Backup shop' WHERE key='shop_name'")
+    db.execute("""INSERT INTO gateway_payment_attempts
+        (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,retrieval_ref,created_at,updated_at)
+        VALUES(?,'test-checkout','stripe','acct_12345678','uat',1000,'1',?,'review','pi_12345678','now','now')""", ('a'*32,'b'*64))
+    db.execute("INSERT INTO stripe_test_reader_actions VALUES(?,?,?,?,?,'sending',?,?)",
+        ('a'*32,'acct_12345678','tmr_12345678','pi_12345678','1','now','now'))
     admin_id = db.execute("SELECT id FROM staff_accounts WHERE username='admin'").fetchone()[0]
     db.execute("INSERT INTO statement_email_requests VALUES (?,?,'approval',?)", (
         batch_key, admin_id, json.dumps({"skipped": [], "sent": [], "failed": [],
@@ -101,6 +106,7 @@ with ZipFile(io.BytesIO(full.content)) as zipped:
     assert b"legacy-pin" not in zipped.read("data/pos_users.jsonl")
     assert b"customer:1" in zipped.read("data/statement_email_requests.jsonl")
     assert "data/smtp_email_queue.jsonl" not in zipped.namelist()
+    assert b'tmr_12345678' in zipped.read('data/stripe_test_reader_actions.jsonl')
 Path("full.zip").write_bytes(full.content)
 Path("catalog.zip").write_bytes(catalog.content)
 '''
@@ -152,6 +158,8 @@ assert client.get("/api/gallery-image/1").headers["content-type"].startswith("im
 with closing(main.get_db()) as db:
     assert db.execute("SELECT path, length(backup_data) FROM gallery_images").fetchone()[0] == ""
 response = restore("category=records&category=branding&category=settings&category=reference", full)
+with closing(main.get_rw()) as db:
+    assert db.execute("SELECT status FROM stripe_test_reader_actions WHERE attempt_id=?",('a'*32,)).fetchone()[0] == 'uncertain'
 assert response.status_code == 200, response.text
 assert response.json()["email_needs_review"] == 2, response.text
 assert client.get("/api/admin/backup").status_code == 303

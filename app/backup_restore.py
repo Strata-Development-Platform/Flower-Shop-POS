@@ -26,7 +26,7 @@ CATEGORIES = {
                 "Orders, customers, payments, reports, deliveries, events, gift cards, timekeeping, locations and archived prints.",
                 """staff_accounts locations registers staff_locations staff_display_preferences customers
                 addresses orders order_items notes payments billing_invoices vendors vendor_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
-                report_daily_sales report_sales report_sales_tax search checkout_requests gateway_payment_attempts gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts receipt_dispatches quick_ticket_entries
+                report_daily_sales report_sales report_sales_tax search checkout_requests gateway_payment_attempts stripe_test_reader_actions gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts receipt_dispatches quick_ticket_entries
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals order_removal_requests order_removal_returns order_reversals customer_account_links customer_order_links customer_merge_history customer_contact_versions receivable_reviews
                 imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
@@ -441,6 +441,8 @@ def restore(db, archive, manifest, categories, audit, actor):
             raise BackupError("Existing gateway transactions require processor reconciliation before restoring records.")
         if table_columns(db,"gateway_reversals") and db.execute("SELECT 1 FROM gateway_reversals LIMIT 1").fetchone():
             raise BackupError("Reversal evidence must be preserved and reconciled before restoring records.")
+        if table_columns(db,"stripe_test_reader_actions") and db.execute("SELECT 1 FROM stripe_test_reader_actions LIMIT 1").fetchone():
+            raise BackupError("Stripe test reader evidence must be preserved before restoring records.")
         if table_columns(db,"gateway_collection_refund_intents") and db.execute("SELECT 1 FROM gateway_collection_refund_intents LIMIT 1").fetchone():
             raise BackupError("Production collection refund evidence must be preserved before restoring records.")
         if table_columns(db,"gateway_collection_void_batches") and db.execute("SELECT 1 FROM gateway_collection_void_batches LIMIT 1").fetchone():
@@ -499,6 +501,9 @@ def restore(db, archive, manifest, categories, audit, actor):
                 raise BackupError("Restored gateway transactions have missing native payment records.")
         if table_columns(db,"gateway_reversals"):
             db.execute("UPDATE gateway_reversals SET status='uncertain' WHERE status='sending'")
+        if table_columns(db,"stripe_test_reader_actions"):
+            db.execute("UPDATE stripe_test_reader_actions SET status='uncertain' WHERE status='sending'")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS stripe_test_reader_active ON stripe_test_reader_actions(account_id,reader_id) WHERE status <> 'verified'")
         if table_columns(db,"gateway_refund_intents"):
             db.execute("UPDATE gateway_refund_intents SET status='uncertain' WHERE status='sending'")
         if table_columns(db,"storefront_payment_sessions"):
