@@ -6,32 +6,39 @@ if __package__:
     from .vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from .gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from .gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
+    from .stripe_terminal_actions import SCHEMA as STRIPE_TEST_READER_ACTIONS_SCHEMA
+    from .stripe_terminal_actions import INTENT_SCHEMA as STRIPE_TEST_TERMINAL_INTENTS_SCHEMA
+    from .stripe_terminal_actions import CANCEL_SCHEMA as STRIPE_TEST_TERMINAL_CANCELLATIONS_SCHEMA
     from .gateway_refunds import SCHEMA as GATEWAY_REFUNDS_SCHEMA
     from .gateway_collection_refunds import SCHEMA as GATEWAY_COLLECTION_REFUNDS_SCHEMA
     from .payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
     from .order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from .quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
     from .db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
-    from . import storefront, storefront_payments, gateway_collection_refunds, gateway_recovery_drafts
+    from . import storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts
 else:
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
     from gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
+    from stripe_terminal_actions import SCHEMA as STRIPE_TEST_READER_ACTIONS_SCHEMA
+    from stripe_terminal_actions import INTENT_SCHEMA as STRIPE_TEST_TERMINAL_INTENTS_SCHEMA
+    from stripe_terminal_actions import CANCEL_SCHEMA as STRIPE_TEST_TERMINAL_CANCELLATIONS_SCHEMA
     from gateway_refunds import SCHEMA as GATEWAY_REFUNDS_SCHEMA
     from gateway_collection_refunds import SCHEMA as GATEWAY_COLLECTION_REFUNDS_SCHEMA
     from payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
     from order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
     from db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
-    import storefront, storefront_payments, gateway_collection_refunds, gateway_recovery_drafts
+    import storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts
 
 OPTIONAL = {
     "storefront": storefront.STATE_SCHEMA,
     "storefront_photos": storefront.PHOTO_SCHEMA,
     "storefront_requests": storefront.storefront_orders.SCHEMA,
     "storefront_payment_sessions": storefront_payments.SCHEMA,
+    "stripe_test_storefront_sessions": stripe_storefront_test.SCHEMA,
     "quick_ticket_entries": QUICK_TICKET_SCHEMA,
     "gift_card_redemptions": GIFT_CARD_REDEMPTIONS_SCHEMA,
     "gift_card_issues": GIFT_CARD_ISSUES_SCHEMA,
@@ -41,6 +48,9 @@ OPTIONAL = {
     "vendor_invoices": INVOICES_SCHEMA,
     "payment_detail_repairs": PAYMENT_DETAILS_SCHEMA,
     "gateway_payment_attempts": GATEWAY_ATTEMPTS_SCHEMA,
+    "stripe_test_terminal_intents": STRIPE_TEST_TERMINAL_INTENTS_SCHEMA,
+    "stripe_test_terminal_cancellations": STRIPE_TEST_TERMINAL_CANCELLATIONS_SCHEMA,
+    "stripe_test_reader_actions": STRIPE_TEST_READER_ACTIONS_SCHEMA,
     "gateway_reversals": GATEWAY_REVERSALS_SCHEMA,
     "gateway_refund_intents": GATEWAY_REFUNDS_SCHEMA,
     "gateway_collection_refund_intents": GATEWAY_COLLECTION_REFUNDS_SCHEMA,

@@ -28,6 +28,12 @@ jobs:
           node --check app/static/app.js
           node --check app/static/cardpointe-tokenizer.js
           node --test tests/test_cardpointe_tokenizer.js
+          node --check app/static/stripe-sandbox.js
+          node --test tests/test_stripe_sandbox.js
+          node --check app/static/stripe-pos-sandbox.js
+          node --test tests/test_stripe_pos_sandbox.js
+          node --check app/static/storefront-payment.js
+          node --test tests/test_storefront_payment.js
           node --check app/static/cardpointe-sandbox.js
           node --test tests/test_cardpointe_sandbox.js
           node --check app/static/cardpointe-production.js
@@ -72,7 +78,7 @@ jobs:
           node --test tests/test_phone_app.js
   clean-distribution:
     if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
-    needs: [test, windows-connector]
+    needs: [test, windows-connector, stripe-browser]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -89,9 +95,25 @@ jobs:
       - name: Verify native Windows connector build
         run: |
           dotnet publish print-connector/FlowerShopPrintConnector.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/print-connector"
+  stripe-browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install browser test dependency
+        run: npm install --no-save --no-package-lock playwright
+      - name: Run Stripe browser test
+        run: |
+          export POS_TEST_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$POS_TEST_CHROMIUM"
+          node --test tests/test_stripe_browser.js
   publish-release:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: [test, windows-connector]
+    needs: [test, windows-connector, stripe-browser]
     runs-on: ubuntu-latest
     permissions:
       contents: write

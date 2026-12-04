@@ -2,11 +2,11 @@
 if __package__:
     from . import (address_shortcuts, customer_duplicates, customer_email, delivery_log, imported_payments, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake,
                    order_refunds, gateway_attempts, gateway_reversals, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, payment_types, proposal_contracts, proposal_images, staff,
-                   statement_email, storefront, terminal_print_queue, timeclock, wire_out)
+                   statement_email, storefront, stripe_terminal_actions, terminal_print_queue, timeclock, wire_out)
 else:
     import address_shortcuts, customer_duplicates, customer_email, delivery_log, imported_payments, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake
     import order_refunds, gateway_attempts, gateway_reversals, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, payment_types, proposal_contracts, proposal_images, staff
-    import statement_email, storefront, terminal_print_queue, timeclock, wire_out
+    import statement_email, storefront, stripe_terminal_actions, terminal_print_queue, timeclock, wire_out
 
 
 GIFT_CARDS_SCHEMA = """CREATE TABLE IF NOT EXISTS gift_cards (
@@ -155,6 +155,7 @@ def initialize(con):
     order_designers.migrate(con)
     con.execute(payment_types.SCHEMA)
     gateway_attempts.initialize(con)
+    stripe_terminal_actions.initialize(con)
     con.execute(gateway_reversals.SCHEMA)
     con.execute(gateway_refunds.SCHEMA)
     con.execute(gateway_collection_refunds.SCHEMA)

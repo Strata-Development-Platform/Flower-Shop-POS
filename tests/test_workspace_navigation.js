@@ -19,6 +19,7 @@ test("payment provider settings display only the saved selection and recover fro
   },querySelectorAll:()=>views};
   let loaded=0,writes=[];
   context.bindCardPointeSettings=()=>{loaded++};
+  context.bindStripeTestSettings=()=>{};
   context.jpost=async(url,body)=>{writes.push({url,body});return {ok:true}};
   context.bindPaymentProcessingSettings(panel);
   assert.deepEqual(views.map(view=>view.hidden),[false,true,true]);
@@ -32,6 +33,73 @@ test("payment provider settings display only the saved selection and recover fro
   assert.equal(select.value,"cardpointe");
   assert.deepEqual(views.map(view=>view.hidden),[true,false,true]);
   assert.equal(status.textContent,"Save failed");
+});
+
+test("Stripe settings save test keys without showing the saved secret", async () => {
+  const {context}=loadApp();
+  const fields={publishable_key:{value:""},secret_key:{value:""}};
+  const submit={disabled:false},testButton={disabled:true};
+  const form={elements:fields,querySelector:()=>testButton,querySelectorAll:()=>[submit,testButton]};
+  const status={textContent:""},attemptsPanel={hidden:true,querySelector:()=>({})};
+  const panel={querySelector:s=>s==="form"?form:s==='[data-stripe-attempts]'?attemptsPanel:status};
+  const writes=[];
+  context.jget=async()=>({configured:true,publishable_key:"pk_test_12345678",live_enabled:false});
+  context.jpost=async(url,body,method)=>{writes.push({url,body,method});return {ok:true}};
+  context.FormData=function(){return Object.entries(fields).map(([key,field])=>[key,field.value]);};
+  await context.bindStripeTestSettings(panel);
+  assert.equal(fields.publishable_key.value,"pk_test_12345678");
+  assert.equal(fields.secret_key.value,"");
+  fields.secret_key.value="sk_test_12345678";
+  await form.onsubmit({preventDefault(){}});
+  assert.equal(writes[0].body.secret_key,"sk_test_12345678");
+  assert.equal(fields.secret_key.value,"");
+  assert.doesNotMatch(status.textContent,/sk_test/);
+  assert.equal(testButton.disabled,false);
+});
+
+test("Stripe test attempts show only operator references and allow review without charging", async () => {
+  const {context}=loadApp();
+  const fields={publishable_key:{value:""},secret_key:{value:""}},submit={disabled:false},testButton={disabled:true};
+  const form={elements:fields,querySelector:()=>testButton,querySelectorAll:()=>[submit,testButton]};
+  const status={textContent:""},note={textContent:""},reload={},children=[];
+  const list={replaceChildren(){children.length=0},append(item){children.push(item)}};
+  const attemptsPanel={hidden:true,querySelector:s=>s==='[data-attempt-list]'?list:s==='[data-refresh-attempts]'?reload:note};
+  const panel={querySelector:s=>s==='form'?form:s==='[data-stripe-attempts]'?attemptsPanel:status};
+  context.document.createElement=()=>({children:[],append(...nodes){this.children.push(...nodes)}});
+  context.jget=async url=>url.endsWith('/attempts')?{attempts:[{id:'attempt1',checkout_key:'TEST-REF',amount_cents:1200,status:'uncertain'}]}:
+    {configured:true,publishable_key:'pk_test_12345678',uat_enabled:true};
+  let call;
+  context.jpost=async(url,body)=>{call={url,body};return {status:'review'}};
+  await context.bindStripeTestSettings(panel);
+  assert.equal(attemptsPanel.hidden,false);
+  assert.match(children[0].children[0].textContent,/TEST-REF/);
+  await children[0].children[1].onclick();
+  assert.equal(call.url,'/api/settings/stripe/test/attempt/attempt1/reconcile');
+  assert.match(note.textContent,/No order was saved/);
+});
+
+test("Stripe test reader discovery only saves selected compatible assignments", async () => {
+  const {context}=loadApp();
+  const note={textContent:""},discover={},save={disabled:true},labels=[];
+  const list={replaceChildren(){labels.length=0},append(node){labels.push(node)},
+    querySelectorAll(){return labels.map(label=>label.children[0])}};
+  const panel={querySelector:s=>s==='[role="status"]'?note:s==='[data-reader-list]'?list:s==='[data-discover]'?discover:save};
+  context.document.createElement=()=>({dataset:{},children:[],append(node){this.children.push(node)}});
+  const config={registers:[{id:1,name:'Front',location_id:2}],assignments:{}};
+  context.jget=async()=>config;
+  let saved;
+  context.jpost=async(url,body,method)=>url.endsWith('/discover')?
+    {account_id:'acct_12345678',has_more:false,readers:[{id:'tmr_12345678',label:'Counter',type:'simulated_wisepos_e',status:'online',supported:true}]}:
+    (saved={url,body,method},{ok:true});
+  await context.bindStripeTestReaders(panel);
+  assert.equal(save.disabled,true);
+  await discover.onclick();
+  labels[0].children[0].value='tmr_12345678';
+  await save.onclick();
+  assert.equal(saved.method,'PUT');
+  assert.equal(saved.body.account_id,'acct_12345678');
+  assert.equal(saved.body.registers['1'],'tmr_12345678');
+  assert.match(note.textContent,/No payment was sent/);
 });
 
 test("overpayment prompts require a deliberate choice and bind the exact store-credit amount", () => {

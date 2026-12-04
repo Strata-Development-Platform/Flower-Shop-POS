@@ -11,6 +11,16 @@ app/cardpointe.py
 app/cardpointe_activation.py
 app/cardpointe_execution.py
 app/cardpointe_settings.py
+app/stripe_gateway.py
+app/stripe_pos_test.py
+app/stripe_settings.py
+app/stripe_storefront_test.py
+app/stripe_test_attempts.py
+app/stripe_terminal_config.py
+app/stripe_terminal_actions.py
+app/templates/stripe-sandbox.html
+app/static/stripe-sandbox.js
+app/static/stripe-pos-sandbox.js
 app/cardpointe_terminal.py
 app/cardpointe_terminal_config.py
 app/cash_tender.py
@@ -167,6 +177,7 @@ app/vendor_billing.py
 app/wire_ledger.py
 app/wire_out.py
 docs/cardpointe-integration.md
+docs/stripe-integration.md
 docs/clean-install.md
 docs/features.md
 docs/fsn-capabilities.md
