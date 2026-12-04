@@ -107,7 +107,9 @@ async function bindStorefrontSettings(panel) {
       ["name", "Shop name"], ["phone", "Public phone"], ["email", "Public email", {type:"email"}],
       ["headline", "Homepage headline"], ["intro", "Homepage welcome message", {area:true}],
       ["announcement", "Announcement or holiday notice"], ["order_url", "Online ordering link (optional)", {type:"url"}],
-    ])}${photoFields("shop")}
+    ])}<h5>Website logo</h5><div class="bar">${get("shop.logo") ? `<img class="website-thumb" src="${endpoint}/photos/${encodeURIComponent(get("shop.logo"))}" alt="Current website logo"><button type="button" class="secondary" data-clear-web-logo>Remove logo</button>` : ""}
+      <label>${get("shop.logo") ? "Replace logo" : "Upload logo"} <input type="file" accept="image/jpeg,image/png,image/webp" data-web-logo></label></div>
+      <h5>Homepage photo</h5>${photoFields("shop")}
       <details><summary>Social links</summary>${textFields("shop", [["instagram", "Instagram", {type:"url"}],
         ["facebook", "Facebook", {type:"url"}], ["pinterest", "Pinterest", {type:"url"}]])}</details>
       ${searchPreview("shop", "shop details")}`;
@@ -331,6 +333,16 @@ async function bindStorefrontSettings(panel) {
       loadOrders();
       return;
     }
+    if (event.target.hasAttribute("data-web-logo") && event.target.files[0]) {
+      const input = event.target; input.disabled = true; status.textContent = "Uploading logo…";
+      try {
+        const response = await fetch(endpoint + "/photos", {method:"POST", body:input.files[0], headers:staffLocationHeaders()});
+        const result = await response.json();
+        if (!response.ok || !result.photo) throw new Error(result.error || result.detail || "The logo could not be uploaded.");
+        set("shop.logo", result.photo); changed(); draw("shop");
+      } catch (error) { status.textContent = error.message; } finally { input.disabled = false; }
+      return;
+    }
     const path = event.target.dataset.webPhoto;
     if (!path || !event.target.files[0]) return;
     const file = event.target.files[0];
@@ -375,6 +387,8 @@ async function bindStorefrontSettings(panel) {
       get(key).splice(index, 1);
       if (key === "products") model.catalog.splice(index, 1);
       changed(); draw();
+    } else if (button.hasAttribute("data-clear-web-logo")) {
+      set("shop.logo", ""); changed(); draw("shop");
     } else if (clearWebPhoto) {
       set(`${clearWebPhoto}.photo`, "");
       changed(); draw(clearWebPhoto);
@@ -408,3 +422,4 @@ async function bindStorefrontSettings(panel) {
   }
   updateActions();
 }
+
