@@ -1,6 +1,6 @@
 # Stripe integration: test-mode foundation
 
-The current integration scope is website credit-card checkout. The reader work below is deferred and is not required for the website release.
+The current integration scope is website and POS credit-card checkout using secure online card entry. The reader work below is deferred and is not required for this release.
 
 Stripe checkout and live processing are not implemented or enabled. Do not use this foundation to collect payments.
 
@@ -17,6 +17,8 @@ References: https://docs.stripe.com/api/payment_intents/create and https://docs.
 ### Website checkout foundation
 
 The test-only website adapter reserves a Stripe-hosted card checkout against the existing server-priced storefront quote and verifies the account, quote secret, amount, currency, attempt reference and Stripe session status before recording a test approval. The hosted URL is returned transiently and is not persisted. An uncertain creation is never automatically sent a second time. This adapter has no public route and does not create an order or ledger entry; website UI, recovery for a lost creation response, posting, webhooks, production credentials and live qualification remain unfinished. The storefront's existing quote rules currently support pickup orders and require the shop to handle card-fee configurations separately.
+
+The internal POS test adapter binds online card entry to the authenticated staff member and a validated, unpaid POS preflight, then rechecks the same checkout reference, context and amount before accepting verified Stripe evidence. It has no route or ledger posting, and does not enable live transactions. POS UI, authoritative preflight orchestration, native order and account-payment posting and sandbox qualification remain unfinished.
 
 ### Test reader assignments
 
