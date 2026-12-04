@@ -96,6 +96,10 @@ class StripeRouteTest(unittest.IsolatedAsyncioTestCase):
                 quote=await main.stripe_order_uat_preflight(request)
                 self.assertEqual(json.loads(quote.body),{'amount_cents':1000,'order_saved':False})
                 create.assert_not_called()
+                validate.return_value={**preflight,'amount_cents':49}
+                self.assertEqual((await main.stripe_order_uat_preflight(request)).status_code,400)
+                create.assert_not_called()
+                validate.return_value=preflight
                 response=await main.stripe_order_uat_create(request)
             self.assertEqual(response.status_code,200)
             self.assertEqual(response.headers['cache-control'],'no-store')
