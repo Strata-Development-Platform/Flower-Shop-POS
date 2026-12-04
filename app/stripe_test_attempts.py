@@ -33,13 +33,23 @@ def validate_amount(amount_cents):
         raise ValueError('Invalid Stripe test payment amount.')
 
 
+def _terminal(db,attempt_id):
+    return bool(db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='stripe_test_terminal_intents'").fetchone()
+        and db.execute('SELECT 1 FROM stripe_test_terminal_intents WHERE attempt_id=?',(attempt_id,)).fetchone())
+
+
 def create(db,gateway,*,checkout_key,actor,context_hash,amount_cents):
     validate_amount(amount_cents)
     merchant=gateway.account_id()
     row=attempts.prepare(db,checkout_key=checkout_key,provider='stripe',merchant=merchant,
         environment='uat',amount_cents=amount_cents,actor=actor,context_hash=context_hash)
-    if not attempts.claim(db,row['id']):
-        return {'attempt':attempts.get(db,row['id']),'client_secret':None}
+    with attempts.transaction(db):
+        if _terminal(db,row['id']):
+            raise ValueError('This checkout belongs to a terminal test payment.')
+        claimed=db.execute("UPDATE gateway_payment_attempts SET status='sending',updated_at=? WHERE id=? AND status='pending'",
+                           (attempts.now(),row['id'])).rowcount==1
+        if not claimed:
+            return {'attempt':attempts.get(db,row['id']),'client_secret':None}
     try:
         result=gateway.create_intent(amount_cents=amount_cents,attempt_id=row['id'])
     except StripeUncertain:
@@ -49,6 +59,8 @@ def create(db,gateway,*,checkout_key,actor,context_hash,amount_cents):
 
 
 def reconcile(db,gateway,attempt_id):
+    if _terminal(db,attempt_id):
+        raise ValueError('Use terminal test payment recovery for this attempt.')
     row=attempts.get(db,attempt_id)
     if row['provider']!='stripe' or row['environment']!='uat' or row['status'] not in ('review','uncertain','approved','declined'):
         raise ValueError('Only unresolved Stripe test payments can be reconciled.')
@@ -84,6 +96,8 @@ def reconcile(db,gateway,attempt_id):
 def cancel(db,gateway,attempt_id,actor):
     """Reserve a test cancellation once; callers must hold the Stripe config lock."""
     import uuid
+    if _terminal(db,attempt_id):
+        raise ValueError('Use terminal test payment recovery for this attempt.')
     row=attempts.get(db,attempt_id)
     if (row['provider']!='stripe' or row['environment']!='uat' or row['actor']!=actor
             or row['status'] not in ('review','uncertain') or not row['retrieval_ref']):

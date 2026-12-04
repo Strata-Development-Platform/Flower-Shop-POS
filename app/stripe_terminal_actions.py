@@ -7,6 +7,7 @@ matching intent is independently verified as succeeded or canceled.
 """
 import re
 import sqlite3
+import uuid
 
 if __package__:
     from . import gateway_attempts as attempts, stripe_terminal_config
@@ -23,11 +24,16 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS stripe_test_reader_actions (
     status TEXT NOT NULL CHECK(status IN ('sending','uncertain','review','verified')),
     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
 )"""
+INTENT_SCHEMA = """CREATE TABLE IF NOT EXISTS stripe_test_terminal_intents (
+    attempt_id TEXT PRIMARY KEY REFERENCES gateway_payment_attempts(id),
+    register_id TEXT NOT NULL
+)"""
 READER_INDEX = """CREATE UNIQUE INDEX IF NOT EXISTS stripe_test_reader_active
 ON stripe_test_reader_actions(account_id,reader_id) WHERE status <> 'verified'"""
 
 
 def initialize(db):
+    db.execute(INTENT_SCHEMA)
     db.execute(SCHEMA)
     db.execute(READER_INDEX)
 
@@ -38,6 +44,71 @@ def get(db, attempt_id):
     return dict(zip((col[0] for col in cursor.description),row)) if row else None
 
 
+def create_intent(db,gateway,*,checkout_key,actor,context_hash,amount_cents,register_id,config):
+    """Create once after durable reservation; caller holds Stripe settings lock."""
+    config=stripe_terminal_config.validate(config)
+    if (not isinstance(checkout_key,str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}',checkout_key)
+            or not isinstance(actor,str) or not 1<=len(actor)<=128 or not actor.isprintable()
+            or not isinstance(context_hash,str) or not re.fullmatch(r'[a-f0-9]{64}',context_hash)
+            or type(amount_cents) is not int or not 50<=amount_cents<=99999999
+            or not isinstance(register_id,str) or register_id not in config['registers']):
+        raise ValueError('Invalid terminal test payment context.')
+    merchant=gateway.account_id()
+    if merchant!=config['account_id']:
+        raise ValueError('Stripe test account does not match the reader assignment.')
+    with attempts.transaction(db):
+        matches=db.execute('SELECT id FROM gateway_payment_attempts WHERE checkout_key=? ORDER BY created_at', (checkout_key,)).fetchall()
+        if matches:
+            if len(matches)!=1:
+                raise ValueError('Ambiguous test payment reference.')
+            row=attempts.get(db,matches[0][0])
+            marker=db.execute('SELECT register_id FROM stripe_test_terminal_intents WHERE attempt_id=?',(row['id'],)).fetchone()
+            if (not marker or marker[0]!=register_id or (row['provider'],row['merchant'],row['environment'],row['actor'],row['context_hash'],row['amount_cents'])
+                    !=('stripe',merchant,'uat',actor,context_hash,amount_cents)):
+                raise ValueError('This checkout belongs to a different payment context.')
+            return row
+        if not db.execute('SELECT 1 FROM registers WHERE id=? AND active',(register_id,)).fetchone():
+            raise ValueError('The register is not active.')
+        for table in ('checkout_requests','account_collection_requests'):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone():
+                if db.execute(f'SELECT 1 FROM {table} WHERE request_key=?',(checkout_key,)).fetchone():
+                    raise ValueError('This checkout is already recorded.')
+        attempt_id=uuid.uuid4().hex
+        stamp=attempts.now()
+        db.execute("""INSERT INTO gateway_payment_attempts
+            (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
+            VALUES(?,?,'stripe',?,'uat',?,?,?,'sending',?,?)""",
+            (attempt_id,checkout_key,merchant,amount_cents,actor,context_hash,stamp,stamp))
+        db.execute('INSERT INTO stripe_test_terminal_intents VALUES (?,?)',(attempt_id,register_id))
+    try:
+        result=gateway.create_terminal_intent(amount_cents=amount_cents,attempt_id=attempt_id)
+    except StripeUncertain:
+        return attempts.record(db,attempt_id,status='uncertain')
+    return attempts.record(db,attempt_id,status='review',retrieval_ref=result['id'])
+
+
+def recover_intent(db,gateway,*,attempt_id,actor,intent_id):
+    """Attach a supplied ID only after Stripe verifies exact pending test evidence."""
+    row=attempts.get(db,attempt_id)
+    marker=db.execute('SELECT 1 FROM stripe_test_terminal_intents WHERE attempt_id=?',(attempt_id,)).fetchone()
+    if (not marker or row['provider']!='stripe' or row['environment']!='uat' or row['actor']!=actor
+            or row['status'] not in ('sending','uncertain') or row['retrieval_ref']):
+        raise ValueError('Only a terminal test intent with an unknown reference can be recovered.')
+    if gateway.account_id()!=row['merchant']:
+        raise ValueError('Stripe account does not match the original payment.')
+    if not isinstance(intent_id,str) or not re.fullmatch(r'pi_[A-Za-z0-9]{8,128}',intent_id):
+        raise ValueError('Invalid Stripe payment reference.')
+    evidence=gateway.retrieve_intent(intent_id)
+    if not _pending(evidence,{**row,'retrieval_ref':intent_id}):
+        raise ValueError('Stripe did not verify the matching pending terminal test intent.')
+    with attempts.transaction(db):
+        if attempts.get(db,attempt_id)!=row:
+            raise ValueError('Payment changed during recovery.')
+        db.execute("UPDATE gateway_payment_attempts SET status='review',retrieval_ref=?,updated_at=? WHERE id=?",
+                   (intent_id,attempts.now(),attempt_id))
+        return attempts.get(db,attempt_id)
+
+
 def _identity(db,gateway,attempt_id,actor):
     row=attempts.get(db,attempt_id)
     if (row['provider']!='stripe' or row['environment']!='uat' or row['actor']!=actor
@@ -46,6 +117,8 @@ def _identity(db,gateway,attempt_id,actor):
         raise ValueError('A matching Stripe test payment is required.')
     if gateway.account_id()!=row['merchant']:
         raise ValueError('Stripe account does not match the original payment.')
+    if not db.execute('SELECT 1 FROM stripe_test_terminal_intents WHERE attempt_id=?',(attempt_id,)).fetchone():
+        raise ValueError('This is not a terminal test payment.')
     return row
 
 
@@ -65,6 +138,8 @@ def send(db,gateway,*,attempt_id,actor,register_id,config):
     if not isinstance(register_id,str) or not re.fullmatch(r'[1-9][0-9]{0,9}',register_id):
         raise ValueError('Invalid register.')
     row=_identity(db,gateway,attempt_id,actor)
+    if db.execute('SELECT register_id FROM stripe_test_terminal_intents WHERE attempt_id=?',(attempt_id,)).fetchone()[0]!=register_id:
+        raise ValueError('The terminal payment belongs to another register.')
     existing=get(db,attempt_id)
     if existing:
         if existing['register_id']!=register_id or existing['account_id']!=row['merchant']:

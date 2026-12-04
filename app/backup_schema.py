@@ -7,6 +7,7 @@ if __package__:
     from .gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from .gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
     from .stripe_terminal_actions import SCHEMA as STRIPE_TEST_READER_ACTIONS_SCHEMA
+    from .stripe_terminal_actions import INTENT_SCHEMA as STRIPE_TEST_TERMINAL_INTENTS_SCHEMA
     from .gateway_refunds import SCHEMA as GATEWAY_REFUNDS_SCHEMA
     from .gateway_collection_refunds import SCHEMA as GATEWAY_COLLECTION_REFUNDS_SCHEMA
     from .payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
@@ -21,6 +22,7 @@ else:
     from gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
     from stripe_terminal_actions import SCHEMA as STRIPE_TEST_READER_ACTIONS_SCHEMA
+    from stripe_terminal_actions import INTENT_SCHEMA as STRIPE_TEST_TERMINAL_INTENTS_SCHEMA
     from gateway_refunds import SCHEMA as GATEWAY_REFUNDS_SCHEMA
     from gateway_collection_refunds import SCHEMA as GATEWAY_COLLECTION_REFUNDS_SCHEMA
     from payment_details import SCHEMA as PAYMENT_DETAILS_SCHEMA
@@ -43,6 +45,7 @@ OPTIONAL = {
     "vendor_invoices": INVOICES_SCHEMA,
     "payment_detail_repairs": PAYMENT_DETAILS_SCHEMA,
     "gateway_payment_attempts": GATEWAY_ATTEMPTS_SCHEMA,
+    "stripe_test_terminal_intents": STRIPE_TEST_TERMINAL_INTENTS_SCHEMA,
     "stripe_test_reader_actions": STRIPE_TEST_READER_ACTIONS_SCHEMA,
     "gateway_reversals": GATEWAY_REVERSALS_SCHEMA,
     "gateway_refund_intents": GATEWAY_REFUNDS_SCHEMA,

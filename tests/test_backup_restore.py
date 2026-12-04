@@ -73,6 +73,7 @@ with closing(main.get_rw()) as db, db:
         VALUES(?,'test-checkout','stripe','acct_12345678','uat',1000,'1',?,'review','pi_12345678','now','now')""", ('a'*32,'b'*64))
     db.execute("INSERT INTO stripe_test_reader_actions VALUES(?,?,?,?,?,'sending',?,?)",
         ('a'*32,'acct_12345678','tmr_12345678','pi_12345678','1','now','now'))
+    db.execute("INSERT INTO stripe_test_terminal_intents VALUES(?,?)",('a'*32,'1'))
     admin_id = db.execute("SELECT id FROM staff_accounts WHERE username='admin'").fetchone()[0]
     db.execute("INSERT INTO statement_email_requests VALUES (?,?,'approval',?)", (
         batch_key, admin_id, json.dumps({"skipped": [], "sent": [], "failed": [],
@@ -107,6 +108,7 @@ with ZipFile(io.BytesIO(full.content)) as zipped:
     assert b"customer:1" in zipped.read("data/statement_email_requests.jsonl")
     assert "data/smtp_email_queue.jsonl" not in zipped.namelist()
     assert b'tmr_12345678' in zipped.read('data/stripe_test_reader_actions.jsonl')
+    assert b'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' in zipped.read('data/stripe_test_terminal_intents.jsonl')
 Path("full.zip").write_bytes(full.content)
 Path("catalog.zip").write_bytes(catalog.content)
 '''
