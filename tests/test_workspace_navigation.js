@@ -8,6 +8,32 @@ const source = readFileSync(path.join(__dirname, "../app/static/app.js"), "utf8"
 const shell = readFileSync(path.join(__dirname, "../app/static/index.html"), "utf8");
 const wireSource = readFileSync(path.join(__dirname, "../app/static/fsn-orders.js"), "utf8");
 
+test("payment provider settings display only the saved selection and recover from save failure", async () => {
+  const {context} = loadApp();
+  const select={value:"stripe",disabled:false},status={textContent:""};
+  const views=["stripe","cardpointe","external"].map(provider=>({dataset:{providerPanel:provider},hidden:false}));
+  const panel={querySelector(selector){
+    if(selector==="[data-payment-provider]")return select;
+    if(selector==="[data-provider-status]")return status;
+    return views.find(view=>selector===`[data-provider-panel="${view.dataset.providerPanel}"]`);
+  },querySelectorAll:()=>views};
+  let loaded=0,writes=[];
+  context.bindCardPointeSettings=()=>{loaded++};
+  context.jpost=async(url,body)=>{writes.push({url,body});return {ok:true}};
+  context.bindPaymentProcessingSettings(panel);
+  assert.deepEqual(views.map(view=>view.hidden),[false,true,true]);
+  assert.equal(loaded,0);
+  select.value="cardpointe";await select.onchange();
+  assert.deepEqual(views.map(view=>view.hidden),[true,false,true]);
+  assert.equal(loaded,1);
+  assert.equal(writes[0].body.payment_settings_provider,"cardpointe");
+  context.jpost=async()=>{throw Error("Save failed")};
+  select.value="external";await select.onchange();
+  assert.equal(select.value,"cardpointe");
+  assert.deepEqual(views.map(view=>view.hidden),[true,false,true]);
+  assert.equal(status.textContent,"Save failed");
+});
+
 test("overpayment prompts require a deliberate choice and bind the exact store-credit amount", () => {
   const {context} = loadApp();
   let prompt, allow = false;

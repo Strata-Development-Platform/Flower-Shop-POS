@@ -5588,6 +5588,35 @@ async function bindCardPointeSettings(panel) {
   }
 }
 
+function bindPaymentProcessingSettings(panel) {
+  const select = panel.querySelector("[data-payment-provider]"), status = panel.querySelector("[data-provider-status]");
+  const views = [...panel.querySelectorAll("[data-provider-panel]")];
+  let saved = select.value, cardpointeLoaded = false;
+  function show(provider) {
+    for (const view of views) view.hidden = view.dataset.providerPanel !== provider;
+    if (provider === "cardpointe" && !cardpointeLoaded) {
+      cardpointeLoaded = true;
+      bindCardPointeSettings(panel.querySelector('[data-provider-panel="cardpointe"]'));
+    }
+  }
+  show(saved);
+  select.onchange = async () => {
+    const next = select.value;
+    select.disabled = true;
+    status.textContent = "Saving…";
+    try {
+      const result = await jpost("/api/settings", {payment_settings_provider: next});
+      if (!result.ok) throw new Error("Sign in again to save settings.");
+      saved = next;
+      show(saved);
+      status.textContent = "Provider settings view saved.";
+    } catch (err) {
+      select.value = saved;
+      status.textContent = err.message || "Could not save provider settings.";
+    } finally { select.disabled = false; }
+  };
+}
+
 async function bindPaymentTypeSettings(panel) {
   const endpoint = "/api/settings/payment-types";
   const form = panel.querySelector("form"), status = panel.querySelector('[role="status"]');
@@ -5782,7 +5811,7 @@ async function renderSettings() {
   const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
   const sectionKeys = new Set([...loginThemeSettingKeys, ...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
-    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "fsn_enabled", "fsn_environment",
+    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "payment_settings_provider", "fsn_enabled", "fsn_environment",
     "fsn_alert_enabled", "fsn_alert_sound", "fsn_alert_volume", "fsn_live_wire_out"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
@@ -5818,7 +5847,13 @@ async function renderSettings() {
       <form class="bar"><label>New payment type <input name="name" list="historical-payment-types" maxlength="100" required></label>
         <datalist id="historical-payment-types"></datalist><button type="submit" disabled>Add payment type</button></form>
       <div data-custom-types></div><p class="sub" role="status">Loading payment types…</p></section></div>
-    <div id="settings-payment-processing" data-settings-panel="payment-processing" hidden><section><h3>CardPointe / Fiserv</h3><p class="sub">Credit cards remain offline. Gateway activation is not available yet.</p><div data-cardpointe-config></div><p role="status">Loading configuration…</p></section></div>
+    <div id="settings-payment-processing" data-settings-panel="payment-processing" hidden><section><h3>Payment processing</h3>
+      <label>Provider settings <select data-payment-provider>${settingOptions([["cardpointe", "CardPointe / Fiserv"], ["stripe", "Stripe"], ["external", "External terminal"]], byKey.payment_settings_provider?.value || "cardpointe")}</select></label>
+      <p class="sub">Choose which settings to display. This selection does not activate a processor or change how payments are routed.</p><p role="status" data-provider-status></p>
+      <div data-provider-panel="cardpointe" hidden><h3>CardPointe / Fiserv</h3><p class="sub">Credit cards remain offline. Gateway activation is not available yet.</p><div data-cardpointe-config></div><p role="status">Loading configuration…</p></div>
+      <div data-provider-panel="stripe" hidden><h3>Stripe</h3><p>Stripe processing is not yet integrated. No Stripe settings are available.</p></div>
+      <div data-provider-panel="external" hidden><h3>External terminal</h3><p>Process cards on your separate terminal and record the payment in the POS.</p></div>
+    </section></div>
     <div id="settings-printing" data-settings-panel="printing" hidden>
     ${terminalPrint.editor()}
     <section><h3>Receipt printer</h3>${fields(receiptSettingKeys)}
@@ -5913,7 +5948,7 @@ async function renderSettings() {
     designers: () => bindOrderDesigners($("#order-designer-settings")),
     printing: () => terminalPrint.bind($("#terminal-printer-settings")),
     "payment-types": () => bindPaymentTypeSettings($("#settings-payment-types")),
-    "payment-processing": () => bindCardPointeSettings($("#settings-payment-processing")),
+    "payment-processing": () => bindPaymentProcessingSettings($("#settings-payment-processing")),
     delivery: () => {
       bindGoogleKeys($("#google-key-settings"));
       bindAddressShortcutSettings($("#address-shortcut-settings"));

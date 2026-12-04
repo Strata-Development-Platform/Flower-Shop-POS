@@ -14,6 +14,16 @@ from fastapi.testclient import TestClient
 
 
 class LocationTest(unittest.TestCase):
+    def test_payment_provider_settings_view_is_validated_and_persisted(self):
+        rows=self.get(self.owner, '/api/settings')
+        self.assertEqual(next(row['value'] for row in rows if row['key']=='payment_settings_provider'), 'cardpointe')
+        self.post(self.owner, '/api/settings', {'payment_settings_provider':'stripe'})
+        rows=self.get(self.owner, '/api/settings')
+        self.assertEqual(next(row['value'] for row in rows if row['key']=='payment_settings_provider'), 'stripe')
+        self.post(self.owner, '/api/settings', {'payment_settings_provider':'unexpected'}, 400)
+        rows=self.get(self.owner, '/api/settings')
+        self.assertEqual(next(row['value'] for row in rows if row['key']=='payment_settings_provider'), 'stripe')
+
     def setUp(self):
         temp = self.enterContext(tempfile.TemporaryDirectory())
         db = Path(temp) / "pos.sqlite"
