@@ -29,5 +29,6 @@ test('Stripe sandbox keeps the client secret out of browser storage',options,asy
   assert.equal(await page.evaluate(()=>window.confirmations),1);
   assert.doesNotMatch(await page.evaluate(()=>localStorage.getItem('pos-stripe-uat-reference')),/test-client-secret/);
   await page.locator('#finish-test').click();
+  await page.waitForFunction(()=>localStorage.getItem('pos-stripe-uat-reference')===null);
   assert.equal(await page.evaluate(()=>localStorage.getItem('pos-stripe-uat-reference')),null);
 });
