@@ -53,3 +53,12 @@ class StripeAttemptTest(unittest.TestCase):
             self.assertEqual(stripe.reconcile(db,self.gateway,row['id'])['status'],'review')
             self.gateway.retrieve_intent.return_value=response
             self.assertEqual(stripe.reconcile(db,self.gateway,row['id'])['status'],'approved')
+
+    def test_reconcile_rejects_changed_account_without_inquiry(self):
+        with self.connect() as db:
+            row=stripe.create(db,self.gateway,**self.args)['attempt']
+            self.gateway.account_id.return_value='acct_87654321'
+            with self.assertRaisesRegex(ValueError,'account'):
+                stripe.reconcile(db,self.gateway,row['id'])
+            self.gateway.retrieve_intent.assert_not_called()
+            self.assertEqual(attempts.get(db,row['id'])['status'],'review')
