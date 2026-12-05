@@ -1,0 +1,23 @@
+name: CardPointe live sandbox iframe
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live-iframe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-package-lock playwright
+      - name: Verify hosted test card entry
+        run: |
+          export POS_TEST_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
+          test -n "$POS_TEST_CHROMIUM"
+          node --test tests/test_cardpointe_live_iframe.js
