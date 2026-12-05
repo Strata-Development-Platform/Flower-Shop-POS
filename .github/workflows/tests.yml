@@ -32,6 +32,9 @@ jobs:
           node --test tests/test_stripe_sandbox.js
           node --check app/static/stripe-pos-sandbox.js
           node --test tests/test_stripe_pos_sandbox.js
+          node --check app/static/storefront-cart.js
+          node --check app/static/storefront-editor.js
+          node --test tests/test_storefront_cart.js
           node --check app/static/storefront-payment.js
           node --test tests/test_storefront_payment.js
           node --test tests/test_storefront_category_import.js

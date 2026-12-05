@@ -1,6 +1,123 @@
 "use strict";
 
 (() => {
+  const visitor = document.querySelector("form[data-visitor]");
+  if (visitor && visitor.dataset?.visitor) {
+    const region = visitor.closest(".visitor");
+    const status = region.querySelector("[role=status]");
+    const results = region.querySelector("[data-history]");
+    const button = visitor.querySelector("button");
+    const code = visitor.elements.code;
+    const history = visitor.dataset.visitor === "code";
+    let generation = 0;
+    const clear = () => {
+      generation++;
+      visitor.querySelector("fieldset").disabled = false;
+      button.disabled = false;
+      results.replaceChildren();
+      status.textContent = "";
+      visitor.reset();
+      visitor.hidden = false;
+      if (history) {
+        code.required = false;
+        code.parentElement.hidden = true;
+        visitor.elements.email.readOnly = false;
+        button.textContent = "Email me a code";
+        region.querySelector("[data-restart]")?.remove();
+      }
+    };
+    if (history) window.addEventListener("pagehide", clear);
+    visitor.onsubmit = async event => {
+      event.preventDefault();
+      if (button.disabled) return;
+      button.disabled = true;
+      status.textContent = "Please wait…";
+      const current = generation;
+      const verify = history && code.required;
+      const target = verify ? new URL("verify", visitor.action) : visitor.action;
+      const values = Object.fromEntries(new FormData(visitor));
+      visitor.querySelector("fieldset").disabled = true;
+      try {
+        const reply = await fetch(target, {method:"POST", credentials:"omit", cache:"no-store",
+          headers:{"Content-Type":"application/json"}, body:JSON.stringify(values)});
+        const data = await reply.json();
+        if (current !== generation) return;
+        if (!reply.ok) throw new Error(data.error || "Check your details and try again.");
+        status.textContent = data.message || "";
+        if (!history) {
+          visitor.reset();
+          visitor.hidden = true;
+          status.textContent += " Reference " + data.reference;
+        } else if (!verify) {
+          visitor.elements.email.readOnly = true;
+          code.parentElement.hidden = false;
+          code.required = true;
+          button.textContent = "View my orders";
+          const restart = document.createElement("button");
+          restart.type = "button";
+          restart.dataset.restart = "";
+          restart.textContent = "Start over";
+          restart.onclick = clear;
+          region.append(restart);
+        } else {
+          visitor.reset();
+          visitor.hidden = true;
+          region.querySelector("[data-restart]").textContent = "Close order history";
+          status.textContent = data.rows.length ? "Recent orders" : "No online order summaries found. Contact the shop for older orders.";
+          for (const row of data.rows) {
+            const entry = document.createElement("p");
+            entry.textContent = row.ordered + " · " + row.reference + " · " + row.summary;
+            results.append(entry);
+          }
+        }
+      } catch (error) {
+        if (current === generation) status.textContent = error.message || "Please try again or contact the shop.";
+      } finally {
+        if (current === generation) {
+          visitor.querySelector("fieldset").disabled = false;
+          button.disabled = false;
+          if (history && code.required && !visitor.hidden) code.focus();
+        }
+      }
+    };
+  }
+
+  const filter = document.querySelector("[data-catalog-filter]");
+  if (filter) {
+    const input = filter.querySelector("input[type=search]");
+    const group = filter.querySelector("select");
+    const minimum = filter.querySelector("[data-min]");
+    const maximum = filter.querySelector("[data-max]");
+    const available = filter.querySelector("input[type=checkbox]");
+    const cards = Array.from(document.querySelectorAll(".product-grid .product-card"), card => ({
+      card, words:card.dataset.words.toLowerCase(), groups:JSON.parse(card.dataset.groups),
+      prices:JSON.parse(card.dataset.prices), sold:card.dataset.status === "sold-out",
+    }));
+    const update = () => {
+      const terms = input.value.toLowerCase().trim().split(/\s+/);
+      const low = minimum.value === "" ? 0 : Math.round(Number(minimum.value)*100);
+      const high = maximum.value === "" ? Infinity : Math.round(Number(maximum.value)*100);
+      let count = 0;
+      for (const item of cards) {
+        item.card.hidden = !terms.every(term => item.words.includes(term)) ||
+          !!(group.value && !item.groups.includes(group.value)) || (available.checked && item.sold) ||
+          !!((minimum.value || maximum.value) && !item.prices.some(price => price >= low && price <= high));
+        if (!item.card.hidden) count++;
+      }
+      filter.querySelector("[role=status]").textContent = low > high ? "Minimum price exceeds maximum price." :
+        count + (count === 1 ? " arrangement" : " arrangements");
+    };
+    filter.querySelector("button").onclick = () => {
+      input.value = group.value = minimum.value = maximum.value = "";
+      available.checked = false;
+      update();
+      input.focus();
+    };
+    filter.hidden = false;
+    filter.addEventListener("input", update);
+    update();
+  }
+
   const storageKey = "flower-shop-cart";
   const checkout = document.querySelector("[data-storefront-checkout]");
   let cart;

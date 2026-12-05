@@ -54,3 +54,27 @@ button:disabled{opacity:.55;cursor:default}
 .checkout-grid input,.checkout-grid select,.checkout-grid textarea{width:100%;max-width:35rem}
 .checkout-grid [data-cart-lines]>div{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.75rem 0;border-bottom:1px solid var(--rule)}
 .checkout-grid [hidden]{display:none!important}
+
+.page-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1.25rem;margin:2rem 0}
+.page-gallery figure{margin:0;min-width:0}
+.page-gallery img{width:100%;aspect-ratio:4/5;object-fit:contain;background:var(--card)}
+.page-gallery figcaption{padding:.65rem 0;white-space:pre-line;overflow-wrap:anywhere}
+[data-catalog-filter]{margin-bottom:1.5rem}
+[data-catalog-filter] input{font:inherit;max-width:100%;padding:.5rem;border:1px solid var(--accent)}
+[data-catalog-filter] span{display:inline-block;margin:.4rem}
+.product-detail form select,.product-detail form input{max-width:100%}
+.product-detail form fieldset{min-width:0}
+.visitor{max-width:38rem;margin:2rem 0}
+.visitor fieldset{min-width:0;border:0;padding:0;margin:0}
+.visitor label:not([hidden]),.filter-fields label{display:block;margin:.6rem 0}
+.visitor :is(input,textarea),.filter-fields :is(select,input:not([type=checkbox])){
+  display:block;width:100%;max-width:100%;padding:.55rem;font:inherit;color:var(--ink);
+  border:1px solid var(--accent);background:var(--card)
+}
+.visitor textarea{resize:vertical}
+.visitor button,.filter-fields button{cursor:pointer;font:inherit;padding:.55rem 1rem}
+.filter-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.5rem 1rem;align-items:end}
+.filter-fields label{min-width:0}
+.product-card>a{display:block;text-decoration:none;color:inherit}
+.product-card>a:hover h3{text-decoration:underline}
+.product-card[hidden],.visitor [hidden]{display:none!important}

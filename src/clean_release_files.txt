@@ -167,6 +167,7 @@ app/storefront_orders.py
 app/storefront_pages.py
 app/storefront_payments.py
 app/storefront_themes.py
+app/storefront_visitors.py
 app/templates/credits-footer.html
 app/templates/login.html
 app/templates/network-setup.html
@@ -255,3 +256,7 @@ themes/timeless-elegance/assets/site.css
 themes/timeless-elegance/templates/home.html
 themes/timeless-elegance/templates/layout.html
 themes/timeless-elegance/theme.json
+themes/virginia-heritage/assets/site.css
+themes/virginia-heritage/templates/home.html
+themes/virginia-heritage/templates/layout.html
+themes/virginia-heritage/theme.json

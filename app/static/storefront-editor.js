@@ -46,17 +46,51 @@ function parseFloranextFrontPage(text) {
   return rows;
 }
 
+function readWebsiteTable(text, keys) {
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/).filter(line => line.trim());
+  if (lines.shift()?.trim().toLowerCase() !== keys.join("\t") || !lines.length)
+    throw new Error("Use a tab-separated file with a header row of " + keys.join(", ") + " and at least one data row.");
+  return lines.map((line, i) => {
+    const cells = line.split("\t").map(value => value.trim());
+    if (cells.length !== keys.length || cells.some(value => !value)) throw new Error("Check row " + (i + 2));
+    return Object.fromEntries(keys.map((key, index) => [key, cells[index]]));
+  });
+}
+
+function mergeWebsiteAreas(text, areas, redirects) {
+  const rows = readWebsiteTable(text, ["kind","name","region","slug","old"]);
+  const additions = [], links = [];
+  const known = new Map(areas.map(row => [row.slug, row]));
+  const existing = new Map(redirects.map(row => [row.old, row.new]));
+  for (const {kind,name,region,slug,old} of rows) {
+    if (!["town","facility","zip"].includes(kind) || !/^[a-z0-9]+(-[a-z0-9]+)*$/.test(slug) ||
+        !/^\/[a-zA-Z0-9_-]+([./][a-zA-Z0-9_-]+)*\/?$/.test(old)) throw new Error("Check delivery row " + name);
+    const target = "/delivery/" + slug + "/";
+    if (known.has(slug) && (known.get(slug).name !== name || known.get(slug).region !== region ||
+        (known.get(slug).kind || "town") !== kind)) throw new Error("Conflicting delivery page " + slug);
+    if (existing.has(old) && existing.get(old) !== target) throw new Error("Conflicting destination for " + old);
+    if (!known.has(slug)) {
+      const area = {kind,name,region,slug,zips:kind === "zip" ? name : ""};
+      known.set(slug, area);
+      additions.push(area);
+    }
+    if (!existing.has(old)) { existing.set(old, target); links.push({old,new:target}); }
+  }
+  if (areas.length + additions.length > 250 || redirects.length + links.length > 3000) throw new Error("Too many delivery pages or old links.");
+  return {additions,links};
+}
+
 async function bindStorefrontSettings(panel) {
   const endpoint = "/api/admin/storefront";
   const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products"], ["categories", "Categories"],
     ["addons", "Website add-ons"], ["frontpage", "Front page products"],
-    ["content", "Pages & policies"], ["orders", "Website orders"], ["publishing", "Publish"]];
+    ["content", "Pages & policies"], ["inbox", "Inquiries"], ["orders", "Website orders"], ["publishing", "Publish"]];
   let current = "shop", model, draft, dirty = false, busy = false;
   let search = "", catalogPage = 1, lookupVersion = 0;
   let orderStatus = "new", orderVersion = 0;
   const titles = {
     locations: "Location", areas: "Delivery area", collections: "Category", products: "Product",
-    pages: "Page", sizes: "Size", redirects: "Old link", addon_groups: "Add-on group",
+    pages: "Page", gallery: "Gallery photo", sizes: "Size", redirects: "Old link", addon_groups: "Add-on group",
   };
   const help = "Save a draft to update the preview. Publish when you are ready to update the live website.";
   panel.innerHTML = `
@@ -157,7 +191,7 @@ async function bindStorefrontSettings(panel) {
     const categoryText = categories.join(", ") || row.collection || "No category selected";
     const status = row.listed === false ? "Hidden from website" : "Shown on website";
     const availability = {available:"Available", "sold-out":"Sold out", call:"Call for availability"}[row.availability] || "Call for availability";
-    const photo = row.photo ? `<img class="website-product-card-photo" src="${endpoint}/photos/${encodeURIComponent(row.photo)}" alt="">` :
+    const photo = row.photo ? `<img loading="lazy" class="website-product-card-photo" src="${endpoint}/photos/${encodeURIComponent(row.photo)}" alt="">` :
       '<span class="website-product-card-placeholder">No photo</span>';
     return `<span class="website-product-card">${photo}<span class="website-product-card-info">
       <strong>${esc(title)}</strong><span>${esc(price)}${row.sku ? ` · ${esc(row.sku)}` : ""}</span>
@@ -172,7 +206,7 @@ async function bindStorefrontSettings(panel) {
     const values = get(path) || [];
     return `${!values.length && empty ? `<p class="sub">${empty}</p>` : ""}${values.map((row, i) => {
       const key = `${path}.${i}`;
-      const title = row.title || row.name || (kind === "products" ? model.catalog[i]?.name || row.sku : row.old) || `${titles[kind]} ${i + 1}`;
+      const title = row.title || row.name || row.caption || (kind === "products" ? model.catalog[i]?.name || row.sku : row.old) || `${titles[kind]} ${i + 1}`;
       if (kind === "sizes") return `<div class="bar">${field(`${key}.name`, "Size name")}${field(`${key}.price`, "Price", {type:"number"})}
         <button type="button" class="secondary" data-web-delete="${key}">Remove size</button></div>`;
       return `<details class="website-item${kind === "products" ? " website-product-item" : ""}"${values.length === 1 ? " open" : ""} data-website-item="${esc(key)}">
@@ -180,6 +214,99 @@ async function bindStorefrontSettings(panel) {
         ${render(key, row, i)}
         <button type="button" class="secondary" data-web-delete="${key}">Remove ${titles[kind].toLowerCase()} from website</button></details>`;
     }).join("")}${kind === "products" ? "" : `<button type="button" class="secondary" data-web-add="${path}">Add ${titles[kind].toLowerCase()}</button>`}`;
+  }
+
+  let closedInbox = false, inboxOffset = 0;
+
+  function showInbox() {
+    return `<h4>Website inquiries</h4>
+      <p>Contact messages and event requests stay here even if an email notice fails.</p>
+      <div class="bar"><button type="button" data-inbox-toggle>Show ${closedInbox ? "open" : "closed"} inquiries</button>
+      <button type="button" data-inbox-refresh>Refresh</button></div>
+      <h5>${closedInbox ? "Closed" : "Open"} inquiries</h5><div data-inbox></div>`;
+  }
+
+  async function loadInbox() {
+    const target = fields.querySelector("[data-inbox]");
+    target.textContent = "Loading inquiries…";
+    try {
+      const data = await jget(`${endpoint}/inquiries?closed=${closedInbox}&offset=${inboxOffset}`);
+      if (!target.isConnected) return;
+      target.innerHTML = (data.rows.map(row => {
+        const d = row.details;
+        return `<article class="website-item"><h5>${row.kind === "consultation" ? "Event consultation" : "Contact"} · ${esc(d.name)}</h5>
+          <p>${esc(row.created)} · ${esc(row.id.slice(0,12).toUpperCase())} · Email notice ${esc(row.notice)}</p>
+          <p><a href="mailto:${encodeURIComponent(d.email)}">${esc(d.email)}</a> ${esc(d.phone)}</p>
+          ${row.kind === "consultation" ? `<p>Event date ${esc(d.date || "undecided")} · Location ${esc(d.location || "undecided")} · Guests ${esc(d.guests || "undecided")}</p>` : ""}
+          <p>${esc(d.message).replaceAll("\n","<br>")}</p>
+          <button type="button" data-inquiry="${esc(row.id)}">${closedInbox ? "Reopen" : "Mark handled"}</button></article>`;
+      }).join("") || "<p>No inquiries in this view.</p>") +
+        `<div class="bar">${inboxOffset ? '<button type="button" data-inbox-page="-50">Previous</button>' : ""}
+        ${data.more ? '<button type="button" data-inbox-page="50">Next</button>' : ""}</div>`;
+    } catch (error) { target.textContent = error.message; }
+  }
+
+  function galleryEditor(root) {
+    return `<h5>Photo gallery</h5><label>Add several photos in order
+      <input type="file" multiple accept="image/jpeg,image/png,image/webp" data-gallery-upload="${root}"></label>` +
+      rowList(root + ".gallery", "gallery", key => photoFields(key) + field(key + ".caption", "Caption or staff name"),
+        "Add wedding photos or staff portraits. Visitors can open each full image.");
+  }
+
+  async function uploadGallery(input) {
+    const root = input.dataset.galleryUpload, page = get(root), files = Array.from(input.files);
+    if (!files.length || busy) return;
+    if ((page.gallery || []).length + files.length > 120) {
+      status.textContent = "Choose up to 120 photos per gallery.";
+      input.value = "";
+      return;
+    }
+    busy = true;
+    updateActions();
+    let added = 0;
+    try {
+      for (const file of files) {
+        status.textContent = `Uploading photo ${added + 1} of ${files.length}…`;
+        const result = await fetch(endpoint + "/photos", {method:"POST", body:file, headers:staffLocationHeaders()});
+        const data = await result.json();
+        if (!result.ok || !data.photo) throw new Error(data.error || "Upload failed.");
+        if (get(root) !== page) throw new Error("The page changed during upload.");
+        (page.gallery ||= []).push({photo:data.photo, caption:"", photo_alt:""});
+        added++;
+        changed();
+      }
+      status.textContent = `Added ${added} photos. Add descriptions and save the draft.`;
+    } catch (error) {
+      status.textContent = `Added ${added} photos. Save the draft to keep them. ${error.message}`;
+    } finally {
+      busy = false;
+      draw(root);
+    }
+  }
+
+  async function importTable(input) {
+    const history = input.hasAttribute("data-import-history");
+    try {
+      const keys = history ? ["reference","email","ordered","summary"] : ["old","new"];
+      const rows = readWebsiteTable(await input.files[0].text(), keys);
+      if (history) {
+        if (!confirm(`Import ${rows.length} reviewed customer summaries? This updates order history immediately. Anyone who verifies each email can see its summaries when history is enabled.`)) return;
+        const result = await jpost(endpoint + "/history", {rows});
+        status.textContent = `Imported ${result.added} summaries. Identical rows were skipped.`;
+      } else {
+        const merged = new Map((draft.redirects || []).map(row => [row.old, row.new]));
+        for (const row of rows) {
+          if (merged.has(row.old) && merged.get(row.old) !== row.new) throw new Error("Conflicting destination for " + row.old);
+          merged.set(row.old, row.new);
+        }
+        if (merged.size > 3000) throw new Error("Use up to 3,000 redirects.");
+        draft.redirects = Array.from(merged, ([old, target]) => ({old, new:target}));
+        changed();
+        draw();
+        status.textContent = `Reviewed ${rows.length} links. Save the draft and check the destinations before publishing.`;
+      }
+    } catch (error) { status.textContent = error.message; }
+    finally { input.value = ""; }
   }
 
   function showShop() {
@@ -190,6 +317,19 @@ async function bindStorefrontSettings(panel) {
     ])}<h5>Website logo</h5><div class="bar">${get("shop.logo") ? `<img class="website-thumb" src="${endpoint}/photos/${encodeURIComponent(get("shop.logo"))}" alt="Current website logo"><button type="button" class="secondary" data-clear-web-logo>Remove logo</button>` : ""}
       <label>${get("shop.logo") ? "Replace logo" : "Upload logo"} <input type="file" accept="image/jpeg,image/png,image/webp" data-web-logo></label></div>
       <h5>Homepage photo</h5>${photoFields("shop")}
+      <h5>Customer services</h5>
+      ${field("shop.contact_form", "Accept messages on Contact & hours", {type:"checkbox"})}
+      ${field("shop.consultations", "Accept wedding and event consultations", {type:"checkbox"})}
+      ${field("shop.inquiry_notices", "Email new inquiry notices to the public shop email using the POS relay", {type:"checkbox"})}
+      <p>Read and manage messages in Inquiries. Notices contain no customer details.</p>
+      ${field("shop.portfolio_url", "External wedding gallery (optional HTTPS link)", {type:"url"})}
+      ${field("shop.order_history", "Allow customers to view order summaries with an emailed code", {type:"checkbox"})}
+      <p>Order history requires SMTP. Customers can see website requests, completed online card checkouts and reviewed older summaries for their verified email.</p>
+      <details><summary>Manage older order summaries</summary>
+      <p>Import a tab-separated file with columns reference, email, ordered and summary. Use YYYY-MM-DD and customer-safe descriptions. Leave out recipients, payment details and private notes.</p>
+      <label>Import reviewed history <input type="file" accept=".tsv,.txt" data-import-history></label>
+      <label>Previously imported reference to withdraw <input data-withdraw-ref></label>
+      <button type="button" data-withdraw>Withdraw summary</button></details>
       <details><summary>Social links</summary>${textFields("shop", [["instagram", "Instagram", {type:"url"}],
         ["facebook", "Facebook", {type:"url"}], ["pinterest", "Pinterest", {type:"url"}]])}</details>
       ${searchPreview("shop", "shop details")}`;
@@ -203,7 +343,11 @@ async function bindStorefrontSettings(panel) {
         ["description", "What visitors should know", {area:true}]]) + searchPreview(root, "location"),
       "Add each storefront or pickup location with its own hours and contact details.")}
       <h4>Delivery areas</h4>${field("shop.delivery", "Delivery instructions and policy", {area:true})}
-      ${rowList("areas", "areas", root => textFields(root, [["name", "Town or neighborhood"], ["region", "State"],
+      <label>Import delivery pages and old links from a tab-separated file with columns kind, name, region, slug and old
+        <input type="file" accept=".tsv,.txt" data-import-areas></label>
+      ${rowList("areas", "areas", root => textFields(root, [["name", "Town, facility or ZIP code"], ["region", "State"],
+        ["kind", "Directory section", {options:[["town","Towns and communities"],["facility","Facilities and venues"],["zip","ZIP codes"]]}],
+        ["collection_id", "Arrangements to feature here", {options:[["","Homepage selections"], ...draft.collections.map(c => [c.id, c.name])]}],
         ["zips", "ZIP codes served"], ["description", "Delivery details for this area", {area:true}]]) + searchPreview(root, "delivery area"),
         "Add the communities you deliver to. Include specific local details for each area.")}`;
   }
@@ -215,25 +359,38 @@ async function bindStorefrontSettings(panel) {
         <button type="submit" class="secondary">Search catalog</button></form><div data-web-results></div>
       <datalist id="website-collection-names">${draft.collections.map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
       <datalist id="website-addon-groups">${(draft.addon_groups || []).map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
-      ${rowList("products", "products", (root, row, i) => {
-        const item = model.catalog[i];
-        return `<p class="sub">${item ? `${esc(item.name)} · ${esc(item.sku || "")} · ${item.price === null ? "Call for price" :
-          esc(new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(item.price / 100))}`
-          : row.catalogName ? esc(row.catalogName) : "This item may have been removed from the POS catalog."}</p>
-          ${textFields(root, [["title", "Website name (optional)"], ["subtitle", "Short caption"],
-            ["description", "Product description", {area:true}], ["collection", "Primary category", {list:"website-collection-names"}],
-            ["additional_collections", "Additional categories (one per line)", {area:true}],
-            ["availability", "Availability", {options:[["call","Call for availability"], ["available","Available"], ["sold-out","Sold out"]]}],
-            ["order_url", "Product ordering link (optional)", {type:"url"}]])}
-          ${categoryChoices(root, row)}
-          <div class="bar">${field(`${root}.listed`, "Show on the website", {type:"checkbox"})}
-          ${field(`${root}.featured`, "Feature on the homepage", {type:"checkbox"})}</div>
-          ${field(`${root}.featured_position`, "Homepage position (optional; lower numbers first)")}
-          ${addonChoices(root, row, i)}
-          ${photoFields(root)}
-          <details><summary>Sizes and prices</summary>${rowList(`${root}.sizes`, "sizes")}</details>${searchPreview(root, "product details")}`;
-      }, "Search your catalog to add the products you want to show online.")}`;
+      ${rowList("products", "products", () => '<div data-product-fields></div>', "Search your catalog to add the products you want to show online.")}`;
   }
+
+  function productFields(root, row, i) {
+    const item = model.catalog[i];
+    return `<p class="sub">${item ? `${esc(item.name)} · ${esc(item.sku || "")} · ${item.price === null ? "Call for price" :
+      esc(new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(item.price / 100))}`
+      : row.catalogName ? esc(row.catalogName) : "This item may have been removed from the POS catalog."}</p>
+      ${textFields(root, [["title", "Website name (optional)"], ["subtitle", "Short caption"],
+        ["description", "Product description", {area:true}], ["collection", "Primary category", {list:"website-collection-names"}],
+        ["additional_collections", "Additional categories (one per line)", {area:true}],
+        ["availability", "Availability", {options:[["call","Call for availability"], ["available","Available"], ["sold-out","Sold out"]]}],
+        ["order_url", "Product ordering link (optional)", {type:"url"}]])}
+      ${categoryChoices(root, row)}
+      <div class="bar">${field(`${root}.listed`, "Show on the website", {type:"checkbox"})}
+      ${field(`${root}.featured`, "Feature on the homepage", {type:"checkbox"})}</div>
+      ${field(`${root}.featured_position`, "Homepage position (optional; lower numbers first)")}
+      ${addonChoices(root, row, i)}
+      ${photoFields(root)}
+      <details><summary>Sizes and prices</summary>${rowList(`${root}.sizes`, "sizes")}</details>${searchPreview(root, "product details")}`;
+  }
+
+  // Avoid building every category and add-on checkbox for hundreds of closed cards.
+  function expandProduct(item) {
+    const slot = item.querySelector(":scope > [data-product-fields]");
+    if (!item.open || !slot || slot.childElementCount) return;
+    const root = item.dataset.websiteItem;
+    slot.innerHTML = productFields(root, get(root), Number(root.split(".")[1]));
+  }
+  fields.addEventListener("toggle", event => {
+    if (event.target.matches(".website-product-item") && fields.contains(event.target)) expandProduct(event.target);
+  }, true);
 
   function categoryChoices(root, row) {
     const selected = row.category_ids || legacyCategoryIds(row);
@@ -260,7 +417,7 @@ async function bindStorefrontSettings(panel) {
       <label>Import Floranext category snapshot <input type="file" accept=".txt,text/plain" data-category-import></label>
       <datalist id="website-collection-names">${draft.collections.map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
       ${rowList("collections", "collections", (root, row) => textFields(root,
-        [["name", "Category name"], ["description", "Category description", {area:true}]]) + field(`${root}.enabled`, "Show on website", {type:"checkbox"}) + field(`${root}.parent_id`, "Parent category (optional)", {options:[["", "None"], ...draft.collections.filter(c => c.id !== row.id).map(c => [c.id, `${c.parent ? c.parent + " / " : ""}${c.name}${draft.collections.filter(other => other.name.toLowerCase() === c.name.toLowerCase()).length > 1 ? " · " + c.id.slice(-8) : ""}`])]}) + searchPreview(root, "category"),
+        [["name", "Category name"], ["description", "Category description", {area:true}]]) + field(`${root}.enabled`, "Show on website", {type:"checkbox"}) + field(`${root}.parent_id`, "Parent category (optional)", {options:[["", "None"], ...draft.collections.filter(c => c.id !== row.id).map(c => [c.id, `${c.parent ? c.parent + " / " : ""}${c.name}${draft.collections.filter(other => other.name.toLowerCase() === c.name.toLowerCase()).length > 1 ? " · " + c.id.slice(-8) : ""}`])]}) + "<h5>Homepage collection photo (optional)</h5>" + photoFields(root) + searchPreview(root, "category"),
         "Add categories and sub-categories for occasions, seasons, plants, or sympathy flowers. Products without a website category use their POS category.")}`;
   }
 
@@ -290,10 +447,13 @@ async function bindStorefrontSettings(panel) {
 
   function showPages() {
     return `<h4>Pages</h4>${field("shop.about", "About the shop", {area:true})}
+      ${galleryEditor("shop")}<h5>Custom pages</h5>
       ${rowList("pages", "pages", root => textFields(root, [
         ["title", "Page title"], ["description", "Page text", {area:true}], ["link_url", "Button link (optional)", {type:"url"}],
         ["link_label", "Button label (optional)"],
-      ]) + photoFields(root) + searchPreview(root, "page text"), "Add pages for weddings, your team, or other shop services.")}
+      ]) + field(root + ".consultation_link", "Show a consultation button when consultations are enabled", {type:"checkbox"}) +
+        photoFields(root) + galleryEditor(root) +
+        searchPreview(root, "page text"), "Add pages for weddings, your team, or other shop services.")}
       <h4>Policies</h4>${textFields("shop", [["substitutions", "Substitutions", {area:true}],
         ["returns", "Returns and satisfaction guarantee", {area:true}], ["privacy", "Privacy", {area:true}]])}`;
   }
@@ -302,6 +462,7 @@ async function bindStorefrontSettings(panel) {
     return `<h4>Publish your website</h4>
       ${field("shop.website_url", "Public website address", {type:"url", placeholder:"https://www.yourflowershop.com"})}
       <p class="sub">Use the address customers will visit. We create page links, search descriptions, and a sitemap automatically.</p>
+      <button type="button" data-check-site>Check saved draft and old links</button><div data-check-result role="status"></div>
       <p class="sub" data-save-hint hidden>Save your changes before publishing.</p>
       <div class="bar"><button type="button" data-website-publish>Publish saved draft</button>
         <button type="button" class="secondary" data-website-unpublish>Unpublish</button></div>
@@ -316,6 +477,8 @@ async function bindStorefrontSettings(panel) {
         ${model.live_enabled ? '<a href="/" target="_blank" rel="noopener">View live website</a> <a href="/pos">Open POS</a>' : ""}
       </div>
       <details><summary>Keep links from a previous website</summary><p class="sub">Ask your website host for help with old page links. Enter the old path and its new page path.</p>
+      <label>Import reviewed links from a tab-separated file with columns old and new
+        <input type="file" accept=".tsv,.txt" data-import-links></label>
       ${rowList("redirects", "redirects", root => textFields(root, [["old", "Old page path", {placeholder:"/old-arrangement.html"}],
         ["new", "New page path", {placeholder:"/products/new-arrangement/"}]]))}</details>`;
   }
@@ -408,10 +571,13 @@ async function bindStorefrontSettings(panel) {
     const openRows = new Set([...fields.querySelectorAll("[data-website-item][open]")].map(el => el.dataset.websiteItem));
     panel.querySelectorAll("[data-website-tab]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.websiteTab === current)));
     fields.innerHTML = ({shop:showShop, delivery:showDelivery, catalog:showCatalog, categories:showCategories, addons:showAddons, frontpage:showFrontPage, content:showPages,
-      orders:showOrders, publishing:showPublish})[current]();
+      inbox:showInbox, orders:showOrders, publishing:showPublish})[current]();
     for (const item of fields.querySelectorAll("[data-website-item]")) {
-      if (openRows.has(item.dataset.websiteItem) || item.dataset.websiteItem === focusPath) item.open = true;
+      if (openRows.has(item.dataset.websiteItem) || item.dataset.websiteItem === focusPath ||
+          focusPath?.startsWith?.(item.dataset.websiteItem + ".")) item.open = true;
+      if (item.classList.contains("website-product-item")) expandProduct(item);
     }
+    if (current === "inbox") loadInbox();
     if (current === "catalog") lookupCatalog();
     if (current === "orders") { loadOrders(); loadStockHolds(); }
     updateActions();
@@ -520,6 +686,20 @@ async function bindStorefrontSettings(panel) {
     changed();
   };
   fields.onchange = async event => {
+    if (event.target.matches("[data-import-areas]") && event.target.files.length) {
+      try {
+        const {additions,links} = mergeWebsiteAreas(await event.target.files[0].text(), draft.areas, draft.redirects);
+        draft.areas.push(...additions);
+        draft.redirects.push(...links);
+        changed();
+        draw();
+        status.textContent = `Added ${additions.length} delivery pages and ${links.length} links. Review coverage and descriptions before publishing.`;
+      } catch (error) { status.textContent = error.message; }
+      finally { event.target.value = ""; }
+      return;
+    }
+    if (event.target.matches("[data-gallery-upload]")) return uploadGallery(event.target);
+    if (event.target.matches("[data-import-links],[data-import-history]") && event.target.files.length) return importTable(event.target);
     if (event.target.matches('[data-frontpage-import]') && event.target.files[0]) {
       const input = event.target;
       try {
@@ -594,9 +774,40 @@ async function bindStorefrontSettings(panel) {
     catalogPage = 1;
     lookupCatalog();
   };
-  fields.onclick = event => {
+  fields.onclick = async event => {
     const button = event.target.closest("button");
     if (!button || button.disabled) return;
+    if (button.matches("[data-check-site]")) {
+      const target = fields.querySelector("[data-check-result]");
+      target.textContent = "Checking the last saved draft…";
+      try {
+        const result = await jget(endpoint + "/check");
+        const list = rows => "<ul>" + rows.map(value => "<li>" + esc(value) + "</li>").join("") + "</ul>";
+        target.innerHTML = `<p>Saved draft · ${result.pages} pages · ${result.links} old links. This checks local destinations only.</p>
+          <strong>Issues to fix (${result.issues.length})</strong>${list(result.issues)}
+          <details><summary>Content to review (${result.warnings.length})</summary>${list(result.warnings)}</details>`;
+      } catch (error) { target.textContent = error.message; }
+      return;
+    }
+    if (button.matches("[data-withdraw]")) {
+      const reference = fields.querySelector("[data-withdraw-ref]").value.trim();
+      if (!reference || !confirm("Withdraw this imported summary from customer history? " + reference)) return;
+      try {
+        await jpost(endpoint + "/history/withdraw", {reference});
+        status.textContent = "Summary withdrawn.";
+      } catch (error) { status.textContent = error.message; }
+      return;
+    }
+    if (button.matches("[data-inbox-toggle],[data-inbox-refresh],[data-inbox-page],[data-inquiry]")) {
+      if (button.hasAttribute("data-inbox-toggle")) { closedInbox = !closedInbox; inboxOffset = 0; }
+      if (button.dataset.inboxPage) inboxOffset = Math.max(0, inboxOffset + Number(button.dataset.inboxPage));
+      if (button.dataset.inquiry) {
+        try { await jpost(endpoint + "/inquiries/" + button.dataset.inquiry, {closed:!closedInbox}); }
+        catch (error) { status.textContent = error.message; return; }
+      }
+      if (current === "inbox") draw();
+      return;
+    }
     if (button.matches("[data-refresh-website-orders]")) { loadOrders(); return; }
     if (button.matches("[data-refresh-stock-holds]")) { loadStockHolds(); return; }
     if (button.dataset.websiteReview) { reviewRequest(button); return; }

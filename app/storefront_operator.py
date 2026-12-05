@@ -33,7 +33,7 @@ def available_themes():
         for child in sorted(directory.iterdir()):
             if child.is_symlink() or not child.is_dir() or not storefront_themes.ID.fullmatch(child.name):
                 continue
-            if not os.environ.get("POS_STOREFRONT_THEME_DIR") and child.name not in {"sunlit-florist", "blue-botanical", "country-garden", "modern-botanical", "romantic-boutique", "timeless-elegance"}:
+            if not os.environ.get("POS_STOREFRONT_THEME_DIR") and child.name not in storefront_themes.BUNDLED:
                 continue
             try:
                 themes[child.name] = storefront_themes.Theme(child.resolve(), child.name).label

@@ -36,6 +36,8 @@ else:
 OPTIONAL = {
     'cardpointe_test_accounts': cardpointe_test_accounts.SCHEMA,
     'cardpointe_test_account_orders': cardpointe_test_accounts.ORDER_SCHEMA,
+    "storefront_inquiries": storefront.storefront_visitors.INQUIRIES,
+    "storefront_history": storefront.storefront_visitors.HISTORY,
     "storefront": storefront.STATE_SCHEMA,
     "storefront_photos": storefront.PHOTO_SCHEMA,
     "storefront_requests": storefront.storefront_orders.SCHEMA,

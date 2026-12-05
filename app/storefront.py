@@ -16,10 +16,10 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import financials, proposal_images, staff, storefront_orders, storefront_pages
+    from . import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from .request_payloads import bounded_body, json_object
 else:
-    import financials, proposal_images, staff, storefront_orders, storefront_pages
+    import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from request_payloads import bounded_body, json_object
 
 
@@ -34,8 +34,8 @@ EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PATH = re.compile(r"/[a-zA-Z0-9_-]+(?:[./][a-zA-Z0-9_-]+)*/?")
 AVAILABILITY = {"call": "Call for availability", "available": "Available", "sold-out": "Sold out"}
-MAX_DOCUMENT = 1024 * 1024
-MAX_PHOTOS = 80 * 1024 * 1024
+MAX_DOCUMENT = 8 * 1024 * 1024
+MAX_PHOTOS = 512 * 1024 * 1024
 ACTIVATION_KEY = "storefront_live"
 POS_PATHS = {"pos", "api", "static", "register", "login", "logout", "password",
              "setup", "print", "delivery-log", "pos-sw.js", "demo"}
@@ -50,17 +50,18 @@ ENTRY_FIELDS = {
     "locations": {"name": 100, "address": 200, "city": 100, "region": 80, "zip": 16, "phone": 40,
                   "hours": 600, "special_hours": 600, "description": 3000},
     "areas": {"name": 100, "region": 80, "zips": 250, "description": 4000},
-    "collections": {"name": 100, "description": 4000, "parent": 100},
+    "collections": {"name": 100, "description": 4000, "parent": 100, "photo_alt": 220},
     "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
     "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "addon_label": 80, "addon_group": 80, "subtitle": 120},
 }
-LIMITS = {"locations": 20, "areas": 80, "collections": 250, "pages": 40, "products": 400, "redirects": 100}
+LIMITS = {"locations": 20, "areas": 250, "collections": 250, "pages": 40, "products": 1200, "redirects": 3000}
 
 
 def migrate(db):
     db.execute(STATE_SCHEMA)
     db.execute(PHOTO_SCHEMA)
     storefront_orders.migrate(db)
+    storefront_visitors.migrate(db)
 
 
 def clean_text(source, key, limit):
@@ -136,6 +137,16 @@ def catalog_product(db, source):
         WHERE sku=? AND coalesce(fn_id,'')=?""", (sku, fn_id)).fetchone()
 
 
+def gallery_rows(item):
+    gallery = []
+    for picture in rows(item, "gallery", 120):
+        name = photo(picture)
+        if name:
+            gallery.append({"photo": name, "photo_alt": clean_text(picture, "photo_alt", 220),
+                            "caption": clean_text(picture, "caption", 600)})
+    return gallery
+
+
 def normalize(db, data):
     source = data.get("shop", {})
     if not isinstance(source, dict):
@@ -146,6 +157,14 @@ def normalize(db, data):
         raise ValueError('Choose a front page product order.')
     for key in ("website_url", "order_url", "instagram", "facebook", "pinterest"):
         shop[key] = https_url(source, key, website=(key == "website_url"))
+    for key in storefront_visitors.FLAGS:
+        shop[key] = source.get(key, False)
+        if type(shop[key]) is not bool:
+            raise ValueError("Check the website contact and order history settings.")
+    if shop["inquiry_notices"]:
+        storefront_visitors.email_of(shop)
+    shop["portfolio_url"] = https_url(source, "portfolio_url")
+    shop["gallery"] = gallery_rows(source)
     shop["photo"] = photo(source)
     shop["logo"] = photo(source, "logo")
     result = {"shop": shop}
@@ -213,6 +232,15 @@ def normalize(db, data):
                         raise ValueError('Choose whether each category is shown on the website.')
                 if section == "pages":
                     entry["link_url"] = https_url(item, "link_url")
+                    entry["gallery"] = gallery_rows(item)
+                    entry["consultation_link"] = item.get("consultation_link", False)
+                    if type(entry["consultation_link"]) is not bool:
+                        raise ValueError("Check the consultation link setting.")
+                if section == "areas":
+                    entry["kind"] = clean_text(item, "kind", 12) or "town"
+                    if entry["kind"] not in ("town", "facility", "zip"):
+                        raise ValueError("Choose a delivery area type.")
+                    entry["collection_id"] = clean_text(item, "collection_id", 80)
                 if section == "locations":
                     entry["directions_url"] = https_url(item, "directions_url")
             if "photo_alt" in fields:
@@ -281,15 +309,17 @@ def normalize(db, data):
         result["redirects"].append({"old": old, "new": new})
     images = photo_names(result)
     if images:
-        found = db.execute(f"SELECT count(*) FROM storefront_photos WHERE name IN ({','.join('?' for _ in images)})",
-                           tuple(images)).fetchone()[0]
-        if found != len(images):
+        # Large catalogs can exceed SQLite's parameter limit. Only read the name index.
+        available = {row[0] for row in db.execute("SELECT name FROM storefront_photos")}
+        if not images <= available:
             raise ValueError("A website photo is missing. Upload it again or remove it from the draft.")
     return result
 
 
 def photo_names(data):
-    names = {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"]) if entry.get("photo")}
+    names = {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"], *data.get("collections", [])) if entry.get("photo")}
+    names.update(picture["photo"] for page in (data["shop"], *data["pages"]) for picture in page.get("gallery", [])
+                 if picture.get("photo"))
     if data["shop"].get("logo"):
         names.add(data["shop"]["logo"])
     return names
@@ -448,13 +478,55 @@ def snapshot(db, draft, *, publish=False):
                 result["collections"].append({"name": name, "slug": unique_slug({}, name, used, "collection"),
                                               "description": "", "seo_title": "", "seo_description": ""})
     if publish:
-        paths = storefront_pages.routes(result)
-        for redirect in result["redirects"]:
-            old = redirect["old"]
-            if (old.rstrip("/") + "/" in paths or old in {"", "/", "/robots.txt", "/sitemap.xml", "/storefront.json"}
-                    or old.split("/", 2)[1] in (POS_PATHS | {"assets", "checkout"}) or redirect["new"] not in paths):
-                raise ValueError(f"Check the old link {old}. Use an unused path and an existing website page as its destination.")
+        issues = publication_issues(result)
+        if issues:
+            raise ValueError(issues[0])
     return result
+
+
+def publication_issues(data):
+    issues = []
+    visible_ids = {c.get("id") for c in data["collections"]}
+    for area in data["areas"]:
+        if area.get("collection_id") and area["collection_id"] not in visible_ids:
+            issues.append(f"Choose a visible collection for {area['name']}.")
+    paths = storefront_pages.routes(data)
+    for redirect in data["redirects"]:
+        old = redirect["old"]
+        first = old.split("/", 2)[1]
+        if (old.rstrip("/") + "/" in paths or old in {"", "/", "/robots.txt", "/sitemap.xml", "/storefront.json"}
+                or first in (POS_PATHS | {"assets", "website-visitor"})
+                or (first == "checkout" and (old.rstrip("/") != "/checkout/cart" or redirect["new"] != "/checkout/"))
+                or redirect["new"] not in paths):
+            issues.append(f"Check the old link {old} and destination {redirect['new']}. Use an unused path and an existing website page as its destination.")
+    return issues
+
+
+def check_saved(pos):
+    with closing(pos.get_db()) as db:
+        db.execute("BEGIN")
+        _, draft, _, _ = state(db, pos)
+        data = snapshot(db, draft)
+        issues = publication_issues(data)
+        visible = {c["slug"] for c in data["collections"]}
+        warnings = [f"{c['name']} is enabled but hidden by its parent." for c in draft["collections"]
+                    if c.get("enabled", True) and c["slug"] not in visible]
+        shop = draft["shop"]
+        if (shop.get("order_history") or shop.get("inquiry_notices")) and not pos.statement_email.available(pos, pos.read_settings(db)):
+            warnings.append("Configure SMTP and test delivery before using emailed codes or notices.")
+        for area in data["areas"]:
+            if not area["description"]:
+                warnings.append(f"Add local delivery details for {area['name']}.")
+        for product in data["products"]:
+            if not product.get("photo"):
+                warnings.append(f"Add a photo for {product['title']}.")
+        try:
+            snapshot(db, draft, publish=True)
+        except ValueError as exc:
+            if str(exc) not in issues:
+                issues.insert(0, str(exc))
+        return {"pages":len(storefront_pages.routes(data)), "links":len(data["redirects"]),
+                "issues":issues, "warnings":warnings}
 
 
 def model(db, pos):
@@ -478,6 +550,9 @@ def save(pos, body, *, operation="save draft"):
         if type(body.get("revision")) is not int or body["revision"] != revision:
             raise OutdatedDraft("Someone changed this website. Reload Website settings before saving again.")
         if operation == "publish":
+            if draft["shop"].get("order_history") and not pos.statement_email.available(pos, pos.read_settings(db)):
+                raise ValueError("Configure the SMTP relay before enabling customer order history.")
+            db.execute("DELETE FROM storefront_codes")
             published = serialized(snapshot(db, draft, publish=True))
             published_at = pos.now_iso()
         elif operation == "unpublish":
@@ -542,6 +617,8 @@ def set_activation(db, enabled):
         db.execute("INSERT OR REPLACE INTO meta(k,v) VALUES (?,'1')", (ACTIVATION_KEY,))
     else:
         db.execute("DELETE FROM meta WHERE k=?", (ACTIVATION_KEY,))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='storefront_codes'").fetchone():
+            db.execute("DELETE FROM storefront_codes")
 
 
 def live_enabled(db):
@@ -608,11 +685,15 @@ def file_response(pos, route, *, draft=False):
                 response = Response(content, media_type=mime)
             elif not draft:
                 pages = storefront_pages.routes(data)
-                destination = next((row["new"] for row in data["redirects"] if row["old"] == route), route + "/")
+                # Some old sitemaps linked to products with two leading slashes.
+                # Only look up saved mappings. Never use input as a redirect host.
+                old_path = "/" + route.lstrip("/")
+                destination = next((row["new"] for row in data["redirects"] if row["old"] == old_path), route + "/")
                 if destination not in pages:
                     return Response(status_code=404)
                 directory = route if route.endswith("/") else route.rsplit("/", 1)[0] + "/"
-                response = RedirectResponse(storefront_pages.relative(directory, destination), status_code=308)
+                response = RedirectResponse(destination if route.startswith("//") else
+                                            storefront_pages.relative(directory, destination), status_code=308)
             else:
                 return Response(status_code=404)
         response.headers["Cache-Control"] = "private, no-store"
@@ -625,7 +706,7 @@ def file_response(pos, route, *, draft=False):
                     response.headers["Content-Security-Policy"]+="; frame-src https://"+site+".cardconnect.com"
             except (ValueError,OSError,KeyError):
                 pass
-        if draft or route == "/checkout/":
+        if draft or route in ("/checkout/", "/customer/account/"):
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
 
@@ -638,6 +719,7 @@ def install(pos):
     app = pos.app
     base = "/api/admin/storefront"
     storefront_orders.install(pos, sys.modules[__name__])
+    storefront_visitors.install(pos, sys.modules[__name__])
     storefront_payments.install(pos, sys.modules[__name__])
 
     def denied():
@@ -668,6 +750,10 @@ def install(pos):
     @app.get(base)
     async def storefront_editor():
         return await action(read_model)
+
+    @app.get(base + "/check")
+    async def check_storefront():
+        return await action(check_saved, pos)
 
     @app.put(base)
     async def save_storefront(request: Request):
