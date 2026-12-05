@@ -16,7 +16,7 @@ class SimulatedGateway:
         self.order = None
         self.cents = None
     def authorize(self, *, token, cents, order_id, capture, expiry=None, **kwargs):
-        if len(token) != 16 or not token.startswith("9") or expiry != "1230":
+        if len(token) != 16 or not token.startswith("9") or expiry != "0130":
             raise ValueError("Hosted test token or normalized expiration was not received.")
         self.order, self.cents = order_id, cents
         return {"retref":"123456789012", "merchid":self.merchant_id}
