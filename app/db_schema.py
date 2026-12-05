@@ -100,12 +100,13 @@ def ensure_gallery_images(con):
 
 def initialize(con):
     if __package__:
-        from . import store_credit, vendor_billing, order_removal, quick_ticket
+        from . import store_credit, vendor_billing, order_removal, quick_ticket, inventory_reservations
     else:
         import store_credit
         import vendor_billing
         import order_removal
         import quick_ticket
+        import inventory_reservations
     con.execute(proposal_contracts.SCHEMA.read_text())
     con.execute(address_shortcuts.SCHEMA)
     proposal_images.migrate(con)
@@ -122,6 +123,7 @@ def initialize(con):
         if column not in columns:
             con.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
     for table, definitions in {
+        'catalog': {'stock_status': "TEXT NOT NULL DEFAULT 'untracked'", 'stock_quantity': 'INTEGER'},
         'customers': {'phone_home': 'TEXT', 'phone_cell': 'TEXT'},
         'payments': {key: 'INTEGER' for key in ('cash_received_cents', 'cash_tender_cents', 'cash_change_cents')},
         'proposal_payments': {key: 'INTEGER' for key in ('cash_received_cents', 'cash_tender_cents', 'cash_change_cents')},
@@ -165,6 +167,7 @@ def initialize(con):
     terminal_print_queue.migrate(con)
     statement_email.migrate(con)
     storefront.migrate(con)
+    inventory_reservations.migrate(con)
     con.execute(GIFT_CARDS_SCHEMA)
     con.execute(GIFT_CARD_REDEMPTIONS_SCHEMA)
     con.execute(GIFT_CARD_ISSUES_SCHEMA)
@@ -177,3 +180,4 @@ def initialize(con):
     wire_out.migrate(con)
     late_fees.migrate(con)
     ensure_gallery_images(con)
+

@@ -15,6 +15,24 @@ class Element {
   after(element) { this.next = element; }
 }
 
+test("selected add-ons are added with the arrangement and its quantity", () => {
+  const storage = new Map();
+  const sessionStorage = {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)};
+  const message = new Element();
+  const form = {dataset: {product: "roses", name: "Roses"},
+    elements: {size: {selectedOptions: [{value: "-1", dataset: {variant: "", cents: "5000"}}]}, quantity: {value: "2"}},
+    querySelector: () => message,
+    querySelectorAll: () => [{dataset: {product: "balloon", name: "Balloon", cents: "500"}}]};
+  vm.runInNewContext(source, {sessionStorage, document: {querySelector: () => null,
+    querySelectorAll: () => [form], createElement: () => new Element()}});
+  form.onsubmit({preventDefault() {}});
+  const cart = JSON.parse(storage.get("flower-shop-cart"));
+  assert.equal(cart.length, 2);
+  assert.equal(cart[1].product, "balloon");
+  assert.equal(cart[1].quantity, 2);
+  assert.equal(cart[1].unit_cents, 500);
+});
+
 test("the cart moves from the product page to checkout and retries the same request", async () => {
   const storage = new Map();
   const sessionStorage = {
@@ -95,3 +113,4 @@ test("a recovered payment displays the recorded order number and amount",async()
   assert.match(status.textContent,/Payment recorded: \$10\.00\. Order 100-Web/);
   assert.equal(storage.has("flower-shop-cart"),false);
 });
+

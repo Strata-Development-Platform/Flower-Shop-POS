@@ -129,7 +129,7 @@ CREATE TABLE billing_invoices (
 
 CREATE TABLE catalog (
   fn_id TEXT, sku TEXT PRIMARY KEY, name TEXT, price REAL, cost REAL,
-  subtype TEXT, category TEXT
+  subtype TEXT, category TEXT, stock_status TEXT NOT NULL DEFAULT 'untracked', stock_quantity INTEGER
 );
 
 -- report CSVs: original columns kept as TEXT + parsed REAL mirrors for money cols
@@ -187,3 +187,4 @@ CREATE VIEW guest_stats AS
          MAX(created_at) AS last_order_at
   FROM orders WHERE customer_id IS NULL AND guest_email_key IS NOT NULL
   GROUP BY guest_email_key;
+

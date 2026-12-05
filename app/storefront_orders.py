@@ -13,12 +13,13 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_email, order_intake, staff
+    from . import customer_email, order_intake, staff, inventory_reservations
     from .request_payloads import json_object
 else:
     import customer_email
     import order_intake
     import staff
+    import inventory_reservations
     from request_payloads import json_object
 
 
@@ -135,6 +136,20 @@ def catalog_lines(items, published):
     return result
 
 
+def validate_stock(db, lines, *, exclude_hold=None):
+    quantities = {}
+    for line in lines:
+        sku = line["sku"]
+        quantities[sku] = quantities.get(sku, 0) + line["quantity"]
+    for sku, quantity in quantities.items():
+        row = db.execute("SELECT stock_quantity FROM catalog WHERE sku=?", (sku,)).fetchone()
+        held = db.execute("""SELECT coalesce(sum(l.quantity),0) FROM inventory_reservation_lines l
+            JOIN inventory_reservations r ON r.request_key=l.request_key
+            WHERE l.sku=? AND r.state='reserved' AND r.request_key<>?""", (sku, exclude_hold or "")).fetchone()[0]
+        if row is None or row["stock_quantity"] is not None and quantity > row["stock_quantity"] - held:
+            raise CheckoutConflict("An item in your cart is no longer available in that quantity. Please contact the shop.")
+
+
 def submit(pos, body, client):
     key = body.get("request_key")
     if not isinstance(key, str) or not KEY.fullmatch(key):
@@ -162,6 +177,14 @@ def submit(pos, body, client):
             WHERE client_hash=? AND datetime(created_at)>datetime('now','-15 minutes')""", (client_hash,)).fetchone()[0] >= 12:
             raise Busy("Please wait before sending another order request.")
         details["items"] = catalog_lines(items, json.loads(row["published"]))
+        validate_stock(db, details["items"])
+        requested = {}
+        for line in details["items"]:
+            requested[line["sku"]] = requested.get(line["sku"], 0) + line["quantity"]
+        try:
+            inventory_reservations.reserve(db, "web:" + key, requested)
+        except ValueError as exc:
+            raise CheckoutConflict(str(exc)) from exc
         details["subtotal_cents"] = sum(item["unit_cents"] * item["quantity"] for item in details["items"])
         db.execute("""INSERT INTO storefront_requests(request_key,digest,client_hash,created_at,details)
             VALUES (?,?,?,?,?)""", (key, digest, client_hash, pos.now_iso(), json.dumps(details)))
@@ -172,7 +195,8 @@ def queue(pos, status):
     with closing(pos.get_db()) as db:
         rows = db.execute("""SELECT request_key,details,created_at,status,order_id FROM storefront_requests
             WHERE status=? ORDER BY created_at DESC, request_key LIMIT 100""", (status,)).fetchall()
-        return {"rows": [{**dict(row), "details": json.loads(row["details"])} for row in rows]}
+        return {"rows": [{**dict(row), "details": json.loads(row["details"]),
+                          "stock_held": bool(db.execute("SELECT 1 FROM inventory_reservations r JOIN inventory_reservation_lines l ON l.request_key=r.request_key WHERE r.request_key=? AND r.state='reserved' LIMIT 1", ("web:" + row["request_key"],)).fetchone())} for row in rows]}
 
 
 def review(pos, key, action):
@@ -189,6 +213,9 @@ def review(pos, key, action):
                 return {"ok":True}
             return fail("This request has already been reviewed.", 409)
         if action == "close":
+            hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ("web:" + key,)).fetchone()
+            if hold and hold["state"] == "reserved":
+                inventory_reservations.settle(db, "web:" + key, "release")
             db.execute("UPDATE storefront_requests SET status='closed' WHERE request_key=?", (key,))
             pos.audit(db, "storefront_requests", key, "closed", "new", "closed")
             return {"ok":True}
@@ -262,3 +289,4 @@ def install(pos, storefront):
         if denied := await pos.guard(request):
             return denied
         return await run_in_threadpool(review, pos, key, action)
+

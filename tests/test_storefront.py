@@ -33,6 +33,147 @@ class StorefrontTest(unittest.TestCase):
                 ("secret-internal-reference", "PRIVATE", "In-store only", 42, 8.25, "Staff products"),
             ])
 
+    def test_nested_and_multiple_collections_publish_and_reject_invalid_parents(self):
+        self.insert_products()
+        draft = {"shop": {"name": "Sample shop", "phone": "555-0100", "website_url": "https://example.test"},
+                 "collections": [{"name": "Occasions"}, {"name": "Birthday", "parent": "Occasions"}],
+                 "products": [{"sku": "VASE", "fn_id": "public-internal-reference", "availability": "available",
+                               "collection": "Occasions", "additional_collections": "Birthday", "featured": True,
+                               "featured_position": "2"}]}
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            saved = self.api("PUT", body={"revision": 0, "draft": draft}).json()
+            self.assertEqual(saved["draft"]["products"][0]["featured_position"], "2")
+            self.api("POST", "/publish", {"revision": 1})
+            self.api("POST", "/activation", {"revision": 2, "enabled": True})
+            self.assertIn("Garden vase", self.guest.get("/collections/birthday/").text)
+            self.assertIn("Birthday", self.guest.get("/collections/occasions/").text)
+            draft["collections"][0]["parent"] = "Birthday"
+            self.api("PUT", body={"revision": 3, "draft": draft}, status=400)
+            draft["collections"][0]["parent"] = "Missing"
+            self.api("PUT", body={"revision": 3, "draft": draft}, status=400)
+
+    def test_addons_require_listed_priced_products_and_render_on_product_page(self):
+        self.insert_products()
+        draft = {"shop": {"name": "Sample shop", "phone": "555-0100", "website_url": "https://example.test"},
+                 "products": [{"sku": "VASE", "fn_id": "public-internal-reference", "availability": "available",
+                               "addon_skus": "PRIVATE", "addon_label": "Make it special"},
+                              {"sku": "PRIVATE", "fn_id": "secret-internal-reference", "availability": "available"}]}
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            self.api("PUT", body={"revision": 0, "draft": draft})
+            self.api("POST", "/publish", {"revision": 1})
+            self.api("POST", "/activation", {"revision": 2, "enabled": True})
+            page = self.guest.get("/products/garden-vase/").text
+            self.assertIn('data-storefront-addon', page)
+            self.assertIn('Make it special', page)
+            self.assertIn('data-cents="4200"', page)
+            draft["products"][1]["listed"] = False
+            self.api("PUT", body={"revision": 3, "draft": draft})
+            self.api("POST", "/publish", {"revision": 4}, status=400)
+
+    def test_reusable_addon_groups_are_published_and_validated(self):
+        self.insert_products()
+        draft = {"shop": {"name": "Sample shop", "phone": "555-0100", "website_url": "https://example.test"},
+                 "addon_groups": [{"name": "Make it special", "addon_skus": "PRIVATE"}],
+                 "products": [{"sku": "VASE", "fn_id": "public-internal-reference", "availability": "available",
+                               "addon_group": "Make it special"},
+                              {"sku": "PRIVATE", "fn_id": "secret-internal-reference", "availability": "available"}]}
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            self.api("PUT", body={"revision": 0, "draft": draft})
+            self.api("POST", "/publish", {"revision": 1})
+            self.api("POST", "/activation", {"revision": 2, "enabled": True})
+            page = self.guest.get("/products/garden-vase/").text
+            self.assertIn("Make it special", page)
+            self.assertIn('data-storefront-addon', page)
+            self.assertNotIn('addon_groups', self.guest.get('/storefront.json').json())
+            draft["products"][0]["addon_group"] = "Missing"
+            self.api("PUT", body={"revision": 3, "draft": draft}, status=400)
+            draft["products"][0]["addon_group"] = "Make it special"
+            draft["addon_groups"][0]["addon_skus"] = "VASE"
+            self.api("PUT", body={"revision": 3, "draft": draft})
+            self.api("POST", "/publish", {"revision": 4}, status=400)
+
+    def test_catalog_edits_update_published_prices_without_publishing_draft(self):
+        self.insert_products()
+        draft = {"shop": {"name": "Sample shop", "phone": "555-0100", "website_url": "https://example.test"},
+                 "products": [{"sku": "VASE", "fn_id": "public-internal-reference", "availability": "available"}]}
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            self.api("PUT", body={"revision": 0, "draft": draft})
+            self.api("POST", "/publish", {"revision": 1})
+            self.api("POST", "/activation", {"revision": 2, "enabled": True})
+            draft["shop"]["name"] = "Unpublished draft name"
+            self.api("PUT", body={"revision": 3, "draft": draft})
+            with closing(self.main.get_db()) as db:
+                product_id = db.execute("SELECT rowid FROM catalog WHERE sku='VASE'").fetchone()[0]
+            result = self.admin.put(f"/api/catalog/products/{product_id}", json={"sku": "NEW-VASE", "name": "New vase", "price": "65.00", "category": "Signature", "original_sku": "VASE", "original_fn_id": "public-internal-reference"})
+            self.assertEqual(result.status_code, 200, result.text)
+            page = self.guest.get("/products/garden-vase/").text
+            self.assertIn("$65.00", page)
+            self.assertIn("New vase", page)
+            self.assertNotIn("Unpublished draft name", page)
+            state = self.api("GET").json()
+            self.assertEqual(state["draft"]["products"][0]["sku"], "NEW-VASE")
+            self.assertEqual(state["draft"]["shop"]["name"], "Unpublished draft name")
+            from app import storefront_orders
+            with self.assertRaises(storefront_orders.CheckoutConflict):
+                storefront_orders.catalog_lines([("garden-vase", -1, "", 1, 5525)], self.guest.get("/storefront.json").json())
+            product_data = {"sku": "NEW-VASE", "name": "New vase", "price": "65.00", "category": "Signature", "original_sku": "NEW-VASE", "original_fn_id": "public-internal-reference", "stock_status": "out-of-stock"}
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
+
+            with self.assertRaises(storefront_orders.CheckoutConflict):
+                storefront_orders.catalog_lines([("garden-vase", -1, "", 1, 6500)], self.guest.get("/storefront.json").json())
+            product_data["stock_status"] = "in-stock"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "available")
+            product_data["stock_quantity"] = "2"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            with closing(self.main.get_db()) as db:
+                with self.assertRaises(storefront_orders.CheckoutConflict):
+                    storefront_orders.validate_stock(db, [{"sku": "NEW-VASE", "quantity": 2}, {"sku": "NEW-VASE", "quantity": 1}])
+            product_data["stock_quantity"] = "0"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
+            product_data["stock_quantity"] = "2"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "available")
+            product_data.pop("stock_status")
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT stock_status FROM catalog WHERE rowid=?", (product_id,)).fetchone()[0], "in-stock")
+            product_data["stock_status"] = "invalid"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 400)
+            product_data["stock_status"] = "out-of-stock"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            deleted = self.admin.post("/api/catalog/delete", json={"products": [{"id": product_id, "sku": "NEW-VASE", "fn_id": "public-internal-reference"}]})
+            self.assertEqual(deleted.status_code, 200, deleted.text)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
+            with self.assertRaises(storefront_orders.CheckoutConflict):
+                storefront_orders.catalog_lines([("garden-vase", -1, "", 1, 6500)], self.guest.get("/storefront.json").json())
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("INSERT INTO catalog(sku,fn_id,name,price,stock_status) VALUES ('NEW-VASE','replacement','Replacement',65,'in-stock')")
+                replacement = db.execute("SELECT rowid FROM catalog WHERE sku='NEW-VASE'").fetchone()[0]
+            result = self.admin.put(f"/api/catalog/products/{replacement}", json={"sku": "NEW-VASE", "name": "Replacement", "price": "65.00", "original_sku": "NEW-VASE", "original_fn_id": "replacement", "stock_status": "in-stock"})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
+
+    def test_catalog_preserves_active_stock_reservations(self):
+        from app import inventory_reservations
+        self.insert_products()
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=3 WHERE sku='VASE'")
+            product_id = db.execute("SELECT rowid FROM catalog WHERE sku='VASE'").fetchone()[0]
+            inventory_reservations.reserve(db, "test-hold", {"VASE": 2})
+        body = {"sku": "VASE", "name": "Garden vase", "price": "55.25", "stock_quantity": "1", "original_sku": "VASE", "original_fn_id": "public-internal-reference"}
+        self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=body).status_code, 409)
+        self.assertEqual(self.admin.post("/api/catalog/delete", json={"products": [{"id": product_id, "sku": "VASE", "fn_id": "public-internal-reference"}]}).status_code, 409)
+        body.update(sku="NEW-VASE", stock_quantity="3")
+        self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=body).status_code, 200)
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.assertEqual(db.execute("SELECT sku FROM inventory_reservation_lines WHERE request_key='test-hold'").fetchone()[0], "NEW-VASE")
+            self.assertEqual(inventory_reservations.settle(db, "test-hold", "consume"), "consumed")
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='NEW-VASE'").fetchone()[0], 1)
+
     def test_publish_snapshot_keeps_draft_and_internal_catalog_private(self):
         self.insert_products()
         sales, _, _ = self.fixture.add_staff("website-sales", [(1, "sales")])
@@ -204,6 +345,8 @@ class StorefrontTest(unittest.TestCase):
 
     def test_customer_cart_request_uses_published_prices_and_creates_a_single_pos_draft(self):
         self.insert_products()
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=2 WHERE sku='VASE'")
         with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
             self.api("PUT", body={"revision":0, "draft":{
                 "shop":{"name":"Public Flowers","phone":"8045550101","website_url":"https://flowers.example.test"},
@@ -233,6 +376,7 @@ class StorefrontTest(unittest.TestCase):
             self.assertEqual(received.status_code, 200, received.text)
             self.assertEqual(received.json(), {"reference":"AAAAAAAAAAAA"})
             self.assertEqual(self.guest.post("/checkout/", json=payload).json(), received.json())
+            self.assertEqual(self.guest.post("/checkout/", json={**payload, "request_key":"b" * 32}).status_code, 409)
             self.assertEqual(self.guest.post("/checkout/", json={**payload,"name":"Other buyer"}).status_code, 409)
             self.api("GET", "/requests", client=self.guest, status=403)
             rows = self.api("GET", "/requests").json()["rows"]
@@ -250,3 +394,39 @@ class StorefrontTest(unittest.TestCase):
                 self.assertEqual(tuple(saved), (1, None, tomorrow.isoformat(), "A note for you"))
                 self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (order_id,)).fetchone()[0], 0)
                 self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], 2)
+                self.assertEqual(db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ("web:" + payload["request_key"],)).fetchone()[0], "reserved")
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("UPDATE orders SET payment_method='cash' WHERE entity_id=?", (order_id,))
+                db.execute("UPDATE order_items SET qty=1 WHERE entity_id=?", (order_id,))
+            changed = self.admin.post(f"/api/order/{order_id}/draft", json={"is_draft":False})
+            self.assertEqual(changed.status_code, 409, changed.text)
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("UPDATE order_items SET qty=2 WHERE entity_id=?", (order_id,))
+            completed = self.admin.post(f"/api/order/{order_id}/draft", json={"is_draft":False})
+            self.assertEqual(completed.status_code, 200, completed.text)
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='VASE'").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ("web:" + payload["request_key"],)).fetchone()[0], "consumed")
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
+            self.assertEqual(self.admin.post(f"/api/order/{order_id}/draft", json={"is_draft":False}).status_code, 200)
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='VASE'").fetchone()[0], 0)
+
+    def test_closing_website_request_releases_stock(self):
+        self.insert_products()
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=1 WHERE sku='VASE'")
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC":"1"}):
+            self.api("PUT", body={"revision":0,"draft":{"shop":{"name":"Shop","phone":"8045550101","website_url":"https://shop.example.test"},
+                "products":[{"sku":"VASE","fn_id":"public-internal-reference","availability":"available"}]}})
+            self.api("POST", "/publish", {"revision":1})
+            self.api("POST", "/activation", {"revision":2,"enabled":True})
+            tomorrow=(datetime.now(ZoneInfo("America/New_York")).date()+timedelta(days=1)).isoformat()
+            payload={"request_key":"c"*32,"items":[{"product":"garden-vase","size":-1,"variant":"","quantity":1,"unit_cents":5525}],
+                     "name":"Buyer","email":"buyer@example.test","phone":"8045550101","billing_address":"1 Main St, Town VA 23181",
+                     "fulfillment":"pickup","date":tomorrow,"time":"10:00"}
+            self.assertEqual(self.guest.post("/checkout/", json=payload).status_code,200)
+            self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,409)
+            self.api("POST", "/requests/"+payload["request_key"], {"action":"close"})
+            self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,200)
+

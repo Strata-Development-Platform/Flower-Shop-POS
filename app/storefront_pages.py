@@ -121,6 +121,15 @@ def chips(path, section, rows):
         f'<li>{link(path, url_for(section, row), row.get("name") or row["title"])}</li>' for row in rows) + "</ul>"
 
 
+def collection_tree(path, rows, parent=""):
+    children = [row for row in rows if row.get("parent", "").casefold() == parent.casefold()]
+    if not children:
+        return ""
+    return '<ul class="links">' + "".join(
+        f'<li>{link(path, url_for("collections", row), row["name"])}'
+        + collection_tree(path, rows, row["name"]) + '</li>' for row in children) + '</ul>'
+
+
 def products(path, rows):
     if not rows:
         return "<p>Contact the shop for current arrangements.</p>"
@@ -130,7 +139,7 @@ def products(path, rows):
         for row in rows) + "</div>"
 
 
-def shop_action(shop, item, preview):
+def shop_action(shop, item, preview, products=()):
     if item.get("availability") == "sold-out":
         return ""
     contact = external(item.get("order_url") or shop["order_url"], "Order online", css="button") or phone(shop["phone"], css="button") or email(shop["email"])
@@ -141,8 +150,16 @@ def shop_action(shop, item, preview):
         sizes.insert(0, (-1, "", item["price_cents"]))
     options = "".join(f'<option value="{idx}" data-variant="{esc(label)}" data-cents="{cents}">'
                       f'{esc(label or "Standard")} · {esc(price(cents))}</option>' for idx, label, cents in sizes)
+    candidates = {row["slug"]: row for row in products}
+    addons = [candidates[slug] for slug in item.get("addon_products", []) if slug in candidates
+              and candidates[slug]["availability"] != "sold-out" and candidates[slug]["price_cents"] is not None]
+    extras = (f'<fieldset><legend>{esc(item.get("addon_label") or "Add something extra")}</legend>' + "".join(
+        f'<label><input type="checkbox" data-storefront-addon data-product="{esc(row["slug"])}" '
+        f'data-name="{esc(row["title"])}" data-cents="{row["price_cents"]}"> '
+        f'{esc(row["title"])} · {esc(price(row["price_cents"]))}</label>' for row in addons) + "</fieldset>") if addons else ""
     return (f'<form data-storefront-add data-product="{esc(item["slug"])}" data-name="{esc(item["title"])}">'
             f'<label>Size <select name="size">{options}</select></label>'
+            + extras +
             '<label>Quantity <input name="quantity" type="number" min="1" max="25" value="1" required></label>'
             '<button class="button" type="submit">Add to cart</button>'
             '<p data-cart-message role="status" aria-live="polite"></p></form>' + contact)
@@ -219,10 +236,18 @@ def checkout_view():
 </form></div>"""
 
 
+def featured_products(products):
+    selected = [row for row in products if row["featured"]]
+    if not selected:
+        return products[:6]
+    return sorted(selected, key=lambda row: (not bool(row.get("featured_position")),
+                  int(row["featured_position"]) if row.get("featured_position") else 0))[:12]
+
+
 def content(data, path, section, item, *, preview=False):
     shop = data["shop"]
     if section == "home":
-        featured = [row for row in data["products"] if row["featured"]] or data["products"][:6]
+        featured = featured_products(data["products"])
         title = shop["headline"] or shop["name"]
         body = ('<section class="hero"><div class="hero-copy">' + heading(title, shop["intro"])
                 + link(path, "/catalog/", "Browse flowers", css="button") + "</div>"
@@ -230,25 +255,27 @@ def content(data, path, section, item, *, preview=False):
         if featured:
             body += "<section><h2>Featured arrangements</h2>" + products(path, featured[:12]) + "</section>"
         if data["collections"]:
-            body += "<section><h2>Shop by collection</h2>" + chips(path, "collections", data["collections"]) + "</section>"
+            body += "<section><h2>Shop by collection</h2>" + collection_tree(path, data["collections"]) + "</section>"
         if data["locations"]:
             body += "<section><h2>Visit the shop</h2>" + addresses(data, path) + "</section>"
         return title, shop["intro"], body
     if section == "catalog":
-        return "Shop flowers", shop["intro"], (heading("Shop flowers") + chips(path, "collections", data["collections"])
+        return "Shop flowers", shop["intro"], (heading("Shop flowers") + collection_tree(path, data["collections"])
                                               + products(path, data["products"]))
     if section == "checkout":
         return "Your cart", "", heading("Your cart") + checkout_view()
     if section == "collections":
-        rows = [row for row in data["products"] if row["collection"].casefold() == item["name"].casefold()]
-        return item["name"], item["description"], heading(item["name"], item["description"]) + products(path, rows)
+        rows = [row for row in data["products"] if item["name"].casefold() in
+                {name.casefold() for name in [row["collection"], *row.get("additional_collections", "").splitlines()]}]
+        return item["name"], item["description"], (heading(item["name"], item["description"])
+                + collection_tree(path, data["collections"], item["name"]) + products(path, rows))
     if section == "products":
         sizes = "".join(f'<li>{esc(row["name"])} <strong>${esc(row["price"])}</strong></li>' for row in item["sizes"])
         availability = {"available": "Available", "sold-out": "Sold out", "call": "Call for availability"}
         body = (f'<article class="product-detail">{image(path, item, lazy=False)}<div>{heading(item["title"], item["subtitle"])}'
                 f'<p class="price">{esc(price(item["price_cents"]))}</p><p>{esc(availability[item["availability"]])}</p>'
                 f'{paragraphs(item["description"])}' + (f'<h2>Sizes</h2><ul class="sizes">{sizes}</ul>' if sizes else "") +
-                f'{shop_action(shop, item, preview)}</div></article>')
+                f'{shop_action(shop, item, preview, data["products"])}</div></article>')
         return item["title"], item["description"], body
     if section == "delivery":
         return "Flower delivery", shop["delivery"], heading("Flower delivery", shop["delivery"]) + chips(path, "areas", data["areas"])
@@ -339,6 +366,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
         def public_row(row, prefix):
             return {**row, "url": relative(path, url_for(prefix, row)),
                     "photo_url": relative(path, "/assets/" + row["photo"]) if ASSET.fullmatch(row.get("photo", "")) else "",
+                    **({"collection_names": [row.get("collection", ""), *row.get("additional_collections", "").splitlines()]} if prefix == "products" else {}),
                     **({"price_label": price(row["price_cents"])} if prefix == "products" else {})}
         public_products = [public_row(row, "products") for row in data["products"]]
         urls = {key: relative(path, target) for key, target in
@@ -352,7 +380,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
             "section": section, "preview": preview, "title": title, "description": description,
             "urls": urls, "navigation": [{"url": relative(path, target), "label": label} for target, label in nav],
             "products": public_products,
-            "featured_products": [row for row in public_products if row["featured"]][:12] or public_products[:6],
+            "featured_products": featured_products(public_products),
             **{key: [public_row(row, key) for row in data[key]] for key in ("collections", "locations", "areas", "pages")},
             "item": public_row(item, section) if isinstance(item, dict) and section in PREFIXES else item,
             "theme": {"id": design, "version": theme.version,
@@ -360,7 +388,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
             "content": storefront_themes.safe_fragment(body),
             "navigation_html": storefront_themes.safe_fragment(nav_html),
             "footer_links": storefront_themes.safe_fragment(" ".join(notices)),
-            "product_action": storefront_themes.safe_fragment(shop_action(shop, item, preview)) if section == "products" else "",
+            "product_action": storefront_themes.safe_fragment(shop_action(shop, item, preview, data["products"])) if section == "products" else "",
         }
         try:
             # Checkout stays a core component; themes can style it and change its surrounding layout.
@@ -399,4 +427,5 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
 <main id="content">{body}</main>
 <footer><div><strong>{esc(shop["name"])}</strong> {phone(shop["phone"])} {email(shop["email"])}</div>
 <nav aria-label="Policies and social links">{" ".join(notices)}</nav></footer></body></html>""", "text/html"
+
 

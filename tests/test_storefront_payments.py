@@ -14,6 +14,8 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
         with self.connect() as db:
             payments.migrate(db)
             gateway_attempts.initialize(db)
+            from app import inventory_reservations
+            inventory_reservations.migrate(db)
         self.user=SimpleNamespace(id=7,location=2,register=3)
         self.pos=SimpleNamespace(SECRET=b'synthetic-secret',get_rw=self.connect,get_db=self.connect)
         self.enterContext(patch.object(payments,'enabled',return_value=True))
@@ -22,6 +24,94 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
             {'items':[{'name':'synthetic flowers'}]}, {'subtotal_cents':1000,'tax_cents':0,'amount_cents':1000})))
     def connect(self):
         db=sqlite3.connect(self.path);db.row_factory=sqlite3.Row;return db
+
+    def test_quote_rechecks_product_price_and_stock_before_new_payment(self):
+        self.pos.storefront=SimpleNamespace(live_enabled=lambda db: True)
+        from app import financials
+        self.pos.financials=financials
+        item={"sku":"VASE", "availability":"available", "order_url":"", "price_cents":1000,
+              "sizes":[{"name":"Deluxe", "price":"15.00"}]}
+        body={"items":[{"sku":"VASE", "variant":"", "price":"10.00", "qty":1}]}
+        with self.connect() as db:
+            db.execute("CREATE TABLE storefront(id INTEGER PRIMARY KEY,published TEXT)")
+            db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER)")
+            db.execute("INSERT INTO catalog VALUES('VASE',1)")
+            db.execute("INSERT INTO storefront VALUES(1,?)", (json.dumps({"products":[item]}),))
+            self.assertTrue(payments.quote_matches_catalog(self.pos,db,body))
+            item["availability"]="sold-out"
+            db.execute("UPDATE storefront SET published=?", (json.dumps({"products":[item]}),))
+            self.assertFalse(payments.quote_matches_catalog(self.pos,db,body))
+            item["availability"]="available"; item["price_cents"]=1200
+            db.execute("UPDATE storefront SET published=?", (json.dumps({"products":[item]}),))
+            self.assertFalse(payments.quote_matches_catalog(self.pos,db,body))
+            body["items"][0].update(variant="Deluxe",price="15.00")
+            self.assertTrue(payments.quote_matches_catalog(self.pos,db,body))
+            body["items"][0]["qty"] = 2
+            self.assertFalse(payments.quote_matches_catalog(self.pos,db,body))
+
+    def test_stale_quote_never_reaches_gateway(self):
+        import asyncio
+        from contextlib import nullcontext
+        from app import financials
+        self.pos.storefront=SimpleNamespace(live_enabled=lambda db: True)
+        self.pos.financials=financials
+        self.pos.CARDPOINTE_CONFIG='synthetic'
+        self.pos.cardpointe_settings=SimpleNamespace(lock=lambda _:nullcontext())
+        self.pos.production_gateway=Mock()
+        self.checkout.return_value=({'items':[{'sku':'VASE','variant':'','price':'10.00'}]},
+                                    {'subtotal_cents':1000,'tax_cents':0,'amount_cents':1000})
+        quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
+        with self.connect() as db:
+            db.execute("CREATE TABLE storefront(id INTEGER PRIMARY KEY,published TEXT)")
+            db.execute("INSERT INTO storefront VALUES(1,?)", (json.dumps({"products":[{"sku":"VASE", "availability":"sold-out", "order_url":"", "price_cents":1000, "sizes":[]}]}),))
+        result=asyncio.run(payments.submit(self.pos,None,quote['request_key'],quote['secret'],'synthetic-token','1230'))
+        self.assertEqual(result.status_code,409)
+        self.pos.production_gateway.assert_not_called()
+
+    def test_uncertain_payment_retains_stock_until_outcome_resolved(self):
+        from app import inventory_reservations
+        key='a'*32
+        with self.connect() as db:
+            db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT)")
+            db.execute("INSERT INTO catalog VALUES('VASE',1,'in-stock')")
+            inventory_reservations.reserve(db, 'card:'+key, {'VASE':1})
+            db.execute("""INSERT INTO gateway_payment_attempts(id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
+                       VALUES('attempt',?,'cardpointe','merchant','production',1000,'7',?,'uncertain','now','now')""", (key, 'a'*64))
+        payments.release_unstarted_stock(self.pos,key)
+        with self.connect() as db:
+            self.assertEqual(db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ('card:'+key,)).fetchone()[0], 'reserved')
+            db.execute("UPDATE gateway_payment_attempts SET status='declined' WHERE id='attempt'")
+        payments.release_unstarted_stock(self.pos,key)
+        with self.connect() as db:
+            self.assertEqual(db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ('card:'+key,)).fetchone()[0], 'released')
+
+    def test_new_payment_holds_stock_before_gateway_and_releases_if_not_started(self):
+        import asyncio
+        from contextlib import nullcontext
+        from fastapi.responses import JSONResponse
+        from app import financials
+        self.pos.storefront=SimpleNamespace(live_enabled=lambda db: True)
+        self.pos.financials=financials
+        self.pos.CARDPOINTE_CONFIG='synthetic'
+        self.pos.cardpointe_settings=SimpleNamespace(lock=lambda _:nullcontext())
+        self.pos.production_gateway=Mock(return_value=SimpleNamespace(merchant_id='merchant'))
+        self.checkout.return_value=({'items':[{'sku':'VASE','variant':'','price':'10.00','qty':1}]},
+                                    {'subtotal_cents':1000,'tax_cents':0,'amount_cents':1000})
+        quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
+        with self.connect() as db:
+            db.execute("CREATE TABLE storefront(id INTEGER PRIMARY KEY,published TEXT)")
+            db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT)")
+            db.execute("INSERT INTO catalog VALUES('VASE',1,'in-stock')")
+            db.execute("INSERT INTO storefront VALUES(1,?)", (json.dumps({'products':[{'sku':'VASE','availability':'available','order_url':'','price_cents':1000,'sizes':[]}]}),))
+        async def preflight_failure(*args, **kwargs):
+            with self.connect() as db:
+                self.assertEqual(db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ('card:'+quote['request_key'],)).fetchone()[0], 'reserved')
+            return JSONResponse({'error':'not started'}, status_code=409)
+        self.pos.gateway_production=SimpleNamespace(complete_order=preflight_failure)
+        result=asyncio.run(payments.submit(self.pos,None,quote['request_key'],quote['secret'],'synthetic-token','1230'))
+        self.assertEqual(result.status_code,409)
+        with self.connect() as db:
+            self.assertEqual(db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ('card:'+quote['request_key'],)).fetchone()[0], 'released')
     def test_client_limit_rejects_fifth_quote_before_checkout_calculation(self):
         for _ in range(4):
             self.assertEqual(payments.create_quote(self.pos,{},'192.0.2.1').status_code,200)
@@ -126,3 +216,4 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
             self.assertEqual(result.status_code,429)
             self.assertNotIn(quote['secret'],result.body.decode())
             self.assertEqual(self.pos.production_gateway.call_count,6)
+

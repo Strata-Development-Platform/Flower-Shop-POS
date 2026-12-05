@@ -44,7 +44,7 @@ if __package__:
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import login_themes, storefront, storefront_operator
+    from . import login_themes, storefront, storefront_operator, inventory_reservations
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
 else:
     import customer_duplicates
@@ -54,6 +54,7 @@ else:
     import login_themes
     import storefront
     import storefront_operator
+    import inventory_reservations
     import backup_api
     import payment_repair_api
     import order_removal
@@ -1132,7 +1133,7 @@ async def api_billing(request: Request):
         con.close()
 
 
-CATALOG_FIELDS = "fn_id,sku,name,price,cost,category"
+CATALOG_FIELDS = "fn_id,sku,name,price,cost,category,stock_status,stock_quantity"
 
 
 @app.get("/api/catalog")
@@ -1180,11 +1181,22 @@ def catalog_fields(body):
         raise ValueError("Enter a product price.")
     price = float(order_pricing.amount(body["price"], "Price"))
     cost = body.get("cost")
+    stock_status = body.get("stock_status")
+    if stock_status is not None and stock_status not in ("untracked", "in-stock", "out-of-stock"):
+        raise ValueError("Choose a valid stock status.")
+    quantity = body.get("stock_quantity")
+    if quantity is not None and quantity != "":
+        if isinstance(quantity, bool) or not str(quantity).isascii() or not str(quantity).isdigit() or len(str(quantity)) > 7:
+            raise ValueError("Enter a whole number for on-hand quantity.")
+        quantity = int(quantity)
+    else:
+        quantity = None
     return {"sku": read_text(body.get("sku"), "Product SKU", 120, required=True),
             "name": read_text(body.get("name"), "Product name", 240, required=True),
             "price": price,
             "cost": float(order_pricing.amount(cost, "Cost")) if cost is not None and str(cost).strip() else None,
-            "category": read_text(body.get("category"), "Category", 120) or None}
+            "category": read_text(body.get("category"), "Category", 120) or None,
+            "stock_status": stock_status, "stock_quantity": quantity}
 
 
 @app.post("/api/catalog")
@@ -1222,15 +1234,24 @@ async def save_catalog_product(request, product_row=None):
         if con.execute("SELECT 1 FROM catalog WHERE sku=? COLLATE NOCASE AND (? IS NULL OR rowid<>?)",
                        (product["sku"], product_row, product_row)).fetchone():
             return JSONResponse({"error": "A product with this SKU already exists."}, 409)
-        values = (product["sku"], product["name"], product["price"], product["cost"], product["category"])
+        product["stock_status"] = product["stock_status"] or (old["stock_status"] if old else "untracked")
+        if "stock_quantity" not in body and old:
+            product["stock_quantity"] = old["stock_quantity"]
+        if old:
+            try:
+                inventory_reservations.protect_catalog_change(con, old["sku"], new_sku=product["sku"], quantity=product["stock_quantity"])
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 409)
+        values = (product["sku"], product["name"], product["price"], product["cost"], product["category"], product["stock_status"], product["stock_quantity"])
         if old is None:
             product["fn_id"] = "pos-" + uuid4().hex
-            con.execute("INSERT INTO catalog(sku,name,price,cost,category,fn_id) VALUES (?,?,?,?,?,?)",
+            con.execute("INSERT INTO catalog(sku,name,price,cost,category,stock_status,stock_quantity,fn_id) VALUES (?,?,?,?,?,?,?,?)",
                         (*values, product["fn_id"]))
         else:
             product["fn_id"] = old["fn_id"]
-            con.execute("UPDATE catalog SET sku=?,name=?,price=?,cost=?,category=? WHERE rowid=?",
+            con.execute("UPDATE catalog SET sku=?,name=?,price=?,cost=?,category=?,stock_status=?,stock_quantity=? WHERE rowid=?",
                         (*values, product_row))
+            storefront.catalog_changed(con, old, product)
         audit(con, "catalog", product["sku"], "product", jdump(dict(old)) if old else None, jdump(product))
     return {"ok": True, "product": product}
 
@@ -1261,7 +1282,13 @@ async def delete_catalog_products(request: Request):
             if row is None:
                 return JSONResponse({"error": "A selected product changed or was deleted. Reload the catalog and select again."}, 409)
             products.append(dict(row))
+        try:
+            for product in products:
+                inventory_reservations.protect_catalog_change(con, product["sku"], deleting=True)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 409)
         con.executemany("DELETE FROM catalog WHERE rowid=?", ((product["id"],) for product in products))
+        storefront.catalog_removed(con, products)
         for product in products:
             audit(con, "catalog", product["sku"], "delete", jdump(product), None)
     return {"ok": True, "deleted": len(products)}
@@ -2866,6 +2893,27 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             return {'ok': True, 'amount_cents': amount_cents, 'context_hash': digest,
                     'checkout_key': request_key, 'charged': False, 'saved': False}
         if not isinstance(result, Response):
+            if approved_gateway_attempt is None and paper_entry is None:
+                try:
+                    for sku in inventory_reservations.consume_pos_sale(con, result["entity_id"]):
+                        product = con.execute(f"SELECT {CATALOG_FIELDS} FROM catalog WHERE sku=?", (sku,)).fetchone()
+                        if product:
+                            storefront.catalog_changed(con, product, dict(product))
+                except ValueError as exc:
+                    return JSONResponse({"error": str(exc)}, 409)
+            if approved_gateway_attempt is not None and request_key:
+                hold_key = "card:" + request_key
+                hold = con.execute("SELECT state FROM inventory_reservations WHERE request_key=?", (hold_key,)).fetchone()
+                if hold:
+                    try:
+                        skus = [row[0] for row in con.execute("SELECT sku FROM inventory_reservation_lines WHERE request_key=?", (hold_key,))]
+                        inventory_reservations.settle(con, hold_key, "consume")
+                        for sku in skus:
+                            product = con.execute(f"SELECT {CATALOG_FIELDS} FROM catalog WHERE sku=?", (sku,)).fetchone()
+                            if product:
+                                storefront.catalog_changed(con, product, dict(product))
+                    except ValueError as exc:
+                        return JSONResponse({"error": str(exc)}, 409)
             if paper_entry is not None:
                 try:
                     quick_ticket.finish(sys.modules[__name__], con, body, result, paper_entry)
@@ -3337,6 +3385,7 @@ async def delete_order(eid: int, request: Request):
             save_version(con, eid, staff.actor(), "delete_after_refund")
             return {"ok": True, "retained_for_accounting": True}
 
+        inventory_reservations.release_for_order(con, eid)
         # Preserve allocated numbers and keep archive imports from restoring deleted orders.
         order_numbers.advance_sequences(con)
         archive_id = order_numbers.archived_print_id(con, eid)
@@ -3380,6 +3429,8 @@ def write_order_status(con, row, new):
     eid = row["entity_id"]
     if row["detail_status"] == new:
         return False
+    if row["is_draft"] and new.casefold() in financials.CANCELLED:
+        inventory_reservations.release_for_order(con, eid)
     con.execute("UPDATE orders SET detail_status=? WHERE entity_id=?", (new, eid))
     if new.casefold() in fsn_orders.DELIVERED and (row["detail_status"] or "").casefold() not in fsn_orders.DELIVERED:
         fsn_orders.queue_delivery(con, eid, now_iso())
@@ -4455,6 +4506,13 @@ async def set_draft(eid: int, request: Request):
                         "charge_to_house_account": bool(row["house_account_due_date"])}, required=True)
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, 400)
+            try:
+                for sku in inventory_reservations.consume_for_order(con, eid):
+                    product = con.execute(f"SELECT {CATALOG_FIELDS} FROM catalog WHERE sku=?", (sku,)).fetchone()
+                    if product:
+                        storefront.catalog_changed(con, product, dict(product))
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 409)
         con.execute("UPDATE orders SET is_draft=? WHERE entity_id=?", (flag, eid))
         audit(con, "orders", eid, "is_draft", old, flag)
         save_version(con, eid, staff.actor(), "draft")

@@ -31,6 +31,20 @@ class RetailRegisterTest(unittest.TestCase):
                 'expected_total':total,'expected_payment_total':'0' if method=='house_account' else total,
                 'request_key':uuid4().hex,'card_confirmed':method=='credit_card',**changes}
 
+    def test_counted_stock_deducts_once_and_rejects_overselling(self):
+        self.setup_register()
+        with self.main.get_rw() as db, db:
+            db.execute("INSERT INTO catalog(sku,name,price,stock_status,stock_quantity) VALUES('ROSE','Roses',10,'in-stock',3)")
+        cart=self.cart(items=[{'sku':'ROSE','name':'Roses','qty':'2','price':'10','discount':'0'}])
+        body=self.payload(cart)
+        saved=self.post(self.owner,'/api/register/checkout',body)
+        self.assertEqual(self.post(self.owner,'/api/register/checkout',body),saved)
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='ROSE'").fetchone()[0],1)
+        self.post(self.owner,'/api/register/checkout',{**body,'request_key':uuid4().hex},409)
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='ROSE'").fetchone()[0],1)
+
     def test_guest_cash_sale_change_and_idempotency_preserve_totals(self):
         self.setup_register()
         body=self.payload(cash_given='30')
@@ -202,3 +216,4 @@ class RetailRegisterTest(unittest.TestCase):
         self.assertEqual(row['payable_cents'],1070)
         self.assertEqual(Decimal(row['balance_cents'])/100,Decimal(str(detail['open_balance'])))
         self.assertEqual(Decimal(row['payable_cents'])/100,Decimal(str(detail['payable_balance'])))
+

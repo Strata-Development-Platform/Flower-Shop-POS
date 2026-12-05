@@ -153,3 +153,11 @@ OPTIONAL["fsn_tokens"] = TOKEN_SCHEMA
 OPTIONAL["wire_out_orders"] = WIRE_OUT_SCHEMA
 
 OPTIONAL.update(LATE_FEE_SCHEMA)
+
+if __package__:
+    from . import inventory_reservations
+else:
+    import inventory_reservations
+OPTIONAL["inventory_reservations"] = inventory_reservations.SCHEMA
+OPTIONAL["inventory_reservation_lines"] = inventory_reservations.LINES
+

@@ -19,11 +19,11 @@ from fastapi.responses import JSONResponse,Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import staff, gateway_attempts, cardpointe_execution, storefront_orders, order_pricing
+    from . import staff, gateway_attempts, cardpointe_execution, storefront_orders, order_pricing, inventory_reservations
     from .request_payloads import json_object
     from .cardpointe import GatewayUncertain
 else:
-    import staff, gateway_attempts, cardpointe_execution, storefront_orders, order_pricing
+    import staff, gateway_attempts, cardpointe_execution, storefront_orders, order_pricing, inventory_reservations
     from request_payloads import json_object
     from cardpointe import GatewayUncertain
 
@@ -92,6 +92,7 @@ def server_checkout(pos,db,raw,u,key):
     if not today<=date.fromisoformat(details["date"])<=today+timedelta(days=365):
         raise ValueError("Choose a pickup date within the next year.")
     items=storefront_orders.catalog_lines(storefront_orders.requested_items(raw),json.loads(row["published"]))
+    storefront_orders.validate_stock(db,items)
     settings=pos.read_settings(db,location=u.location)
     if order_pricing.configured_credit_fee_rate(settings):
         raise ValueError("The shop must confirm card fees before accepting online payment. Send an order request instead.")
@@ -111,6 +112,33 @@ def server_checkout(pos,db,raw,u,key):
     body["expected_total"]=body["expected_payment_total"]=str(priced.total)
     return body,{"subtotal_cents":pos.financials.cents(priced.subtotal),
         "tax_cents":pos.financials.cents(priced.tax),"amount_cents":total}
+
+
+def quote_matches_catalog(pos, db, body, *, exclude_hold=None):
+    """Check a new authorization against current published products, not client data."""
+    row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
+    if not row or not row["published"] or not pos.storefront.live_enabled(db):
+        return False
+    published = json.loads(row["published"])
+    products = {item["sku"]: item for item in published["products"] if item.get("sku")}
+    for line in body.get("items", []):
+        product = products.get(line.get("sku"))
+        if not product or product["availability"] == "sold-out" or product["order_url"]:
+            return False
+        variant = line.get("variant") or ""
+        cents = pos.financials.cents(line.get("price"))
+        if variant:
+            if not any(size["name"] == variant and pos.financials.cents(size["price"]) == cents for size in product["sizes"]):
+                return False
+        elif product["price_cents"] != cents:
+            return False
+    if not body.get("items"):
+        return False
+    try:
+        storefront_orders.validate_stock(db, [{"sku": line["sku"], "quantity": int(line["qty"])} for line in body["items"]], exclude_hold=exclude_hold)
+    except (KeyError, ValueError, TypeError):
+        return False
+    return True
 
 def create_quote(pos,raw,client):
     if not enabled(pos):
@@ -211,6 +239,16 @@ def read_status(pos,key,secret):
             data["confirmation"]=posted_confirmation(db,row,attempt)
         return response(data)
 
+
+def release_unstarted_stock(pos, key):
+    """Never release a hold when an authorization may have been sent."""
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        possible = db.execute("SELECT 1 FROM gateway_payment_attempts WHERE checkout_key=? AND status<>'declined'", (key,)).fetchone()
+        hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ("card:" + key,)).fetchone()
+        if not possible and hold and hold["state"] == "reserved":
+            inventory_reservations.settle(db, "card:" + key, "release")
+
 async def submit(pos,request,key,secret,token,expiry):
     if not enabled(pos):
         return fail("Online payment is not available.",403)
@@ -226,6 +264,16 @@ async def submit(pos,request,key,secret,token,expiry):
                     raise ValueError("Online checkout configuration changed.")
                 reserve_submit(db,key,int(time.time()))
                 attempt=existing(db,row)
+                if not attempt and row["expires"]<int(time.time()):
+                    return fail("The quote expired. Review a new order.")
+                if not attempt and token and not quote_matches_catalog(pos, db, json.loads(row["checkout"]), exclude_hold="card:" + key):
+                    return fail("An item or price changed. Review your cart and request a new quote.",409)
+                if not attempt and token:
+                    requested = {}
+                    for line in json.loads(row["checkout"])["items"]:
+                        requested[line["sku"]] = requested.get(line["sku"], 0) + int(line["qty"])
+                    if inventory_reservations.reserve(db, "card:" + key, requested) != 'reserved':
+                        return fail("The stock hold is closed. Review a new quote.",409)
             if not attempt and row["expires"]<int(time.time()):
                 return fail("The quote expired. Review a new order.")
             gateway=pos.production_gateway()
@@ -252,6 +300,7 @@ async def submit(pos,request,key,secret,token,expiry):
             finally:
                 staff.CURRENT.reset(marker)
             if isinstance(result,Response):
+                release_unstarted_stock(pos, key)
                 return response({"error":"Payment outcome needs verification. Keep the original reference.",
                     "request_key":key},409)
             return read_status(pos,key,secret)
@@ -318,3 +367,4 @@ def install(pos,storefront):
                 or not isinstance(expiry,str) or not re.fullmatch(r"(0[1-9]|1[0-2])[0-9]{2}",expiry)):
             return fail("Enter the card using secure card entry.",400)
         return await submit(pos,request,body["request_key"],body["secret"],token,expiry)
+
