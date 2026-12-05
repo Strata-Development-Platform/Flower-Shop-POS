@@ -82,7 +82,31 @@ def sandbox_order_fully_refunded(db, entity_id):
             continue
         rows = db.execute("""SELECT id,environment,status,amount_cents FROM gateway_payment_attempts
             WHERE provider='cardpointe' AND ledger_key=?""", (f'payments:{payment_id}',)).fetchall()
-        # Account allocations and non-CardPointe links are not supported here.
+        if not rows:
+            collection=db.execute('''SELECT g.id,g.environment,g.status,g.amount_cents,c.id,c.entity_id,
+                    c.cents+c.fee_cents+c.fee_tax_cents,c.account_request_key
+                FROM invoice_collections c JOIN gateway_payment_attempts g ON g.ledger_key='account:' || c.account_request_key
+                JOIN cardpointe_test_account_orders t ON t.entity_id=c.entity_id
+                JOIN orders o ON o.entity_id=t.entity_id AND o.customer_id=t.customer_id
+                WHERE c.payment_id=? AND g.provider='cardpointe' ''',(payment_id,)).fetchall()
+            if len(collection)!=1:
+                return False
+            aid,env,status,amount,cid,eid,allocated,key=collection[0]
+            count=db.execute('SELECT count(*) FROM invoice_collections WHERE account_request_key=?',(key,)).fetchone()[0]
+            if env!='uat' or status!='posted' or eid!=entity_id or count!=1 or allocated!=amount:
+                return False
+            if db.execute("SELECT 1 FROM gateway_collection_refund_intents WHERE attempt_id=? AND status!='posted'",(aid,)).fetchone():
+                return False
+            refunded=db.execute('''SELECT COALESCE(SUM(g.amount_cents),0) FROM gateway_collection_refund_intents g
+                JOIN invoice_adjustments r ON r.id=g.adjustment_id AND r.collection_id=g.collection_id
+                AND r.entity_id=g.entity_id AND r.kind='refund' AND r.cents=g.principal_cents
+                AND r.fee_cents=g.fee_cents AND r.fee_tax_cents=g.tax_cents
+                WHERE g.attempt_id=? AND g.collection_id=? AND g.status='posted' ''',(aid,cid)).fetchone()[0]
+            if refunded!=amount:
+                return False
+            linked.append(aid)
+            continue
+        # Non-CardPointe or ambiguous links are never eligible for this exception.
         if len(rows) != 1:
             return False
         attempt_id, env, status, amount = rows[0]
