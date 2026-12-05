@@ -121,13 +121,28 @@ def chips(path, section, rows):
         f'<li>{link(path, url_for(section, row), row.get("name") or row["title"])}</li>' for row in rows) + "</ul>"
 
 
+def category_key(row):
+    return row.get('id') or 'legacy:' + row['name'].casefold()
+
+
+def category_parent(row):
+    return row.get('parent_id') or ('legacy:' + row['parent'].casefold() if row.get('parent') else '')
+
+
+def belongs_to_category(product, category):
+    if 'category_ids' in product:
+        return category.get('id') in product['category_ids']
+    return category['name'].casefold() in {name.casefold() for name in
+        [product.get('collection', ''), *product.get('additional_collections', '').splitlines()]}
+
+
 def collection_tree(path, rows, parent=""):
-    children = [row for row in rows if row.get("parent", "").casefold() == parent.casefold()]
+    children = [row for row in rows if category_parent(row) == parent]
     if not children:
         return ""
     return '<ul class="links">' + "".join(
         f'<li>{link(path, url_for("collections", row), row["name"])}'
-        + collection_tree(path, rows, row["name"]) + '</li>' for row in children) + '</ul>'
+        + collection_tree(path, rows, category_key(row)) + '</li>' for row in children) + '</ul>'
 
 
 def products(path, rows):
@@ -268,10 +283,9 @@ def content(data, path, section, item, *, preview=False):
     if section == "checkout":
         return "Your cart", "", heading("Your cart") + checkout_view()
     if section == "collections":
-        rows = [row for row in data["products"] if item["name"].casefold() in
-                {name.casefold() for name in [row["collection"], *row.get("additional_collections", "").splitlines()]}]
+        rows = [row for row in data["products"] if belongs_to_category(row, item)]
         return item["name"], item["description"], (heading(item["name"], item["description"])
-                + collection_tree(path, data["collections"], item["name"]) + products(path, rows))
+                + collection_tree(path, data["collections"], category_key(item)) + products(path, rows))
     if section == "products":
         sizes = "".join(f'<li>{esc(row["name"])} <strong>${esc(row["price"])}</strong></li>' for row in item["sizes"])
         availability = {"available": "Available", "sold-out": "Sold out", "call": "Call for availability"}
@@ -370,6 +384,8 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
             return {**row, "url": relative(path, url_for(prefix, row)),
                     "photo_url": relative(path, "/assets/" + row["photo"]) if ASSET.fullmatch(row.get("photo", "")) else "",
                     **({"collection_names": [row.get("collection", ""), *row.get("additional_collections", "").splitlines()]} if prefix == "products" else {}),
+                    **({"category_keys": [category_key(c) for c in data['collections'] if belongs_to_category(row, c)]} if prefix == "products" else {}),
+                    **({"category_key": category_key(row), "parent_key": category_parent(row)} if prefix == "collections" else {}),
                     **({"price_label": price(row["price_cents"])} if prefix == "products" else {})}
         public_products = [public_row(row, "products") for row in data["products"]]
         urls = {key: relative(path, target) for key, target in

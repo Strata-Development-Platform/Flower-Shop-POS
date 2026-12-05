@@ -1,5 +1,34 @@
 "use strict";
 
+function parseFloranextCategories(text, existing) {
+  if (typeof text !== 'string' || text.length > 100000) throw new Error('The category snapshot is too large.');
+  const lines = text.split(/\r?\n/).filter(line => line.trim() && !line.startsWith('Source:'));
+  const records = lines.map(line => {
+    const parts = line.split('|');
+    if (parts.length !== 5 || !/^\d+$/.test(parts[0]) || (parts[1] && !/^\d+$/.test(parts[1])) || !/^[01]$/.test(parts[2]) || !/^\d+$/.test(parts[3]) || !parts[4].trim() || parts[4].trim().length > 100) throw new Error('The category snapshot has an invalid row.');
+    return {source:parts[0], parent:parts[1], enabled:parts[2] === '1', name:parts[4].trim()};
+  });
+  const roots = records.filter(row => !row.parent);
+  if (roots.length !== 1 || new Set(records.map(row => row.source)).size !== records.length) throw new Error('The category snapshot must have one root and unique category IDs.');
+  const root = roots[0].source, existingIds = new Set(existing.map(row => row.id));
+  const additions = records.filter(row => row.source !== root && !existingIds.has('fn-' + row.source)).map(row => ({
+    id:'fn-' + row.source, name:row.name, enabled:row.enabled,
+    parent_id:row.parent === root ? '' : 'fn-' + row.parent, parent:''}));
+  const available = new Map([...existing, ...additions].map(row => [row.id, row]));
+  if (additions.some(row => row.parent_id && !available.has(row.parent_id)) || existing.length + additions.length > 250) throw new Error('Check the category parents and the 250-category limit.');
+  for (const row of additions) {
+    const visited = new Set([row.id]);
+    let parent = row.parent_id;
+    while (parent) {
+      if (visited.has(parent) || !available.has(parent)) throw new Error('Check the category parents for a loop or missing category.');
+      visited.add(parent);
+      parent = available.get(parent).parent_id || '';
+    }
+    row.parent = available.get(row.parent_id)?.name || '';
+  }
+  return additions;
+}
+
 async function bindStorefrontSettings(panel) {
   const endpoint = "/api/admin/storefront";
   const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products"], ["categories", "Categories"],
@@ -61,6 +90,19 @@ async function bindStorefrontSettings(panel) {
 
   function get(path) {
     return path.split(".").reduce((object, key) => object?.[key], draft);
+  }
+
+  function prepareCategoryIds() {
+    for (const row of draft.collections || []) {
+      if (!row.id) row.id = crypto.randomUUID();
+      if (row.enabled === undefined) row.enabled = true;
+    }
+    for (const row of draft.collections || []) {
+      if (!row.parent_id && row.parent) {
+        const matches = draft.collections.filter(c => c.name.toLowerCase() === row.parent.toLowerCase());
+        if (matches.length === 1) row.parent_id = matches[0].id;
+      }
+    }
   }
 
   function set(path, value) {
@@ -157,9 +199,17 @@ async function bindStorefrontSettings(panel) {
   }
 
   function categoryChoices(root, row) {
-    const selected = [row.collection || "", ...(row.additional_collections || "").split("\n")].map(s => s.trim().toLowerCase());
+    const selected = row.category_ids || legacyCategoryIds(row);
     return `<details><summary>Choose categories</summary><p class="sub">Select every category this product belongs in.</p>
-      ${draft.collections.map(category => `<label><input type="checkbox" data-category-path="${esc(root)}" data-category-name="${esc(category.name)}" ${selected.includes(category.name.toLowerCase()) ? "checked" : ""}> ${esc(category.parent ? category.parent + " / " : "")}${esc(category.name)}</label>`).join("") || "<p>Add categories in Categories first.</p>"}</details>`;
+      ${draft.collections.map(category => `<label><input type="checkbox" data-category-path="${esc(root)}" data-category-id="${esc(category.id)}" ${selected.includes(category.id) ? "checked" : ""}> ${esc(category.parent ? category.parent + " / " : "")}${esc(category.name)}${draft.collections.filter(c => c.name.toLowerCase() === category.name.toLowerCase()).length > 1 ? " · " + esc(category.id.slice(-8)) : ""}${category.enabled === false ? " (hidden)" : ""}</label>`).join("") || "<p>Add categories in Categories first.</p>"}</details>`;
+  }
+
+  function legacyCategoryIds(row) {
+    const names = [row.collection || "", ...(row.additional_collections || "").split("\n")].map(s => s.trim().toLowerCase()).filter(Boolean);
+    return names.flatMap(name => {
+      const matches = draft.collections.filter(c => c.name.toLowerCase() === name);
+      return matches.length === 1 ? [matches[0].id] : [];
+    });
   }
 
   function showAddons() {
@@ -169,9 +219,11 @@ async function bindStorefrontSettings(panel) {
   }
 
   function showCategories() {
-    return `<h4>Categories and sub-categories</h4><datalist id="website-collection-names">${draft.collections.map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
-      ${rowList("collections", "collections", root => textFields(root,
-        [["name", "Category name"], ["parent", "Parent category (optional)", {list:"website-collection-names"}], ["description", "Category description", {area:true}]]) + searchPreview(root, "category"),
+    return `<h4>Categories and sub-categories</h4><p class="sub">Import a Floranext category snapshot or add categories below. Review and publish when ready.</p>
+      <label>Import Floranext category snapshot <input type="file" accept=".txt,text/plain" data-category-import></label>
+      <datalist id="website-collection-names">${draft.collections.map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
+      ${rowList("collections", "collections", (root, row) => textFields(root,
+        [["name", "Category name"], ["description", "Category description", {area:true}]]) + field(`${root}.enabled`, "Show on website", {type:"checkbox"}) + field(`${root}.parent_id`, "Parent category (optional)", {options:[["", "None"], ...draft.collections.filter(c => c.id !== row.id).map(c => [c.id, `${c.parent ? c.parent + " / " : ""}${c.name}${draft.collections.filter(other => other.name.toLowerCase() === c.name.toLowerCase()).length > 1 ? " · " + c.id.slice(-8) : ""}`])]}) + searchPreview(root, "category"),
         "Add categories and sub-categories for occasions, seasons, plants, or sympathy flowers. Products without a website category use their POS category.")}`;
   }
 
@@ -391,12 +443,10 @@ async function bindStorefrontSettings(panel) {
   fields.oninput = event => {
     const categoryPath = event.target.dataset.categoryPath;
     if (categoryPath) {
-      const row = get(categoryPath), name = event.target.dataset.categoryName;
-      const items = [row.collection || "", ...(row.additional_collections || "").split("\n")]
-        .map(s => s.trim()).filter(Boolean).filter(value => value.toLowerCase() !== name.toLowerCase());
-      if (event.target.checked) items.push(name);
-      row.collection = items.shift() || "";
-      row.additional_collections = items.join("\n");
+      const row = get(categoryPath), id = event.target.dataset.categoryId;
+      const items = (row.category_ids || legacyCategoryIds(row)).filter(value => value !== id);
+      if (event.target.checked) items.push(id);
+      row.category_ids = items;
       changed();
       draw(categoryPath);
       return;
@@ -414,9 +464,27 @@ async function bindStorefrontSettings(panel) {
     const path = event.target.dataset.websiteValue;
     if (!path) return;
     set(path, event.target.type === "checkbox" ? event.target.checked : event.target.value);
+    if (/^products\.\d+\.(collection|additional_collections)$/.test(path)) {
+      delete get(path.slice(0, path.lastIndexOf('.'))).category_ids;
+    }
+    if (path.endsWith('.parent_id')) {
+      const row = get(path.slice(0, -10));
+      row.parent = draft.collections.find(c => c.id === row.parent_id)?.name || '';
+    }
     changed();
   };
   fields.onchange = async event => {
+    if (event.target.matches('[data-category-import]') && event.target.files[0]) {
+      const input = event.target;
+      try {
+        const additions = parseFloranextCategories(await input.files[0].text(), draft.collections);
+        draft.collections.push(...additions);
+        if (additions.length) { changed(); draw(); }
+        status.textContent = additions.length ? `Added ${additions.length} categories. Save the draft to keep them.` : 'Those categories are already in this draft.';
+      } catch (error) { status.textContent = error.message || 'Could not read the category snapshot.'; }
+      finally { input.value = ''; }
+      return;
+    }
     if (event.target.matches("[data-website-order-status]")) {
       orderStatus = event.target.value;
       loadOrders();
@@ -469,7 +537,7 @@ async function bindStorefrontSettings(panel) {
     if (webPage !== undefined) { catalogPage = Number(webPage); lookupCatalog(); return; }
     if (webAdd) {
       if (!get(webAdd)) set(webAdd, []);
-      get(webAdd).push({});
+      get(webAdd).push(webAdd === 'collections' ? {id:crypto.randomUUID(), name:'', enabled:true} : {});
       changed(); draw(`${webAdd}.${get(webAdd).length - 1}`);
     } else if (webDelete) {
       const pieces = webDelete.split(".");
@@ -505,6 +573,7 @@ async function bindStorefrontSettings(panel) {
   try {
     model = await jget(endpoint);
     draft = model.draft;
+    prepareCategoryIds();
     draw();
     status.textContent = help;
   } catch (error) {

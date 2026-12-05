@@ -8,6 +8,7 @@ import re
 import sqlite3
 import sys
 import unicodedata
+from uuid import uuid4
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -197,9 +198,15 @@ def normalize(db, data):
                 if not name:
                     raise ValueError(f"Enter a name for each entry in {section}.")
                 if section == "collections":
-                    if name.casefold() in selected:
-                        raise ValueError(f"Use a different name for the collection {name}.")
-                    selected.add(name.casefold())
+                    identity = clean_text(item, 'id', 80) or uuid4().hex
+                    if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', identity) or identity in selected:
+                        raise ValueError('Use a different category identity for each category.')
+                    selected.add(identity)
+                    entry['id'] = identity
+                    entry['parent_id'] = clean_text(item, 'parent_id', 80)
+                    entry['enabled'] = item.get('enabled', True)
+                    if type(entry['enabled']) is not bool:
+                        raise ValueError('Choose whether each category is shown on the website.')
                 if section == "pages":
                     entry["link_url"] = https_url(item, "link_url")
                 if section == "locations":
@@ -222,7 +229,23 @@ def normalize(db, data):
     for item in result["products"]:
         if item["addon_group"] and item["addon_group"].casefold() not in group_names:
             raise ValueError("Choose an existing add-on group.")
-    parents = {row["name"].casefold(): row["parent"].casefold() for row in result["collections"]}
+    categories = {row['id']: row for row in result['collections']}
+    names = {}
+    for row in result['collections']:
+        names.setdefault(row['name'].casefold(), []).append(row['id'])
+    for row in result['collections']:
+        if not row['parent_id'] and row['parent']:
+            matches = names.get(row['parent'].casefold(), [])
+            if len(matches) != 1:
+                raise ValueError('Choose an unambiguous parent category.')
+            row['parent_id'] = matches[0]
+        if row['parent_id']:
+            if row['parent_id'] not in categories:
+                raise ValueError('Choose an existing parent category.')
+            row['parent'] = categories[row['parent_id']]['name']
+        else:
+            row['parent'] = ''
+    parents = {row['id']: row['parent_id'] for row in result['collections']}
     for name in parents:
         path = set()
         current = name
@@ -233,6 +256,16 @@ def normalize(db, data):
                 raise ValueError("Choose an existing parent collection.")
             path.add(current)
             current = parents[current]
+    for product, original in zip(result['products'], data.get('products', [])):
+        ids = original.get('category_ids')
+        if ids is not None:
+            if not isinstance(ids, list) or len(ids) > 100 or any(not isinstance(v, str) or v not in categories for v in ids) or len(set(ids)) != len(ids):
+                raise ValueError('Choose existing categories for each product.')
+            product['category_ids'] = ids
+        else:
+            for value in [product['collection'], *product['additional_collections'].splitlines()]:
+                if value and len(names.get(value.casefold(), [])) > 1:
+                    raise ValueError('Select the specific category for products with duplicate category names.')
     result["redirects"] = []
     seen = set()
     for row in rows(data, "redirects", LIMITS["redirects"]):
@@ -341,6 +374,22 @@ def snapshot(db, draft, *, publish=False):
     if publish and not (shop["phone"] or shop["email"] or shop["order_url"]):
         raise ValueError("Add a public phone number, email address, or online ordering link before publishing.")
     result = {**draft, "shop": {**shop, "name": shop["name"] or "Flower shop preview"}, "products": []}
+    categories = {row.get('id'): row for row in draft['collections'] if row.get('id')}
+    def visible(row):
+        current = row
+        seen = set()
+        while current:
+            if current.get('enabled', True) is False:
+                return False
+            parent = current.get('parent_id')
+            if not parent:
+                return True
+            if parent in seen or parent not in categories:
+                return False
+            seen.add(parent)
+            current = categories[parent]
+        return True
+    result['collections'] = [row for row in draft['collections'] if visible(row)]
     seen = set()
     for item in draft["products"]:
         if not item["listed"]:
@@ -361,10 +410,13 @@ def snapshot(db, draft, *, publish=False):
         if (row["stock_status"] == "out-of-stock" or row["stock_quantity"] == 0) and public["availability"] != "sold-out":
             public["catalog_previous_availability"] = public["availability"]
             public["availability"] = "sold-out"
+        if 'category_ids' not in item and not item['collection'] and row['category']:
+            if sum(c['name'].casefold() == row['category'].casefold() for c in draft['collections']) > 1:
+                raise ValueError('Select the specific category for products with duplicate category names.')
         result["products"].append({**public, "sku": row["sku"] or "",
             "title": item["title"] or row["name"] or row["sku"] or "Arrangement", "price_cents": cents,
             "collection": item["collection"] or (row["category"] or "")})
-    known = {row["name"].casefold() for row in result["collections"]}
+    known = {row["name"].casefold() for row in draft["collections"]}
     by_sku = {row["sku"].casefold(): row for row in result["products"] if row["sku"]}
     groups = {row["name"].casefold(): row for row in result.pop("addon_groups", [])}
     for item in result["products"]:
@@ -386,7 +438,7 @@ def snapshot(db, draft, *, publish=False):
     used = {row["slug"] for row in result["collections"]}
     result["collections"] = list(result["collections"])
     for item in result["products"]:
-        for name in [item["collection"], *item.get("additional_collections", "").splitlines()]:
+        for name in ([] if 'category_ids' in item else [item["collection"], *item.get("additional_collections", "").splitlines()]):
             if name and name.casefold() not in known:
                 known.add(name.casefold())
                 result["collections"].append({"name": name, "slug": unique_slug({}, name, used, "collection"),

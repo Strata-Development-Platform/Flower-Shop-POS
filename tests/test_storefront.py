@@ -120,6 +120,48 @@ class StorefrontTest(unittest.TestCase):
         draft['shop']['featured_order']='invalid'
         self.api('PUT',body={'revision':2,'draft':draft},status=400)
 
+    def test_duplicate_category_names_keep_parent_and_products_distinct(self):
+        self.insert_products()
+        draft={'shop':{'name':'Sample shop','phone':'8045550101','website_url':'https://shop.example.test'},
+            'collections':[{'id':'source-1','name':'Flowers'}, {'id':'source-2','name':'Flowers'},
+                           {'id':'source-3','name':'Roses','parent_id':'source-2'}],
+            'products':[{'sku':'VASE','fn_id':'public-internal-reference','availability':'available','category_ids':['source-2','source-3']},
+                        {'sku':'PRIVATE','fn_id':'secret-internal-reference','availability':'available','category_ids':['source-1']}]}
+        with patch.dict(os.environ,{'POS_STOREFRONT_PUBLIC':'1'}):
+            saved=self.api('PUT',body={'revision':0,'draft':draft}).json()['draft']
+            self.assertEqual(saved['collections'][2]['parent_id'],'source-2')
+            self.api('POST','/publish',{'revision':1})
+            self.api('POST','/activation',{'revision':2,'enabled':True})
+            first=self.guest.get('/collections/flowers/').text
+            second=self.guest.get('/collections/flowers-2/').text
+            self.assertIn('In-store only',first)
+            self.assertNotIn('Garden vase',first)
+            self.assertIn('Garden vase',second)
+            self.assertNotIn('In-store only',second)
+            self.assertIn('Roses',second)
+            draft['collections'][0]['parent_id']='source-3'
+            draft['collections'][1]['parent_id']='source-1'
+            self.api('PUT',body={'revision':3,'draft':draft},status=400)
+
+    def test_disabled_category_and_its_descendants_stay_out_of_public_website(self):
+        self.insert_products()
+        draft={'shop':{'name':'Sample shop','phone':'8045550101','website_url':'https://shop.example.test'},
+            'collections':[{'id':'hidden','name':'Old flowers','enabled':False},
+                           {'id':'child','name':'Old roses','parent_id':'hidden','enabled':True},
+                           {'id':'live','name':'Fresh flowers','enabled':True}],
+            'products':[{'sku':'VASE','fn_id':'public-internal-reference','availability':'available','category_ids':['child','live']},
+                        {'sku':'PRIVATE','fn_id':'secret-internal-reference','availability':'available','collection':'Old flowers'}]}
+        with patch.dict(os.environ,{'POS_STOREFRONT_PUBLIC':'1'}):
+            saved=self.api('PUT',body={'revision':0,'draft':draft}).json()['draft']
+            self.assertEqual(len(saved['collections']),3)
+            self.api('POST','/publish',{'revision':1})
+            self.api('POST','/activation',{'revision':2,'enabled':True})
+            public=self.guest.get('/storefront.json').json()
+            self.assertEqual([c['name'] for c in public['collections']],['Fresh flowers'])
+            self.assertEqual(self.guest.get('/collections/old-flowers/').status_code,404)
+            self.assertEqual(self.guest.get('/collections/old-roses/').status_code,404)
+            self.assertIn('Garden vase',self.guest.get('/collections/fresh-flowers/').text)
+
     def test_addons_require_listed_priced_products_and_render_on_product_page(self):
         self.insert_products()
         draft = {"shop": {"name": "Sample shop", "phone": "555-0100", "website_url": "https://example.test"},

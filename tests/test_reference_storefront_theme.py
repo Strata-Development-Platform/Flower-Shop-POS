@@ -20,6 +20,20 @@ class ReferenceThemeTest(unittest.TestCase):
                     self.assertIn("Seasonal roses", html)
                     self.assertIn(f'data-storefront-design="{design}"', html)
 
+    def test_duplicate_names_do_not_mix_products_in_either_theme(self):
+        data = sample()
+        data['collections'] = [{'id':'one','name':'Flowers','slug':'flowers','description':'','parent_id':''},
+                               {'id':'two','name':'Flowers','slug':'flowers-2','description':'','parent_id':''}]
+        data['products'][0]['category_ids'] = ['two']
+        theme_root = Path(__file__).resolve().parents[1] / 'themes'
+        with patch.dict('os.environ', {'POS_STOREFRONT_THEME_DIR':str(theme_root)}):
+            for design in ('garden','reference-botanical'):
+                with self.subTest(design=design):
+                    first,_ = storefront_pages.render(data,'/collections/flowers/',design=design)
+                    second,_ = storefront_pages.render(data,'/collections/flowers-2/',design=design)
+                    self.assertNotIn('Seasonal roses',first)
+                    self.assertIn('Seasonal roses',second)
+
     def test_featured_products_order_and_legacy_fallback(self):
         rows = [{"featured": True, "featured_position": "12", "id": "a"},
                 {"featured": True, "featured_position": "2", "id": "b"},
