@@ -2741,7 +2741,7 @@ async def create_order(request: Request):
     return await create_order_body(request, body)
 
 
-async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None, approved_gateway_attempt=None, gateway_preflight=False):
+async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None, approved_gateway_attempt=None, gateway_preflight=False, gateway_environment='production'):
     if not isinstance(body, dict) or type(body.get("print_receipt", False)) is not bool:
         return JSONResponse({"error": "Send a valid order with an on or off receipt option."}, 400)
     if body.get("new_customer") is not None and not isinstance(body.get("new_customer"), dict):
@@ -2770,8 +2770,10 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
     request_key = body.get("request_key")
     if request_key is not None and (not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", request_key)):
         return JSONResponse({"error": "Invalid checkout reference."}, 400)
-    if approved_gateway_attempt is not None and not cardpointe_production_enabled():
-        return JSONResponse({"error":"Production payments are disabled."},403)
+    if gateway_environment not in ('production','uat'):
+        return JSONResponse({"error":"Invalid payment environment."},400)
+    if approved_gateway_attempt is not None and not (cardpointe_production_enabled() if gateway_environment=='production' else cardpointe_sandbox_ledger_enabled()):
+        return JSONResponse({"error":"Payments for this environment are disabled."},403)
     if (approved_gateway_attempt is not None or gateway_preflight) and (DEMO_MODE or paper_entry is not None or not request_key):
         return JSONResponse({"error": "Integrated payment requires a supported checkout reference."}, 400)
     if any(key in body for key in ('gateway_attempt_id', 'card_token', 'cardpointe_token')):
@@ -2852,7 +2854,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                     raise ValueError('Integrated wire-out checkout is not supported yet.')
                 if not gateway_preflight:
                     gateway_context = gateway_checkout.validate_approved(con, approved_gateway_attempt,
-                        checkout_key=request_key, actor=str(user.id), context_hash=digest, amount_cents=amount_cents)
+                        checkout_key=request_key, actor=str(user.id), context_hash=digest, amount_cents=amount_cents,
+                        environment=gateway_environment)
             except (ValueError, LookupError, DecimalException) as exc:
                 return JSONResponse({'error': str(exc)}, 409)
         result = insert_order(con, body, employee=employee,
@@ -3099,7 +3102,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
             gateway_checkout.bind_payment(con, gateway_context['id'], payment_id=payment_row.lastrowid,
                 entity_id=eid, context_hash=gateway_context['context_hash'], checkout_key=gateway_context['checkout_key'],
                 actor=str(user.id), location_id=branch_id(), register_id=user.register,
-                amount_cents=financials.cents(priced.payment_total))
+                amount_cents=financials.cents(priced.payment_total), environment=gateway_context['environment'])
         except (ValueError, LookupError, sqlite3.IntegrityError):
             return JSONResponse({'error': 'Approved payment could not be linked; recover the existing attempt before retrying.'}, 409)
     if excess:
@@ -3753,6 +3756,11 @@ async def remove_shop_logo(request: Request):
 # Do not lift this build-level gate until all production interfaces and
 # merchant qualification checks are implemented and tested.
 CARDPOINTE_PRODUCTION_INTERFACES_READY = False
+
+
+def cardpointe_sandbox_ledger_enabled():
+    # Remains disabled until mode selection, refund and cleanup are connected.
+    return False
 
 
 def cardpointe_activation_status():
