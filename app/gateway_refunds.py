@@ -36,13 +36,15 @@ def get(db,key):
     row=cur.fetchone()
     return dict(zip((c[0] for c in cur.description),row)) if row else None
 
-def original(db,gateway,attempt_id,payment_id):
+def original(db,gateway,attempt_id,payment_id,*,environment='production'):
     row=attempts.get(db,attempt_id)
     if (row["provider"],row["environment"],row["merchant"],row["status"],row["ledger_key"])!=(
-            "cardpointe","production",gateway.merchant_id,"posted",f"payments:{payment_id}"):
-        raise ValueError("Only a posted production checkout payment may be refunded here.")
-    if not re.fullmatch(r"https://[A-Za-z0-9-]+\.cardconnect\.com/cardconnect/rest/",gateway.base) or gateway.base.split(".cardconnect.com/",1)[0].lower().endswith("-uat"):
-        raise ValueError("Production gateway required.")
+            "cardpointe",environment,gateway.merchant_id,"posted",f"payments:{payment_id}"):
+        raise ValueError("Only a matching posted checkout payment may be refunded here.")
+    if (environment not in ('uat','production') or
+            not re.fullmatch(r"https://[A-Za-z0-9-]+\.cardconnect\.com/cardconnect/rest/",gateway.base) or
+            gateway.base.split(".cardconnect.com/",1)[0].lower().endswith("-uat") != (environment=='uat')):
+        raise ValueError("Gateway endpoint and payment environment must match.")
     return row
 
 def operation(evidence,row,amount,already_reserved):
@@ -68,11 +70,11 @@ def validate_local(db,user,eid,payment_id,amount):
         raise ValueError("Refund exceeds the native refundable card payment.")
     return available
 
-def reserve(db,gateway,attempt_id,user,*,key,eid,payment_id,amount,reason):
+def reserve(db,gateway,attempt_id,user,*,key,eid,payment_id,amount,reason,environment='production'):
     order_refunds.validate_request(key,payment_id,amount,reason)
     if not user.admin:
         raise ValueError("Administrator approval required.")
-    row=original(db,gateway,attempt_id,payment_id)
+    row=original(db,gateway,attempt_id,payment_id,environment=environment)
     identity=(attempt_id,payment_id,eid,user.id,user.location,user.register,amount,reason.strip())
     def existing():
         prior=get(db,key)
@@ -111,11 +113,11 @@ def outcome(db,intent,status,ref=None):
             (status,ref,attempts.now(),intent["id"]))
         return get(db,intent["request_key"])
 
-def send(db,gateway,attempt_id,user,**request):
-    intent,claimed=reserve(db,gateway,attempt_id,user,**request)
+def send(db,gateway,attempt_id,user,*,environment='production',**request):
+    intent,claimed=reserve(db,gateway,attempt_id,user,environment=environment,**request)
     if not claimed:
         return intent
-    row=original(db,gateway,attempt_id,intent["payment_id"])
+    row=original(db,gateway,attempt_id,intent["payment_id"],environment=environment)
     ref=None
     try:
         if intent["kind"]=="void":
@@ -131,21 +133,22 @@ def send(db,gateway,attempt_id,user,**request):
     except GatewayUncertain:
         return outcome(db,intent,"uncertain",ref)
 
-def reconcile(db,gateway,key,user):
+def reconcile(db,gateway,key,user,*,environment='production'):
     intent=get(db,key)
     if not intent or not user.admin or intent["actor"]!=user.id or intent["status"] not in ("uncertain","review"):
         raise ValueError("No recoverable refund for this operator.")
-    row=original(db,gateway,intent["attempt_id"],intent["payment_id"])
+    row=original(db,gateway,intent["attempt_id"],intent["payment_id"],environment=environment)
     try:
         ref=reversals.verify(gateway,row,intent)
     except GatewayUncertain:
         return intent
     return outcome(db,intent,"verified",ref) if ref else intent
 
-def post(pos,db,key,user):
+def post(pos,db,key,user,*,environment='production'):
     """Post verified external refund into the native ledger, exactly once."""
-    if not getattr(pos,"cardpointe_production_enabled",lambda:False)():
-        raise ValueError("Production payments are disabled.")
+    if environment not in ('uat','production') or not getattr(pos,
+            'cardpointe_sandbox_ledger_enabled' if environment=='uat' else 'cardpointe_production_enabled',lambda:False)():
+        raise ValueError("Payments for this environment are disabled.")
     with attempts.transaction(db):
         intent=get(db,key)
         if not intent or not user.admin or (intent["actor"],intent["location_id"],intent["register_id"])!=(user.id,user.location,user.register):
@@ -155,7 +158,7 @@ def post(pos,db,key,user):
         if intent["status"]!="verified" or not intent["retrieval_ref"]:
             raise ValueError("Verified processor reversal required.")
         row=attempts.get(db,intent["attempt_id"])
-        if (row["environment"],row["status"],row["ledger_key"])!=("production","posted",f"payments:{intent['payment_id']}"):
+        if (row["provider"],row["environment"],row["status"],row["ledger_key"])!=("cardpointe",environment,"posted",f"payments:{intent['payment_id']}"):
             raise ValueError("Original processor payment is no longer linked.")
         validate_local(db,user,intent["entity_id"],intent["payment_id"],intent["amount_cents"])
         if db.execute("SELECT 1 FROM checkout_refunds WHERE request_key=?",(key,)).fetchone():
