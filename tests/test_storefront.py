@@ -33,6 +33,25 @@ class StorefrontTest(unittest.TestCase):
                 ("secret-internal-reference", "PRIVATE", "In-store only", 42, 8.25, "Staff products"),
             ])
 
+    def test_nested_and_multiple_collections_publish_and_reject_invalid_parents(self):
+        self.insert_products()
+        draft = {"shop": {"name": "Sample shop", "phone": "555-0100", "website_url": "https://example.test"},
+                 "collections": [{"name": "Occasions"}, {"name": "Birthday", "parent": "Occasions"}],
+                 "products": [{"sku": "VASE", "fn_id": "public-internal-reference", "availability": "available",
+                               "collection": "Occasions", "additional_collections": "Birthday", "featured": True,
+                               "featured_position": "2"}]}
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            saved = self.api("PUT", body={"revision": 0, "draft": draft}).json()
+            self.assertEqual(saved["draft"]["products"][0]["featured_position"], "2")
+            self.api("POST", "/publish", {"revision": 1})
+            self.api("POST", "/activation", {"revision": 2, "enabled": True})
+            self.assertIn("Garden vase", self.guest.get("/collections/birthday/").text)
+            self.assertIn("Birthday", self.guest.get("/collections/occasions/").text)
+            draft["collections"][0]["parent"] = "Birthday"
+            self.api("PUT", body={"revision": 3, "draft": draft}, status=400)
+            draft["collections"][0]["parent"] = "Missing"
+            self.api("PUT", body={"revision": 3, "draft": draft}, status=400)
+
     def test_publish_snapshot_keeps_draft_and_internal_catalog_private(self):
         self.insert_products()
         sales, _, _ = self.fixture.add_staff("website-sales", [(1, "sales")])
@@ -250,3 +269,4 @@ class StorefrontTest(unittest.TestCase):
                 self.assertEqual(tuple(saved), (1, None, tomorrow.isoformat(), "A note for you"))
                 self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (order_id,)).fetchone()[0], 0)
                 self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], 2)
+
