@@ -1090,6 +1090,11 @@ def register_collections(app, pos, data, user, audit):
                     if not matches:
                         return error('This collection reference is already in use.', 409)
                     return {"ok": True, "collection_id": previous["id"], "replayed": True, **cash}
+                if method=='credit_card' and getattr(pos,'cardpointe_environment',lambda:'production')()=='uat':
+                    return error('Account card payments are unavailable in sandbox order mode.',409)
+                if method=='credit_card' and getattr(pos,'cardpointe_production_enabled',lambda:False)():
+                    if not pos.cardpointe_activation_status()['allow_external'] or body.get('external_card_confirmed') is not True:
+                        return error('Use integrated card processing, or an explicitly permitted completed external payment.',409)
                 payment_types.validate_tender(con, method)
                 ledger = financials.OrderLedger(con)
                 invoice = pos.receivables.Receivables(con, ledger).invoice(eid)
