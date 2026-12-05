@@ -768,6 +768,8 @@ def register_collections(app, pos, data, user, audit):
         payable = max(totals["open_balance"] - unallocated, 0)
         excess = max(amount - payable, 0)
         credit_customer = report.accounts.profiles[key].get("customer_id")
+        if excess and getattr(pos,'cardpointe_test_accounts',None) and pos.cardpointe_test_accounts.is_test_account(con,credit_customer):
+            return error('Overpayments and store credit are unavailable for sandbox test accounts.',409)
         available_credit = pos.store_credit.balance(con, credit_customer)
         if excess and (unallocated or not credit_customer or method == pos.store_credit.METHOD or payable == 0):
             return error("Payment exceeds the verified invoice balance that can be collected here. Review the customer and remaining charges before issuing store credit.", 409)
@@ -1121,6 +1123,8 @@ def register_collections(app, pos, data, user, audit):
                 except ValueError as exc:
                     return error(str(exc), 409)
                 credit_customer = int(invoice["account_key"].split(":")[1]) if str(invoice["account_key"]).startswith("customer:") else None
+                if excess and getattr(pos,'cardpointe_test_accounts',None) and pos.cardpointe_test_accounts.is_test_account(con,credit_customer):
+                    return error('Overpayments and store credit are unavailable for sandbox test accounts.',409)
                 if excess and (not credit_customer or method == pos.store_credit.METHOD or invoice["open_balance"] <= 0):
                     return error("Link a registered customer and verify the open balance before issuing store credit.", 409)
                 if u.register is None:
