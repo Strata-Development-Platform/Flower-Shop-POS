@@ -37,6 +37,12 @@
           finally { inspect.disabled = false; }
         };
         line.append(label, inspect);
+        if (Number.isSafeInteger(row.order_id) && row.order_id > 0) {
+          const order=document.createElement("a");
+          order.href="/pos?register-ticket="+encodeURIComponent(row.order_id);
+          order.textContent="Open test order";
+          line.append(order);
+        }
         if(row.status==="approved"){
           const receipt=document.createElement("button");receipt.type="button";receipt.textContent="Review test receipt data";
           receipt.onclick=async()=>{
