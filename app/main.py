@@ -2893,6 +2893,19 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             return {'ok': True, 'amount_cents': amount_cents, 'context_hash': digest,
                     'checkout_key': request_key, 'charged': False, 'saved': False}
         if not isinstance(result, Response):
+            if approved_gateway_attempt is not None and request_key:
+                hold_key = "card:" + request_key
+                hold = con.execute("SELECT state FROM inventory_reservations WHERE request_key=?", (hold_key,)).fetchone()
+                if hold:
+                    try:
+                        skus = [row[0] for row in con.execute("SELECT sku FROM inventory_reservation_lines WHERE request_key=?", (hold_key,))]
+                        inventory_reservations.settle(con, hold_key, "consume")
+                        for sku in skus:
+                            product = con.execute(f"SELECT {CATALOG_FIELDS} FROM catalog WHERE sku=?", (sku,)).fetchone()
+                            if product:
+                                storefront.catalog_changed(con, product, dict(product))
+                    except ValueError as exc:
+                        return JSONResponse({"error": str(exc)}, 409)
             if paper_entry is not None:
                 try:
                     quick_ticket.finish(sys.modules[__name__], con, body, result, paper_entry)
