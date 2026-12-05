@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from io import BytesIO
 import json
 import os
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import unittest
 from PIL import Image
 
@@ -32,6 +32,62 @@ class StorefrontTest(unittest.TestCase):
                 ("public-internal-reference", "VASE", "Garden vase", 55.25, 13.75, "Signature"),
                 ("secret-internal-reference", "PRIVATE", "In-store only", 42, 8.25, "Staff products"),
             ])
+
+    def test_paid_website_checkout_posts_stock_once_with_simulated_gateway(self):
+        from contextlib import nullcontext
+        from app import storefront_payments
+        self.insert_products()
+        _, worker_id, _ = self.fixture.add_staff('web-cashier', [(1, 'sales')])
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=2,stock_status='in-stock' WHERE sku='VASE'")
+        gateway=Mock(merchant_id='123',base='https://example.cardconnect.com/cardconnect/rest/')
+        gateway.authorize.side_effect=lambda **kwargs:{'merchid':'123','retref':f'{gateway.authorize.call_count:012d}'}
+        gateway.inquire.side_effect=lambda ref:{'merchid':'123','retref':ref,'respstat':'A',
+            'orderid':gateway.authorize.call_args.kwargs['order_id'],
+            'amount':f"{gateway.authorize.call_args.kwargs['cents']/100:.2f}",'setlstat':'Queued for Capture'}
+        env={'POS_STOREFRONT_PUBLIC':'1','POS_CARDPOINTE_STOREFRONT_STAFF':str(worker_id),
+             'POS_CARDPOINTE_STOREFRONT_REGISTER':'1'}
+        with patch.dict(os.environ,env), patch.object(storefront_payments,'enabled',return_value=True), \
+             patch.object(self.main,'production_payment_guard',return_value=None), \
+             patch.object(self.main,'cardpointe_production_enabled',return_value=True), \
+             patch.object(self.main,'production_gateway',return_value=gateway), \
+             patch.object(self.main.cardpointe_settings,'lock',return_value=nullcontext()):
+            self.api('PUT',body={'revision':0,'draft':{'shop':{'name':'Shop','phone':'8045550101','website_url':'https://shop.example.test'},
+                'products':[{'sku':'VASE','fn_id':'public-internal-reference','availability':'available'}]}})
+            self.api('POST','/publish',{'revision':1})
+            self.api('POST','/activation',{'revision':2,'enabled':True})
+            tomorrow=(datetime.now(ZoneInfo('America/New_York')).date()+timedelta(days=1)).isoformat()
+            cart={'items':[{'product':'garden-vase','size':-1,'variant':'','quantity':2,'unit_cents':5525}],
+                'name':'Website Buyer','email':'buyer@example.test','phone':'8045550182',
+                'billing_address':'19 Garden Lane, Sample VA 23181','fulfillment':'pickup','date':tomorrow,'time':'12:00'}
+            headers={'Origin':'https://pos.example.test'}
+            quote=self.guest.post('/checkout/payment/quote',json=cart,headers=headers)
+            self.assertEqual(quote.status_code,200,quote.text)
+            q=quote.json(); payload={'request_key':q['request_key'],'secret':q['secret'],
+                                   'token':'9000000000000000','expiry':'1230'}
+            result=self.guest.post('/checkout/payment/submit',json=payload,headers=headers)
+            self.assertEqual(result.status_code,200,result.text)
+            self.assertEqual(result.json()['status'],'posted')
+            self.assertEqual(self.guest.post('/checkout/payment/submit',json=payload,headers=headers).status_code,200)
+            gateway.authorize.assert_called_once()
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='VASE'").fetchone()[0],0)
+                self.assertEqual(db.execute('SELECT state FROM inventory_reservations WHERE request_key=?',('card:'+q['request_key'],)).fetchone()[0],'consumed')
+                product_id=db.execute("SELECT rowid FROM catalog WHERE sku='VASE'").fetchone()[0]
+            self.assertEqual(self.guest.get('/storefront.json').json()['products'][0]['availability'],'sold-out')
+            updated=self.admin.put(f'/api/catalog/products/{product_id}',json={'sku':'VASE','name':'Garden vase','price':'55.25',
+                'stock_quantity':-1,'stock_status':'in-stock','original_sku':'VASE','original_fn_id':'public-internal-reference'})
+            self.assertEqual(updated.status_code,200,updated.text)
+            self.assertEqual(self.guest.get('/storefront.json').json()['products'][0]['availability'],'available')
+            second=self.guest.post('/checkout/payment/quote',json=cart,headers=headers)
+            self.assertEqual(second.status_code,200,second.text)
+            q2=second.json()
+            result2=self.guest.post('/checkout/payment/submit',json={**payload,'request_key':q2['request_key'],'secret':q2['secret']},headers=headers)
+            self.assertEqual(result2.status_code,200,result2.text)
+            self.assertEqual(result2.json()['status'],'posted')
+            self.assertEqual(gateway.authorize.call_count,2)
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='VASE'").fetchone()[0],-1)
 
     def test_nested_and_multiple_collections_publish_and_reject_invalid_parents(self):
         self.insert_products()
