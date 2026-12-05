@@ -1,0 +1,18 @@
+name: Temporary browser runtime
+on:
+  push:
+    branches: [temp/uat-browser-runtime]
+permissions:
+  contents: read
+jobs:
+  browser-runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Archive Google Chrome
+        run: tar -C /opt/google -czf "$RUNNER_TEMP/chrome.tar.gz" chrome
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-test-browser
+          path: ${{ runner.temp }}/chrome.tar.gz
+          retention-days: 1
