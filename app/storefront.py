@@ -51,7 +51,7 @@ ENTRY_FIELDS = {
     "areas": {"name": 100, "region": 80, "zips": 250, "description": 4000},
     "collections": {"name": 100, "description": 4000, "parent": 100},
     "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
-    "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "addon_label": 80, "subtitle": 120},
+    "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "addon_label": 80, "addon_group": 80, "subtitle": 120},
 }
 LIMITS = {"locations": 20, "areas": 80, "collections": 40, "pages": 40, "products": 400, "redirects": 100}
 
@@ -205,6 +205,20 @@ def normalize(db, data):
                 entry["photo"] = photo(item)
             entry["slug"] = unique_slug(item, name, used, section.rstrip("s"))
             result[section].append(entry)
+    result["addon_groups"] = []
+    group_names = set()
+    for group in rows(data, "addon_groups", 40):
+        name = clean_text(group, "name", 80)
+        skus = [sku.strip() for sku in clean_text(group, "addon_skus", 2000).splitlines() if sku.strip()]
+        if not name or name.casefold() in group_names:
+            raise ValueError("Give every add-on group a different name.")
+        if len(skus) > 20 or any(len(sku) > 120 for sku in skus) or len({sku.casefold() for sku in skus}) != len(skus):
+            raise ValueError("Use up to 20 different products in each add-on group.")
+        group_names.add(name.casefold())
+        result["addon_groups"].append({"name": name, "addon_skus": "\n".join(skus)})
+    for item in result["products"]:
+        if item["addon_group"] and item["addon_group"].casefold() not in group_names:
+            raise ValueError("Choose an existing add-on group.")
     parents = {row["name"].casefold(): row["parent"].casefold() for row in result["collections"]}
     for name in parents:
         path = set()
@@ -289,15 +303,21 @@ def snapshot(db, draft, *, publish=False):
             "collection": item["collection"] or (row["category"] or "")})
     known = {row["name"].casefold() for row in result["collections"]}
     by_sku = {row["sku"].casefold(): row for row in result["products"] if row["sku"]}
+    groups = {row["name"].casefold(): row for row in result.pop("addon_groups", [])}
     for item in result["products"]:
         selected = []
-        for sku in item.get("addon_skus", "").splitlines():
+        group = groups.get(item.get("addon_group", "").casefold())
+        if group and not item.get("addon_label"):
+            item["addon_label"] = group["name"]
+        skus = (group["addon_skus"].splitlines() if group else []) + item.get("addon_skus", "").splitlines()
+        for sku in skus:
             addon = by_sku.get(sku.casefold())
             if not addon or addon is item or addon["price_cents"] is None or addon["order_url"]:
                 if publish:
                     raise ValueError(f"Add-on {sku} for {item['title']} must be another listed product with a price and no external order link.")
                 continue
-            selected.append(addon["slug"])
+            if addon["slug"] not in selected:
+                selected.append(addon["slug"])
         item["addon_products"] = selected
         item.pop("addon_skus", None)
     used = {row["slug"] for row in result["collections"]}

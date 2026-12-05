@@ -9,7 +9,7 @@ async function bindStorefrontSettings(panel) {
   let orderStatus = "new", orderVersion = 0;
   const titles = {
     locations: "Location", areas: "Delivery area", collections: "Collection", products: "Product",
-    pages: "Page", sizes: "Size", redirects: "Old link",
+    pages: "Page", sizes: "Size", redirects: "Old link", addon_groups: "Add-on group",
   };
   const help = "Save a draft to update the preview. Publish when you are ready to update the live website.";
   panel.innerHTML = `
@@ -134,6 +134,7 @@ async function bindStorefrontSettings(panel) {
       <form class="bar" data-web-search><label>Find a POS product <input type="search" value="${esc(search)}"></label>
         <button type="submit" class="secondary">Search catalog</button></form><div data-web-results></div>
       <datalist id="website-collection-names">${draft.collections.map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
+      <datalist id="website-addon-groups">${(draft.addon_groups || []).map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
       ${rowList("products", "products", (root, row, i) => {
         const item = model.catalog[i];
         return `<p class="sub">${item ? `${esc(item.name)} · ${esc(item.sku || "")} · ${item.price === null ? "Call for price" :
@@ -151,12 +152,15 @@ async function bindStorefrontSettings(panel) {
           ${photoFields(root)}
           <details><summary>Sizes and prices</summary>${rowList(`${root}.sizes`, "sizes")}</details>${searchPreview(root, "product details")}`;
       }, "Search your catalog to add the products you want to show online.")}
+      <h4>Reusable add-on groups</h4>${rowList("addon_groups", "addon_groups", (root, row) =>
+        field(`${root}.name`, "Group name") + addonChoices(root, row, -1, true),
+        "Create a group once, then assign it to products below.")}
       <h4>Collections</h4>${rowList("collections", "collections", root => textFields(root,
         [["name", "Collection name"], ["parent", "Parent collection (optional)", {list:"website-collection-names"}], ["description", "Collection description", {area:true}]]) + searchPreview(root, "collection"),
         "Set up collections for occasions, seasons, plants, or sympathy flowers. Products without a website collection use their POS category.")}`;
   }
 
-  function addonChoices(root, row, index) {
+  function addonChoices(root, row, index, group = false) {
     const selected = (row.addon_skus || "").split("\n").map(s => s.trim()).filter(Boolean);
     const choices = draft.products.map((product, i) => ({product, i, item: model.catalog[i]}))
       .filter(({product, i}) => i !== index && product.sku && product.listed !== false);
@@ -164,7 +168,8 @@ async function bindStorefrontSettings(panel) {
     const missing = selected.filter(sku => !available.has(sku.toLowerCase()));
     return `<details><summary>Suggested add-ons</summary>
       <p class="sub">Choose products already added to the website. Each extra is charged separately.</p>
-      ${field(`${root}.addon_label`, "Add-on heading (optional)", {placeholder:"Add something extra"})}
+      ${group ? "" : field(`${root}.addon_group`, "Reusable group (optional)", {list:"website-addon-groups"}) +
+        field(`${root}.addon_label`, "Add-on heading (optional)", {placeholder:"Group name or Add something extra"})}
       ${choices.map(({product, item}) => `<label><input type="checkbox" data-addon-path="${esc(root)}" data-addon-sku="${esc(product.sku)}" ${selected.some(sku => sku.toLowerCase() === product.sku.toLowerCase()) ? "checked" : ""}> ${esc(product.title || item?.name || product.catalogName || product.sku)}</label>`).join("") || "<p>Add another product to the website to offer it as an extra.</p>"}
       ${missing.map(sku => `<label><input type="checkbox" data-addon-path="${esc(root)}" data-addon-sku="${esc(sku)}" checked> ${esc(sku)} (unavailable; uncheck to remove)</label>`).join("")}</details>`;
   }
