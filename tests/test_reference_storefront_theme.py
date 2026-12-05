@@ -40,6 +40,9 @@ class ReferenceThemeTest(unittest.TestCase):
                 {"featured": True, "id": "c"}]
         self.assertEqual([row["id"] for row in storefront_pages.featured_products(rows)], ["b", "a", "c"])
         self.assertEqual(storefront_pages.featured_products([{"featured": False}]), [{"featured": False}])
+        same = [{"featured":True,"featured_position":"0","featured_sequence":"2","id":"later"},
+                {"featured":True,"featured_position":"0","featured_sequence":"1","id":"first"}]
+        self.assertEqual([row['id'] for row in storefront_pages.featured_products(same)], ['first','later'])
 
     def test_front_page_randomizes_only_selected_products(self):
         rows = [{"featured": True, "id": "a"}, {"featured": True, "id": "b"}, {"featured": False, "id": "c"}]

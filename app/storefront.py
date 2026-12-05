@@ -186,6 +186,10 @@ def normalize(db, data):
                 if not isinstance(position, str) or (position and (not position.isascii() or not position.isdigit() or len(position) > 6)):
                     raise ValueError(f"Enter a whole number for the homepage position of {name}.")
                 entry["featured_position"] = position
+                sequence = item.get('featured_sequence', '')
+                if not isinstance(sequence, str) or (sequence and (not sequence.isascii() or not sequence.isdigit() or len(sequence) > 6)):
+                    raise ValueError(f'Check the homepage ordering for {name}.')
+                entry['featured_sequence'] = sequence
                 entry["sizes"] = []
                 for size in rows(item, "sizes", 12):
                     label = clean_text(size, "name", 80)

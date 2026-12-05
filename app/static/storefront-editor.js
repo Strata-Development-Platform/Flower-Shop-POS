@@ -29,6 +29,23 @@ function parseFloranextCategories(text, existing) {
   return additions;
 }
 
+function parseFloranextFrontPage(text) {
+  if (typeof text !== 'string' || text.length > 100000) throw new Error('The front-page snapshot is too large.');
+  const lines = text.split(/\r?\n/), rows = [], ids = new Set(), skus = new Set();
+  for (const line of lines) {
+    if (!line.trim()) break;
+    if (line.startsWith('Floranext visible source controls')) continue;
+    const parts = line.split('|');
+    if (parts.length !== 6 || !/^\d+$/.test(parts[0]) || !parts[1].trim() || !['Show','Hide'].includes(parts[2]) || !/^\d{1,6}$/.test(parts[3]) || !/^\d+\.\d{2}$/.test(parts[4]) || !parts[5].trim()) throw new Error('The front-page snapshot has an invalid row.');
+    const sku = parts[1].trim(), folded = sku.toLowerCase();
+    if (ids.has(parts[0]) || skus.has(folded)) throw new Error('The front-page snapshot has duplicate product IDs or SKUs.');
+    ids.add(parts[0]); skus.add(folded);
+    rows.push({source_id:parts[0], sku, show:parts[2] === 'Show', position:parts[3], name:parts[5].trim()});
+  }
+  if (!rows.length) throw new Error('No front-page products were found.');
+  return rows;
+}
+
 async function bindStorefrontSettings(panel) {
   const endpoint = "/api/admin/storefront";
   const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products"], ["categories", "Categories"],
@@ -229,6 +246,8 @@ async function bindStorefrontSettings(panel) {
 
   function showFrontPage() {
     return `<h4>Front page products</h4><p class="sub">Select products to display and choose a fixed or random order.</p>
+      <label>Import Floranext front-page selections <input type="file" accept=".txt,text/plain" data-frontpage-import></label>
+      <p class="sub">Products must first be added to the website. Unmatched products will be reported.</p>
       ${field("shop.featured_order", "Display order", {options:[["manual", "Set order"], ["random", "Random"]]})}
       ${draft.products.map((row, i) => `<div class="panel"><strong>${esc(row.title || model.catalog[i]?.name || row.catalogName || row.sku)}</strong>
         ${field(`products.${i}.featured`, "Show on front page", {type:"checkbox"})}
@@ -474,6 +493,27 @@ async function bindStorefrontSettings(panel) {
     changed();
   };
   fields.onchange = async event => {
+    if (event.target.matches('[data-frontpage-import]') && event.target.files[0]) {
+      const input = event.target;
+      try {
+        const rows = parseFloranextFrontPage(await input.files[0].text());
+        const missing = [], matched = [];
+        for (const [sequence, source] of rows.entries()) {
+          const matches = draft.products.filter(item => item.sku?.toLowerCase() === source.sku.toLowerCase());
+          if (matches.length !== 1 || (/^\d+$/.test(matches[0].fn_id || '') && matches[0].fn_id !== source.source_id)) missing.push(source.sku);
+          else matched.push({item:matches[0], source, sequence});
+        }
+        for (const {item, source, sequence} of matched) {
+          item.featured = source.show;
+          item.featured_position = source.position;
+          item.featured_sequence = String(sequence + 1);
+        }
+        if (matched.length) { changed(); draw(); }
+        status.textContent = `Matched ${matched.length} front-page products.${missing.length ? ' Add or verify these products: ' + missing.join(', ') + '.' : ''}${matched.length ? ' Save the draft to keep the changes.' : ''}`;
+      } catch (error) { status.textContent = error.message || 'Could not read the front-page snapshot.'; }
+      finally { input.value = ''; }
+      return;
+    }
     if (event.target.matches('[data-category-import]') && event.target.files[0]) {
       const input = event.target;
       try {

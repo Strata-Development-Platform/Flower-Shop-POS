@@ -259,7 +259,9 @@ def featured_products(products, order="manual"):
         import random
         return random.sample(selected, min(len(selected), 12))
     return sorted(selected, key=lambda row: (not bool(row.get("featured_position")),
-                  int(row["featured_position"]) if row.get("featured_position") else 0))[:12]
+                  int(row["featured_position"]) if row.get("featured_position") else 0,
+                  not bool(row.get('featured_sequence')),
+                  int(row['featured_sequence']) if row.get('featured_sequence') else 0))[:12]
 
 
 def content(data, path, section, item, *, preview=False):
