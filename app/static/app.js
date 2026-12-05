@@ -4265,13 +4265,13 @@ async function renderCatalog() {
       target.innerHTML = rows.length ? `<div class="table-scroll catalog-table" tabindex="0" role="region" aria-label="Catalog products">
         <table class="grid"><thead><tr>
         ${canManage ? '<th scope="col"><input type="checkbox" id="cat-page-select" aria-label="Select all products on this page"></th>' : ""}
-        <th scope="col">Product</th><th scope="col">SKU</th><th scope="col">Category</th><th scope="col">Price</th>
+        <th scope="col">Product</th><th scope="col">SKU</th><th scope="col">Category</th><th scope="col">Price</th><th scope="col">Stock</th>
         ${canManage ? '<th scope="col">Cost</th><th scope="col">Actions</th>' : ""}</tr></thead><tbody>
         ${rows.map(product => {
           const name = esc(product.name || product.sku || "product");
           return `<tr>${canManage ? `<td><input type="checkbox" data-cat-select="${product.id}" aria-label="Select ${name}"></td>` : ""}
             <td>${name}</td><td>${esc(product.sku || "—")}</td><td>${esc(product.category || "—")}</td>
-            <td class="num">${money(product.price) || "—"}</td>
+            <td class="num">${money(product.price) || "—"}</td><td>${esc(({"in-stock":"In stock", "out-of-stock":"Out of stock"})[product.stock_status] || "Not tracked")}</td>
             ${canManage ? `<td class="num">${money(product.cost) || "—"}</td><td><div class="catalog-row-actions">
               <button type="button" class="secondary" data-cat-edit="${product.id}" aria-label="Edit ${name}">Edit</button>
               <button type="button" class="text-button" data-cat-delete="${product.id}" aria-label="Delete ${name}">Delete</button></div></td>` : ""}</tr>`;

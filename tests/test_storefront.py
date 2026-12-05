@@ -124,6 +124,12 @@ class StorefrontTest(unittest.TestCase):
             product_data["stock_status"] = "in-stock"
             self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
             self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "available")
+            product_data.pop("stock_status")
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT stock_status FROM catalog WHERE rowid=?", (product_id,)).fetchone()[0], "in-stock")
+            product_data["stock_status"] = "invalid"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 400)
             deleted = self.admin.post("/api/catalog/delete", json={"products": [{"id": product_id, "sku": "NEW-VASE", "fn_id": "public-internal-reference"}]})
             self.assertEqual(deleted.status_code, 200, deleted.text)
             self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
