@@ -3160,8 +3160,8 @@ async def record_checkout_refund(eid: int, request: Request):
 
 
 def save_gateway_order_refund(eid,operator,token,body,approved):
-    if not cardpointe_production_enabled() or DEMO_MODE:
-        return JSONResponse({"error":"Production gateway refunds are disabled."},403)
+    if DEMO_MODE or not (cardpointe_production_enabled() or cardpointe_sandbox_ledger_enabled()):
+        return JSONResponse({"error":"Gateway refunds are disabled."},403)
     kind=body.get("kind","checkout")
     if kind not in ("checkout","collection"):
         return JSONResponse({"error":"Choose a supported refund type."},400)
@@ -3169,8 +3169,8 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
     try:
         order_refunds.validate_request(key,payment_id,amount,reason)
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
-            if not cardpointe_production_enabled():
-                return JSONResponse({"error":"Production gateway refunds are disabled."},403)
+            if not (cardpointe_production_enabled() or cardpointe_sandbox_ledger_enabled()):
+                return JSONResponse({"error":"Gateway refunds are disabled."},403)
             with closing(get_rw()) as con:
                 session=staff.session(con,token)
                 if (not session or session.must_change_password or not session.allows("orders")
@@ -3192,6 +3192,8 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
                         or financials.is_cancelled(order["status"],order["detail_status"])):
                     return JSONResponse({"error":"Refunds require an active posted order."},409)
                 if kind=="collection":
+                    if not cardpointe_production_enabled():
+                        return JSONResponse({"error":"Production collection refunds are disabled."},403)
                     if not prior:
                         invoice=receivables.Receivables(con,financials.OrderLedger(con,entity_id=eid)).invoice(eid)
                         if not invoice or invoice["open_balance"] is None:
@@ -3207,19 +3209,30 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
                         return JSONResponse({"error":"Processor reversal not verified. Retry the original reference for inquiry only.",
                             "refund_status":intent["status"],"request_key":key},409,headers={"Cache-Control":"no-store"})
                     return {"ok":True,"id":intent["adjustment_id"],"replayed":bool(prior)}
-                linked=con.execute("""SELECT id FROM gateway_payment_attempts
-                    WHERE ledger_key=? AND environment='production' AND status='posted'""",(f"payments:{payment_id}",)).fetchone()
+                linked=con.execute("""SELECT id,environment FROM gateway_payment_attempts
+                    WHERE provider='cardpointe' AND ledger_key=? AND status='posted'""",(f"payments:{payment_id}",)).fetchone()
                 if not linked:
-                    return JSONResponse({"error":"This payment is not linked to a verified production gateway transaction."},409)
-                gateway=production_gateway()
+                    return JSONResponse({"error":"This payment is not linked to a verified gateway transaction."},409)
+                environment=linked[1]
+                if environment=='uat':
+                    if not cardpointe_sandbox_ledger_enabled():
+                        return JSONResponse({"error":"Sandbox refunds are disabled."},403)
+                    credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,'uat')
+                    if not credentials or not credentials['site'].lower().endswith('-uat'):
+                        raise ValueError('Sandbox credentials unavailable.')
+                    gateway=cardpointe.CardPointe(**credentials)
+                elif environment=='production' and cardpointe_production_enabled():
+                    gateway=production_gateway()
+                else:
+                    return JSONResponse({"error":"Payment environment is unavailable."},403)
                 intent=gateway_refunds.send(con,gateway,linked[0],authorizer,key=key,eid=eid,
-                    payment_id=payment_id,amount=amount,reason=reason)
+                    payment_id=payment_id,amount=amount,reason=reason,environment=environment)
                 if intent["status"]=="sending":
                     intent=gateway_refunds.recover_interrupted_sender(con,key)
                 if intent["status"] in ("uncertain","review"):
-                    intent=gateway_refunds.reconcile(con,gateway,key,authorizer)
+                    intent=gateway_refunds.reconcile(con,gateway,key,authorizer,environment=environment)
                 if intent["status"]=="verified":
-                    intent=gateway_refunds.post(sys.modules[__name__],con,key,authorizer)
+                    intent=gateway_refunds.post(sys.modules[__name__],con,key,authorizer,environment=environment)
                 if intent["status"]!="posted":
                     return JSONResponse({"error":"Processor reversal not verified. Retry the same refund reference for inquiry only.",
                         "refund_status":intent["status"],"request_key":key},409,headers={"Cache-Control":"no-store"})
