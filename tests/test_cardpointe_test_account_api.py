@@ -43,6 +43,14 @@ class SandboxTestAccountApiTests(unittest.TestCase):
             json={'order':body,'token':'9000000000000000','expiry':'1230'},headers=headers)
         self.assertEqual(result.status_code,200,result.text)
         self.assertTrue(result.json()['collection_saved'])
+        self.post(self.owner,'/api/orders',{'items':[{'name':'Second test','price':'20'}],'delivery_charge':'0',
+            'order_type':'Walk-In / Taken','charge_to_house_account':True,'customer_id':cid})
+        quote=self.post(collector,f'/api/collections/accounts/{cid}/quote',{'method':'credit_card','amount':'30'})
+        multiple={'method':'credit_card','amount':'30','request_key':uuid4().hex,'quote_hash':quote['quote_hash']}
+        denied=collector.post(f'/api/collections/accounts/{cid}/cardpointe/uat-submit',
+            json={'order':multiple,'token':'9000000000000000','expiry':'1230'},headers=headers)
+        self.assertNotEqual(denied.status_code,200,denied.text)
+        gateway.authorize.assert_called_once()
 
     def test_new_test_account_order_blocks_production_until_removed(self):
         temp=self.enterContext(TemporaryDirectory())
