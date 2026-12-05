@@ -1,5 +1,7 @@
 name: Connected CardPointe sandbox browser
 on:
+  push:
+    branches: [temp/cardpointe-browser-token-test]
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,6 +23,7 @@ jobs:
       - run: npm install --no-save --no-package-lock playwright
       - name: Exercise isolated register and hosted iframe
         run: |
+          export UAT_TOKEN_CIPHERTEXT="$RUNNER_TEMP/uat-token.enc"
           export UAT_SESSION_FILE="$RUNNER_TEMP/uat-session"
           export UAT_TLS_KEY="$RUNNER_TEMP/uat-key.pem"
           export UAT_TLS_CERT="$RUNNER_TEMP/uat-cert.pem"
@@ -32,3 +35,10 @@ jobs:
           trap 'kill "$server_pid" 2>/dev/null || true' EXIT
           for i in $(seq 1 60); do test -s "$UAT_SESSION_FILE" && curl -ks https://127.0.0.1:18443/login >/dev/null && break; sleep 1; done
           node --test tests/test_cardpointe_connected_browser.js
+      - name: Export encrypted test token
+        uses: actions/upload-artifact@v4
+        with:
+          name: encrypted-uat-test-token
+          path: ${{ runner.temp }}/uat-token.enc
+          if-no-files-found: error
+          retention-days: 1
