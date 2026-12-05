@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
+    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
@@ -89,7 +89,7 @@ else:
     import gateway_checkout, gateway_attempts, cardpointe_execution
     import cardpointe_settings
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
-    import cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
+    import cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     import cardpointe
     import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     import print_contacts
@@ -2107,6 +2107,8 @@ async def cardpointe_order_uat_submit(request: Request):
     payload = await json_object(request, STANDARD_JSON_LIMIT)
     if set(payload) != {"order", "token", "expiry"} or not isinstance(payload["order"], dict):
         return JSONResponse({"error": "Send a checkout and test token."}, 400)
+    if cardpointe_sandbox_ledger_enabled():
+        return await sandbox_order_submit(request,payload['order'],payload['token'],payload['expiry'])
     preflight = await create_order_body(request, payload["order"], gateway_preflight=True)
     if isinstance(preflight, Response):
         return preflight
@@ -2149,7 +2151,8 @@ async def cardpointe_sandbox_context(request: Request):
         except (ValueError,OSError):
             pass
     return JSONResponse({"site": site, "submit_enabled": os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") == "1",
-                         "terminal_enabled":terminal_enabled,"attempts": rows}, headers={"Cache-Control": "no-store"})
+                         "ledger_enabled":cardpointe_sandbox_ledger_enabled(),
+                         "terminal_enabled":terminal_enabled and not cardpointe_sandbox_ledger_enabled(),"attempts": rows}, headers={"Cache-Control": "no-store"})
 
 
 def sandbox_inspect(attempt_id, actor):
@@ -2346,6 +2349,24 @@ def production_payment_guard(request,permission):
         return JSONResponse({"error":"An authorized collecting register is required."},403)
     if request.url.scheme!="https" or (request.method=="POST" and request.headers.get("origin")!=str(request.base_url).rstrip("/")):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
+
+
+async def sandbox_order_submit(request,body,token,expiry,**options):
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            if not cardpointe_sandbox_ledger_enabled():
+                return JSONResponse({'error':'Sandbox order posting is disabled.'},403)
+            credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,'uat')
+            if not credentials or not credentials['site'].lower().endswith('-uat'):
+                return JSONResponse({'error':'Sandbox gateway unavailable.'},409)
+            gateway=cardpointe.CardPointe(**credentials)
+            result=await gateway_sandbox_ledger.complete_order(sys.modules[__name__],request,body,
+                gateway=gateway,actor=str(staff.CURRENT.get().id),token=token,expiry=expiry,**options)
+            if isinstance(result,Response):
+                return result
+            return {'status':'approved','order_saved':True,'order':result}
+    except (ValueError,OSError):
+        return JSONResponse({'error':'Test checkout is busy or unavailable. Review the original reference.'},409)
 
 
 def production_payment_payload(payload):
