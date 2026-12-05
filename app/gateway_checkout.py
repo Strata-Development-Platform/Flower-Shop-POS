@@ -73,6 +73,31 @@ def linked_order(db, entity_id):
     return any(linked_payment(db,row[0]) for row in db.execute(
         "SELECT id FROM payments WHERE entity_id=?",(entity_id,)))
 
+def sandbox_order_fully_refunded(db, entity_id):
+    """Allow removal only when every linked sandbox charge has a posted native refund."""
+    payments = [r[0] for r in db.execute('SELECT id FROM payments WHERE entity_id=?', (entity_id,))]
+    linked = []
+    for payment_id in payments:
+        if not linked_payment(db, payment_id):
+            continue
+        rows = db.execute("""SELECT id,environment,status,amount_cents FROM gateway_payment_attempts
+            WHERE provider='cardpointe' AND ledger_key=?""", (f'payments:{payment_id}',)).fetchall()
+        # Account allocations and non-CardPointe links are not supported here.
+        if len(rows) != 1:
+            return False
+        attempt_id, env, status, amount = rows[0]
+        if env != 'uat' or status != 'posted':
+            return False
+        if db.execute("SELECT 1 FROM gateway_refund_intents WHERE attempt_id=? AND status!='posted' LIMIT 1", (attempt_id,)).fetchone():
+            return False
+        total = db.execute("""SELECT COALESCE(SUM(g.amount_cents),0) FROM gateway_refund_intents g
+            JOIN checkout_refunds r ON r.id=g.refund_id AND r.payment_id=g.payment_id AND r.cents=g.amount_cents
+            WHERE g.attempt_id=? AND g.payment_id=? AND g.status='posted'""", (attempt_id,payment_id)).fetchone()[0]
+        if total != amount:
+            return False
+        linked.append(attempt_id)
+    return bool(linked)
+
 def collection_digest(customer_id,key,user,quote_hash):
     return hashlib.sha256(json.dumps(["account-collection",customer_id,key,user.id,user.location,
         user.register,quote_hash],separators=(",",":")).encode()).hexdigest()
