@@ -35,6 +35,7 @@ jobs:
           node --check app/static/storefront-payment.js
           node --test tests/test_storefront_payment.js
           node --test tests/test_storefront_category_import.js
+          node --test tests/test_storefront_product_cards.js
           node --check app/static/cardpointe-sandbox.js
           node --test tests/test_cardpointe_sandbox.js
           node --check app/static/cardpointe-production.js
