@@ -9,7 +9,7 @@
       config = await api.get(endpoint);
       content.replaceChildren();
       const note = document.createElement("p");
-      note.textContent = "Test cards only. No orders or sales ledger entries will be created.";
+      note.textContent = config.ledger_enabled ? "Test cards only. Test sales are saved in the POS and must be refunded and removed before production." : "Test cards only. No orders or sales ledger entries will be created.";
       content.append(note);
       const reload = document.createElement("button");
       reload.type = "button"; reload.textContent = "Refresh attempts";
@@ -99,10 +99,11 @@
     function openTest(site, suppliedOrder, routes = {}) {
       const dialog = document.createElement("dialog");
       dialog.innerHTML = '<h3>CardPointe sandbox payment</h3><p>Use only a synthetic test order and Fiserv test card. This does not save an order.</p><label>Validated test checkout JSON<textarea rows="8" autocomplete="off"></textarea></label><label><input type="checkbox" data-uat-cvv> Include CVV in Fiserv test card entry</label><div class="bar"><button type="button" data-validate>Validate test order</button><button type="button" data-close>Close</button></div><p role="status"></p><div data-frame></div><button type="button" data-charge disabled>Submit sandbox payment</button>';
+      if (api.ledgerEnabled || config?.ledger_enabled) dialog.querySelector('p').textContent = 'Test cards only. A successful payment saves a test order that must be refunded and removed before production.';
       document.body.append(dialog);
       const msg = dialog.querySelector('[role="status"]'), input = dialog.querySelector("textarea"), validate = dialog.querySelector("[data-validate]"), charge = dialog.querySelector("[data-charge]");
       const cvv = dialog.querySelector("[data-uat-cvv]");
-      let order, token, destroy, busy = false;
+      let order, token, destroy, outcome, busy = false;
       const terminal=document.createElement('button');terminal.type='button';terminal.textContent='Send test payment to assigned terminal';terminal.disabled=true;terminal.hidden=!routes.terminal;dialog.append(terminal);
       if (suppliedOrder) { input.value = JSON.stringify(suppliedOrder); input.readOnly = true; input.parentElement.hidden = true; }
       function cleanup() { if (destroy) destroy(); token = null; order = null; input.value = ""; dialog.remove(); }
@@ -116,7 +117,7 @@
           order = JSON.parse(input.value);
           if (!order || typeof order !== "object" || Array.isArray(order)) throw new Error();
           // Keep the generated reference visible for recovery if the response is lost.
-          order.request_key = suppliedOrder ? crypto.randomUUID() : order.request_key || crypto.randomUUID();
+          order.request_key = order.request_key || crypto.randomUUID();
           input.value = JSON.stringify(order);
           const result = await api.post(routes.preflight || "/api/orders/cardpointe/preflight", order);
           msg.textContent = "Validated $" + (result.amount_cents/100).toFixed(2) + " · " + order.request_key;
@@ -137,7 +138,8 @@
         const data = token; token = null;
         try {
           const result = await api.post(routes.submit || "/api/orders/cardpointe/uat-submit", {order, token:data.token, expiry:data.expiry});
-          msg.textContent = "Sandbox result: " + result.status + " · " + result.id + ". No order saved.";
+          outcome = result;
+          msg.textContent = result.order_saved ? "Sandbox payment approved; test order " + result.order.increment_id + " saved. Refund and remove it before production." : "Sandbox result: " + result.status + " · " + result.id + ". No order saved.";
         } catch (_) {
           msg.textContent = "Submission outcome unknown. Do not resubmit. Review attempts using checkout reference " + order.request_key;
         } finally {
@@ -159,7 +161,7 @@
         }finally{busy=false;if(panel.isConnected)refresh().catch(()=>{});}
       };
       dialog.showModal();
-      return new Promise(resolve => dialog.addEventListener("close", resolve, {once:true}));
+      return new Promise(resolve => dialog.addEventListener("close", () => resolve(outcome), {once:true}));
     }
     if (api.checkout) return openTest(api.site, api.checkout, api.routes);
     try { await refresh(); }
@@ -169,6 +171,7 @@
     const config = await api.get("/api/settings/cardpointe/sandbox");
     if (!config.submit_enabled) throw new Error("Sandbox submission is disabled.");
     const resolved={...routes, terminal:config.terminal_enabled ? (routes ? routes.terminal : '/api/orders/cardpointe/uat-terminal') : null};
-    return bind(document.createElement("section"), {...api, checkout:order, site:config.site, routes:resolved});
+    return bind(document.createElement("section"), {...api, checkout:order, site:config.site, routes:resolved, ledgerEnabled:config.ledger_enabled});
   }});
 })(window);
+
