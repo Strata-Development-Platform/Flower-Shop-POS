@@ -15,18 +15,18 @@ def context_digest(body, *, staff_id, location_id, register_id, amount_cents):
         "register_id": register_id, "amount_cents": amount_cents,
     }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
-def validate_approved(db, attempt_id, *, checkout_key, actor, context_hash, amount_cents):
+def validate_approved(db, attempt_id, *, checkout_key, actor, context_hash, amount_cents, environment='production'):
     if not isinstance(attempt_id, str) or len(attempt_id) != 32:
         raise ValueError("Invalid approved payment reference.")
     row = gateway_attempts.get(db, attempt_id)
-    if (row["provider"] != "cardpointe" or row["environment"] != "production" or row["status"] != "approved"
+    if (environment not in ('uat','production') or row["provider"] != "cardpointe" or row["environment"] != environment or row["status"] != "approved"
             or row["checkout_key"] != checkout_key or row["actor"] != actor
             or row["context_hash"] != context_hash or row["amount_cents"] != amount_cents):
         raise ValueError("Approved gateway payment does not match this checkout.")
     return row
 
 def bind_payment(db, attempt_id, *, payment_id, entity_id, context_hash,
-                 checkout_key, actor, location_id, register_id, amount_cents):
+                 checkout_key, actor, location_id, register_id, amount_cents, environment='production'):
     """Bind an approved attempt to the native checkout payment within its transaction."""
     if not db.in_transaction:
         raise ValueError("Payment linkage requires an active transaction.")
@@ -34,8 +34,8 @@ def bind_payment(db, attempt_id, *, payment_id, entity_id, context_hash,
     if (attempt["checkout_key"], attempt["actor"], attempt["context_hash"], attempt["amount_cents"]) != (
             checkout_key, actor, context_hash, amount_cents):
         raise ValueError("Approved payment does not match this checkout.")
-    if attempt["environment"] != "production":
-        raise ValueError("Sandbox payments cannot enter the sales ledger.")
+    if environment not in ('uat','production') or attempt["environment"] != environment or attempt["provider"] != 'cardpointe':
+        raise ValueError("Gateway payment environment does not match checkout.")
     expected_key = f"payments:{payment_id}"
     if attempt["status"] == "posted":
         if attempt["ledger_key"] != expected_key:
