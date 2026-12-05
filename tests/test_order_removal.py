@@ -70,6 +70,15 @@ class OrderRemovalTest(unittest.TestCase):
             db.execute("INSERT INTO catalog(fn_id,sku,name,price,stock_status,stock_quantity) VALUES('new','REUSE','New product',50,'in-stock',5)")
         self.assertEqual(self.preview(eid)['restock_options'],[])
 
+    def test_unlimited_pos_sale_does_not_consume_or_offer_restock(self):
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("INSERT INTO catalog(fn_id,sku,name,price,stock_status,stock_quantity) VALUES('unlimited','UNLIMITED','Unlimited flowers',50,'in-stock',-1)")
+        eid=self.order(payment_method='house_account',charge_to_house_account=True,
+                       items=[{'sku':'UNLIMITED','name':'Unlimited flowers','price':'50','qty':100}])
+        self.assertEqual(self.preview(eid)['restock_options'],[])
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='UNLIMITED'").fetchone()[0],-1)
+
     def test_cash_removal_preserves_history_and_retries_once(self):
         eid=self.order(payment={'method':'cash','amount':'100'})
         view=self.preview(eid)

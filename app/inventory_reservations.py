@@ -37,7 +37,7 @@ def protect_catalog_change(db, sku, *, new_sku=None, quantity=None, deleting=Fal
     held = db.execute("""SELECT coalesce(sum(l.quantity),0) FROM inventory_reservation_lines l
         JOIN inventory_reservations r ON r.request_key=l.request_key
         WHERE l.sku=? AND r.state='reserved'""", (sku,)).fetchone()[0]
-    if held and (deleting or quantity is None or quantity < held):
+    if held and (deleting or quantity not in (None, -1) and quantity < held):
         raise ValueError("This product has reserved stock. Resolve its orders before deleting it or reducing its quantity below the reserved amount.")
     if new_sku and new_sku != sku:
         db.execute("""UPDATE inventory_reservation_lines SET sku=? WHERE sku=? AND request_key IN
@@ -65,7 +65,7 @@ def reserve(db, key, requested):
             raise ValueError("A catalog product is unavailable.")
         if row[1] == 'out-of-stock':
             raise ValueError("A product is out of stock.")
-        if row[0] is None:
+        if row[0] in (None, -1):
             continue
         held = db.execute("""SELECT coalesce(sum(l.quantity),0) FROM inventory_reservation_lines l
             JOIN inventory_reservations r ON r.request_key=l.request_key
@@ -91,6 +91,9 @@ def settle(db, key, action):
         raise ValueError("This stock reservation is already closed.")
     if action == 'consume':
         for sku, quantity in db.execute("SELECT sku,quantity FROM inventory_reservation_lines WHERE request_key=?", (key,)).fetchall():
+            current = db.execute("SELECT stock_quantity FROM catalog WHERE sku=?", (sku,)).fetchone()
+            if current and current[0] in (None, -1):
+                continue
             db.execute("UPDATE catalog SET inventory_token=? WHERE sku=? AND inventory_token IS NULL", (uuid4().hex, sku))
             token = db.execute("SELECT inventory_token FROM catalog WHERE sku=?", (sku,)).fetchone()
             result = db.execute("UPDATE catalog SET stock_quantity=stock_quantity-? WHERE sku=? AND stock_quantity>=?",
@@ -123,7 +126,7 @@ def restock_options(db, entity_id):
     for key in sorted(keys):
         for sku, token, quantity in db.execute("SELECT sku,catalog_token,quantity FROM inventory_consumed_items WHERE request_key=?", (key,)):
             matches = db.execute("SELECT sku,name,stock_quantity FROM catalog WHERE inventory_token=?", (token,)).fetchall()
-            if len(matches) != 1 or matches[0][2] is None:
+            if len(matches) != 1 or matches[0][2] in (None, -1):
                 continue
             product = matches[0]
             rows.append({'reference': key, 'original_sku': sku, 'sku': product[0],
@@ -165,7 +168,7 @@ def consume_for_order(db, entity_id):
             LEFT JOIN catalog c ON c.sku=i.sku WHERE i.entity_id=?""", (entity_id,)):
         if sku in original and catalog_sku is None:
             raise ValueError("A product in this draft is no longer in the catalog. Review the order before completing it.")
-        if tracked is None:
+        if tracked in (None, -1):
             continue
         if quantity is None or quantity <= 0 or int(quantity) != quantity:
             raise ValueError("Review the counted quantities on this website order.")
@@ -176,7 +179,7 @@ def consume_for_order(db, entity_id):
             other = db.execute("""SELECT coalesce(sum(l.quantity),0) FROM inventory_reservation_lines l
                 JOIN inventory_reservations r ON r.request_key=l.request_key
                 WHERE l.sku=? AND r.state='reserved' AND r.request_key<>?""", (sku, key)).fetchone()[0]
-            if not row or row[0] is None or quantity > row[0] - other or (row[1] == 'out-of-stock' and quantity > reserved.get(sku, 0)):
+            if not row or row[0] in (None, -1) or quantity > row[0] - other or (row[1] == 'out-of-stock' and quantity > reserved.get(sku, 0)):
                 raise ValueError("Not enough stock is available for the updated website draft.")
         db.execute("DELETE FROM inventory_reservation_lines WHERE request_key=?", (key,))
         db.executemany("INSERT INTO inventory_reservation_lines VALUES (?,?,?)", [(key, sku, quantity) for sku, quantity in actual.items()])
@@ -188,7 +191,7 @@ def consume_pos_sale(db, entity_id):
     """Consume counted POS items in the same transaction that creates the sale."""
     requested = {}
     for sku, quantity in db.execute("""SELECT i.sku,i.qty FROM order_items i
-            JOIN catalog c ON c.sku=i.sku WHERE i.entity_id=? AND c.stock_quantity IS NOT NULL""", (entity_id,)):
+            JOIN catalog c ON c.sku=i.sku WHERE i.entity_id=? AND c.stock_quantity IS NOT NULL AND c.stock_quantity<>-1""", (entity_id,)):
         if quantity is None or quantity <= 0 or int(quantity) != quantity:
             raise ValueError("Counted catalog products require a whole-number quantity.")
         requested[sku] = requested.get(sku, 0) + int(quantity)
@@ -212,7 +215,7 @@ def reserve_pos_checkout(db, request_key, items):
         if not isinstance(sku, str):
             raise ValueError("Choose a valid catalog SKU.")
         row = db.execute("SELECT stock_quantity FROM catalog WHERE sku=?", (sku,)).fetchone()
-        if not row or row[0] is None:
+        if not row or row[0] in (None, -1):
             continue
         try:
             quantity = Decimal(str(item.get('qty', 1)))

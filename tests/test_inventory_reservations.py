@@ -37,6 +37,27 @@ class InventoryReservationsTest(unittest.TestCase):
         self.assertEqual(inventory.reserve(self.db, "order-b", {"ROSE": 3}), "reserved")
         self.assertEqual(self.db.execute("SELECT stock_quantity FROM catalog WHERE sku='ROSE'").fetchone()[0], 3)
 
+    def test_unlimited_allows_sales_without_stock_holds_or_deductions(self):
+        self.db.execute("UPDATE catalog SET stock_quantity=-1 WHERE sku='ROSE'")
+        inventory.reserve(self.db, 'unlimited', {'ROSE': 100})
+        self.assertEqual(self.db.execute("SELECT count(*) FROM inventory_reservation_lines WHERE request_key='unlimited'").fetchone()[0], 0)
+        inventory.settle(self.db, 'unlimited', 'consume')
+        self.assertEqual(self.db.execute("SELECT stock_quantity FROM catalog WHERE sku='ROSE'").fetchone()[0], -1)
+        self.db.execute("UPDATE catalog SET stock_status='out-of-stock' WHERE sku='ROSE'")
+        with self.assertRaisesRegex(ValueError, 'out of stock'):
+            inventory.reserve(self.db, 'blocked', {'ROSE':1})
+
+    def test_switch_to_unlimited_with_existing_hold_and_back(self):
+        self.db.execute('BEGIN IMMEDIATE')
+        inventory.reserve(self.db, 'existing', {'ROSE': 2})
+        inventory.protect_catalog_change(self.db, 'ROSE', quantity=-1)
+        self.db.execute("UPDATE catalog SET stock_quantity=-1 WHERE sku='ROSE'")
+        with self.assertRaisesRegex(ValueError, 'reserved stock'):
+            inventory.protect_catalog_change(self.db, 'ROSE', quantity=1)
+        inventory.settle(self.db, 'existing', 'consume')
+        self.assertEqual(self.db.execute("SELECT stock_quantity FROM catalog WHERE sku='ROSE'").fetchone()[0], -1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM inventory_consumed_items WHERE request_key='existing'").fetchone()[0], 0)
+
     def test_failed_consume_can_be_rolled_back(self):
         self.db.execute("BEGIN IMMEDIATE")
         inventory.reserve(self.db, "order-a", {"ROSE": 2})

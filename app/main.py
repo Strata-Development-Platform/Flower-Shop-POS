@@ -1186,8 +1186,8 @@ def catalog_fields(body):
         raise ValueError("Choose a valid stock status.")
     quantity = body.get("stock_quantity")
     if quantity is not None and quantity != "":
-        if isinstance(quantity, bool) or not str(quantity).isascii() or not str(quantity).isdigit() or len(str(quantity)) > 7:
-            raise ValueError("Enter a whole number for on-hand quantity.")
+        if isinstance(quantity, bool) or (str(quantity) != '-1' and (not str(quantity).isascii() or not str(quantity).isdigit() or len(str(quantity)) > 7)):
+            raise ValueError("Enter -1 for unlimited, or a whole number for on-hand quantity.")
         quantity = int(quantity)
     else:
         quantity = None

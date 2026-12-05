@@ -146,7 +146,7 @@ def validate_stock(db, lines, *, exclude_hold=None):
         held = db.execute("""SELECT coalesce(sum(l.quantity),0) FROM inventory_reservation_lines l
             JOIN inventory_reservations r ON r.request_key=l.request_key
             WHERE l.sku=? AND r.state='reserved' AND r.request_key<>?""", (sku, exclude_hold or "")).fetchone()[0]
-        if row is None or row["stock_quantity"] is not None and quantity > row["stock_quantity"] - held:
+        if row is None or row["stock_quantity"] not in (None, -1) and quantity > row["stock_quantity"] - held:
             raise CheckoutConflict("An item in your cart is no longer available in that quantity. Please contact the shop.")
 
 

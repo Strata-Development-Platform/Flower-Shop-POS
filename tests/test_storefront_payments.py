@@ -48,6 +48,9 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
             self.assertTrue(payments.quote_matches_catalog(self.pos,db,body))
             body["items"][0]["qty"] = 2
             self.assertFalse(payments.quote_matches_catalog(self.pos,db,body))
+            db.execute("UPDATE catalog SET stock_quantity=-1 WHERE sku='VASE'")
+            body["items"][0]["qty"] = 1000
+            self.assertTrue(payments.quote_matches_catalog(self.pos,db,body))
 
     def test_stale_quote_never_reaches_gateway(self):
         import asyncio
