@@ -34,7 +34,19 @@ test('register uses live hosted test card entry and the isolated POS payment end
   await dialog.getByRole('button',{name:'Submit sandbox payment'}).waitFor({state:'visible'});
   try { await page.waitForFunction(() => !document.querySelector('dialog[open] [data-charge]').disabled, null, {timeout:30000}); }
   catch(e) { console.log('Sanitized iframe events:',await page.evaluate(()=>window.uatEvents)); console.log('Dialog status:',await dialog.locator('[role=status]').textContent()); console.log('Network diagnostics:',network); throw e; }
+  const gatewayResult=page.waitForResponse(r=>r.url().endsWith('/api/register/cardpointe/uat-submit'));
   await dialog.getByRole('button',{name:'Submit sandbox payment'}).click();
+  const resultResponse=await gatewayResult;
+  const payment=await resultResponse.json();
+  console.log('Sandbox attempt:',payment.id,'status:',payment.status);
+  if(process.env.UAT_REAL_GATEWAY==='1') {
+    assert.equal(payment.status,'approved');
+    const reversal=await context.request.post('https://127.0.0.1:18443/api/settings/cardpointe/sandbox/'+encodeURIComponent(payment.id)+'/reversal/reverse',
+      {headers:{origin:'https://127.0.0.1:18443'},data:{}});
+    const reversed=await reversal.json();
+    console.log('Sandbox reversal:',reversed.kind,reversed.status);
+    assert.equal(reversed.status,'verified');
+  }
   await page.waitForFunction(() => document.querySelector('dialog[open] [role=status]')?.textContent.includes('Sandbox result: approved'), null, {timeout:30000});
   const result=await dialog.locator('[role=status]').textContent();
   assert.match(result,/No order saved/);
