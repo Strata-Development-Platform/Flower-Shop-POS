@@ -6,9 +6,24 @@ import stat
 import tempfile
 import fcntl
 from contextlib import contextmanager
+from urllib.parse import urlsplit
 
 ENVIRONMENTS = ("uat", "production")
 FIELDS = ("site", "merchant_id", "username", "password")
+
+def normalize_site(value):
+    """Accept an assigned site or its canonical CardPointe REST URL."""
+    if not isinstance(value, str):
+        raise ValueError("Enter the assigned gateway site or API URL.")
+    value = value.strip()
+    if re.fullmatch(r"[a-zA-Z0-9-]{1,63}", value):
+        return value
+    url = urlsplit(value)
+    match = re.fullmatch(r"([a-zA-Z0-9-]{1,63})\.cardconnect\.com", url.netloc, re.I)
+    if (url.scheme.lower() != "https" or not match or url.path not in
+            ("/cardconnect/rest", "/cardconnect/rest/") or url.query or url.fragment):
+        raise ValueError("Enter the assigned CardPointe HTTPS API URL or site identifier.")
+    return match.group(1)
 
 def path_for(base, environment):
     if environment not in ENVIRONMENTS:
@@ -31,6 +46,8 @@ def read(base, environment):
 def validate(data):
     if not isinstance(data, dict) or set(data) != set(FIELDS):
         raise ValueError("Provide site, merchant ID, username and password.")
+    data = dict(data)
+    data["site"] = normalize_site(data["site"])
     for key in FIELDS:
         value = data[key]
         if not isinstance(value, str) or not 1 <= len(value) <= 1024 or not value.isprintable():
