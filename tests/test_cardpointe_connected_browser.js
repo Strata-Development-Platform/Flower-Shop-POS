@@ -25,6 +25,7 @@ test('register uses live hosted test card entry and the isolated POS payment end
   await frame.locator('#ccnumfield').fill('4111111111111111');
   await frame.locator('#ccexpirymonth').selectOption('12');
   await frame.locator('#ccexpiryyear').selectOption('2030');
+  await frame.locator('#ccnumfield').focus();
   await dialog.locator('[data-close]').focus();
   await dialog.getByRole('button',{name:'Submit sandbox payment'}).waitFor({state:'visible'});
   try { await page.waitForFunction(() => !document.querySelector('dialog[open] [data-charge]').disabled, null, {timeout:30000}); }
