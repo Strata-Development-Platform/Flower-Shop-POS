@@ -122,6 +122,7 @@ def initialize(con):
         if column not in columns:
             con.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
     for table, definitions in {
+        'catalog': {'stock_status': "TEXT NOT NULL DEFAULT 'untracked'"},
         'customers': {'phone_home': 'TEXT', 'phone_cell': 'TEXT'},
         'payments': {key: 'INTEGER' for key in ('cash_received_cents', 'cash_tender_cents', 'cash_change_cents')},
         'proposal_payments': {key: 'INTEGER' for key in ('cash_received_cents', 'cash_tender_cents', 'cash_change_cents')},
@@ -177,3 +178,4 @@ def initialize(con):
     wire_out.migrate(con)
     late_fees.migrate(con)
     ensure_gallery_images(con)
+

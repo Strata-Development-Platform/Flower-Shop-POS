@@ -126,12 +126,12 @@ def rows(source, key, limit):
 def catalog_product(db, source):
     fn_id, sku = (clean_text(source, field, 240) for field in ("fn_id", "sku"))
     if fn_id:
-        result = db.execute("SELECT fn_id,sku,name,price,category FROM catalog WHERE fn_id=? LIMIT 2", (fn_id,)).fetchall()
+        result = db.execute("SELECT fn_id,sku,name,price,category,stock_status FROM catalog WHERE fn_id=? LIMIT 2", (fn_id,)).fetchall()
         if len(result) == 1:
             return result[0]
     if not sku:
         return None
-    return db.execute("""SELECT fn_id,sku,name,price,category FROM catalog
+    return db.execute("""SELECT fn_id,sku,name,price,category,stock_status FROM catalog
         WHERE sku=? AND coalesce(fn_id,'')=?""", (sku, fn_id)).fetchone()
 
 
@@ -285,6 +285,12 @@ def catalog_changed(db, old, product):
                 continue
             item["sku"] = current
             item["price_cents"] = financials.cents(product["price"])
+            if product.get("stock_status") == "out-of-stock":
+                if item.get("availability") != "sold-out":
+                    item["catalog_previous_availability"] = item["availability"]
+                    item["availability"] = "sold-out"
+            elif "catalog_previous_availability" in item:
+                item["availability"] = item.pop("catalog_previous_availability")
             if item.get("title") == old["name"]:
                 item["title"] = product["name"]
             changed = True
@@ -347,6 +353,9 @@ def snapshot(db, draft, *, publish=False):
         if cents is None or not 0 <= cents <= 100_000_000:
             cents = None
         public = {key: value for key, value in item.items() if key not in {"fn_id", "sku", "listed"}}
+        if row["stock_status"] == "out-of-stock" and public["availability"] != "sold-out":
+            public["catalog_previous_availability"] = public["availability"]
+            public["availability"] = "sold-out"
         result["products"].append({**public, "sku": row["sku"] or "",
             "title": item["title"] or row["name"] or row["sku"] or "Arrangement", "price_cents": cents,
             "collection": item["collection"] or (row["category"] or "")})

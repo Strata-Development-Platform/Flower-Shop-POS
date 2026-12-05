@@ -116,6 +116,14 @@ class StorefrontTest(unittest.TestCase):
             from app import storefront_orders
             with self.assertRaises(storefront_orders.CheckoutConflict):
                 storefront_orders.catalog_lines([("garden-vase", -1, "", 1, 5525)], self.guest.get("/storefront.json").json())
+            product_data = {"sku": "NEW-VASE", "name": "New vase", "price": "65.00", "category": "Signature", "original_sku": "NEW-VASE", "original_fn_id": "public-internal-reference", "stock_status": "out-of-stock"}
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
+            with self.assertRaises(storefront_orders.CheckoutConflict):
+                storefront_orders.catalog_lines([("garden-vase", -1, "", 1, 6500)], self.guest.get("/storefront.json").json())
+            product_data["stock_status"] = "in-stock"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "available")
             deleted = self.admin.post("/api/catalog/delete", json={"products": [{"id": product_id, "sku": "NEW-VASE", "fn_id": "public-internal-reference"}]})
             self.assertEqual(deleted.status_code, 200, deleted.text)
             self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")

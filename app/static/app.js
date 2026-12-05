@@ -4189,6 +4189,7 @@ async function renderCatalog() {
           <datalist id="cat-category-list"></datalist>
           <label>Price ($) <input name="price" type="number" min="0" step="0.01" required></label>
           <label>Cost ($) <input name="cost" type="number" min="0" step="0.01"></label>
+          <label>Stock status <select name="stock_status"><option value="untracked">Not tracked</option><option value="in-stock">In stock</option><option value="out-of-stock">Out of stock</option></select></label>
         </div>
         <div class="bar"><button type="submit" class="primary">Save product</button>
           <button type="button" id="cat-cancel" class="secondary">Cancel</button></div>
@@ -4356,7 +4357,7 @@ async function renderCatalog() {
     $("#cat-editor-title").textContent = product ? "Edit product" : "Add product";
     error.textContent = "";
     $("#cat-sku-status").textContent = "";
-    for (const field of ["name", "sku", "category", "price", "cost"]) form.elements.namedItem(field).value = product?.[field] ?? "";
+    for (const field of ["name", "sku", "category", "price", "cost", "stock_status"]) form.elements.namedItem(field).value = product?.[field] ?? (field === "stock_status" ? "untracked" : "");
     dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
     form.onsubmit = async event => {
       event.preventDefault();
