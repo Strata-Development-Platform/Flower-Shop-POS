@@ -53,8 +53,8 @@ def blockers(db):
     problems = []
     for attempt_id, status, ledger_key, amount in rows:
         if status != 'posted':
-            reversal = db.execute("SELECT status FROM gateway_reversals WHERE attempt_id=?", (attempt_id,)).fetchone()
-            if status == 'approved' and reversal and reversal[0] == 'verified':
+            reversal = db.execute("SELECT status,amount_cents FROM gateway_reversals WHERE attempt_id=?", (attempt_id,)).fetchone()
+            if status == 'approved' and reversal and tuple(reversal) == ('verified', amount):
                 continue
             problems.append({'attempt_id': attempt_id, 'reason': 'resolve_payment'})
             continue
@@ -66,9 +66,11 @@ def blockers(db):
         if not payment:
             problems.append({'attempt_id': attempt_id, 'reason': 'review_ledger'})
             continue
+        pending_refund = db.execute("""SELECT 1 FROM gateway_refund_intents
+            WHERE attempt_id=? AND status!='posted' LIMIT 1""", (attempt_id,)).fetchone()
         refunded = db.execute("""SELECT COALESCE(SUM(amount_cents),0) FROM gateway_refund_intents
             WHERE attempt_id=? AND payment_id=? AND status='posted'""", (attempt_id, payment_id)).fetchone()[0]
-        if refunded != amount:
+        if pending_refund or refunded != amount:
             problems.append({'attempt_id': attempt_id, 'reason': 'refund_payment'})
         if not db.execute('SELECT 1 FROM refunded_order_removals WHERE entity_id=?', (payment[0],)).fetchone():
             problems.append({'attempt_id': attempt_id, 'reason': 'remove_order'})
