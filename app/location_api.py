@@ -868,10 +868,11 @@ def register_collections(app, pos, data, user, audit):
     async def collection_cardpointe_preflight(customer_id: str, request: Request):
         if denied := await pos.guard(request):
             return denied
-        if denied := pos.sandbox_admin(request):
+        ledger=getattr(pos,'cardpointe_sandbox_account_enabled',lambda:False)()
+        if denied := (pos.sandbox_collection_guard(request) if ledger else pos.sandbox_admin(request)):
             return denied
         try:
-            return await run_in_threadpool(collection_sandbox_preflight,customer_id,await data(request),user())
+            return await run_in_threadpool(collection_sandbox_preflight,customer_id,await data(request),user(),sandbox_ledger=ledger)
         except (ValueError,pos.DecimalException) as exc:
             return error(str(exc))
 
@@ -879,7 +880,8 @@ def register_collections(app, pos, data, user, audit):
     async def collection_cardpointe_submit(customer_id: str, request: Request):
         if denied := await pos.guard(request):
             return denied
-        if denied := pos.sandbox_admin(request):
+        ledger=getattr(pos,'cardpointe_sandbox_account_enabled',lambda:False)()
+        if denied := (pos.sandbox_collection_guard(request) if ledger else pos.sandbox_admin(request)):
             return denied
         if request.headers.get("origin") != str(request.base_url).rstrip("/"):
             return error("Same-origin HTTPS request required.",403)
@@ -888,6 +890,8 @@ def register_collections(app, pos, data, user, audit):
             return error("Send a test collection and token.")
         try:
             u = user()
+            if ledger:
+                return await run_in_threadpool(pos.sandbox_collection_submit,customer_id,payload['order'],u,payload['token'],payload['expiry'])
             preflight = await run_in_threadpool(collection_sandbox_preflight,customer_id,payload["order"],u)
             if isinstance(preflight,JSONResponse):
                 return preflight
