@@ -56,6 +56,9 @@ def confirmed(body, excess):
 def post(pos, db, customer_id, amount, *, source_key, reference, method, entity_id=None, check_number=None):
     if not customer_id or not db.execute("SELECT 1 FROM customers WHERE customer_id=?", (customer_id,)).fetchone():
         raise ValueError("Select a registered customer account before recording store credit.")
+    if amount>0 and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cardpointe_test_accounts'").fetchone() and db.execute(
+            'SELECT 1 FROM cardpointe_test_accounts WHERE customer_id=?',(customer_id,)).fetchone():
+        raise ValueError('Store credit is not available for sandbox test accounts.')
     if amount < 0 and -amount > balance(db, customer_id):
         raise ValueError("The customer does not have enough available store credit. Review the updated balance.")
     user = staff.CURRENT.get()
