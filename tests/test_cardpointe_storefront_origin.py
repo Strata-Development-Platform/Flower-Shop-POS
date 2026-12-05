@@ -1,0 +1,93 @@
+import sqlite3
+import unittest
+from unittest.mock import Mock
+
+from app import cardpointe, gateway_attempts, gateway_production
+
+class StorefrontOriginTests(unittest.TestCase):
+    def setUp(self):
+        self.db=sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        gateway_attempts.initialize(self.db)
+        self.db.execute("CREATE TABLE storefront_payment_sessions(request_key TEXT PRIMARY KEY)")
+        self.db.execute("INSERT INTO storefront_payment_sessions VALUES ('storefront-test-001')")
+        self.db.commit()
+        self.preflight={"ok":True,"charged":False,"saved":False,"checkout_key":"storefront-test-001",
+                        "amount_cents":100,"context_hash":"a"*64}
+        self.gateway=Mock(merchant_id="123",base="https://example.cardconnect.com/cardconnect/rest/")
+        self.gateway.authorize.return_value={"merchid":"123","retref":"123456789012"}
+        def inquiry(ref):
+            key=self.db.execute("SELECT id FROM gateway_payment_attempts").fetchone()[0]
+            return {"merchid":"123","retref":ref,"orderId":key,"respstat":"A",
+                    "amount":"1.00","setlstat":"Queued for Capture"}
+        self.gateway.inquire.side_effect=inquiry
+
+    def test_storefront_origin_is_bound_to_session_and_not_resent(self):
+        row=gateway_production.reserve_and_authorize(self.db,self.gateway,self.preflight,
+            actor="1",token="9000000000000000",expiry="1230",staff_guard=False,ecommerce=True)
+        self.assertEqual(row["status"],"approved")
+        self.assertIs(self.gateway.authorize.call_args.kwargs["ecommerce"],True)
+        again=gateway_production.reserve_and_authorize(self.db,self.gateway,self.preflight,
+            actor="1",token="9000000000000000",expiry="1230",staff_guard=False,ecommerce=True)
+        self.assertEqual(again["id"],row["id"])
+        self.gateway.authorize.assert_called_once()
+
+    def test_origin_mismatch_is_rejected_before_reserving_or_sending(self):
+        for key,ecommerce in [("storefront-test-001",False),("staff-checkout-001",True)]:
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError,"origin"):
+                    gateway_production.reserve_and_authorize(self.db,self.gateway,
+                        {**self.preflight,"checkout_key":key},actor="1",token="9000000000000000",
+                        expiry="1230",ecommerce=ecommerce)
+        self.gateway.authorize.assert_not_called()
+        self.assertEqual(self.db.execute("SELECT count(*) FROM gateway_payment_attempts").fetchone()[0],0)
+
+    def test_gateway_payload_explicitly_marks_only_ecommerce(self):
+        gateway=cardpointe.CardPointe("example-uat","123","user","password")
+        gateway._request=Mock(return_value={})
+        params=dict(token="9000000000000000",cents=100,order_id="test-reference",expiry="1230")
+        gateway.authorize(**params)
+        self.assertNotIn("ecomind",gateway._request.call_args.args[1])
+        gateway.authorize(**params,ecommerce=True)
+        self.assertEqual(gateway._request.call_args.args[1]["ecomind"],"E")
+        with self.assertRaises(ValueError):
+            gateway.authorize(**params,ecommerce="E")
+
+
+class StorefrontSubmitOriginTests(unittest.TestCase):
+    def test_public_checkout_selects_ecommerce_origin(self):
+        import asyncio
+        import json
+        from contextlib import nullcontext
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, patch
+        from app import storefront_payments as payments
+
+        with TemporaryDirectory() as tmp:
+            path=Path(tmp)/"pos.db"
+            def connect():
+                db=sqlite3.connect(path)
+                db.row_factory=sqlite3.Row
+                return db
+            with connect() as db:
+                payments.migrate(db)
+                gateway_attempts.initialize(db)
+            user=SimpleNamespace(id=7,location=2,register=3)
+            complete=AsyncMock(return_value={"ok":True})
+            pos=SimpleNamespace(SECRET=b"synthetic",get_rw=connect,get_db=connect,
+                CARDPOINTE_CONFIG="synthetic",cardpointe_settings=SimpleNamespace(lock=lambda _:nullcontext()),
+                production_gateway=Mock(return_value=Mock(merchant_id="123")),
+                gateway_production=SimpleNamespace(complete_order=complete))
+            with patch.object(payments,"enabled",return_value=True), \
+                 patch.object(payments,"operator",return_value=user), \
+                 patch.object(payments,"server_checkout",return_value=(
+                     {"items":[{"name":"flowers"}]},
+                     {"subtotal_cents":100,"tax_cents":0,"amount_cents":100})), \
+                 patch.object(payments,"read_status",return_value={"status":"posted"}):
+                quote=json.loads(payments.create_quote(pos,{},"192.0.2.1").body)
+                result=asyncio.run(payments.submit(pos,None,quote["request_key"],quote["secret"],
+                    "9000000000000000","1230"))
+            self.assertEqual(result,{"status":"posted"})
+            self.assertIs(complete.await_args.kwargs["ecommerce"],True)
