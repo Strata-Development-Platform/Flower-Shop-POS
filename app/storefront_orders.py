@@ -13,12 +13,13 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_email, order_intake, staff
+    from . import customer_email, order_intake, staff, inventory_reservations
     from .request_payloads import json_object
 else:
     import customer_email
     import order_intake
     import staff
+    import inventory_reservations
     from request_payloads import json_object
 
 
@@ -135,6 +136,20 @@ def catalog_lines(items, published):
     return result
 
 
+def validate_stock(db, lines, *, exclude_hold=None):
+    quantities = {}
+    for line in lines:
+        sku = line["sku"]
+        quantities[sku] = quantities.get(sku, 0) + line["quantity"]
+    for sku, quantity in quantities.items():
+        row = db.execute("SELECT stock_quantity FROM catalog WHERE sku=?", (sku,)).fetchone()
+        held = db.execute("""SELECT coalesce(sum(l.quantity),0) FROM inventory_reservation_lines l
+            JOIN inventory_reservations r ON r.request_key=l.request_key
+            WHERE l.sku=? AND r.state='reserved' AND r.request_key<>?""", (sku, exclude_hold or "")).fetchone()[0]
+        if row is None or row["stock_quantity"] not in (None, -1) and quantity > row["stock_quantity"] - held:
+            raise CheckoutConflict("An item in your cart is no longer available in that quantity. Please contact the shop.")
+
+
 def submit(pos, body, client):
     key = body.get("request_key")
     if not isinstance(key, str) or not KEY.fullmatch(key):
@@ -162,6 +177,14 @@ def submit(pos, body, client):
             WHERE client_hash=? AND datetime(created_at)>datetime('now','-15 minutes')""", (client_hash,)).fetchone()[0] >= 12:
             raise Busy("Please wait before sending another order request.")
         details["items"] = catalog_lines(items, json.loads(row["published"]))
+        validate_stock(db, details["items"])
+        requested = {}
+        for line in details["items"]:
+            requested[line["sku"]] = requested.get(line["sku"], 0) + line["quantity"]
+        try:
+            inventory_reservations.reserve(db, "web:" + key, requested)
+        except ValueError as exc:
+            raise CheckoutConflict(str(exc)) from exc
         details["subtotal_cents"] = sum(item["unit_cents"] * item["quantity"] for item in details["items"])
         db.execute("""INSERT INTO storefront_requests(request_key,digest,client_hash,created_at,details)
             VALUES (?,?,?,?,?)""", (key, digest, client_hash, pos.now_iso(), json.dumps(details)))
@@ -172,7 +195,38 @@ def queue(pos, status):
     with closing(pos.get_db()) as db:
         rows = db.execute("""SELECT request_key,details,created_at,status,order_id FROM storefront_requests
             WHERE status=? ORDER BY created_at DESC, request_key LIMIT 100""", (status,)).fetchall()
-        return {"rows": [{**dict(row), "details": json.loads(row["details"])} for row in rows]}
+        return {"rows": [{**dict(row), "details": json.loads(row["details"]),
+                          "stock_held": bool(db.execute("SELECT 1 FROM inventory_reservations r JOIN inventory_reservation_lines l ON l.request_key=r.request_key WHERE r.request_key=? AND r.state='reserved' LIMIT 1", ("web:" + row["request_key"],)).fetchone())} for row in rows]}
+
+
+def card_holds(pos):
+    with closing(pos.get_db()) as db:
+        rows = db.execute("""SELECT r.request_key,r.created_at,
+            (SELECT a.status FROM gateway_payment_attempts a WHERE a.checkout_key=substr(r.request_key,6)
+             ORDER BY a.created_at DESC LIMIT 1) AS payment_status,
+            EXISTS (SELECT 1 FROM gateway_payment_attempts a WHERE a.checkout_key=substr(r.request_key,6)
+                    AND a.status<>'declined') AS unsafe_attempt
+            FROM inventory_reservations r WHERE r.state='reserved' AND r.request_key LIKE 'card:%'
+            AND EXISTS (SELECT 1 FROM inventory_reservation_lines l WHERE l.request_key=r.request_key)
+            ORDER BY r.created_at LIMIT 100""").fetchall()
+        return {"rows": [{"reference": row["request_key"][5:], "created_at": row["created_at"],
+                          "payment_status": ("unresolved" if row["unsafe_attempt"] and row["payment_status"] == "declined" else row["payment_status"]) or "not started",
+                          "can_release": not bool(row["unsafe_attempt"])}
+                         for row in rows]}
+
+
+def release_card_hold(pos, key):
+    with pos.cardpointe_settings.lock(pos.CARDPOINTE_CONFIG):
+        with closing(pos.get_rw()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ("card:" + key,)).fetchone()
+            if not hold or hold["state"] != "reserved":
+                raise ValueError("This stock hold is no longer active.")
+            if db.execute("SELECT 1 FROM gateway_payment_attempts WHERE checkout_key=? AND status<>'declined'", (key,)).fetchone():
+                raise ValueError("The payment is unresolved. Reconcile it before releasing stock.")
+            inventory_reservations.settle(db, "card:" + key, "release")
+            pos.audit(db, "inventory_reservations", "card:" + key, "released_by_admin", "reserved", "released")
+            return {"ok": True}
 
 
 def review(pos, key, action):
@@ -189,6 +243,9 @@ def review(pos, key, action):
                 return {"ok":True}
             return fail("This request has already been reviewed.", 409)
         if action == "close":
+            hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ("web:" + key,)).fetchone()
+            if hold and hold["state"] == "reserved":
+                inventory_reservations.settle(db, "web:" + key, "release")
             db.execute("UPDATE storefront_requests SET status='closed' WHERE request_key=?", (key,))
             pos.audit(db, "storefront_requests", key, "closed", "new", "closed")
             return {"ok":True}
@@ -224,6 +281,27 @@ def install(pos, storefront):
     def allowed():
         user = staff.CURRENT.get()
         return not pos.DEMO_MODE and user and user.admin and not user.must_change_password
+
+    @pos.app.get("/api/admin/storefront/stock-holds")
+    async def list_card_stock_holds(request: Request):
+        if not allowed():
+            return fail("Sign in as an administrator to review stock holds.", 403)
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(card_holds, pos)
+
+    @pos.app.post("/api/admin/storefront/stock-holds/{key}/release")
+    async def release_card_stock_hold(key: str, request: Request):
+        if not allowed():
+            return fail("Sign in as an administrator to review stock holds.", 403)
+        if denied := await pos.guard(request):
+            return denied
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
+            return fail("Choose a valid payment reference.")
+        try:
+            return await run_in_threadpool(release_card_hold, pos, key)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            return fail(str(exc) if isinstance(exc, ValueError) else "The payment or stock hold is busy. Try again.", 409)
 
     @pos.app.post("/checkout/")
     async def submit_website_order(request: Request):
@@ -262,3 +340,4 @@ def install(pos, storefront):
         if denied := await pos.guard(request):
             return denied
         return await run_in_threadpool(review, pos, key, action)
+

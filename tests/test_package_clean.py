@@ -1,5 +1,7 @@
 from html.parser import HTMLParser
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from zipfile import ZipFile
@@ -24,6 +26,18 @@ class ScriptOrder(HTMLParser):
 
 
 class CleanPackageTest(unittest.TestCase):
+    def test_packaged_application_initializes_clean_database(self):
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as temp:
+            release = Path(temp) / 'release.zip'
+            unpacked = Path(temp) / 'unpacked'
+            build(root, release)
+            with ZipFile(release) as archive:
+                archive.extractall(unpacked)
+            result = subprocess.run([sys.executable, '-m', 'src.init_clean', str(Path(temp) / 'pos.sqlite')],
+                                    cwd=unpacked, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_actual_release_ships_and_serves_shared_script_before_every_consumer(self):
         # Use the real deployment manifest and real pages. Synthetic manifests
         # alone missed a helper that worked in source tests but was absent live.

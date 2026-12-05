@@ -41,6 +41,44 @@ class OrderRemovalTest(unittest.TestCase):
             self.assertEqual(view['digest'],replay['digest'])
         return self.action(eid,{'action':'complete','request_key':view['workflow_key'],'digest':view['digest']})
 
+    def test_removal_restocks_only_explicit_reusable_quantity_once(self):
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("INSERT INTO catalog(fn_id,sku,name,price,stock_status,stock_quantity) VALUES('restock','R-1','Reusable vase',50,'in-stock',3)")
+        eid=self.order(payment_method='house_account',charge_to_house_account=True,
+                       items=[{'sku':'R-1','name':'Reusable vase','price':'50','qty':2}])
+        with closing(self.main.get_rw()) as db, db:
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='R-1'").fetchone()[0],1)
+            db.execute("UPDATE catalog SET sku='R-2' WHERE sku='R-1'")
+        pending=self.start(eid)
+        row=pending['restock_options'][0]
+        self.assertEqual((row['sku'],row['quantity']),('R-2',2))
+        choice={'reference':row['reference'],'original_sku':row['original_sku'],'quantity':1}
+        body={'action':'complete','request_key':pending['workflow_key'],'digest':pending['digest'],'restock':[choice]}
+        self.action(eid,{**body,'restock':[{**choice,'quantity':3}]},409)
+        self.assertEqual(self.action(eid,body)['state'],'complete')
+        self.assertEqual(self.action(eid,body)['state'],'complete')
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='R-2'").fetchone()[0],2)
+
+    def test_reused_sku_is_not_offered_as_original_product(self):
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("INSERT INTO catalog(fn_id,sku,name,price,stock_status,stock_quantity) VALUES('old','REUSE','Old product',50,'in-stock',2)")
+        eid=self.order(payment_method='house_account',charge_to_house_account=True,
+                       items=[{'sku':'REUSE','name':'Old product','price':'50','qty':1}])
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("DELETE FROM catalog WHERE sku='REUSE'")
+            db.execute("INSERT INTO catalog(fn_id,sku,name,price,stock_status,stock_quantity) VALUES('new','REUSE','New product',50,'in-stock',5)")
+        self.assertEqual(self.preview(eid)['restock_options'],[])
+
+    def test_unlimited_pos_sale_does_not_consume_or_offer_restock(self):
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("INSERT INTO catalog(fn_id,sku,name,price,stock_status,stock_quantity) VALUES('unlimited','UNLIMITED','Unlimited flowers',50,'in-stock',-1)")
+        eid=self.order(payment_method='house_account',charge_to_house_account=True,
+                       items=[{'sku':'UNLIMITED','name':'Unlimited flowers','price':'50','qty':100}])
+        self.assertEqual(self.preview(eid)['restock_options'],[])
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='UNLIMITED'").fetchone()[0],-1)
+
     def test_cash_removal_preserves_history_and_retries_once(self):
         eid=self.order(payment={'method':'cash','amount':'100'})
         view=self.preview(eid)

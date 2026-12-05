@@ -82,6 +82,7 @@ async function openOrderRemoval(order, onSaved) {
       ${view.already_cancelled ? '<p>The ticket is already canceled. Removal clears it from active orders with no additional charge reversal.</p>' : ''}
       ${removalAmounts(view)}
       ${pending ? '<p class="notice">Removal pending. Record each completed refund below, then review the updated balances and complete removal. Completed returns are saved immediately; do not issue them again.</p>' : ''}
+      ${pending && !view.draft && !view.restock_options?.length ? '<p>No tracked items are available for automatic restocking. For older orders or products that were removed, review reusable items and adjust the catalog manually.</p>' : ''}
       ${view.blockers.length ? `<div role="alert"><strong>Resolve before removal</strong><ul>${view.blockers.map(row=>`<li>${esc(row.message)}</li>`).join('')}</ul>${view.blockers.some(row=>row.action!=="wire_out") ? "<p>Use the ticket’s Accounting and payment history to review these items.</p>" : ""}${view.blockers.some(row=>row.action==="wire_out") ? '<button type="button" class="secondary" data-removal-wire>Open Wire Out</button>' : ''}</div>` : ''}
       ${!view.returns.length ? '<p>No payment received. No money refund will be recorded.</p>' : ''}
       <div class="removal-returns">${view.returns.map((row,index)=>`<section class="panel"><h3>${row.restore_credit ? "Restore store credit" : "Refund · " + esc(row.label)} · ${removalMoney(row.cents)}</h3>
@@ -94,7 +95,7 @@ async function openOrderRemoval(order, onSaved) {
       ${!pending && !view.blockers.length ? `<form data-removal-start><label>Reason for removal <textarea name="reason" required maxlength="500"></textarea></label>
         ${activeStaff.admin ? '' : '<fieldset><legend>Administrator approval</legend><label>Username or email <input name="username" autocomplete="off" required></label><label>Password <input name="password" type="password" autocomplete="off" required></label></fieldset>'}
         <button type="submit">${view.returns.length ? "Approve removal · continue to refunds" : "Review and approve removal"}</button></form>` : ''}
-      ${pending && view.can_complete ? `<p>${view.already_cancelled ? 'Confirm removal of the canceled ticket from active orders.' : `Confirm the balances shown above. This will reverse ${removalMoney(view.charge_cents)}, clear this order’s amount due and remove it from active orders.`}</p><button type="button" data-removal-complete>${view.already_cancelled ? 'Remove canceled ticket' : view.draft ? 'Delete draft' : 'Reverse charge and delete order'}</button>` : ''}
+      ${pending && view.can_complete ? `${view.restock_options?.length ? `<fieldset><legend>Return reusable items to stock</legend><p>Only select items physically available to sell again. Leave unchecked if they were used or discarded.</p>${view.restock_options.map((row,index)=>`<label><input type="checkbox" data-restock="${index}"> ${esc(row.name || row.sku)} (${esc(row.sku)}) <input type="number" data-restock-quantity="${index}" min="1" max="${Number(row.quantity)}" value="${Number(row.quantity)}" aria-label="Quantity to return for ${esc(row.name || row.sku)}"> of ${Number(row.quantity)}</label>`).join('')}</fieldset>` : ''}<p>${view.already_cancelled ? 'Confirm removal of the canceled ticket from active orders.' : `Confirm the balances shown above. This will reverse ${removalMoney(view.charge_cents)}, clear this order’s amount due and remove it from active orders.`}</p><button type="button" data-removal-complete>${view.already_cancelled ? 'Remove canceled ticket' : view.draft ? 'Delete draft' : 'Reverse charge and delete order'}</button>` : ''}
       ${pending && !view.returns.some(row=>row.completed) ? '<button type="button" class="secondary" data-removal-cancel>Cancel removal · keep order</button>' : ''}
       <p role="status" data-removal-status></p><div class="bar"><button type="button" class="secondary" data-removal-refresh>Refresh status</button><button type="button" class="secondary" data-removal-close>${pending ? 'Close · resume later' : 'Keep order'}</button></div>`;
     close();
@@ -117,7 +118,16 @@ async function openOrderRemoval(order, onSaved) {
         returned:Boolean(form.elements.returned?.checked),reference:form.elements.reference?.value.trim()||''});
     };});
     const complete=dialog.querySelector('[data-removal-complete]');
-    if(complete)complete.onclick=()=>call({action:'complete',request_key:view.workflow_key,digest:view.digest});
+    if(complete)complete.onclick=()=>{
+      const restock=[];
+      for(const checkbox of dialog.querySelectorAll('[data-restock]:checked')) {
+        const index=Number(checkbox.dataset.restock), row=view.restock_options[index];
+        const input=dialog.querySelector(`[data-restock-quantity="${index}"]`);
+        if(!input.reportValidity())return;
+        restock.push({reference:row.reference,original_sku:row.original_sku,quantity:Number(input.value)});
+      }
+      return call({action:'complete',request_key:view.workflow_key,digest:view.digest,restock});
+    };
     const cancel=dialog.querySelector('[data-removal-cancel]');
     if(cancel)cancel.onclick=()=>call({action:'cancel',request_key:view.workflow_key});
   }

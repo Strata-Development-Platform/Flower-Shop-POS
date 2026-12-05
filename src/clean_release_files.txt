@@ -53,6 +53,7 @@ app/gateway_settlement.py
 app/google_keys.py
 app/historical_review.py
 app/imported_payments.py
+app/inventory_reservations.py
 app/late_fees.py
 app/local_time.py
 app/location_api.py

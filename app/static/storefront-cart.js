@@ -25,17 +25,25 @@
         variant: choice.dataset.variant, unit_cents: Number(choice.dataset.cents),
         quantity: Number(form.elements.quantity.value),
       };
-      const same = cart.find(line => lineKey(line) === lineKey(item));
-      if (same && (same.variant !== item.variant || same.unit_cents !== item.unit_cents)) {
-        message.textContent = "This item has changed. Remove the old item from your cart before adding it again.";
-        return;
+      const extras = [...(form.querySelectorAll?.('[data-storefront-addon]:checked') || [])].map(input => ({
+        product: input.dataset.product, name: input.dataset.name, size: -1, variant: "",
+        unit_cents: Number(input.dataset.cents), quantity: item.quantity,
+      }));
+      const next = cart.map(line => ({...line}));
+      for (const addition of [item, ...extras]) {
+        const same = next.find(line => lineKey(line) === lineKey(addition));
+        if (same && (same.variant !== addition.variant || same.unit_cents !== addition.unit_cents)) {
+          message.textContent = "This item has changed. Remove the old item from your cart before adding it again.";
+          return;
+        }
+        if ((same?.quantity || 0) + addition.quantity > 25 || !same && next.length >= 15) {
+          message.textContent = "Your cart can hold up to 15 selections and 25 of each selection.";
+          return;
+        }
+        if (same) same.quantity += addition.quantity;
+        else next.push(addition);
       }
-      if ((same?.quantity || 0) + item.quantity > 25 || !same && cart.length >= 15) {
-        message.textContent = "Your cart can hold up to 15 selections and 25 of each selection.";
-        return;
-      }
-      if (same) same.quantity += item.quantity;
-      else cart.push(item);
+      cart = next;
       try {
         save();
         message.textContent = "Added to your cart.";
@@ -175,3 +183,4 @@
   render();
   if(payment)payment.context().then(value=>{online=value;render();}).catch(()=>render());
 })();
+

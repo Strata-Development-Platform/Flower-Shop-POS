@@ -1,15 +1,62 @@
 "use strict";
 
+function parseFloranextCategories(text, existing) {
+  if (typeof text !== 'string' || text.length > 100000) throw new Error('The category snapshot is too large.');
+  const lines = text.split(/\r?\n/).filter(line => line.trim() && !line.startsWith('Source:'));
+  const records = lines.map(line => {
+    const parts = line.split('|');
+    if (parts.length !== 5 || !/^\d+$/.test(parts[0]) || (parts[1] && !/^\d+$/.test(parts[1])) || !/^[01]$/.test(parts[2]) || !/^\d+$/.test(parts[3]) || !parts[4].trim() || parts[4].trim().length > 100) throw new Error('The category snapshot has an invalid row.');
+    return {source:parts[0], parent:parts[1], enabled:parts[2] === '1', name:parts[4].trim()};
+  });
+  const roots = records.filter(row => !row.parent);
+  if (roots.length !== 1 || new Set(records.map(row => row.source)).size !== records.length) throw new Error('The category snapshot must have one root and unique category IDs.');
+  const root = roots[0].source, existingIds = new Set(existing.map(row => row.id));
+  const additions = records.filter(row => row.source !== root && !existingIds.has('fn-' + row.source)).map(row => ({
+    id:'fn-' + row.source, name:row.name, enabled:row.enabled,
+    parent_id:row.parent === root ? '' : 'fn-' + row.parent, parent:''}));
+  const available = new Map([...existing, ...additions].map(row => [row.id, row]));
+  if (additions.some(row => row.parent_id && !available.has(row.parent_id)) || existing.length + additions.length > 250) throw new Error('Check the category parents and the 250-category limit.');
+  for (const row of additions) {
+    const visited = new Set([row.id]);
+    let parent = row.parent_id;
+    while (parent) {
+      if (visited.has(parent) || !available.has(parent)) throw new Error('Check the category parents for a loop or missing category.');
+      visited.add(parent);
+      parent = available.get(parent).parent_id || '';
+    }
+    row.parent = available.get(row.parent_id)?.name || '';
+  }
+  return additions;
+}
+
+function parseFloranextFrontPage(text) {
+  if (typeof text !== 'string' || text.length > 100000) throw new Error('The front-page snapshot is too large.');
+  const lines = text.split(/\r?\n/), rows = [], ids = new Set(), skus = new Set();
+  for (const line of lines) {
+    if (!line.trim()) break;
+    if (line.startsWith('Floranext visible source controls')) continue;
+    const parts = line.split('|');
+    if (parts.length !== 6 || !/^\d+$/.test(parts[0]) || !parts[1].trim() || !['Show','Hide'].includes(parts[2]) || !/^\d{1,6}$/.test(parts[3]) || !/^\d+\.\d{2}$/.test(parts[4]) || !parts[5].trim()) throw new Error('The front-page snapshot has an invalid row.');
+    const sku = parts[1].trim(), folded = sku.toLowerCase();
+    if (ids.has(parts[0]) || skus.has(folded)) throw new Error('The front-page snapshot has duplicate product IDs or SKUs.');
+    ids.add(parts[0]); skus.add(folded);
+    rows.push({source_id:parts[0], sku, show:parts[2] === 'Show', position:parts[3], name:parts[5].trim()});
+  }
+  if (!rows.length) throw new Error('No front-page products were found.');
+  return rows;
+}
+
 async function bindStorefrontSettings(panel) {
   const endpoint = "/api/admin/storefront";
-  const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products & collections"],
+  const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products"], ["categories", "Categories"],
+    ["addons", "Website add-ons"], ["frontpage", "Front page products"],
     ["content", "Pages & policies"], ["orders", "Website orders"], ["publishing", "Publish"]];
   let current = "shop", model, draft, dirty = false, busy = false;
   let search = "", catalogPage = 1, lookupVersion = 0;
   let orderStatus = "new", orderVersion = 0;
   const titles = {
-    locations: "Location", areas: "Delivery area", collections: "Collection", products: "Product",
-    pages: "Page", sizes: "Size", redirects: "Old link",
+    locations: "Location", areas: "Delivery area", collections: "Category", products: "Product",
+    pages: "Page", sizes: "Size", redirects: "Old link", addon_groups: "Add-on group",
   };
   const help = "Save a draft to update the preview. Publish when you are ready to update the live website.";
   panel.innerHTML = `
@@ -60,6 +107,19 @@ async function bindStorefrontSettings(panel) {
 
   function get(path) {
     return path.split(".").reduce((object, key) => object?.[key], draft);
+  }
+
+  function prepareCategoryIds() {
+    for (const row of draft.collections || []) {
+      if (!row.id) row.id = crypto.randomUUID();
+      if (row.enabled === undefined) row.enabled = true;
+    }
+    for (const row of draft.collections || []) {
+      if (!row.parent_id && row.parent) {
+        const matches = draft.collections.filter(c => c.name.toLowerCase() === row.parent.toLowerCase());
+        if (matches.length === 1) row.parent_id = matches[0].id;
+      }
+    }
   }
 
   function set(path, value) {
@@ -130,27 +190,82 @@ async function bindStorefrontSettings(panel) {
 
   function showCatalog() {
     return `<h4>Products</h4>
-      <p class="sub">Product names and base prices come from the POS catalog. Edit the POS product to change its base price, then publish again.</p>
+      <p class="sub">Linked product names and base prices update when you edit the POS catalog. Website-specific names, photos, descriptions, sizes and other changes still need publishing.</p>
       <form class="bar" data-web-search><label>Find a POS product <input type="search" value="${esc(search)}"></label>
         <button type="submit" class="secondary">Search catalog</button></form><div data-web-results></div>
       <datalist id="website-collection-names">${draft.collections.map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
+      <datalist id="website-addon-groups">${(draft.addon_groups || []).map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
       ${rowList("products", "products", (root, row, i) => {
         const item = model.catalog[i];
         return `<p class="sub">${item ? `${esc(item.name)} · ${esc(item.sku || "")} · ${item.price === null ? "Call for price" :
           esc(new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(item.price / 100))}`
           : row.catalogName ? esc(row.catalogName) : "This item may have been removed from the POS catalog."}</p>
           ${textFields(root, [["title", "Website name (optional)"], ["subtitle", "Short caption"],
-            ["description", "Product description", {area:true}], ["collection", "Collection", {list:"website-collection-names"}],
+            ["description", "Product description", {area:true}], ["collection", "Primary category", {list:"website-collection-names"}],
+            ["additional_collections", "Additional categories (one per line)", {area:true}],
             ["availability", "Availability", {options:[["call","Call for availability"], ["available","Available"], ["sold-out","Sold out"]]}],
             ["order_url", "Product ordering link (optional)", {type:"url"}]])}
+          ${categoryChoices(root, row)}
           <div class="bar">${field(`${root}.listed`, "Show on the website", {type:"checkbox"})}
           ${field(`${root}.featured`, "Feature on the homepage", {type:"checkbox"})}</div>
+          ${field(`${root}.featured_position`, "Homepage position (optional; lower numbers first)")}
+          ${addonChoices(root, row, i)}
           ${photoFields(root)}
           <details><summary>Sizes and prices</summary>${rowList(`${root}.sizes`, "sizes")}</details>${searchPreview(root, "product details")}`;
-      }, "Search your catalog to add the products you want to show online.")}
-      <h4>Collections</h4>${rowList("collections", "collections", root => textFields(root,
-        [["name", "Collection name"], ["description", "Collection description", {area:true}]]) + searchPreview(root, "collection"),
-        "Set up collections for occasions, seasons, plants, or sympathy flowers. Products without a website collection use their POS category.")}`;
+      }, "Search your catalog to add the products you want to show online.")}`;
+  }
+
+  function categoryChoices(root, row) {
+    const selected = row.category_ids || legacyCategoryIds(row);
+    return `<details><summary>Choose categories</summary><p class="sub">Select every category this product belongs in.</p>
+      ${draft.collections.map(category => `<label><input type="checkbox" data-category-path="${esc(root)}" data-category-id="${esc(category.id)}" ${selected.includes(category.id) ? "checked" : ""}> ${esc(category.parent ? category.parent + " / " : "")}${esc(category.name)}${draft.collections.filter(c => c.name.toLowerCase() === category.name.toLowerCase()).length > 1 ? " · " + esc(category.id.slice(-8)) : ""}${category.enabled === false ? " (hidden)" : ""}</label>`).join("") || "<p>Add categories in Categories first.</p>"}</details>`;
+  }
+
+  function legacyCategoryIds(row) {
+    const names = [row.collection || "", ...(row.additional_collections || "").split("\n")].map(s => s.trim().toLowerCase()).filter(Boolean);
+    return names.flatMap(name => {
+      const matches = draft.collections.filter(c => c.name.toLowerCase() === name);
+      return matches.length === 1 ? [matches[0].id] : [];
+    });
+  }
+
+  function showAddons() {
+    return `<h4>Website add-ons</h4><p class="sub">Group optional extras to offer with website products.</p>${rowList("addon_groups", "addon_groups", (root, row) =>
+        field(`${root}.name`, "Group name") + addonChoices(root, row, -1, true),
+        "Create a group once, then assign it to products in Products.")}`;
+  }
+
+  function showCategories() {
+    return `<h4>Categories and sub-categories</h4><p class="sub">Import a Floranext category snapshot or add categories below. Review and publish when ready.</p>
+      <label>Import Floranext category snapshot <input type="file" accept=".txt,text/plain" data-category-import></label>
+      <datalist id="website-collection-names">${draft.collections.map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
+      ${rowList("collections", "collections", (root, row) => textFields(root,
+        [["name", "Category name"], ["description", "Category description", {area:true}]]) + field(`${root}.enabled`, "Show on website", {type:"checkbox"}) + field(`${root}.parent_id`, "Parent category (optional)", {options:[["", "None"], ...draft.collections.filter(c => c.id !== row.id).map(c => [c.id, `${c.parent ? c.parent + " / " : ""}${c.name}${draft.collections.filter(other => other.name.toLowerCase() === c.name.toLowerCase()).length > 1 ? " · " + c.id.slice(-8) : ""}`])]}) + searchPreview(root, "category"),
+        "Add categories and sub-categories for occasions, seasons, plants, or sympathy flowers. Products without a website category use their POS category.")}`;
+  }
+
+  function showFrontPage() {
+    return `<h4>Front page products</h4><p class="sub">Select products to display and choose a fixed or random order.</p>
+      <label>Import Floranext front-page selections <input type="file" accept=".txt,text/plain" data-frontpage-import></label>
+      <p class="sub">Products must first be added to the website. Unmatched products will be reported.</p>
+      ${field("shop.featured_order", "Display order", {options:[["manual", "Set order"], ["random", "Random"]]})}
+      ${draft.products.map((row, i) => `<div class="panel"><strong>${esc(row.title || model.catalog[i]?.name || row.catalogName || row.sku)}</strong>
+        ${field(`products.${i}.featured`, "Show on front page", {type:"checkbox"})}
+        ${field(`products.${i}.featured_position`, "Position (lower numbers first)")}</div>`).join("") || "<p>Add products to the website first.</p>"}`;
+  }
+
+  function addonChoices(root, row, index, group = false) {
+    const selected = (row.addon_skus || "").split("\n").map(s => s.trim()).filter(Boolean);
+    const choices = draft.products.map((product, i) => ({product, i, item: model.catalog[i]}))
+      .filter(({product, i}) => i !== index && product.sku && product.listed !== false);
+    const available = new Set(choices.map(({product}) => product.sku.toLowerCase()));
+    const missing = selected.filter(sku => !available.has(sku.toLowerCase()));
+    return `<details><summary>Suggested add-ons</summary>
+      <p class="sub">Choose products already added to the website. Each extra is charged separately.</p>
+      ${group ? "" : field(`${root}.addon_group`, "Reusable group (optional)", {list:"website-addon-groups"}) +
+        field(`${root}.addon_label`, "Add-on heading (optional)", {placeholder:"Group name or Add something extra"})}
+      ${choices.map(({product, item}) => `<label><input type="checkbox" data-addon-path="${esc(root)}" data-addon-sku="${esc(product.sku)}" ${selected.some(sku => sku.toLowerCase() === product.sku.toLowerCase()) ? "checked" : ""}> ${esc(product.title || item?.name || product.catalogName || product.sku)}</label>`).join("") || "<p>Add another product to the website to offer it as an extra.</p>"}
+      ${missing.map(sku => `<label><input type="checkbox" data-addon-path="${esc(root)}" data-addon-sku="${esc(sku)}" checked> ${esc(sku)} (unavailable; uncheck to remove)</label>`).join("")}</details>`;
   }
 
   function showPages() {
@@ -192,7 +307,29 @@ async function bindStorefrontSettings(panel) {
       ${[["new","New"], ["draft","Draft created"], ["closed","Closed"]].map(([key,label]) =>
         `<option value="${key}"${key === orderStatus ? " selected" : ""}>${label}</option>`).join("")}
       </select></label><button type="button" class="secondary" data-refresh-website-orders>Refresh</button></div>
-      <div data-website-orders></div>`;
+      <div data-website-orders></div><details><summary>Review card-payment stock holds</summary>
+      <p class="sub">Unresolved payments keep stock reserved. Reconcile the payment before releasing its hold.</p>
+      <button type="button" class="secondary" data-refresh-stock-holds>Refresh holds</button><div data-stock-holds></div></details>`;
+  }
+
+  async function loadStockHolds() {
+    const target = fields.querySelector("[data-stock-holds]");
+    if (!target) return;
+    target.textContent = "Loading stock holds…";
+    try {
+      const data = await jget(`${endpoint}/stock-holds`);
+      if (!target.isConnected) return;
+      target.innerHTML = data.rows.map(row => `<p>Reference ${esc(row.reference)} · ${esc(row.payment_status)} · ${esc(row.created_at)}
+        ${row.can_release ? `<button type="button" class="secondary" data-stock-release="${esc(row.reference)}">Release hold</button>` : "Reconcile payment first"}</p>`).join("") || "<p>No card-payment stock holds.</p>";
+      target.querySelectorAll("[data-stock-release]").forEach(button => button.onclick = async () => {
+        if (!confirm("Release this stock hold? The items will become available for other orders.")) return;
+        button.disabled = true;
+        try {
+          await jpost(`${endpoint}/stock-holds/${encodeURIComponent(button.dataset.stockRelease)}/release`, {});
+          await loadStockHolds();
+        } catch (error) { target.textContent = error.message; }
+      });
+    } catch (error) { if (target.isConnected) target.textContent = error.message; }
   }
 
   async function loadOrders() {
@@ -212,6 +349,7 @@ async function bindStorefrontSettings(panel) {
         ${details.address ? `<p>Recipient: ${esc(details.recipient)} · ${esc(details.recipient_phone)} · ${esc(details.address)}</p>` : ""}
         <ul>${details.items.map(item => `<li>${item.quantity} × ${esc(item.name)} ${esc(item.variant)} · ${currency.format(item.unit_cents / 100)}</li>`).join("")}</ul>
         <p>Product subtotal ${currency.format(details.subtotal_cents / 100)}</p>
+        ${row.stock_held ? `<p>Counted stock is reserved for this request${row.status === "draft" ? " until the POS draft is completed or deleted" : " until it is closed or the POS draft is completed"}.</p>` : ""}
         ${details.message ? `<p>Card message: ${esc(details.message)}</p>` : ""}
         ${details.instructions ? `<p>Instructions: ${esc(details.instructions)}</p>` : ""}
         ${row.status === "new" ? `<div class="bar">
@@ -249,13 +387,13 @@ async function bindStorefrontSettings(panel) {
   function draw(focusPath) {
     const openRows = new Set([...fields.querySelectorAll("[data-website-item][open]")].map(el => el.dataset.websiteItem));
     panel.querySelectorAll("[data-website-tab]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.websiteTab === current)));
-    fields.innerHTML = ({shop:showShop, delivery:showDelivery, catalog:showCatalog, content:showPages,
+    fields.innerHTML = ({shop:showShop, delivery:showDelivery, catalog:showCatalog, categories:showCategories, addons:showAddons, frontpage:showFrontPage, content:showPages,
       orders:showOrders, publishing:showPublish})[current]();
     for (const item of fields.querySelectorAll("[data-website-item]")) {
       if (openRows.has(item.dataset.websiteItem) || item.dataset.websiteItem === focusPath) item.open = true;
     }
     if (current === "catalog") lookupCatalog();
-    if (current === "orders") loadOrders();
+    if (current === "orders") { loadOrders(); loadStockHolds(); }
     updateActions();
   }
 
@@ -322,12 +460,71 @@ async function bindStorefrontSettings(panel) {
   }
 
   fields.oninput = event => {
+    const categoryPath = event.target.dataset.categoryPath;
+    if (categoryPath) {
+      const row = get(categoryPath), id = event.target.dataset.categoryId;
+      const items = (row.category_ids || legacyCategoryIds(row)).filter(value => value !== id);
+      if (event.target.checked) items.push(id);
+      row.category_ids = items;
+      changed();
+      draw(categoryPath);
+      return;
+    }
+    const addonPath = event.target.dataset.addonPath;
+    if (addonPath) {
+      const row = get(addonPath), sku = event.target.dataset.addonSku;
+      const items = (row.addon_skus || "").split("\n").map(s => s.trim()).filter(Boolean)
+        .filter(value => value.toLowerCase() !== sku.toLowerCase());
+      if (event.target.checked) items.push(sku);
+      row.addon_skus = items.join("\n");
+      changed();
+      return;
+    }
     const path = event.target.dataset.websiteValue;
     if (!path) return;
     set(path, event.target.type === "checkbox" ? event.target.checked : event.target.value);
+    if (/^products\.\d+\.(collection|additional_collections)$/.test(path)) {
+      delete get(path.slice(0, path.lastIndexOf('.'))).category_ids;
+    }
+    if (path.endsWith('.parent_id')) {
+      const row = get(path.slice(0, -10));
+      row.parent = draft.collections.find(c => c.id === row.parent_id)?.name || '';
+    }
     changed();
   };
   fields.onchange = async event => {
+    if (event.target.matches('[data-frontpage-import]') && event.target.files[0]) {
+      const input = event.target;
+      try {
+        const rows = parseFloranextFrontPage(await input.files[0].text());
+        const missing = [], matched = [];
+        for (const [sequence, source] of rows.entries()) {
+          const matches = draft.products.filter(item => item.sku?.toLowerCase() === source.sku.toLowerCase());
+          if (matches.length !== 1 || (/^\d+$/.test(matches[0].fn_id || '') && matches[0].fn_id !== source.source_id)) missing.push(source.sku);
+          else matched.push({item:matches[0], source, sequence});
+        }
+        for (const {item, source, sequence} of matched) {
+          item.featured = source.show;
+          item.featured_position = source.position;
+          item.featured_sequence = String(sequence + 1);
+        }
+        if (matched.length) { changed(); draw(); }
+        status.textContent = `Matched ${matched.length} front-page products.${missing.length ? ' Add or verify these products: ' + missing.join(', ') + '.' : ''}${matched.length ? ' Save the draft to keep the changes.' : ''}`;
+      } catch (error) { status.textContent = error.message || 'Could not read the front-page snapshot.'; }
+      finally { input.value = ''; }
+      return;
+    }
+    if (event.target.matches('[data-category-import]') && event.target.files[0]) {
+      const input = event.target;
+      try {
+        const additions = parseFloranextCategories(await input.files[0].text(), draft.collections);
+        draft.collections.push(...additions);
+        if (additions.length) { changed(); draw(); }
+        status.textContent = additions.length ? `Added ${additions.length} categories. Save the draft to keep them.` : 'Those categories are already in this draft.';
+      } catch (error) { status.textContent = error.message || 'Could not read the category snapshot.'; }
+      finally { input.value = ''; }
+      return;
+    }
     if (event.target.matches("[data-website-order-status]")) {
       orderStatus = event.target.value;
       loadOrders();
@@ -374,12 +571,13 @@ async function bindStorefrontSettings(panel) {
     const button = event.target.closest("button");
     if (!button || button.disabled) return;
     if (button.matches("[data-refresh-website-orders]")) { loadOrders(); return; }
+    if (button.matches("[data-refresh-stock-holds]")) { loadStockHolds(); return; }
     if (button.dataset.websiteReview) { reviewRequest(button); return; }
     const {webAdd, webDelete, clearWebPhoto, webPage} = button.dataset;
     if (webPage !== undefined) { catalogPage = Number(webPage); lookupCatalog(); return; }
     if (webAdd) {
       if (!get(webAdd)) set(webAdd, []);
-      get(webAdd).push({});
+      get(webAdd).push(webAdd === 'collections' ? {id:crypto.randomUUID(), name:'', enabled:true} : {});
       changed(); draw(`${webAdd}.${get(webAdd).length - 1}`);
     } else if (webDelete) {
       const pieces = webDelete.split(".");
@@ -415,6 +613,7 @@ async function bindStorefrontSettings(panel) {
   try {
     model = await jget(endpoint);
     draft = model.draft;
+    prepareCategoryIds();
     draw();
     status.textContent = help;
   } catch (error) {
@@ -422,4 +621,5 @@ async function bindStorefrontSettings(panel) {
   }
   updateActions();
 }
+
 

@@ -63,7 +63,7 @@ class StorefrontSubmitOriginTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch
-        from app import storefront_payments as payments
+        from app import storefront_payments as payments, inventory_reservations, financials
 
         with TemporaryDirectory() as tmp:
             path=Path(tmp)/"pos.db"
@@ -74,16 +74,22 @@ class StorefrontSubmitOriginTests(unittest.TestCase):
             with connect() as db:
                 payments.migrate(db)
                 gateway_attempts.initialize(db)
+                db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT)")
+                db.execute("INSERT INTO catalog VALUES('FLOWERS',3,'in-stock')")
+                inventory_reservations.migrate(db)
+                db.execute("CREATE TABLE storefront(id INTEGER PRIMARY KEY,published TEXT)")
+                db.execute("INSERT INTO storefront VALUES(1,?)", (json.dumps({'products':[{'sku':'FLOWERS','availability':'available','order_url':'','price_cents':100,'sizes':[]}]}),))
             user=SimpleNamespace(id=7,location=2,register=3)
             complete=AsyncMock(return_value={"ok":True})
             pos=SimpleNamespace(SECRET=b"synthetic",get_rw=connect,get_db=connect,
                 CARDPOINTE_CONFIG="synthetic",cardpointe_settings=SimpleNamespace(lock=lambda _:nullcontext()),
                 production_gateway=Mock(return_value=Mock(merchant_id="123")),
+                storefront=SimpleNamespace(live_enabled=lambda db:True),financials=financials,
                 gateway_production=SimpleNamespace(complete_order=complete))
             with patch.object(payments,"enabled",return_value=True), \
                  patch.object(payments,"operator",return_value=user), \
                  patch.object(payments,"server_checkout",return_value=(
-                     {"items":[{"name":"flowers"}]},
+                     {"items":[{"name":"flowers","sku":"FLOWERS","qty":1,"price":"1.00","variant":""}]},
                      {"subtotal_cents":100,"tax_cents":0,"amount_cents":100})), \
                  patch.object(payments,"read_status",return_value={"status":"posted"}):
                 quote=json.loads(payments.create_quote(pos,{},"192.0.2.1").body)

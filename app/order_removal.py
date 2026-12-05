@@ -11,10 +11,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit
+    from . import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit, inventory_reservations
     from .request_payloads import json_object
 else:
-    import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit
+    import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit, inventory_reservations
     from request_payloads import json_object
 
 
@@ -215,7 +215,8 @@ def preview(pos, db, eid):
         'credit_before_cents':credit,'credit_after_cents':credit+sum(r['cents'] for r in rows if r['restore_credit'] and not r['completed']),
         'refund_cents':sum(r['cents'] for r in rows if not r['restore_credit']),
         'remaining_refund_cents':sum(r['cents'] for r in rows if not r['restore_credit'] and not r['completed']),
-        'returns':rows,'blockers':blockers,'can_complete':not blockers and all(r['completed'] for r in rows)}
+        'returns':rows,'blockers':blockers,'can_complete':not blockers and all(r['completed'] for r in rows),
+        'restock_options': [] if plan['draft'] else inventory_reservations.restock_options(db, eid)}
     result['digest']=digest([result,frozen(db,eid,workflow)])
     return result
 
@@ -334,10 +335,20 @@ def mutate(pos,eid,operator,token,body,approved=None):
             return preview(pos,db,eid)
         if body.get('digest')!=view['digest'] or not view['can_complete']:
             raise ValueError('Review the current balances and finish recording every refund before completing removal.')
+        selected = body.get('restock', [])
+        skus = inventory_reservations.restock_selected(db, view['restock_options'], selected)
+        for sku in set(skus):
+            product = db.execute('SELECT fn_id,sku,name,price,category,stock_status,stock_quantity FROM catalog WHERE sku=?', (sku,)).fetchone()
+            if product:
+                pos.storefront.catalog_changed(db, product, dict(product))
+        if selected:
+            pos.audit(db, 'orders', eid, 'inventory_restocked', None, json.dumps(selected))
         plan=json.loads(workflow['plan']); stamp=pos.now_iso(); entry=plan['entry']
         if not view['already_cancelled']:
             db.execute('INSERT INTO order_reversals VALUES(?,?,?,?,?,?)',(eid,key,view['charge_cents'],0 if plan['draft'] else entry['tax'],json.dumps(entry),stamp))
         db.execute('INSERT INTO refunded_order_removals VALUES(?,?,?)',(eid,stamp,actor.id))
+        if plan['draft']:
+            inventory_reservations.release_for_order(db, eid)
         db.execute('UPDATE orders SET detail_status=\'Cancelled\' WHERE entity_id=?',(eid,))
         db.execute("UPDATE wire_out_orders SET auto_send=0 WHERE entity_id=? AND state='ready'",(eid,))
         result={**view,'ok':True,'state':'complete','removed_at':stamp,'refunds_recorded':True,'retained_for_accounting':True,
@@ -387,3 +398,4 @@ def install(pos):
                 return JSONResponse({'error':'Enter valid administrator credentials.'},401)
         try:return await run_in_threadpool(mutate,pos,eid,operator,request.cookies.get(pos.COOKIE),body,approved)
         except ValueError as exc:return JSONResponse({'error':str(exc)},409)
+

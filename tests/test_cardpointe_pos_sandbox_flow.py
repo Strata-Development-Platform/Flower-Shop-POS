@@ -28,10 +28,15 @@ class SandboxPosFlow(RetailRegisterTest):
         context=worker.get('/api/settings/cardpointe/sandbox')
         self.assertEqual(context.status_code,200,context.text)
         self.assertTrue(context.json()['ledger_enabled'])
-        raw=self.payload(method='credit_card',client=worker)
+        with self.main.get_rw() as db, db:
+            db.execute("INSERT INTO catalog(sku,name,price,stock_status,stock_quantity) VALUES('TEST-ROSE','Roses',10,'in-stock',3)")
+        cart=self.cart(items=[{'sku':'TEST-ROSE','name':'Roses','qty':'2','price':'10','discount':'0'}])
+        raw=self.payload(cart,method='credit_card',client=worker)
         result=worker.post('/api/register/cardpointe/uat-submit',json={'order':raw,'token':'9000000000000000','expiry':'1230'},headers=headers)
         self.assertEqual(result.status_code,200,result.text)
         self.assertTrue(result.json()['order_saved'])
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='TEST-ROSE'").fetchone()[0],3)
         admin_attempts=self.owner.get('/api/settings/cardpointe/sandbox').json()['attempts']
         self.assertTrue(any(row.get('order_number')==result.json()['order']['increment_id'] for row in admin_attempts))
         gateway.authorize.assert_called_once()

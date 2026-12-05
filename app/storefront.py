@@ -8,6 +8,7 @@ import re
 import sqlite3
 import sys
 import unicodedata
+from uuid import uuid4
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -49,11 +50,11 @@ ENTRY_FIELDS = {
     "locations": {"name": 100, "address": 200, "city": 100, "region": 80, "zip": 16, "phone": 40,
                   "hours": 600, "special_hours": 600, "description": 3000},
     "areas": {"name": 100, "region": 80, "zips": 250, "description": 4000},
-    "collections": {"name": 100, "description": 4000},
+    "collections": {"name": 100, "description": 4000, "parent": 100},
     "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
-    "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "subtitle": 120},
+    "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "addon_label": 80, "addon_group": 80, "subtitle": 120},
 }
-LIMITS = {"locations": 20, "areas": 80, "collections": 40, "pages": 40, "products": 400, "redirects": 100}
+LIMITS = {"locations": 20, "areas": 80, "collections": 250, "pages": 40, "products": 400, "redirects": 100}
 
 
 def migrate(db):
@@ -126,12 +127,12 @@ def rows(source, key, limit):
 def catalog_product(db, source):
     fn_id, sku = (clean_text(source, field, 240) for field in ("fn_id", "sku"))
     if fn_id:
-        result = db.execute("SELECT fn_id,sku,name,price,category FROM catalog WHERE fn_id=? LIMIT 2", (fn_id,)).fetchall()
+        result = db.execute("SELECT fn_id,sku,name,price,category,stock_status,stock_quantity FROM catalog WHERE fn_id=? LIMIT 2", (fn_id,)).fetchall()
         if len(result) == 1:
             return result[0]
     if not sku:
         return None
-    return db.execute("""SELECT fn_id,sku,name,price,category FROM catalog
+    return db.execute("""SELECT fn_id,sku,name,price,category,stock_status,stock_quantity FROM catalog
         WHERE sku=? AND coalesce(fn_id,'')=?""", (sku, fn_id)).fetchone()
 
 
@@ -140,6 +141,9 @@ def normalize(db, data):
     if not isinstance(source, dict):
         raise ValueError("Enter the shop information.")
     shop = {key: clean_text(source, key, limit) for key, limit in SHOP_FIELDS.items()}
+    shop['featured_order'] = clean_text(source, 'featured_order', 10) or 'manual'
+    if shop['featured_order'] not in ('manual', 'random'):
+        raise ValueError('Choose a front page product order.')
     for key in ("website_url", "order_url", "instagram", "facebook", "pinterest"):
         shop[key] = https_url(source, key, website=(key == "website_url"))
     shop["photo"] = photo(source)
@@ -154,6 +158,14 @@ def normalize(db, data):
             entry.update(seo_title=clean_text(item, "seo_title", 120),
                          seo_description=clean_text(item, "seo_description", 300))
             if section == "products":
+                additional = [name.strip() for name in entry["additional_collections"].splitlines() if name.strip()]
+                if len(additional) > 20 or any(len(name) > 100 for name in additional):
+                    raise ValueError("Use up to 20 additional collections, each with a name of at most 100 characters.")
+                entry["additional_collections"] = "\n".join(dict.fromkeys(additional))
+                addons = [sku.strip() for sku in entry["addon_skus"].splitlines() if sku.strip()]
+                if len(addons) > 20 or any(len(sku) > 120 for sku in addons) or len({sku.casefold() for sku in addons}) != len(addons):
+                    raise ValueError("Use up to 20 different add-on SKUs, one per line.")
+                entry["addon_skus"] = "\n".join(addons)
                 sku, fn_id = (clean_text(item, key, 240) for key in ("sku", "fn_id"))
                 if not (sku or fn_id) or (sku, fn_id) in selected:
                     raise ValueError("Choose each product from the POS catalog once.")
@@ -170,6 +182,14 @@ def normalize(db, data):
                         raise ValueError(f"Check the website display settings for {name}.")
                     entry[flag] = value
                 entry.update(availability=availability, order_url=https_url(item, "order_url"))
+                position = item.get("featured_position", "")
+                if not isinstance(position, str) or (position and (not position.isascii() or not position.isdigit() or len(position) > 6)):
+                    raise ValueError(f"Enter a whole number for the homepage position of {name}.")
+                entry["featured_position"] = position
+                sequence = item.get('featured_sequence', '')
+                if not isinstance(sequence, str) or (sequence and (not sequence.isascii() or not sequence.isdigit() or len(sequence) > 6)):
+                    raise ValueError(f'Check the homepage ordering for {name}.')
+                entry['featured_sequence'] = sequence
                 entry["sizes"] = []
                 for size in rows(item, "sizes", 12):
                     label = clean_text(size, "name", 80)
@@ -182,9 +202,15 @@ def normalize(db, data):
                 if not name:
                     raise ValueError(f"Enter a name for each entry in {section}.")
                 if section == "collections":
-                    if name.casefold() in selected:
-                        raise ValueError(f"Use a different name for the collection {name}.")
-                    selected.add(name.casefold())
+                    identity = clean_text(item, 'id', 80) or uuid4().hex
+                    if not re.fullmatch(r'[A-Za-z0-9_-]{1,80}', identity) or identity in selected:
+                        raise ValueError('Use a different category identity for each category.')
+                    selected.add(identity)
+                    entry['id'] = identity
+                    entry['parent_id'] = clean_text(item, 'parent_id', 80)
+                    entry['enabled'] = item.get('enabled', True)
+                    if type(entry['enabled']) is not bool:
+                        raise ValueError('Choose whether each category is shown on the website.')
                 if section == "pages":
                     entry["link_url"] = https_url(item, "link_url")
                 if section == "locations":
@@ -193,6 +219,57 @@ def normalize(db, data):
                 entry["photo"] = photo(item)
             entry["slug"] = unique_slug(item, name, used, section.rstrip("s"))
             result[section].append(entry)
+    result["addon_groups"] = []
+    group_names = set()
+    for group in rows(data, "addon_groups", 40):
+        name = clean_text(group, "name", 80)
+        skus = [sku.strip() for sku in clean_text(group, "addon_skus", 2000).splitlines() if sku.strip()]
+        if not name or name.casefold() in group_names:
+            raise ValueError("Give every add-on group a different name.")
+        if len(skus) > 20 or any(len(sku) > 120 for sku in skus) or len({sku.casefold() for sku in skus}) != len(skus):
+            raise ValueError("Use up to 20 different products in each add-on group.")
+        group_names.add(name.casefold())
+        result["addon_groups"].append({"name": name, "addon_skus": "\n".join(skus)})
+    for item in result["products"]:
+        if item["addon_group"] and item["addon_group"].casefold() not in group_names:
+            raise ValueError("Choose an existing add-on group.")
+    categories = {row['id']: row for row in result['collections']}
+    names = {}
+    for row in result['collections']:
+        names.setdefault(row['name'].casefold(), []).append(row['id'])
+    for row in result['collections']:
+        if not row['parent_id'] and row['parent']:
+            matches = names.get(row['parent'].casefold(), [])
+            if len(matches) != 1:
+                raise ValueError('Choose an unambiguous parent category.')
+            row['parent_id'] = matches[0]
+        if row['parent_id']:
+            if row['parent_id'] not in categories:
+                raise ValueError('Choose an existing parent category.')
+            row['parent'] = categories[row['parent_id']]['name']
+        else:
+            row['parent'] = ''
+    parents = {row['id']: row['parent_id'] for row in result['collections']}
+    for name in parents:
+        path = set()
+        current = name
+        while current:
+            if current in path:
+                raise ValueError("Collections cannot contain themselves or form a cycle.")
+            if current not in parents:
+                raise ValueError("Choose an existing parent collection.")
+            path.add(current)
+            current = parents[current]
+    for product, original in zip(result['products'], data.get('products', [])):
+        ids = original.get('category_ids')
+        if ids is not None:
+            if not isinstance(ids, list) or len(ids) > 100 or any(not isinstance(v, str) or v not in categories for v in ids) or len(set(ids)) != len(ids):
+                raise ValueError('Choose existing categories for each product.')
+            product['category_ids'] = ids
+        else:
+            for value in [product['collection'], *product['additional_collections'].splitlines()]:
+                if value and len(names.get(value.casefold(), [])) > 1:
+                    raise ValueError('Select the specific category for products with duplicate category names.')
     result["redirects"] = []
     seen = set()
     for row in rows(data, "redirects", LIMITS["redirects"]):
@@ -222,6 +299,63 @@ def serialized(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def catalog_changed(db, old, product):
+    """Synchronize explicitly linked products without publishing website draft edits."""
+    row = db.execute("SELECT revision,draft,published FROM storefront WHERE id=1").fetchone()
+    if not row or not old["sku"]:
+        return
+    previous, current = old["sku"], product["sku"]
+    draft = json.loads(row["draft"])
+    changed = False
+    for item in draft.get("products", []):
+        if item.get("sku") == previous and item.get("fn_id", "") == (old["fn_id"] or ""):
+            item["sku"] = current
+            changed = True
+    if previous != current:
+        for item in [*draft.get("products", []), *draft.get("addon_groups", [])]:
+            skus = item.get("addon_skus", "").splitlines()
+            updated = [current if sku.casefold() == previous.casefold() else sku for sku in skus]
+            if updated != skus:
+                item["addon_skus"] = "\n".join(updated)
+                changed = True
+    published = json.loads(row["published"]) if row["published"] else None
+    if published:
+        for item in published.get("products", []):
+            if item.get("sku") != previous:
+                continue
+            item["sku"] = current
+            item["price_cents"] = financials.cents(product["price"])
+            if product.get("stock_status") == "out-of-stock" or product.get("stock_quantity") == 0:
+                if item.get("availability") != "sold-out":
+                    item["catalog_previous_availability"] = item["availability"]
+                    item["availability"] = "sold-out"
+            elif "catalog_previous_availability" in item:
+                item["availability"] = item.pop("catalog_previous_availability")
+            if item.get("title") == old["name"]:
+                item["title"] = product["name"]
+            changed = True
+    if changed:
+        db.execute("UPDATE storefront SET revision=revision+1,draft=?,published=? WHERE id=1",
+                   (serialized(draft), serialized(published) if published else None))
+
+
+def catalog_removed(db, products):
+    row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
+    if not row or not row["published"]:
+        return
+    published = json.loads(row["published"])
+    removed = {product["sku"] for product in products if product["sku"]}
+    changed = False
+    for item in published.get("products", []):
+        if item.get("sku") in removed:
+            if item.get("availability") != "sold-out" or "catalog_previous_availability" in item:
+                item["availability"] = "sold-out"
+                item.pop("catalog_previous_availability", None)
+                changed = True
+    if changed:
+        db.execute("UPDATE storefront SET revision=revision+1,published=? WHERE id=1", (serialized(published),))
+
+
 def state(db, pos):
     row = db.execute("SELECT * FROM storefront WHERE id=1").fetchone()
     if row:
@@ -244,6 +378,22 @@ def snapshot(db, draft, *, publish=False):
     if publish and not (shop["phone"] or shop["email"] or shop["order_url"]):
         raise ValueError("Add a public phone number, email address, or online ordering link before publishing.")
     result = {**draft, "shop": {**shop, "name": shop["name"] or "Flower shop preview"}, "products": []}
+    categories = {row.get('id'): row for row in draft['collections'] if row.get('id')}
+    def visible(row):
+        current = row
+        seen = set()
+        while current:
+            if current.get('enabled', True) is False:
+                return False
+            parent = current.get('parent_id')
+            if not parent:
+                return True
+            if parent in seen or parent not in categories:
+                return False
+            seen.add(parent)
+            current = categories[parent]
+        return True
+    result['collections'] = [row for row in draft['collections'] if visible(row)]
     seen = set()
     for item in draft["products"]:
         if not item["listed"]:
@@ -261,18 +411,42 @@ def snapshot(db, draft, *, publish=False):
         if cents is None or not 0 <= cents <= 100_000_000:
             cents = None
         public = {key: value for key, value in item.items() if key not in {"fn_id", "sku", "listed"}}
+        if (row["stock_status"] == "out-of-stock" or row["stock_quantity"] == 0) and public["availability"] != "sold-out":
+            public["catalog_previous_availability"] = public["availability"]
+            public["availability"] = "sold-out"
+        if 'category_ids' not in item and not item['collection'] and row['category']:
+            if sum(c['name'].casefold() == row['category'].casefold() for c in draft['collections']) > 1:
+                raise ValueError('Select the specific category for products with duplicate category names.')
         result["products"].append({**public, "sku": row["sku"] or "",
             "title": item["title"] or row["name"] or row["sku"] or "Arrangement", "price_cents": cents,
             "collection": item["collection"] or (row["category"] or "")})
-    known = {row["name"].casefold() for row in result["collections"]}
+    known = {row["name"].casefold() for row in draft["collections"]}
+    by_sku = {row["sku"].casefold(): row for row in result["products"] if row["sku"]}
+    groups = {row["name"].casefold(): row for row in result.pop("addon_groups", [])}
+    for item in result["products"]:
+        selected = []
+        group = groups.get(item.get("addon_group", "").casefold())
+        if group and not item.get("addon_label"):
+            item["addon_label"] = group["name"]
+        skus = (group["addon_skus"].splitlines() if group else []) + item.get("addon_skus", "").splitlines()
+        for sku in skus:
+            addon = by_sku.get(sku.casefold())
+            if not addon or addon is item or addon["price_cents"] is None or addon["order_url"]:
+                if publish:
+                    raise ValueError(f"Add-on {sku} for {item['title']} must be another listed product with a price and no external order link.")
+                continue
+            if addon["slug"] not in selected:
+                selected.append(addon["slug"])
+        item["addon_products"] = selected
+        item.pop("addon_skus", None)
     used = {row["slug"] for row in result["collections"]}
     result["collections"] = list(result["collections"])
     for item in result["products"]:
-        name = item["collection"]
-        if name and name.casefold() not in known:
-            known.add(name.casefold())
-            result["collections"].append({"name": name, "slug": unique_slug({}, name, used, "collection"),
-                                          "description": "", "seo_title": "", "seo_description": ""})
+        for name in ([] if 'category_ids' in item else [item["collection"], *item.get("additional_collections", "").splitlines()]):
+            if name and name.casefold() not in known:
+                known.add(name.casefold())
+                result["collections"].append({"name": name, "slug": unique_slug({}, name, used, "collection"),
+                                              "description": "", "seo_title": "", "seo_description": ""})
     if publish:
         paths = storefront_pages.routes(result)
         for redirect in result["redirects"]:
@@ -551,5 +725,6 @@ async def public_page(pos, path):
         return await run_in_threadpool(file_response, pos, path)
     except ValueError:
         return Response("The website is temporarily unavailable.", 503, media_type="text/plain")
+
 
 
