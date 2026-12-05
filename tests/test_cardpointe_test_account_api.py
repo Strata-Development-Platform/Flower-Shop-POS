@@ -69,6 +69,7 @@ class SandboxTestAccountApiTests(unittest.TestCase):
         with self.main.get_db() as db:
             self.assertTrue(db.execute('SELECT 1 FROM cardpointe_test_account_orders WHERE entity_id=? AND customer_id=?',
                 (order['entity_id'],cid)).fetchone())
+        self.post(self.owner,f'/api/collections/accounts/{cid}/quote',{'method':'cash','amount':'100'},409)
         self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'production'},headers=headers).status_code,409)
         self.assertEqual(self.owner.post('/api/settings/cardpointe/test-accounts',json={'label':'Oops','customer_id':1},headers=headers).status_code,400)
 
