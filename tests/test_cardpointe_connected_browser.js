@@ -14,7 +14,9 @@ test('register uses live hosted test card entry and the isolated POS payment end
   await page.locator('#manual-name').fill('Synthetic flowers');
   await page.locator('#manual-item [name=price]').fill('1.00');
   await page.locator('#manual-item button[type=submit]').click();
+  await page.waitForFunction(() => document.querySelector('#receipt-total')?.textContent.includes('1.07'));
   await page.locator('#payment-method').selectOption('credit_card');
+  await page.waitForFunction(() => document.querySelector('#receipt-credit-total')?.textContent.includes('1.07'));
   await page.getByRole('button',{name:'Test card payment (UAT)'}).click();
   const dialog=page.locator('dialog[open]');
   await dialog.getByRole('button',{name:'Validate test order'}).click();
