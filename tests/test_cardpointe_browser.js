@@ -204,6 +204,29 @@ test('sandbox checkout returns the saved test order and preserves the checkout r
   assert.equal(calls[1].body.order.request_key,'sandbox-checkout-123');
 });
 
+test('sandbox checkout returns the saved test account payment', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-sandbox.js'});
+  await page.evaluate(()=>{
+    window.POSCardPointeTokenizer={mount:(_node,_site,done)=>{window.completeToken=done;return ()=>{};}};
+    const api={get:async()=>({site:'example-uat',submit_enabled:true,ledger_enabled:true,account_enabled:true}),
+      post:async(url)=>url.endsWith('preflight')?{amount_cents:500}:
+        {status:'approved',collection_saved:true,collection:{ok:true,collection_id:7}}};
+    window.flow=POSCardPointeSandbox.checkout({request_key:'sandbox-account-123',method:'credit_card'},api,
+      {preflight:'/api/collections/accounts/5/cardpointe/preflight',submit:'/api/collections/accounts/5/cardpointe/uat-submit'});
+  });
+  assert.match(await page.locator('dialog > p').first().textContent(),/designated test accounts/);
+  await page.locator('[data-validate]').click();
+  await page.waitForFunction(()=>typeof window.completeToken==='function');
+  await page.evaluate(()=>window.completeToken({token:'9000000000000000',expiry:'1230'}));
+  await page.locator('[data-charge]').click();
+  await page.waitForFunction(()=>document.querySelector('dialog [role="status"]').textContent.includes('account payment approved'));
+  await page.locator('[data-close]').click();
+  const result=await page.evaluate(()=>window.flow);
+  assert.equal(result.collection_saved,true);
+  assert.equal(result.collection.collection_id,7);
+});
+
 test('retention cleanup requires a reviewed count and explicit confirmation', options, async t => {
   const page=await browserPage(t);
   const source=fs.readFileSync('app/static/app.js','utf8');
