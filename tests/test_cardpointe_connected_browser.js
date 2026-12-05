@@ -1,0 +1,32 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const {chromium} = require('playwright');
+
+test('register uses live hosted test card entry and the isolated POS payment endpoint', async t => {
+  const browser=await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM,args:['--no-sandbox']});
+  t.after(()=>browser.close());
+  const context=await browser.newContext({ignoreHTTPSErrors:true});
+  const session=fs.readFileSync(process.env.UAT_SESSION_FILE,'utf8').trim();
+  await context.addCookies([{name:'pos_session',value:session,domain:'127.0.0.1',path:'/',secure:true,httpOnly:true}]);
+  const page=await context.newPage();
+  await page.goto('https://127.0.0.1:18443/register');
+  await page.locator('#manual-name').fill('Synthetic flowers');
+  await page.locator('#manual-item [name=price]').fill('1.00');
+  await page.locator('#manual-item button[type=submit]').click();
+  await page.locator('#payment-method').selectOption('credit_card');
+  await page.getByRole('button',{name:'Test card payment (UAT)'}).click();
+  const dialog=page.locator('dialog[open]');
+  await dialog.getByRole('button',{name:'Validate test order'}).click();
+  const frame=dialog.frameLocator('iframe');
+  await frame.locator('#ccnumfield').fill('4111111111111111');
+  await frame.locator('#ccexpirymonth').selectOption('12');
+  await frame.locator('#ccexpiryyear').selectOption('2030');
+  await dialog.locator('h3').click();
+  await dialog.getByRole('button',{name:'Submit sandbox payment'}).waitFor({state:'visible'});
+  await page.waitForFunction(() => !document.querySelector('dialog[open] [data-charge]').disabled, null, {timeout:30000});
+  await dialog.getByRole('button',{name:'Submit sandbox payment'}).click();
+  await page.waitForFunction(() => document.querySelector('dialog[open] [role=status]')?.textContent.includes('Sandbox result: approved'), null, {timeout:30000});
+  const result=await dialog.locator('[role=status]').textContent();
+  assert.match(result,/No order saved/);
+});
