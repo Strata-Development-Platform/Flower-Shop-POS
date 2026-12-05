@@ -45,6 +45,35 @@ class RetailRegisterTest(unittest.TestCase):
         with self.main.get_db() as db:
             self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='ROSE'").fetchone()[0],1)
 
+    def test_integrated_card_sale_holds_and_posts_counted_stock_once(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        self.setup_register()
+        with self.main.get_rw() as db, db:
+            db.execute("INSERT INTO catalog(sku,name,price,stock_status,stock_quantity) VALUES('ROSE','Roses',10,'in-stock',3)")
+        cart=self.cart(items=[{'sku':'ROSE','name':'Roses','qty':'2','price':'10','discount':'0'}])
+        body=self.payload(cart,method='credit_card')
+        gateway=Mock(merchant_id='123',base='https://example.cardconnect.com/cardconnect/rest/')
+        gateway.authorize.side_effect=lambda **kwargs:{'merchid':'123','retref':'123456789012'}
+        gateway.inquire.side_effect=lambda ref:{'merchid':'123','retref':ref,'respstat':'A',
+            'orderid':gateway.authorize.call_args.kwargs['order_id'],
+            'amount':f"{gateway.authorize.call_args.kwargs['cents']/100:.2f}",'setlstat':'Queued for Capture'}
+        with patch.object(self.main,'production_payment_guard',return_value=None), \
+             patch.object(self.main,'cardpointe_production_enabled',return_value=True), \
+             patch.object(self.main,'production_gateway',return_value=gateway), \
+             patch.object(self.main.cardpointe_settings,'lock',return_value=nullcontext()):
+            payload={'checkout':body,'token':'9000000000000000','expiry':'1230'}
+            result=self.owner.post('/api/register/cardpointe/production/submit',json=payload)
+            self.assertEqual(result.status_code,200,result.text)
+            self.assertEqual(self.owner.post('/api/register/cardpointe/production/submit',json=payload).status_code,200)
+            insufficient={**body,'request_key':uuid4().hex}
+            rejected=self.owner.post('/api/register/cardpointe/production/submit',json={**payload,'checkout':insufficient})
+            self.assertEqual(rejected.status_code,409,rejected.text)
+        gateway.authorize.assert_called_once()
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='ROSE'").fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ('card:'+body['request_key'],)).fetchone()[0], 'consumed')
+
     def test_guest_cash_sale_change_and_idempotency_preserve_totals(self):
         self.setup_register()
         body=self.payload(cash_given='30')

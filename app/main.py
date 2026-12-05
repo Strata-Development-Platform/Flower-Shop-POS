@@ -2483,16 +2483,23 @@ async def production_order_submit(request,body,token,expiry,*,recovery_body=None
                 saved=recovery_body if kind=='register' else body
                 gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(u.id),
                     location=u.location,register=u.register,kind=kind,body=saved,created_at=stamp)
+                inventory_reservations.reserve_pos_checkout(db, body['request_key'], body.get('items', []))
             recovery=save_draft
             if request.query_params.get("terminal")=="1":
                 if token is not None or expiry is not None:
                     raise ValueError("Choose one payment entry method.")
                 with cardpointe_terminal_config.lock(CARDPOINTE_CONFIG,"production"):
                     terminal,hsn=assigned_production_terminal(u,gateway)
-                    return await gateway_production.complete_order(sys.modules[__name__],request,body,
+                    result = await gateway_production.complete_order(sys.modules[__name__],request,body,
                         gateway=gateway,actor=str(u.id),terminal=terminal,hsn=hsn,on_reserve=recovery,**options)
-            return await gateway_production.complete_order(sys.modules[__name__],request,body,
-                gateway=gateway,actor=str(u.id),token=token,expiry=expiry,on_reserve=recovery,**options)
+            else:
+                result = await gateway_production.complete_order(sys.modules[__name__],request,body,
+                    gateway=gateway,actor=str(u.id),token=token,expiry=expiry,on_reserve=recovery,**options)
+            if isinstance(result, Response) and isinstance(body.get('request_key'), str):
+                with closing(get_rw()) as db, db:
+                    db.execute('BEGIN IMMEDIATE')
+                    inventory_reservations.release_declined_payment(db, body['request_key'])
+            return result
     except (ValueError,OSError):
         return JSONResponse({"error":"Payment service busy or unavailable. Keep the original checkout reference."},409)
 

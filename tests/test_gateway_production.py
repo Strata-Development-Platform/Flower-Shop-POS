@@ -75,6 +75,33 @@ class ProductionTests(unittest.TestCase):
         self.assertEqual(self.pay()["status"],"declined")
         self.gateway.authorize.assert_not_called()
 
+    def test_counted_stock_is_held_atomically_before_gateway_send(self):
+        from app import inventory_reservations as inventory
+        self.db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT)")
+        self.db.execute("INSERT INTO catalog VALUES('ROSE',2,'in-stock')")
+        inventory.migrate(self.db)
+        self.db.commit()
+        self.gateway.authorize.side_effect=GatewayUncertain("network")
+        row=self.pay(on_reserve=lambda db,stamp: inventory.reserve_pos_checkout(db,self.preflight['checkout_key'],[{'sku':'ROSE','qty':'2'}]))
+        self.assertEqual(row['status'],'uncertain')
+        self.assertEqual(self.db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ('card:'+self.preflight['checkout_key'],)).fetchone()[0], 'reserved')
+        self.db.execute('BEGIN IMMEDIATE')
+        with self.assertRaisesRegex(ValueError,'Not enough'):
+            inventory.reserve(self.db,'other-order',{'ROSE':1})
+        self.db.rollback()
+        self.assertEqual(self.db.execute("SELECT stock_quantity FROM catalog WHERE sku='ROSE'").fetchone()[0],2)
+
+    def test_insufficient_stock_prevents_gateway_authorization(self):
+        from app import inventory_reservations as inventory
+        self.db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT)")
+        self.db.execute("INSERT INTO catalog VALUES('ROSE',1,'in-stock')")
+        inventory.migrate(self.db)
+        self.db.commit()
+        with self.assertRaisesRegex(ValueError,'Not enough'):
+            self.pay(on_reserve=lambda db,stamp: inventory.reserve_pos_checkout(db,self.preflight['checkout_key'],[{'sku':'ROSE','qty':'2'}]))
+        self.gateway.authorize.assert_not_called()
+        self.assertEqual(self.db.execute('SELECT count(*) FROM gateway_payment_attempts').fetchone()[0],0)
+
 
 class ProductionOrderTests(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_service_does_not_call_checkout(self):

@@ -140,3 +140,36 @@ def consume_pos_sale(db, entity_id):
         raise ValueError("This sale's stock reservation is already closed.")
     settle(db, key, 'consume')
     return list(requested)
+
+
+def reserve_pos_checkout(db, request_key, items):
+    """Hold counted catalog items inside the gateway-attempt transaction."""
+    from decimal import Decimal, InvalidOperation
+    requested = {}
+    for item in items:
+        sku = item.get('sku')
+        if not sku:
+            continue
+        if not isinstance(sku, str):
+            raise ValueError("Choose a valid catalog SKU.")
+        row = db.execute("SELECT stock_quantity FROM catalog WHERE sku=?", (sku,)).fetchone()
+        if not row or row[0] is None:
+            continue
+        try:
+            quantity = Decimal(str(item.get('qty', 1)))
+            if not quantity.is_finite() or quantity <= 0 or quantity != quantity.to_integral_value() or quantity > 10000000:
+                raise ValueError
+            count = int(quantity)
+        except (InvalidOperation, ValueError, TypeError):
+            raise ValueError("Counted catalog products require a whole-number quantity.") from None
+        requested[sku] = requested.get(sku, 0) + count
+    if requested:
+        if reserve(db, 'card:' + request_key, requested) != 'reserved':
+            raise ValueError("This checkout's stock hold is already closed.")
+
+
+def release_declined_payment(db, request_key):
+    attempt = db.execute("SELECT status FROM gateway_payment_attempts WHERE checkout_key=?", (request_key,)).fetchone()
+    hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ('card:' + request_key,)).fetchone()
+    if attempt and attempt[0] == 'declined' and hold and hold[0] == 'reserved':
+        settle(db, 'card:' + request_key, 'release')
