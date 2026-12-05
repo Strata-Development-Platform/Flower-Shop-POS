@@ -8,6 +8,32 @@ from app import cardpointe_settings
 
 
 class SandboxPosFlow(RetailRegisterTest):
+    def test_sales_staff_can_process_sandbox_checkout_without_admin_settings_access(self):
+        temp=self.enterContext(TemporaryDirectory())
+        base=Path(temp)/'config'
+        cardpointe_settings.save(base,'uat',{'site':'example-uat','merchant_id':'123','username':'user','password':'test'})
+        self.enterContext(patch.object(self.main,'CARDPOINTE_CONFIG',base))
+        self.enterContext(patch.object(self.main,'CARDPOINTE_SANDBOX_LEDGER_READY',True))
+        gateway=Mock(merchant_id='123',base='https://example-uat.cardconnect.com/cardconnect/rest/')
+        gateway.authorize.side_effect=lambda **kwargs:{'merchid':'123','retref':'123456789012'}
+        gateway.inquire.side_effect=lambda ref:{'merchid':'123','retref':ref,'respstat':'A',
+            'orderid':gateway.authorize.call_args.kwargs['order_id'],
+            'amount':f"{gateway.authorize.call_args.kwargs['cents']/100:.2f}",'setlstat':'Queued for Capture'}
+        self.enterContext(patch.object(self.main.cardpointe,'CardPointe',return_value=gateway))
+        worker,_,_=self.add_staff('sandbox-sales',[(1,'sales')])
+        self.setup_register(worker)
+        headers={'origin':'https://pos.example.test'}
+        self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'uat'},headers=headers).status_code,200)
+        self.assertEqual(worker.get('/api/settings/cardpointe').status_code,403)
+        context=worker.get('/api/settings/cardpointe/sandbox')
+        self.assertEqual(context.status_code,200,context.text)
+        self.assertTrue(context.json()['ledger_enabled'])
+        raw=self.payload(method='credit_card',client=worker)
+        result=worker.post('/api/register/cardpointe/uat-submit',json={'order':raw,'token':'9000000000000000','expiry':'1230'},headers=headers)
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertTrue(result.json()['order_saved'])
+        gateway.authorize.assert_called_once()
+
     def test_checkout_refund_remove_and_switch(self):
         temp=self.enterContext(TemporaryDirectory())
         base=Path(temp)/'config'
