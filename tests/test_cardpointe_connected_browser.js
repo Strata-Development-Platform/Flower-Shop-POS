@@ -10,6 +10,7 @@ test('register uses live hosted test card entry and the isolated POS payment end
   const session=fs.readFileSync(process.env.UAT_SESSION_FILE,'utf8').trim();
   await context.addCookies([{name:'pos_session',value:session,domain:'127.0.0.1',path:'/',secure:true,httpOnly:true}]);
   const page=await context.newPage();
+  await page.addInitScript(() => { window.uatEvents=[]; window.addEventListener('message',e=>{try{const d=JSON.parse(e.data); window.uatEvents.push({origin:e.origin, keys:Object.keys(d), expiry:d.expiry, messageLength:typeof d.message==='string'?d.message.length:null, errorCode:d.errorCode});}catch{}}); });
   await page.goto('https://127.0.0.1:18443/register');
   await page.locator('#manual-name').fill('Synthetic flowers');
   await page.locator('#manual-item [name=price]').fill('1.00');
@@ -24,9 +25,10 @@ test('register uses live hosted test card entry and the isolated POS payment end
   await frame.locator('#ccnumfield').fill('4111111111111111');
   await frame.locator('#ccexpirymonth').selectOption('12');
   await frame.locator('#ccexpiryyear').selectOption('2030');
-  await dialog.locator('h3').click();
+  await dialog.locator('[data-close]').focus();
   await dialog.getByRole('button',{name:'Submit sandbox payment'}).waitFor({state:'visible'});
-  await page.waitForFunction(() => !document.querySelector('dialog[open] [data-charge]').disabled, null, {timeout:30000});
+  try { await page.waitForFunction(() => !document.querySelector('dialog[open] [data-charge]').disabled, null, {timeout:30000}); }
+  catch(e) { console.log('Sanitized iframe events:',await page.evaluate(()=>window.uatEvents)); console.log('Dialog status:',await dialog.locator('[role=status]').textContent()); throw e; }
   await dialog.getByRole('button',{name:'Submit sandbox payment'}).click();
   await page.waitForFunction(() => document.querySelector('dialog[open] [role=status]')?.textContent.includes('Sandbox result: approved'), null, {timeout:30000});
   const result=await dialog.locator('[role=status]').textContent();
