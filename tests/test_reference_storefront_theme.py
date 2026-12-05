@@ -30,9 +30,14 @@ class ReferenceThemeTest(unittest.TestCase):
     def test_nested_collection_links_show_under_parent(self):
         data = sample()
         data["collections"].append({"name": "Roses", "slug": "roses", "description": "", "parent": "Birthday"})
-        html, _ = storefront_pages.render(data, "/collections/birthday/", design="garden")
-        self.assertIn('href="../roses/"', html)
-        self.assertIn('Roses', html)
+        theme_root = Path(__file__).resolve().parents[1] / "themes"
+        with patch.dict("os.environ", {"POS_STOREFRONT_THEME_DIR": str(theme_root)}):
+            for design in ("garden", "reference-botanical"):
+                with self.subTest(design=design):
+                    html, _ = storefront_pages.render(data, "/collections/birthday/", design=design)
+                    self.assertIn('href="../roses/"', html)
+                    self.assertIn('Roses', html)
+                    self.assertIn(f'data-storefront-design="{design}"', html)
 
     def test_checkout_rejects_an_extra_script(self):
         root = Path(__file__).resolve().parents[1]
