@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 from types import SimpleNamespace
-from app import cardpointe_test_accounts as accounts, customer_accounts, store_credit
+from app import cardpointe_test_accounts as accounts, customer_accounts, customer_updates, store_credit
 
 
 class DedicatedSandboxAccountTests(unittest.TestCase):
@@ -27,6 +27,28 @@ class DedicatedSandboxAccountTests(unittest.TestCase):
         self.assertTrue(result['name'].startswith('SANDBOX TEST - '))
         with self.assertRaises(ValueError):
             customer_accounts.merge(self.db,1,result['customer_id'])
+
+    def test_profile_edits_keep_the_warning_and_cannot_designate_real_customers(self):
+        self.db.row_factory = sqlite3.Row
+        self.db.execute('CREATE TABLE customer_contact_versions(customer_id,profile,created_at)')
+        self.db.execute('BEGIN IMMEDIATE')
+        cid = accounts.create(self.pos, self.db, 'Flowers', 1)['customer_id']
+
+        def rename(customer_id, name):
+            revision = customer_updates.metadata(self.db, customer_id)['record_revision']
+            customer_updates.apply(self.pos, self.db, customer_id,
+                                   {'expected_revision': revision, 'fields': {'name': name}})
+
+        for name in ('Ordinary customer', 'SANDBOX TEST - '):
+            with self.assertRaisesRegex(ValueError, 'Keep the SANDBOX TEST'):
+                rename(cid, name)
+        self.assertEqual(self.db.execute('SELECT name FROM customers WHERE customer_id=?', (cid,)).fetchone()[0],
+                         'SANDBOX TEST - Flowers')
+        rename(cid, 'SANDBOX TEST - Register')
+        rename(1, 'Updated customer')
+        rename(1, 'SANDBOX TEST - Lookalike')
+        self.assertFalse(accounts.is_test_account(self.db, 1))
+        self.assertTrue(accounts.is_test_account(self.db, cid))
 
     def test_only_explicitly_recorded_test_orders_can_be_paid(self):
         self.db.execute('BEGIN IMMEDIATE')

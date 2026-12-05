@@ -46,6 +46,12 @@ def apply(pos, con, cid, update):
         from . import customer_accounts
     else:
         import customer_accounts
+    if 'name' in fields:
+        if __package__:
+            from . import cardpointe_test_accounts
+        else:
+            import cardpointe_test_accounts
+        cardpointe_test_accounts.validate_rename(con, cid, fields['name'])
     order_rows = list(con.execute('SELECT * FROM orders')) if 'email' in fields else None
     before = customer_accounts.Accounts(con, order_rows=order_rows).order_accounts if order_rows is not None else None
     remember(pos, con, cid, old)

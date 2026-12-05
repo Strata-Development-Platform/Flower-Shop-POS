@@ -1,6 +1,9 @@
 """Dedicated synthetic customer accounts for sandbox house-account testing."""
 import re
 
+PREFIX = 'SANDBOX TEST - '
+LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}')
+
 SCHEMA = """CREATE TABLE IF NOT EXISTS cardpointe_test_accounts (
     customer_id INTEGER PRIMARY KEY REFERENCES customers(customer_id),
     created_by INTEGER NOT NULL REFERENCES staff_accounts(id),
@@ -30,18 +33,27 @@ def is_test_account(db, customer_id):
     return True
 
 
+def validate_rename(db, customer_id, name):
+    """Keep the visible warning on marked accounts, including older database upgrades."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cardpointe_test_accounts'").fetchone():
+        return
+    if db.execute('SELECT 1 FROM cardpointe_test_accounts WHERE customer_id=?', (customer_id,)).fetchone():
+        if not name.startswith(PREFIX) or not LABEL.fullmatch(name[len(PREFIX):]):
+            raise ValueError('Keep the SANDBOX TEST - prefix followed by a short test account name.')
+
+
 def create(pos, db, label, actor_id):
     """Create and mark a new synthetic customer in one caller-owned transaction."""
     if not db.in_transaction:
         raise ValueError('Test account creation requires a write transaction.')
-    if not isinstance(label,str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9 ._-]{0,59}',label.strip()):
+    if not isinstance(label,str) or not LABEL.fullmatch(label.strip()):
         raise ValueError('Enter a short test-account name using letters and numbers.')
     if type(actor_id) is not int or actor_id<=0:
         raise ValueError('An administrator is required.')
-    customer_id=pos.create_customer_record(db,{'name':'SANDBOX TEST - '+label.strip()})
+    customer_id=pos.create_customer_record(db,{'name':PREFIX+label.strip()})
     db.execute('INSERT INTO cardpointe_test_accounts VALUES(?,?,?)',(customer_id,actor_id,pos.now_iso()))
     pos.audit(db,'cardpointe_test_accounts',customer_id,'create',None,'sandbox test account')
-    return {'customer_id':customer_id,'name':'SANDBOX TEST - '+label.strip()}
+    return {'customer_id':customer_id,'name':PREFIX+label.strip()}
 
 
 def record_order(db, customer_id, entity_id):
