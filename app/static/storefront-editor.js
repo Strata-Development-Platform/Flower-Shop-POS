@@ -148,6 +148,26 @@ async function bindStorefrontSettings(panel) {
       ${name ? field(`${root}.photo_alt`, "Describe the photo for visitors who cannot see it") : ""}`;
   }
 
+  function productCard(row, item) {
+    const title = row.title || item?.name || row.catalogName || row.sku || "Product";
+    const price = item?.price == null ? "Price not set" :
+      new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(item.price / 100);
+    const selected = row.category_ids || legacyCategoryIds(row);
+    const categories = selected.map(id => draft.collections.find(category => category.id === id)?.name).filter(Boolean);
+    const categoryText = categories.join(", ") || row.collection || "No category selected";
+    const status = row.listed === false ? "Hidden from website" : "Shown on website";
+    const availability = {available:"Available", "sold-out":"Sold out", call:"Call for availability"}[row.availability] || "Call for availability";
+    const photo = row.photo ? `<img class="website-product-card-photo" src="${endpoint}/photos/${encodeURIComponent(row.photo)}" alt="">` :
+      '<span class="website-product-card-placeholder">No photo</span>';
+    return `<span class="website-product-card">${photo}<span class="website-product-card-info">
+      <strong>${esc(title)}</strong><span>${esc(price)}${row.sku ? ` · ${esc(row.sku)}` : ""}</span>
+      <span>${esc(status)} · ${esc(availability)}${row.featured ? " · Front page" : ""}</span>
+      <span>Categories: ${esc(categoryText)}</span>
+      ${row.description ? `<span class="website-product-card-description">${esc(row.description)}</span>` : '<span>No description</span>'}
+      ${row.sizes?.length ? `<span>${row.sizes.length} size option${row.sizes.length === 1 ? "" : "s"}</span>` : ""}
+    </span></span>`;
+  }
+
   function rowList(path, kind, render, empty) {
     const values = get(path) || [];
     return `${!values.length && empty ? `<p class="sub">${empty}</p>` : ""}${values.map((row, i) => {
@@ -155,8 +175,8 @@ async function bindStorefrontSettings(panel) {
       const title = row.title || row.name || (kind === "products" ? model.catalog[i]?.name || row.sku : row.old) || `${titles[kind]} ${i + 1}`;
       if (kind === "sizes") return `<div class="bar">${field(`${key}.name`, "Size name")}${field(`${key}.price`, "Price", {type:"number"})}
         <button type="button" class="secondary" data-web-delete="${key}">Remove size</button></div>`;
-      return `<details class="website-item"${values.length === 1 ? " open" : ""} data-website-item="${esc(key)}">
-        <summary>${esc(title)}${kind === "products" && row.listed === false ? " · Hidden" : ""}</summary>
+      return `<details class="website-item${kind === "products" ? " website-product-item" : ""}"${values.length === 1 ? " open" : ""} data-website-item="${esc(key)}">
+        <summary>${kind === "products" ? productCard(row, model.catalog[i]) : esc(title)}</summary>
         ${render(key, row, i)}
         <button type="button" class="secondary" data-web-delete="${key}">Remove ${titles[kind].toLowerCase()} from website</button></details>`;
     }).join("")}${kind === "products" ? "" : `<button type="button" class="secondary" data-web-add="${path}">Add ${titles[kind].toLowerCase()}</button>`}`;
@@ -418,6 +438,7 @@ async function bindStorefrontSettings(panel) {
           const product = data.rows[Number(button.dataset.catalogChoice)];
           draft.products.push({sku:product.sku || "", fn_id:product.fn_id || "", catalogName:product.name,
             listed:true, featured:false, availability:"call", sizes:[]});
+          model.catalog.push({name:product.name, sku:product.sku || "", price:product.price == null ? null : Math.round(Number(product.price) * 100)});
           changed();
           draw(`products.${draft.products.length - 1}`);
         };
@@ -489,6 +510,12 @@ async function bindStorefrontSettings(panel) {
     if (path.endsWith('.parent_id')) {
       const row = get(path.slice(0, -10));
       row.parent = draft.collections.find(c => c.id === row.parent_id)?.name || '';
+    }
+    const productMatch = /^products\.(\d+)\./.exec(path);
+    if (productMatch) {
+      const index = Number(productMatch[1]);
+      const summary = fields.querySelector(`[data-website-item="products.${index}"] > summary`);
+      if (summary) summary.innerHTML = productCard(draft.products[index], model.catalog[index]);
     }
     changed();
   };
