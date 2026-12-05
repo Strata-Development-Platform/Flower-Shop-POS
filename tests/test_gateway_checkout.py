@@ -89,6 +89,22 @@ class CheckoutLinkTests(unittest.TestCase):
         self.db.commit()
         self.assertEqual(gateway_attempts.get(self.db,self.key)['ledger_key'],'payments:1')
 
+    def test_order_removal_requires_posted_sandbox_refund_evidence(self):
+        self.db.execute("UPDATE gateway_payment_attempts SET environment='uat' WHERE id=?", (self.key,))
+        self.db.commit()
+        self.insert()
+        gateway_checkout.bind_payment(self.db,self.key,environment='uat',**self.args)
+        self.db.executescript('''CREATE TABLE gateway_refund_intents(attempt_id TEXT,payment_id INTEGER,status TEXT,amount_cents INTEGER,refund_id INTEGER);
+            CREATE TABLE checkout_refunds(id INTEGER,payment_id INTEGER,cents INTEGER);''')
+        self.assertFalse(gateway_checkout.sandbox_order_fully_refunded(self.db,7))
+        self.db.execute('INSERT INTO checkout_refunds VALUES(1,1,12500)')
+        self.db.execute("INSERT INTO gateway_refund_intents VALUES(?,1,'verified',12500,1)",(self.key,))
+        self.assertFalse(gateway_checkout.sandbox_order_fully_refunded(self.db,7))
+        self.db.execute("UPDATE gateway_refund_intents SET status='posted'")
+        self.assertTrue(gateway_checkout.sandbox_order_fully_refunded(self.db,7))
+        self.db.execute("UPDATE gateway_payment_attempts SET environment='production' WHERE id=?",(self.key,))
+        self.assertFalse(gateway_checkout.sandbox_order_fully_refunded(self.db,7))
+
 
 class CollectionLinkTests(unittest.TestCase):
     def setUp(self):
