@@ -1231,6 +1231,7 @@ async def save_catalog_product(request, product_row=None):
             product["fn_id"] = old["fn_id"]
             con.execute("UPDATE catalog SET sku=?,name=?,price=?,cost=?,category=? WHERE rowid=?",
                         (*values, product_row))
+            storefront.catalog_changed(con, old, product)
         audit(con, "catalog", product["sku"], "product", jdump(dict(old)) if old else None, jdump(product))
     return {"ok": True, "product": product}
 
@@ -1262,6 +1263,7 @@ async def delete_catalog_products(request: Request):
                 return JSONResponse({"error": "A selected product changed or was deleted. Reload the catalog and select again."}, 409)
             products.append(dict(row))
         con.executemany("DELETE FROM catalog WHERE rowid=?", ((product["id"],) for product in products))
+        storefront.catalog_removed(con, products)
         for product in products:
             audit(con, "catalog", product["sku"], "delete", jdump(product), None)
     return {"ok": True, "deleted": len(products)}

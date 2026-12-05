@@ -92,6 +92,36 @@ class StorefrontTest(unittest.TestCase):
             self.api("PUT", body={"revision": 3, "draft": draft})
             self.api("POST", "/publish", {"revision": 4}, status=400)
 
+    def test_catalog_edits_update_published_prices_without_publishing_draft(self):
+        self.insert_products()
+        draft = {"shop": {"name": "Sample shop", "phone": "555-0100", "website_url": "https://example.test"},
+                 "products": [{"sku": "VASE", "fn_id": "public-internal-reference", "availability": "available"}]}
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            self.api("PUT", body={"revision": 0, "draft": draft})
+            self.api("POST", "/publish", {"revision": 1})
+            self.api("POST", "/activation", {"revision": 2, "enabled": True})
+            draft["shop"]["name"] = "Unpublished draft name"
+            self.api("PUT", body={"revision": 3, "draft": draft})
+            with closing(self.main.get_db()) as db:
+                product_id = db.execute("SELECT rowid FROM catalog WHERE sku='VASE'").fetchone()[0]
+            result = self.admin.put(f"/api/catalog/products/{product_id}", json={"sku": "NEW-VASE", "name": "New vase", "price": "65.00", "category": "Signature", "original_sku": "VASE", "original_fn_id": "public-internal-reference"})
+            self.assertEqual(result.status_code, 200, result.text)
+            page = self.guest.get("/products/garden-vase/").text
+            self.assertIn("$65.00", page)
+            self.assertIn("New vase", page)
+            self.assertNotIn("Unpublished draft name", page)
+            state = self.api("GET").json()
+            self.assertEqual(state["draft"]["products"][0]["sku"], "NEW-VASE")
+            self.assertEqual(state["draft"]["shop"]["name"], "Unpublished draft name")
+            from app import storefront_orders
+            with self.assertRaises(storefront_orders.CheckoutConflict):
+                storefront_orders.catalog_lines([("garden-vase", -1, "", 1, 5525)], self.guest.get("/storefront.json").json())
+            deleted = self.admin.post("/api/catalog/delete", json={"products": [{"id": product_id, "sku": "NEW-VASE", "fn_id": "public-internal-reference"}]})
+            self.assertEqual(deleted.status_code, 200, deleted.text)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
+            with self.assertRaises(storefront_orders.CheckoutConflict):
+                storefront_orders.catalog_lines([("garden-vase", -1, "", 1, 6500)], self.guest.get("/storefront.json").json())
+
     def test_publish_snapshot_keeps_draft_and_internal_catalog_private(self):
         self.insert_products()
         sales, _, _ = self.fixture.add_staff("website-sales", [(1, "sales")])

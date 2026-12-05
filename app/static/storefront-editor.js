@@ -130,7 +130,7 @@ async function bindStorefrontSettings(panel) {
 
   function showCatalog() {
     return `<h4>Products</h4>
-      <p class="sub">Product names and base prices come from the POS catalog. Edit the POS product to change its base price, then publish again.</p>
+      <p class="sub">Linked product names and base prices update when you edit the POS catalog. Website-specific names, photos, descriptions, sizes and other changes still need publishing.</p>
       <form class="bar" data-web-search><label>Find a POS product <input type="search" value="${esc(search)}"></label>
         <button type="submit" class="secondary">Search catalog</button></form><div data-web-results></div>
       <datalist id="website-collection-names">${draft.collections.map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>

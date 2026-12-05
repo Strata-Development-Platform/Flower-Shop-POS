@@ -259,6 +259,55 @@ def serialized(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def catalog_changed(db, old, product):
+    """Synchronize explicitly linked products without publishing website draft edits."""
+    row = db.execute("SELECT revision,draft,published FROM storefront WHERE id=1").fetchone()
+    if not row or not old["sku"]:
+        return
+    previous, current = old["sku"], product["sku"]
+    draft = json.loads(row["draft"])
+    changed = False
+    for item in draft.get("products", []):
+        if item.get("sku") == previous and item.get("fn_id", "") == (old["fn_id"] or ""):
+            item["sku"] = current
+            changed = True
+    if previous != current:
+        for item in [*draft.get("products", []), *draft.get("addon_groups", [])]:
+            skus = item.get("addon_skus", "").splitlines()
+            updated = [current if sku.casefold() == previous.casefold() else sku for sku in skus]
+            if updated != skus:
+                item["addon_skus"] = "\n".join(updated)
+                changed = True
+    published = json.loads(row["published"]) if row["published"] else None
+    if published:
+        for item in published.get("products", []):
+            if item.get("sku") != previous:
+                continue
+            item["sku"] = current
+            item["price_cents"] = financials.cents(product["price"])
+            if item.get("title") == old["name"]:
+                item["title"] = product["name"]
+            changed = True
+    if changed:
+        db.execute("UPDATE storefront SET revision=revision+1,draft=?,published=? WHERE id=1",
+                   (serialized(draft), serialized(published) if published else None))
+
+
+def catalog_removed(db, products):
+    row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
+    if not row or not row["published"]:
+        return
+    published = json.loads(row["published"])
+    removed = {product["sku"] for product in products if product["sku"]}
+    changed = False
+    for item in published.get("products", []):
+        if item.get("sku") in removed and item.get("availability") != "sold-out":
+            item["availability"] = "sold-out"
+            changed = True
+    if changed:
+        db.execute("UPDATE storefront SET revision=revision+1,published=? WHERE id=1", (serialized(published),))
+
+
 def state(db, pos):
     row = db.execute("SELECT * FROM storefront WHERE id=1").fetchone()
     if row:
