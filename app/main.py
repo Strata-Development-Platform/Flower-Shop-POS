@@ -2855,7 +2855,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
         gateway_context = None
         if not gateway_preflight and approved_gateway_attempt is None:
             try:
-                if cardpointe_sandbox_cleanup.mode(con)=='uat' and payment_types.checkout_method(con,body,required=True)=='credit_card':
+                if cardpointe_sandbox_cleanup.mode(con)=='uat' and payment_types.checkout_method(con,body)=='credit_card':
                     return JSONResponse({'error':'Sandbox mode requires a verified sandbox card payment. Use the test card payment action.'},409)
             except (ValueError,sqlite3.Error):
                 return JSONResponse({'error':'Card payment environment is unavailable.'},409)
