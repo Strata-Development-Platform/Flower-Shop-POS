@@ -29,11 +29,22 @@ case.setUp()
 case.setup_register()
 base = Path(case.main.DB).parent
 case.enterContext(patch.object(case.main, "CARDPOINTE_CONFIG", base / "cardpointe"))
-case.enterContext(patch.object(case.main.cardpointe, "CardPointe", SimulatedGateway))
+live_credentials = os.environ.get("UAT_CREDENTIAL_FILE")
+if live_credentials:
+    import json
+    credentials = json.loads(Path(live_credentials).read_text())
+    original_reserve = case.main.gateway_attempts.reserve_uat
+    def tracked_reserve(*args, **kwargs):
+        row = original_reserve(*args, **kwargs)
+        print("UAT attempt reference:", row["id"], flush=True)
+        return row
+    case.enterContext(patch.object(case.main.gateway_attempts, "reserve_uat", tracked_reserve))
+else:
+    credentials = {"site":"fts-uat", "merchant_id":"123456789012", "username":"fixture", "password":"fixture"}
+    case.enterContext(patch.object(case.main.cardpointe, "CardPointe", SimulatedGateway))
 os.environ["POS_CARDPOINTE_UAT_PREVIEW"] = "1"
 os.environ["POS_CARDPOINTE_UAT_SUBMIT"] = "1"
-cardpointe_settings.save(case.main.CARDPOINTE_CONFIG, "uat",
-    {"site":"fts-uat", "merchant_id":"123456789012", "username":"fixture", "password":"fixture"})
+cardpointe_settings.save(case.main.CARDPOINTE_CONFIG, "uat", credentials)
 session = case.owner.cookies.get(case.main.COOKIE)
 session_file = Path(os.environ["UAT_SESSION_FILE"])
 session_file.write_text(session, encoding="utf-8")
