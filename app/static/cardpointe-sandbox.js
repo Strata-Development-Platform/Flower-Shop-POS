@@ -105,7 +105,7 @@
     function openTest(site, suppliedOrder, routes = {}) {
       const dialog = document.createElement("dialog");
       dialog.innerHTML = '<h3>CardPointe sandbox payment</h3><p>Use only a synthetic test order and Fiserv test card. This does not save an order.</p><label>Validated test checkout JSON<textarea rows="8" autocomplete="off"></textarea></label><label><input type="checkbox" data-uat-cvv> Include CVV in Fiserv test card entry</label><div class="bar"><button type="button" data-validate>Validate test order</button><button type="button" data-close>Close</button></div><p role="status"></p><div data-frame></div><button type="button" data-charge disabled>Submit sandbox payment</button>';
-      if (api.ledgerEnabled || config?.ledger_enabled) dialog.querySelector('p').textContent = 'Test cards only. A successful payment saves a test order that must be refunded and removed before production.';
+      if (api.ledgerEnabled || config?.ledger_enabled) dialog.querySelector('p').textContent = routes.submit?.startsWith('/api/collections/') ? 'Test cards and designated test accounts only. Refund the test payment and remove its test order before production.' : 'Test cards only. A successful payment saves a test order that must be refunded and removed before production.';
       document.body.append(dialog);
       const msg = dialog.querySelector('[role="status"]'), input = dialog.querySelector("textarea"), validate = dialog.querySelector("[data-validate]"), charge = dialog.querySelector("[data-charge]");
       const cvv = dialog.querySelector("[data-uat-cvv]");
@@ -133,8 +133,8 @@
           destroy = root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"), site, data => {
             if(!busy && !terminal.dataset.used){token = data; charge.disabled = false;}
           }, () => { msg.textContent = "Test card could not be tokenized."; }, {uatCvv:cvv.checked});
-        } catch (_) {
-          msg.textContent = "Could not validate the test checkout or open secure card entry.";
+        } catch (error) {
+          msg.textContent = error?.message || "Could not validate the test checkout or open secure card entry.";
           input.readOnly = Boolean(suppliedOrder); validate.disabled = false; cvv.disabled = false;
         } finally { busy = false; }
       };
@@ -145,7 +145,7 @@
         try {
           const result = await api.post(routes.submit || "/api/orders/cardpointe/uat-submit", {order, token:data.token, expiry:data.expiry});
           outcome = result;
-          msg.textContent = result.order_saved ? "Sandbox payment approved; test order " + result.order.increment_id + " saved. Refund and remove it before production." : "Sandbox result: " + result.status + " · " + result.id + ". No order saved.";
+          msg.textContent = result.collection_saved ? 'Sandbox account payment approved and recorded. Refund it and remove the test order before production.' : result.order_saved ? "Sandbox payment approved; test order " + result.order.increment_id + " saved. Refund and remove it before production." : "Sandbox result: " + result.status + " · " + result.id + ". No order saved.";
         } catch (_) {
           msg.textContent = "Submission outcome unknown. Do not resubmit. Review attempts using checkout reference " + order.request_key;
         } finally {

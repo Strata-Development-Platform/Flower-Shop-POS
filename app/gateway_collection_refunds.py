@@ -8,11 +8,11 @@ import json
 import hashlib
 import hmac
 if __package__:
-    from . import gateway_attempts as attempts, gateway_refunds as refunds, gateway_reversals as reversals, order_refunds
+    from . import gateway_attempts as attempts, gateway_refunds as refunds, gateway_reversals as reversals, order_refunds, cardpointe_test_accounts
     from .cardpointe import GatewayUncertain
     from .cardpointe_execution import reference
 else:
-    import gateway_attempts as attempts, gateway_refunds as refunds, gateway_reversals as reversals, order_refunds
+    import gateway_attempts as attempts, gateway_refunds as refunds, gateway_reversals as reversals, order_refunds, cardpointe_test_accounts
     from cardpointe import GatewayUncertain
     from cardpointe_execution import reference
 
@@ -45,15 +45,22 @@ def get(db,key):
     row=cur.fetchone()
     return dict(zip((c[0] for c in cur.description),row)) if row else None
 
-def original(db,gateway,collection_id):
+def original(db,gateway,collection_id,*,environment='production'):
     row=db.execute("""SELECT g.id FROM invoice_collections c JOIN gateway_payment_attempts g
         ON g.ledger_key='account:' || c.account_request_key
-        WHERE c.id=? AND g.provider='cardpointe' AND g.environment='production'
-        AND g.status='posted' AND g.merchant=? AND c.method='credit_card'""",(collection_id,gateway.merchant_id)).fetchone()
+        WHERE c.id=? AND g.provider='cardpointe' AND g.environment=?
+        AND g.status='posted' AND g.merchant=? AND c.method='credit_card'""",(collection_id,environment,gateway.merchant_id)).fetchone()
     if not row:
-        raise ValueError("Collection is not linked to this production merchant.")
-    if not re.fullmatch(r"https://[A-Za-z0-9-]+\.cardconnect\.com/cardconnect/rest/",gateway.base) or gateway.base.split(".cardconnect.com/",1)[0].lower().endswith("-uat"):
-        raise ValueError("Production gateway required.")
+        raise ValueError("Collection is not linked to this gateway merchant and environment.")
+    if (environment not in ('uat','production') or not re.fullmatch(r"https://[A-Za-z0-9-]+\.cardconnect\.com/cardconnect/rest/",gateway.base)
+            or gateway.base.split(".cardconnect.com/",1)[0].lower().endswith("-uat") != (environment=='uat')):
+        raise ValueError("Gateway endpoint and payment environment must match.")
+    if environment=='uat':
+        test=db.execute('''SELECT o.customer_id,o.entity_id FROM invoice_collections c
+            JOIN orders o ON o.entity_id=c.entity_id WHERE c.id=?''',(collection_id,)).fetchone()
+        if not test:
+            raise ValueError('Sandbox test invoice unavailable.')
+        cardpointe_test_accounts.validate_allocations(db,test[0],[{'entity_id':test[1]}])
     return attempts.get(db,row[0])
 
 def allocation(db,user,eid,collection_id,principal):
@@ -230,11 +237,11 @@ def post_batch(pos,db,key,user):
         db.execute("UPDATE gateway_collection_void_batches SET status='posted',updated_at=? WHERE id=?",(attempts.now(),intent['id']))
         return batch_get(db,key)
 
-def reserve(db,gateway,user,*,key,eid,collection_id,principal,expected,reason):
+def reserve(db,gateway,user,*,key,eid,collection_id,principal,expected,reason,environment='production'):
     order_refunds.validate_request(key,collection_id,principal,reason)
     if not user.admin or type(expected) is not int:
         raise ValueError("Administrator approval and reviewed total required.")
-    row=original(db,gateway,collection_id)
+    row=original(db,gateway,collection_id,environment=environment)
     identity=(row["id"],collection_id,eid,user.id,user.location,user.register,principal,expected,reason.strip())
     def existing():
         prior=get(db,key)
@@ -279,11 +286,11 @@ def outcome(db,intent,status,ref=None):
             (status,ref,attempts.now(),intent["id"]))
         return get(db,intent["request_key"])
 
-def send(db,gateway,user,**request):
-    intent,claimed=reserve(db,gateway,user,**request)
+def send(db,gateway,user,*,environment='production',**request):
+    intent,claimed=reserve(db,gateway,user,environment=environment,**request)
     if not claimed:
         return intent
-    row=original(db,gateway,intent["collection_id"])
+    row=original(db,gateway,intent["collection_id"],environment=environment)
     ref=None
     try:
         if intent["kind"]=="void":
@@ -299,7 +306,7 @@ def send(db,gateway,user,**request):
     except GatewayUncertain:
         return outcome(db,intent,"uncertain",ref)
 
-def reconcile(db,gateway,key,user):
+def reconcile(db,gateway,key,user,*,environment='production'):
     intent=get(db,key)
     if not intent or not user.admin or (intent["actor"],intent["location_id"],intent["register_id"])!=(user.id,user.location,user.register):
         raise ValueError("Refund belongs to another operator or register.")
@@ -307,16 +314,17 @@ def reconcile(db,gateway,key,user):
         intent=outcome(db,intent,"uncertain")
     if intent["status"] not in ("uncertain","review"):
         return intent
-    row=original(db,gateway,intent["collection_id"])
+    row=original(db,gateway,intent["collection_id"],environment=environment)
     try:
         ref=reversals.verify(gateway,row,intent)
     except GatewayUncertain:
         return intent
     return outcome(db,intent,"verified",ref) if ref else intent
 
-def post(pos,db,key,user):
-    if not getattr(pos,"cardpointe_production_enabled",lambda:False)():
-        raise ValueError("Production refunds are disabled.")
+def post(pos,db,key,user,*,environment='production'):
+    if environment not in ('uat','production') or not getattr(pos,
+            'cardpointe_sandbox_account_enabled' if environment=='uat' else 'cardpointe_production_enabled',lambda:False)():
+        raise ValueError('Refunds for this environment are disabled.')
     with attempts.transaction(db):
         intent=get(db,key)
         if not intent or not user.admin or (intent["actor"],intent["location_id"],intent["register_id"])!=(user.id,user.location,user.register):
@@ -327,8 +335,13 @@ def post(pos,db,key,user):
             raise ValueError("Verified processor reversal required.")
         row=attempts.get(db,intent["attempt_id"])
         linked=db.execute("SELECT account_request_key FROM invoice_collections WHERE id=?",(intent["collection_id"],)).fetchone()
-        if not linked or (row["environment"],row["status"],row["ledger_key"])!=("production","posted","account:"+str(linked[0])):
+        if not linked or (row["environment"],row["status"],row["ledger_key"])!=(environment,"posted","account:"+str(linked[0])):
             raise ValueError("Original collection linkage changed.")
+        if environment=='uat':
+            test=db.execute('SELECT customer_id FROM orders WHERE entity_id=?',(intent['entity_id'],)).fetchone()
+            if not test:
+                raise ValueError('Sandbox test invoice unavailable.')
+            cardpointe_test_accounts.validate_allocations(db,test[0],[{'entity_id':intent['entity_id']}])
         fee,tax=allocation(db,user,intent["entity_id"],intent["collection_id"],intent["principal_cents"])
         if (fee,tax)!=(intent["fee_cents"],intent["tax_cents"]):
             raise ValueError("Native fee or tax allocation changed; reconcile before posting.")
@@ -342,3 +355,4 @@ def post(pos,db,key,user):
         db.execute("UPDATE gateway_collection_refund_intents SET status='posted',adjustment_id=?,updated_at=? WHERE id=?",
                    (adjustment,attempts.now(),intent["id"]))
         return get(db,key)
+

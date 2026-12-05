@@ -33,7 +33,7 @@ def switch(db, target):
     if current == target:
         return
     if current == 'uat' and blockers(db):
-        raise ValueError('Resolve sandbox payments, refund test sales and remove test orders before switching.')
+        raise ValueError('Resolve sandbox payments and test-account credit, refund test sales and remove test orders before switching.')
     if current == 'production':
         pending = db.execute("""SELECT 1 FROM gateway_payment_attempts WHERE provider='cardpointe'
             AND environment='production' AND status IN ('pending','sending','uncertain','review','approved') LIMIT 1""").fetchone()
@@ -51,12 +51,43 @@ def blockers(db):
         WHERE provider='cardpointe' AND environment='uat' AND status!='declined'
         ORDER BY created_at,id""").fetchall()
     problems = []
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cardpointe_test_account_orders'").fetchone():
+        for (eid,) in db.execute('''SELECT t.entity_id FROM cardpointe_test_account_orders t
+                LEFT JOIN refunded_order_removals r ON r.entity_id=t.entity_id WHERE r.entity_id IS NULL'''):
+            problems.append({'entity_id':eid,'reason':'remove_test_account_order'})
+    if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cardpointe_test_accounts'").fetchone()
+            and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_credit_entries'").fetchone()):
+        for (cid,) in db.execute('''SELECT t.customer_id FROM cardpointe_test_accounts t
+                JOIN store_credit_entries s ON s.customer_id=t.customer_id
+                GROUP BY t.customer_id HAVING COALESCE(SUM(s.cents),0)!=0'''):
+            problems.append({'customer_id':cid,'reason':'clear_test_account_credit'})
     for attempt_id, status, ledger_key, amount in rows:
         if status != 'posted':
             reversal = db.execute("SELECT status,amount_cents FROM gateway_reversals WHERE attempt_id=?", (attempt_id,)).fetchone()
             if status == 'approved' and reversal and tuple(reversal) == ('verified', amount):
                 continue
             problems.append({'attempt_id': attempt_id, 'reason': 'resolve_payment'})
+            continue
+        if isinstance(ledger_key,str) and ledger_key.startswith('account:'):
+            key=ledger_key[8:]
+            allocations=db.execute('''SELECT c.id,c.entity_id,c.cents,c.fee_cents,c.fee_tax_cents
+                FROM invoice_collections c JOIN cardpointe_test_account_orders t ON t.entity_id=c.entity_id
+                JOIN cardpointe_test_accounts a ON a.customer_id=t.customer_id
+                JOIN orders o ON o.entity_id=t.entity_id AND o.customer_id=t.customer_id
+                WHERE c.account_request_key=? AND c.method='credit_card' ''',(key,)).fetchall()
+            total=db.execute('''SELECT count(*),COALESCE(SUM(cents+fee_cents+fee_tax_cents),0)
+                FROM invoice_collections WHERE account_request_key=?''',(key,)).fetchone()
+            if len(allocations)!=1 or tuple(total)!=(1,amount):
+                problems.append({'attempt_id':attempt_id,'reason':'review_ledger'})
+                continue
+            pending=db.execute("SELECT 1 FROM gateway_collection_refund_intents WHERE attempt_id=? AND status!='posted' LIMIT 1",(attempt_id,)).fetchone()
+            refunded=db.execute('''SELECT COALESCE(SUM(g.amount_cents),0) FROM gateway_collection_refund_intents g
+                JOIN invoice_adjustments r ON r.id=g.adjustment_id AND r.collection_id=g.collection_id
+                AND r.entity_id=g.entity_id AND r.kind='refund' AND r.cents=g.principal_cents
+                AND r.fee_cents=g.fee_cents AND r.fee_tax_cents=g.tax_cents
+                WHERE g.attempt_id=? AND g.status='posted' ''',(attempt_id,)).fetchone()[0]
+            if pending or refunded!=amount:
+                problems.append({'attempt_id':attempt_id,'reason':'refund_payment'})
             continue
         if not isinstance(ledger_key, str) or not re.fullmatch(r'payments:[1-9][0-9]*', ledger_key):
             problems.append({'attempt_id': attempt_id, 'reason': 'review_ledger'})
