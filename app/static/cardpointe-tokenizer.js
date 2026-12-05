@@ -32,8 +32,8 @@
       let data;
       try { data = JSON.parse(event.data); } catch (_) { return; }
       if (!data || typeof data !== "object" || Array.isArray(data)) return;
-      const expiry = typeof data.expiry === "string" && /^(20[0-9]{2})(0[1-9]|1[0-2])$/.test(data.expiry)
-        ? data.expiry.slice(4, 6) + data.expiry.slice(2, 4) : data.expiry;
+      const hostedExpiry = typeof data.expiry === "string" && /^(20[0-9]{2})(0?[1-9]|1[0-2])$/.exec(data.expiry);
+      const expiry = hostedExpiry ? hostedExpiry[2].padStart(2, "0") + hostedExpiry[1].slice(2) : data.expiry;
       if (data.errorMessage || !/^9[0-9]{15}$/.test(data.message || "") ||
           typeof data.message !== "string" ||
           typeof expiry !== "string" || !/^(0[1-9]|1[0-2])[0-9]{2}$/.test(expiry)) {
