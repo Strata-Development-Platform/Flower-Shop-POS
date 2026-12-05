@@ -2140,10 +2140,22 @@ async def cardpointe_sandbox_context(request: Request):
         return JSONResponse({"error": "Configure an assigned UAT site first."}, 409)
     with closing(get_db()) as db:
         rows = [dict(row) for row in db.execute("""SELECT a.id,a.checkout_key,a.amount_cents,a.status,a.updated_at,
-                r.kind AS reversal_kind,r.status AS reversal_status
+                r.kind AS reversal_kind,r.status AS reversal_status,q.response AS checkout_response
             FROM gateway_payment_attempts a LEFT JOIN gateway_reversals r ON r.attempt_id=a.id
+            LEFT JOIN checkout_requests q ON q.request_key=a.checkout_key
             WHERE a.environment='uat' AND a.provider='cardpointe'
-            AND a.actor=? ORDER BY a.created_at DESC LIMIT 100""", (str(staff.CURRENT.get().id),))]
+            AND (?=1 OR a.actor=?) ORDER BY a.created_at DESC LIMIT 100""",
+            (int(staff.CURRENT.get().admin),str(staff.CURRENT.get().id)))]
+        for row in rows:
+            raw=row.pop('checkout_response',None)
+            if raw:
+                try:
+                    result=json.loads(raw)
+                    if isinstance(result,dict) and type(result.get('entity_id')) is int and isinstance(result.get('increment_id'),str):
+                        row['order_id']=result['entity_id']
+                        row['order_number']=result['increment_id']
+                except (ValueError,TypeError):
+                    pass
     terminal_enabled=False
     if os.environ.get("POS_CARDPOINTE_UAT_TERMINAL")=="1" and os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")=="1":
         try:
@@ -2157,11 +2169,11 @@ async def cardpointe_sandbox_context(request: Request):
                          "terminal_enabled":terminal_enabled and not cardpointe_sandbox_ledger_enabled(),"attempts": rows}, headers={"Cache-Control": "no-store"})
 
 
-def sandbox_inspect(attempt_id, actor):
+def sandbox_inspect(attempt_id, actor, *, administrator=False):
     try:
         with closing(get_db()) as db:
             row = gateway_attempts.get(db, attempt_id)
-        if row["actor"] != actor or row["environment"] != "uat":
+        if (row["actor"] != actor and not administrator) or row["environment"] != "uat":
             raise LookupError
         credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, "uat")
         if not credentials or not credentials["site"].lower().endswith("-uat"):
@@ -2183,14 +2195,14 @@ async def cardpointe_sandbox_inspect(request: Request, attempt_id: str):
         return denied
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
         return JSONResponse({"error": "Same-origin HTTPS request required."}, 403)
-    return await run_in_threadpool(sandbox_inspect, attempt_id, str(staff.CURRENT.get().id))
+    return await run_in_threadpool(sandbox_inspect, attempt_id, str(staff.CURRENT.get().id),administrator=True)
 
 
-def sandbox_receipt_preview(attempt_id,actor):
+def sandbox_receipt_preview(attempt_id,actor,*,administrator=False):
     try:
         with closing(get_db()) as db:
             row=gateway_attempts.get(db,attempt_id)
-        if row["actor"]!=actor or row["environment"]!="uat":
+        if (row["actor"]!=actor and not administrator) or row["environment"]!="uat":
             raise LookupError
         credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,"uat")
         if not credentials or not credentials["site"].lower().endswith("-uat"):
@@ -2211,22 +2223,22 @@ async def cardpointe_sandbox_receipt_preview(request: Request,attempt_id: str):
     if denied:=sandbox_admin(request): return denied
     if request.headers.get("origin")!=str(request.base_url).rstrip("/"):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
-    return await run_in_threadpool(sandbox_receipt_preview,attempt_id,str(staff.CURRENT.get().id))
+    return await run_in_threadpool(sandbox_receipt_preview,attempt_id,str(staff.CURRENT.get().id),administrator=True)
 
 
-def sandbox_reconcile(attempt_id, actor):
+def sandbox_reconcile(attempt_id, actor, *, administrator=False):
     try:
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
-            return _sandbox_reconcile(attempt_id,actor)
+            return _sandbox_reconcile(attempt_id,actor,administrator=administrator)
     except (ValueError,OSError):
         return JSONResponse({"error":"Gateway operation busy or unavailable. Review existing transaction evidence before retrying."},409)
 
 
-def _sandbox_reconcile(attempt_id, actor):
+def _sandbox_reconcile(attempt_id, actor, *, administrator=False):
     try:
         with closing(get_rw()) as db:
             row=gateway_attempts.get(db,attempt_id)
-            if row["actor"] != actor or row["environment"] != "uat":
+            if (row["actor"] != actor and not administrator) or row["environment"] != "uat":
                 raise LookupError
             credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,"uat")
             if not credentials or not credentials["site"].lower().endswith("-uat"):
@@ -2249,7 +2261,7 @@ async def cardpointe_sandbox_reconcile(request: Request, attempt_id: str):
         return denied
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
-    return await run_in_threadpool(sandbox_reconcile,attempt_id,str(staff.CURRENT.get().id))
+    return await run_in_threadpool(sandbox_reconcile,attempt_id,str(staff.CURRENT.get().id),administrator=True)
 
 
 def settlement_report(environment,batch_id):
@@ -2305,15 +2317,15 @@ async def cardpointe_funding_report(request: Request):
         payload["page"],payload["bank_cents"])
 
 
-def sandbox_reverse(attempt_id,actor,operation):
+def sandbox_reverse(attempt_id,actor,operation,*,administrator=False):
     try:
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
-            return _sandbox_reverse(attempt_id,actor,operation)
+            return _sandbox_reverse(attempt_id,actor,operation,administrator=administrator)
     except (ValueError,OSError):
         return JSONResponse({"error":"Gateway operation busy or unavailable. Review existing transaction evidence before retrying."},409)
 
 
-def _sandbox_reverse(attempt_id,actor,operation):
+def _sandbox_reverse(attempt_id,actor,operation,*,administrator=False):
     if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")!="1" and not cardpointe_sandbox_ledger_enabled():
         return JSONResponse({"error":"Sandbox reversal is disabled."},403)
     try:
@@ -2323,7 +2335,7 @@ def _sandbox_reverse(attempt_id,actor,operation):
         gateway=cardpointe.CardPointe(**credentials)
         with closing(get_rw()) as db:
             action=gateway_reversals.reverse if operation=="reverse" else gateway_reversals.reconcile
-            result=action(db,gateway,attempt_id,actor)
+            result=action(db,gateway,attempt_id,actor,administrator=administrator)
         return JSONResponse({"id":result["id"],"kind":result["kind"],"status":result["status"],
             "amount_cents":result["amount_cents"],"order_saved":False},headers={"Cache-Control":"no-store"})
     except (ValueError,LookupError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
@@ -2340,7 +2352,7 @@ async def cardpointe_sandbox_reversal(request: Request,attempt_id: str,operation
         return JSONResponse({"error":"Unknown reversal action."},400)
     if request.headers.get("origin")!=str(request.base_url).rstrip("/"):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
-    return await run_in_threadpool(sandbox_reverse,attempt_id,str(staff.CURRENT.get().id),operation)
+    return await run_in_threadpool(sandbox_reverse,attempt_id,str(staff.CURRENT.get().id),operation,administrator=True)
 
 
 def production_payment_guard(request,permission):
