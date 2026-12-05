@@ -1,0 +1,29 @@
+<a class="skip" href="#content">Skip to content</a>
+<header class="masthead">
+  <div class="mast">
+    <div class="places">
+      {% for location in locations[:2] %}<a href="{{ location.url }}">{{ location.city or location.name }}</a>{% endfor %}
+    </div>
+    <a class="identity" href="{{ urls.home }}">
+      {% if shop.logo_url %}<img src="{{ shop.logo_url }}" alt="{{ shop.name }}">{% else %}{{ shop.name }}{% endif %}
+    </a>
+    <div class="actions">
+      {% if shop.phone %}<a href="tel:{{ shop.phone|replace(' ', '')|replace('(', '')|replace(')', '') }}">{{ shop.phone }}</a>{% endif %}
+      {% if not preview %}<a class="bag" href="{{ urls.checkout }}">Cart</a>{% endif %}
+    </div>
+  </div>
+  {% macro links() %}
+    <a href="{{ urls.catalog }}">Shop flowers</a>
+    {% for group in (collections|rejectattr('parent_key')|list)[:4] %}<a href="{{ group.url }}">{{ group.name }}</a>{% endfor %}
+    {% for page in pages[:8] %}<a href="{{ page.url }}">{{ page.title }}</a>{% endfor %}
+    {% if shop.about %}<a href="{{ urls.about }}">Our story</a>{% endif %}
+    <a href="{{ urls.contact }}">Contact</a>
+  {% endmacro %}
+  <nav class="wide" aria-label="Main navigation">{{ links() }}<a href="{{ urls.delivery }}">Delivery</a></nav>
+  <details class="compact"><summary>Menu</summary><nav aria-label="Main navigation">{{ links() }}<a href="{{ urls.delivery }}">Delivery</a></nav></details>
+</header>
+<main id="content">{{ content }}</main>
+<footer>
+  <div><strong>{{ shop.name }}</strong>{% if shop.phone %}{{ shop.phone }}{% endif %}</div>
+  <nav aria-label="Shop information"><a href="{{ urls.contact }}">Locations &amp; hours</a><a href="{{ urls.delivery }}">Delivery areas</a>{{ footer_links }}</nav>
+</footer>

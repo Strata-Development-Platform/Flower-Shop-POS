@@ -25,9 +25,16 @@ Administrators review requests in **Settings → Website → Website orders**. C
 
 ## Hosting and design assignment
 
+### Assign Virginia Heritage
+
+1. Deploy the release containing `themes/virginia-heritage`. If the server uses a custom theme directory, install that package there as well.
+2. Sign in as a POS administrator on the intended shop. Open `/api/operator/website`, authenticate as the hosting operator, choose **Available** and **Virginia Heritage**, then save. Record the previous design first. On an already active website, saving a design changes the live appearance immediately.
+3. Under **Settings → Website**, add the logo, a landscape homepage photo, headline and short introduction. A missing logo falls back to the shop name. A missing homepage photo falls back to a featured product photo. The first four top-level collections get homepage tiles. Each uses the first available member photo, including a child collection if necessary. All collections remain accessible through the catalog.
+4. Check the featured order, locations, hours, custom pages and links in **Preview saved draft**. Verify the public address, redirects, delivery and checkout configuration before publishing and enabling the website. Staff continue at `/pos`. To revert the design, reassign the previous one on the operator page.
+
 ### Hidden operator page
 
-An authorized hosting operator who is also signed in as a POS administrator can open `/api/operator/website` over HTTPS. Enter the operator credentials to view the hosting controls, choose an installed design and whether hosting is available, then enter the credentials again to save. This page is not linked in the shop navigation. The six bundled designs are available without an external theme directory; a configured `POS_STOREFRONT_THEME_DIR` continues to select the host-managed theme directory instead. An unavailable or invalid theme is not offered.
+An authorized hosting operator who is also signed in as a POS administrator can open `/api/operator/website` over HTTPS. Enter the operator credentials to view the hosting controls, choose an installed design and whether hosting is available, then enter the credentials again to save. This page is not linked in the shop navigation. The bundled designs are available without an external theme directory; a configured `POS_STOREFRONT_THEME_DIR` continues to select the host-managed theme directory instead. An unavailable or invalid theme is not offered.
 
 Enabling hosting does not publish or activate the website. Save and preview the draft, publish it, and explicitly enable it in Settings > Website. Disabling hosting also clears the website activation so that re-enabling hosting cannot unexpectedly make it public. Shop content, the domain address and custom pages remain in the website editor. DNS, HTTPS certificates and reverse proxy configuration remain server-hosting tasks.
 

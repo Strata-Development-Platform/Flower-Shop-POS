@@ -136,6 +136,24 @@ def belongs_to_category(product, category):
         [product.get('collection', ''), *product.get('additional_collections', '').splitlines()]}
 
 
+def collection_covers(collections, products):
+    """Use the first photographed member, falling back to a descendant collection."""
+    parents = {row["category_key"]: row["parent_key"] for row in collections}
+    covers = {}
+    for product in products:
+        if product["photo_url"]:
+            for key in product["category_keys"]:
+                covers.setdefault(key, product["photo_url"])
+    # Seed direct matches first. Each parent is visited at most once, even in a cycle.
+    for key, photo in list(covers.items()):
+        parent = parents.get(key)
+        while parent and parent not in covers:
+            covers[parent] = photo
+            parent = parents.get(parent)
+    for row in collections:
+        row["cover_photo_url"] = covers.get(row["category_key"], "")
+
+
 def collection_tree(path, rows, parent=""):
     children = [row for row in rows if category_parent(row) == parent]
     if not children:
@@ -412,6 +430,8 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
             "product_action": storefront_themes.safe_fragment(shop_action(shop, item, preview, data["products"])) if section == "products" else "",
         }
         try:
+            if section == "home":
+                collection_covers(context["collections"], public_products)
             # Checkout stays a core component; themes can style it and change its surrounding layout.
             if section != "checkout":
                 custom = theme.render(section, context)

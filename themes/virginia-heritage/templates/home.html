@@ -1,0 +1,51 @@
+{% set photo = featured_products|selectattr('photo_url')|first|default(none) %}
+{% set roots = collections|rejectattr('parent_key')|list %}
+<section class="welcome{% if not shop.photo_url and not photo %} plain{% endif %}">
+  <div class="invitation">
+    {% if locations %}<p class="eyebrow">{% for location in locations[:2] %}{{ location.city or location.name }}{% if not loop.last %} &amp; {% endif %}{% endfor %}</p>{% endif %}
+    <h1>{{ shop.headline or shop.name }}</h1>
+    {% if shop.intro %}<p class="intro">{{ shop.intro }}</p>{% endif %}
+    <a class="button" href="{{ urls.catalog }}">Shop flowers <span aria-hidden="true">→</span></a>
+  </div>
+  {% if shop.photo_url %}<img src="{{ shop.photo_url }}" alt="{{ shop.photo_alt }}" fetchpriority="high">
+  {% elif photo %}<img src="{{ photo.photo_url }}" alt="{{ photo.photo_alt or photo.title }}" fetchpriority="high">{% endif %}
+</section>
+{% if roots %}
+<section class="collections" aria-label="Shop by collection">
+  {% for group in roots[:4] %}
+  <a href="{{ group.url }}">
+    {% if group.cover_photo_url|default("") %}<img src="{{ group.cover_photo_url }}" alt="">{% endif %}
+    <span>{{ group.name }} <span aria-hidden="true">→</span></span>
+  </a>
+  {% endfor %}
+</section>
+{% endif %}
+{% if featured_products %}
+<section class="selection">
+  <h2>Featured arrangements</h2>
+  <div class="arrangements">
+    {% for product in featured_products %}
+    <article><a href="{{ product.url }}">
+      {% if product.photo_url %}<img src="{{ product.photo_url }}" alt="{{ product.photo_alt }}" loading="lazy">{% endif %}
+      <h3>{{ product.title }}</h3>
+      <p>{{ product.price_label }}{% if product.availability == 'sold-out' %} · Sold out{% endif %}</p>
+    </a></article>
+    {% endfor %}
+  </div>
+  <a class="all" href="{{ urls.catalog }}">View all flowers →</a>
+</section>
+{% endif %}
+{% if shop.about %}
+<section class="story"><h2>Our story</h2><p>{{ shop.about|truncate(280) }}</p><a href="{{ urls.about }}">Meet the florist →</a></section>
+{% endif %}
+{% if locations %}
+<section class="visit"><h2>Visit us</h2><div>
+  {% for location in locations %}
+  <article><h3><a href="{{ location.url }}">{{ location.name }}</a></h3>
+    <address>{{ location.address }}<br>{{ location.city }}{% if location.city and location.region %}, {% endif %}{{ location.region }} {{ location.zip }}</address>
+    {% if location.hours %}<p>{{ location.hours }}</p>{% endif %}
+    {% if location.special_hours %}<p>{{ location.special_hours }}</p>{% endif %}
+  </article>
+  {% endfor %}
+</div><a class="all" href="{{ urls.delivery }}">Explore delivery areas →</a></section>
+{% endif %}

@@ -13,6 +13,10 @@ SECTIONS = {"home", "catalog", "products", "collections", "checkout", "contact",
             "delivery", "areas", "locations", "about", "policy", "pages"}
 ASSETS = {".css": "text/css", ".png": "image/png", ".jpg": "image/jpeg",
           ".jpeg": "image/jpeg", ".webp": "image/webp", ".woff2": "font/woff2"}
+BUNDLED = frozenset({
+    "sunlit-florist", "blue-botanical", "country-garden", "modern-botanical",
+    "romantic-boutique", "timeless-elegance", "virginia-heritage",
+})
 MAX_TEXT = 256 * 1024
 MAX_ASSET = 8 * 1024 * 1024
 
@@ -99,7 +103,7 @@ class Theme:
 
 def load(key):
     directory = os.environ.get("POS_STOREFRONT_THEME_DIR")
-    if not directory and key in {"sunlit-florist", "blue-botanical", "country-garden", "modern-botanical", "romantic-boutique", "timeless-elegance"}:
+    if not directory and key in BUNDLED:
         directory = str(Path(__file__).resolve().parent.parent / "themes")
     if not directory or not isinstance(key, str) or len(key) > 80 or not ID.fullmatch(key):
         raise ValueError("The hosting service has not assigned a valid storefront design.")
