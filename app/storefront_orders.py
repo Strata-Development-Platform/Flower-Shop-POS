@@ -199,6 +199,36 @@ def queue(pos, status):
                           "stock_held": bool(db.execute("SELECT 1 FROM inventory_reservations r JOIN inventory_reservation_lines l ON l.request_key=r.request_key WHERE r.request_key=? AND r.state='reserved' LIMIT 1", ("web:" + row["request_key"],)).fetchone())} for row in rows]}
 
 
+def card_holds(pos):
+    with closing(pos.get_db()) as db:
+        rows = db.execute("""SELECT r.request_key,r.created_at,
+            (SELECT a.status FROM gateway_payment_attempts a WHERE a.checkout_key=substr(r.request_key,6)
+             ORDER BY a.created_at DESC LIMIT 1) AS payment_status,
+            EXISTS (SELECT 1 FROM gateway_payment_attempts a WHERE a.checkout_key=substr(r.request_key,6)
+                    AND a.status<>'declined') AS unsafe_attempt
+            FROM inventory_reservations r WHERE r.state='reserved' AND r.request_key LIKE 'card:%'
+            AND EXISTS (SELECT 1 FROM inventory_reservation_lines l WHERE l.request_key=r.request_key)
+            ORDER BY r.created_at LIMIT 100""").fetchall()
+        return {"rows": [{"reference": row["request_key"][5:], "created_at": row["created_at"],
+                          "payment_status": ("unresolved" if row["unsafe_attempt"] and row["payment_status"] == "declined" else row["payment_status"]) or "not started",
+                          "can_release": not bool(row["unsafe_attempt"])}
+                         for row in rows]}
+
+
+def release_card_hold(pos, key):
+    with pos.cardpointe_settings.lock(pos.CARDPOINTE_CONFIG):
+        with closing(pos.get_rw()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ("card:" + key,)).fetchone()
+            if not hold or hold["state"] != "reserved":
+                raise ValueError("This stock hold is no longer active.")
+            if db.execute("SELECT 1 FROM gateway_payment_attempts WHERE checkout_key=? AND status<>'declined'", (key,)).fetchone():
+                raise ValueError("The payment is unresolved. Reconcile it before releasing stock.")
+            inventory_reservations.settle(db, "card:" + key, "release")
+            pos.audit(db, "inventory_reservations", "card:" + key, "released_by_admin", "reserved", "released")
+            return {"ok": True}
+
+
 def review(pos, key, action):
     user = staff.CURRENT.get()
     with closing(pos.get_rw()) as db, db:
@@ -251,6 +281,27 @@ def install(pos, storefront):
     def allowed():
         user = staff.CURRENT.get()
         return not pos.DEMO_MODE and user and user.admin and not user.must_change_password
+
+    @pos.app.get("/api/admin/storefront/stock-holds")
+    async def list_card_stock_holds(request: Request):
+        if not allowed():
+            return fail("Sign in as an administrator to review stock holds.", 403)
+        if denied := await pos.guard(request):
+            return denied
+        return await run_in_threadpool(card_holds, pos)
+
+    @pos.app.post("/api/admin/storefront/stock-holds/{key}/release")
+    async def release_card_stock_hold(key: str, request: Request):
+        if not allowed():
+            return fail("Sign in as an administrator to review stock holds.", 403)
+        if denied := await pos.guard(request):
+            return denied
+        if not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
+            return fail("Choose a valid payment reference.")
+        try:
+            return await run_in_threadpool(release_card_hold, pos, key)
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            return fail(str(exc) if isinstance(exc, ValueError) else "The payment or stock hold is busy. Try again.", 409)
 
     @pos.app.post("/checkout/")
     async def submit_website_order(request: Request):

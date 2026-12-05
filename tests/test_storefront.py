@@ -174,6 +174,30 @@ class StorefrontTest(unittest.TestCase):
             self.assertEqual(inventory_reservations.settle(db, "test-hold", "consume"), "consumed")
             self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='NEW-VASE'").fetchone()[0], 1)
 
+    def test_admin_can_release_only_resolved_card_stock_holds(self):
+        from app import inventory_reservations
+        from contextlib import nullcontext
+        self.insert_products()
+        key='a'*32
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=1 WHERE sku='VASE'")
+            inventory_reservations.reserve(db, 'card:'+key, {'VASE':1})
+            db.execute("""INSERT INTO gateway_payment_attempts(id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
+                       VALUES('attempt',?,'cardpointe','123','production',1000,'1',?,'uncertain','now','now')""", (key, 'a'*64))
+        path='/api/admin/storefront/stock-holds'
+        self.assertEqual(self.guest.get(path).status_code,403)
+        listed=self.admin.get(path).json()['rows'][0]
+        self.assertFalse(listed['can_release'])
+        with patch.object(self.main.cardpointe_settings, 'lock', return_value=nullcontext()):
+            self.assertEqual(self.admin.post(path+'/'+key+'/release').status_code,409)
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("UPDATE gateway_payment_attempts SET status='declined' WHERE id='attempt'")
+            self.assertTrue(self.admin.get(path).json()['rows'][0]['can_release'])
+            self.assertEqual(self.admin.post(path+'/'+key+'/release').status_code,200)
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ('card:'+key,)).fetchone()[0], 'released')
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='VASE'").fetchone()[0],1)
+
     def test_publish_snapshot_keeps_draft_and_internal_catalog_private(self):
         self.insert_products()
         sales, _, _ = self.fixture.add_staff("website-sales", [(1, "sales")])

@@ -213,7 +213,29 @@ async function bindStorefrontSettings(panel) {
       ${[["new","New"], ["draft","Draft created"], ["closed","Closed"]].map(([key,label]) =>
         `<option value="${key}"${key === orderStatus ? " selected" : ""}>${label}</option>`).join("")}
       </select></label><button type="button" class="secondary" data-refresh-website-orders>Refresh</button></div>
-      <div data-website-orders></div>`;
+      <div data-website-orders></div><details><summary>Review card-payment stock holds</summary>
+      <p class="sub">Unresolved payments keep stock reserved. Reconcile the payment before releasing its hold.</p>
+      <button type="button" class="secondary" data-refresh-stock-holds>Refresh holds</button><div data-stock-holds></div></details>`;
+  }
+
+  async function loadStockHolds() {
+    const target = fields.querySelector("[data-stock-holds]");
+    if (!target) return;
+    target.textContent = "Loading stock holds…";
+    try {
+      const data = await jget(`${endpoint}/stock-holds`);
+      if (!target.isConnected) return;
+      target.innerHTML = data.rows.map(row => `<p>Reference ${esc(row.reference)} · ${esc(row.payment_status)} · ${esc(row.created_at)}
+        ${row.can_release ? `<button type="button" class="secondary" data-stock-release="${esc(row.reference)}">Release hold</button>` : "Reconcile payment first"}</p>`).join("") || "<p>No card-payment stock holds.</p>";
+      target.querySelectorAll("[data-stock-release]").forEach(button => button.onclick = async () => {
+        if (!confirm("Release this stock hold? The items will become available for other orders.")) return;
+        button.disabled = true;
+        try {
+          await jpost(`${endpoint}/stock-holds/${encodeURIComponent(button.dataset.stockRelease)}/release`, {});
+          await loadStockHolds();
+        } catch (error) { target.textContent = error.message; }
+      });
+    } catch (error) { if (target.isConnected) target.textContent = error.message; }
   }
 
   async function loadOrders() {
@@ -277,7 +299,7 @@ async function bindStorefrontSettings(panel) {
       if (openRows.has(item.dataset.websiteItem) || item.dataset.websiteItem === focusPath) item.open = true;
     }
     if (current === "catalog") lookupCatalog();
-    if (current === "orders") loadOrders();
+    if (current === "orders") { loadOrders(); loadStockHolds(); }
     updateActions();
   }
 
@@ -406,6 +428,7 @@ async function bindStorefrontSettings(panel) {
     const button = event.target.closest("button");
     if (!button || button.disabled) return;
     if (button.matches("[data-refresh-website-orders]")) { loadOrders(); return; }
+    if (button.matches("[data-refresh-stock-holds]")) { loadStockHolds(); return; }
     if (button.dataset.websiteReview) { reviewRequest(button); return; }
     const {webAdd, webDelete, clearWebPhoto, webPage} = button.dataset;
     if (webPage !== undefined) { catalogPage = Number(webPage); lookupCatalog(); return; }
