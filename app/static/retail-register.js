@@ -165,6 +165,16 @@
     }
     window.POSTouchKeyboard?.close();busy=true;lock();status("Saving sale…");
     try {let result;
+      if(frozen.method==='credit_card' && window.POSCardPointeSandbox){
+        const config=await api('/api/settings/cardpointe/sandbox').catch(()=>null);
+        if(config?.ledger_enabled){
+          const test=await POSCardPointeSandbox.checkout(frozen,{get:api,post:api},{
+            preflight:'/api/register/cardpointe/preflight',submit:'/api/register/cardpointe/uat-submit'});
+          if(test?.order_saved && test.order?.ok) showSale(test.order);
+          else {frozen=null;status('Sandbox payment cancelled or not saved.');}
+          return;
+        }
+      }
       if(frozen.method==="credit_card"&&window.POSCardPointeProduction){
         const integrated=await POSCardPointeProduction.checkout(frozen,{get:api,post:api},{
           preflight:"/api/register/cardpointe/production/preflight",submit:"/api/register/cardpointe/production/submit"});
@@ -225,7 +235,7 @@
       };
       if (window.POSCardPointeSandbox) {
         api("/api/settings/cardpointe/sandbox").then(config => {
-          if (!config.submit_enabled) return;
+          if (!config.submit_enabled || config.ledger_enabled) return;
           const test=document.createElement("button");
           test.type="button";test.textContent="Test card payment (UAT)";
           $("complete-sale").after(test);
