@@ -108,6 +108,18 @@ class StorefrontTest(unittest.TestCase):
             draft["collections"][0]["parent"] = "Missing"
             self.api("PUT", body={"revision": 3, "draft": draft}, status=400)
 
+    def test_front_page_order_can_be_saved_and_published(self):
+        self.insert_products()
+        draft={'shop':{'name':'Sample shop','phone':'8045550101','website_url':'https://shop.example.test','featured_order':'random'},
+               'products':[{'sku':'VASE','fn_id':'public-internal-reference','featured':True,'availability':'available'}]}
+        result=self.api('PUT',body={'revision':0,'draft':draft}).json()
+        self.assertEqual(result['draft']['shop']['featured_order'],'random')
+        self.api('POST','/publish',{'revision':1})
+        state=self.api('GET').json()
+        self.assertEqual(state['draft']['shop']['featured_order'],'random')
+        draft['shop']['featured_order']='invalid'
+        self.api('PUT',body={'revision':2,'draft':draft},status=400)
+
     def test_addons_require_listed_priced_products_and_render_on_product_page(self):
         self.insert_products()
         draft = {"shop": {"name": "Sample shop", "phone": "555-0100", "website_url": "https://example.test"},

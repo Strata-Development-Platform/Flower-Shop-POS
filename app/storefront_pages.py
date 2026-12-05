@@ -236,10 +236,13 @@ def checkout_view():
 </form></div>"""
 
 
-def featured_products(products):
+def featured_products(products, order="manual"):
     selected = [row for row in products if row["featured"]]
     if not selected:
         return products[:6]
+    if order == "random":
+        import random
+        return random.sample(selected, min(len(selected), 12))
     return sorted(selected, key=lambda row: (not bool(row.get("featured_position")),
                   int(row["featured_position"]) if row.get("featured_position") else 0))[:12]
 
@@ -247,7 +250,7 @@ def featured_products(products):
 def content(data, path, section, item, *, preview=False):
     shop = data["shop"]
     if section == "home":
-        featured = featured_products(data["products"])
+        featured = featured_products(data["products"], shop.get("featured_order", "manual"))
         title = shop["headline"] or shop["name"]
         body = ('<section class="hero"><div class="hero-copy">' + heading(title, shop["intro"])
                 + link(path, "/catalog/", "Browse flowers", css="button") + "</div>"
@@ -380,7 +383,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
             "section": section, "preview": preview, "title": title, "description": description,
             "urls": urls, "navigation": [{"url": relative(path, target), "label": label} for target, label in nav],
             "products": public_products,
-            "featured_products": featured_products(public_products),
+            "featured_products": featured_products(public_products, shop.get("featured_order", "manual")),
             **{key: [public_row(row, key) for row in data[key]] for key in ("collections", "locations", "areas", "pages")},
             "item": public_row(item, section) if isinstance(item, dict) and section in PREFIXES else item,
             "theme": {"id": design, "version": theme.version,

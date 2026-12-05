@@ -2,7 +2,8 @@
 
 async function bindStorefrontSettings(panel) {
   const endpoint = "/api/admin/storefront";
-  const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products & collections"],
+  const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products"], ["categories", "Categories"],
+    ["addons", "Website add-ons"], ["frontpage", "Front page products"],
     ["content", "Pages & policies"], ["orders", "Website orders"], ["publishing", "Publish"]];
   let current = "shop", model, draft, dirty = false, busy = false;
   let search = "", catalogPage = 1, lookupVersion = 0;
@@ -145,19 +146,41 @@ async function bindStorefrontSettings(panel) {
             ["additional_collections", "Additional collections (one per line)", {area:true}],
             ["availability", "Availability", {options:[["call","Call for availability"], ["available","Available"], ["sold-out","Sold out"]]}],
             ["order_url", "Product ordering link (optional)", {type:"url"}]])}
+          ${categoryChoices(root, row)}
           <div class="bar">${field(`${root}.listed`, "Show on the website", {type:"checkbox"})}
           ${field(`${root}.featured`, "Feature on the homepage", {type:"checkbox"})}</div>
           ${field(`${root}.featured_position`, "Homepage position (optional; lower numbers first)")}
           ${addonChoices(root, row, i)}
           ${photoFields(root)}
           <details><summary>Sizes and prices</summary>${rowList(`${root}.sizes`, "sizes")}</details>${searchPreview(root, "product details")}`;
-      }, "Search your catalog to add the products you want to show online.")}
-      <h4>Reusable add-on groups</h4>${rowList("addon_groups", "addon_groups", (root, row) =>
+      }, "Search your catalog to add the products you want to show online.")}`;
+  }
+
+  function categoryChoices(root, row) {
+    const selected = [row.collection || "", ...(row.additional_collections || "").split("\n")].map(s => s.trim().toLowerCase());
+    return `<details><summary>Choose categories</summary><p class="sub">Select every category this product belongs in.</p>
+      ${draft.collections.map(category => `<label><input type="checkbox" data-category-path="${esc(root)}" data-category-name="${esc(category.name)}" ${selected.includes(category.name.toLowerCase()) ? "checked" : ""}> ${esc(category.parent ? category.parent + " / " : "")}${esc(category.name)}</label>`).join("") || "<p>Add categories in Categories first.</p>"}</details>`;
+  }
+
+  function showAddons() {
+    return `<h4>Website add-ons</h4><p class="sub">Group optional extras to offer with website products.</p>${rowList("addon_groups", "addon_groups", (root, row) =>
         field(`${root}.name`, "Group name") + addonChoices(root, row, -1, true),
-        "Create a group once, then assign it to products below.")}
-      <h4>Collections</h4>${rowList("collections", "collections", root => textFields(root,
+        "Create a group once, then assign it to products in Products.")}`;
+  }
+
+  function showCategories() {
+    return `<h4>Categories and sub-categories</h4><datalist id="website-collection-names">${draft.collections.map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
+      ${rowList("collections", "collections", root => textFields(root,
         [["name", "Collection name"], ["parent", "Parent collection (optional)", {list:"website-collection-names"}], ["description", "Collection description", {area:true}]]) + searchPreview(root, "collection"),
         "Set up collections for occasions, seasons, plants, or sympathy flowers. Products without a website collection use their POS category.")}`;
+  }
+
+  function showFrontPage() {
+    return `<h4>Front page products</h4><p class="sub">Select products to display and choose a fixed or random order.</p>
+      ${field("shop.featured_order", "Display order", {options:[["manual", "Set order"], ["random", "Random"]]})}
+      ${draft.products.map((row, i) => `<div class="panel"><strong>${esc(row.title || model.catalog[i]?.name || row.catalogName || row.sku)}</strong>
+        ${field(`products.${i}.featured`, "Show on front page", {type:"checkbox"})}
+        ${field(`products.${i}.featured_position`, "Position (lower numbers first)")}</div>`).join("") || "<p>Add products to the website first.</p>"}`;
   }
 
   function addonChoices(root, row, index, group = false) {
@@ -293,7 +316,7 @@ async function bindStorefrontSettings(panel) {
   function draw(focusPath) {
     const openRows = new Set([...fields.querySelectorAll("[data-website-item][open]")].map(el => el.dataset.websiteItem));
     panel.querySelectorAll("[data-website-tab]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.websiteTab === current)));
-    fields.innerHTML = ({shop:showShop, delivery:showDelivery, catalog:showCatalog, content:showPages,
+    fields.innerHTML = ({shop:showShop, delivery:showDelivery, catalog:showCatalog, categories:showCategories, addons:showAddons, frontpage:showFrontPage, content:showPages,
       orders:showOrders, publishing:showPublish})[current]();
     for (const item of fields.querySelectorAll("[data-website-item]")) {
       if (openRows.has(item.dataset.websiteItem) || item.dataset.websiteItem === focusPath) item.open = true;
@@ -366,6 +389,18 @@ async function bindStorefrontSettings(panel) {
   }
 
   fields.oninput = event => {
+    const categoryPath = event.target.dataset.categoryPath;
+    if (categoryPath) {
+      const row = get(categoryPath), name = event.target.dataset.categoryName;
+      const items = [row.collection || "", ...(row.additional_collections || "").split("\n")]
+        .map(s => s.trim()).filter(Boolean).filter(value => value.toLowerCase() !== name.toLowerCase());
+      if (event.target.checked) items.push(name);
+      row.collection = items.shift() || "";
+      row.additional_collections = items.join("\n");
+      changed();
+      draw(categoryPath);
+      return;
+    }
     const addonPath = event.target.dataset.addonPath;
     if (addonPath) {
       const row = get(addonPath), sku = event.target.dataset.addonSku;

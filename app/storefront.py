@@ -53,7 +53,7 @@ ENTRY_FIELDS = {
     "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
     "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "addon_label": 80, "addon_group": 80, "subtitle": 120},
 }
-LIMITS = {"locations": 20, "areas": 80, "collections": 40, "pages": 40, "products": 400, "redirects": 100}
+LIMITS = {"locations": 20, "areas": 80, "collections": 250, "pages": 40, "products": 400, "redirects": 100}
 
 
 def migrate(db):
@@ -140,6 +140,9 @@ def normalize(db, data):
     if not isinstance(source, dict):
         raise ValueError("Enter the shop information.")
     shop = {key: clean_text(source, key, limit) for key, limit in SHOP_FIELDS.items()}
+    shop['featured_order'] = clean_text(source, 'featured_order', 10) or 'manual'
+    if shop['featured_order'] not in ('manual', 'random'):
+        raise ValueError('Choose a front page product order.')
     for key in ("website_url", "order_url", "instagram", "facebook", "pinterest"):
         shop[key] = https_url(source, key, website=(key == "website_url"))
     shop["photo"] = photo(source)

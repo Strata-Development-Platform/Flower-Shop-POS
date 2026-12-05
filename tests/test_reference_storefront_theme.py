@@ -27,6 +27,12 @@ class ReferenceThemeTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in storefront_pages.featured_products(rows)], ["b", "a", "c"])
         self.assertEqual(storefront_pages.featured_products([{"featured": False}]), [{"featured": False}])
 
+    def test_front_page_randomizes_only_selected_products(self):
+        rows = [{"featured": True, "id": "a"}, {"featured": True, "id": "b"}, {"featured": False, "id": "c"}]
+        with patch('random.sample', side_effect=lambda selected, count: list(reversed(selected))[:count]) as sample_rows:
+            self.assertEqual([row['id'] for row in storefront_pages.featured_products(rows, 'random')], ['b','a'])
+            sample_rows.assert_called_once()
+
     def test_nested_collection_links_show_under_parent(self):
         data = sample()
         data["collections"].append({"name": "Roses", "slug": "roses", "description": "", "parent": "Birthday"})
