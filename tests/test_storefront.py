@@ -56,7 +56,7 @@ class StorefrontTest(unittest.TestCase):
         self.insert_products()
         draft = {"shop": {"name": "Sample shop", "phone": "555-0100", "website_url": "https://example.test"},
                  "products": [{"sku": "VASE", "fn_id": "public-internal-reference", "availability": "available",
-                               "addon_skus": "PRIVATE"},
+                               "addon_skus": "PRIVATE", "addon_label": "Make it special"},
                               {"sku": "PRIVATE", "fn_id": "secret-internal-reference", "availability": "available"}]}
         with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
             self.api("PUT", body={"revision": 0, "draft": draft})
@@ -64,6 +64,7 @@ class StorefrontTest(unittest.TestCase):
             self.api("POST", "/activation", {"revision": 2, "enabled": True})
             page = self.guest.get("/products/garden-vase/").text
             self.assertIn('data-storefront-addon', page)
+            self.assertIn('Make it special', page)
             self.assertIn('data-cents="4200"', page)
             draft["products"][1]["listed"] = False
             self.api("PUT", body={"revision": 3, "draft": draft})

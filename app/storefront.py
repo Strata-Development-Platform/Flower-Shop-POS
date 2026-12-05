@@ -51,7 +51,7 @@ ENTRY_FIELDS = {
     "areas": {"name": 100, "region": 80, "zips": 250, "description": 4000},
     "collections": {"name": 100, "description": 4000, "parent": 100},
     "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
-    "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "subtitle": 120},
+    "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "addon_label": 80, "subtitle": 120},
 }
 LIMITS = {"locations": 20, "areas": 80, "collections": 40, "pages": 40, "products": 400, "redirects": 100}
 

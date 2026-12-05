@@ -142,18 +142,31 @@ async function bindStorefrontSettings(panel) {
           ${textFields(root, [["title", "Website name (optional)"], ["subtitle", "Short caption"],
             ["description", "Product description", {area:true}], ["collection", "Primary collection", {list:"website-collection-names"}],
             ["additional_collections", "Additional collections (one per line)", {area:true}],
-            ["addon_skus", "Suggested add-on product SKUs (one per line)", {area:true}],
             ["availability", "Availability", {options:[["call","Call for availability"], ["available","Available"], ["sold-out","Sold out"]]}],
             ["order_url", "Product ordering link (optional)", {type:"url"}]])}
           <div class="bar">${field(`${root}.listed`, "Show on the website", {type:"checkbox"})}
           ${field(`${root}.featured`, "Feature on the homepage", {type:"checkbox"})}</div>
           ${field(`${root}.featured_position`, "Homepage position (optional; lower numbers first)")}
+          ${addonChoices(root, row, i)}
           ${photoFields(root)}
           <details><summary>Sizes and prices</summary>${rowList(`${root}.sizes`, "sizes")}</details>${searchPreview(root, "product details")}`;
       }, "Search your catalog to add the products you want to show online.")}
       <h4>Collections</h4>${rowList("collections", "collections", root => textFields(root,
         [["name", "Collection name"], ["parent", "Parent collection (optional)", {list:"website-collection-names"}], ["description", "Collection description", {area:true}]]) + searchPreview(root, "collection"),
         "Set up collections for occasions, seasons, plants, or sympathy flowers. Products without a website collection use their POS category.")}`;
+  }
+
+  function addonChoices(root, row, index) {
+    const selected = (row.addon_skus || "").split("\n").map(s => s.trim()).filter(Boolean);
+    const choices = draft.products.map((product, i) => ({product, i, item: model.catalog[i]}))
+      .filter(({product, i}) => i !== index && product.sku && product.listed !== false);
+    const available = new Set(choices.map(({product}) => product.sku.toLowerCase()));
+    const missing = selected.filter(sku => !available.has(sku.toLowerCase()));
+    return `<details><summary>Suggested add-ons</summary>
+      <p class="sub">Choose products already added to the website. Each extra is charged separately.</p>
+      ${field(`${root}.addon_label`, "Add-on heading (optional)", {placeholder:"Add something extra"})}
+      ${choices.map(({product, item}) => `<label><input type="checkbox" data-addon-path="${esc(root)}" data-addon-sku="${esc(product.sku)}" ${selected.some(sku => sku.toLowerCase() === product.sku.toLowerCase()) ? "checked" : ""}> ${esc(product.title || item?.name || product.catalogName || product.sku)}</label>`).join("") || "<p>Add another product to the website to offer it as an extra.</p>"}
+      ${missing.map(sku => `<label><input type="checkbox" data-addon-path="${esc(root)}" data-addon-sku="${esc(sku)}" checked> ${esc(sku)} (unavailable; uncheck to remove)</label>`).join("")}</details>`;
   }
 
   function showPages() {
@@ -325,6 +338,16 @@ async function bindStorefrontSettings(panel) {
   }
 
   fields.oninput = event => {
+    const addonPath = event.target.dataset.addonPath;
+    if (addonPath) {
+      const row = get(addonPath), sku = event.target.dataset.addonSku;
+      const items = (row.addon_skus || "").split("\n").map(s => s.trim()).filter(Boolean)
+        .filter(value => value.toLowerCase() !== sku.toLowerCase());
+      if (event.target.checked) items.push(sku);
+      row.addon_skus = items.join("\n");
+      changed();
+      return;
+    }
     const path = event.target.dataset.websiteValue;
     if (!path) return;
     set(path, event.target.type === "checkbox" ? event.target.checked : event.target.value);

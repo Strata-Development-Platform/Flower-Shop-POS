@@ -153,7 +153,7 @@ def shop_action(shop, item, preview, products=()):
     candidates = {row["slug"]: row for row in products}
     addons = [candidates[slug] for slug in item.get("addon_products", []) if slug in candidates
               and candidates[slug]["availability"] != "sold-out" and candidates[slug]["price_cents"] is not None]
-    extras = ("<fieldset><legend>Add something extra</legend>" + "".join(
+    extras = (f'<fieldset><legend>{esc(item.get("addon_label") or "Add something extra")}</legend>' + "".join(
         f'<label><input type="checkbox" data-storefront-addon data-product="{esc(row["slug"])}" '
         f'data-name="{esc(row["title"])}" data-cents="{row["price_cents"]}"> '
         f'{esc(row["title"])} · {esc(price(row["price_cents"]))}</label>' for row in addons) + "</fieldset>") if addons else ""
