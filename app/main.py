@@ -1997,7 +1997,7 @@ async def quote_delivery(request: Request):
 
 
 def gateway_preview_allowed(request):
-    if (DEMO_MODE or os.environ.get("POS_CARDPOINTE_UAT_PREVIEW") != "1"
+    if (DEMO_MODE or (os.environ.get("POS_CARDPOINTE_UAT_PREVIEW") != "1" and not cardpointe_sandbox_ledger_enabled())
             or request.url.scheme != "https"):
         return JSONResponse({"error": "CardPointe UAT preview is disabled."}, 403)
     if not staff.CURRENT.get().allows("sell"):
@@ -2014,7 +2014,7 @@ def cardpointe_uat_submit(preflight, token, expiry, actor):
 
 def _cardpointe_uat_submit(preflight, token, expiry, actor):
     # This route is for isolated test installations, not ordinary sales ledgers.
-    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1":
+    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1" and not cardpointe_sandbox_ledger_enabled():
         return JSONResponse({"error": "Sandbox submission is disabled."}, 403)
     if not isinstance(token, str) or not re.fullmatch(r"9[0-9]{15}", token):
         return JSONResponse({"error": "Expected a CardSecure test token."}, 400)
@@ -2099,7 +2099,7 @@ async def cardpointe_order_uat_submit(request: Request):
         return denied
     if not staff.CURRENT.get().admin:
         return JSONResponse({"error": "Sandbox submission requires administrator access."}, 403)
-    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1":
+    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1" and not cardpointe_sandbox_ledger_enabled():
         return JSONResponse({"error": "Sandbox submission is disabled."}, 403)
     # Require same-origin browser requests; do not accept cross-site form posts.
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
@@ -2150,7 +2150,7 @@ async def cardpointe_sandbox_context(request: Request):
                 and config["registers"].get(str(staff.CURRENT.get().register)))
         except (ValueError,OSError):
             pass
-    return JSONResponse({"site": site, "submit_enabled": os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") == "1",
+    return JSONResponse({"site": site, "submit_enabled": os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") == "1" or cardpointe_sandbox_ledger_enabled(),
                          "ledger_enabled":cardpointe_sandbox_ledger_enabled(),
                          "terminal_enabled":terminal_enabled and not cardpointe_sandbox_ledger_enabled(),"attempts": rows}, headers={"Cache-Control": "no-store"})
 
@@ -2312,7 +2312,7 @@ def sandbox_reverse(attempt_id,actor,operation):
 
 
 def _sandbox_reverse(attempt_id,actor,operation):
-    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")!="1":
+    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")!="1" and not cardpointe_sandbox_ledger_enabled():
         return JSONResponse({"error":"Sandbox reversal is disabled."},403)
     try:
         credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,"uat")
@@ -3806,10 +3806,7 @@ def cardpointe_environment():
 
 def cardpointe_sandbox_ledger_enabled():
     try:
-        return (CARDPOINTE_SANDBOX_LEDGER_READY and not DEMO_MODE
-            and os.environ.get('POS_CARDPOINTE_UAT_PREVIEW')=='1'
-            and os.environ.get('POS_CARDPOINTE_UAT_SUBMIT')=='1'
-            and cardpointe_environment()=='uat')
+        return CARDPOINTE_SANDBOX_LEDGER_READY and not DEMO_MODE and cardpointe_environment()=='uat'
     except (ValueError, OSError, sqlite3.Error):
         return False
 
@@ -4124,7 +4121,7 @@ async def cardpointe_mode_save(request: Request):
     try:
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
             if target=='uat':
-                if not CARDPOINTE_SANDBOX_LEDGER_READY or os.environ.get('POS_CARDPOINTE_UAT_PREVIEW')!='1' or os.environ.get('POS_CARDPOINTE_UAT_SUBMIT')!='1':
+                if not CARDPOINTE_SANDBOX_LEDGER_READY:
                     raise ValueError('Sandbox order posting is not available on this deployment.')
                 credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,'uat')
                 if not credentials or not credentials['site'].lower().endswith('-uat'):
