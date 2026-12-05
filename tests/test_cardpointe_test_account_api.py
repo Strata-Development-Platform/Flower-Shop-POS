@@ -139,3 +139,44 @@ class SandboxTestAccountApiTests(unittest.TestCase):
             'delivery_charge':'0','order_type':'Walk-In / Taken','charge_to_house_account':True,'customer_id':cid},409)
         gateway.authorize.assert_called_once()
         gateway.void.assert_called_once()
+
+    def test_backup_preserves_test_markers_and_refuses_unsafe_production_restore(self):
+        import io
+        import zipfile
+        temp=self.enterContext(TemporaryDirectory())
+        base=Path(temp)/'config'
+        cardpointe_settings.save(base,'uat',{'site':'example-uat','merchant_id':'123','username':'user','password':'test'})
+        self.enterContext(patch.object(self.main,'CARDPOINTE_CONFIG',base))
+        headers={'origin':'https://pos.example.test'}
+        self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'uat'},headers=headers).status_code,200)
+        cid=self.owner.post('/api/settings/cardpointe/test-accounts',json={'label':'Backup'},headers=headers).json()['customer_id']
+        order=self.post(self.owner,'/api/orders',{'items':[{'name':'Test','price':'20'}],'delivery_charge':'0',
+            'order_type':'Walk-In / Taken','charge_to_house_account':True,'customer_id':cid})
+        with self.main.get_rw() as db:
+            db.executescript(Path('src/schema_reference.sql').read_text())
+        backup=self.owner.get('/api/admin/backup/download?category=records')
+        self.assertEqual(backup.status_code,200,backup.text if backup.status_code!=200 else '')
+        with zipfile.ZipFile(io.BytesIO(backup.content)) as archive:
+            self.assertIn('data/cardpointe_test_accounts.jsonl',archive.namelist())
+            self.assertIn('data/cardpointe_test_account_orders.jsonl',archive.namelist())
+        file_headers={'Content-Type':'application/zip'}
+        summary=self.owner.post('/api/admin/backup/preview',content=backup.content,headers=file_headers)
+        self.assertEqual(summary.status_code,200,summary.text)
+        # Model a completed cleanup on the destination; the saved archive still has an open test order.
+        with self.main.get_rw() as db:
+            db.execute('INSERT INTO refunded_order_removals VALUES(?,?,?)',(order['entity_id'],self.main.now_iso(),1))
+        self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'production'},headers=headers).status_code,200)
+        restored=self.owner.post('/api/admin/backup/restore?category=records',content=backup.content,
+            headers={**file_headers,'X-POS-Restore':'replace','X-POS-Backup-Digest':summary.json()['digest']})
+        self.assertEqual(restored.status_code,409,restored.text)
+        self.assertIn('sandbox',restored.text.lower())
+        with self.main.get_db() as db:
+            self.assertIsNotNone(db.execute('SELECT 1 FROM refunded_order_removals WHERE entity_id=?',(order['entity_id'],)).fetchone())
+        self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'uat'},headers=headers).status_code,200)
+        restored=self.owner.post('/api/admin/backup/restore?category=records',content=backup.content,
+            headers={**file_headers,'X-POS-Restore':'replace','X-POS-Backup-Digest':summary.json()['digest']})
+        self.assertEqual(restored.status_code,200,restored.text)
+        with self.main.get_db() as db:
+            self.assertIsNotNone(db.execute('SELECT 1 FROM cardpointe_test_accounts WHERE customer_id=?',(cid,)).fetchone())
+            self.assertIsNotNone(db.execute('SELECT 1 FROM cardpointe_test_account_orders WHERE entity_id=?',(order['entity_id'],)).fetchone())
+            self.assertEqual(db.execute('SELECT mode FROM cardpointe_environment WHERE id=1').fetchone()[0],'uat')
