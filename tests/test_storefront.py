@@ -130,11 +130,19 @@ class StorefrontTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT stock_status FROM catalog WHERE rowid=?", (product_id,)).fetchone()[0], "in-stock")
             product_data["stock_status"] = "invalid"
             self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 400)
+            product_data["stock_status"] = "out-of-stock"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
             deleted = self.admin.post("/api/catalog/delete", json={"products": [{"id": product_id, "sku": "NEW-VASE", "fn_id": "public-internal-reference"}]})
             self.assertEqual(deleted.status_code, 200, deleted.text)
             self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
             with self.assertRaises(storefront_orders.CheckoutConflict):
                 storefront_orders.catalog_lines([("garden-vase", -1, "", 1, 6500)], self.guest.get("/storefront.json").json())
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("INSERT INTO catalog(sku,fn_id,name,price,stock_status) VALUES ('NEW-VASE','replacement','Replacement',65,'in-stock')")
+                replacement = db.execute("SELECT rowid FROM catalog WHERE sku='NEW-VASE'").fetchone()[0]
+            result = self.admin.put(f"/api/catalog/products/{replacement}", json={"sku": "NEW-VASE", "name": "Replacement", "price": "65.00", "original_sku": "NEW-VASE", "original_fn_id": "replacement", "stock_status": "in-stock"})
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
 
     def test_publish_snapshot_keeps_draft_and_internal_catalog_private(self):
         self.insert_products()

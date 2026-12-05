@@ -307,9 +307,11 @@ def catalog_removed(db, products):
     removed = {product["sku"] for product in products if product["sku"]}
     changed = False
     for item in published.get("products", []):
-        if item.get("sku") in removed and item.get("availability") != "sold-out":
-            item["availability"] = "sold-out"
-            changed = True
+        if item.get("sku") in removed:
+            if item.get("availability") != "sold-out" or "catalog_previous_availability" in item:
+                item["availability"] = "sold-out"
+                item.pop("catalog_previous_availability", None)
+                changed = True
     if changed:
         db.execute("UPDATE storefront SET revision=revision+1,published=? WHERE id=1", (serialized(published),))
 
