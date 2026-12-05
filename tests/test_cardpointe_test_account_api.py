@@ -106,9 +106,14 @@ class SandboxTestAccountApiTests(unittest.TestCase):
         self.assertEqual(response.status_code,200,response.text)
         collection=response.json()['collection']['collection_id']
         self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'production'},headers=headers).status_code,409)
-        refund=self.owner.post(f'/api/order/{eid}/refund',json={'gateway_refund':True,'kind':'collection',
-            'request_key':uuid4().hex,'payment_id':collection,'cents':500,'expected_refund_cents':quote['total_cents'],
-            'reason':'Sandbox cleanup'},headers=headers)
+        refund_body={'gateway_refund':True,'kind':'collection','request_key':uuid4().hex,
+            'payment_id':collection,'cents':500,'expected_refund_cents':quote['total_cents'],'reason':'Sandbox cleanup'}
+        gateway.base='https://example.cardconnect.com/cardconnect/rest/'
+        wrong_gateway=self.owner.post(f'/api/order/{eid}/refund',json=refund_body,headers=headers)
+        self.assertEqual(wrong_gateway.status_code,409,wrong_gateway.text)
+        gateway.void.assert_not_called()
+        gateway.base='https://example-uat.cardconnect.com/cardconnect/rest/'
+        refund=self.owner.post(f'/api/order/{eid}/refund',json=refund_body,headers=headers)
         self.assertEqual(refund.status_code,200,refund.text)
         self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'production'},headers=headers).status_code,409)
         preview=self.owner.post(f'/api/order/{eid}/removal/preview',json={})
