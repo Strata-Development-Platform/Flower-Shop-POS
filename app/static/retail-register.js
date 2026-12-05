@@ -236,9 +236,10 @@
               expected_total:quote.credit_total,expected_payment_total:quote.credit_total,request_key:crypto.randomUUID()};
             busy=true;test.disabled=true;lock();
             try {
-              await POSCardPointeSandbox.checkout(snapshot,{get:api,post:api},{
+              const result=await POSCardPointeSandbox.checkout(snapshot,{get:api,post:api},{
                 preflight:"/api/register/cardpointe/preflight",submit:"/api/register/cardpointe/uat-submit",terminal:"/api/register/cardpointe/uat-terminal"});
-              status("Sandbox session closed. No sale saved.");
+              if(result?.order_saved && result.order?.ok) showSale(result.order);
+              else status("Sandbox session closed. No sale saved.");
             } catch(e){status(e.message,true);}
             finally {busy=false;test.disabled=false;lock();changed(true);}
           };
