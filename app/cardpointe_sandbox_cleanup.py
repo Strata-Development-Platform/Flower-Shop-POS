@@ -33,7 +33,7 @@ def switch(db, target):
     if current == target:
         return
     if current == 'uat' and blockers(db):
-        raise ValueError('Resolve sandbox payments, refund test sales and remove test orders before switching.')
+        raise ValueError('Resolve sandbox payments and test-account credit, refund test sales and remove test orders before switching.')
     if current == 'production':
         pending = db.execute("""SELECT 1 FROM gateway_payment_attempts WHERE provider='cardpointe'
             AND environment='production' AND status IN ('pending','sending','uncertain','review','approved') LIMIT 1""").fetchone()
@@ -55,6 +55,12 @@ def blockers(db):
         for (eid,) in db.execute('''SELECT t.entity_id FROM cardpointe_test_account_orders t
                 LEFT JOIN refunded_order_removals r ON r.entity_id=t.entity_id WHERE r.entity_id IS NULL'''):
             problems.append({'entity_id':eid,'reason':'remove_test_account_order'})
+    if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cardpointe_test_accounts'").fetchone()
+            and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_credit_entries'").fetchone()):
+        for (cid,) in db.execute('''SELECT t.customer_id FROM cardpointe_test_accounts t
+                JOIN store_credit_entries s ON s.customer_id=t.customer_id
+                GROUP BY t.customer_id HAVING COALESCE(SUM(s.cents),0)!=0'''):
+            problems.append({'customer_id':cid,'reason':'clear_test_account_credit'})
     for attempt_id, status, ledger_key, amount in rows:
         if status != 'posted':
             reversal = db.execute("SELECT status,amount_cents FROM gateway_reversals WHERE attempt_id=?", (attempt_id,)).fetchone()
