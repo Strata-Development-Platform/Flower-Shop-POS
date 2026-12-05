@@ -15,10 +15,17 @@ else:
     import gateway_attempts
     import cardpointe_execution
 
-def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,terminal=None,hsn=None,staff_guard=True,on_reserve=None):
+def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,terminal=None,hsn=None,staff_guard=True,on_reserve=None,ecommerce=False):
     if (not isinstance(preflight,dict) or preflight.get("ok") is not True
             or preflight.get("charged") is not False or preflight.get("saved") is not False):
         raise ValueError("An authoritative unpaid checkout preflight is required.")
+    if type(ecommerce) is not bool:
+        raise ValueError("Invalid payment origin.")
+    session_table = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='storefront_payment_sessions'").fetchone()
+    is_storefront = bool(session_table and db.execute("SELECT 1 FROM storefront_payment_sessions WHERE request_key=?",
+                                                     (preflight.get("checkout_key"),)).fetchone())
+    if ecommerce != is_storefront or (ecommerce and terminal is not None):
+        raise ValueError("Payment origin does not match the checkout session.")
     if terminal is not None and (token is not None or expiry is not None or terminal.environment!="production"
             or terminal.merchant_id!=gateway.merchant_id or not hsn):
         raise ValueError("Production terminal and gateway identity must match.")
@@ -35,12 +42,13 @@ def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,te
     if row["status"]=="pending" and terminal is not None:
         return cardpointe_execution.execute_terminal(db,gateway,terminal,hsn,row["id"],environment="production")
     if row["status"]=="pending" and token is not None:
+        extra = {"ecommerce": True} if ecommerce else {}
         return cardpointe_execution.execute(db,gateway,row["id"],token=token,
-            expiry=expiry,environment="production")
+            expiry=expiry,environment="production",**extra)
     return row
 
 async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None,
-                         retail_checkout=False,retail_pickup=False,retail_taken=False,terminal=None,hsn=None,staff_guard=True,on_reserve=None):
+                         retail_checkout=False,retail_pickup=False,retail_taken=False,terminal=None,hsn=None,staff_guard=True,on_reserve=None,ecommerce=False):
     """Internal orchestration only. The caller must hold the credential lock.
 
     Authenticated routes must explicitly allow production processing before
@@ -76,7 +84,7 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
                 return preflight
             def authorize():
                 with closing(pos.get_rw()) as db:
-                    return reserve_and_authorize(db,gateway,preflight,actor=actor,token=token,expiry=expiry,terminal=terminal,hsn=hsn,staff_guard=staff_guard,on_reserve=on_reserve)
+                    return reserve_and_authorize(db,gateway,preflight,actor=actor,token=token,expiry=expiry,terminal=terminal,hsn=hsn,staff_guard=staff_guard,on_reserve=on_reserve,ecommerce=ecommerce)
             row=await run_in_threadpool(authorize)
         if row["status"] not in ("approved","posted"):
             return JSONResponse({"error":"Payment is not verified for order posting.",

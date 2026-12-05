@@ -108,7 +108,7 @@ def preview(pos, db, eid):
         blockers.append(blocker)
     if order['source']!='clone' or order['payment_method']=='fsn-provider':
         block('Imported or provider-paid orders require verified correction in Accounting.','/#reports')
-    if gateway_checkout.linked_order(db, eid):
+    if gateway_checkout.linked_order(db, eid) and not gateway_checkout.sandbox_order_fully_refunded(db, eid):
         block('Gateway-linked payments require verified processor refunds before removal.','/#reports')
     flags = set(entry['flags'])
     if already_cancelled:

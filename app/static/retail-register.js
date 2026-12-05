@@ -165,6 +165,16 @@
     }
     window.POSTouchKeyboard?.close();busy=true;lock();status("Saving sale…");
     try {let result;
+      if(frozen.method==='credit_card' && window.POSCardPointeSandbox){
+        const config=await api('/api/settings/cardpointe/sandbox').catch(()=>null);
+        if(config?.ledger_enabled){
+          const test=await POSCardPointeSandbox.checkout(frozen,{get:api,post:api},{
+            preflight:'/api/register/cardpointe/preflight',submit:'/api/register/cardpointe/uat-submit'});
+          if(test?.order_saved && test.order?.ok) showSale(test.order);
+          else {frozen=null;status('Sandbox payment cancelled or not saved.');}
+          return;
+        }
+      }
       if(frozen.method==="credit_card"&&window.POSCardPointeProduction){
         const integrated=await POSCardPointeProduction.checkout(frozen,{get:api,post:api},{
           preflight:"/api/register/cardpointe/production/preflight",submit:"/api/register/cardpointe/production/submit"});
@@ -225,7 +235,7 @@
       };
       if (window.POSCardPointeSandbox) {
         api("/api/settings/cardpointe/sandbox").then(config => {
-          if (!config.submit_enabled) return;
+          if (!config.submit_enabled || config.ledger_enabled) return;
           const test=document.createElement("button");
           test.type="button";test.textContent="Test card payment (UAT)";
           $("complete-sale").after(test);
@@ -236,9 +246,10 @@
               expected_total:quote.credit_total,expected_payment_total:quote.credit_total,request_key:crypto.randomUUID()};
             busy=true;test.disabled=true;lock();
             try {
-              await POSCardPointeSandbox.checkout(snapshot,{get:api,post:api},{
+              const result=await POSCardPointeSandbox.checkout(snapshot,{get:api,post:api},{
                 preflight:"/api/register/cardpointe/preflight",submit:"/api/register/cardpointe/uat-submit",terminal:"/api/register/cardpointe/uat-terminal"});
-              status("Sandbox session closed. No sale saved.");
+              if(result?.order_saved && result.order?.ok) showSale(result.order);
+              else status("Sandbox session closed. No sale saved.");
             } catch(e){status(e.message,true);}
             finally {busy=false;test.disabled=false;lock();changed(true);}
           };

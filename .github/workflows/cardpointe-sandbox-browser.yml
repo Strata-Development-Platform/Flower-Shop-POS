@@ -1,0 +1,29 @@
+name: CardPointe sandbox browser
+on:
+  pull_request:
+    paths:
+      - 'app/static/cardpointe-sandbox.js'
+      - 'tests/test_cardpointe_browser.js'
+      - '.github/workflows/cardpointe-sandbox-browser.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'app/static/cardpointe-sandbox.js'
+      - 'tests/test_cardpointe_browser.js'
+      - '.github/workflows/cardpointe-sandbox-browser.yml'
+permissions:
+  contents: read
+jobs:
+  sandbox-browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save playwright@1.55.0
+      - run: npx playwright install --with-deps chromium
+      - name: Exercise sandbox checkout dialog
+        run: |
+          export POS_TEST_CHROMIUM="$(node -e "process.stdout.write(require('playwright').chromium.executablePath())")"
+          node --test --test-name-pattern="sandbox checkout" tests/test_cardpointe_browser.js

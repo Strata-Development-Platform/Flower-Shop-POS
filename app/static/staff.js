@@ -736,7 +736,7 @@ async function renderCollection() {
         const request_key = pendingPayment.key;
         if (payment.method === "credit_card" && !quote.store_credit_cents && activeStaff.admin && window.POSCardPointeSandbox) {
           jget("/api/settings/cardpointe/sandbox").then(config => {
-            if (!config.submit_enabled || !review.isConnected || current !== revision) return;
+            if (!config.submit_enabled || config.ledger_enabled || !review.isConnected || current !== revision) return;
             const test = document.createElement("button");
             test.type = "button"; test.textContent = "Test account payment (UAT)";
             button.after(test);
@@ -768,6 +768,16 @@ async function renderCollection() {
           try {
             const body={...payment,...creditApproval,request_key,quote_hash:quote.quote_hash};
             let result;
+            if(payment.method==='credit_card' && window.POSCardPointeSandbox){
+              const config=await jget('/api/settings/cardpointe/sandbox').catch(()=>null);
+              if(config?.account_enabled){
+                const test=await POSCardPointeSandbox.checkout(body,{get:jget,post:jpost},{
+                  preflight:endpoint+'/cardpointe/preflight',submit:endpoint+'/cardpointe/uat-submit'});
+                if(test?.collection_saved && test.collection?.ok){showPayment(test.collection);loadAccount(customerId);}
+                else if(review.isConnected) {review.querySelector('[data-payment-error]').textContent='Sandbox payment cancelled or not saved.';button.disabled=false;}
+                return;
+              }
+            }
             if(payment.method==="credit_card"&&window.POSCardPointeProduction){
               const integrated=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
                 preflight:endpoint+"/cardpointe/production/preflight",submit:endpoint+"/cardpointe/production/submit"});

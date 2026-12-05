@@ -20,6 +20,17 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             settings.validate_environment(self.data,"production")
 
+    def test_api_server_url_is_normalized_and_restricted(self):
+        data={**self.data, "site":"https://example-uat.cardconnect.com/cardconnect/rest/"}
+        self.assertEqual(settings.validate_environment(data,"uat")["site"],"example-uat")
+        for url in ("http://example-uat.cardconnect.com/cardconnect/rest/",
+                    "https://example-uat.cardconnect.com.evil.example/cardconnect/rest/",
+                    "https://example-uat.cardconnect.com/cardconnect/rest/?x=1",
+                    "https://example-uat.cardconnect.com:443/cardconnect/rest/",
+                    "https://other.cardconnect.com/cardconnect/rest/"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                settings.validate_environment({**self.data,"site":url},"uat")
+
     def test_private_rotation(self):
         settings.save(self.base,"uat",self.data)
         self.assertEqual(settings.path_for(self.base,"uat").stat().st_mode&0o777,0o600)

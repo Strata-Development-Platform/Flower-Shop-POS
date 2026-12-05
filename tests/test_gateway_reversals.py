@@ -61,3 +61,8 @@ class ReversalTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             reversals.reverse(self.db,self.gateway,self.key,"2")
         self.gateway.inquire.assert_not_called()
+
+    def test_authorized_administrator_can_reverse_another_operators_sandbox_attempt(self):
+        self.gateway.inquire.side_effect=[self.original,{**self.original,"setlstat":"Voided"}]
+        result=reversals.reverse(self.db,self.gateway,self.key,'admin',administrator=True)
+        self.assertEqual((result['status'],result['actor']),('verified','admin'))

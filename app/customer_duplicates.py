@@ -199,6 +199,10 @@ def preview(pos, db, body, *, ledger=None):
     raw = {row['customer_id']:dict(row) for row in db.execute('SELECT * FROM customers')}
     if any(cid not in raw for cid in roots): raise ValueError('Customer account not found.')
     members = [cid for cid in raw if aliases.get(cid,cid) in roots]
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cardpointe_test_accounts'").fetchone():
+        test_ids = {row[0] for row in db.execute('SELECT customer_id FROM cardpointe_test_accounts')}
+        if test_ids.intersection(members):
+            raise ValueError('Sandbox test accounts cannot be merged with other customer accounts.')
     members.sort(key=lambda cid:(cid != primary,cid not in duplicates,cid))
     profiles = [raw[cid] for cid in members]
     requested = body.get('choices', {})

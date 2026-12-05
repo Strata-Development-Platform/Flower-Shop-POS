@@ -95,6 +95,11 @@ def correct(pos, eid, body):
         if mark_paid:
             if method == payment_types.HOUSE or not view["can_mark_paid"]:
                 return JSONResponse({"error": "Only a confirmed unpaid sale can be marked paid. Collect house-account payments from House accounts due using Apply payment."}, 409)
+            if method=='credit_card' and getattr(pos,'cardpointe_environment',lambda:'production')()=='uat':
+                return JSONResponse({'error':'Sandbox card payments must use verified sandbox checkout.'},409)
+            if method=='credit_card' and getattr(pos,'cardpointe_production_enabled',lambda:False)():
+                if not pos.cardpointe_activation_status()['allow_external'] or body.get('external_card_confirmed') is not True:
+                    return JSONResponse({'error':'Use integrated card processing or an explicitly permitted external payment.'},409)
             if not db.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active=1",
                               (staff.CURRENT.get().register, staff.CURRENT.get().location)).fetchone():
                 return JSONResponse({"error": "Select an active register before recording payment."}, 400)

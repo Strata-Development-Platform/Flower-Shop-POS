@@ -68,13 +68,14 @@ class CardPointe:
         try:
             with self._opener.open(req, timeout=self.timeout) as response:
                 raw = response.read(4097)
-            if raw.strip() != b'CardConnect REST Servlet':
+            if raw.strip() not in (b'CardConnect REST Servlet',
+                                  b'<html lang="en"><body><h1>CardConnect REST Servlet</h1></body></html>'):
                 raise ValueError('Unexpected connection response')
         except (URLError, OSError, ValueError):
             raise GatewayUncertain('Unable to validate gateway credentials.') from None
         return True
 
-    def authorize(self, *, token, cents, order_id, capture=True, expiry=None, receipt=False):
+    def authorize(self, *, token, cents, order_id, capture=True, expiry=None, receipt=False, ecommerce=False):
         # Accept tokenized account input only; CardSecure tokens begin with 9.
         if not isinstance(token, str) or not re.fullmatch(r"9[0-9]{15}", token):
             raise ValueError("A CardSecure token is required.")
@@ -83,8 +84,12 @@ class CardPointe:
             raise ValueError("Invalid capture flag.")
         if type(receipt) is not bool:
             raise ValueError("Invalid receipt request.")
+        if type(ecommerce) is not bool:
+            raise ValueError("Invalid payment origin.")
         payload = {"account": token, "amount": self.amount(cents),
                    "orderid": order_id, "capture": "Y" if capture else "N"}
+        if ecommerce:
+            payload["ecomind"] = "E"
         if expiry is not None:
             if not isinstance(expiry, str) or not re.fullmatch(r"(0[1-9]|1[0-2])[0-9]{2}", expiry):
                 raise ValueError("Invalid card expiration.")
