@@ -16,6 +16,34 @@ class SandboxTestAccountApiTests(unittest.TestCase):
     get=fixtures.LocationTest.get
     add_staff=fixtures.LocationTest.add_staff
 
+    def test_collector_can_process_only_designated_test_account(self):
+        temp=self.enterContext(TemporaryDirectory())
+        base=Path(temp)/'config'
+        cardpointe_settings.save(base,'uat',{'site':'example-uat','merchant_id':'123','username':'user','password':'test'})
+        self.enterContext(patch.object(self.main,'CARDPOINTE_CONFIG',base))
+        gateway=Mock(merchant_id='123',base='https://example-uat.cardconnect.com/cardconnect/rest/')
+        gateway.authorize.side_effect=lambda **kw:{'merchid':'123','retref':'123456789012'}
+        gateway.inquire.side_effect=lambda ref:{'merchid':'123','retref':ref,'respstat':'A','setlstat':'Queued for Capture',
+            'orderid':gateway.authorize.call_args.kwargs['order_id'],'amount':f"{gateway.authorize.call_args.kwargs['cents']/100:.2f}"}
+        self.enterContext(patch.object(self.main.cardpointe,'CardPointe',return_value=gateway))
+        collector,_,_=self.add_staff('sandbox-collector',[(1,'collect')])
+        self.post(collector,'/api/staff/register',{'register_id':1})
+        headers={'origin':'https://pos.example.test'}
+        self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'uat'},headers=headers).status_code,200)
+        cid=self.owner.post('/api/settings/cardpointe/test-accounts',json={'label':'Collector'},headers=headers).json()['customer_id']
+        self.post(self.owner,'/api/orders',{'items':[{'name':'Test','price':'20'}],'delivery_charge':'0',
+            'order_type':'Walk-In / Taken','charge_to_house_account':True,'customer_id':cid})
+        context=collector.get('/api/settings/cardpointe/sandbox')
+        self.assertEqual(context.status_code,200,context.text)
+        self.assertTrue(context.json()['account_enabled'])
+        self.assertEqual(collector.get('/api/settings/cardpointe/test-accounts').status_code,403)
+        quote=self.post(collector,f'/api/collections/accounts/{cid}/quote',{'method':'credit_card','amount':'5'})
+        body={'method':'credit_card','amount':'5','request_key':uuid4().hex,'quote_hash':quote['quote_hash']}
+        result=collector.post(f'/api/collections/accounts/{cid}/cardpointe/uat-submit',
+            json={'order':body,'token':'9000000000000000','expiry':'1230'},headers=headers)
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertTrue(result.json()['collection_saved'])
+
     def test_new_test_account_order_blocks_production_until_removed(self):
         temp=self.enterContext(TemporaryDirectory())
         base=Path(temp)/'config'
