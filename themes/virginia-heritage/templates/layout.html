@@ -9,7 +9,7 @@
     </a>
     <div class="actions">
       {% if shop.phone %}<a href="tel:{{ shop.phone|replace(' ', '')|replace('(', '')|replace(')', '') }}">{{ shop.phone }}</a>{% endif %}
-      {% if not preview %}<a href="{{ urls.catalog }}#flower-search">Search</a><a class="bag" href="{{ urls.checkout }}">Cart</a>{% endif %}
+      {% if not preview %}{% if shop.order_history|default(false) %}<a href="{{ urls.history }}">My orders</a>{% endif %}<a href="{{ urls.catalog }}#flower-search">Search</a><a class="bag" href="{{ urls.checkout }}">Cart</a>{% endif %}
     </div>
   </div>
   {% macro links() %}
@@ -18,6 +18,8 @@
     {% if collections and collection_menu is defined %}
       <details class="directory"><summary>All collections</summary>{{ collection_menu }}</details>
     {% endif %}
+    {% if shop.portfolio_url|default("") %}<a href="{{ shop.portfolio_url }}">Wedding gallery</a>{% endif %}
+    {% if shop.consultations|default(false) %}<a href="{{ urls.consultation }}">Consultations</a>{% endif %}
     {% for page in pages[:8] %}<a href="{{ page.url }}">{{ page.title }}</a>{% endfor %}
     {% if shop.about %}<a href="{{ urls.about }}">Our story</a>{% endif %}
     <a href="{{ urls.contact }}">Contact</a>

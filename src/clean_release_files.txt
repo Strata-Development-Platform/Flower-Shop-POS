@@ -167,6 +167,7 @@ app/storefront_orders.py
 app/storefront_pages.py
 app/storefront_payments.py
 app/storefront_themes.py
+app/storefront_visitors.py
 app/templates/credits-footer.html
 app/templates/login.html
 app/templates/network-setup.html

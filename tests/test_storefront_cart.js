@@ -114,3 +114,32 @@ test("a recovered payment displays the recorded order number and amount",async()
   assert.equal(storage.has("flower-shop-cart"),false);
 });
 
+
+test("catalog combines SKU, parent collection, size price and availability, then resets", () => {
+  const controls = {
+    "input[type=search]": {value:"", focus() {}}, select:{value:""}, "[data-min]":{value:""},
+    "[data-max]":{value:""}, "input[type=checkbox]":{checked:false}, button:{}, "[role=status]":{},
+  };
+  let update;
+  const filter = {hidden:true, querySelector:s => controls[s], addEventListener:(_, fn) => { update = fn; }};
+  const cards = ["available", "sold-out"].map(status => ({
+    dataset:{words:"Garden roses KW-10", groups:'["parent","child"]', prices:"[5000,7500]", status},
+  }));
+  vm.runInNewContext(source, {document:{
+    querySelector:s => s === "[data-catalog-filter]" ? filter : null,
+    querySelectorAll:s => s === ".product-grid .product-card" ? cards : [],
+  }});
+  assert.equal(filter.hidden, false);
+  controls["input[type=search]"].value = "kw-10 ROSES";
+  controls.select.value = "parent";
+  controls["[data-min]"].value = "75";
+  controls["[data-max]"].value = "75";
+  controls["input[type=checkbox]"].checked = true;
+  update();
+  assert.deepEqual(cards.map(c => c.hidden), [false, true]);
+  controls["[data-min]"].value = "76";
+  update();
+  assert.match(controls["[role=status]"].textContent, /exceeds/);
+  controls.button.onclick();
+  assert.deepEqual(cards.map(c => c.hidden), [false, false]);
+});

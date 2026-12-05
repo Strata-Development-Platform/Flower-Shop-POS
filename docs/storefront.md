@@ -9,9 +9,10 @@ Open **Settings → Website** in POS. Edit a draft, choose **Save draft**, and r
 | Section | What you can edit |
 | --- | --- |
 | Shop details | Shop name, public contact details, homepage message and photo, announcements, and social links |
-| Locations & delivery | Locations, regular and special hours, delivery policy, towns and ZIP codes served |
+| Locations & delivery | Locations, regular and special hours, delivery policy, towns, facilities and ZIP codes served |
 | Products & collections | Choose POS products and add online photos, descriptions, size prices, availability and featured placement |
 | Pages & policies | About, weddings, team pages, substitutions, returns and privacy |
+| Inquiries | Read contact and event requests, check email notice status, close and reopen messages |
 | Website orders | Review customer requests, open a POS draft or close a request |
 | Publish | Public website address, redirects, publishing, and storefront activation |
 
@@ -134,7 +135,19 @@ Run `python -m src.storefront_design_manager --root /var/lib/flower-shop-pos/sto
 Inventory the old navigation, sitemap, footer, delivery directory and campaign links. Match products by source identifier or SKU and verify each destination before publishing a permanent redirect. Check for hidden parent categories, which also hide their descendants. Keep the old public domain in place until the new pages and ordering flow have been reviewed.
 
 - Website drafts support 1,200 products, 250 delivery areas and 3,000 redirects, subject to an 8 MiB request limit and 512 MiB total website photo storage. Check server request limits and backup capacity for large catalogs.
-- Under **Pages & policies**, add up to 120 gallery photos per custom page. Supply descriptions and optional captions. Visitors can open each full image. The page button accepts an HTTPS link, such as an external wedding portfolio or an existing consultation form.
-- Virginia Heritage includes a nested **All collections** menu. The published catalog provides a JavaScript name filter. Draft previews omit shopping scripts and the filter.
-- An explicit old cart link from `/checkout/cart/` to `/checkout/` is allowed. It cannot transfer the contents of another platform's cart. Other checkout paths remain reserved.
-- Check separate services such as inquiries, customer sign-in, order history and externally hosted galleries before ending a prior provider contract. A page or redirect alone cannot reproduce these services.
+- Under **Pages & policies**, add galleries to About or custom pages for staff, weddings and events. Upload up to 120 images per gallery and add descriptions and captions. Verify permission to reuse each image. Back up any external portfolio before its hosting ends. Set its HTTPS link under **Shop details** or use a local gallery.
+- Virginia Heritage includes an **All collections** menu. Catalog visitors can filter by name, description, SKU, collection, price including size options, and availability. Parent collections include their descendants. The HTML directory lives at `/sitemap/`. Search engines can use `/sitemap.xml`.
+- Under **Locations & delivery**, import a UTF-8 tab-separated file headed `kind`, `name`, `region`, `slug`, `old`, in that order. Use `town`, `facility` or `zip` and one old path per row. This creates draft pages at `/delivery/<slug>/` and matching redirects. Repeating identical rows is safe. Add verified local descriptions and choose a collection to feature where appropriate. Directory entries do not configure checkout eligibility or fees.
+- Under **Publish → Keep links from a previous website**, import two tab-separated columns named `old` and `new`. Supply local paths. Link the former cart at `/checkout/cart/` to `/checkout/`. Carts from the previous provider cannot carry over. Keep POS paths separate.
+- Save the draft and run **Check saved draft and old links**. Resolve missing destinations and review hidden categories, missing photos and local details. The check covers saved mappings. Compare them with the original sitemap to catch omissions. Test both old and new URLs on the intended host, including any paths normalized by the reverse proxy.
+
+### Contact, consultations and order history
+
+Under **Shop details**, enable only the services the shop wants and publish the saved draft. All start off. Preview disables submissions. Test on a separate installation before switching domains.
+
+- Contact messages and event requests go to **Inquiries**. The consultation form lives at `/request-a-consultation/`. Custom pages can link to it. An inquiry does not book a date or create a ticket. Optional notices use the POS email relay and the public shop address. Staff can still read messages if delivery fails.
+- **My orders** at `/customer/account/` requires a configured SMTP relay. Test delivery and check mailbox limits. Only addresses with eligible orders receive email. Each eight-digit code expires after ten minutes, five wrong attempts or successful use. Requesting another replaces the old code. Republishing clears outstanding codes.
+- Customers can see up to 100 recent summaries for their verified email, including website requests, verified posted production CardPointe website orders and reviewed imports. This does not transfer passwords, profiles, address books or staff access. Check shared addresses carefully.
+- Under **Manage older order summaries**, import up to 5,000 rows per file (4 MiB maximum). Use tab-separated columns `reference`, `email`, `ordered`, `summary`. Use unique references and YYYY-MM-DD dates. Omit recipient information, personal notes and payment details. Imports and withdrawals take effect immediately when history is live. Withdraw a mistaken reference before importing its correction. A conflicting duplicate rejects the entire import.
+- Include **Business and staff records** when backing up inquiries and imported summaries. Verification codes are temporary and excluded. Reconcile withdrawals after restoring an older backup before allowing public access.
+- Verify pickup, delivery, fees, payment options, order receipt and email on the intended installation. Confirm which features depend on the previous provider before ending that contract.

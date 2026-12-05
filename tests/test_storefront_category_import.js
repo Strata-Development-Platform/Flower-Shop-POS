@@ -35,3 +35,24 @@ test('reads front-page show, hide, and position without mixing in add-ons', () =
   assert.equal(rows[1].position, '5');
   assert.throws(() => parseFrontPage('10|SKU-1|Show|0|10.00|First\n11|SKU-1|Show|0|10.00|Second'));
 });
+
+const mergeAreas = vm.runInNewContext(source + '\nmergeWebsiteAreas;');
+test('delivery imports retain edited pages and reject conflicting old links', () => {
+  const text = 'kind\tname\tregion\tslug\told\r\nzip\t23181\tVA\t23181\t/flower-delivery-23181\r\n';
+  const result = mergeAreas(text, [], []);
+  assert.equal(result.additions[0].zips, '23181');
+  assert.equal(result.links[0].new, '/delivery/23181/');
+  result.additions[0].description = 'Keep this';
+  const again = mergeAreas(text, result.additions, result.links);
+  assert.equal(again.additions.length + again.links.length, 0);
+  assert.throws(() => mergeAreas(text, [], [{old:'/flower-delivery-23181',new:'/catalog/'}]));
+  assert.throws(() => mergeAreas(text.replace('/flower-', '//external/flower-'), [], []));
+});
+
+test('reviewed tables require the expected columns and preserve reference text', () => {
+  const read = vm.runInNewContext(source + '\nreadWebsiteTable;');
+  const keys = ['reference','email','ordered','summary'];
+  assert.equal(read('\uFEFFreference\temail\tordered\tsummary\n00042\ta@example.test\t2024-01-01\tFlowers',keys)[0].reference, '00042');
+  assert.throws(() => read('old\tnew\n/a\t', ['old','new']));
+  assert.throws(() => read('email\treference\nx\ty', keys));
+});

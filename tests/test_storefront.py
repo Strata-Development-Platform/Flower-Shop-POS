@@ -108,6 +108,11 @@ class StorefrontTest(unittest.TestCase):
             with closing(self.main.get_db()) as db:
                 self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='VASE'").fetchone()[0],0)
                 self.assertEqual(db.execute('SELECT state FROM inventory_reservations WHERE request_key=?',('card:'+q['request_key'],)).fetchone()[0],'consumed')
+                from app import storefront_visitors
+                orders = storefront_visitors.history(db, cart["email"])
+                self.assertEqual(len(orders), 1)
+                self.assertEqual(orders[0]["reference"], result.json()["confirmation"]["order_number"])
+                self.assertEqual(storefront_visitors.history(db, "other@example.test"), [])
                 product_id=db.execute("SELECT rowid FROM catalog WHERE sku='VASE'").fetchone()[0]
             self.assertEqual(self.guest.get('/storefront.json').json()['products'][0]['availability'],'sold-out')
             updated=self.admin.put(f'/api/catalog/products/{product_id}',json={'sku':'VASE','name':'Garden vase','price':'55.25',
@@ -189,6 +194,7 @@ class StorefrontTest(unittest.TestCase):
         with patch.dict(os.environ,{'POS_STOREFRONT_PUBLIC':'1'}):
             saved=self.api('PUT',body={'revision':0,'draft':draft}).json()['draft']
             self.assertEqual(len(saved['collections']),3)
+            self.assertIn('Old roses is enabled but hidden by its parent.', self.api('GET','/check').json()['warnings'])
             self.api('POST','/publish',{'revision':1})
             self.api('POST','/activation',{'revision':2,'enabled':True})
             public=self.guest.get('/storefront.json').json()

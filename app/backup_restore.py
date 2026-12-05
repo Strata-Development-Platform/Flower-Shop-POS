@@ -34,7 +34,7 @@ CATEGORIES = {
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_images proposal_payments
                 proposal_contracts delivery_assignments delivery_log_proof delivery_log_paper delivery_log_delivery_locations delivery_log_report_removals fsn_orders fsn_settlements fsn_order_references fsn_product_images
-                wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_requests storefront_payment_sessions stripe_test_storefront_sessions
+                wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_inquiries storefront_history storefront_requests storefront_payment_sessions stripe_test_storefront_sessions
                 time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_breaks
                 time_corrections time_periods time_exports time_history time_break_policy
                 payroll_settings payroll_workers payroll_runs payroll_lines payroll_events payroll_exports""".split()),
@@ -484,7 +484,7 @@ def restore(db, archive, manifest, categories, audit, actor):
             table = table_name(entry)
             if table == "staff_accounts":
                 continue
-            if table in {"fsn_tokens", "storefront", "storefront_photos"} and entry not in section:
+            if table in {"fsn_tokens", "storefront", "storefront_photos", "storefront_history", "storefront_inquiries"} and entry not in section:
                 continue
             if not table_columns(db, table) and entry in section and table in backup_schema.OPTIONAL:
                 db.execute(backup_schema.OPTIONAL[table])
@@ -497,6 +497,8 @@ def restore(db, archive, manifest, categories, audit, actor):
         if "storefront" in section:
             storefront.set_activation(db, False)
     if "records" in categories:
+        if table_columns(db, "storefront_codes"):
+            db.execute("DELETE FROM storefront_codes")
         # A historical backup cannot prove whether a relay was sent afterwards.
         # Preserve sent/uncertain evidence and require verification before any replay.
         if table_columns(db, "wire_out_orders") and "auto_send" in table_columns(db, "wire_out_orders"):
