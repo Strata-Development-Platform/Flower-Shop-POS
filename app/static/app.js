@@ -5543,7 +5543,7 @@ async function bindCardPointeSettings(panel) {
   const target = panel.querySelector("[data-cardpointe-config]");
   async function refresh() {
     const config = await jget(endpoint);
-    target.innerHTML = ["uat", "production"].map(env => {
+    target.innerHTML = `<section><h3>Payment environment</h3><p>Current environment: ${config.environment === 'uat' ? 'Sandbox' : 'Production'}. Sandbox orders must be refunded and removed before switching back.</p><label>Environment <select data-cardpointe-mode ${config.sandbox_ledger_available ? '' : 'disabled'}><option value="uat" ${config.environment === 'uat' ? 'selected' : ''}>Sandbox</option><option value="production" ${config.environment === 'production' ? 'selected' : ''}>Production</option></select></label><button type="button" data-save-mode ${config.sandbox_ledger_available ? '' : 'disabled'}>Change environment</button>${config.sandbox_ledger_available ? '' : '<p>Sandbox order posting is still being qualified.</p>'}</section>` + ["uat", "production"].map(env => {
       const data = config.environments[env];
       return `<form data-env="${env}" autocomplete="off"><h4>${env === "uat" ? "Sandbox / UAT" : "Production"} — ${data.configured ? "Configured" : "Not configured"}</h4>
         <div class="bar"><label>API server URL or gateway site <input name="site" required maxlength="256" placeholder="https://your-site.cardconnect.com/cardconnect/rest/" value="${esc(data.site)}"></label>
@@ -5552,6 +5552,11 @@ async function bindCardPointeSettings(panel) {
         <label>API password <input name="password" type="password" autocomplete="new-password" required maxlength="1024"></label>
         <button type="submit">Save credentials</button><button type="button" data-test ${data.configured ? "" : "disabled"}>Test saved credentials</button><button type="button" data-remove class="secondary" ${data.configured ? "" : "disabled"}>Remove credentials</button></div></form>`;
     }).join("");
+    target.querySelector('[data-save-mode]').onclick=async()=>{
+      const environment=target.querySelector('[data-cardpointe-mode]').value;
+      try {await jpost('/api/settings/cardpointe-mode',{environment},'PUT');await refresh();status.textContent='Payment environment changed.';}
+      catch(e){status.textContent=e.message;}
+    };
     const activation=document.createElement("section");
     activation.innerHTML='<h3>Production activation</h3><p></p>';
     activation.querySelector("p").textContent=config.activation?.enabled?"Production enabled.":config.activation_available?"Merchant qualified; explicit activation required.":"Production remains disabled until the integration and this merchant are qualified.";
