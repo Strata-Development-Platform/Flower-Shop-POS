@@ -11,7 +11,8 @@ class SandboxCleanupTests(unittest.TestCase):
             CREATE TABLE gateway_payment_attempts(id TEXT,provider TEXT,environment TEXT,status TEXT,ledger_key TEXT,amount_cents INTEGER,created_at TEXT);
             CREATE TABLE gateway_reversals(attempt_id TEXT,status TEXT,amount_cents INTEGER);
             CREATE TABLE payments(id INTEGER,entity_id INTEGER);
-            CREATE TABLE gateway_refund_intents(attempt_id TEXT,payment_id INTEGER,status TEXT,amount_cents INTEGER);
+            CREATE TABLE gateway_refund_intents(attempt_id TEXT,payment_id INTEGER,status TEXT,amount_cents INTEGER,refund_id INTEGER);
+            CREATE TABLE checkout_refunds(id INTEGER,payment_id INTEGER,cents INTEGER);
             CREATE TABLE refunded_order_removals(entity_id INTEGER);
             INSERT INTO gateway_payment_attempts VALUES('test','cardpointe','uat','posted','payments:4',100,'1');
             INSERT INTO payments VALUES(4,9);
@@ -21,7 +22,8 @@ class SandboxCleanupTests(unittest.TestCase):
 
     def test_requires_posted_full_refund_and_order_removal(self):
         self.assertEqual({r['reason'] for r in cleanup.blockers(self.db)}, {'refund_payment','remove_order'})
-        self.db.execute("INSERT INTO gateway_refund_intents VALUES('test',4,'verified',100)")
+        self.db.execute("INSERT INTO gateway_refund_intents VALUES('test',4,'verified',100,1)")
+        self.db.execute('INSERT INTO checkout_refunds VALUES(1,4,100)')
         self.db.execute('INSERT INTO refunded_order_removals VALUES(9)')
         self.assertEqual(cleanup.blockers(self.db)[0]['reason'], 'refund_payment')
         self.db.execute("UPDATE gateway_refund_intents SET status='posted'")
@@ -44,7 +46,8 @@ class SandboxCleanupTests(unittest.TestCase):
         self.assertEqual(cleanup.mode(self.db),'production')
         self.db.execute('BEGIN IMMEDIATE')
         cleanup.switch(self.db,'uat')
-        self.db.execute("INSERT INTO gateway_refund_intents VALUES('test',4,'posted',100)")
+        self.db.execute("INSERT INTO gateway_refund_intents VALUES('test',4,'posted',100,1)")
+        self.db.execute('INSERT INTO checkout_refunds VALUES(1,4,100)')
         self.db.execute('INSERT INTO refunded_order_removals VALUES(9)')
         cleanup.switch(self.db,'production')
         self.db.commit()
