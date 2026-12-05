@@ -25,7 +25,7 @@
         const line = document.createElement("div");
         line.className = "bar";
         const label = document.createElement("span");
-        label.textContent = row.id + " · $" + (row.amount_cents/100).toFixed(2) + " · " + row.status;
+        label.textContent = row.id + " · $" + (row.amount_cents/100).toFixed(2) + " · " + row.status + (row.order_number ? " · Test order " + row.order_number : "");
         const inspect = document.createElement("button");
         inspect.type = "button"; inspect.textContent = "Check gateway";
         inspect.onclick = async () => {
