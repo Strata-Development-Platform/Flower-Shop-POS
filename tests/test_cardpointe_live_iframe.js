@@ -6,7 +6,7 @@ test('Fiserv UAT iframe tokenizes a test card through the POS adapter', async t 
   const browser = await chromium.launch({executablePath: process.env.POS_TEST_CHROMIUM, args:['--no-sandbox']});
   t.after(() => browser.close());
   const page = await browser.newPage();
-  await page.setContent('<!doctype html><div id="mount"></div>');
+  await page.setContent('<!doctype html><button id="outside">Continue</button><div id="mount"></div>');
   await page.addScriptTag({path:'app/static/cardpointe-tokenizer.js'});
   await page.evaluate(() => {
     window.testResult = null;
@@ -18,6 +18,7 @@ test('Fiserv UAT iframe tokenizes a test card through the POS adapter', async t 
   await frame.locator('#ccnumfield').fill('4111111111111111');
   await frame.locator('#ccexpirymonth').selectOption('12');
   await frame.locator('#ccexpiryyear').selectOption('2030');
+  await page.locator('#outside').click();
   await page.waitForFunction(() => window.testResult !== null, null, {timeout:30000});
   const result = await page.evaluate(() => window.testResult);
   assert.deepEqual(result, {ok:true, expiry:'1230', validToken:true});
