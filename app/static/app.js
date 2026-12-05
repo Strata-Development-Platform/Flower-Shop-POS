@@ -5541,7 +5541,7 @@ async function bindCardPointeSettings(panel) {
     target.innerHTML = ["uat", "production"].map(env => {
       const data = config.environments[env];
       return `<form data-env="${env}" autocomplete="off"><h4>${env === "uat" ? "Sandbox / UAT" : "Production"} — ${data.configured ? "Configured" : "Not configured"}</h4>
-        <div class="bar"><label>Gateway site <input name="site" required maxlength="63" value="${esc(data.site)}"></label>
+        <div class="bar"><label>API server URL or gateway site <input name="site" required maxlength="256" placeholder="https://your-site.cardconnect.com/cardconnect/rest/" value="${esc(data.site)}"></label>
         <label>Merchant ID <input name="merchant_id" required maxlength="32" value="${esc(data.merchant_id)}"></label>
         <label>API username <input name="username" required value="${esc(data.username)}"></label>
         <label>API password <input name="password" type="password" autocomplete="new-password" required maxlength="1024"></label>
