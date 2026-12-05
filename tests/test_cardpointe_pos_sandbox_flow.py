@@ -30,6 +30,8 @@ class SandboxPosFlow(RetailRegisterTest):
         headers={'origin':'https://pos.example.test'}
         self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'uat'},headers=headers).status_code,200)
         raw=self.payload(method='credit_card')
+        manual=self.owner.post('/api/register/checkout',json=raw)
+        self.assertEqual(manual.status_code,409,manual.text)
         result=self.owner.post('/api/register/cardpointe/uat-submit',json={'order':raw,'token':'9000000000000000','expiry':'1230'},headers=headers)
         self.assertEqual(result.status_code,200,result.text)
         order=result.json()['order']
