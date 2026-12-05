@@ -22,6 +22,45 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
             {'items':[{'name':'synthetic flowers'}]}, {'subtotal_cents':1000,'tax_cents':0,'amount_cents':1000})))
     def connect(self):
         db=sqlite3.connect(self.path);db.row_factory=sqlite3.Row;return db
+
+    def test_quote_rechecks_product_price_and_stock_before_new_payment(self):
+        self.pos.storefront=SimpleNamespace(live_enabled=lambda db: True)
+        from app import financials
+        self.pos.financials=financials
+        item={"sku":"VASE", "availability":"available", "order_url":"", "price_cents":1000,
+              "sizes":[{"name":"Deluxe", "price":"15.00"}]}
+        body={"items":[{"sku":"VASE", "variant":"", "price":"10.00"}]}
+        with self.connect() as db:
+            db.execute("CREATE TABLE storefront(id INTEGER PRIMARY KEY,published TEXT)")
+            db.execute("INSERT INTO storefront VALUES(1,?)", (json.dumps({"products":[item]}),))
+            self.assertTrue(payments.quote_matches_catalog(self.pos,db,body))
+            item["availability"]="sold-out"
+            db.execute("UPDATE storefront SET published=?", (json.dumps({"products":[item]}),))
+            self.assertFalse(payments.quote_matches_catalog(self.pos,db,body))
+            item["availability"]="available"; item["price_cents"]=1200
+            db.execute("UPDATE storefront SET published=?", (json.dumps({"products":[item]}),))
+            self.assertFalse(payments.quote_matches_catalog(self.pos,db,body))
+            body["items"][0].update(variant="Deluxe",price="15.00")
+            self.assertTrue(payments.quote_matches_catalog(self.pos,db,body))
+
+    def test_stale_quote_never_reaches_gateway(self):
+        import asyncio
+        from contextlib import nullcontext
+        from app import financials
+        self.pos.storefront=SimpleNamespace(live_enabled=lambda db: True)
+        self.pos.financials=financials
+        self.pos.CARDPOINTE_CONFIG='synthetic'
+        self.pos.cardpointe_settings=SimpleNamespace(lock=lambda _:nullcontext())
+        self.pos.production_gateway=Mock()
+        self.checkout.return_value=({'items':[{'sku':'VASE','variant':'','price':'10.00'}]},
+                                    {'subtotal_cents':1000,'tax_cents':0,'amount_cents':1000})
+        quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
+        with self.connect() as db:
+            db.execute("CREATE TABLE storefront(id INTEGER PRIMARY KEY,published TEXT)")
+            db.execute("INSERT INTO storefront VALUES(1,?)", (json.dumps({"products":[{"sku":"VASE", "availability":"sold-out", "order_url":"", "price_cents":1000, "sizes":[]}]}),))
+        result=asyncio.run(payments.submit(self.pos,None,quote['request_key'],quote['secret'],'synthetic-token','1230'))
+        self.assertEqual(result.status_code,409)
+        self.pos.production_gateway.assert_not_called()
     def test_client_limit_rejects_fifth_quote_before_checkout_calculation(self):
         for _ in range(4):
             self.assertEqual(payments.create_quote(self.pos,{},'192.0.2.1').status_code,200)
@@ -126,3 +165,4 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
             self.assertEqual(result.status_code,429)
             self.assertNotIn(quote['secret'],result.body.decode())
             self.assertEqual(self.pos.production_gateway.call_count,6)
+

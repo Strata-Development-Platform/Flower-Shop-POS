@@ -112,6 +112,27 @@ def server_checkout(pos,db,raw,u,key):
     return body,{"subtotal_cents":pos.financials.cents(priced.subtotal),
         "tax_cents":pos.financials.cents(priced.tax),"amount_cents":total}
 
+
+def quote_matches_catalog(pos, db, body):
+    """Check a new authorization against current published products, not client data."""
+    row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
+    if not row or not row["published"] or not pos.storefront.live_enabled(db):
+        return False
+    published = json.loads(row["published"])
+    products = {item["sku"]: item for item in published["products"] if item.get("sku")}
+    for line in body.get("items", []):
+        product = products.get(line.get("sku"))
+        if not product or product["availability"] == "sold-out" or product["order_url"]:
+            return False
+        variant = line.get("variant") or ""
+        cents = pos.financials.cents(line.get("price"))
+        if variant:
+            if not any(size["name"] == variant and pos.financials.cents(size["price"]) == cents for size in product["sizes"]):
+                return False
+        elif product["price_cents"] != cents:
+            return False
+    return bool(body.get("items"))
+
 def create_quote(pos,raw,client):
     if not enabled(pos):
         return fail("Online payment is not available.",403)
@@ -226,6 +247,8 @@ async def submit(pos,request,key,secret,token,expiry):
                     raise ValueError("Online checkout configuration changed.")
                 reserve_submit(db,key,int(time.time()))
                 attempt=existing(db,row)
+                if not attempt and token and not quote_matches_catalog(pos, db, json.loads(row["checkout"])):
+                    return fail("An item or price changed. Review your cart and request a new quote.",409)
             if not attempt and row["expires"]<int(time.time()):
                 return fail("The quote expired. Review a new order.")
             gateway=pos.production_gateway()
@@ -318,3 +341,4 @@ def install(pos,storefront):
                 or not isinstance(expiry,str) or not re.fullmatch(r"(0[1-9]|1[0-2])[0-9]{2}",expiry)):
             return fail("Enter the card using secure card entry.",400)
         return await submit(pos,request,body["request_key"],body["secret"],token,expiry)
+
