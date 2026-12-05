@@ -145,6 +145,7 @@ async function bindStorefrontSettings(panel) {
             ["order_url", "Product ordering link (optional)", {type:"url"}]])}
           <div class="bar">${field(`${root}.listed`, "Show on the website", {type:"checkbox"})}
           ${field(`${root}.featured`, "Feature on the homepage", {type:"checkbox"})}</div>
+          ${field(`${root}.featured_position`, "Homepage position (optional; lower numbers first)")}
           ${photoFields(root)}
           <details><summary>Sizes and prices</summary>${rowList(`${root}.sizes`, "sizes")}</details>${searchPreview(root, "product details")}`;
       }, "Search your catalog to add the products you want to show online.")}
@@ -422,4 +423,5 @@ async function bindStorefrontSettings(panel) {
   }
   updateActions();
 }
+
 

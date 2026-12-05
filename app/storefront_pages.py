@@ -219,10 +219,18 @@ def checkout_view():
 </form></div>"""
 
 
+def featured_products(products):
+    selected = [row for row in products if row["featured"]]
+    if not selected:
+        return products[:6]
+    return sorted(selected, key=lambda row: (not bool(row.get("featured_position")),
+                  int(row["featured_position"]) if row.get("featured_position") else 0))[:12]
+
+
 def content(data, path, section, item, *, preview=False):
     shop = data["shop"]
     if section == "home":
-        featured = [row for row in data["products"] if row["featured"]] or data["products"][:6]
+        featured = featured_products(data["products"])
         title = shop["headline"] or shop["name"]
         body = ('<section class="hero"><div class="hero-copy">' + heading(title, shop["intro"])
                 + link(path, "/catalog/", "Browse flowers", css="button") + "</div>"
@@ -352,7 +360,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
             "section": section, "preview": preview, "title": title, "description": description,
             "urls": urls, "navigation": [{"url": relative(path, target), "label": label} for target, label in nav],
             "products": public_products,
-            "featured_products": [row for row in public_products if row["featured"]][:12] or public_products[:6],
+            "featured_products": featured_products(public_products),
             **{key: [public_row(row, key) for row in data[key]] for key in ("collections", "locations", "areas", "pages")},
             "item": public_row(item, section) if isinstance(item, dict) and section in PREFIXES else item,
             "theme": {"id": design, "version": theme.version,
@@ -399,4 +407,5 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
 <main id="content">{body}</main>
 <footer><div><strong>{esc(shop["name"])}</strong> {phone(shop["phone"])} {email(shop["email"])}</div>
 <nav aria-label="Policies and social links">{" ".join(notices)}</nav></footer></body></html>""", "text/html"
+
 

@@ -170,6 +170,10 @@ def normalize(db, data):
                         raise ValueError(f"Check the website display settings for {name}.")
                     entry[flag] = value
                 entry.update(availability=availability, order_url=https_url(item, "order_url"))
+                position = item.get("featured_position", "")
+                if not isinstance(position, str) or (position and (not position.isascii() or not position.isdigit() or len(position) > 6)):
+                    raise ValueError(f"Enter a whole number for the homepage position of {name}.")
+                entry["featured_position"] = position
                 entry["sizes"] = []
                 for size in rows(item, "sizes", 12):
                     label = clean_text(size, "name", 80)
@@ -551,5 +555,6 @@ async def public_page(pos, path):
         return await run_in_threadpool(file_response, pos, path)
     except ValueError:
         return Response("The website is temporarily unavailable.", 503, media_type="text/plain")
+
 
 
