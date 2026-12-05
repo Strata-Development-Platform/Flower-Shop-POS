@@ -35,7 +35,9 @@ class VirginiaHeritageTest(unittest.TestCase):
         self.assertIn('data-storefront-design="virginia-heritage"', html)
         self.assertEqual(html.count('src="assets/' + photo + '"'), 3)
         self.assertIn("Sold out", html)
-        self.assertNotIn('href="collections/roses/"', html)
+        self.assertIn('href="collections/roses/"', html)
+        tiles = html.split('<section class="collections"', 1)[1].split('</section>', 1)[0]
+        self.assertNotIn('href="collections/roses/"', tiles)
         self.assertIn('href="collections/other/"', html)
         self.assertNotIn('href="checkout/"', html)
         self.assertNotIn("cover_photo_url", data["collections"][0])
@@ -56,3 +58,11 @@ class VirginiaHeritageTest(unittest.TestCase):
         self.assertIn('class="welcome plain"', html)
         self.assertIn('href="checkout/"', html)
         self.assertNotIn("<img", html)
+
+    def test_assigned_cover_and_distinct_product_photos(self):
+        rows = [dict(category_key=k, parent_key="") for k in "abc"]
+        rows[0]["photo_url"] = "assigned"
+        products = [dict(category_keys=list("abc"), photo_url=p)
+                    for p in ("hero", "assigned", "first", "second")]
+        storefront_pages.collection_covers(rows, products, "hero")
+        self.assertEqual([r["cover_photo_url"] for r in rows], ["assigned", "first", "second"])

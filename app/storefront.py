@@ -34,8 +34,8 @@ EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PATH = re.compile(r"/[a-zA-Z0-9_-]+(?:[./][a-zA-Z0-9_-]+)*/?")
 AVAILABILITY = {"call": "Call for availability", "available": "Available", "sold-out": "Sold out"}
-MAX_DOCUMENT = 1024 * 1024
-MAX_PHOTOS = 80 * 1024 * 1024
+MAX_DOCUMENT = 8 * 1024 * 1024
+MAX_PHOTOS = 512 * 1024 * 1024
 ACTIVATION_KEY = "storefront_live"
 POS_PATHS = {"pos", "api", "static", "register", "login", "logout", "password",
              "setup", "print", "delivery-log", "pos-sw.js", "demo"}
@@ -50,11 +50,11 @@ ENTRY_FIELDS = {
     "locations": {"name": 100, "address": 200, "city": 100, "region": 80, "zip": 16, "phone": 40,
                   "hours": 600, "special_hours": 600, "description": 3000},
     "areas": {"name": 100, "region": 80, "zips": 250, "description": 4000},
-    "collections": {"name": 100, "description": 4000, "parent": 100},
+    "collections": {"name": 100, "description": 4000, "parent": 100, "photo_alt": 220},
     "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
     "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "addon_label": 80, "addon_group": 80, "subtitle": 120},
 }
-LIMITS = {"locations": 20, "areas": 80, "collections": 250, "pages": 40, "products": 400, "redirects": 100}
+LIMITS = {"locations": 20, "areas": 250, "collections": 250, "pages": 40, "products": 1200, "redirects": 3000}
 
 
 def migrate(db):
@@ -213,6 +213,15 @@ def normalize(db, data):
                         raise ValueError('Choose whether each category is shown on the website.')
                 if section == "pages":
                     entry["link_url"] = https_url(item, "link_url")
+                    entry["gallery"] = []
+                    for picture in rows(item, "gallery", 120):
+                        name_on_disk = photo(picture)
+                        if name_on_disk:
+                            entry["gallery"].append({
+                                "photo": name_on_disk,
+                                "photo_alt": clean_text(picture, "photo_alt", 220),
+                                "caption": clean_text(picture, "caption", 600),
+                            })
                 if section == "locations":
                     entry["directions_url"] = https_url(item, "directions_url")
             if "photo_alt" in fields:
@@ -281,15 +290,17 @@ def normalize(db, data):
         result["redirects"].append({"old": old, "new": new})
     images = photo_names(result)
     if images:
-        found = db.execute(f"SELECT count(*) FROM storefront_photos WHERE name IN ({','.join('?' for _ in images)})",
-                           tuple(images)).fetchone()[0]
-        if found != len(images):
+        # Large catalogs can exceed SQLite's parameter limit. Only read the name index.
+        available = {row[0] for row in db.execute("SELECT name FROM storefront_photos")}
+        if not images <= available:
             raise ValueError("A website photo is missing. Upload it again or remove it from the draft.")
     return result
 
 
 def photo_names(data):
-    names = {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"]) if entry.get("photo")}
+    names = {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"], *data.get("collections", [])) if entry.get("photo")}
+    names.update(picture["photo"] for page in data["pages"] for picture in page.get("gallery", [])
+                 if picture.get("photo"))
     if data["shop"].get("logo"):
         names.add(data["shop"]["logo"])
     return names
@@ -452,7 +463,10 @@ def snapshot(db, draft, *, publish=False):
         for redirect in result["redirects"]:
             old = redirect["old"]
             if (old.rstrip("/") + "/" in paths or old in {"", "/", "/robots.txt", "/sitemap.xml", "/storefront.json"}
-                    or old.split("/", 2)[1] in (POS_PATHS | {"assets", "checkout"}) or redirect["new"] not in paths):
+                    or old.split("/", 2)[1] in (POS_PATHS | {"assets"})
+                    or (old.split("/", 2)[1] == "checkout" and
+                        (old.rstrip("/") != "/checkout/cart" or redirect["new"] != "/checkout/"))
+                    or redirect["new"] not in paths):
                 raise ValueError(f"Check the old link {old}. Use an unused path and an existing website page as its destination.")
     return result
 

@@ -29,7 +29,7 @@ Administrators review requests in **Settings → Website → Website orders**. C
 
 1. Deploy the release containing `themes/virginia-heritage`. If the server uses a custom theme directory, install that package there as well.
 2. Sign in as a POS administrator on the intended shop. Open `/api/operator/website`, authenticate as the hosting operator, choose **Available** and **Virginia Heritage**, then save. Record the previous design first. On an already active website, saving a design changes the live appearance immediately.
-3. Under **Settings → Website**, add the logo, a landscape homepage photo, headline and short introduction. A missing logo falls back to the shop name. A missing homepage photo falls back to a featured product photo. The first four top-level collections get homepage tiles. Each uses the first available member photo, including a child collection if necessary. All collections remain accessible through the catalog.
+3. Under **Settings → Website**, add the logo, a landscape homepage photo, headline and short introduction. A missing logo falls back to the shop name. A missing homepage photo falls back to a featured product photo. The first four top-level collections get homepage tiles. Assign an optional cover photo under Categories. Otherwise the theme selects a product photo, avoiding repeated images when possible and checking child collections if needed. All collections remain accessible through the catalog.
 4. Check the featured order, locations, hours, custom pages and links in **Preview saved draft**. Verify the public address, redirects, delivery and checkout configuration before publishing and enabling the website. Staff continue at `/pos`. To revert the design, reassign the previous one on the operator page.
 
 ### Hidden operator page
@@ -128,3 +128,13 @@ The source theme library also includes `timeless-elegance`, `modern-botanical`, 
 
 Run `python -m src.storefront_design_manager --root /var/lib/flower-shop-pos/storefront-themes` on an authorized Linux host desktop with Tkinter installed (often python3-tk). It lists installed design IDs, versions and manifest status; installs reviewed directories, validates packages, rolls back the previous version, and copies a host design assignment line. Apply that line in the service configuration yourself. Stop the web service during replacement and keep backups. This tool has no HTTP listener, no POS endpoint, and no access through shop administrator credentials. It does not yet provide browser previews, remote fleet management or automatic service configuration.
 
+
+### Moving an existing storefront
+
+Inventory the old navigation, sitemap, footer, delivery directory and campaign links. Match products by source identifier or SKU and verify each destination before publishing a permanent redirect. Check for hidden parent categories, which also hide their descendants. Keep the old public domain in place until the new pages and ordering flow have been reviewed.
+
+- Website drafts support 1,200 products, 250 delivery areas and 3,000 redirects, subject to an 8 MiB request limit and 512 MiB total website photo storage. Check server request limits and backup capacity for large catalogs.
+- Under **Pages & policies**, add up to 120 gallery photos per custom page. Supply descriptions and optional captions. Visitors can open each full image. The page button accepts an HTTPS link, such as an external wedding portfolio or an existing consultation form.
+- Virginia Heritage includes a nested **All collections** menu. The published catalog provides a JavaScript name filter. Draft previews omit shopping scripts and the filter.
+- An explicit old cart link from `/checkout/cart/` to `/checkout/` is allowed. It cannot transfer the contents of another platform's cart. Other checkout paths remain reserved.
+- Check separate services such as inquiries, customer sign-in, order history and externally hosted galleries before ending a prior provider contract. A page or redirect alone cannot reproduce these services.

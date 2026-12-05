@@ -54,3 +54,13 @@ button:disabled{opacity:.55;cursor:default}
 .checkout-grid input,.checkout-grid select,.checkout-grid textarea{width:100%;max-width:35rem}
 .checkout-grid [data-cart-lines]>div{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:.75rem 0;border-bottom:1px solid var(--rule)}
 .checkout-grid [hidden]{display:none!important}
+
+.page-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1.25rem;margin:2rem 0}
+.page-gallery figure{margin:0;min-width:0}
+.page-gallery img{width:100%;aspect-ratio:4/5;object-fit:contain;background:var(--card)}
+.page-gallery figcaption{padding:.65rem 0;white-space:pre-line;overflow-wrap:anywhere}
+[data-catalog-filter]{margin-bottom:1.5rem}
+[data-catalog-filter] input{font:inherit;max-width:100%;padding:.5rem;border:1px solid var(--accent)}
+[data-catalog-filter] span{display:inline-block;margin:.4rem}
+.product-detail form select,.product-detail form input{max-width:100%}
+.product-detail form fieldset{min-width:0}

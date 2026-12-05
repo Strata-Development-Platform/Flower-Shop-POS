@@ -26,6 +26,41 @@ class StorefrontTest(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response
 
+    def test_large_migration_gallery_and_old_links(self):
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC":"1", "POS_STOREFRONT_DESIGN":"virginia-heritage"}):
+            with closing(self.main.get_rw()) as db, db:
+                db.executemany("INSERT INTO catalog(fn_id,sku,name,price,cost,category) VALUES(?,?,?,10,2,'')",
+                               [(str(i), str(i), f"Flower {i}") for i in range(491)])
+            image = BytesIO()
+            Image.new("RGB", (12, 12), "pink").save(image, format="PNG")
+            photo = self.admin.post(self.base + "/photos", content=image.getvalue()).json()["photo"]
+            draft = {"shop":{"name":"Test", "phone":"123", "website_url":"https://example.test"},
+                     "products":[{"sku":str(i), "fn_id":str(i), "description":"Rose " * 400} for i in range(491)],
+                     "areas":[{"name":f"Town {i}"} for i in range(88)],
+                     "pages":[{"title":"Weddings", "gallery":[
+                         {"photo":photo, "photo_alt":"A & B", "caption":"<roses>"} for _ in range(59)]}],
+                     "redirects":[{"old":f"/flower-{i}.html", "new":f"/products/flower-{i}/"} for i in range(491)]
+                                 + [{"old":"/checkout/cart/", "new":"/checkout/"}]}
+            self.api("PUT", body={"revision":0,"draft":draft})
+            html = self.api("GET", "/preview/pages/weddings/").text
+            self.assertEqual(html.count("<figure>"), 59)
+            self.assertIn("&lt;roses&gt;", html)
+            self.assertIn('alt="A &amp; B"', html)
+            self.assertEqual(self.guest.get("/assets/" + photo).status_code, 404)
+            self.api("POST", "/publish", {"revision":1})
+            self.api("POST", "/activation", {"revision":2,"enabled":True})
+            self.assertEqual(self.guest.get("/assets/" + photo).status_code, 200)
+            self.assertIn("page-gallery", self.guest.get("/pages/weddings/").text)
+            for old, new in [("/checkout/cart/", "/checkout/"), ("/flower-490.html", "/products/flower-490/")]:
+                response = self.guest.get(old, follow_redirects=True)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.url.path, new)
+            draft["redirects"][-1]["new"] = "/catalog/"
+            self.api("PUT", body={"revision":3,"draft":draft})
+            self.api("POST", "/publish", {"revision":4}, status=400)
+            draft["pages"][0]["gallery"][0]["photo"] = "../private.jpg"
+            self.api("PUT", body={"revision":4,"draft":draft}, status=400)
+
     def insert_products(self):
         with closing(self.main.get_rw()) as db, db:
             db.executemany("INSERT INTO catalog(fn_id,sku,name,price,cost,category) VALUES(?,?,?,?,?,?)", [

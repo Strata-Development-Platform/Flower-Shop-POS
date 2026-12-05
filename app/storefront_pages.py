@@ -96,6 +96,18 @@ def image(path, item, *, lazy=True):
     return f'<img src="{esc(relative(path, "/assets/" + name))}" alt="{esc(item.get("photo_alt") or item.get("title"))}"{loading} decoding="async">'
 
 
+def gallery(path, page):
+    pictures = []
+    for row in page.get("gallery", []):
+        if not ASSET.fullmatch(row.get("photo", "")):
+            continue
+        url = esc(relative(path, "/assets/" + row["photo"]))
+        caption = f'<figcaption>{esc(row["caption"])}</figcaption>' if row.get("caption") else ""
+        label = esc(row.get("photo_alt") or row.get("caption") or f"View photo {len(pictures) + 1}")
+        pictures.append(f'<figure><a href="{url}" aria-label="{label}">{image(path, row)}</a>{caption}</figure>')
+    return '<div class="page-gallery">' + "".join(pictures) + '</div>' if pictures else ""
+
+
 def price(cents):
     return "Call for price" if cents is None else f"${cents / 100:,.2f}"
 
@@ -136,14 +148,23 @@ def belongs_to_category(product, category):
         [product.get('collection', ''), *product.get('additional_collections', '').splitlines()]}
 
 
-def collection_covers(collections, products):
-    """Use the first photographed member, falling back to a descendant collection."""
+def collection_covers(collections, products, hero=""):
+    """Prefer assigned photos, then distinct direct matches, then descendants."""
     parents = {row["category_key"]: row["parent_key"] for row in collections}
-    covers = {}
+    choices = {key: [] for key in parents}
     for product in products:
         if product["photo_url"]:
             for key in product["category_keys"]:
-                covers.setdefault(key, product["photo_url"])
+                choices[key].append(product["photo_url"])
+    used = {hero, *(row.get("photo_url", "") for row in collections)}
+    covers = {}
+    for row in collections:
+        key = row["category_key"]
+        photos = choices[key]
+        photo = row.get("photo_url") or next((p for p in photos if p not in used), None)
+        if photo or photos:
+            covers[key] = photo or photos[0]
+            used.add(covers[key])
     # Seed direct matches first. Each parent is visited at most once, even in a cycle.
     for key, photo in list(covers.items()):
         parent = parents.get(key)
@@ -298,7 +319,11 @@ def content(data, path, section, item, *, preview=False):
             body += "<section><h2>Visit the shop</h2>" + addresses(data, path) + "</section>"
         return title, shop["intro"], body
     if section == "catalog":
-        return "Shop flowers", shop["intro"], (heading("Shop flowers") + collection_tree(path, data["collections"])
+        return "Shop flowers", shop["intro"], (heading("Shop flowers")
+                                              + ('<div hidden data-catalog-filter><label>Search arrangements '
+                                                 '<input type="search" id="flower-search"></label> '
+                                                 '<span role="status"></span></div>' if not preview else "")
+                                              + collection_tree(path, data["collections"])
                                               + products(path, data["products"]))
     if section == "checkout":
         return "Your cart", "", heading("Your cart") + checkout_view()
@@ -330,7 +355,8 @@ def content(data, path, section, item, *, preview=False):
         title = POLICIES[item]
         return title, shop[item], heading(title, shop[item])
     return item["title"], item["description"], (heading(item["title"], item["description"]) + image(path, item, lazy=False)
-                                               + external(item["link_url"], item["link_label"] or "Learn more", css="button"))
+                                               + external(item["link_url"], item["link_label"] or "Learn more", css="button")
+                                               + gallery(path, item))
 
 
 def design_label(design):
@@ -425,13 +451,16 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
             "theme": {"id": design, "version": theme.version,
                       "asset_base": relative(path, "/assets/theme/")},
             "content": storefront_themes.safe_fragment(body),
+            "collection_menu": storefront_themes.safe_fragment(collection_tree(path, data["collections"])),
             "navigation_html": storefront_themes.safe_fragment(nav_html),
             "footer_links": storefront_themes.safe_fragment(" ".join(notices)),
             "product_action": storefront_themes.safe_fragment(shop_action(shop, item, preview, data["products"])) if section == "products" else "",
         }
         try:
             if section == "home":
-                collection_covers(context["collections"], public_products)
+                hero = context["shop"]["photo_url"] or next(
+                    (p["photo_url"] for p in context["featured_products"] if p["photo_url"]), "")
+                collection_covers(context["collections"], public_products, hero)
             # Checkout stays a core component; themes can style it and change its surrounding layout.
             if section != "checkout":
                 custom = theme.render(section, context)

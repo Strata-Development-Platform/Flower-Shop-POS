@@ -1,6 +1,25 @@
 "use strict";
 
 (() => {
+  const filter = document.querySelector("[data-catalog-filter]");
+  if (filter) {
+    const input = filter.querySelector("input");
+    const cards = Array.from(document.querySelectorAll(".product-grid .product-card"));
+    const update = () => {
+      const terms = input.value.toLowerCase().trim().split(/\s+/);
+      let count = 0;
+      for (const card of cards) {
+        const name = card.querySelector("h3").textContent.toLowerCase();
+        card.hidden = !terms.every(term => name.includes(term));
+        if (!card.hidden) count++;
+      }
+      filter.querySelector("[role=status]").textContent = count + (count === 1 ? " arrangement" : " arrangements");
+    };
+    filter.hidden = false;
+    input.addEventListener("input", update);
+    update();
+  }
+
   const storageKey = "flower-shop-cart";
   const checkout = document.querySelector("[data-storefront-checkout]");
   let cart;
