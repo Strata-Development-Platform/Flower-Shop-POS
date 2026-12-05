@@ -2681,7 +2681,7 @@ async function renderNewOrder() {
   };
   if (activeStaff.admin && window.POSCardPointeSandbox) {
     jget("/api/settings/cardpointe/sandbox").then(config => {
-      if (!config.submit_enabled || state.tab !== "new" || !$("#save-order")) return;
+      if (!config.submit_enabled || config.ledger_enabled || state.tab !== "new" || !$("#save-order")) return;
       const test = document.createElement("button");
       test.type = "button"; test.className = "secondary"; test.textContent = "Test card payment (UAT)";
       test.onclick = () => saveOrder(false, true);
@@ -3579,14 +3579,23 @@ async function saveOrder(printReceipt, sandbox = false) {
   setOrderSaveDisabled(true);
   $("#use-full-balance").disabled = true;
   try {
+    if (!sandbox && body.payment?.method === 'credit_card' && window.POSCardPointeSandbox) {
+      const config=await jget('/api/settings/cardpointe/sandbox').catch(()=>null);
+      if (config?.ledger_enabled) sandbox=true;
+    }
     if (sandbox === 'stripe') {
       await POSStripeSandbox.checkout(body);
       status.textContent = 'Stripe test opened. No order saved.';
       return;
     }
     if (sandbox) {
-      await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost});
-      status.textContent = "Sandbox session closed. No order saved.";
+      const result = await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost});
+      if (result?.order_saved && result.order?.ok) {
+        toast(`Sandbox test order ${result.order.increment_id} saved`);
+        formItems.length = 0; cust = null; pendingCheckout = null;
+        await show("orders");
+        if (state.tab === "orders") await openOrder(result.order.entity_id);
+      } else status.textContent = "Sandbox session closed. No order saved.";
       return;
     }
     let r;
@@ -5538,18 +5547,23 @@ async function bindCardPointeSettings(panel) {
   const target = panel.querySelector("[data-cardpointe-config]");
   async function refresh() {
     const config = await jget(endpoint);
-    target.innerHTML = ["uat", "production"].map(env => {
+    target.innerHTML = `<section><h3>Payment environment</h3><p>Current environment: ${config.environment === 'uat' ? 'Sandbox' : 'Production'}. Sandbox orders must be refunded and removed before switching back.</p><label>Environment <select data-cardpointe-mode ${config.sandbox_ledger_available ? '' : 'disabled'}><option value="uat" ${config.environment === 'uat' ? 'selected' : ''}>Sandbox</option><option value="production" ${config.environment === 'production' ? 'selected' : ''}>Production</option></select></label><button type="button" data-save-mode ${config.sandbox_ledger_available ? '' : 'disabled'}>Change environment</button>${config.sandbox_ledger_available ? '' : '<p>Sandbox order posting is still being qualified.</p>'}</section>` + ["uat", "production"].map(env => {
       const data = config.environments[env];
       return `<form data-env="${env}" autocomplete="off"><h4>${env === "uat" ? "Sandbox / UAT" : "Production"} — ${data.configured ? "Configured" : "Not configured"}</h4>
-        <div class="bar"><label>Gateway site <input name="site" required maxlength="63" value="${esc(data.site)}"></label>
+        <div class="bar"><label>API server URL or gateway site <input name="site" required maxlength="256" placeholder="https://your-site.cardconnect.com/cardconnect/rest/" value="${esc(data.site)}"></label>
         <label>Merchant ID <input name="merchant_id" required maxlength="32" value="${esc(data.merchant_id)}"></label>
         <label>API username <input name="username" required value="${esc(data.username)}"></label>
         <label>API password <input name="password" type="password" autocomplete="new-password" required maxlength="1024"></label>
         <button type="submit">Save credentials</button><button type="button" data-test ${data.configured ? "" : "disabled"}>Test saved credentials</button><button type="button" data-remove class="secondary" ${data.configured ? "" : "disabled"}>Remove credentials</button></div></form>`;
     }).join("");
+    target.querySelector('[data-save-mode]').onclick=async()=>{
+      const environment=target.querySelector('[data-cardpointe-mode]').value;
+      try {await jpost('/api/settings/cardpointe-mode',{environment},'PUT');await refresh();status.textContent='Payment environment changed.';}
+      catch(e){status.textContent=e.message;}
+    };
     const activation=document.createElement("section");
     activation.innerHTML='<h3>Production activation</h3><p></p>';
-    activation.querySelector("p").textContent=config.activation?.enabled?"Production enabled.":config.activation_available?"Merchant qualified; explicit activation required.":"Production remains disabled until the integration and this merchant are qualified.";
+    activation.querySelector("p").textContent=config.environment==='uat'?"Sandbox selected; production processing is inactive.":config.activation?.enabled?"Production enabled.":config.activation_available?"Merchant qualified; explicit activation required.":"Production remains disabled until the integration and this merchant are qualified.";
     target.append(activation);
     const sandbox = document.createElement("section");
     target.appendChild(sandbox);

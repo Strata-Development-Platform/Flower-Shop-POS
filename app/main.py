@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
+    from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
@@ -87,9 +87,9 @@ else:
     import payment_type_report
     import payment_types
     import gateway_checkout, gateway_attempts, cardpointe_execution
-    import cardpointe_settings
+    import cardpointe_settings, cardpointe_sandbox_cleanup
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
-    import cardpointe_activation, gateway_funding, gateway_production, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
+    import cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     import cardpointe
     import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     import print_contacts
@@ -1997,7 +1997,7 @@ async def quote_delivery(request: Request):
 
 
 def gateway_preview_allowed(request):
-    if (DEMO_MODE or os.environ.get("POS_CARDPOINTE_UAT_PREVIEW") != "1"
+    if (DEMO_MODE or (os.environ.get("POS_CARDPOINTE_UAT_PREVIEW") != "1" and not cardpointe_sandbox_ledger_enabled())
             or request.url.scheme != "https"):
         return JSONResponse({"error": "CardPointe UAT preview is disabled."}, 403)
     if not staff.CURRENT.get().allows("sell"):
@@ -2014,7 +2014,7 @@ def cardpointe_uat_submit(preflight, token, expiry, actor):
 
 def _cardpointe_uat_submit(preflight, token, expiry, actor):
     # This route is for isolated test installations, not ordinary sales ledgers.
-    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1":
+    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1" and not cardpointe_sandbox_ledger_enabled():
         return JSONResponse({"error": "Sandbox submission is disabled."}, 403)
     if not isinstance(token, str) or not re.fullmatch(r"9[0-9]{15}", token):
         return JSONResponse({"error": "Expected a CardSecure test token."}, 400)
@@ -2097,9 +2097,9 @@ async def cardpointe_order_uat_submit(request: Request):
         return denied
     if denied := gateway_preview_allowed(request):
         return denied
-    if not staff.CURRENT.get().admin:
+    if not staff.CURRENT.get().admin and not cardpointe_sandbox_ledger_enabled():
         return JSONResponse({"error": "Sandbox submission requires administrator access."}, 403)
-    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1":
+    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1" and not cardpointe_sandbox_ledger_enabled():
         return JSONResponse({"error": "Sandbox submission is disabled."}, 403)
     # Require same-origin browser requests; do not accept cross-site form posts.
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
@@ -2107,6 +2107,8 @@ async def cardpointe_order_uat_submit(request: Request):
     payload = await json_object(request, STANDARD_JSON_LIMIT)
     if set(payload) != {"order", "token", "expiry"} or not isinstance(payload["order"], dict):
         return JSONResponse({"error": "Send a checkout and test token."}, 400)
+    if cardpointe_sandbox_ledger_enabled():
+        return await sandbox_order_submit(request,payload['order'],payload['token'],payload['expiry'])
     preflight = await create_order_body(request, payload["order"], gateway_preflight=True)
     if isinstance(preflight, Response):
         return preflight
@@ -2125,8 +2127,10 @@ def sandbox_admin(request):
 async def cardpointe_sandbox_context(request: Request):
     if denied := await guard(request):
         return denied
-    if denied := sandbox_admin(request):
+    if denied := gateway_preview_allowed(request):
         return denied
+    if not staff.CURRENT.get().admin and not cardpointe_sandbox_ledger_enabled():
+        return JSONResponse({"error":"Sandbox tools require administrator access."},403)
     try:
         credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, "uat")
     except (ValueError, OSError):
@@ -2136,10 +2140,22 @@ async def cardpointe_sandbox_context(request: Request):
         return JSONResponse({"error": "Configure an assigned UAT site first."}, 409)
     with closing(get_db()) as db:
         rows = [dict(row) for row in db.execute("""SELECT a.id,a.checkout_key,a.amount_cents,a.status,a.updated_at,
-                r.kind AS reversal_kind,r.status AS reversal_status
+                r.kind AS reversal_kind,r.status AS reversal_status,q.response AS checkout_response
             FROM gateway_payment_attempts a LEFT JOIN gateway_reversals r ON r.attempt_id=a.id
+            LEFT JOIN checkout_requests q ON q.request_key=a.checkout_key
             WHERE a.environment='uat' AND a.provider='cardpointe'
-            AND a.actor=? ORDER BY a.created_at DESC LIMIT 100""", (str(staff.CURRENT.get().id),))]
+            AND (?=1 OR a.actor=?) ORDER BY a.created_at DESC LIMIT 100""",
+            (int(staff.CURRENT.get().admin),str(staff.CURRENT.get().id)))]
+        for row in rows:
+            raw=row.pop('checkout_response',None)
+            if raw:
+                try:
+                    result=json.loads(raw)
+                    if isinstance(result,dict) and type(result.get('entity_id')) is int and isinstance(result.get('increment_id'),str):
+                        row['order_id']=result['entity_id']
+                        row['order_number']=result['increment_id']
+                except (ValueError,TypeError):
+                    pass
     terminal_enabled=False
     if os.environ.get("POS_CARDPOINTE_UAT_TERMINAL")=="1" and os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")=="1":
         try:
@@ -2148,15 +2164,16 @@ async def cardpointe_sandbox_context(request: Request):
                 and config["registers"].get(str(staff.CURRENT.get().register)))
         except (ValueError,OSError):
             pass
-    return JSONResponse({"site": site, "submit_enabled": os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") == "1",
-                         "terminal_enabled":terminal_enabled,"attempts": rows}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"site": site, "submit_enabled": os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") == "1" or cardpointe_sandbox_ledger_enabled(),
+                         "ledger_enabled":cardpointe_sandbox_ledger_enabled(),
+                         "terminal_enabled":terminal_enabled and not cardpointe_sandbox_ledger_enabled(),"attempts": rows}, headers={"Cache-Control": "no-store"})
 
 
-def sandbox_inspect(attempt_id, actor):
+def sandbox_inspect(attempt_id, actor, *, administrator=False):
     try:
         with closing(get_db()) as db:
             row = gateway_attempts.get(db, attempt_id)
-        if row["actor"] != actor or row["environment"] != "uat":
+        if (row["actor"] != actor and not administrator) or row["environment"] != "uat":
             raise LookupError
         credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, "uat")
         if not credentials or not credentials["site"].lower().endswith("-uat"):
@@ -2178,14 +2195,14 @@ async def cardpointe_sandbox_inspect(request: Request, attempt_id: str):
         return denied
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
         return JSONResponse({"error": "Same-origin HTTPS request required."}, 403)
-    return await run_in_threadpool(sandbox_inspect, attempt_id, str(staff.CURRENT.get().id))
+    return await run_in_threadpool(sandbox_inspect, attempt_id, str(staff.CURRENT.get().id),administrator=True)
 
 
-def sandbox_receipt_preview(attempt_id,actor):
+def sandbox_receipt_preview(attempt_id,actor,*,administrator=False):
     try:
         with closing(get_db()) as db:
             row=gateway_attempts.get(db,attempt_id)
-        if row["actor"]!=actor or row["environment"]!="uat":
+        if (row["actor"]!=actor and not administrator) or row["environment"]!="uat":
             raise LookupError
         credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,"uat")
         if not credentials or not credentials["site"].lower().endswith("-uat"):
@@ -2206,22 +2223,22 @@ async def cardpointe_sandbox_receipt_preview(request: Request,attempt_id: str):
     if denied:=sandbox_admin(request): return denied
     if request.headers.get("origin")!=str(request.base_url).rstrip("/"):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
-    return await run_in_threadpool(sandbox_receipt_preview,attempt_id,str(staff.CURRENT.get().id))
+    return await run_in_threadpool(sandbox_receipt_preview,attempt_id,str(staff.CURRENT.get().id),administrator=True)
 
 
-def sandbox_reconcile(attempt_id, actor):
+def sandbox_reconcile(attempt_id, actor, *, administrator=False):
     try:
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
-            return _sandbox_reconcile(attempt_id,actor)
+            return _sandbox_reconcile(attempt_id,actor,administrator=administrator)
     except (ValueError,OSError):
         return JSONResponse({"error":"Gateway operation busy or unavailable. Review existing transaction evidence before retrying."},409)
 
 
-def _sandbox_reconcile(attempt_id, actor):
+def _sandbox_reconcile(attempt_id, actor, *, administrator=False):
     try:
         with closing(get_rw()) as db:
             row=gateway_attempts.get(db,attempt_id)
-            if row["actor"] != actor or row["environment"] != "uat":
+            if (row["actor"] != actor and not administrator) or row["environment"] != "uat":
                 raise LookupError
             credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,"uat")
             if not credentials or not credentials["site"].lower().endswith("-uat"):
@@ -2244,7 +2261,7 @@ async def cardpointe_sandbox_reconcile(request: Request, attempt_id: str):
         return denied
     if request.headers.get("origin") != str(request.base_url).rstrip("/"):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
-    return await run_in_threadpool(sandbox_reconcile,attempt_id,str(staff.CURRENT.get().id))
+    return await run_in_threadpool(sandbox_reconcile,attempt_id,str(staff.CURRENT.get().id),administrator=True)
 
 
 def settlement_report(environment,batch_id):
@@ -2300,16 +2317,16 @@ async def cardpointe_funding_report(request: Request):
         payload["page"],payload["bank_cents"])
 
 
-def sandbox_reverse(attempt_id,actor,operation):
+def sandbox_reverse(attempt_id,actor,operation,*,administrator=False):
     try:
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
-            return _sandbox_reverse(attempt_id,actor,operation)
+            return _sandbox_reverse(attempt_id,actor,operation,administrator=administrator)
     except (ValueError,OSError):
         return JSONResponse({"error":"Gateway operation busy or unavailable. Review existing transaction evidence before retrying."},409)
 
 
-def _sandbox_reverse(attempt_id,actor,operation):
-    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")!="1":
+def _sandbox_reverse(attempt_id,actor,operation,*,administrator=False):
+    if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT")!="1" and not cardpointe_sandbox_ledger_enabled():
         return JSONResponse({"error":"Sandbox reversal is disabled."},403)
     try:
         credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,"uat")
@@ -2318,7 +2335,7 @@ def _sandbox_reverse(attempt_id,actor,operation):
         gateway=cardpointe.CardPointe(**credentials)
         with closing(get_rw()) as db:
             action=gateway_reversals.reverse if operation=="reverse" else gateway_reversals.reconcile
-            result=action(db,gateway,attempt_id,actor)
+            result=action(db,gateway,attempt_id,actor,administrator=administrator)
         return JSONResponse({"id":result["id"],"kind":result["kind"],"status":result["status"],
             "amount_cents":result["amount_cents"],"order_saved":False},headers={"Cache-Control":"no-store"})
     except (ValueError,LookupError,OSError,sqlite3.Error,cardpointe.GatewayUncertain):
@@ -2335,7 +2352,7 @@ async def cardpointe_sandbox_reversal(request: Request,attempt_id: str,operation
         return JSONResponse({"error":"Unknown reversal action."},400)
     if request.headers.get("origin")!=str(request.base_url).rstrip("/"):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
-    return await run_in_threadpool(sandbox_reverse,attempt_id,str(staff.CURRENT.get().id),operation)
+    return await run_in_threadpool(sandbox_reverse,attempt_id,str(staff.CURRENT.get().id),operation,administrator=True)
 
 
 def production_payment_guard(request,permission):
@@ -2346,6 +2363,24 @@ def production_payment_guard(request,permission):
         return JSONResponse({"error":"An authorized collecting register is required."},403)
     if request.url.scheme!="https" or (request.method=="POST" and request.headers.get("origin")!=str(request.base_url).rstrip("/")):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
+
+
+async def sandbox_order_submit(request,body,token,expiry,**options):
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            if not cardpointe_sandbox_ledger_enabled():
+                return JSONResponse({'error':'Sandbox order posting is disabled.'},403)
+            credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,'uat')
+            if not credentials or not credentials['site'].lower().endswith('-uat'):
+                return JSONResponse({'error':'Sandbox gateway unavailable.'},409)
+            gateway=cardpointe.CardPointe(**credentials)
+            result=await gateway_sandbox_ledger.complete_order(sys.modules[__name__],request,body,
+                gateway=gateway,actor=str(staff.CURRENT.get().id),token=token,expiry=expiry,**options)
+            if isinstance(result,Response):
+                return result
+            return {'status':'approved','order_saved':True,'order':result}
+    except (ValueError,OSError):
+        return JSONResponse({'error':'Test checkout is busy or unavailable. Review the original reference.'},409)
 
 
 def production_payment_payload(payload):
@@ -2741,7 +2776,7 @@ async def create_order(request: Request):
     return await create_order_body(request, body)
 
 
-async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None, approved_gateway_attempt=None, gateway_preflight=False):
+async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None, approved_gateway_attempt=None, gateway_preflight=False, gateway_environment='production'):
     if not isinstance(body, dict) or type(body.get("print_receipt", False)) is not bool:
         return JSONResponse({"error": "Send a valid order with an on or off receipt option."}, 400)
     if body.get("new_customer") is not None and not isinstance(body.get("new_customer"), dict):
@@ -2770,8 +2805,10 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
     request_key = body.get("request_key")
     if request_key is not None and (not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", request_key)):
         return JSONResponse({"error": "Invalid checkout reference."}, 400)
-    if approved_gateway_attempt is not None and not cardpointe_production_enabled():
-        return JSONResponse({"error":"Production payments are disabled."},403)
+    if gateway_environment not in ('production','uat'):
+        return JSONResponse({"error":"Invalid payment environment."},400)
+    if approved_gateway_attempt is not None and not (cardpointe_production_enabled() if gateway_environment=='production' else cardpointe_sandbox_ledger_enabled()):
+        return JSONResponse({"error":"Payments for this environment are disabled."},403)
     if (approved_gateway_attempt is not None or gateway_preflight) and (DEMO_MODE or paper_entry is not None or not request_key):
         return JSONResponse({"error": "Integrated payment requires a supported checkout reference."}, 400)
     if any(key in body for key in ('gateway_attempt_id', 'card_token', 'cardpointe_token')):
@@ -2830,6 +2867,12 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             if review['total'] and body.get('customer_match_review') != review['review_token']:
                 return JSONResponse({'error': 'Possible customer matches found. Review the sender matches and select an account or continue creating a new account.'}, 409)
         gateway_context = None
+        if not gateway_preflight and approved_gateway_attempt is None:
+            try:
+                if cardpointe_sandbox_cleanup.mode(con)=='uat' and payment_types.checkout_method(con,body)=='credit_card':
+                    return JSONResponse({'error':'Sandbox mode requires a verified sandbox card payment. Use the test card payment action.'},409)
+            except (ValueError,sqlite3.Error):
+                return JSONResponse({'error':'Card payment environment is unavailable.'},409)
         if not gateway_preflight and approved_gateway_attempt is None and cardpointe_production_enabled():
             try:
                 method=payment_types.checkout_method(con,body,required=True)
@@ -2852,7 +2895,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                     raise ValueError('Integrated wire-out checkout is not supported yet.')
                 if not gateway_preflight:
                     gateway_context = gateway_checkout.validate_approved(con, approved_gateway_attempt,
-                        checkout_key=request_key, actor=str(user.id), context_hash=digest, amount_cents=amount_cents)
+                        checkout_key=request_key, actor=str(user.id), context_hash=digest, amount_cents=amount_cents,
+                        environment=gateway_environment)
             except (ValueError, LookupError, DecimalException) as exc:
                 return JSONResponse({'error': str(exc)}, 409)
         result = insert_order(con, body, employee=employee,
@@ -3099,7 +3143,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
             gateway_checkout.bind_payment(con, gateway_context['id'], payment_id=payment_row.lastrowid,
                 entity_id=eid, context_hash=gateway_context['context_hash'], checkout_key=gateway_context['checkout_key'],
                 actor=str(user.id), location_id=branch_id(), register_id=user.register,
-                amount_cents=financials.cents(priced.payment_total))
+                amount_cents=financials.cents(priced.payment_total), environment=gateway_context['environment'])
         except (ValueError, LookupError, sqlite3.IntegrityError):
             return JSONResponse({'error': 'Approved payment could not be linked; recover the existing attempt before retrying.'}, 409)
     if excess:
@@ -3157,8 +3201,8 @@ async def record_checkout_refund(eid: int, request: Request):
 
 
 def save_gateway_order_refund(eid,operator,token,body,approved):
-    if not cardpointe_production_enabled() or DEMO_MODE:
-        return JSONResponse({"error":"Production gateway refunds are disabled."},403)
+    if DEMO_MODE or not (cardpointe_production_enabled() or cardpointe_sandbox_ledger_enabled()):
+        return JSONResponse({"error":"Gateway refunds are disabled."},403)
     kind=body.get("kind","checkout")
     if kind not in ("checkout","collection"):
         return JSONResponse({"error":"Choose a supported refund type."},400)
@@ -3166,8 +3210,8 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
     try:
         order_refunds.validate_request(key,payment_id,amount,reason)
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
-            if not cardpointe_production_enabled():
-                return JSONResponse({"error":"Production gateway refunds are disabled."},403)
+            if not (cardpointe_production_enabled() or cardpointe_sandbox_ledger_enabled()):
+                return JSONResponse({"error":"Gateway refunds are disabled."},403)
             with closing(get_rw()) as con:
                 session=staff.session(con,token)
                 if (not session or session.must_change_password or not session.allows("orders")
@@ -3189,6 +3233,8 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
                         or financials.is_cancelled(order["status"],order["detail_status"])):
                     return JSONResponse({"error":"Refunds require an active posted order."},409)
                 if kind=="collection":
+                    if not cardpointe_production_enabled():
+                        return JSONResponse({"error":"Production collection refunds are disabled."},403)
                     if not prior:
                         invoice=receivables.Receivables(con,financials.OrderLedger(con,entity_id=eid)).invoice(eid)
                         if not invoice or invoice["open_balance"] is None:
@@ -3204,19 +3250,30 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
                         return JSONResponse({"error":"Processor reversal not verified. Retry the original reference for inquiry only.",
                             "refund_status":intent["status"],"request_key":key},409,headers={"Cache-Control":"no-store"})
                     return {"ok":True,"id":intent["adjustment_id"],"replayed":bool(prior)}
-                linked=con.execute("""SELECT id FROM gateway_payment_attempts
-                    WHERE ledger_key=? AND environment='production' AND status='posted'""",(f"payments:{payment_id}",)).fetchone()
+                linked=con.execute("""SELECT id,environment FROM gateway_payment_attempts
+                    WHERE provider='cardpointe' AND ledger_key=? AND status='posted'""",(f"payments:{payment_id}",)).fetchone()
                 if not linked:
-                    return JSONResponse({"error":"This payment is not linked to a verified production gateway transaction."},409)
-                gateway=production_gateway()
+                    return JSONResponse({"error":"This payment is not linked to a verified gateway transaction."},409)
+                environment=linked[1]
+                if environment=='uat':
+                    if not cardpointe_sandbox_ledger_enabled():
+                        return JSONResponse({"error":"Sandbox refunds are disabled."},403)
+                    credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,'uat')
+                    if not credentials or not credentials['site'].lower().endswith('-uat'):
+                        raise ValueError('Sandbox credentials unavailable.')
+                    gateway=cardpointe.CardPointe(**credentials)
+                elif environment=='production' and cardpointe_production_enabled():
+                    gateway=production_gateway()
+                else:
+                    return JSONResponse({"error":"Payment environment is unavailable."},403)
                 intent=gateway_refunds.send(con,gateway,linked[0],authorizer,key=key,eid=eid,
-                    payment_id=payment_id,amount=amount,reason=reason)
+                    payment_id=payment_id,amount=amount,reason=reason,environment=environment)
                 if intent["status"]=="sending":
                     intent=gateway_refunds.recover_interrupted_sender(con,key)
                 if intent["status"] in ("uncertain","review"):
-                    intent=gateway_refunds.reconcile(con,gateway,key,authorizer)
+                    intent=gateway_refunds.reconcile(con,gateway,key,authorizer,environment=environment)
                 if intent["status"]=="verified":
-                    intent=gateway_refunds.post(sys.modules[__name__],con,key,authorizer)
+                    intent=gateway_refunds.post(sys.modules[__name__],con,key,authorizer,environment=environment)
                 if intent["status"]!="posted":
                     return JSONResponse({"error":"Processor reversal not verified. Retry the same refund reference for inquiry only.",
                         "refund_status":intent["status"],"request_key":key},409,headers={"Cache-Control":"no-store"})
@@ -3753,6 +3810,19 @@ async def remove_shop_logo(request: Request):
 # Do not lift this build-level gate until all production interfaces and
 # merchant qualification checks are implemented and tested.
 CARDPOINTE_PRODUCTION_INTERFACES_READY = False
+CARDPOINTE_SANDBOX_LEDGER_READY = True
+
+
+def cardpointe_environment():
+    with closing(get_db()) as db:
+        return cardpointe_sandbox_cleanup.mode(db)
+
+
+def cardpointe_sandbox_ledger_enabled():
+    try:
+        return CARDPOINTE_SANDBOX_LEDGER_READY and not DEMO_MODE and cardpointe_environment()=='uat'
+    except (ValueError, OSError, sqlite3.Error):
+        return False
 
 
 def cardpointe_activation_status():
@@ -3762,8 +3832,8 @@ def cardpointe_activation_status():
 
 def cardpointe_production_enabled():
     try:
-        return cardpointe_activation_status()["enabled"]
-    except (ValueError,OSError):
+        return cardpointe_environment()=='production' and cardpointe_activation_status()["enabled"]
+    except (ValueError,OSError,sqlite3.Error):
         return False
 
 
@@ -4045,10 +4115,37 @@ async def cardpointe_config_status(request: Request):
         status=cardpointe_settings.public_status(CARDPOINTE_CONFIG)
         activation=cardpointe_activation_status()
         status.update(activation=activation,activation_available=activation["qualified"],
-            provider="cardpointe" if activation["enabled"] else "offline")
+            provider="cardpointe" if cardpointe_production_enabled() else "offline",
+            environment=cardpointe_environment(),sandbox_ledger_available=CARDPOINTE_SANDBOX_LEDGER_READY)
         return JSONResponse(status,headers={"Cache-Control":"no-store"})
-    except (ValueError, OSError):
+    except (ValueError, OSError, sqlite3.Error):
         return JSONResponse({"error": "Could not read private gateway configuration."}, 500)
+
+
+@app.put('/api/settings/cardpointe-mode')
+async def cardpointe_mode_save(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme!='https' or request.headers.get('origin')!=str(request.base_url).rstrip('/'):
+        return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
+    body=await json_object(request,1024)
+    if set(body)!={'environment'} or body['environment'] not in ('uat','production'):
+        return JSONResponse({'error':'Choose sandbox or production.'},400)
+    target=body['environment']
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            if target=='uat':
+                if not CARDPOINTE_SANDBOX_LEDGER_READY:
+                    raise ValueError('Sandbox order posting is not available on this deployment.')
+                credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,'uat')
+                if not credentials or not credentials['site'].lower().endswith('-uat'):
+                    raise ValueError('Configure sandbox credentials before switching.')
+            with closing(get_rw()) as db,db:
+                db.execute('BEGIN IMMEDIATE')
+                cardpointe_sandbox_cleanup.switch(db,target)
+        return JSONResponse({'environment':target},headers={'Cache-Control':'no-store'})
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return JSONResponse({'error':str(exc) if isinstance(exc,ValueError) else 'Could not change payment environment.'},409)
 
 
 @app.put("/api/settings/cardpointe/{environment}")

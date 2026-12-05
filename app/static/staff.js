@@ -736,7 +736,7 @@ async function renderCollection() {
         const request_key = pendingPayment.key;
         if (payment.method === "credit_card" && !quote.store_credit_cents && activeStaff.admin && window.POSCardPointeSandbox) {
           jget("/api/settings/cardpointe/sandbox").then(config => {
-            if (!config.submit_enabled || !review.isConnected || current !== revision) return;
+            if (!config.submit_enabled || config.ledger_enabled || !review.isConnected || current !== revision) return;
             const test = document.createElement("button");
             test.type = "button"; test.textContent = "Test account payment (UAT)";
             button.after(test);

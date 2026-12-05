@@ -975,6 +975,9 @@ def register_collections(app, pos, data, user, audit):
                         return error("This payment was recorded and one of its invoices has since been removed.", 409)
                     return {**response, "replayed": True}
                 if (approved_gateway_attempt is None and method=="credit_card"
+                        and getattr(pos,"cardpointe_environment",lambda:'production')()=='uat'):
+                    return error("Account card payments are unavailable in sandbox order mode.",409)
+                if (approved_gateway_attempt is None and method=="credit_card"
                         and getattr(pos,"cardpointe_production_enabled",lambda:False)()):
                     if not pos.cardpointe_activation_status()["allow_external"] or body.get("external_card_confirmed") is not True:
                         return error("Use integrated card processing, or an explicitly permitted completed external payment.",409)

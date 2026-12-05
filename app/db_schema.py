@@ -1,11 +1,11 @@
 """Create and upgrade POS tables shared by the installer and application."""
 if __package__:
     from . import (address_shortcuts, customer_duplicates, customer_email, delivery_log, imported_payments, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake,
-                   order_refunds, gateway_attempts, gateway_reversals, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, payment_types, proposal_contracts, proposal_images, staff,
+                   order_refunds, gateway_attempts, gateway_reversals, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_sandbox_cleanup, payment_types, proposal_contracts, proposal_images, staff,
                    statement_email, storefront, stripe_terminal_actions, terminal_print_queue, timeclock, wire_out)
 else:
     import address_shortcuts, customer_duplicates, customer_email, delivery_log, imported_payments, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake
-    import order_refunds, gateway_attempts, gateway_reversals, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, payment_types, proposal_contracts, proposal_images, staff
+    import order_refunds, gateway_attempts, gateway_reversals, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_sandbox_cleanup, payment_types, proposal_contracts, proposal_images, staff
     import statement_email, storefront, stripe_terminal_actions, terminal_print_queue, timeclock, wire_out
 
 
@@ -158,6 +158,7 @@ def initialize(con):
     stripe_terminal_actions.initialize(con)
     con.execute(gateway_reversals.SCHEMA)
     con.execute(gateway_refunds.SCHEMA)
+    cardpointe_sandbox_cleanup.initialize(con)
     con.execute(gateway_collection_refunds.SCHEMA)
     con.execute(gateway_collection_refunds.BATCH_SCHEMA)
     con.execute(gateway_recovery_drafts.SCHEMA)

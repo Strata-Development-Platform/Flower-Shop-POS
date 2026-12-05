@@ -76,16 +76,16 @@ def write_outcome(db,reversal,status,ref=None):
                    (status,ref,attempts.now(),reversal["id"]))
         return get(db,reversal["attempt_id"])
 
-def identity(db,gateway,attempt_id,actor):
+def identity(db,gateway,attempt_id,actor,*,administrator=False):
     original=attempts.get(db,attempt_id)
     if (original["environment"]!="uat" or original["provider"]!="cardpointe"
-            or original["merchant"]!=gateway.merchant_id or original["actor"]!=actor
+            or original["merchant"]!=gateway.merchant_id or (original["actor"]!=actor and administrator is not True)
             or original["status"]!="approved" or not original["retrieval_ref"]):
         raise ValueError("Only an approved, matching sandbox payment may be reversed.")
     return original
 
-def reverse(db,gateway,attempt_id,actor):
-    original=identity(db,gateway,attempt_id,actor)
+def reverse(db,gateway,attempt_id,actor,*,administrator=False):
+    original=identity(db,gateway,attempt_id,actor,administrator=administrator)
     existing=get(db,attempt_id)
     if existing:
         return existing
@@ -113,8 +113,8 @@ def reverse(db,gateway,attempt_id,actor):
     except GatewayUncertain:
         return write_outcome(db,reversal,"uncertain",ref)
 
-def reconcile(db,gateway,attempt_id,actor):
-    original=identity(db,gateway,attempt_id,actor)
+def reconcile(db,gateway,attempt_id,actor,*,administrator=False):
+    original=identity(db,gateway,attempt_id,actor,administrator=administrator)
     reversal=get(db,attempt_id)
     if not reversal or reversal["status"] not in ("review","uncertain"):
         raise ValueError("No recoverable reversal.")

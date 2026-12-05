@@ -15,18 +15,18 @@ def context_digest(body, *, staff_id, location_id, register_id, amount_cents):
         "register_id": register_id, "amount_cents": amount_cents,
     }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
-def validate_approved(db, attempt_id, *, checkout_key, actor, context_hash, amount_cents):
+def validate_approved(db, attempt_id, *, checkout_key, actor, context_hash, amount_cents, environment='production'):
     if not isinstance(attempt_id, str) or len(attempt_id) != 32:
         raise ValueError("Invalid approved payment reference.")
     row = gateway_attempts.get(db, attempt_id)
-    if (row["provider"] != "cardpointe" or row["environment"] != "production" or row["status"] != "approved"
+    if (environment not in ('uat','production') or row["provider"] != "cardpointe" or row["environment"] != environment or row["status"] != "approved"
             or row["checkout_key"] != checkout_key or row["actor"] != actor
             or row["context_hash"] != context_hash or row["amount_cents"] != amount_cents):
         raise ValueError("Approved gateway payment does not match this checkout.")
     return row
 
 def bind_payment(db, attempt_id, *, payment_id, entity_id, context_hash,
-                 checkout_key, actor, location_id, register_id, amount_cents):
+                 checkout_key, actor, location_id, register_id, amount_cents, environment='production'):
     """Bind an approved attempt to the native checkout payment within its transaction."""
     if not db.in_transaction:
         raise ValueError("Payment linkage requires an active transaction.")
@@ -34,8 +34,8 @@ def bind_payment(db, attempt_id, *, payment_id, entity_id, context_hash,
     if (attempt["checkout_key"], attempt["actor"], attempt["context_hash"], attempt["amount_cents"]) != (
             checkout_key, actor, context_hash, amount_cents):
         raise ValueError("Approved payment does not match this checkout.")
-    if attempt["environment"] != "production":
-        raise ValueError("Sandbox payments cannot enter the sales ledger.")
+    if environment not in ('uat','production') or attempt["environment"] != environment or attempt["provider"] != 'cardpointe':
+        raise ValueError("Gateway payment environment does not match checkout.")
     expected_key = f"payments:{payment_id}"
     if attempt["status"] == "posted":
         if attempt["ledger_key"] != expected_key:
@@ -72,6 +72,31 @@ def linked_order(db, entity_id):
         return False
     return any(linked_payment(db,row[0]) for row in db.execute(
         "SELECT id FROM payments WHERE entity_id=?",(entity_id,)))
+
+def sandbox_order_fully_refunded(db, entity_id):
+    """Allow removal only when every linked sandbox charge has a posted native refund."""
+    payments = [r[0] for r in db.execute('SELECT id FROM payments WHERE entity_id=?', (entity_id,))]
+    linked = []
+    for payment_id in payments:
+        if not linked_payment(db, payment_id):
+            continue
+        rows = db.execute("""SELECT id,environment,status,amount_cents FROM gateway_payment_attempts
+            WHERE provider='cardpointe' AND ledger_key=?""", (f'payments:{payment_id}',)).fetchall()
+        # Account allocations and non-CardPointe links are not supported here.
+        if len(rows) != 1:
+            return False
+        attempt_id, env, status, amount = rows[0]
+        if env != 'uat' or status != 'posted':
+            return False
+        if db.execute("SELECT 1 FROM gateway_refund_intents WHERE attempt_id=? AND status!='posted' LIMIT 1", (attempt_id,)).fetchone():
+            return False
+        total = db.execute("""SELECT COALESCE(SUM(g.amount_cents),0) FROM gateway_refund_intents g
+            JOIN checkout_refunds r ON r.id=g.refund_id AND r.payment_id=g.payment_id AND r.cents=g.amount_cents
+            WHERE g.attempt_id=? AND g.payment_id=? AND g.status='posted'""", (attempt_id,payment_id)).fetchone()[0]
+        if total != amount:
+            return False
+        linked.append(attempt_id)
+    return bool(linked)
 
 def collection_digest(customer_id,key,user,quote_hash):
     return hashlib.sha256(json.dumps(["account-collection",customer_id,key,user.id,user.location,
