@@ -32,6 +32,8 @@ class SandboxPosFlow(RetailRegisterTest):
         result=worker.post('/api/register/cardpointe/uat-submit',json={'order':raw,'token':'9000000000000000','expiry':'1230'},headers=headers)
         self.assertEqual(result.status_code,200,result.text)
         self.assertTrue(result.json()['order_saved'])
+        admin_attempts=self.owner.get('/api/settings/cardpointe/sandbox').json()['attempts']
+        self.assertTrue(any(row.get('order_number')==result.json()['order']['increment_id'] for row in admin_attempts))
         gateway.authorize.assert_called_once()
 
     def test_checkout_refund_remove_and_switch(self):
