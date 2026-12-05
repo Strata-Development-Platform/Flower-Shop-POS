@@ -102,13 +102,13 @@ def collection_digest(customer_id,key,user,quote_hash):
     return hashlib.sha256(json.dumps(["account-collection",customer_id,key,user.id,user.location,
         user.register,quote_hash],separators=(",",":")).encode()).hexdigest()
 
-def bind_collection(db,attempt_id,*,key,user,customer_id,quote):
+def bind_collection(db,attempt_id,*,key,user,customer_id,quote,environment='production'):
     """Bind one processor payment to all native invoice allocations atomically."""
     if not db.in_transaction:
         raise ValueError("Collection linkage requires a transaction.")
     digest=collection_digest(customer_id,key,user,quote["quote_hash"])
     validate_approved(db,attempt_id,checkout_key=key,actor=str(user.id),
-        context_hash=digest,amount_cents=quote["total_cents"])
+        context_hash=digest,amount_cents=quote["total_cents"],environment=environment)
     if quote["store_credit_cents"] or not quote["allocations"]:
         raise ValueError("Integrated collections currently exclude overpayments.")
     def link(con,row):
