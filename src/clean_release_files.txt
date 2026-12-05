@@ -10,6 +10,7 @@ app/build_revision.py
 app/cardpointe.py
 app/cardpointe_activation.py
 app/cardpointe_execution.py
+app/cardpointe_test_accounts.py
 app/cardpointe_sandbox_cleanup.py
 app/cardpointe_settings.py
 app/stripe_gateway.py

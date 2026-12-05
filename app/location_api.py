@@ -768,6 +768,8 @@ def register_collections(app, pos, data, user, audit):
         payable = max(totals["open_balance"] - unallocated, 0)
         excess = max(amount - payable, 0)
         credit_customer = report.accounts.profiles[key].get("customer_id")
+        if excess and getattr(pos,'cardpointe_test_accounts',None) and pos.cardpointe_test_accounts.is_test_account(con,credit_customer):
+            return error('Overpayments and store credit are unavailable for sandbox test accounts.',409)
         available_credit = pos.store_credit.balance(con, credit_customer)
         if excess and (unallocated or not credit_customer or method == pos.store_credit.METHOD or payable == 0):
             return error("Payment exceeds the verified invoice balance that can be collected here. Review the customer and remaining charges before issuing store credit.", 409)
@@ -834,7 +836,7 @@ def register_collections(app, pos, data, user, audit):
         except (ValueError, pos.DecimalException) as exc:
             return error(str(exc))
 
-    def collection_sandbox_preflight(customer_id, body, u):
+    def collection_sandbox_preflight(customer_id, body, u, *, sandbox_ledger=False):
         method, amount = account_payment_inputs(body)
         key = body.get("request_key")
         if method != "credit_card" or not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
@@ -853,6 +855,10 @@ def register_collections(app, pos, data, user, audit):
                 return error("Review the updated account payment total.",409)
             if quote["store_credit_cents"] or not quote["allocations"]:
                 return error("Sandbox collections currently exclude overpayments.",409)
+            if sandbox_ledger:
+                if len(quote['allocations'])!=1:
+                    return error('Sandbox account payments currently support one test invoice at a time.',409)
+                pos.cardpointe_test_accounts.validate_allocations(con,customer_id,quote['allocations'])
             for allocation in quote["allocations"]:
                 if pos.order_removal.pending(con,allocation["entity_id"]):
                     return error("An allocated invoice has a pending removal.",409)
@@ -864,10 +870,11 @@ def register_collections(app, pos, data, user, audit):
     async def collection_cardpointe_preflight(customer_id: str, request: Request):
         if denied := await pos.guard(request):
             return denied
-        if denied := pos.sandbox_admin(request):
+        ledger=getattr(pos,'cardpointe_sandbox_account_enabled',lambda:False)()
+        if denied := (pos.sandbox_collection_guard(request) if ledger else pos.sandbox_admin(request)):
             return denied
         try:
-            return await run_in_threadpool(collection_sandbox_preflight,customer_id,await data(request),user())
+            return await run_in_threadpool(collection_sandbox_preflight,customer_id,await data(request),user(),sandbox_ledger=ledger)
         except (ValueError,pos.DecimalException) as exc:
             return error(str(exc))
 
@@ -875,7 +882,8 @@ def register_collections(app, pos, data, user, audit):
     async def collection_cardpointe_submit(customer_id: str, request: Request):
         if denied := await pos.guard(request):
             return denied
-        if denied := pos.sandbox_admin(request):
+        ledger=getattr(pos,'cardpointe_sandbox_account_enabled',lambda:False)()
+        if denied := (pos.sandbox_collection_guard(request) if ledger else pos.sandbox_admin(request)):
             return denied
         if request.headers.get("origin") != str(request.base_url).rstrip("/"):
             return error("Same-origin HTTPS request required.",403)
@@ -884,6 +892,8 @@ def register_collections(app, pos, data, user, audit):
             return error("Send a test collection and token.")
         try:
             u = user()
+            if ledger:
+                return await run_in_threadpool(pos.sandbox_collection_submit,customer_id,payload['order'],u,payload['token'],payload['expiry'])
             preflight = await run_in_threadpool(collection_sandbox_preflight,customer_id,payload["order"],u)
             if isinstance(preflight,JSONResponse):
                 return preflight
@@ -936,7 +946,7 @@ def register_collections(app, pos, data, user, audit):
             return denied
         return collect_account_body(customer_id,await data(request),user())
 
-    def collect_account_body(customer_id,body,u,*,approved_gateway_attempt=None):
+    def collect_account_body(customer_id,body,u,*,approved_gateway_attempt=None,gateway_environment='production'):
         try:
             method, amount = account_payment_inputs(body)
             check_number = payment_types.check_number(body.get("check_number"), method)
@@ -946,13 +956,16 @@ def register_collections(app, pos, data, user, audit):
                 raise ValueError("A unique collection reference is required.")
             if not isinstance(quoted, str) or not re.fullmatch(r"[a-f0-9]{64}", quoted):
                 raise ValueError("Review the payment total before recording it.")
-            if approved_gateway_attempt is not None and not getattr(pos,"cardpointe_production_enabled",lambda:False)():
-                return error("Production payments are disabled.",403)
+            if gateway_environment not in ('production','uat'):
+                return error('Invalid payment environment.',400)
+            if approved_gateway_attempt is not None and not getattr(pos,
+                    'cardpointe_sandbox_ledger_enabled' if gateway_environment=='uat' else 'cardpointe_production_enabled',lambda:False)():
+                return error('Payments for this environment are disabled.',403)
             if any(field in body for field in ("gateway_attempt_id","card_token","cardpointe_token")):
                 return error("Integrated payment requires the verified payment service.")
             with closing(pos.get_rw()) as con, con:
                 con.execute("BEGIN IMMEDIATE")
-                active=con.execute("SELECT id,status,ledger_key FROM gateway_payment_attempts WHERE checkout_key=? AND environment='production'",(key,)).fetchall()
+                active=con.execute("SELECT id,status,ledger_key FROM gateway_payment_attempts WHERE checkout_key=? AND environment=?",(key,gateway_environment)).fetchall()
                 if active and (len(active)!=1 or approved_gateway_attempt!=active[0][0]):
                     return error("Resolve the existing electronic payment before recording this collection.",409)
                 if not con.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active", (u.register,u.location)).fetchone():
@@ -991,7 +1004,11 @@ def register_collections(app, pos, data, user, audit):
                         return error("Integrated collection requires credit card without overpayment.",409)
                     gateway_checkout.validate_approved(con,approved_gateway_attempt,checkout_key=key,
                         actor=str(u.id),context_hash=gateway_checkout.collection_digest(customer_id,key,u,quoted),
-                        amount_cents=quote["total_cents"])
+                        amount_cents=quote["total_cents"],environment=gateway_environment)
+                    if gateway_environment=='uat':
+                        if len(quote['allocations'])!=1:
+                            return error('Sandbox account payments currently support one test invoice at a time.',409)
+                        pos.cardpointe_test_accounts.validate_allocations(con,customer_id,quote['allocations'])
                 pos.store_credit.confirmed(body, quote["store_credit_cents"])
                 cash = pos.cash_tender.quote(method, quote['total_cents'], body.get('cash_received'))
                 con.execute("INSERT INTO account_collection_requests VALUES(?,?,?,?,?,?,?,?,'{}')", (key,*fingerprint))
@@ -1009,7 +1026,7 @@ def register_collections(app, pos, data, user, audit):
                 con.execute("UPDATE account_collection_requests SET response=? WHERE request_key=?", (json.dumps(result),key))
                 if approved_gateway_attempt is not None:
                     gateway_checkout.bind_collection(con,approved_gateway_attempt,key=key,user=u,
-                        customer_id=customer_id,quote=quote)
+                        customer_id=customer_id,quote=quote,environment=gateway_environment)
             return result
         except (ValueError, LookupError, pos.DecimalException) as exc:
             return error(str(exc))
@@ -1106,6 +1123,8 @@ def register_collections(app, pos, data, user, audit):
                 except ValueError as exc:
                     return error(str(exc), 409)
                 credit_customer = int(invoice["account_key"].split(":")[1]) if str(invoice["account_key"]).startswith("customer:") else None
+                if excess and getattr(pos,'cardpointe_test_accounts',None) and pos.cardpointe_test_accounts.is_test_account(con,credit_customer):
+                    return error('Overpayments and store credit are unavailable for sandbox test accounts.',409)
                 if excess and (not credit_customer or method == pos.store_credit.METHOD or invoice["open_balance"] <= 0):
                     return error("Link a registered customer and verify the open balance before issuing store credit.", 409)
                 if u.register is None:

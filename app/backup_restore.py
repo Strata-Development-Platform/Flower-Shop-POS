@@ -10,7 +10,7 @@ import re
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 if __package__:
-    from . import backup_schema, order_numbers, proposal_images, shop_branding, staff, statement_email, storefront
+    from . import backup_schema, order_numbers, proposal_images, shop_branding, staff, statement_email, storefront, cardpointe_sandbox_cleanup
 else:
     import backup_schema
     import order_numbers
@@ -19,13 +19,14 @@ else:
     import staff
     import statement_email
     import storefront
+    import cardpointe_sandbox_cleanup
 
 
 CATEGORIES = {
     "records": ("Business and staff records",
                 "Orders, customers, payments, reports, deliveries, events, gift cards, timekeeping, locations and archived prints.",
-                """staff_accounts locations registers staff_locations staff_display_preferences customers
-                addresses orders order_items notes payments billing_invoices vendors vendor_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
+                """staff_accounts locations registers staff_locations staff_display_preferences customers cardpointe_test_accounts
+                addresses orders cardpointe_test_account_orders order_items notes payments billing_invoices vendors vendor_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
                 report_daily_sales report_sales report_sales_tax search checkout_requests gateway_payment_attempts stripe_test_terminal_intents stripe_test_reader_actions stripe_test_terminal_cancellations gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts receipt_dispatches quick_ticket_entries
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals order_removal_requests order_removal_returns order_reversals customer_account_links customer_order_links customer_merge_history customer_contact_versions receivable_reviews
@@ -56,6 +57,7 @@ BRANDING_KEYS = set(shop_branding.SETTINGS) | {
 PROTECTED_SETTINGS = {"access_mode"}
 ACCOUNT_COLUMNS = ["id", "username", "name"]
 STAFF_REFERENCES = {
+    "cardpointe_test_accounts": {"created_by"},
     "order_removal_requests": {"operator_id", "admin_id"},
     "store_credit_entries": {"staff_id"}, "late_fee_assessments": {"waived_by"}, "late_fee_import_waivers": {"staff_id"},
     "time_profile_terms": ("worker",), "time_rates": ("worker",), "time_jobs": ("worker",),
@@ -434,6 +436,12 @@ def restore(db, archive, manifest, categories, audit, actor):
         raise BackupError("The backup does not include the selected categories.")
     db.execute("PRAGMA defer_foreign_keys=ON")
     if "records" in categories:
+        tables=manifest['categories']['records']['tables']
+        if ('cardpointe_test_accounts' in tables)!=('cardpointe_test_account_orders' in tables):
+            raise BackupError('Sandbox test account and order evidence must be restored together.')
+        if table_columns(db,'cardpointe_test_account_orders') and db.execute('''SELECT 1 FROM cardpointe_test_account_orders t
+                LEFT JOIN refunded_order_removals r ON r.entity_id=t.entity_id WHERE r.entity_id IS NULL LIMIT 1''').fetchone():
+            raise BackupError('Remove outstanding sandbox test orders before restoring records.')
         # Restoring older records cannot establish whether external funds moved.
         # Never overwrite existing production payment evidence through generic restore.
         if table_columns(db, "gateway_payment_attempts") and db.execute(
@@ -505,6 +513,9 @@ def restore(db, archive, manifest, categories, audit, actor):
                     WHERE g.ledger_key='account:' || a.request_key AND EXISTS
                     (SELECT 1 FROM invoice_collections c WHERE c.account_request_key=a.request_key)) LIMIT 1""").fetchone():
                 raise BackupError("Restored gateway transactions have missing native payment records.")
+        if table_columns(db,'cardpointe_environment') and cardpointe_sandbox_cleanup.mode(db)=='production':
+            if cardpointe_sandbox_cleanup.blockers(db):
+                raise BackupError('Select sandbox mode before restoring records with unresolved sandbox activity.')
         if table_columns(db,"gateway_reversals"):
             db.execute("UPDATE gateway_reversals SET status='uncertain' WHERE status='sending'")
         if table_columns(db,"stripe_test_reader_actions"):

@@ -5568,6 +5568,17 @@ async function bindCardPointeSettings(panel) {
     const sandbox = document.createElement("section");
     target.appendChild(sandbox);
     POSCardPointeSandbox.bind(sandbox, {get: jget, post: jpost});
+    const testAccounts=document.createElement('section');
+    testAccounts.innerHTML='<h3>Sandbox test accounts</h3><p>Create a new synthetic account for house-account payment tests. Existing customers cannot be designated as test accounts.</p><form><label>Test account name <input name="label" required maxlength="60"></label><button type="submit">Create test account</button></form><ul></ul>';
+    target.append(testAccounts);
+    const testForm=testAccounts.querySelector('form');
+    testForm.querySelector('button').disabled=config.environment!=='uat';
+    testForm.onsubmit=async event=>{event.preventDefault();const button=testForm.querySelector('button');button.disabled=true;
+      try{await jpost(endpoint+'/test-accounts',{label:testForm.elements.label.value});await refresh();status.textContent='Sandbox test account created.';}
+      catch(error){status.textContent=error.message;button.disabled=false;}};
+    jget(endpoint+'/test-accounts').then(result=>{const list=testAccounts.querySelector('ul');
+      for(const account of result.accounts){const li=document.createElement('li');li.textContent=account.name;list.append(li);}
+    }).catch(()=>{});
     const terminals=document.createElement('section');target.append(terminals);bindCardPointeTerminal(terminals);
     const productionTerminals=document.createElement('section');target.append(productionTerminals);bindCardPointeTerminal(productionTerminals,'production');
     const settlement=document.createElement('section');target.append(settlement);bindCardPointeSettlement(settlement);

@@ -155,3 +155,15 @@ class CollectionLinkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.bind()
         self.db.rollback()
+
+    def test_sandbox_collection_requires_explicit_environment(self):
+        self.db.execute("UPDATE gateway_payment_attempts SET environment='uat' WHERE id=?",(self.attempt,))
+        self.db.commit()
+        self.insert()
+        with self.assertRaises(ValueError):
+            self.bind()
+        result=gateway_checkout.bind_collection(self.db,self.attempt,key=self.key,user=self.user,
+            customer_id=5,quote=self.quote,environment='uat')
+        self.assertEqual(result['ledger_key'],'account:'+self.key)
+        self.db.rollback()
+        self.assertEqual(gateway_attempts.get(self.db,self.attempt)['status'],'approved')

@@ -57,3 +57,12 @@ class SandboxCleanupTests(unittest.TestCase):
         self.db.execute("INSERT INTO gateway_payment_attempts VALUES('live','cardpointe','production','uncertain',NULL,100,'2')")
         with self.assertRaises(ValueError):
             cleanup.switch(self.db,'uat')
+
+    def test_outstanding_test_account_credit_blocks_production(self):
+        self.db.executescript('''CREATE TABLE cardpointe_test_accounts(customer_id INTEGER);
+            CREATE TABLE store_credit_entries(customer_id INTEGER,cents INTEGER);
+            INSERT INTO cardpointe_test_accounts VALUES(5);
+            INSERT INTO store_credit_entries VALUES(5,100);''')
+        self.assertIn('clear_test_account_credit',{r['reason'] for r in cleanup.blockers(self.db)})
+        self.db.execute('INSERT INTO store_credit_entries VALUES(5,-100)')
+        self.assertNotIn('clear_test_account_credit',{r['reason'] for r in cleanup.blockers(self.db)})
