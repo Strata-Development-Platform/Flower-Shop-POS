@@ -73,6 +73,22 @@ class CheckoutLinkTests(unittest.TestCase):
                 context_hash="a"*64,amount_cents=12500)
         self.db.rollback()
 
+    def test_sandbox_link_requires_explicit_environment_and_rolls_back(self):
+        self.db.execute("UPDATE gateway_payment_attempts SET environment='uat' WHERE id=?", (self.key,))
+        self.db.commit()
+        args=dict(checkout_key='checkout',actor='employee',context_hash='a'*64,amount_cents=12500)
+        self.assertEqual(gateway_checkout.validate_approved(self.db,self.key,environment='uat',**args)['id'],self.key)
+        self.insert()
+        with self.assertRaises(ValueError):
+            gateway_checkout.bind_payment(self.db,self.key,**self.args)
+        gateway_checkout.bind_payment(self.db,self.key,environment='uat',**self.args)
+        self.db.rollback()
+        self.assertEqual(gateway_attempts.get(self.db,self.key)['status'],'approved')
+        self.insert()
+        gateway_checkout.bind_payment(self.db,self.key,environment='uat',**self.args)
+        self.db.commit()
+        self.assertEqual(gateway_attempts.get(self.db,self.key)['ledger_key'],'payments:1')
+
 
 class CollectionLinkTests(unittest.TestCase):
     def setUp(self):
