@@ -2681,7 +2681,7 @@ async function renderNewOrder() {
   };
   if (activeStaff.admin && window.POSCardPointeSandbox) {
     jget("/api/settings/cardpointe/sandbox").then(config => {
-      if (!config.submit_enabled || state.tab !== "new" || !$("#save-order")) return;
+      if (!config.submit_enabled || config.ledger_enabled || state.tab !== "new" || !$("#save-order")) return;
       const test = document.createElement("button");
       test.type = "button"; test.className = "secondary"; test.textContent = "Test card payment (UAT)";
       test.onclick = () => saveOrder(false, true);
@@ -3579,6 +3579,10 @@ async function saveOrder(printReceipt, sandbox = false) {
   setOrderSaveDisabled(true);
   $("#use-full-balance").disabled = true;
   try {
+    if (!sandbox && body.payment?.method === 'credit_card' && window.POSCardPointeSandbox) {
+      const config=await jget('/api/settings/cardpointe/sandbox').catch(()=>null);
+      if (config?.ledger_enabled) sandbox=true;
+    }
     if (sandbox === 'stripe') {
       await POSStripeSandbox.checkout(body);
       status.textContent = 'Stripe test opened. No order saved.';
