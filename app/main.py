@@ -3796,7 +3796,7 @@ async def remove_shop_logo(request: Request):
 # Do not lift this build-level gate until all production interfaces and
 # merchant qualification checks are implemented and tested.
 CARDPOINTE_PRODUCTION_INTERFACES_READY = False
-CARDPOINTE_SANDBOX_LEDGER_READY = False
+CARDPOINTE_SANDBOX_LEDGER_READY = True
 
 
 def cardpointe_environment():
