@@ -8,7 +8,10 @@ from contextlib import closing
 from copy import deepcopy
 from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
-from . import gateway_attempts, cardpointe_execution
+if __package__:
+    from . import gateway_attempts, cardpointe_execution
+else:
+    import gateway_attempts, cardpointe_execution
 
 
 async def complete_order(pos, request, body, *, gateway, actor, token=None, expiry=None,
