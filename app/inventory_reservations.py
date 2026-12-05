@@ -1,0 +1,76 @@
+"""Transactional stock holds for counted products.
+
+Callers must hold a write transaction. A hold stays in place until its caller
+explicitly releases or consumes it; expiry is deliberately not automatic because
+a payment outcome can be uncertain.
+"""
+import json
+
+SCHEMA = """CREATE TABLE IF NOT EXISTS inventory_reservations (
+    request_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('reserved','consumed','released')),
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)"""
+LINES = """CREATE TABLE IF NOT EXISTS inventory_reservation_lines (
+    request_key TEXT NOT NULL REFERENCES inventory_reservations(request_key),
+    sku TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity > 0),
+    PRIMARY KEY(request_key, sku))"""
+
+
+def migrate(db):
+    db.execute(SCHEMA)
+    db.execute(LINES)
+
+
+def reserve(db, key, requested):
+    if not db.in_transaction:
+        raise ValueError("Stock reservations require a write transaction.")
+    if not isinstance(key, str) or not key or len(key) > 120 or not isinstance(requested, dict):
+        raise ValueError("Invalid stock reservation.")
+    if any(not isinstance(sku, str) or not sku or type(qty) is not int or not 0 < qty <= 10000000
+           for sku, qty in requested.items()):
+        raise ValueError("Invalid stock quantities.")
+    fingerprint = json.dumps(requested, sort_keys=True, separators=(",", ":"))
+    old = db.execute("SELECT fingerprint,state FROM inventory_reservations WHERE request_key=?", (key,)).fetchone()
+    if old:
+        if old[0] != fingerprint:
+            raise ValueError("This stock reservation belongs to a different order.")
+        return old[1]
+    tracked = []
+    for sku, quantity in requested.items():
+        row = db.execute("SELECT stock_quantity,stock_status FROM catalog WHERE sku=?", (sku,)).fetchone()
+        if not row:
+            raise ValueError("A catalog product is unavailable.")
+        if row[1] == 'out-of-stock':
+            raise ValueError("A product is out of stock.")
+        if row[0] is None:
+            continue
+        held = db.execute("""SELECT coalesce(sum(l.quantity),0) FROM inventory_reservation_lines l
+            JOIN inventory_reservations r ON r.request_key=l.request_key
+            WHERE l.sku=? AND r.state='reserved'""", (sku,)).fetchone()[0]
+        if quantity > row[0] - held:
+            raise ValueError("Not enough stock is available.")
+        tracked.append((key, sku, quantity))
+    db.execute("INSERT INTO inventory_reservations(request_key,fingerprint,state) VALUES (?,?,'reserved')", (key, fingerprint))
+    db.executemany("INSERT INTO inventory_reservation_lines VALUES (?,?,?)", tracked)
+    return 'reserved'
+
+
+def settle(db, key, action):
+    if not db.in_transaction or action not in ('consume', 'release'):
+        raise ValueError("Invalid stock reservation action.")
+    row = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", (key,)).fetchone()
+    if not row:
+        raise ValueError("Stock reservation not found.")
+    target = 'consumed' if action == 'consume' else 'released'
+    if row[0] == target:
+        return target
+    if row[0] != 'reserved':
+        raise ValueError("This stock reservation is already closed.")
+    if action == 'consume':
+        for sku, quantity in db.execute("SELECT sku,quantity FROM inventory_reservation_lines WHERE request_key=?", (key,)):
+            result = db.execute("UPDATE catalog SET stock_quantity=stock_quantity-? WHERE sku=? AND stock_quantity>=?",
+                                (quantity, sku, quantity))
+            if result.rowcount != 1:
+                raise ValueError("Reserved stock changed. Review this order before completing it.")
+    db.execute("UPDATE inventory_reservations SET state=? WHERE request_key=?", (target, key))
+    return target
