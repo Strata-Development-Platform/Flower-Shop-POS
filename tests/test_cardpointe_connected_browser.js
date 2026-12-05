@@ -9,7 +9,9 @@ test('register uses live hosted test card entry and the isolated POS payment end
   const context=await browser.newContext({ignoreHTTPSErrors:true});
   const session=fs.readFileSync(process.env.UAT_SESSION_FILE,'utf8').trim();
   await context.addCookies([{name:'pos_session',value:session,domain:'127.0.0.1',path:'/',secure:true,httpOnly:true}]);
-  const page=await context.newPage();
+  const page=await context.newPage(), network=[];
+  page.on('requestfailed',r=>{if(r.url().includes('cardconnect.com'))network.push({type:'failed',url:r.url().split('?')[0],error:r.failure()?.errorText});});
+  page.on('response',r=>{if(r.url().includes('cardconnect.com'))network.push({type:'response',url:r.url().split('?')[0],status:r.status()});});
   await page.addInitScript(() => { window.uatEvents=[]; window.addEventListener('message',e=>{try{const d=JSON.parse(e.data); window.uatEvents.push({origin:e.origin, keys:Object.keys(d), expiry:d.expiry, messageLength:typeof d.message==='string'?d.message.length:null, errorCode:d.errorCode});}catch{}}); });
   await page.goto('https://127.0.0.1:18443/register');
   await page.locator('#manual-name').fill('Synthetic flowers');
@@ -29,7 +31,7 @@ test('register uses live hosted test card entry and the isolated POS payment end
   await dialog.locator('[data-close]').focus();
   await dialog.getByRole('button',{name:'Submit sandbox payment'}).waitFor({state:'visible'});
   try { await page.waitForFunction(() => !document.querySelector('dialog[open] [data-charge]').disabled, null, {timeout:30000}); }
-  catch(e) { console.log('Sanitized iframe events:',await page.evaluate(()=>window.uatEvents)); console.log('Dialog status:',await dialog.locator('[role=status]').textContent()); throw e; }
+  catch(e) { console.log('Sanitized iframe events:',await page.evaluate(()=>window.uatEvents)); console.log('Dialog status:',await dialog.locator('[role=status]').textContent()); console.log('Network diagnostics:',network); throw e; }
   await dialog.getByRole('button',{name:'Submit sandbox payment'}).click();
   await page.waitForFunction(() => document.querySelector('dialog[open] [role=status]')?.textContent.includes('Sandbox result: approved'), null, {timeout:30000});
   const result=await dialog.locator('[role=status]').textContent();
