@@ -63,3 +63,13 @@ class InventoryReservationsTest(unittest.TestCase):
                         return False
             with ThreadPoolExecutor(max_workers=2) as pool:
                 self.assertEqual(sum(pool.map(hold, ("first", "second"))), 1)
+
+    def test_changed_website_draft_reconciles_only_when_stock_available(self):
+        self.db.execute("CREATE TABLE storefront_requests(request_key TEXT,order_id INTEGER,status TEXT)")
+        self.db.execute("CREATE TABLE order_items(entity_id INTEGER,sku TEXT,qty REAL)")
+        self.db.execute("INSERT INTO storefront_requests VALUES('abc',1,'draft')")
+        self.db.execute("INSERT INTO order_items VALUES(1,'ROSE',1)")
+        inventory.reserve(self.db, "web:abc", {"ROSE": 2})
+        self.assertEqual(inventory.consume_for_order(self.db,1), ["ROSE"])
+        self.assertEqual(self.db.execute("SELECT stock_quantity FROM catalog WHERE sku='ROSE'").fetchone()[0], 2)
+        self.assertEqual(self.db.execute("SELECT quantity FROM inventory_reservation_lines WHERE request_key='web:abc'").fetchone()[0],1)

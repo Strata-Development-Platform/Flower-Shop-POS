@@ -105,24 +105,35 @@ def consume_for_order(db, entity_id):
     if not request:
         return []
     key = "web:" + request[0]
-    hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", (key,)).fetchone()
+    hold = db.execute("SELECT state,fingerprint FROM inventory_reservations WHERE request_key=?", (key,)).fetchone()
     if not hold:
         return []
     if hold[0] != 'reserved':
         raise ValueError("This website order's stock hold is closed. Review its inventory before completing the draft.")
     reserved = dict(db.execute("SELECT sku,quantity FROM inventory_reservation_lines WHERE request_key=?", (key,)))
     actual = {}
-    for sku, quantity, tracked in db.execute("""SELECT i.sku,i.qty,c.stock_quantity FROM order_items i
+    original = json.loads(hold[1])
+    for sku, quantity, tracked, catalog_sku in db.execute("""SELECT i.sku,i.qty,c.stock_quantity,c.sku FROM order_items i
             LEFT JOIN catalog c ON c.sku=i.sku WHERE i.entity_id=?""", (entity_id,)):
+        if sku in original and catalog_sku is None:
+            raise ValueError("A product in this draft is no longer in the catalog. Review the order before completing it.")
         if tracked is None:
             continue
         if quantity is None or quantity <= 0 or int(quantity) != quantity:
             raise ValueError("Review the counted quantities on this website order.")
         actual[sku] = actual.get(sku, 0) + int(quantity)
     if actual != reserved:
-        raise ValueError("Counted products on this website draft changed. Review its stock hold before completing it.")
+        for sku, quantity in actual.items():
+            row = db.execute("SELECT stock_quantity,stock_status FROM catalog WHERE sku=?", (sku,)).fetchone()
+            other = db.execute("""SELECT coalesce(sum(l.quantity),0) FROM inventory_reservation_lines l
+                JOIN inventory_reservations r ON r.request_key=l.request_key
+                WHERE l.sku=? AND r.state='reserved' AND r.request_key<>?""", (sku, key)).fetchone()[0]
+            if not row or row[0] is None or quantity > row[0] - other or (row[1] == 'out-of-stock' and quantity > reserved.get(sku, 0)):
+                raise ValueError("Not enough stock is available for the updated website draft.")
+        db.execute("DELETE FROM inventory_reservation_lines WHERE request_key=?", (key,))
+        db.executemany("INSERT INTO inventory_reservation_lines VALUES (?,?,?)", [(key, sku, quantity) for sku, quantity in actual.items()])
     settle(db, key, 'consume')
-    return list(reserved)
+    return list(actual)
 
 
 def consume_pos_sale(db, entity_id):

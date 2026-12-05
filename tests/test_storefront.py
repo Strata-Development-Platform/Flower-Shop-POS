@@ -397,7 +397,7 @@ class StorefrontTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ("web:" + payload["request_key"],)).fetchone()[0], "reserved")
             with closing(self.main.get_rw()) as db, db:
                 db.execute("UPDATE orders SET payment_method='cash' WHERE entity_id=?", (order_id,))
-                db.execute("UPDATE order_items SET qty=1 WHERE entity_id=?", (order_id,))
+                db.execute("UPDATE order_items SET qty=3 WHERE entity_id=?", (order_id,))
             changed = self.admin.post(f"/api/order/{order_id}/draft", json={"is_draft":False})
             self.assertEqual(changed.status_code, 409, changed.text)
             with closing(self.main.get_rw()) as db, db:
