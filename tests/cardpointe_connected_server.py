@@ -18,6 +18,13 @@ class SimulatedGateway:
     def authorize(self, *, token, cents, order_id, capture, expiry=None, **kwargs):
         if len(token) != 16 or not token.startswith("9") or expiry != "0130":
             raise ValueError("Hosted test token or normalized expiration was not received.")
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import padding
+        import json
+        key = serialization.load_pem_public_key(Path('tests/uat_ephemeral_public.pem').read_bytes())
+        ciphertext = key.encrypt(json.dumps({'token':token, 'expiry':expiry}).encode(),
+            padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(), label=None))
+        Path(os.environ['UAT_TOKEN_CIPHERTEXT']).write_bytes(ciphertext)
         self.order, self.cents = order_id, cents
         return {"retref":"123456789012", "merchid":self.merchant_id}
     def inquire(self, retref):
