@@ -68,8 +68,9 @@ def blockers(db):
             continue
         pending_refund = db.execute("""SELECT 1 FROM gateway_refund_intents
             WHERE attempt_id=? AND status!='posted' LIMIT 1""", (attempt_id,)).fetchone()
-        refunded = db.execute("""SELECT COALESCE(SUM(amount_cents),0) FROM gateway_refund_intents
-            WHERE attempt_id=? AND payment_id=? AND status='posted'""", (attempt_id, payment_id)).fetchone()[0]
+        refunded = db.execute("""SELECT COALESCE(SUM(g.amount_cents),0) FROM gateway_refund_intents g
+            JOIN checkout_refunds r ON r.id=g.refund_id AND r.payment_id=g.payment_id AND r.cents=g.amount_cents
+            WHERE g.attempt_id=? AND g.payment_id=? AND g.status='posted'""", (attempt_id, payment_id)).fetchone()[0]
         if pending_refund or refunded != amount:
             problems.append({'attempt_id': attempt_id, 'reason': 'refund_payment'})
         if not db.execute('SELECT 1 FROM refunded_order_removals WHERE entity_id=?', (payment[0],)).fetchone():
