@@ -225,6 +225,12 @@ def install(pos):
         prepared=checkout_input(payload['order'],sandbox=True)
         if isinstance(prepared,Response): return prepared
         body, method, pickup, taken=prepared
+        if getattr(pos,'cardpointe_sandbox_ledger_enabled',lambda:False)():
+            result=await pos.sandbox_order_submit(request,body,payload['token'],payload['expiry'],
+                retail_checkout=True,retail_pickup=pickup,retail_taken=taken)
+            if isinstance(result,Response): return result
+            result['order'].update(change='0.00',receipt_url=f'/print/{result["order"]["entity_id"]}/receipt')
+            return result
         preflight=await pos.create_order_body(request,body,retail_checkout=True,retail_pickup=pickup,
                                               retail_taken=taken,gateway_preflight=True)
         if isinstance(preflight,Response): return preflight
