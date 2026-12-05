@@ -3585,8 +3585,13 @@ async function saveOrder(printReceipt, sandbox = false) {
       return;
     }
     if (sandbox) {
-      await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost});
-      status.textContent = "Sandbox session closed. No order saved.";
+      const result = await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost});
+      if (result?.order_saved && result.order?.ok) {
+        toast(`Sandbox test order ${result.order.increment_id} saved`);
+        formItems.length = 0; cust = null; pendingCheckout = null;
+        await show("orders");
+        if (state.tab === "orders") await openOrder(result.order.entity_id);
+      } else status.textContent = "Sandbox session closed. No order saved.";
       return;
     }
     let r;
