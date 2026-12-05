@@ -62,6 +62,8 @@ class SandboxPosFlow(RetailRegisterTest):
         self.assertEqual(result.status_code,200,result.text)
         order=result.json()['order']
         eid=order['entity_id']
+        saved_attempts=self.owner.get('/api/settings/cardpointe/sandbox').json()['attempts']
+        self.assertTrue(any(row.get('order_number')==order['increment_id'] for row in saved_attempts))
         with self.main.get_db() as db:
             payment=db.execute('SELECT id,round(amount*100) FROM payments WHERE entity_id=?',(eid,)).fetchone()
         self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'production'},headers=headers).status_code,409)
