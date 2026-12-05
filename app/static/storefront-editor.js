@@ -151,7 +151,7 @@ async function bindStorefrontSettings(panel) {
           <details><summary>Sizes and prices</summary>${rowList(`${root}.sizes`, "sizes")}</details>${searchPreview(root, "product details")}`;
       }, "Search your catalog to add the products you want to show online.")}
       <h4>Collections</h4>${rowList("collections", "collections", root => textFields(root,
-        [["name", "Collection name"], ["description", "Collection description", {area:true}]]) + searchPreview(root, "collection"),
+        [["name", "Collection name"], ["parent", "Parent collection (optional)", {list:"website-collection-names"}], ["description", "Collection description", {area:true}]]) + searchPreview(root, "collection"),
         "Set up collections for occasions, seasons, plants, or sympathy flowers. Products without a website collection use their POS category.")}`;
   }
 

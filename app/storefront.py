@@ -49,7 +49,7 @@ ENTRY_FIELDS = {
     "locations": {"name": 100, "address": 200, "city": 100, "region": 80, "zip": 16, "phone": 40,
                   "hours": 600, "special_hours": 600, "description": 3000},
     "areas": {"name": 100, "region": 80, "zips": 250, "description": 4000},
-    "collections": {"name": 100, "description": 4000},
+    "collections": {"name": 100, "description": 4000, "parent": 100},
     "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
     "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "subtitle": 120},
 }
@@ -201,6 +201,17 @@ def normalize(db, data):
                 entry["photo"] = photo(item)
             entry["slug"] = unique_slug(item, name, used, section.rstrip("s"))
             result[section].append(entry)
+    parents = {row["name"].casefold(): row["parent"].casefold() for row in result["collections"]}
+    for name in parents:
+        path = set()
+        current = name
+        while current:
+            if current in path:
+                raise ValueError("Collections cannot contain themselves or form a cycle.")
+            if current not in parents:
+                raise ValueError("Choose an existing parent collection.")
+            path.add(current)
+            current = parents[current]
     result["redirects"] = []
     seen = set()
     for row in rows(data, "redirects", LIMITS["redirects"]):

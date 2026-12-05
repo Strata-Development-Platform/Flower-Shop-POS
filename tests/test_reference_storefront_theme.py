@@ -27,6 +27,13 @@ class ReferenceThemeTest(unittest.TestCase):
         self.assertEqual([row["id"] for row in storefront_pages.featured_products(rows)], ["b", "a", "c"])
         self.assertEqual(storefront_pages.featured_products([{"featured": False}]), [{"featured": False}])
 
+    def test_nested_collection_links_show_under_parent(self):
+        data = sample()
+        data["collections"].append({"name": "Roses", "slug": "roses", "description": "", "parent": "Birthday"})
+        html, _ = storefront_pages.render(data, "/collections/birthday/", design="garden")
+        self.assertIn('href="../roses/"', html)
+        self.assertIn('Roses', html)
+
     def test_checkout_rejects_an_extra_script(self):
         root = Path(__file__).resolve().parents[1]
         render = storefront_pages.render

@@ -121,6 +121,15 @@ def chips(path, section, rows):
         f'<li>{link(path, url_for(section, row), row.get("name") or row["title"])}</li>' for row in rows) + "</ul>"
 
 
+def collection_tree(path, rows, parent=""):
+    children = [row for row in rows if row.get("parent", "").casefold() == parent.casefold()]
+    if not children:
+        return ""
+    return '<ul class="links">' + "".join(
+        f'<li>{link(path, url_for("collections", row), row["name"])}'
+        + collection_tree(path, rows, row["name"]) + '</li>' for row in children) + '</ul>'
+
+
 def products(path, rows):
     if not rows:
         return "<p>Contact the shop for current arrangements.</p>"
@@ -238,19 +247,20 @@ def content(data, path, section, item, *, preview=False):
         if featured:
             body += "<section><h2>Featured arrangements</h2>" + products(path, featured[:12]) + "</section>"
         if data["collections"]:
-            body += "<section><h2>Shop by collection</h2>" + chips(path, "collections", data["collections"]) + "</section>"
+            body += "<section><h2>Shop by collection</h2>" + collection_tree(path, data["collections"]) + "</section>"
         if data["locations"]:
             body += "<section><h2>Visit the shop</h2>" + addresses(data, path) + "</section>"
         return title, shop["intro"], body
     if section == "catalog":
-        return "Shop flowers", shop["intro"], (heading("Shop flowers") + chips(path, "collections", data["collections"])
+        return "Shop flowers", shop["intro"], (heading("Shop flowers") + collection_tree(path, data["collections"])
                                               + products(path, data["products"]))
     if section == "checkout":
         return "Your cart", "", heading("Your cart") + checkout_view()
     if section == "collections":
         rows = [row for row in data["products"] if item["name"].casefold() in
                 {name.casefold() for name in [row["collection"], *row.get("additional_collections", "").splitlines()]}]
-        return item["name"], item["description"], heading(item["name"], item["description"]) + products(path, rows)
+        return item["name"], item["description"], (heading(item["name"], item["description"])
+                + collection_tree(path, data["collections"], item["name"]) + products(path, rows))
     if section == "products":
         sizes = "".join(f'<li>{esc(row["name"])} <strong>${esc(row["price"])}</strong></li>' for row in item["sizes"])
         availability = {"available": "Available", "sold-out": "Sold out", "call": "Call for availability"}
