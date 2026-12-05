@@ -251,4 +251,3 @@ themes/timeless-elegance/assets/site.css
 themes/timeless-elegance/templates/home.html
 themes/timeless-elegance/templates/layout.html
 themes/timeless-elegance/theme.json
-

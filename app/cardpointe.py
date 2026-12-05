@@ -68,7 +68,8 @@ class CardPointe:
         try:
             with self._opener.open(req, timeout=self.timeout) as response:
                 raw = response.read(4097)
-            if raw.strip() != b'CardConnect REST Servlet':
+            if raw.strip() not in (b'CardConnect REST Servlet',
+                                  b'<html lang="en"><body><h1>CardConnect REST Servlet</h1></body></html>'):
                 raise ValueError('Unexpected connection response')
         except (URLError, OSError, ValueError):
             raise GatewayUncertain('Unable to validate gateway credentials.') from None
