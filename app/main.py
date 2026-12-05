@@ -3078,6 +3078,8 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         cid = create_customer_record(con, newc)
     if excess and not cid:
         return JSONResponse({"error": "Select a registered customer or create a customer account for store credit."}, 400)
+    if excess and cardpointe_test_accounts.is_test_account(con,cid):
+        return JSONResponse({'error':'Overpayments and store credit are unavailable for sandbox test accounts.'},409)
     buyer = dict(con.execute("SELECT * FROM customers WHERE customer_id=?", (cid,)).fetchone()) if cid else newc
     email = customer_email.without_placeholder(body.get("customer_email")) or buyer.get("email")
     email = (customer_email.without_placeholder(email) or "").strip() or None
