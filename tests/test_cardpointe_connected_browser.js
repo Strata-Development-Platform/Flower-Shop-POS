@@ -22,10 +22,12 @@ test('register uses live hosted test card entry and the isolated POS payment end
   await page.waitForFunction(() => document.querySelector('#receipt-credit-total')?.textContent.includes('1.07'));
   await page.getByRole('button',{name:'Test card payment (UAT)'}).click();
   const dialog=page.locator('dialog[open]');
+  const forgeReady=page.waitForResponse(r=>r.url().includes('/itoke/js/forge.min.js') && r.status()===200);
   await dialog.getByRole('button',{name:'Validate test order'}).click();
+  await forgeReady;
   const frame=dialog.frameLocator('iframe');
   await frame.locator('#ccnumfield').fill('4111111111111111');
-  await frame.locator('#ccexpirymonth').selectOption('12');
+  await frame.locator('#ccexpirymonth').selectOption('01');
   await frame.locator('#ccexpiryyear').selectOption('2030');
   await frame.locator('#ccnumfield').focus();
   await dialog.locator('[data-close]').focus();
