@@ -111,6 +111,7 @@ jobs:
           export POS_TEST_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           test -n "$POS_TEST_CHROMIUM"
           node --test tests/test_stripe_browser.js
+          node --test tests/test_cardpointe_browser.js
   publish-release:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: [test, windows-connector, stripe-browser]
