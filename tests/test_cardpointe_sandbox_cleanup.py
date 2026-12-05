@@ -16,6 +16,8 @@ class SandboxCleanupTests(unittest.TestCase):
             INSERT INTO gateway_payment_attempts VALUES('test','cardpointe','uat','posted','payments:4',100,'1');
             INSERT INTO payments VALUES(4,9);
         ''')
+        cleanup.initialize(self.db)
+        self.db.commit()
 
     def test_requires_posted_full_refund_and_order_removal(self):
         self.assertEqual({r['reason'] for r in cleanup.blockers(self.db)}, {'refund_payment','remove_order'})
@@ -32,3 +34,23 @@ class SandboxCleanupTests(unittest.TestCase):
         self.assertEqual(cleanup.blockers(self.db), [])
         self.db.execute("UPDATE gateway_payment_attempts SET status='uncertain'")
         self.assertEqual(cleanup.blockers(self.db)[0]['reason'], 'resolve_payment')
+
+    def test_switch_requires_refund_and_removal_and_is_transactional(self):
+        self.db.execute('BEGIN IMMEDIATE')
+        cleanup.switch(self.db,'uat')
+        with self.assertRaises(ValueError):
+            cleanup.switch(self.db,'production')
+        self.db.rollback()
+        self.assertEqual(cleanup.mode(self.db),'production')
+        self.db.execute('BEGIN IMMEDIATE')
+        cleanup.switch(self.db,'uat')
+        self.db.execute("INSERT INTO gateway_refund_intents VALUES('test',4,'posted',100)")
+        self.db.execute('INSERT INTO refunded_order_removals VALUES(9)')
+        cleanup.switch(self.db,'production')
+        self.db.commit()
+        self.assertEqual(cleanup.mode(self.db),'production')
+
+    def test_unresolved_production_payment_blocks_sandbox(self):
+        self.db.execute("INSERT INTO gateway_payment_attempts VALUES('live','cardpointe','production','uncertain',NULL,100,'2')")
+        with self.assertRaises(ValueError):
+            cleanup.switch(self.db,'uat')
