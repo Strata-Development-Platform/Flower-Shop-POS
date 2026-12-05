@@ -31,3 +31,15 @@ test('UAT CVV tokenization does not pass iframe CVV data to the POS callback',()
   assert.deepEqual(JSON.parse(JSON.stringify(received[0])),{token:'9000000000000000',expiry:'1229'});
   assert.equal(f.listeners.message,undefined);
 });
+
+
+test('normalizes Fiserv YYYYMM expiry and rejects malformed dates',()=>{
+  for(const [expiry,expected] of [['203012','1230'],['1229','1229'],['203013',null],['2030012',null]]){
+    const f=fixture(),received=[],errors=[];
+    f.window.POSCardPointeTokenizer.mount(f.container,'fts-uat',v=>received.push(v),e=>errors.push(e));
+    f.listeners.message({origin:'https://fts-uat.cardconnect.com',source:f.frames[0].contentWindow,
+      data:JSON.stringify({message:'9000000000000000',expiry})});
+    if(expected){assert.equal(received.length,1);assert.equal(received[0].expiry,expected);}
+    else {assert.equal(received.length,0);assert.equal(errors.length,1);}
+  }
+});

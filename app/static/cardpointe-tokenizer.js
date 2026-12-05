@@ -32,13 +32,15 @@
       let data;
       try { data = JSON.parse(event.data); } catch (_) { return; }
       if (!data || typeof data !== "object" || Array.isArray(data)) return;
+      const expiry = typeof data.expiry === "string" && /^(20[0-9]{2})(0[1-9]|1[0-2])$/.test(data.expiry)
+        ? data.expiry.slice(4, 6) + data.expiry.slice(2, 4) : data.expiry;
       if (data.errorMessage || !/^9[0-9]{15}$/.test(data.message || "") ||
           typeof data.message !== "string" ||
-          typeof data.expiry !== "string" || !/^(0[1-9]|1[0-2])[0-9]{2}$/.test(data.expiry)) {
+          typeof expiry !== "string" || !/^(0[1-9]|1[0-2])[0-9]{2}$/.test(expiry)) {
         onError("Card details are incomplete or could not be tokenized.");
         return;
       }
-      const result = {token: data.message, expiry: data.expiry};
+      const result = {token: data.message, expiry};
       destroy();
       onToken(result);
     }
