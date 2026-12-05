@@ -38,6 +38,8 @@ async function bindStorefrontSettings(panel) {
     if (unpublish) unpublish.disabled = busy || dirty || !model.has_published;
     const activation = panel.querySelector("[data-website-activation]");
     if (activation) activation.disabled = busy || dirty || !model.enabled && (!model.hosting_available || !model.has_published);
+    const launch = panel.querySelector("[data-website-launch]");
+    if (launch) launch.disabled = busy || !model.hosting_available;
     const hint = panel.querySelector("[data-save-hint]");
     if (hint) hint.hidden = !dirty;
   }
@@ -103,7 +105,7 @@ async function bindStorefrontSettings(panel) {
   }
 
   function showShop() {
-    return `<h4>Shop details</h4>${textFields("shop", [
+    return `<h4>Shop details</h4><p class="sub">The first draft uses your POS shop information. Fill any remaining blank fields from the POS without replacing your website edits.</p><button type="button" class="secondary" data-use-pos-details>Fill blank details from POS</button>${textFields("shop", [
       ["name", "Shop name"], ["phone", "Public phone"], ["email", "Public email", {type:"email"}],
       ["headline", "Homepage headline"], ["intro", "Homepage welcome message", {area:true}],
       ["announcement", "Announcement or holiday notice"], ["order_url", "Online ordering link (optional)", {type:"url"}],
@@ -173,12 +175,13 @@ async function bindStorefrontSettings(panel) {
       ${model.has_published ? `<p class="sub">Last published ${esc(dateTimeLabel(model.published_at, true))}.</p>` : ""}
       <p class="sub">Assigned design: ${esc(model.design)}</p>
       <h4>Hosted storefront</h4>
-      <p class="sub">${model.live_enabled ? "Customers see the website at the shop’s domain. Staff open the POS at /pos." :
+      <p class="sub">${model.live_enabled ? "Customers see the website at the shop’s domain. Staff open the POS at /POS." :
         "Leave this off if you already use a storefront. Publish a saved draft and enable the storefront when you’re ready to use this one."}</p>
       ${!model.hosting_available ? '<p class="sub">Hosted storefronts are unavailable on this installation. Contact your hosting provider if you want to use this feature.</p>' : ""}
+      ${!model.enabled ? '<div class="bar"><button type="button" data-website-launch>Save and turn on website</button></div><p class="sub">Saves your current changes, publishes them, and turns on the storefront after you confirm.</p>' : ""}
       <div class="bar"><button type="button" data-website-activation>
         ${model.enabled ? "Turn off hosted storefront" : "Enable hosted storefront"}</button>
-        ${model.live_enabled ? '<a href="/" target="_blank" rel="noopener">View live website</a> <a href="/pos">Open POS</a>' : ""}
+        ${model.live_enabled ? '<a href="/" target="_blank" rel="noopener">View live website</a> <a href="/POS">Open POS</a>' : ""}
       </div>
       <details><summary>Keep links from a previous website</summary><p class="sub">Ask your website host for help with old page links. Enter the old path and its new page path.</p>
       ${rowList("redirects", "redirects", root => textFields(root, [["old", "Old page path", {placeholder:"/old-arrangement.html"}],
@@ -218,7 +221,7 @@ async function bindStorefrontSettings(panel) {
           <button type="button" data-website-review="draft" data-request-key="${esc(row.request_key)}">Create POS draft</button>
           <button type="button" class="secondary" data-website-review="close" data-request-key="${esc(row.request_key)}">Close request</button>
         </div>` : ""}
-        ${row.order_id ? `<p><a href="/pos?register-ticket=${encodeURIComponent(row.order_id)}">Open POS draft</a></p>` : ""}</article>`;
+        ${row.order_id ? `<p><a href="/POS?register-ticket=${encodeURIComponent(row.order_id)}">Open POS draft</a></p>` : ""}</article>`;
       }).join("") || "<p>No website orders in this view.</p>";
     } catch (error) {
       if (target.isConnected) target.textContent = error.message;
@@ -300,7 +303,7 @@ async function bindStorefrontSettings(panel) {
       const next = action === "save"
         ? await jpost(endpoint, {revision, draft}, "PUT")
         : await jpost(`${endpoint}/${activation ? "activation" : action}`,
-          activation ? {revision, enabled:action === "enable"} : {revision});
+          activation ? {revision, enabled:action === "enable"} : action === "launch" ? {revision, draft} : {revision});
       model = next;
       if (JSON.stringify(draft) === snapshot) {
         draft = next.draft;
@@ -310,8 +313,9 @@ async function bindStorefrontSettings(panel) {
       status.textContent = dirty ? "Saved. You have more unsaved changes." :
         ({save:"Draft saved. Preview it before publishing.",
           publish:model.live_enabled ? "Live website updated." : "Website published. Enable the hosted storefront when you’re ready to go live.",
+          launch:"Website is on. Staff can open the POS at /POS.",
           unpublish:"Website unpublished.",
-          enable:"Storefront enabled. Staff can open the POS at /pos.",
+          enable:"Storefront enabled. Staff can open the POS at /POS.",
           disable:"Storefront turned off. The POS is back at the usual address."})[action];
     } catch (error) {
       status.textContent = error.message;
@@ -377,7 +381,12 @@ async function bindStorefrontSettings(panel) {
     if (button.dataset.websiteReview) { reviewRequest(button); return; }
     const {webAdd, webDelete, clearWebPhoto, webPage} = button.dataset;
     if (webPage !== undefined) { catalogPage = Number(webPage); lookupCatalog(); return; }
-    if (webAdd) {
+    if (button.hasAttribute("data-use-pos-details")) {
+      const source = model.pos_defaults || {}, shop = source.shop || {};
+      for (const key of ["name", "phone", "email", "website_url"]) if (!draft.shop[key] && shop[key]) draft.shop[key] = shop[key];
+      if (!draft.locations.length && source.locations?.length) draft.locations = JSON.parse(JSON.stringify(source.locations));
+      changed(); draw("shop");
+    } else if (webAdd) {
       if (!get(webAdd)) set(webAdd, []);
       get(webAdd).push({});
       changed(); draw(`${webAdd}.${get(webAdd).length - 1}`);
@@ -392,12 +401,14 @@ async function bindStorefrontSettings(panel) {
     } else if (clearWebPhoto) {
       set(`${clearWebPhoto}.photo`, "");
       changed(); draw(clearWebPhoto);
+    } else if (button.matches("[data-website-launch]") && confirm("Save and turn on the website? Customers will see it at the shop’s domain, and staff will use /POS.")) {
+      commit("launch");
     } else if (button.matches("[data-website-publish]")) {
       commit("publish");
     } else if (button.matches("[data-website-activation]")) {
       if (model.enabled && confirm("Turn off the hosted storefront? Public catalog and checkout will close.")) {
         commit("disable");
-      } else if (!model.enabled && confirm("Enable the hosted storefront? The shop’s domain will open the website, and staff will use /pos.")) {
+      } else if (!model.enabled && confirm("Enable the hosted storefront? The shop’s domain will open the website, and staff will use /POS.")) {
         commit("enable");
       }
     } else if (button.matches("[data-website-unpublish]") && confirm("Unpublish the website? This also turns off the hosted storefront.")) {
@@ -422,4 +433,5 @@ async function bindStorefrontSettings(panel) {
   }
   updateActions();
 }
+
 

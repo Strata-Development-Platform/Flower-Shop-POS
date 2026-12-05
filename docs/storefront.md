@@ -1,10 +1,10 @@
 # Website and storefront
 
-The hosted storefront is off by default. Shops that already have a website can keep using their usual POS address. When an administrator enables the hosted storefront, the shop’s domain opens the public site and staff sign in at **/pos**.
+The hosted storefront is off by default. Shops that already have a website can keep using their usual POS address. When an administrator enables the hosted storefront, the shop’s domain opens the public site and staff sign in at **/POS**. Existing lowercase **/pos** links continue to work.
 
 ## Manage the website
 
-Open **Settings → Website** in POS. Edit a draft, choose **Save draft**, and review **Preview saved draft**. Under **Publish**, choose **Publish saved draft** to prepare the site, then **Enable hosted storefront** when you’re ready to make it public. After activation, publishing updates the live website. Choose **Turn off hosted storefront** to return the normal address to POS and pause public checkout. You can switch it back on using your saved publication.
+Open **Settings → Website** in POS. The first draft starts with available shop contact information, locations and the POS logo; check these details and add the shop's website content. Edit the draft, choose **Save draft**, and review **Preview saved draft**. Under **Publish**, choose **Save and turn on website** and confirm to save the current draft, publish it, and enable the storefront together. Hosting must first be made available by the hosting operator. You can also publish and enable in separate steps. After activation, publishing updates the live website. Choose **Turn off hosted storefront** to return the normal address to POS and pause public checkout. You can switch it back on using your saved publication. Information is copied only when the first website draft is created; later POS changes do not overwrite website edits.
 
 | Section | What you can edit |
 | --- | --- |
@@ -120,4 +120,5 @@ The source theme library also includes `timeless-elegance`, `modern-botanical`, 
 ### Local graphical design manager
 
 Run `python -m src.storefront_design_manager --root /var/lib/flower-shop-pos/storefront-themes` on an authorized Linux host desktop with Tkinter installed (often python3-tk). It lists installed design IDs, versions and manifest status; installs reviewed directories, validates packages, rolls back the previous version, and copies a host design assignment line. Apply that line in the service configuration yourself. Stop the web service during replacement and keep backups. This tool has no HTTP listener, no POS endpoint, and no access through shop administrator credentials. It does not yet provide browser previews, remote fleet management or automatic service configuration.
+
 

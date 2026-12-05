@@ -36,7 +36,7 @@ AVAILABILITY = {"call": "Call for availability", "available": "Available", "sold
 MAX_DOCUMENT = 1024 * 1024
 MAX_PHOTOS = 80 * 1024 * 1024
 ACTIVATION_KEY = "storefront_live"
-POS_PATHS = {"pos", "api", "static", "register", "login", "logout", "password",
+POS_PATHS = {"pos", "POS", "api", "static", "register", "login", "logout", "password",
              "setup", "print", "delivery-log", "pos-sw.js", "demo"}
 POS_QUERY = {"register-ticket", "register-workflow", "notification"}
 
@@ -222,11 +222,59 @@ def serialized(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def initial_website_data(db, pos):
+    """Copy existing POS information once, without publishing the website."""
+    settings = pos.read_settings(db)
+    shop = {"name": settings.get("shop_name") or "", "phone": settings.get("shop_phone") or "",
+            "email": settings.get("shop_email") or ""}
+    website = settings.get("shop_website") or ""
+    try:
+        if website and not urlsplit(website).scheme:
+            website = "https://" + website
+        shop["website_url"] = https_url({"website_url": website}, "website_url", website=True)
+    except ValueError:
+        shop["website_url"] = ""
+    locations = []
+    for row in db.execute("SELECT id,name FROM locations WHERE active=1 ORDER BY id LIMIT 20"):
+        location = pos.read_settings(db, location=row["id"])
+        address = location.get("shop_addr1") or ""
+        locality = location.get("shop_addr2") or ""
+        if not address and not locality:
+            continue
+        match = re.fullmatch(r"\s*(.*?)\s*,\s*([A-Za-z]{2})(?:\s+(\d{5}(?:-\d{4})?))?\s*", locality)
+        locations.append({"name": row["name"], "address": address,
+                          "city": match.group(1) if match else locality[:100],
+                          "region": match.group(2).upper() if match else "",
+                          "zip": (match.group(3) or "") if match else "",
+                          "phone": location.get("shop_phone") or ""})
+    return {"shop": shop, "locations": locations}
+
+
+def initialize_website_draft(db, pos):
+    if db.execute("SELECT 1 FROM storefront WHERE id=1").fetchone():
+        return
+    data = initial_website_data(db, pos)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shop_print_logo'").fetchone():
+        logo = db.execute("SELECT mime,data FROM shop_print_logo WHERE id=1").fetchone()
+        if logo and logo["mime"] in EXTENSIONS and logo["data"]:
+            try:
+                mime, content = proposal_images.clean_image(base64.b64encode(logo["data"]).decode("ascii"))
+                name = f"{hashlib.sha256(content).hexdigest()[:32]}.{EXTENSIONS[mime]}"
+                stored = db.execute("SELECT coalesce(sum(length(data)),0) FROM storefront_photos").fetchone()[0]
+                if db.execute("SELECT 1 FROM storefront_photos WHERE name=?", (name,)).fetchone() or stored + len(content) <= MAX_PHOTOS:
+                    db.execute("INSERT OR IGNORE INTO storefront_photos VALUES (?,?,?,datetime('now'))", (name, mime, content))
+                    data["shop"]["logo"] = name
+            except ValueError:
+                pass
+    draft = normalize(db, data)
+    db.execute("INSERT INTO storefront VALUES (1,0,?,NULL,NULL)", (serialized(draft),))
+
+
 def state(db, pos):
     row = db.execute("SELECT * FROM storefront WHERE id=1").fetchone()
     if row:
         return row["revision"], json.loads(row["draft"]), row["published"], row["published_at"]
-    return 0, normalize(db, {"shop": {"name": pos.read_settings(db).get("shop_name") or ""}}), None, None
+    return 0, normalize(db, initial_website_data(db, pos)), None, None
 
 
 def catalog_labels(db, draft):
@@ -290,7 +338,7 @@ def model(db, pos):
     return {"revision": revision, "draft": draft, "published_at": published_at, "has_published": bool(published),
             "catalog": catalog_labels(db, draft), "hosting_available": hosting, "enabled": enabled,
             "live_enabled": hosting and enabled,
-            "design": design_label(db)}
+            "design": design_label(db), "pos_defaults": normalize(db, initial_website_data(db, pos))}
 
 
 class OutdatedDraft(ValueError):
@@ -303,7 +351,16 @@ def save(pos, body, *, operation="save draft"):
         revision, draft, published, published_at = state(db, pos)
         if type(body.get("revision")) is not int or body["revision"] != revision:
             raise OutdatedDraft("Someone changed this website. Reload Website settings before saving again.")
-        if operation == "publish":
+        if operation == "launch":
+            if not hosting_available(db):
+                raise ValueError("Hosted storefronts are not available on this installation.")
+            if not isinstance(body.get("draft"), dict):
+                raise ValueError("Send the website draft.")
+            draft = normalize(db, body["draft"])
+            published = serialized(snapshot(db, draft, publish=True))
+            published_at = pos.now_iso()
+            set_activation(db, True)
+        elif operation == "publish":
             published = serialized(snapshot(db, draft, publish=True))
             published_at = pos.now_iso()
         elif operation == "unpublish":
@@ -387,7 +444,7 @@ def design_label(db=None):
 
 
 def pos_home(request):
-    return "/pos" if request.state.storefront_live else "/"
+    return "/POS" if request.state.storefront_live else "/"
 
 
 def public_request(request):
@@ -487,8 +544,9 @@ def install(pos):
             return JSONResponse({"error": "The website could not be updated. Try again."}, 500)
 
     def read_model():
-        with closing(pos.get_db()) as db, db:
-            db.execute("BEGIN")
+        with closing(pos.get_rw()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            initialize_website_draft(db, pos)
             return model(db, pos)
 
     @app.get(base)
@@ -506,6 +564,12 @@ def install(pos):
         if denied():
             return forbidden()
         return await action(save, pos, await json_object(request), operation="publish")
+
+    @app.post(base + "/launch")
+    async def launch_storefront(request: Request):
+        if denied():
+            return forbidden()
+        return await action(save, pos, await json_object(request, MAX_DOCUMENT), operation="launch")
 
     @app.post(base + "/unpublish")
     async def unpublish_storefront(request: Request):
@@ -551,5 +615,6 @@ async def public_page(pos, path):
         return await run_in_threadpool(file_response, pos, path)
     except ValueError:
         return Response("The website is temporarily unavailable.", 503, media_type="text/plain")
+
 
 

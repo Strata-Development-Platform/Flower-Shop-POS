@@ -33,6 +33,33 @@ class StorefrontTest(unittest.TestCase):
                 ("secret-internal-reference", "PRIVATE", "In-store only", 42, 8.25, "Staff products"),
             ])
 
+    def test_initial_details_and_one_step_launch(self):
+        with closing(self.main.get_rw()) as db, db:
+            for key, value in (("shop_name", "Example Florist"), ("shop_phone", "8045550142"),
+                               ("shop_email", "flowers@example.test"), ("shop_website", "shop.example.test"),
+                               ("shop_addr1", "12 Main Street"), ("shop_addr2", "Example, VA 23181")):
+                db.execute("UPDATE settings SET value=? WHERE key=?", (value, key))
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            first = self.api("GET").json()
+            draft = first["draft"]
+            self.assertEqual(draft["shop"]["name"], "Example Florist")
+            self.assertEqual(draft["shop"]["phone"], "8045550142")
+            self.assertEqual(draft["shop"]["email"], "flowers@example.test")
+            self.assertEqual(draft["shop"]["website_url"], "https://shop.example.test")
+            self.assertEqual(draft["locations"][0]["address"], "12 Main Street")
+            self.assertEqual(draft["locations"][0]["region"], "VA")
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("UPDATE settings SET value='Different name' WHERE key='shop_name'")
+            self.assertEqual(self.api("GET").json()["draft"]["shop"]["name"], "Example Florist")
+            bad = json.loads(json.dumps(draft))
+            bad["shop"]["website_url"] = ""
+            self.api("POST", "/launch", {"revision":0,"draft":bad}, status=400)
+            self.assertFalse(self.api("GET").json()["enabled"])
+            active = self.api("POST", "/launch", {"revision":0,"draft":draft}).json()
+            self.assertTrue(active["live_enabled"])
+            self.assertIn("Example Florist", self.guest.get("/").text)
+            self.api("POST", "/launch", {"revision":0,"draft":draft}, status=409)
+
     def test_publish_snapshot_keeps_draft_and_internal_catalog_private(self):
         self.insert_products()
         sales, _, _ = self.fixture.add_staff("website-sales", [(1, "sales")])
@@ -190,8 +217,10 @@ class StorefrontTest(unittest.TestCase):
             self.assertEqual(self.guest.get("/pos").headers["location"], "/login?next=/pos")
             self.assertEqual(self.guest.get("/api/orders").headers["location"], "/login?next=/api/orders")
             self.assertEqual(self.guest.get("/register").status_code, 303)
-            self.assertEqual(self.guest.get("/static/index.html").headers["location"], "/pos")
+            self.assertEqual(self.guest.get("/static/index.html").headers["location"], "/POS")
             self.assertEqual(self.admin.get("/pos").status_code, 200)
+            self.assertEqual(self.admin.get("/POS").status_code, 200)
+            self.assertEqual(self.guest.get("/POS").headers["location"], "/login?next=/POS")
             legacy = self.admin.get("/?register-ticket=1")
             self.assertNotIn('data-storefront-design', legacy.text)
             self.assertIn("script-src 'self'", self.admin.get("/pos").headers["Content-Security-Policy"])
@@ -200,7 +229,7 @@ class StorefrontTest(unittest.TestCase):
             form = {"username":"admin", "password":"owner password long"}
             login = self.guest.post("/login?next=%2Fpos%3Fregister-ticket%3D1", data=form)
             self.assertEqual(login.headers["location"], "/pos?register-ticket=1")
-            self.assertEqual(self.admin.get("/login?next=%2F%2Fevil.example.test").headers["location"], "/pos")
+            self.assertEqual(self.admin.get("/login?next=%2F%2Fevil.example.test").headers["location"], "/POS")
 
     def test_customer_cart_request_uses_published_prices_and_creates_a_single_pos_draft(self):
         self.insert_products()
@@ -250,3 +279,4 @@ class StorefrontTest(unittest.TestCase):
                 self.assertEqual(tuple(saved), (1, None, tomorrow.isoformat(), "A note for you"))
                 self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (order_id,)).fetchone()[0], 0)
                 self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], 2)
+

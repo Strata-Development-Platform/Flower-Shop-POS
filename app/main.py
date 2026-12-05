@@ -588,7 +588,7 @@ async def enforce_access_mode(request: Request, call_next):
         return PlainTextResponse("Open the Delivery Log using its HTTPS address.", 403)
     # Before a mode is saved, only the setup page can cross the default policy.
     setup_route = request.url.path == NETWORK_SETUP_PATH
-    landing_page = request.method == "GET" and request.url.path in ("/", "/pos", "/pos/", "/login")
+    landing_page = request.method == "GET" and request.url.path in ("/", "/pos", "/pos/", "/POS", "/POS/", "/login")
     if saved is None and (setup_route or landing_page):
         if not (over_https or on_lan):
             return PlainTextResponse("Open the POS using its HTTPS address.", 403)
@@ -708,7 +708,7 @@ def staff_destination(request, value):
         return home
     if parsed.scheme or parsed.netloc or not value.startswith("/") or value.startswith("//"):
         return home
-    if parsed.path in {"/", "/pos", "/pos/", "/register"}:
+    if parsed.path in {"/", "/pos", "/pos/", "/POS", "/POS/", "/register"}:
         return (home if parsed.path == "/" else parsed.path) + ("?" + parsed.query if parsed.query else "")
     return home
 
@@ -1842,6 +1842,8 @@ app.mount("/static", StaticFiles(directory=str(APP / "static"), html=True), name
 @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
 @app.api_route("/pos", methods=["GET", "HEAD"], include_in_schema=False)
 @app.api_route("/pos/", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/POS", methods=["GET", "HEAD"], include_in_schema=False)
+@app.api_route("/POS/", methods=["GET", "HEAD"], include_in_schema=False)
 async def index(request: Request):
     if storefront.public_request(request):
         return await storefront.public_page(sys.modules[__name__], "/")
@@ -6553,7 +6555,7 @@ async def browser_protections(request: Request, call_next):
     headers.setdefault("Referrer-Policy", "same-origin")
     if headers.get("content-type", "").startswith("text/html"):
         policy = "frame-ancestors 'self'; base-uri 'none'; object-src 'none'; form-action 'self'"
-        if request.url.path in {"/", "/pos", "/pos/", "/register", "/static/retail-register.html", "/static/", "/static/index.html", delivery_log.ROOT,
+        if request.url.path in {"/", "/pos", "/pos/", "/POS", "/POS/", "/register", "/static/retail-register.html", "/static/", "/static/index.html", delivery_log.ROOT,
                                 "/static/delivery-log/", "/static/delivery-log/index.html"}:
             policy += "; script-src 'self'; connect-src 'self'; img-src 'self' data: blob:"
         headers.setdefault("Content-Security-Policy", policy)
@@ -6565,5 +6567,6 @@ async def browser_protections(request: Request, call_next):
 
 late_fees.install(sys.modules[__name__])
 storefront.install_public(sys.modules[__name__])
+
 
 
