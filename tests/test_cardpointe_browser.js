@@ -180,6 +180,30 @@ test('sandbox checkout allows selecting hosted CVV before validating', options, 
   await page.locator('[data-close]').click();
 });
 
+test('sandbox checkout returns the saved test order and preserves the checkout reference', options, async t => {
+  const page=await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-sandbox.js'});
+  await page.evaluate(()=>{
+    window.requests=[];
+    window.POSCardPointeTokenizer={mount:(_node,_site,done)=>{window.completeToken=done;return ()=>{};}};
+    const api={get:async()=>({site:'example-uat',submit_enabled:true,ledger_enabled:true,terminal_enabled:false}),
+      post:async(url,body)=>{requests.push({url,body});return url.endsWith('preflight')?{amount_cents:1000}:
+        {status:'approved',order_saved:true,order:{ok:true,entity_id:7,increment_id:'100-Test'}};}};
+    window.flow=POSCardPointeSandbox.checkout({request_key:'sandbox-checkout-123',payment:{method:'credit_card'}},api,{});
+  });
+  await page.locator('[data-validate]').click();
+  await page.waitForFunction(()=>typeof window.completeToken==='function');
+  await page.evaluate(()=>window.completeToken({token:'9000000000000000',expiry:'1230'}));
+  await page.locator('[data-charge]').click();
+  await page.waitForFunction(()=>document.querySelector('dialog [role="status"]').textContent.includes('100-Test'));
+  await page.locator('[data-close]').click();
+  const result=await page.evaluate(()=>window.flow);
+  assert.equal(result.order_saved,true);
+  assert.equal(result.order.entity_id,7);
+  const calls=await page.evaluate(()=>window.requests);
+  assert.equal(calls[1].body.order.request_key,'sandbox-checkout-123');
+});
+
 test('retention cleanup requires a reviewed count and explicit confirmation', options, async t => {
   const page=await browserPage(t);
   const source=fs.readFileSync('app/static/app.js','utf8');
