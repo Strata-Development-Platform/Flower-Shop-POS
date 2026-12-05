@@ -119,6 +119,7 @@ class StorefrontTest(unittest.TestCase):
             product_data = {"sku": "NEW-VASE", "name": "New vase", "price": "65.00", "category": "Signature", "original_sku": "NEW-VASE", "original_fn_id": "public-internal-reference", "stock_status": "out-of-stock"}
             self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
             self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
+
             with self.assertRaises(storefront_orders.CheckoutConflict):
                 storefront_orders.catalog_lines([("garden-vase", -1, "", 1, 6500)], self.guest.get("/storefront.json").json())
             product_data["stock_status"] = "in-stock"
@@ -154,6 +155,24 @@ class StorefrontTest(unittest.TestCase):
             result = self.admin.put(f"/api/catalog/products/{replacement}", json={"sku": "NEW-VASE", "name": "Replacement", "price": "65.00", "original_sku": "NEW-VASE", "original_fn_id": "replacement", "stock_status": "in-stock"})
             self.assertEqual(result.status_code, 200, result.text)
             self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
+
+    def test_catalog_preserves_active_stock_reservations(self):
+        from app import inventory_reservations
+        self.insert_products()
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=3 WHERE sku='VASE'")
+            product_id = db.execute("SELECT rowid FROM catalog WHERE sku='VASE'").fetchone()[0]
+            inventory_reservations.reserve(db, "test-hold", {"VASE": 2})
+        body = {"sku": "VASE", "name": "Garden vase", "price": "55.25", "stock_quantity": "1", "original_sku": "VASE", "original_fn_id": "public-internal-reference"}
+        self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=body).status_code, 409)
+        self.assertEqual(self.admin.post("/api/catalog/delete", json={"products": [{"id": product_id, "sku": "VASE", "fn_id": "public-internal-reference"}]}).status_code, 409)
+        body.update(sku="NEW-VASE", stock_quantity="3")
+        self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=body).status_code, 200)
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.assertEqual(db.execute("SELECT sku FROM inventory_reservation_lines WHERE request_key='test-hold'").fetchone()[0], "NEW-VASE")
+            self.assertEqual(inventory_reservations.settle(db, "test-hold", "consume"), "consumed")
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='NEW-VASE'").fetchone()[0], 1)
 
     def test_publish_snapshot_keeps_draft_and_internal_catalog_private(self):
         self.insert_products()

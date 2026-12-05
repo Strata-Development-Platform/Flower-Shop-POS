@@ -44,7 +44,7 @@ if __package__:
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import login_themes, storefront, storefront_operator
+    from . import login_themes, storefront, storefront_operator, inventory_reservations
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
 else:
     import customer_duplicates
@@ -54,6 +54,7 @@ else:
     import login_themes
     import storefront
     import storefront_operator
+    import inventory_reservations
     import backup_api
     import payment_repair_api
     import order_removal
@@ -1236,6 +1237,11 @@ async def save_catalog_product(request, product_row=None):
         product["stock_status"] = product["stock_status"] or (old["stock_status"] if old else "untracked")
         if "stock_quantity" not in body and old:
             product["stock_quantity"] = old["stock_quantity"]
+        if old:
+            try:
+                inventory_reservations.protect_catalog_change(con, old["sku"], new_sku=product["sku"], quantity=product["stock_quantity"])
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 409)
         values = (product["sku"], product["name"], product["price"], product["cost"], product["category"], product["stock_status"], product["stock_quantity"])
         if old is None:
             product["fn_id"] = "pos-" + uuid4().hex
@@ -1276,6 +1282,11 @@ async def delete_catalog_products(request: Request):
             if row is None:
                 return JSONResponse({"error": "A selected product changed or was deleted. Reload the catalog and select again."}, 409)
             products.append(dict(row))
+        try:
+            for product in products:
+                inventory_reservations.protect_catalog_change(con, product["sku"], deleting=True)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 409)
         con.executemany("DELETE FROM catalog WHERE rowid=?", ((product["id"],) for product in products))
         storefront.catalog_removed(con, products)
         for product in products:

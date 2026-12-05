@@ -21,6 +21,20 @@ def migrate(db):
     db.execute(LINES)
 
 
+def protect_catalog_change(db, sku, *, new_sku=None, quantity=None, deleting=False):
+    """Keep active holds valid while an operator edits the catalog."""
+    if not db.in_transaction:
+        raise ValueError("Stock changes require a write transaction.")
+    held = db.execute("""SELECT coalesce(sum(l.quantity),0) FROM inventory_reservation_lines l
+        JOIN inventory_reservations r ON r.request_key=l.request_key
+        WHERE l.sku=? AND r.state='reserved'""", (sku,)).fetchone()[0]
+    if held and (deleting or quantity is None or quantity < held):
+        raise ValueError("This product has reserved stock. Resolve its orders before deleting it or reducing its quantity below the reserved amount.")
+    if new_sku and new_sku != sku:
+        db.execute("""UPDATE inventory_reservation_lines SET sku=? WHERE sku=? AND request_key IN
+            (SELECT request_key FROM inventory_reservations WHERE state='reserved')""", (new_sku, sku))
+
+
 def reserve(db, key, requested):
     if not db.in_transaction:
         raise ValueError("Stock reservations require a write transaction.")
