@@ -73,3 +73,18 @@ class InventoryReservationsTest(unittest.TestCase):
         self.assertEqual(inventory.consume_for_order(self.db,1), ["ROSE"])
         self.assertEqual(self.db.execute("SELECT stock_quantity FROM catalog WHERE sku='ROSE'").fetchone()[0], 2)
         self.assertEqual(self.db.execute("SELECT quantity FROM inventory_reservation_lines WHERE request_key='web:abc'").fetchone()[0],1)
+
+    def test_restock_options_find_website_and_posted_card_order_holds(self):
+        self.db.execute("ALTER TABLE catalog ADD COLUMN name TEXT")
+        self.db.execute("CREATE TABLE storefront_requests(request_key TEXT,order_id INTEGER,status TEXT)")
+        self.db.execute("CREATE TABLE payments(id INTEGER,entity_id INTEGER)")
+        self.db.execute("CREATE TABLE gateway_payment_attempts(checkout_key TEXT,ledger_key TEXT,status TEXT)")
+        self.db.execute("INSERT INTO storefront_requests VALUES('web-key',1,'draft')")
+        self.db.execute("INSERT INTO payments VALUES(7,2)")
+        self.db.execute("INSERT INTO gateway_payment_attempts VALUES('card-key','payments:7','posted')")
+        inventory.reserve(self.db,'web:web-key',{'ROSE':1})
+        inventory.settle(self.db,'web:web-key','consume')
+        inventory.reserve(self.db,'card:card-key',{'ROSE':1})
+        inventory.settle(self.db,'card:card-key','consume')
+        self.assertEqual(inventory.restock_options(self.db,1)[0]['reference'],'web:web-key')
+        self.assertEqual(inventory.restock_options(self.db,2)[0]['reference'],'card:card-key')

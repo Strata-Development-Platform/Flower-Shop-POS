@@ -39,7 +39,7 @@ CATEGORIES = {
                 time_corrections time_periods time_exports time_history time_break_policy
                 payroll_settings payroll_workers payroll_runs payroll_lines payroll_events payroll_exports""".split()),
     "catalog": ("Catalog and shortcuts", "Products, saved addresses, messages and product shortcuts.",
-                "catalog inventory_reservations inventory_reservation_lines shortcut_addresses shortcut_messages shortcut_products".split()),
+                "catalog inventory_reservations inventory_reservation_lines inventory_consumed_items shortcut_addresses shortcut_messages shortcut_products".split()),
     "settings": ("Shop settings", "Checkout and delivery defaults, FSN tokens, payment types and terminal printer profiles.",
                  "settings late_fee_policy payment_types terminal_print_profiles delivery_charge_zip delivery_charge_distance fsn_tokens".split()),
     "branding": ("Branding and templates", "Shop logo, contact details, ticket layout, proposal templates and custom archive CSS.",

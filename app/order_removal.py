@@ -215,7 +215,8 @@ def preview(pos, db, eid):
         'credit_before_cents':credit,'credit_after_cents':credit+sum(r['cents'] for r in rows if r['restore_credit'] and not r['completed']),
         'refund_cents':sum(r['cents'] for r in rows if not r['restore_credit']),
         'remaining_refund_cents':sum(r['cents'] for r in rows if not r['restore_credit'] and not r['completed']),
-        'returns':rows,'blockers':blockers,'can_complete':not blockers and all(r['completed'] for r in rows)}
+        'returns':rows,'blockers':blockers,'can_complete':not blockers and all(r['completed'] for r in rows),
+        'restock_options': [] if plan['draft'] else inventory_reservations.restock_options(db, eid)}
     result['digest']=digest([result,frozen(db,eid,workflow)])
     return result
 
@@ -334,6 +335,14 @@ def mutate(pos,eid,operator,token,body,approved=None):
             return preview(pos,db,eid)
         if body.get('digest')!=view['digest'] or not view['can_complete']:
             raise ValueError('Review the current balances and finish recording every refund before completing removal.')
+        selected = body.get('restock', [])
+        skus = inventory_reservations.restock_selected(db, view['restock_options'], selected)
+        for sku in set(skus):
+            product = db.execute('SELECT fn_id,sku,name,price,category,stock_status,stock_quantity FROM catalog WHERE sku=?', (sku,)).fetchone()
+            if product:
+                pos.storefront.catalog_changed(db, product, dict(product))
+        if selected:
+            pos.audit(db, 'orders', eid, 'inventory_restocked', None, json.dumps(selected))
         plan=json.loads(workflow['plan']); stamp=pos.now_iso(); entry=plan['entry']
         if not view['already_cancelled']:
             db.execute('INSERT INTO order_reversals VALUES(?,?,?,?,?,?)',(eid,key,view['charge_cents'],0 if plan['draft'] else entry['tax'],json.dumps(entry),stamp))

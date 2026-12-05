@@ -162,4 +162,5 @@ else:
     import inventory_reservations
 OPTIONAL["inventory_reservations"] = inventory_reservations.SCHEMA
 OPTIONAL["inventory_reservation_lines"] = inventory_reservations.LINES
+OPTIONAL["inventory_consumed_items"] = inventory_reservations.CONSUMED
 

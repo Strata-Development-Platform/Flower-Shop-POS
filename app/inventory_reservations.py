@@ -5,6 +5,7 @@ explicitly releases or consumes it; expiry is deliberately not automatic because
 a payment outcome can be uncertain.
 """
 import json
+from uuid import uuid4
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS inventory_reservations (
     request_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
@@ -14,11 +15,19 @@ LINES = """CREATE TABLE IF NOT EXISTS inventory_reservation_lines (
     request_key TEXT NOT NULL REFERENCES inventory_reservations(request_key),
     sku TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity > 0),
     PRIMARY KEY(request_key, sku))"""
+CONSUMED = """CREATE TABLE IF NOT EXISTS inventory_consumed_items (
+    request_key TEXT NOT NULL, sku TEXT NOT NULL, catalog_token TEXT NOT NULL,
+    quantity INTEGER NOT NULL CHECK(quantity > 0),
+    PRIMARY KEY(request_key, sku))"""
 
 
 def migrate(db):
     db.execute(SCHEMA)
     db.execute(LINES)
+    db.execute(CONSUMED)
+    columns = {row[1] for row in db.execute('PRAGMA table_info(catalog)')}
+    if columns and 'inventory_token' not in columns:
+        db.execute('ALTER TABLE catalog ADD COLUMN inventory_token TEXT')
 
 
 def protect_catalog_change(db, sku, *, new_sku=None, quantity=None, deleting=False):
@@ -81,11 +90,14 @@ def settle(db, key, action):
     if row[0] != 'reserved':
         raise ValueError("This stock reservation is already closed.")
     if action == 'consume':
-        for sku, quantity in db.execute("SELECT sku,quantity FROM inventory_reservation_lines WHERE request_key=?", (key,)):
+        for sku, quantity in db.execute("SELECT sku,quantity FROM inventory_reservation_lines WHERE request_key=?", (key,)).fetchall():
+            db.execute("UPDATE catalog SET inventory_token=? WHERE sku=? AND inventory_token IS NULL", (uuid4().hex, sku))
+            token = db.execute("SELECT inventory_token FROM catalog WHERE sku=?", (sku,)).fetchone()
             result = db.execute("UPDATE catalog SET stock_quantity=stock_quantity-? WHERE sku=? AND stock_quantity>=?",
                                 (quantity, sku, quantity))
             if result.rowcount != 1:
                 raise ValueError("Reserved stock changed. Review this order before completing it.")
+            db.execute("INSERT INTO inventory_consumed_items VALUES(?,?,?,?)", (key, sku, token[0], quantity))
     db.execute("UPDATE inventory_reservations SET state=? WHERE request_key=?", (target, key))
     return target
 
@@ -98,6 +110,42 @@ def release_for_order(db, entity_id):
     hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", (key,)).fetchone()
     if hold and hold[0] == 'reserved':
         settle(db, key, 'release')
+
+
+def restock_options(db, entity_id):
+    """Only offer items with an unambiguous original product identity."""
+    keys = {'pos:' + str(entity_id)}
+    keys.update('web:' + row[0] for row in db.execute(
+        "SELECT request_key FROM storefront_requests WHERE order_id=?", (entity_id,)))
+    keys.update('card:' + row[0] for row in db.execute("""SELECT g.checkout_key FROM gateway_payment_attempts g
+        JOIN payments p ON g.ledger_key='payments:' || p.id WHERE p.entity_id=? AND g.status='posted'""", (entity_id,)))
+    rows = []
+    for key in sorted(keys):
+        for sku, token, quantity in db.execute("SELECT sku,catalog_token,quantity FROM inventory_consumed_items WHERE request_key=?", (key,)):
+            matches = db.execute("SELECT sku,name,stock_quantity FROM catalog WHERE inventory_token=?", (token,)).fetchall()
+            if len(matches) != 1 or matches[0][2] is None:
+                continue
+            product = matches[0]
+            rows.append({'reference': key, 'original_sku': sku, 'sku': product[0],
+                         'name': product[1], 'quantity': quantity})
+    return rows
+
+
+def restock_selected(db, options, selected):
+    if not isinstance(selected, list):
+        raise ValueError('Choose valid items to return to stock.')
+    choices = {(row['reference'], row['original_sku']): row for row in options}
+    seen = set()
+    for item in selected:
+        if not isinstance(item, dict):
+            raise ValueError('Choose valid items to return to stock.')
+        key = (item.get('reference'), item.get('original_sku'))
+        count = item.get('quantity')
+        if any(not isinstance(part, str) for part in key) or key in seen or key not in choices or type(count) is not int or not 0 < count <= choices[key]['quantity']:
+            raise ValueError('Review the quantities being returned to stock.')
+        seen.add(key)
+        db.execute('UPDATE catalog SET stock_quantity=stock_quantity+? WHERE sku=?', (count, choices[key]['sku']))
+    return [choices[(item['reference'], item['original_sku'])]['sku'] for item in selected]
 
 
 def consume_for_order(db, entity_id):

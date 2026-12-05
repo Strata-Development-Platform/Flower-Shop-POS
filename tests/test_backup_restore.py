@@ -61,6 +61,8 @@ main.PRINTS.mkdir()
 img = (main.APP / "static" / "flowers" / "counter.webp").read_bytes()
 assert client.post("/api/settings/shop-logo", content=img).status_code == 200
 with closing(main.get_rw()) as db, db:
+    db.execute("UPDATE catalog SET inventory_token='inventory-test-token' WHERE rowid=(SELECT min(rowid) FROM catalog)")
+    db.execute("INSERT INTO inventory_consumed_items VALUES('pos:123','sample-sku','inventory-test-token',1)")
     db.execute("UPDATE standing_orders SET frequency='monthly', next_date='2027-02-28', anchor_day=31")
     db.execute("UPDATE orders SET source='archive' WHERE entity_id=9")
     db.execute(backup_schema.OPTIONAL["imported_customer_ids"])
@@ -150,6 +152,8 @@ assert restore("category=catalog", catalog).status_code == 200
 assert len(client.get("/api/catalog").json()) == 6
 with closing(main.get_db()) as db:
     assert db.execute("SELECT count(*) FROM orders").fetchone()[0] == 0
+    assert db.execute("SELECT inventory_token FROM catalog WHERE inventory_token='inventory-test-token'").fetchone()[0] == 'inventory-test-token'
+    assert db.execute("SELECT catalog_token FROM inventory_consumed_items WHERE request_key='pos:123'").fetchone()[0] == 'inventory-test-token'
     assert db.execute("SELECT value FROM settings WHERE key='shop_name'").fetchone()[0] == "Target shop"
 bad = io.BytesIO()
 with ZipFile(io.BytesIO(full)) as original, ZipFile(bad, "w") as corrupt:
