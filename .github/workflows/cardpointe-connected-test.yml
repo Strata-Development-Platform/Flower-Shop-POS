@@ -1,7 +1,5 @@
 name: Connected CardPointe sandbox browser
 on:
-  push:
-    branches: [test/cardpointe-connected-browser]
   workflow_dispatch:
 permissions:
   contents: read
