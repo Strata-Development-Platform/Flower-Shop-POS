@@ -60,6 +60,25 @@ class ProductionRefundTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT total_refunded FROM orders").fetchone()[0],25)
         self.assertEqual(self.db.execute("SELECT count(*) FROM checkout_refunds").fetchone()[0],1)
 
+    def test_sandbox_refund_requires_matching_environment_and_gate(self):
+        self.db.execute("UPDATE gateway_payment_attempts SET environment='uat' WHERE id=?",(self.key,))
+        self.db.commit()
+        self.gateway.base='https://example-uat.cardconnect.com/cardconnect/rest/'
+        self.approve()
+        with self.assertRaises(ValueError):
+            self.send()
+        result=refunds.send(self.db,self.gateway,self.key,self.user,environment='uat',**self.request)
+        self.assertEqual(result['status'],'verified')
+        self.pos.cardpointe_sandbox_ledger_enabled.return_value=False
+        with self.assertRaises(ValueError):
+            refunds.post(self.pos,self.db,self.request['key'],self.user,environment='uat')
+        self.pos.cardpointe_sandbox_ledger_enabled.return_value=True
+        with self.assertRaises(ValueError):
+            refunds.post(self.pos,self.db,self.request['key'],self.user)
+        posted=refunds.post(self.pos,self.db,self.request['key'],self.user,environment='uat')
+        self.assertEqual(posted['status'],'posted')
+        self.assertEqual(self.db.execute('SELECT cents FROM checkout_refunds').fetchone()[0],2500)
+
     def test_uncertain_refund_blocks_second_request(self):
         self.gateway.refund.side_effect=GatewayUncertain("timeout")
         self.assertEqual(self.send()["status"],"uncertain")
