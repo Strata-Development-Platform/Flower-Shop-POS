@@ -205,7 +205,7 @@ def install(pos):
     @pos.app.post('/api/register/cardpointe/preflight')
     async def retail_cardpointe_preflight(request: Request):
         if denied:=await pos.guard(request): return denied
-        if denied:=pos.sandbox_admin(request): return denied
+        if denied:=(pos.gateway_preview_allowed(request) if getattr(pos,'cardpointe_sandbox_ledger_enabled',lambda:False)() else pos.sandbox_admin(request)): return denied
         raw=await json_object(request,128*1024)
         prepared=checkout_input(raw,sandbox=True)
         if isinstance(prepared,Response): return prepared
@@ -216,7 +216,7 @@ def install(pos):
     @pos.app.post('/api/register/cardpointe/uat-submit')
     async def retail_cardpointe_submit(request: Request):
         if denied:=await pos.guard(request): return denied
-        if denied:=pos.sandbox_admin(request): return denied
+        if denied:=(pos.gateway_preview_allowed(request) if getattr(pos,'cardpointe_sandbox_ledger_enabled',lambda:False)() else pos.sandbox_admin(request)): return denied
         if request.headers.get('origin') != str(request.base_url).rstrip('/'):
             return fail('Same-origin HTTPS request required.',403)
         payload=await json_object(request,128*1024)
