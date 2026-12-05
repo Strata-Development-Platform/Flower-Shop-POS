@@ -1,5 +1,4 @@
 """Exercise sandbox checkout, refund, removal and environment transition together."""
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
@@ -15,7 +14,6 @@ class SandboxPosFlow(RetailRegisterTest):
         cardpointe_settings.save(base,'uat',{'site':'example-uat','merchant_id':'123','username':'user','password':'test'})
         self.enterContext(patch.object(self.main,'CARDPOINTE_CONFIG',base))
         self.enterContext(patch.object(self.main,'CARDPOINTE_SANDBOX_LEDGER_READY',True))
-        self.enterContext(patch.dict(os.environ,{'POS_CARDPOINTE_UAT_PREVIEW':'1','POS_CARDPOINTE_UAT_SUBMIT':'1'}))
         gateway=Mock(merchant_id='123',base='https://example-uat.cardconnect.com/cardconnect/rest/')
         state={'voided':False,'orderid':None,'amount':None}
         def authorize(**kwargs):
@@ -42,6 +40,7 @@ class SandboxPosFlow(RetailRegisterTest):
         refund=self.owner.post(f'/api/order/{eid}/refund',json={'gateway_refund':True,'request_key':uuid4().hex,
             'payment_id':payment[0],'cents':int(payment[1]),'reason':'Sandbox cleanup'},headers=headers)
         self.assertEqual(refund.status_code,200,refund.text)
+        self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'production'},headers=headers).status_code,409)
         preview=self.owner.post(f'/api/order/{eid}/removal/preview',json={})
         self.assertEqual(preview.status_code,200,preview.text)
         self.assertEqual(preview.json()['blockers'],[])
