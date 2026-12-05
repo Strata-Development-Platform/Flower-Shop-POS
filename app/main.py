@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
+    from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
@@ -87,7 +87,7 @@ else:
     import payment_type_report
     import payment_types
     import gateway_checkout, gateway_attempts, cardpointe_execution
-    import cardpointe_settings, cardpointe_sandbox_cleanup
+    import cardpointe_settings, cardpointe_sandbox_cleanup, cardpointe_test_accounts
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
     import cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     import cardpointe
@@ -1529,6 +1529,9 @@ async def link_order_customer(eid: int, request: Request):
         return JSONResponse({"error": "Choose an existing customer."}, 400)
     with closing(get_rw()) as con:
         con.execute("BEGIN IMMEDIATE")
+        if (con.execute('SELECT 1 FROM cardpointe_test_accounts WHERE customer_id=?',(customer_id,)).fetchone()
+                or con.execute('SELECT 1 FROM cardpointe_test_account_orders WHERE entity_id=?',(eid,)).fetchone()):
+            return JSONResponse({'error':'Sandbox test orders cannot be relinked to customer accounts.'},409)
         try:
             primary, previous = customer_accounts.link_order(con, eid, customer_id)
         except LookupError as exc:
@@ -2818,6 +2821,15 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
         payload_hash = hashlib.sha256((payload_hash + ':' + approved_gateway_attempt).encode()).hexdigest()
     with closing(get_rw()) as con:
         con.execute("BEGIN IMMEDIATE")
+        test_customer = body.get('customer_id')
+        if isinstance(test_customer,str) and test_customer.isdecimal():
+            test_customer=int(test_customer)
+        is_marked_test = type(test_customer) is int and con.execute(
+            'SELECT 1 FROM cardpointe_test_accounts WHERE customer_id=?',(test_customer,)).fetchone() is not None
+        if is_marked_test and (cardpointe_sandbox_cleanup.mode(con)!='uat'
+                or not cardpointe_test_accounts.is_test_account(con,test_customer)
+                or body.get('wire_out') is not None):
+            return JSONResponse({'error':'Sandbox test accounts may be used only for local sandbox orders.'},409)
         if request_key:
             saved = con.execute("SELECT * FROM checkout_requests WHERE request_key=?", (request_key,)).fetchone()
             if saved:
@@ -2910,6 +2922,11 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             return {'ok': True, 'amount_cents': amount_cents, 'context_hash': digest,
                     'checkout_key': request_key, 'charged': False, 'saved': False}
         if not isinstance(result, Response):
+            if is_marked_test:
+                try:
+                    cardpointe_test_accounts.record_order(con,test_customer,result['entity_id'])
+                except ValueError as exc:
+                    return JSONResponse({'error':str(exc)},409)
             if paper_entry is not None:
                 try:
                     quick_ticket.finish(sys.modules[__name__], con, body, result, paper_entry)
@@ -4120,6 +4137,37 @@ async def cardpointe_config_status(request: Request):
         return JSONResponse(status,headers={"Cache-Control":"no-store"})
     except (ValueError, OSError, sqlite3.Error):
         return JSONResponse({"error": "Could not read private gateway configuration."}, 500)
+
+
+@app.get('/api/settings/cardpointe/test-accounts')
+async def list_cardpointe_test_accounts(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    with closing(get_db()) as db:
+        rows=[dict(row) for row in db.execute('''SELECT t.customer_id,c.name,t.created_at
+            FROM cardpointe_test_accounts t JOIN customers c ON c.customer_id=t.customer_id
+            ORDER BY t.created_at DESC,t.customer_id DESC''')]
+    return JSONResponse({'accounts':rows},headers={'Cache-Control':'no-store'})
+
+
+@app.post('/api/settings/cardpointe/test-accounts')
+async def create_cardpointe_test_account(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme!='https' or request.headers.get('origin')!=str(request.base_url).rstrip('/'):
+        return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
+    body=await json_object(request,2048)
+    if set(body)!={'label'}:
+        return JSONResponse({'error':'Enter a name for the new test account.'},400)
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG), closing(get_rw()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if cardpointe_sandbox_cleanup.mode(db)!='uat' or not cardpointe_sandbox_ledger_enabled():
+                raise ValueError('Select sandbox mode to create a test account.')
+            result=cardpointe_test_accounts.create(sys.modules[__name__],db,body['label'],staff.CURRENT.get().id)
+        return JSONResponse(result,headers={'Cache-Control':'no-store'})
+    except (ValueError,OSError,sqlite3.Error) as exc:
+        return JSONResponse({'error':str(exc) if isinstance(exc,ValueError) else 'Could not create test account.'},409)
 
 
 @app.put('/api/settings/cardpointe-mode')
