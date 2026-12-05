@@ -2097,7 +2097,7 @@ async def cardpointe_order_uat_submit(request: Request):
         return denied
     if denied := gateway_preview_allowed(request):
         return denied
-    if not staff.CURRENT.get().admin:
+    if not staff.CURRENT.get().admin and not cardpointe_sandbox_ledger_enabled():
         return JSONResponse({"error": "Sandbox submission requires administrator access."}, 403)
     if os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") != "1" and not cardpointe_sandbox_ledger_enabled():
         return JSONResponse({"error": "Sandbox submission is disabled."}, 403)
@@ -2127,8 +2127,10 @@ def sandbox_admin(request):
 async def cardpointe_sandbox_context(request: Request):
     if denied := await guard(request):
         return denied
-    if denied := sandbox_admin(request):
+    if denied := gateway_preview_allowed(request):
         return denied
+    if not staff.CURRENT.get().admin and not cardpointe_sandbox_ledger_enabled():
+        return JSONResponse({"error":"Sandbox tools require administrator access."},403)
     try:
         credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, "uat")
     except (ValueError, OSError):
