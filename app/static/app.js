@@ -4190,6 +4190,7 @@ async function renderCatalog() {
           <label>Price ($) <input name="price" type="number" min="0" step="0.01" required></label>
           <label>Cost ($) <input name="cost" type="number" min="0" step="0.01"></label>
           <label>Stock status <select name="stock_status"><option value="untracked">Not tracked</option><option value="in-stock">In stock</option><option value="out-of-stock">Out of stock</option></select></label>
+          <label>On-hand quantity (optional) <input name="stock_quantity" type="number" min="0" step="1" max="9999999" aria-describedby="stock-count-help"></label><p id="stock-count-help" class="sub">Update this count manually. Sales do not yet deduct it automatically.</p>
         </div>
         <div class="bar"><button type="submit" class="primary">Save product</button>
           <button type="button" id="cat-cancel" class="secondary">Cancel</button></div>
@@ -4271,7 +4272,7 @@ async function renderCatalog() {
           const name = esc(product.name || product.sku || "product");
           return `<tr>${canManage ? `<td><input type="checkbox" data-cat-select="${product.id}" aria-label="Select ${name}"></td>` : ""}
             <td>${name}</td><td>${esc(product.sku || "—")}</td><td>${esc(product.category || "—")}</td>
-            <td class="num">${money(product.price) || "—"}</td><td>${esc(({"in-stock":"In stock", "out-of-stock":"Out of stock"})[product.stock_status] || "Not tracked")}</td>
+            <td class="num">${money(product.price) || "—"}</td><td>${esc(({"in-stock":"In stock", "out-of-stock":"Out of stock"})[product.stock_status] || "Not tracked")}${product.stock_quantity == null ? "" : ` · ${esc(product.stock_quantity)} on hand`}</td>
             ${canManage ? `<td class="num">${money(product.cost) || "—"}</td><td><div class="catalog-row-actions">
               <button type="button" class="secondary" data-cat-edit="${product.id}" aria-label="Edit ${name}">Edit</button>
               <button type="button" class="text-button" data-cat-delete="${product.id}" aria-label="Delete ${name}">Delete</button></div></td>` : ""}</tr>`;
@@ -4357,7 +4358,7 @@ async function renderCatalog() {
     $("#cat-editor-title").textContent = product ? "Edit product" : "Add product";
     error.textContent = "";
     $("#cat-sku-status").textContent = "";
-    for (const field of ["name", "sku", "category", "price", "cost", "stock_status"]) form.elements.namedItem(field).value = product?.[field] ?? (field === "stock_status" ? "untracked" : "");
+    for (const field of ["name", "sku", "category", "price", "cost", "stock_status", "stock_quantity"]) form.elements.namedItem(field).value = product?.[field] ?? (field === "stock_status" ? "untracked" : "");
     dialog.oncancel = event => { if (submit.disabled) event.preventDefault(); };
     form.onsubmit = async event => {
       event.preventDefault();

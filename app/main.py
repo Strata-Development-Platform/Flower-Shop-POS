@@ -1132,7 +1132,7 @@ async def api_billing(request: Request):
         con.close()
 
 
-CATALOG_FIELDS = "fn_id,sku,name,price,cost,category,stock_status"
+CATALOG_FIELDS = "fn_id,sku,name,price,cost,category,stock_status,stock_quantity"
 
 
 @app.get("/api/catalog")
@@ -1183,12 +1183,19 @@ def catalog_fields(body):
     stock_status = body.get("stock_status")
     if stock_status is not None and stock_status not in ("untracked", "in-stock", "out-of-stock"):
         raise ValueError("Choose a valid stock status.")
+    quantity = body.get("stock_quantity")
+    if quantity is not None and quantity != "":
+        if isinstance(quantity, bool) or not str(quantity).isascii() or not str(quantity).isdigit() or len(str(quantity)) > 7:
+            raise ValueError("Enter a whole number for on-hand quantity.")
+        quantity = int(quantity)
+    else:
+        quantity = None
     return {"sku": read_text(body.get("sku"), "Product SKU", 120, required=True),
             "name": read_text(body.get("name"), "Product name", 240, required=True),
             "price": price,
             "cost": float(order_pricing.amount(cost, "Cost")) if cost is not None and str(cost).strip() else None,
             "category": read_text(body.get("category"), "Category", 120) or None,
-            "stock_status": stock_status}
+            "stock_status": stock_status, "stock_quantity": quantity}
 
 
 @app.post("/api/catalog")
@@ -1227,14 +1234,16 @@ async def save_catalog_product(request, product_row=None):
                        (product["sku"], product_row, product_row)).fetchone():
             return JSONResponse({"error": "A product with this SKU already exists."}, 409)
         product["stock_status"] = product["stock_status"] or (old["stock_status"] if old else "untracked")
-        values = (product["sku"], product["name"], product["price"], product["cost"], product["category"], product["stock_status"])
+        if "stock_quantity" not in body and old:
+            product["stock_quantity"] = old["stock_quantity"]
+        values = (product["sku"], product["name"], product["price"], product["cost"], product["category"], product["stock_status"], product["stock_quantity"])
         if old is None:
             product["fn_id"] = "pos-" + uuid4().hex
-            con.execute("INSERT INTO catalog(sku,name,price,cost,category,stock_status,fn_id) VALUES (?,?,?,?,?,?,?)",
+            con.execute("INSERT INTO catalog(sku,name,price,cost,category,stock_status,stock_quantity,fn_id) VALUES (?,?,?,?,?,?,?,?)",
                         (*values, product["fn_id"]))
         else:
             product["fn_id"] = old["fn_id"]
-            con.execute("UPDATE catalog SET sku=?,name=?,price=?,cost=?,category=?,stock_status=? WHERE rowid=?",
+            con.execute("UPDATE catalog SET sku=?,name=?,price=?,cost=?,category=?,stock_status=?,stock_quantity=? WHERE rowid=?",
                         (*values, product_row))
             storefront.catalog_changed(con, old, product)
         audit(con, "catalog", product["sku"], "product", jdump(dict(old)) if old else None, jdump(product))

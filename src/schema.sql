@@ -129,7 +129,7 @@ CREATE TABLE billing_invoices (
 
 CREATE TABLE catalog (
   fn_id TEXT, sku TEXT PRIMARY KEY, name TEXT, price REAL, cost REAL,
-  subtype TEXT, category TEXT, stock_status TEXT NOT NULL DEFAULT 'untracked'
+  subtype TEXT, category TEXT, stock_status TEXT NOT NULL DEFAULT 'untracked', stock_quantity INTEGER
 );
 
 -- report CSVs: original columns kept as TEXT + parsed REAL mirrors for money cols

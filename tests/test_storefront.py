@@ -124,6 +124,17 @@ class StorefrontTest(unittest.TestCase):
             product_data["stock_status"] = "in-stock"
             self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
             self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "available")
+            product_data["stock_quantity"] = "2"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            with closing(self.main.get_db()) as db:
+                with self.assertRaises(storefront_orders.CheckoutConflict):
+                    storefront_orders.validate_stock(db, [{"sku": "NEW-VASE", "quantity": 2}, {"sku": "NEW-VASE", "quantity": 1}])
+            product_data["stock_quantity"] = "0"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "sold-out")
+            product_data["stock_quantity"] = "2"
+            self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
+            self.assertEqual(self.guest.get("/storefront.json").json()["products"][0]["availability"], "available")
             product_data.pop("stock_status")
             self.assertEqual(self.admin.put(f"/api/catalog/products/{product_id}", json=product_data).status_code, 200)
             with closing(self.main.get_db()) as db:

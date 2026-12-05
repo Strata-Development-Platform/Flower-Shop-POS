@@ -29,9 +29,11 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
         self.pos.financials=financials
         item={"sku":"VASE", "availability":"available", "order_url":"", "price_cents":1000,
               "sizes":[{"name":"Deluxe", "price":"15.00"}]}
-        body={"items":[{"sku":"VASE", "variant":"", "price":"10.00"}]}
+        body={"items":[{"sku":"VASE", "variant":"", "price":"10.00", "qty":1}]}
         with self.connect() as db:
             db.execute("CREATE TABLE storefront(id INTEGER PRIMARY KEY,published TEXT)")
+            db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER)")
+            db.execute("INSERT INTO catalog VALUES('VASE',1)")
             db.execute("INSERT INTO storefront VALUES(1,?)", (json.dumps({"products":[item]}),))
             self.assertTrue(payments.quote_matches_catalog(self.pos,db,body))
             item["availability"]="sold-out"
@@ -42,6 +44,8 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
             self.assertFalse(payments.quote_matches_catalog(self.pos,db,body))
             body["items"][0].update(variant="Deluxe",price="15.00")
             self.assertTrue(payments.quote_matches_catalog(self.pos,db,body))
+            body["items"][0]["qty"] = 2
+            self.assertFalse(payments.quote_matches_catalog(self.pos,db,body))
 
     def test_stale_quote_never_reaches_gateway(self):
         import asyncio

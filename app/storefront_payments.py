@@ -92,6 +92,7 @@ def server_checkout(pos,db,raw,u,key):
     if not today<=date.fromisoformat(details["date"])<=today+timedelta(days=365):
         raise ValueError("Choose a pickup date within the next year.")
     items=storefront_orders.catalog_lines(storefront_orders.requested_items(raw),json.loads(row["published"]))
+    storefront_orders.validate_stock(db,items)
     settings=pos.read_settings(db,location=u.location)
     if order_pricing.configured_credit_fee_rate(settings):
         raise ValueError("The shop must confirm card fees before accepting online payment. Send an order request instead.")
@@ -131,7 +132,13 @@ def quote_matches_catalog(pos, db, body):
                 return False
         elif product["price_cents"] != cents:
             return False
-    return bool(body.get("items"))
+    if not body.get("items"):
+        return False
+    try:
+        storefront_orders.validate_stock(db, [{"sku": line["sku"], "quantity": int(line["qty"])} for line in body["items"]])
+    except (KeyError, ValueError, TypeError):
+        return False
+    return True
 
 def create_quote(pos,raw,client):
     if not enabled(pos):

@@ -135,6 +135,17 @@ def catalog_lines(items, published):
     return result
 
 
+def validate_stock(db, lines):
+    quantities = {}
+    for line in lines:
+        sku = line["sku"]
+        quantities[sku] = quantities.get(sku, 0) + line["quantity"]
+    for sku, quantity in quantities.items():
+        row = db.execute("SELECT stock_quantity FROM catalog WHERE sku=?", (sku,)).fetchone()
+        if row is None or row["stock_quantity"] is not None and quantity > row["stock_quantity"]:
+            raise CheckoutConflict("An item in your cart is no longer available in that quantity. Please contact the shop.")
+
+
 def submit(pos, body, client):
     key = body.get("request_key")
     if not isinstance(key, str) or not KEY.fullmatch(key):
@@ -162,6 +173,7 @@ def submit(pos, body, client):
             WHERE client_hash=? AND datetime(created_at)>datetime('now','-15 minutes')""", (client_hash,)).fetchone()[0] >= 12:
             raise Busy("Please wait before sending another order request.")
         details["items"] = catalog_lines(items, json.loads(row["published"]))
+        validate_stock(db, details["items"])
         details["subtotal_cents"] = sum(item["unit_cents"] * item["quantity"] for item in details["items"])
         db.execute("""INSERT INTO storefront_requests(request_key,digest,client_hash,created_at,details)
             VALUES (?,?,?,?,?)""", (key, digest, client_hash, pos.now_iso(), json.dumps(details)))
@@ -262,3 +274,4 @@ def install(pos, storefront):
         if denied := await pos.guard(request):
             return denied
         return await run_in_threadpool(review, pos, key, action)
+
