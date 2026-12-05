@@ -1,7 +1,7 @@
 import sqlite3
 import unittest
 from types import SimpleNamespace
-from app import cardpointe_test_accounts as accounts, customer_accounts
+from app import cardpointe_test_accounts as accounts, customer_accounts, store_credit
 
 
 class DedicatedSandboxAccountTests(unittest.TestCase):
@@ -37,4 +37,11 @@ class DedicatedSandboxAccountTests(unittest.TestCase):
         for customer,allocations in [(1,[{'entity_id':8}]),(cid,[{'entity_id':8}]),(cid,[])]:
             with self.assertRaises(ValueError):
                 accounts.validate_allocations(self.db,customer,allocations)
+        self.db.rollback()
+
+    def test_test_accounts_cannot_accumulate_store_credit(self):
+        self.db.execute('BEGIN IMMEDIATE')
+        cid=accounts.create(self.pos,self.db,'No credit',1)['customer_id']
+        with self.assertRaisesRegex(ValueError,'Store credit is not available'):
+            store_credit.post(self.pos,self.db,cid,100,source_key='test',reference='test',method='cash')
         self.db.rollback()
