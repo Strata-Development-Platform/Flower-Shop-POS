@@ -123,3 +123,20 @@ def consume_for_order(db, entity_id):
         raise ValueError("Counted products on this website draft changed. Review its stock hold before completing it.")
     settle(db, key, 'consume')
     return list(reserved)
+
+
+def consume_pos_sale(db, entity_id):
+    """Consume counted POS items in the same transaction that creates the sale."""
+    requested = {}
+    for sku, quantity in db.execute("""SELECT i.sku,i.qty FROM order_items i
+            JOIN catalog c ON c.sku=i.sku WHERE i.entity_id=? AND c.stock_quantity IS NOT NULL""", (entity_id,)):
+        if quantity is None or quantity <= 0 or int(quantity) != quantity:
+            raise ValueError("Counted catalog products require a whole-number quantity.")
+        requested[sku] = requested.get(sku, 0) + int(quantity)
+    if not requested:
+        return []
+    key = "pos:" + str(entity_id)
+    if reserve(db, key, requested) != 'reserved':
+        raise ValueError("This sale's stock reservation is already closed.")
+    settle(db, key, 'consume')
+    return list(requested)
