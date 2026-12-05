@@ -9,7 +9,7 @@ async function bindStorefrontSettings(panel) {
   let search = "", catalogPage = 1, lookupVersion = 0;
   let orderStatus = "new", orderVersion = 0;
   const titles = {
-    locations: "Location", areas: "Delivery area", collections: "Collection", products: "Product",
+    locations: "Location", areas: "Delivery area", collections: "Category", products: "Product",
     pages: "Page", sizes: "Size", redirects: "Old link", addon_groups: "Add-on group",
   };
   const help = "Save a draft to update the preview. Publish when you are ready to update the live website.";
@@ -142,8 +142,8 @@ async function bindStorefrontSettings(panel) {
           esc(new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(item.price / 100))}`
           : row.catalogName ? esc(row.catalogName) : "This item may have been removed from the POS catalog."}</p>
           ${textFields(root, [["title", "Website name (optional)"], ["subtitle", "Short caption"],
-            ["description", "Product description", {area:true}], ["collection", "Primary collection", {list:"website-collection-names"}],
-            ["additional_collections", "Additional collections (one per line)", {area:true}],
+            ["description", "Product description", {area:true}], ["collection", "Primary category", {list:"website-collection-names"}],
+            ["additional_collections", "Additional categories (one per line)", {area:true}],
             ["availability", "Availability", {options:[["call","Call for availability"], ["available","Available"], ["sold-out","Sold out"]]}],
             ["order_url", "Product ordering link (optional)", {type:"url"}]])}
           ${categoryChoices(root, row)}
@@ -171,8 +171,8 @@ async function bindStorefrontSettings(panel) {
   function showCategories() {
     return `<h4>Categories and sub-categories</h4><datalist id="website-collection-names">${draft.collections.map(row => `<option value="${esc(row.name)}"></option>`).join("")}</datalist>
       ${rowList("collections", "collections", root => textFields(root,
-        [["name", "Collection name"], ["parent", "Parent collection (optional)", {list:"website-collection-names"}], ["description", "Collection description", {area:true}]]) + searchPreview(root, "collection"),
-        "Set up collections for occasions, seasons, plants, or sympathy flowers. Products without a website collection use their POS category.")}`;
+        [["name", "Category name"], ["parent", "Parent category (optional)", {list:"website-collection-names"}], ["description", "Category description", {area:true}]]) + searchPreview(root, "category"),
+        "Add categories and sub-categories for occasions, seasons, plants, or sympathy flowers. Products without a website category use their POS category.")}`;
   }
 
   function showFrontPage() {
