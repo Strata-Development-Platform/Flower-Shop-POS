@@ -52,6 +52,23 @@ class StorefrontTest(unittest.TestCase):
             draft["collections"][0]["parent"] = "Missing"
             self.api("PUT", body={"revision": 3, "draft": draft}, status=400)
 
+    def test_addons_require_listed_priced_products_and_render_on_product_page(self):
+        self.insert_products()
+        draft = {"shop": {"name": "Sample shop", "phone": "555-0100", "website_url": "https://example.test"},
+                 "products": [{"sku": "VASE", "fn_id": "public-internal-reference", "availability": "available",
+                               "addon_skus": "PRIVATE"},
+                              {"sku": "PRIVATE", "fn_id": "secret-internal-reference", "availability": "available"}]}
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            self.api("PUT", body={"revision": 0, "draft": draft})
+            self.api("POST", "/publish", {"revision": 1})
+            self.api("POST", "/activation", {"revision": 2, "enabled": True})
+            page = self.guest.get("/products/garden-vase/").text
+            self.assertIn('data-storefront-addon', page)
+            self.assertIn('data-cents="4200"', page)
+            draft["products"][1]["listed"] = False
+            self.api("PUT", body={"revision": 3, "draft": draft})
+            self.api("POST", "/publish", {"revision": 4}, status=400)
+
     def test_publish_snapshot_keeps_draft_and_internal_catalog_private(self):
         self.insert_products()
         sales, _, _ = self.fixture.add_staff("website-sales", [(1, "sales")])

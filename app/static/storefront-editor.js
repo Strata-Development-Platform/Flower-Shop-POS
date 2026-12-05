@@ -142,6 +142,7 @@ async function bindStorefrontSettings(panel) {
           ${textFields(root, [["title", "Website name (optional)"], ["subtitle", "Short caption"],
             ["description", "Product description", {area:true}], ["collection", "Primary collection", {list:"website-collection-names"}],
             ["additional_collections", "Additional collections (one per line)", {area:true}],
+            ["addon_skus", "Suggested add-on product SKUs (one per line)", {area:true}],
             ["availability", "Availability", {options:[["call","Call for availability"], ["available","Available"], ["sold-out","Sold out"]]}],
             ["order_url", "Product ordering link (optional)", {type:"url"}]])}
           <div class="bar">${field(`${root}.listed`, "Show on the website", {type:"checkbox"})}

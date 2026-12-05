@@ -51,7 +51,7 @@ ENTRY_FIELDS = {
     "areas": {"name": 100, "region": 80, "zips": 250, "description": 4000},
     "collections": {"name": 100, "description": 4000, "parent": 100},
     "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
-    "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "subtitle": 120},
+    "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "subtitle": 120},
 }
 LIMITS = {"locations": 20, "areas": 80, "collections": 40, "pages": 40, "products": 400, "redirects": 100}
 
@@ -158,6 +158,10 @@ def normalize(db, data):
                 if len(additional) > 20 or any(len(name) > 100 for name in additional):
                     raise ValueError("Use up to 20 additional collections, each with a name of at most 100 characters.")
                 entry["additional_collections"] = "\n".join(dict.fromkeys(additional))
+                addons = [sku.strip() for sku in entry["addon_skus"].splitlines() if sku.strip()]
+                if len(addons) > 20 or any(len(sku) > 120 for sku in addons) or len({sku.casefold() for sku in addons}) != len(addons):
+                    raise ValueError("Use up to 20 different add-on SKUs, one per line.")
+                entry["addon_skus"] = "\n".join(addons)
                 sku, fn_id = (clean_text(item, key, 240) for key in ("sku", "fn_id"))
                 if not (sku or fn_id) or (sku, fn_id) in selected:
                     raise ValueError("Choose each product from the POS catalog once.")
@@ -284,6 +288,18 @@ def snapshot(db, draft, *, publish=False):
             "title": item["title"] or row["name"] or row["sku"] or "Arrangement", "price_cents": cents,
             "collection": item["collection"] or (row["category"] or "")})
     known = {row["name"].casefold() for row in result["collections"]}
+    by_sku = {row["sku"].casefold(): row for row in result["products"] if row["sku"]}
+    for item in result["products"]:
+        selected = []
+        for sku in item.get("addon_skus", "").splitlines():
+            addon = by_sku.get(sku.casefold())
+            if not addon or addon is item or addon["price_cents"] is None or addon["order_url"]:
+                if publish:
+                    raise ValueError(f"Add-on {sku} for {item['title']} must be another listed product with a price and no external order link.")
+                continue
+            selected.append(addon["slug"])
+        item["addon_products"] = selected
+        item.pop("addon_skus", None)
     used = {row["slug"] for row in result["collections"]}
     result["collections"] = list(result["collections"])
     for item in result["products"]:

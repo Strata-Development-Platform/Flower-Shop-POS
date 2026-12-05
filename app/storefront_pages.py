@@ -139,7 +139,7 @@ def products(path, rows):
         for row in rows) + "</div>"
 
 
-def shop_action(shop, item, preview):
+def shop_action(shop, item, preview, products=()):
     if item.get("availability") == "sold-out":
         return ""
     contact = external(item.get("order_url") or shop["order_url"], "Order online", css="button") or phone(shop["phone"], css="button") or email(shop["email"])
@@ -150,8 +150,16 @@ def shop_action(shop, item, preview):
         sizes.insert(0, (-1, "", item["price_cents"]))
     options = "".join(f'<option value="{idx}" data-variant="{esc(label)}" data-cents="{cents}">'
                       f'{esc(label or "Standard")} · {esc(price(cents))}</option>' for idx, label, cents in sizes)
+    candidates = {row["slug"]: row for row in products}
+    addons = [candidates[slug] for slug in item.get("addon_products", []) if slug in candidates
+              and candidates[slug]["availability"] != "sold-out" and candidates[slug]["price_cents"] is not None]
+    extras = ("<fieldset><legend>Add something extra</legend>" + "".join(
+        f'<label><input type="checkbox" data-storefront-addon data-product="{esc(row["slug"])}" '
+        f'data-name="{esc(row["title"])}" data-cents="{row["price_cents"]}"> '
+        f'{esc(row["title"])} · {esc(price(row["price_cents"]))}</label>' for row in addons) + "</fieldset>") if addons else ""
     return (f'<form data-storefront-add data-product="{esc(item["slug"])}" data-name="{esc(item["title"])}">'
             f'<label>Size <select name="size">{options}</select></label>'
+            + extras +
             '<label>Quantity <input name="quantity" type="number" min="1" max="25" value="1" required></label>'
             '<button class="button" type="submit">Add to cart</button>'
             '<p data-cart-message role="status" aria-live="polite"></p></form>' + contact)
@@ -267,7 +275,7 @@ def content(data, path, section, item, *, preview=False):
         body = (f'<article class="product-detail">{image(path, item, lazy=False)}<div>{heading(item["title"], item["subtitle"])}'
                 f'<p class="price">{esc(price(item["price_cents"]))}</p><p>{esc(availability[item["availability"]])}</p>'
                 f'{paragraphs(item["description"])}' + (f'<h2>Sizes</h2><ul class="sizes">{sizes}</ul>' if sizes else "") +
-                f'{shop_action(shop, item, preview)}</div></article>')
+                f'{shop_action(shop, item, preview, data["products"])}</div></article>')
         return item["title"], item["description"], body
     if section == "delivery":
         return "Flower delivery", shop["delivery"], heading("Flower delivery", shop["delivery"]) + chips(path, "areas", data["areas"])
@@ -380,7 +388,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
             "content": storefront_themes.safe_fragment(body),
             "navigation_html": storefront_themes.safe_fragment(nav_html),
             "footer_links": storefront_themes.safe_fragment(" ".join(notices)),
-            "product_action": storefront_themes.safe_fragment(shop_action(shop, item, preview)) if section == "products" else "",
+            "product_action": storefront_themes.safe_fragment(shop_action(shop, item, preview, data["products"])) if section == "products" else "",
         }
         try:
             # Checkout stays a core component; themes can style it and change its surrounding layout.
