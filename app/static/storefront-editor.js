@@ -140,7 +140,8 @@ async function bindStorefrontSettings(panel) {
           esc(new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(item.price / 100))}`
           : row.catalogName ? esc(row.catalogName) : "This item may have been removed from the POS catalog."}</p>
           ${textFields(root, [["title", "Website name (optional)"], ["subtitle", "Short caption"],
-            ["description", "Product description", {area:true}], ["collection", "Collection", {list:"website-collection-names"}],
+            ["description", "Product description", {area:true}], ["collection", "Primary collection", {list:"website-collection-names"}],
+            ["additional_collections", "Additional collections (one per line)", {area:true}],
             ["availability", "Availability", {options:[["call","Call for availability"], ["available","Available"], ["sold-out","Sold out"]]}],
             ["order_url", "Product ordering link (optional)", {type:"url"}]])}
           <div class="bar">${field(`${root}.listed`, "Show on the website", {type:"checkbox"})}

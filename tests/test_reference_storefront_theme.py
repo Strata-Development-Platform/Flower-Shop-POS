@@ -3,11 +3,30 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from src.validate_storefront_theme import validate
+from src.validate_storefront_theme import validate, sample
 from app import storefront_pages
 
 
 class ReferenceThemeTest(unittest.TestCase):
+    def test_product_in_multiple_collections_for_builtin_and_reference_theme(self):
+        data = sample()
+        data["products"][0]["additional_collections"] = "Sympathy\nAnniversary"
+        data["collections"].append({"name": "Sympathy", "slug": "sympathy", "description": ""})
+        theme_root = Path(__file__).resolve().parents[1] / "themes"
+        with patch.dict("os.environ", {"POS_STOREFRONT_THEME_DIR": str(theme_root)}):
+            for design in ("garden", "reference-botanical"):
+                with self.subTest(design=design):
+                    html, _ = storefront_pages.render(data, "/collections/sympathy/", design=design)
+                    self.assertIn("Seasonal roses", html)
+                    self.assertIn(f'data-storefront-design="{design}"', html)
+
+    def test_featured_products_order_and_legacy_fallback(self):
+        rows = [{"featured": True, "featured_position": "12", "id": "a"},
+                {"featured": True, "featured_position": "2", "id": "b"},
+                {"featured": True, "id": "c"}]
+        self.assertEqual([row["id"] for row in storefront_pages.featured_products(rows)], ["b", "a", "c"])
+        self.assertEqual(storefront_pages.featured_products([{"featured": False}]), [{"featured": False}])
+
     def test_checkout_rejects_an_extra_script(self):
         root = Path(__file__).resolve().parents[1]
         render = storefront_pages.render
@@ -41,3 +60,4 @@ class ReferenceThemeTest(unittest.TestCase):
                 label, count = validate(root / key)
                 self.assertTrue(label)
                 self.assertGreaterEqual(count, 12)
+

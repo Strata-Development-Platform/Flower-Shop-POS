@@ -51,7 +51,7 @@ ENTRY_FIELDS = {
     "areas": {"name": 100, "region": 80, "zips": 250, "description": 4000},
     "collections": {"name": 100, "description": 4000},
     "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
-    "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "subtitle": 120},
+    "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "subtitle": 120},
 }
 LIMITS = {"locations": 20, "areas": 80, "collections": 40, "pages": 40, "products": 400, "redirects": 100}
 
@@ -154,6 +154,10 @@ def normalize(db, data):
             entry.update(seo_title=clean_text(item, "seo_title", 120),
                          seo_description=clean_text(item, "seo_description", 300))
             if section == "products":
+                additional = [name.strip() for name in entry["additional_collections"].splitlines() if name.strip()]
+                if len(additional) > 20 or any(len(name) > 100 for name in additional):
+                    raise ValueError("Use up to 20 additional collections, each with a name of at most 100 characters.")
+                entry["additional_collections"] = "\n".join(dict.fromkeys(additional))
                 sku, fn_id = (clean_text(item, key, 240) for key in ("sku", "fn_id"))
                 if not (sku or fn_id) or (sku, fn_id) in selected:
                     raise ValueError("Choose each product from the POS catalog once.")
@@ -272,11 +276,11 @@ def snapshot(db, draft, *, publish=False):
     used = {row["slug"] for row in result["collections"]}
     result["collections"] = list(result["collections"])
     for item in result["products"]:
-        name = item["collection"]
-        if name and name.casefold() not in known:
-            known.add(name.casefold())
-            result["collections"].append({"name": name, "slug": unique_slug({}, name, used, "collection"),
-                                          "description": "", "seo_title": "", "seo_description": ""})
+        for name in [item["collection"], *item.get("additional_collections", "").splitlines()]:
+            if name and name.casefold() not in known:
+                known.add(name.casefold())
+                result["collections"].append({"name": name, "slug": unique_slug({}, name, used, "collection"),
+                                              "description": "", "seo_title": "", "seo_description": ""})
     if publish:
         paths = storefront_pages.routes(result)
         for redirect in result["redirects"]:

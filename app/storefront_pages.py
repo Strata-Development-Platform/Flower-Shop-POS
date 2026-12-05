@@ -248,7 +248,8 @@ def content(data, path, section, item, *, preview=False):
     if section == "checkout":
         return "Your cart", "", heading("Your cart") + checkout_view()
     if section == "collections":
-        rows = [row for row in data["products"] if row["collection"].casefold() == item["name"].casefold()]
+        rows = [row for row in data["products"] if item["name"].casefold() in
+                {name.casefold() for name in [row["collection"], *row.get("additional_collections", "").splitlines()]}]
         return item["name"], item["description"], heading(item["name"], item["description"]) + products(path, rows)
     if section == "products":
         sizes = "".join(f'<li>{esc(row["name"])} <strong>${esc(row["price"])}</strong></li>' for row in item["sizes"])
@@ -347,6 +348,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
         def public_row(row, prefix):
             return {**row, "url": relative(path, url_for(prefix, row)),
                     "photo_url": relative(path, "/assets/" + row["photo"]) if ASSET.fullmatch(row.get("photo", "")) else "",
+                    **({"collection_names": [row.get("collection", ""), *row.get("additional_collections", "").splitlines()]} if prefix == "products" else {}),
                     **({"price_label": price(row["price_cents"])} if prefix == "products" else {})}
         public_products = [public_row(row, "products") for row in data["products"]]
         urls = {key: relative(path, target) for key, target in
