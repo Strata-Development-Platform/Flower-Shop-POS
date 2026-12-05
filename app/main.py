@@ -39,7 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import cardpointe_settings, cardpointe, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
+    from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
@@ -87,7 +87,7 @@ else:
     import payment_type_report
     import payment_types
     import gateway_checkout, gateway_attempts, cardpointe_execution
-    import cardpointe_settings
+    import cardpointe_settings, cardpointe_sandbox_cleanup
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
     import cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     import cardpointe
@@ -2853,6 +2853,12 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             if review['total'] and body.get('customer_match_review') != review['review_token']:
                 return JSONResponse({'error': 'Possible customer matches found. Review the sender matches and select an account or continue creating a new account.'}, 409)
         gateway_context = None
+        if not gateway_preflight and approved_gateway_attempt is None:
+            try:
+                if cardpointe_sandbox_cleanup.mode(con)=='uat' and payment_types.checkout_method(con,body,required=True)=='credit_card':
+                    return JSONResponse({'error':'Sandbox mode requires a verified sandbox card payment. Use the test card payment action.'},409)
+            except (ValueError,sqlite3.Error):
+                return JSONResponse({'error':'Card payment environment is unavailable.'},409)
         if not gateway_preflight and approved_gateway_attempt is None and cardpointe_production_enabled():
             try:
                 method=payment_types.checkout_method(con,body,required=True)
@@ -3790,11 +3796,22 @@ async def remove_shop_logo(request: Request):
 # Do not lift this build-level gate until all production interfaces and
 # merchant qualification checks are implemented and tested.
 CARDPOINTE_PRODUCTION_INTERFACES_READY = False
+CARDPOINTE_SANDBOX_LEDGER_READY = False
+
+
+def cardpointe_environment():
+    with closing(get_db()) as db:
+        return cardpointe_sandbox_cleanup.mode(db)
 
 
 def cardpointe_sandbox_ledger_enabled():
-    # Remains disabled until mode selection, refund and cleanup are connected.
-    return False
+    try:
+        return (CARDPOINTE_SANDBOX_LEDGER_READY and not DEMO_MODE
+            and os.environ.get('POS_CARDPOINTE_UAT_PREVIEW')=='1'
+            and os.environ.get('POS_CARDPOINTE_UAT_SUBMIT')=='1'
+            and cardpointe_environment()=='uat')
+    except (ValueError, OSError, sqlite3.Error):
+        return False
 
 
 def cardpointe_activation_status():
@@ -3804,8 +3821,8 @@ def cardpointe_activation_status():
 
 def cardpointe_production_enabled():
     try:
-        return cardpointe_activation_status()["enabled"]
-    except (ValueError,OSError):
+        return cardpointe_environment()=='production' and cardpointe_activation_status()["enabled"]
+    except (ValueError,OSError,sqlite3.Error):
         return False
 
 
@@ -4087,10 +4104,37 @@ async def cardpointe_config_status(request: Request):
         status=cardpointe_settings.public_status(CARDPOINTE_CONFIG)
         activation=cardpointe_activation_status()
         status.update(activation=activation,activation_available=activation["qualified"],
-            provider="cardpointe" if activation["enabled"] else "offline")
+            provider="cardpointe" if cardpointe_production_enabled() else "offline",
+            environment=cardpointe_environment(),sandbox_ledger_available=CARDPOINTE_SANDBOX_LEDGER_READY)
         return JSONResponse(status,headers={"Cache-Control":"no-store"})
-    except (ValueError, OSError):
+    except (ValueError, OSError, sqlite3.Error):
         return JSONResponse({"error": "Could not read private gateway configuration."}, 500)
+
+
+@app.put('/api/settings/cardpointe-mode')
+async def cardpointe_mode_save(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme!='https' or request.headers.get('origin')!=str(request.base_url).rstrip('/'):
+        return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
+    body=await json_object(request,1024)
+    if set(body)!={'environment'} or body['environment'] not in ('uat','production'):
+        return JSONResponse({'error':'Choose sandbox or production.'},400)
+    target=body['environment']
+    try:
+        with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            if target=='uat':
+                if not CARDPOINTE_SANDBOX_LEDGER_READY or os.environ.get('POS_CARDPOINTE_UAT_PREVIEW')!='1' or os.environ.get('POS_CARDPOINTE_UAT_SUBMIT')!='1':
+                    raise ValueError('Sandbox order posting is not available on this deployment.')
+                credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,'uat')
+                if not credentials or not credentials['site'].lower().endswith('-uat'):
+                    raise ValueError('Configure sandbox credentials before switching.')
+            with closing(get_rw()) as db,db:
+                db.execute('BEGIN IMMEDIATE')
+                cardpointe_sandbox_cleanup.switch(db,target)
+        return JSONResponse({'environment':target},headers={'Cache-Control':'no-store'})
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        return JSONResponse({'error':str(exc) if isinstance(exc,ValueError) else 'Could not change payment environment.'},409)
 
 
 @app.put("/api/settings/cardpointe/{environment}")
