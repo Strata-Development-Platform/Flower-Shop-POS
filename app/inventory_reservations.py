@@ -88,3 +88,38 @@ def settle(db, key, action):
                 raise ValueError("Reserved stock changed. Review this order before completing it.")
     db.execute("UPDATE inventory_reservations SET state=? WHERE request_key=?", (target, key))
     return target
+
+
+def release_for_order(db, entity_id):
+    request = db.execute("SELECT request_key FROM storefront_requests WHERE order_id=? AND status='draft'", (entity_id,)).fetchone()
+    if not request:
+        return
+    key = "web:" + request[0]
+    hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", (key,)).fetchone()
+    if hold and hold[0] == 'reserved':
+        settle(db, key, 'release')
+
+
+def consume_for_order(db, entity_id):
+    request = db.execute("SELECT request_key FROM storefront_requests WHERE order_id=? AND status='draft'", (entity_id,)).fetchone()
+    if not request:
+        return []
+    key = "web:" + request[0]
+    hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", (key,)).fetchone()
+    if not hold:
+        return []
+    if hold[0] != 'reserved':
+        raise ValueError("This website order's stock hold is closed. Review its inventory before completing the draft.")
+    reserved = dict(db.execute("SELECT sku,quantity FROM inventory_reservation_lines WHERE request_key=?", (key,)))
+    actual = {}
+    for sku, quantity, tracked in db.execute("""SELECT i.sku,i.qty,c.stock_quantity FROM order_items i
+            LEFT JOIN catalog c ON c.sku=i.sku WHERE i.entity_id=?""", (entity_id,)):
+        if tracked is None:
+            continue
+        if quantity is None or quantity <= 0 or int(quantity) != quantity:
+            raise ValueError("Review the counted quantities on this website order.")
+        actual[sku] = actual.get(sku, 0) + int(quantity)
+    if actual != reserved:
+        raise ValueError("Counted products on this website draft changed. Review its stock hold before completing it.")
+    settle(db, key, 'consume')
+    return list(reserved)

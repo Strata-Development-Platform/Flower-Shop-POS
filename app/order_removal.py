@@ -11,10 +11,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit
+    from . import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit, inventory_reservations
     from .request_payloads import json_object
 else:
-    import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit
+    import gateway_checkout, customer_accounts, financials, order_refunds, payment_types, receivables, staff, store_credit, inventory_reservations
     from request_payloads import json_object
 
 
@@ -338,6 +338,8 @@ def mutate(pos,eid,operator,token,body,approved=None):
         if not view['already_cancelled']:
             db.execute('INSERT INTO order_reversals VALUES(?,?,?,?,?,?)',(eid,key,view['charge_cents'],0 if plan['draft'] else entry['tax'],json.dumps(entry),stamp))
         db.execute('INSERT INTO refunded_order_removals VALUES(?,?,?)',(eid,stamp,actor.id))
+        if plan['draft']:
+            inventory_reservations.release_for_order(db, eid)
         db.execute('UPDATE orders SET detail_status=\'Cancelled\' WHERE entity_id=?',(eid,))
         db.execute("UPDATE wire_out_orders SET auto_send=0 WHERE entity_id=? AND state='ready'",(eid,))
         result={**view,'ok':True,'state':'complete','removed_at':stamp,'refunds_recorded':True,'retained_for_accounting':True,
@@ -387,3 +389,4 @@ def install(pos):
                 return JSONResponse({'error':'Enter valid administrator credentials.'},401)
         try:return await run_in_threadpool(mutate,pos,eid,operator,request.cookies.get(pos.COOKIE),body,approved)
         except ValueError as exc:return JSONResponse({'error':str(exc)},409)
+

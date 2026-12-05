@@ -3364,6 +3364,7 @@ async def delete_order(eid: int, request: Request):
             save_version(con, eid, staff.actor(), "delete_after_refund")
             return {"ok": True, "retained_for_accounting": True}
 
+        inventory_reservations.release_for_order(con, eid)
         # Preserve allocated numbers and keep archive imports from restoring deleted orders.
         order_numbers.advance_sequences(con)
         archive_id = order_numbers.archived_print_id(con, eid)
@@ -3407,6 +3408,8 @@ def write_order_status(con, row, new):
     eid = row["entity_id"]
     if row["detail_status"] == new:
         return False
+    if row["is_draft"] and new.casefold() in financials.CANCELLED:
+        inventory_reservations.release_for_order(con, eid)
     con.execute("UPDATE orders SET detail_status=? WHERE entity_id=?", (new, eid))
     if new.casefold() in fsn_orders.DELIVERED and (row["detail_status"] or "").casefold() not in fsn_orders.DELIVERED:
         fsn_orders.queue_delivery(con, eid, now_iso())
@@ -4482,6 +4485,13 @@ async def set_draft(eid: int, request: Request):
                         "charge_to_house_account": bool(row["house_account_due_date"])}, required=True)
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, 400)
+            try:
+                for sku in inventory_reservations.consume_for_order(con, eid):
+                    product = con.execute(f"SELECT {CATALOG_FIELDS} FROM catalog WHERE sku=?", (sku,)).fetchone()
+                    if product:
+                        storefront.catalog_changed(con, product, dict(product))
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 409)
         con.execute("UPDATE orders SET is_draft=? WHERE entity_id=?", (flag, eid))
         audit(con, "orders", eid, "is_draft", old, flag)
         save_version(con, eid, staff.actor(), "draft")

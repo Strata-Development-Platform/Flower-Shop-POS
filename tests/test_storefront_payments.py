@@ -14,6 +14,8 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
         with self.connect() as db:
             payments.migrate(db)
             gateway_attempts.initialize(db)
+            from app import inventory_reservations
+            inventory_reservations.migrate(db)
         self.user=SimpleNamespace(id=7,location=2,register=3)
         self.pos=SimpleNamespace(SECRET=b'synthetic-secret',get_rw=self.connect,get_db=self.connect)
         self.enterContext(patch.object(payments,'enabled',return_value=True))

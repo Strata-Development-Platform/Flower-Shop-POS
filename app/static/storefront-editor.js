@@ -233,6 +233,7 @@ async function bindStorefrontSettings(panel) {
         ${details.address ? `<p>Recipient: ${esc(details.recipient)} · ${esc(details.recipient_phone)} · ${esc(details.address)}</p>` : ""}
         <ul>${details.items.map(item => `<li>${item.quantity} × ${esc(item.name)} ${esc(item.variant)} · ${currency.format(item.unit_cents / 100)}</li>`).join("")}</ul>
         <p>Product subtotal ${currency.format(details.subtotal_cents / 100)}</p>
+        ${row.stock_held ? `<p>Counted stock is reserved for this request${row.status === "draft" ? " until the POS draft is completed or deleted" : " until it is closed or the POS draft is completed"}.</p>` : ""}
         ${details.message ? `<p>Card message: ${esc(details.message)}</p>` : ""}
         ${details.instructions ? `<p>Instructions: ${esc(details.instructions)}</p>` : ""}
         ${row.status === "new" ? `<div class="bar">
