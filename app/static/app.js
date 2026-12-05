@@ -5559,7 +5559,7 @@ async function bindCardPointeSettings(panel) {
     };
     const activation=document.createElement("section");
     activation.innerHTML='<h3>Production activation</h3><p></p>';
-    activation.querySelector("p").textContent=config.activation?.enabled?"Production enabled.":config.activation_available?"Merchant qualified; explicit activation required.":"Production remains disabled until the integration and this merchant are qualified.";
+    activation.querySelector("p").textContent=config.environment==='uat'?"Sandbox selected; production processing is inactive.":config.activation?.enabled?"Production enabled.":config.activation_available?"Merchant qualified; explicit activation required.":"Production remains disabled until the integration and this merchant are qualified.";
     target.append(activation);
     const sandbox = document.createElement("section");
     target.appendChild(sandbox);
