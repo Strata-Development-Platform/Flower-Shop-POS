@@ -133,8 +133,8 @@
           destroy = root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"), site, data => {
             if(!busy && !terminal.dataset.used){token = data; charge.disabled = false;}
           }, () => { msg.textContent = "Test card could not be tokenized."; }, {uatCvv:cvv.checked});
-        } catch (_) {
-          msg.textContent = "Could not validate the test checkout or open secure card entry.";
+        } catch (error) {
+          msg.textContent = error?.message || "Could not validate the test checkout or open secure card entry.";
           input.readOnly = Boolean(suppliedOrder); validate.disabled = false; cvv.disabled = false;
         } finally { busy = false; }
       };
