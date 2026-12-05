@@ -51,6 +51,10 @@ def blockers(db):
         WHERE provider='cardpointe' AND environment='uat' AND status!='declined'
         ORDER BY created_at,id""").fetchall()
     problems = []
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cardpointe_test_account_orders'").fetchone():
+        for (eid,) in db.execute('''SELECT t.entity_id FROM cardpointe_test_account_orders t
+                LEFT JOIN refunded_order_removals r ON r.entity_id=t.entity_id WHERE r.entity_id IS NULL'''):
+            problems.append({'entity_id':eid,'reason':'remove_test_account_order'})
     for attempt_id, status, ledger_key, amount in rows:
         if status != 'posted':
             reversal = db.execute("SELECT status,amount_cents FROM gateway_reversals WHERE attempt_id=?", (attempt_id,)).fetchone()
