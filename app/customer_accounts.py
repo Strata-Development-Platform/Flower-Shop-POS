@@ -77,6 +77,10 @@ def merge(db, primary_id, duplicate_id):
     aliases = links(db)
     primary_id = aliases.get(primary_id, primary_id)
     duplicate_id = aliases.get(duplicate_id, duplicate_id)
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cardpointe_test_accounts'").fetchone():
+        test_ids = {row[0] for row in db.execute('SELECT customer_id FROM cardpointe_test_accounts')}
+        if any(aliases.get(cid,cid) in (primary_id,duplicate_id) for cid in test_ids):
+            raise ValueError('Sandbox test accounts cannot be merged with other customer accounts.')
     if primary_id == duplicate_id:
         return primary_id, None
     db.execute("""CREATE TABLE IF NOT EXISTS customer_account_links (
