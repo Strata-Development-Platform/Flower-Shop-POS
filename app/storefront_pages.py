@@ -321,7 +321,10 @@ def shop_action(shop, item, preview, products=()):
     if preview or item["order_url"] or (item["price_cents"] is None and not item["sizes"]):
         return contact
     sizes = [(i, option["name"], int(option["price"].replace(".", ""))) for i, option in enumerate(item["sizes"])]
-    if item["price_cents"] is not None:
+    if item["price_cents"] is not None and not any(
+        label.strip().casefold() == "standard" and cents == item["price_cents"]
+        for _, label, cents in sizes
+    ):
         sizes.insert(0, (-1, "", item["price_cents"]))
     options = "".join(f'<option value="{idx}" data-variant="{esc(label)}" data-cents="{cents}">'
                       f'{esc(label or "Standard")} · {esc(price(cents))}</option>' for idx, label, cents in sizes)
