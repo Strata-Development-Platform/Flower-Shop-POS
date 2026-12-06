@@ -65,6 +65,13 @@ def read_text(raw, key, limit, label, *, required=False):
     return value
 
 
+def checkout_date_range(db, location=1):
+    """Use the shop calendar for both the date picker and server validation."""
+    zone = ZoneInfo(staff.location_time_zone(db, location))
+    today = datetime.now(zone).date()
+    return today, today + timedelta(days=365)
+
+
 def contacts(body):
     details = {}
     for key, limit, label, required in (
@@ -167,10 +174,9 @@ def submit(pos, body, client):
         row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
         if not row or not row["published"] or not pos.storefront.live_enabled(db):
             return fail("This website is currently closed for requests.", 404)
-        zone = ZoneInfo(staff.location_time_zone(db, 1))
-        today = datetime.now(zone).date()
+        earliest, latest = checkout_date_range(db)
         when = date.fromisoformat(details["date"])
-        if not today <= when <= today + timedelta(days=365):
+        if not earliest <= when <= latest:
             raise ValueError("Choose a date within the next year.")
         client_hash = hashlib.sha256(pos.SECRET + str(client or "unknown").encode()).hexdigest()
         if db.execute("""SELECT count(*) FROM storefront_requests

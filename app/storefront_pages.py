@@ -384,8 +384,12 @@ def search_description(text):
     return " ".join(text.split())[:160]
 
 
-def checkout_view():
-    return """<div class="checkout-grid">
+def checkout_view(checkout_dates=None):
+    bounds = ""
+    if checkout_dates is not None:
+        earliest, latest = checkout_dates
+        bounds = f' min="{earliest.isoformat()}" max="{latest.isoformat()}"'
+    return f"""<div class="checkout-grid">
 <section><h2>Your cart</h2><div data-cart-lines></div><p><strong data-cart-total></strong></p>
 <p>Prices shown are the product subtotal. The shop will confirm availability, delivery fees, tax, and payment with you.</p>
 <noscript><p>Enable JavaScript or call the shop to place your order.</p></noscript></section>
@@ -399,7 +403,7 @@ def checkout_view():
 </fieldset>
 <fieldset><legend>Pickup or delivery</legend>
 <label>Method <select name="fulfillment"><option value="pickup">Pickup</option><option value="delivery">Delivery</option></select></label>
-<label>Requested date <input name="date" type="date" required></label>
+<label>Requested date <input name="date" type="date" required{bounds}></label>
 <label data-pickup>Requested pickup time <input name="time" type="time" required></label>
 <div data-delivery hidden>
 <label>Recipient name <input name="recipient" maxlength="120"></label>
@@ -427,7 +431,7 @@ def featured_products(products, order="manual"):
                   int(row['featured_sequence']) if row.get('featured_sequence') else 0))[:12]
 
 
-def content(data, path, section, item, *, preview=False):
+def content(data, path, section, item, *, preview=False, checkout_dates=None):
     shop = data["shop"]
     if section == "home":
         featured = featured_products(data["products"], shop.get("featured_order", "manual"))
@@ -456,7 +460,7 @@ def content(data, path, section, item, *, preview=False):
         return "My orders", "", (heading("My orders", "Use the email address you ordered with to see up to 100 recent order summaries.")
                                  + visitor_form(path, "code", preview))
     if section == "checkout":
-        return "Your cart", "", heading("Your cart") + checkout_view()
+        return "Your cart", "", heading("Your cart") + checkout_view(checkout_dates)
     if section == "collections":
         memberships = category_memberships(data["collections"])
         rows = [row for row in data["products"] if category_key(item) in memberships(row)]
@@ -504,7 +508,7 @@ def design_label(design):
         raise
 
 
-def render(data, path, *, preview=False, design="garden", builtin_only=False):
+def render(data, path, *, preview=False, design="garden", builtin_only=False, checkout_dates=None):
     theme = None
     if not builtin_only:
         try:
@@ -533,7 +537,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
     if path not in pages:
         return None
     section, item = pages[path]
-    title, description, body = content(data, path, section, item, preview=preview)
+    title, description, body = content(data, path, section, item, preview=preview, checkout_dates=checkout_dates)
     meta = shop if section == "home" else item if isinstance(item, dict) else {}
     location = data["locations"][0]["city"] if data["locations"] else ""
     home_title = shop["name"] + (f" | Flower Delivery in {location}" if location else "")

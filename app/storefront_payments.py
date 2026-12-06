@@ -3,7 +3,7 @@ Delivery, card surcharges and unsupported merchant configuration remain staff-re
 Never persist a payment token, card number or raw processor response.
 """
 from contextlib import closing
-from datetime import date,datetime,timedelta
+from datetime import date
 from decimal import Decimal, InvalidOperation
 import hashlib
 import hmac
@@ -13,7 +13,6 @@ import re
 import secrets
 import sqlite3
 import time
-from zoneinfo import ZoneInfo
 from fastapi import Request
 from fastapi.responses import JSONResponse,Response
 from starlette.concurrency import run_in_threadpool
@@ -88,8 +87,8 @@ def server_checkout(pos,db,raw,u,key):
     row=db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
     if not row or not row["published"] or not pos.storefront.live_enabled(db):
         raise ValueError("Online ordering is unavailable.")
-    today=datetime.now(ZoneInfo(staff.location_time_zone(db,u.location))).date()
-    if not today<=date.fromisoformat(details["date"])<=today+timedelta(days=365):
+    earliest, latest = storefront_orders.checkout_date_range(db, u.location)
+    if not earliest <= date.fromisoformat(details["date"]) <= latest:
         raise ValueError("Choose a pickup date within the next year.")
     items=storefront_orders.catalog_lines(storefront_orders.requested_items(raw),json.loads(row["published"]))
     storefront_orders.validate_stock(db,items)

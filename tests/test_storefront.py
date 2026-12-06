@@ -681,6 +681,25 @@ class StorefrontTest(unittest.TestCase):
             self.assertEqual(login.headers["location"], "/pos?register-ticket=1")
             self.assertEqual(self.admin.get("/login?next=%2F%2Fevil.example.test").headers["location"], "/pos")
 
+    def test_checkout_date_picker_tracks_shop_midnight_and_leap_year(self):
+        orders = self.main.storefront.storefront_orders
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1", "POS_STOREFRONT_DESIGN": "virginia-heritage"}):
+            self.insert_products()
+            self.api("PUT", body={"revision": 0, "draft": {
+                "shop": {"name": "Flowers", "phone": "123", "website_url": "https://example.test"},
+                "products": [{"sku": "VASE", "fn_id": "public-internal-reference"}]}})
+            self.api("POST", "/publish", {"revision": 1})
+            self.api("POST", "/activation", {"revision": 2, "enabled": True})
+            with patch.object(orders.staff, "location_time_zone", return_value="America/New_York"), \
+                    patch.object(orders, "datetime") as clock:
+                for hour, first, last in [(4, "2028-02-29", "2029-02-28"), (5, "2028-03-01", "2029-03-01")]:
+                    instant = datetime(2028, 3, 1, hour, tzinfo=ZoneInfo("UTC"))
+                    clock.now.side_effect = lambda zone: instant.astimezone(zone)
+                    response = self.guest.get("/checkout/")
+                    self.assertEqual(response.status_code, 200)
+                    self.assertIn(f'name="date" type="date" required min="{first}" max="{last}"', response.text)
+                    self.assertIn("no-store", response.headers["cache-control"])
+
     def test_customer_cart_request_uses_published_prices_and_creates_a_single_pos_draft(self):
         self.insert_products()
         with closing(self.main.get_rw()) as db, db:

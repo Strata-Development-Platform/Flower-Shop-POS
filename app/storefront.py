@@ -736,7 +736,9 @@ def file_response(pos, route, *, draft=False):
         else:
             if not draft:
                 data = apply_live_inventory(db, data)
-            rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db))
+            dates = storefront_orders.checkout_date_range(db) if route == "/checkout/" else None
+            rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db),
+                                               checkout_dates=dates)
             if rendered:
                 content, mime = rendered
                 response = Response(content, media_type=mime)
