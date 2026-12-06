@@ -1576,7 +1576,7 @@ function catalogPickerFixture() {
       calls.push(url); return await new Promise(resolve => pending.push({resolve, signal}));
     },
   });
-  vm.runInContext(source.slice(source.indexOf("function openOrderCatalogPicker(")), context);
+  vm.runInContext(source.slice(source.indexOf("function catalogProductChoices(")), context);
   context.openOrderCatalogPicker(item => added.push(item), opener);
   return {context, search, category, status, result, feedback, close, form, opener, calls, pending, added,
     runTimer: () => timer(), getDialog: () => dialog};
