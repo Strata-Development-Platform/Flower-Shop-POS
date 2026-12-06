@@ -86,6 +86,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     ["addons", "Website add-ons"], ["frontpage", "Front page products"],
     ["content", "Pages & policies"], ["inbox", "Inquiries"], ["orders", "Website orders"], ["publishing", "Publish"]];
   let current = focusProduct ? "catalog" : "shop", model, draft, dirty = false, busy = false;
+  const posEdits = new Map();
   let search = "", catalogPage = 1, lookupVersion = 0;
   let orderStatus = "new", orderVersion = 0;
   const titles = {
@@ -378,16 +379,17 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
 
   function productFields(root, row, i) {
     const item = model.catalog[i];
+    const values = posEdits.get(item?.id) || {};
     const shared = item?.id ? `<details><summary>POS name, price and inventory</summary>
       <p class="sub">These changes apply immediately to the POS and the published website. Save website draft changes first.</p>
-      <label>Product name <input data-pos-name value="${esc(item.name || "")}"></label>
-      <label>SKU <input data-pos-sku value="${esc(item.sku || "")}"></label>
-      <label>POS category <input data-pos-category value="${esc(item.category || "")}"></label>
-      <label>Price <input data-pos-price type="number" min="0" step="0.01" value="${esc(item.raw_price ?? "")}"></label>
-      <label>Cost <input data-pos-cost type="number" min="0" step="0.01" value="${esc(item.cost ?? "")}"></label>
+      <label>Product name <input data-pos-name value="${esc(values.name ?? item.name ?? "")}"></label>
+      <label>SKU <input data-pos-sku value="${esc(values.sku ?? item.sku ?? "")}"></label>
+      <label>POS category <input data-pos-category value="${esc(values.category ?? item.category ?? "")}"></label>
+      <label>Price <input data-pos-price type="number" min="0" step="0.01" value="${esc(values.price ?? item.raw_price ?? "")}"></label>
+      <label>Cost <input data-pos-cost type="number" min="0" step="0.01" value="${esc(values.cost ?? item.cost ?? "")}"></label>
       <label>Stock status <select data-pos-status>${[["untracked","Untracked"],["in-stock","In stock"],["out-of-stock","Out of stock"]].map(([value,label]) =>
-        `<option value="${value}"${value === item.stock_status ? " selected" : ""}>${label}</option>`).join("")}</select></label>
-      <label>On hand (-1 for unlimited) <input data-pos-quantity type="number" min="-1" step="1" value="${esc(item.stock_quantity ?? -1)}"></label>
+        `<option value="${value}"${value === (values.status ?? item.stock_status) ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+      <label>On hand (-1 for unlimited) <input data-pos-quantity type="number" min="-1" step="1" value="${esc(values.quantity ?? item.stock_quantity ?? -1)}"></label>
       <button type="button" data-save-pos-product="${i}">Save POS product</button></details>` :
       '<p class="sub">Save the website draft to manage this POS product here.</p>';
     return `<p class="sub">${item ? `${esc(item.name)} · ${esc(item.sku || "")} · ${item.price === null ? "Call for price" :
@@ -674,6 +676,14 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   }
 
   fields.oninput = event => {
+    const posField = ["name", "sku", "category", "price", "cost", "status", "quantity"].find(key => event.target.hasAttribute(`data-pos-${key}`));
+    if (posField) {
+      const root = event.target.closest("[data-website-item]")?.dataset.websiteItem;
+      const item = model.catalog[Number(root?.split(".")[1])];
+      if (item?.id) posEdits.set(item.id, {...posEdits.get(item.id), [posField]:event.target.value});
+      status.textContent = "Unsaved POS product changes";
+      return;
+    }
     const categoryPath = event.target.dataset.categoryPath;
     if (categoryPath) {
       const row = get(categoryPath), id = event.target.dataset.categoryId;
@@ -825,6 +835,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       try {
         await jpost(`/api/catalog/products/${item.id}`, body, "PUT");
         saved = true;
+        posEdits.delete(item.id);
         model = await jget(endpoint);
         draft = model.draft;
         prepareCategoryIds();
@@ -930,7 +941,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     status.textContent = error.message;
   }
   updateActions();
-  return {hasUnsaved: () => dirty, isBusy: () => busy};
+  return {hasUnsaved: () => dirty || posEdits.size > 0, isBusy: () => busy};
 }
 
 
