@@ -315,8 +315,44 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     finally { input.value = ""; }
   }
 
+  function heritageFields() {
+    if (model.design !== "Virginia Heritage") return "";
+    const select = (key, label, options) => field("shop." + key, label, {options});
+    const destinations = [["catalog","Shop flowers"],["weddings","Weddings"],["about","About"],
+      ["contact","Contact & hours"],["delivery","Delivery areas"],
+      ...draft.collections.filter(c => c.enabled !== false).map(c => ["group:" + c.id, "Collection / " + c.name]),
+      ...draft.pages.filter(p => p.slug).map(p => ["page:" + p.slug, "Page / " + p.title])];
+    const blocks = [["intro","Welcome message"],["collections","Collections"],["selection","Featured arrangements"],
+      ["story","Our story"],["visit","Visit us"]];
+    return `<h5>Virginia Heritage</h5>
+      ${select("heritage_layout","Homepage and navigation", [["","Classic"],["bloom","Bloom · full-width flowers"]])}
+      <details><summary>Edit Bloom layout</summary>
+      <p>Save the draft and preview Bloom before publishing. The logo, welcome message, shop details and catalog come from your website settings.</p>
+      ${field("shop.bloom_heading","Banner headline",{placeholder:"Let Love Bloom"})}
+      ${field("shop.bloom_button","Button text",{placeholder:"Shop Flowers"})}
+      ${select("bloom_target","Button destination",[...destinations,
+        ...draft.products.flatMap((p,i) => p.listed && p.slug ?
+          [["product:" + p.slug, "Product / " + (p.title || model.catalog[i]?.name || p.sku)]] : [])])}
+      ${select("bloom_image","Banner photograph",[["","Garden roses by the window"],["shop","Uploaded homepage photo"]])}
+      ${select("bloom_focus","Mobile photo focus",[["","Right"],["center","Center"],["left","Left"]])}
+      ${select("bloom_palette","Colors",[["","Evergreen and gold"],["blue","Midnight blue and champagne"],["wine","Burgundy and blush"]])}
+      <h5>Main menu, from left to right</h5>
+      <p>Choose a destination in each position. Leave the label blank to use its name. Save new pages before linking them. Hidden or missing destinations drop out. All collections remain accessible below the banner.</p>
+      ${["Signature Collection","All Occasion Bouquets","Sympathy & Funeral","Plants","Weddings","About","Unused","Unused"].map((name,i) =>
+        select("bloom_link_"+(i+1),"Position "+(i+1),[["","Automatic / "+name],["off","Hide"],...destinations]) +
+        field("shop.bloom_label_"+(i+1),"Optional label "+(i+1))).join("")}
+      <h5>Homepage collection photos</h5>
+      <p>Choose up to four collections. Set their cover photos under Categories.</p>
+      ${[1,2,3,4].map(n => select("bloom_tile_"+n,"Collection "+n,[["","Automatic"],["off","Hide"],
+        ...draft.collections.filter(c => c.enabled !== false).map(c => [c.id,c.name])])).join("")}
+      <h5>Below the banner</h5><p>Choose sections in display order. Repeated sections appear once.</p>
+      ${blocks.map(([,name],i) => select("bloom_section_"+(i+1),"Section "+(i+1),[["","Default / "+name],["off","Hide"],...blocks])).join("")}
+      ${blocks.slice(1).map(([key,name]) => field("shop.bloom_"+key+"_title",name+" heading",{placeholder:name})).join("")}
+      </details>`;
+  }
+
   function showShop() {
-    return `<h4>Shop details</h4>${textFields("shop", [
+    return `<h4>Shop details</h4>${heritageFields()}${textFields("shop", [
       ["name", "Shop name"], ["phone", "Public phone"], ["email", "Public email", {type:"email"}],
       ["headline", "Homepage headline"], ["intro", "Homepage welcome message", {area:true}],
       ["announcement", "Announcement or holiday notice"], ["order_url", "Online ordering link (optional)", {type:"url"}],

@@ -66,3 +66,37 @@ class VirginiaHeritageTest(unittest.TestCase):
                     for p in ("hero", "assigned", "first", "second")]
         storefront_pages.collection_covers(rows, products, "hero")
         self.assertEqual([r["cover_photo_url"] for r in rows], ["assigned", "first", "second"])
+
+    def test_bloom_editor_round_trip_navigation_and_preview(self):
+        from app import storefront
+        settings = storefront.normalize(None, {"shop": {
+            "heritage_layout": "bloom", "bloom_heading": "Roses & <lilies>",
+            "bloom_link_1": "group:parent", "bloom_label_1": "Occasions",
+            "bloom_target": "page:weddings", "bloom_section_1": "visit",
+            "bloom_section_5": "off", "bloom_button": "Plan a wedding",
+        }})["shop"]
+        data = sample()
+        data["shop"].update({k: v for k, v in settings.items() if k.startswith(("bloom_", "heritage_"))})
+        data["collections"] = [dict(id="parent", name="Flowers", slug="flowers", description=""),
+                               dict(id="child", parent_id="parent", name="Roses", slug="roses", description="")]
+        def render(path, preview=False):
+            return storefront_pages.render(data, path, design=self.design, preview=preview)[0]
+        html = render("/")
+        self.assertIn("Roses &amp; &lt;lilies&gt;", html)
+        self.assertIn('href="pages/weddings/">Plan a wedding', html)
+        self.assertIn('href="collections/roses/"', html)
+        self.assertIn('href="checkout/"', html)
+        self.assertIn('src="assets/theme/bloom.webp"', html)
+        self.assertLess(html.index('class="visit"'), html.index('class="collections"'))
+        self.assertEqual(render("/checkout/").count("data-storefront-checkout"), 1)
+        preview = render("/catalog/", True)
+        self.assertIn('role="search"', preview)
+        self.assertNotIn('href="../checkout/"', preview)
+        self.assertNotIn("cart.js", preview)
+        data["shop"].update(bloom_target="javascript:alert(1)", bloom_image="shop", photo="b"*32+".jpg")
+        html = render("/")
+        self.assertNotIn("javascript:", html)
+        self.assertIn('href="catalog/">Plan a wedding', html)
+        self.assertIn('src="assets/' + "b"*32 + '.jpg"', html)
+        asset, mime = storefront_pages.render(data, "/assets/theme/bloom.webp", design=self.design)
+        self.assertEqual((asset[8:12], mime), (b"WEBP", "image/webp"))

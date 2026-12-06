@@ -260,3 +260,4 @@ themes/virginia-heritage/assets/site.css
 themes/virginia-heritage/templates/home.html
 themes/virginia-heritage/templates/layout.html
 themes/virginia-heritage/theme.json
+themes/virginia-heritage/assets/bloom.webp
