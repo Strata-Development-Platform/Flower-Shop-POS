@@ -397,7 +397,8 @@ def catalog_labels(db, draft):
     labels = []
     for item in draft["products"]:
         row = catalog_product(db, item)
-        labels.append(None if row is None else {"name": row["name"], "price": financials.cents(row["price"]), "sku": row["sku"]})
+        labels.append(None if row is None else {"name": row["name"], "price": financials.cents(row["price"]), "sku": row["sku"],
+            "stock_status": row["stock_status"], "stock_quantity": row["stock_quantity"]})
     return labels
 
 
