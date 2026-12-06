@@ -4284,7 +4284,7 @@ async function renderCatalog() {
         ${rows.map(product => {
           const name = esc(product.name || product.sku || "product");
           return `<tr>${canManage ? `<td><input type="checkbox" data-cat-select="${product.id}" aria-label="Select ${name}"></td>` : ""}
-            <td>${name}</td><td>${esc(product.sku || "—")}</td><td>${esc(product.category || "—")}</td>
+            <td>${name}${product.details ? `<div class="sub">${product.details.listed ? "Shown on website" : "Hidden from website"}${product.details.sizes?.length ? ` · ${product.details.sizes.length} size options` : ""}${product.details.categories?.length ? ` · ${esc(product.details.categories.join(", "))}` : ""}</div>${canManage && product.details.photo ? `<img class="website-thumb" src="/api/admin/storefront/photos/${encodeURIComponent(product.details.photo)}" alt="">` : ""}${product.details.description ? `<div class="sub">${esc(product.details.description)}</div>` : ""}` : ""}</td><td>${esc(product.sku || "—")}</td><td>${esc(product.category || "—")}</td>
             <td class="num">${money(product.price) || "—"}</td><td>${esc(({"in-stock":"In stock", "out-of-stock":"Out of stock"})[product.stock_status] || "Not tracked")}${product.stock_quantity == null || product.stock_quantity === -1 ? " · Unlimited" : ` · ${esc(product.stock_quantity)} on hand`}</td>
             ${canManage ? `<td class="num">${money(product.cost) || "—"}</td><td><div class="catalog-row-actions">
               <button type="button" class="secondary" data-cat-manage="${product.id}" aria-label="Manage ${name}">Manage</button>
