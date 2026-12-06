@@ -186,6 +186,8 @@ async function bindStorefrontSettings(panel) {
     const title = row.title || item?.name || row.catalogName || row.sku || "Product";
     const price = item?.price == null ? "Price not set" :
       new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(item.price / 100);
+    const stock = !item ? "POS product unavailable" : item.stock_status === "out-of-stock" ? "Out of stock" :
+      item.stock_quantity == null || item.stock_quantity === -1 ? "Unlimited" : `${item.stock_quantity} on hand`;
     const selected = row.category_ids || legacyCategoryIds(row);
     const categories = selected.map(id => draft.collections.find(category => category.id === id)?.name).filter(Boolean);
     const categoryText = categories.join(", ") || row.collection || "No category selected";
@@ -196,7 +198,7 @@ async function bindStorefrontSettings(panel) {
     return `<span class="website-product-card">${photo}<span class="website-product-card-info">
       <strong>${esc(title)}</strong><span>${esc(price)}${row.sku ? ` · ${esc(row.sku)}` : ""}</span>
       <span>${esc(status)} · ${esc(availability)}${row.featured ? " · Front page" : ""}</span>
-      <span>Categories: ${esc(categoryText)}</span>
+      <span>POS inventory: ${esc(stock)}</span>\n      <span>Categories: ${esc(categoryText)}</span>
       ${row.description ? `<span class="website-product-card-description">${esc(row.description)}</span>` : '<span>No description</span>'}
       ${row.sizes?.length ? `<span>${row.sizes.length} size option${row.sizes.length === 1 ? "" : "s"}</span>` : ""}
     </span></span>`;
@@ -604,7 +606,7 @@ async function bindStorefrontSettings(panel) {
           const product = data.rows[Number(button.dataset.catalogChoice)];
           draft.products.push({sku:product.sku || "", fn_id:product.fn_id || "", catalogName:product.name,
             listed:true, featured:false, availability:"call", sizes:[]});
-          model.catalog.push({name:product.name, sku:product.sku || "", price:product.price == null ? null : Math.round(Number(product.price) * 100)});
+          model.catalog.push({name:product.name, sku:product.sku || "", price:product.price == null ? null : Math.round(Number(product.price) * 100), stock_status:product.stock_status, stock_quantity:product.stock_quantity});
           changed();
           draw(`products.${draft.products.length - 1}`);
         };
