@@ -198,7 +198,8 @@ async function bindStorefrontSettings(panel) {
     return `<span class="website-product-card">${photo}<span class="website-product-card-info">
       <strong>${esc(title)}</strong><span>${esc(price)}${row.sku ? ` · ${esc(row.sku)}` : ""}</span>
       <span>${esc(status)} · ${esc(availability)}${row.featured ? " · Front page" : ""}</span>
-      <span>POS inventory: ${esc(stock)}</span>\n      <span>Categories: ${esc(categoryText)}</span>
+      <span>POS inventory: ${esc(stock)}</span>
+      <span>Categories: ${esc(categoryText)}</span>
       ${row.description ? `<span class="website-product-card-description">${esc(row.description)}</span>` : '<span>No description</span>'}
       ${row.sizes?.length ? `<span>${row.sizes.length} size option${row.sizes.length === 1 ? "" : "s"}</span>` : ""}
     </span></span>`;
