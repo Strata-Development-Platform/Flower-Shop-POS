@@ -531,6 +531,10 @@ async function renderLedger() {
   }
 }
 
+function catalogProductChoices(row) {
+  return [row, ...(row.details?.sizes || []).map(size => ({...row, name: `${row.name} · ${size.name}`, price: size.price}))];
+}
+
 function bindOrderProductSearch(addItem) {
   const search = $("#item-search");
   const result = $("#item-results");
@@ -546,7 +550,7 @@ function bindOrderProductSearch(addItem) {
       if (!result.isConnected || request !== revision) return;
       if (!Array.isArray(rows)) throw new Error("Catalog unavailable");
       result.replaceChildren();
-      for (const row of rows.slice(0, 8)) {
+      for (const row of rows.slice(0, 8).flatMap(catalogProductChoices)) {
         const button = document.createElement("button");
         button.type = "button";
         button.className = "secondary";
@@ -607,15 +611,16 @@ function openOrderCatalogPicker(addItem, opener, query = "") {
         category: form.elements.category.value, page}), controller.signal);
       if (!dialog.isConnected || request !== revision) return;
       const pages = Math.max(1, Math.ceil(data.total / data.pageSize));
+      const choices = data.rows.flatMap(catalogProductChoices);
       status.textContent = data.total ? `${data.total} products · Page ${data.page} of ${pages}` : "No products match your search.";
       results.innerHTML = data.rows.length ? `<div class="table-scroll"><table class="grid"><thead><tr><th>Product</th><th>SKU</th>
-        <th>Category</th><th>Price</th><th>Add to order</th></tr></thead><tbody>${data.rows.map((row, index) =>
+        <th>Category</th><th>Price</th><th>Add to order</th></tr></thead><tbody>${choices.map((row, index) =>
           `<tr><td>${esc(row.name)}</td><td>${esc(row.sku || "—")}</td><td>${esc(row.category || "—")}</td>
             <td>${esc(money(row.price) || "Set price")}</td><td><button type="button" data-catalog-add="${index}" aria-label="Add ${esc(row.name)} to order">Add</button></td></tr>`).join("")}
         </tbody></table></div><div class="pager"><button type="button" data-catalog-page="${data.page - 1}"${data.page <= 1 ? " disabled" : ""}>Previous</button>
           <span>Page ${data.page} of ${pages}</span><button type="button" data-catalog-page="${data.page + 1}"${data.page >= pages ? " disabled" : ""}>Next</button></div>` : "";
       for (const button of results.querySelectorAll("[data-catalog-add]")) button.onclick = () => {
-        const product = data.rows[Number(button.dataset.catalogAdd)];
+        const product = choices[Number(button.dataset.catalogAdd)];
         if (product && opener?.isConnected) { addItem(product); added.textContent = `${product.name} added to the order.`; }
       };
       for (const button of results.querySelectorAll("[data-catalog-page]")) button.onclick = () => load(Number(button.dataset.catalogPage));
@@ -706,3 +711,4 @@ function reportBasisLabel(type, view="open") {
     "refunds-voids":"Refund date for returned money; cancellations and credit records remain separate.","pos-summary":"Invoice-date sales and payment-date receipts are reported separately.","reconciliation":"Invoice and payment-source evidence; use the selected review status."};
   return basis[type]||"Invoice date for sale and tax totals; these totals are not payment-date collections.";
 }
+
