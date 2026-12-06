@@ -79,6 +79,35 @@ class StorefrontTest(unittest.TestCase):
             db.execute("UPDATE catalog SET stock_quantity=-1 WHERE sku='VASE'")
         self.assertEqual(self.api("GET").json()["catalog"][0]["stock_quantity"], -1)
 
+    def test_website_editor_edits_the_shared_pos_product_and_rejects_stale_values(self):
+        self.insert_products()
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=4,stock_status='in-stock' WHERE sku='VASE'")
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            self.api("PUT", body={"revision":0,"draft":{"shop":{"name":"Shop","phone":"8045550101","website_url":"https://shop.example.test"},
+                "products":[{"sku":"VASE","fn_id":"public-internal-reference","description":"Hand arranged","availability":"available"}]}})
+            self.api("POST", "/publish", {"revision":1})
+            self.api("POST", "/activation", {"revision":2,"enabled":True})
+            item = self.api("GET").json()["catalog"][0]
+            expected = {key:item[key] for key in ("fn_id","sku","name","cost","category","stock_status","stock_quantity")}
+            expected["price"] = item["raw_price"]
+            body = {**expected, "original_sku":item["sku"], "original_fn_id":item["fn_id"],
+                    "expected_product":expected, "name":"Garden bouquet", "price":"65.00", "stock_quantity":-1}
+            path = f'/api/catalog/products/{item["id"]}'
+            result = self.admin.put(path, json=body)
+            self.assertEqual(result.status_code, 200, result.text)
+            public = self.guest.get('/storefront.json').json()['products'][0]
+            self.assertEqual(public["price_cents"], 6500)
+            self.assertEqual(public["title"], "Garden bouquet")
+            self.assertEqual(public["description"], "Hand arranged")
+            with closing(self.main.get_db()) as db:
+                row = db.execute("SELECT name,price,stock_quantity,cost FROM catalog WHERE sku='VASE'").fetchone()
+                self.assertEqual(tuple(row), ("Garden bouquet", 65, -1, 13.75))
+            stale = self.admin.put(path, json={**body, "price":"99"})
+            self.assertEqual(stale.status_code, 409)
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT price FROM catalog WHERE sku='VASE'").fetchone()[0], 65)
+
     def test_public_stock_tracks_live_holds_and_releases(self):
         from app import inventory_reservations
         self.insert_products()
