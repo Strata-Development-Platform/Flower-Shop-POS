@@ -1231,6 +1231,11 @@ async def save_catalog_product(request, product_row=None):
                               (product_row, body.get("original_sku"), body.get("original_fn_id"))).fetchone()
             if old is None:
                 return JSONResponse({"error": "This product changed or was deleted. Reload the catalog and try again."}, 409)
+            expected = body.get("expected_product")
+            if expected is not None and (not isinstance(expected, dict) or any(
+                key not in expected or expected[key] != old[key] for key in CATALOG_FIELDS.split(",")
+            )):
+                return JSONResponse({"error": "This product changed. Reload it before saving."}, 409)
         if con.execute("SELECT 1 FROM catalog WHERE sku=? COLLATE NOCASE AND (? IS NULL OR rowid<>?)",
                        (product["sku"], product_row, product_row)).fetchone():
             return JSONResponse({"error": "A product with this SKU already exists."}, 409)

@@ -128,12 +128,12 @@ def rows(source, key, limit):
 def catalog_product(db, source):
     fn_id, sku = (clean_text(source, field, 240) for field in ("fn_id", "sku"))
     if fn_id:
-        result = db.execute("SELECT fn_id,sku,name,price,category,stock_status,stock_quantity FROM catalog WHERE fn_id=? LIMIT 2", (fn_id,)).fetchall()
+        result = db.execute("SELECT rowid AS id,fn_id,sku,name,price,cost,category,stock_status,stock_quantity FROM catalog WHERE fn_id=? LIMIT 2", (fn_id,)).fetchall()
         if len(result) == 1:
             return result[0]
     if not sku:
         return None
-    return db.execute("""SELECT fn_id,sku,name,price,category,stock_status,stock_quantity FROM catalog
+    return db.execute("""SELECT rowid AS id,fn_id,sku,name,price,cost,category,stock_status,stock_quantity FROM catalog
         WHERE sku=? AND coalesce(fn_id,'')=?""", (sku, fn_id)).fetchone()
 
 
@@ -397,7 +397,9 @@ def catalog_labels(db, draft):
     labels = []
     for item in draft["products"]:
         row = catalog_product(db, item)
-        labels.append(None if row is None else {"name": row["name"], "price": financials.cents(row["price"]), "sku": row["sku"]})
+        labels.append(None if row is None else {"id": row["id"], "fn_id": row["fn_id"], "name": row["name"], "price": financials.cents(row["price"]), "sku": row["sku"],
+            "raw_price": row["price"], "cost": row["cost"], "category": row["category"],
+            "stock_status": row["stock_status"], "stock_quantity": row["stock_quantity"]})
     return labels
 
 

@@ -186,6 +186,8 @@ async function bindStorefrontSettings(panel) {
     const title = row.title || item?.name || row.catalogName || row.sku || "Product";
     const price = item?.price == null ? "Price not set" :
       new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(item.price / 100);
+    const stock = !item ? "POS product unavailable" : item.stock_status === "out-of-stock" ? "Out of stock" :
+      item.stock_quantity == null || item.stock_quantity === -1 ? "Unlimited" : `${item.stock_quantity} on hand`;
     const selected = row.category_ids || legacyCategoryIds(row);
     const categories = selected.map(id => draft.collections.find(category => category.id === id)?.name).filter(Boolean);
     const categoryText = categories.join(", ") || row.collection || "No category selected";
@@ -196,6 +198,7 @@ async function bindStorefrontSettings(panel) {
     return `<span class="website-product-card">${photo}<span class="website-product-card-info">
       <strong>${esc(title)}</strong><span>${esc(price)}${row.sku ? ` · ${esc(row.sku)}` : ""}</span>
       <span>${esc(status)} · ${esc(availability)}${row.featured ? " · Front page" : ""}</span>
+      <span>POS inventory: ${esc(stock)}</span>
       <span>Categories: ${esc(categoryText)}</span>
       ${row.description ? `<span class="website-product-card-description">${esc(row.description)}</span>` : '<span>No description</span>'}
       ${row.sizes?.length ? `<span>${row.sizes.length} size option${row.sizes.length === 1 ? "" : "s"}</span>` : ""}
@@ -364,9 +367,19 @@ async function bindStorefrontSettings(panel) {
 
   function productFields(root, row, i) {
     const item = model.catalog[i];
+    const shared = item?.id ? `<details><summary>POS name, price and inventory</summary>
+      <p class="sub">These changes apply immediately to the POS and the published website. Save website draft changes first.</p>
+      <label>Product name <input data-pos-name value="${esc(item.name || "")}"></label>
+      <label>Price <input data-pos-price type="number" min="0" step="0.01" value="${esc(item.raw_price ?? "")}"></label>
+      <label>Stock status <select data-pos-status>${[["untracked","Untracked"],["in-stock","In stock"],["out-of-stock","Out of stock"]].map(([value,label]) =>
+        `<option value="${value}"${value === item.stock_status ? " selected" : ""}>${label}</option>`).join("")}</select></label>
+      <label>On hand (-1 for unlimited) <input data-pos-quantity type="number" min="-1" step="1" value="${esc(item.stock_quantity ?? -1)}"></label>
+      <button type="button" data-save-pos-product="${i}">Save POS product</button></details>` :
+      '<p class="sub">Save the website draft to manage this POS product here.</p>';
     return `<p class="sub">${item ? `${esc(item.name)} · ${esc(item.sku || "")} · ${item.price === null ? "Call for price" :
       esc(new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(item.price / 100))}`
       : row.catalogName ? esc(row.catalogName) : "This item may have been removed from the POS catalog."}</p>
+      ${shared}
       ${textFields(root, [["title", "Website name (optional)"], ["subtitle", "Short caption"],
         ["description", "Product description", {area:true}], ["collection", "Primary category", {list:"website-collection-names"}],
         ["additional_collections", "Additional categories (one per line)", {area:true}],
@@ -604,7 +617,7 @@ async function bindStorefrontSettings(panel) {
           const product = data.rows[Number(button.dataset.catalogChoice)];
           draft.products.push({sku:product.sku || "", fn_id:product.fn_id || "", catalogName:product.name,
             listed:true, featured:false, availability:"call", sizes:[]});
-          model.catalog.push({name:product.name, sku:product.sku || "", price:product.price == null ? null : Math.round(Number(product.price) * 100)});
+          model.catalog.push({name:product.name, sku:product.sku || "", price:product.price == null ? null : Math.round(Number(product.price) * 100), stock_status:product.stock_status, stock_quantity:product.stock_quantity});
           changed();
           draw(`products.${draft.products.length - 1}`);
         };
@@ -777,6 +790,39 @@ async function bindStorefrontSettings(panel) {
   fields.onclick = async event => {
     const button = event.target.closest("button");
     if (!button || button.disabled) return;
+    if (button.hasAttribute("data-save-pos-product")) {
+      if (busy) return;
+      if (dirty) { status.textContent = "Save the website draft before editing the POS product."; return; }
+      const index = Number(button.dataset.savePosProduct), item = model.catalog[index];
+      const container = button.closest("details");
+      if (!item?.id || !container) return;
+      const expected = {fn_id:item.fn_id, sku:item.sku, name:item.name, price:item.raw_price,
+        cost:item.cost, category:item.category, stock_status:item.stock_status, stock_quantity:item.stock_quantity};
+      const body = {...expected, original_sku:item.sku, original_fn_id:item.fn_id, expected_product:expected,
+        name:container.querySelector("[data-pos-name]").value,
+        price:container.querySelector("[data-pos-price]").value,
+        stock_status:container.querySelector("[data-pos-status]").value,
+        stock_quantity:container.querySelector("[data-pos-quantity]").value};
+      busy = true; fields.inert = true; updateActions();
+      let saved = false;
+      try {
+        await jpost(`/api/catalog/products/${item.id}`, body, "PUT");
+        saved = true;
+        model = await jget(endpoint);
+        draft = model.draft;
+        prepareCategoryIds();
+        draw(`products.${index}`);
+        status.textContent = "POS product saved. Price and inventory are shared with the website.";
+      } catch (error) {
+        status.textContent = saved ? "POS product saved, but the website editor could not refresh. Reload before making more changes." : error.message;
+        if (saved) { model = null; fields.inert = true; }
+      } finally {
+        busy = false;
+        if (model) fields.inert = false;
+        updateActions();
+      }
+      return;
+    }
     if (button.matches("[data-check-site]")) {
       const target = fields.querySelector("[data-check-result]");
       target.textContent = "Checking the last saved draft…";
