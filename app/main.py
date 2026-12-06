@@ -1147,7 +1147,10 @@ async def api_catalog(request: Request):
 def catalog_page(params):
     query = (params.get("q") or "").strip()
     category = (params.get("category") or "").strip()
-    clauses, args = [], []
+    bucket = params.get("bucket", "active")
+    if bucket not in ("active", "disabled"):
+        return JSONResponse({"error": "Choose an active or disabled product view."}, 400)
+    clauses, args = ["COALESCE(disabled,0)=?"], [1 if bucket == "disabled" else 0]
     if category:
         clauses.append("COALESCE(NULLIF(category,''),'(none)') = ?")
         args.append(category)
@@ -1229,7 +1232,7 @@ async def save_catalog_product(request, product_row=None):
         con.execute("BEGIN IMMEDIATE")
         old = None
         if product_row is not None:
-            old = con.execute(f"SELECT {CATALOG_FIELDS} FROM catalog WHERE rowid=? AND sku IS ? AND fn_id IS ?",
+            old = con.execute(f"SELECT {CATALOG_FIELDS},disabled FROM catalog WHERE rowid=? AND sku IS ? AND fn_id IS ?",
                               (product_row, body.get("original_sku"), body.get("original_fn_id"))).fetchone()
             if old is None:
                 return JSONResponse({"error": "This product changed or was deleted. Reload the catalog and try again."}, 409)
@@ -1258,9 +1261,52 @@ async def save_catalog_product(request, product_row=None):
             product["fn_id"] = old["fn_id"]
             con.execute("UPDATE catalog SET sku=?,name=?,price=?,cost=?,category=?,stock_status=?,stock_quantity=? WHERE rowid=?",
                         (*values, product_row))
-            storefront.catalog_changed(con, old, product)
+            storefront.catalog_changed(con, old, {**product, "stock_status": "out-of-stock" if old["disabled"] else product["stock_status"]})
         audit(con, "catalog", product["sku"], "product", jdump(dict(old)) if old else None, jdump(product))
     return {"ok": True, "product": product}
+
+
+@app.post("/api/catalog/status")
+async def set_catalog_status(request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    actor = staff.CURRENT.get()
+    if not actor or not actor.admin:
+        return JSONResponse({"error": "An administrator must manage product status."}, 403)
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    selected, disabled = body.get("products"), body.get("disabled")
+    if type(disabled) is not bool or not isinstance(selected, list) or not selected or len(selected) > 2000:
+        return JSONResponse({"error": "Select products and a valid status."}, 400)
+    keys = {}
+    for entry in selected:
+        if (not isinstance(entry, dict) or type(entry.get("id")) is not int or
+            not -(2**63) <= entry["id"] < 2**63 or any(
+                field not in entry or (entry[field] is not None and not isinstance(entry[field], str))
+                for field in ("sku", "fn_id"))):
+            return JSONResponse({"error": "Select valid products."}, 400)
+        keys[entry["id"]] = (entry["sku"], entry["fn_id"])
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        products = []
+        for row_id, identity in keys.items():
+            row = con.execute(f"SELECT rowid AS id,{CATALOG_FIELDS},disabled FROM catalog WHERE rowid=? AND sku IS ? AND fn_id IS ?",
+                              (row_id, *identity)).fetchone()
+            if row is None or bool(row["disabled"]) == disabled:
+                return JSONResponse({"error": "A selected product changed. Reload the catalog and select again."}, 409)
+            products.append(dict(row))
+        if disabled:
+            try:
+                for product in products:
+                    inventory_reservations.protect_catalog_change(con, product["sku"], deleting=True)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, 409)
+        for product in products:
+            con.execute("UPDATE catalog SET disabled=? WHERE rowid=?", (int(disabled), product["id"]))
+            effective = {**product, "stock_status": "out-of-stock" if disabled else product["stock_status"]}
+            storefront.catalog_changed(con, product, effective)
+            audit(con, "catalog", product["sku"], "disabled" if disabled else "enabled", None, None)
+    return {"ok": True, "updated": len(products)}
 
 
 @app.post("/api/catalog/delete")
@@ -5811,7 +5857,7 @@ async def categories_list(request: Request):
         rows = [dict(r) for r in con.execute(
             """SELECT COALESCE(NULLIF(category, ''), '(none)') AS category, COUNT(*) AS products,
                       ROUND(SUM(price), 2) AS catalog_value
-               FROM catalog GROUP BY 1 ORDER BY products DESC""")]
+               FROM catalog WHERE COALESCE(disabled,0)=0 GROUP BY 1 ORDER BY products DESC""")]
     finally:
         con.close()
     return {"total": len(rows), "rows": rows}
@@ -5829,7 +5875,7 @@ async def catalog_by_category(request: Request):
     try:
         rows = [dict(r) for r in con.execute(
             "SELECT fn_id, sku, name, price, category FROM catalog "
-            "WHERE COALESCE(NULLIF(category, ''), '(none)') = ? ORDER BY name LIMIT 250", (cat,))]
+            "WHERE COALESCE(disabled,0)=0 AND COALESCE(NULLIF(category, ''), '(none)') = ? ORDER BY name LIMIT 250", (cat,))]
     finally:
         con.close()
     return {"total": len(rows), "rows": rows}
@@ -6831,6 +6877,7 @@ async def browser_protections(request: Request, call_next):
 
 late_fees.install(sys.modules[__name__])
 storefront.install_public(sys.modules[__name__])
+
 
 
 
