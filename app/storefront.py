@@ -656,6 +656,29 @@ def photo_response(db, name):
     return Response(found["data"], media_type=found["mime"])
 
 
+def apply_live_inventory(db, data):
+    """Reflect current catalog stock and active holds without changing published content."""
+    stock = {row[0].casefold(): (row[1], row[2]) for row in db.execute(
+        "SELECT sku,stock_status,stock_quantity FROM catalog WHERE sku IS NOT NULL")}
+    held = {row[0].casefold(): row[1] for row in db.execute("""
+        SELECT l.sku, sum(l.quantity) FROM inventory_reservation_lines l
+        JOIN inventory_reservations r ON r.request_key=l.request_key
+        WHERE r.state='reserved' GROUP BY l.sku""")}
+    for product in data.get("products", []):
+        sku = product.get("sku")
+        if not sku:
+            continue
+        key = sku.casefold()
+        current = stock.get(key)
+        if not current or current[0] == "out-of-stock" or (
+            current[1] not in (None, -1) and current[1] - held.get(key, 0) <= 0
+        ):
+            product["availability"] = "sold-out"
+        elif "catalog_previous_availability" in product:
+            product["availability"] = product["catalog_previous_availability"]
+    return data
+
+
 def file_response(pos, route, *, draft=False):
     with closing(pos.get_db()) as db, db:
         db.execute("BEGIN")
@@ -679,6 +702,8 @@ def file_response(pos, route, *, draft=False):
         elif draft and route in {"/storefront.json", "/robots.txt", "/sitemap.xml", "/checkout/"}:
             return Response(status_code=404)
         else:
+            if not draft:
+                data = apply_live_inventory(db, data)
             rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db))
             if rendered:
                 content, mime = rendered

@@ -68,6 +68,30 @@ class StorefrontTest(unittest.TestCase):
                 ("secret-internal-reference", "PRIVATE", "In-store only", 42, 8.25, "Staff products"),
             ])
 
+    def test_public_stock_tracks_live_holds_and_releases(self):
+        from app import inventory_reservations
+        self.insert_products()
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=1,stock_status='in-stock' WHERE sku='VASE'")
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            self.api("PUT", body={"revision":0,"draft":{"shop":{"name":"Shop","phone":"8045550101","website_url":"https://shop.example.test"},
+                "products":[{"sku":"VASE","fn_id":"public-internal-reference","availability":"available"}]}})
+            self.api("POST", "/publish", {"revision":1})
+            self.api("POST", "/activation", {"revision":2,"enabled":True})
+            def availability():
+                return self.guest.get('/storefront.json').json()['products'][0]['availability']
+            self.assertEqual(availability(), 'available')
+            with closing(self.main.get_rw()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                inventory_reservations.reserve(db, 'test-hold', {'VASE':1})
+            self.assertEqual(availability(), 'sold-out')
+            self.assertNotIn('Add to cart', self.guest.get('/products/garden-vase/').text)
+            with closing(self.main.get_rw()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                inventory_reservations.settle(db, 'test-hold', 'release')
+            self.assertEqual(availability(), 'available')
+            self.assertIn('Add to cart', self.guest.get('/products/garden-vase/').text)
+
     def test_paid_website_checkout_posts_stock_once_with_simulated_gateway(self):
         from contextlib import nullcontext
         from app import storefront_payments
