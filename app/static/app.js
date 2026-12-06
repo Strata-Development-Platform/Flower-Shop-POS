@@ -4183,7 +4183,11 @@ async function renderCatalog() {
       </div>` : ""}
       <div id="cat-body"></div>
     </section>
-    ${canManage ? `<dialog id="cat-editor" aria-labelledby="cat-editor-title">
+    ${canManage ? `<dialog id="cat-product-details" aria-label="Manage product">
+      <div class="bar"><button type="button" id="cat-product-details-close" class="secondary">Close product</button></div>
+      <div id="cat-product-details-content"></div>
+    </dialog>
+    <dialog id="cat-editor" aria-labelledby="cat-editor-title">
       <form id="cat-product-form">
         <h2 id="cat-editor-title"></h2>
         <p id="cat-error" class="err" role="alert"></p>
@@ -4283,7 +4287,8 @@ async function renderCatalog() {
             <td>${name}</td><td>${esc(product.sku || "—")}</td><td>${esc(product.category || "—")}</td>
             <td class="num">${money(product.price) || "—"}</td><td>${esc(({"in-stock":"In stock", "out-of-stock":"Out of stock"})[product.stock_status] || "Not tracked")}${product.stock_quantity == null || product.stock_quantity === -1 ? " · Unlimited" : ` · ${esc(product.stock_quantity)} on hand`}</td>
             ${canManage ? `<td class="num">${money(product.cost) || "—"}</td><td><div class="catalog-row-actions">
-              <button type="button" class="secondary" data-cat-edit="${product.id}" aria-label="Edit ${name}">Edit</button>
+              <button type="button" class="secondary" data-cat-manage="${product.id}" aria-label="Manage ${name}">Manage</button>
+              <button type="button" class="secondary" data-cat-edit="${product.id}" aria-label="Quick edit ${name}">Quick edit</button>
               <button type="button" class="text-button" data-cat-delete="${product.id}" aria-label="Delete ${name}">Delete</button></div></td>` : ""}</tr>`;
         }).join("")}</tbody></table></div>${financePager(result)}` : '<p class="empty-state">No products match these filters.</p>';
       bindFinance(target, {changePage: nextPage => refresh(nextPage, {page: true})});
@@ -4298,6 +4303,22 @@ async function renderCatalog() {
         };
         for (const button of target.querySelectorAll("[data-cat-edit]")) button.onclick = () =>
           edit(byId.get(Number(button.dataset.catEdit)), button);
+        for (const button of target.querySelectorAll("[data-cat-manage]")) button.onclick = async () => {
+          const product = byId.get(Number(button.dataset.catManage));
+          const dialog = $("#cat-product-details"), content = $("#cat-product-details-content");
+          let editor = null;
+          const close = async () => {
+            if (!editor || editor.isBusy()) return;
+            if (editor.hasUnsaved() && !confirm("Discard unsaved product details?")) return;
+            dialog.close();
+            await refreshAfterChange({focus:button});
+          };
+          dialog.oncancel = event => { event.preventDefault(); close(); };
+          $("#cat-product-details-close").onclick = close;
+          content.textContent = "Loading product details…";
+          dialog.showModal();
+          editor = await bindStorefrontSettings(content, product);
+        };
         for (const button of target.querySelectorAll("[data-cat-delete]")) button.onclick = () =>
           reviewDelete([byId.get(Number(button.dataset.catDelete))]);
         updateSelection();
@@ -7024,3 +7045,4 @@ function syncDeliveryFeeOverride() {
   status.hidden = reset.hidden = !deliveryFeeOverride;
   status.textContent = deliveryFeeOverride ? "Manual delivery fee" + (deliveryRoute?.charge != null ? " · Calculated fee " + money(deliveryRoute.charge) : "") : "";
 }
+
