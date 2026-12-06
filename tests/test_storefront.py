@@ -135,6 +135,14 @@ class StorefrontTest(unittest.TestCase):
         self.assertEqual(renamed['details'], result['details'])
         self.assertEqual(self.api('GET').json()['draft']['products'][0]['sku'], 'VASE-NEW')
 
+    def test_pos_catalog_preserves_legacy_category_names(self):
+        self.insert_products()
+        draft = {"products":[{"sku":"VASE", "fn_id":"public-internal-reference", "listed":False,
+                              "collection":"Roses", "additional_collections":"Flowers\nSympathy"}]}
+        self.api("PUT", body={"revision":0, "draft":draft})
+        details = self.admin.get('/api/catalog?page=1&q=VASE').json()['rows'][0]['details']
+        self.assertEqual(details['categories'], ['Roses', 'Flowers', 'Sympathy'])
+
     def test_public_stock_tracks_live_holds_and_releases(self):
         from app import inventory_reservations
         self.insert_products()
