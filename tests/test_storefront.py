@@ -127,6 +127,13 @@ class StorefrontTest(unittest.TestCase):
         self.assertFalse(result['details']['listed'])
         self.assertEqual(self.admin.get('/api/catalog?q=VASE').json()[0]['details'], result['details'])
         self.assertNotIn('details', self.admin.get('/api/catalog?page=1&q=PRIVATE').json()['rows'][0])
+        update = self.admin.put(f"/api/catalog/products/{result['id']}", json={
+            'sku':'VASE-NEW', 'name':'Garden vase', 'price':'55.25', 'original_sku':'VASE',
+            'original_fn_id':'public-internal-reference'})
+        self.assertEqual(update.status_code, 200, update.text)
+        renamed = self.admin.get('/api/catalog?page=1&q=VASE-NEW').json()['rows'][0]
+        self.assertEqual(renamed['details'], result['details'])
+        self.assertEqual(self.api('GET').json()['draft']['products'][0]['sku'], 'VASE-NEW')
 
     def test_public_stock_tracks_live_holds_and_releases(self):
         from app import inventory_reservations
