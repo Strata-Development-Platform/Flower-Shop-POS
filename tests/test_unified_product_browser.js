@@ -1,6 +1,8 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
+const fs = require('node:fs');
+const vm = require('node:vm');
 const {chromium} = require('playwright');
 
 test('POS product management edits the same hidden website product', async () => {
@@ -50,4 +52,16 @@ test('POS product management edits the same hidden website product', async () =>
     assert.equal(await page.evaluate(() => window.state.draft.products[0].description), 'Fresh flowers');
     assert.equal(await page.evaluate(() => window.editor.hasUnsaved()), false);
   } finally { await browser.close(); }
+});
+
+test('order size choices keep the shared product identity', () => {
+  const source = fs.readFileSync('app/static/workspaces.js', 'utf8');
+  const helper = source.slice(source.indexOf('function catalogProductChoices('), source.indexOf('function bindOrderProductSearch('));
+  const choices = vm.runInNewContext(`${helper}; catalogProductChoices`)({name:'Vase', sku:'VASE', fn_id:'pos-vase',
+    price:55, details:{sizes:[{name:'Deluxe',price:'75.00'},{name:'Premium',price:'90.00'}]}});
+  assert.equal(choices.length, 3);
+  assert.equal(choices[1].name, 'Vase · Deluxe');
+  assert.equal(choices[1].price, '75.00');
+  assert.equal(choices[1].sku, 'VASE');
+  assert.equal(choices[1].fn_id, 'pos-vase');
 });
