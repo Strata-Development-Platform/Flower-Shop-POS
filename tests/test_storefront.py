@@ -68,6 +68,17 @@ class StorefrontTest(unittest.TestCase):
                 ("secret-internal-reference", "PRIVATE", "In-store only", 42, 8.25, "Staff products"),
             ])
 
+    def test_website_editor_uses_pos_stock(self):
+        self.insert_products()
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=3,stock_status='in-stock' WHERE sku='VASE'")
+        result = self.api("PUT", body={"revision":0,"draft":{"products":[{"sku":"VASE","fn_id":"public-internal-reference","listed":False}]}}).json()
+        self.assertEqual(result["catalog"][0]["stock_quantity"], 3)
+        self.assertEqual(result["catalog"][0]["stock_status"], "in-stock")
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=-1 WHERE sku='VASE'")
+        self.assertEqual(self.api("GET").json()["catalog"][0]["stock_quantity"], -1)
+
     def test_public_stock_tracks_live_holds_and_releases(self):
         from app import inventory_reservations
         self.insert_products()
