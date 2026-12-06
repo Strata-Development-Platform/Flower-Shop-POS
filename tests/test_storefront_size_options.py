@@ -32,6 +32,12 @@ class StorefrontSizeOptionsTest(unittest.TestCase):
         for sizes in ([], [{"name": "Deluxe", "price": "269.00"}]):
             self.assertEqual(self.render_options(sizes)[0]["value"], "-1")
 
+    def test_named_base_option_is_not_mislabeled_standard(self):
+        options = self.render_options([{"name": "Petite", "price": "219.00"},
+                                       {"name": "Standard", "price": "239.00"}])
+        self.assertEqual([(o["value"], o["data-variant"], o["data-cents"]) for o in options],
+                         [("0", "Petite", "21900"), ("1", "Standard", "23900")])
+
     def test_different_price_standard_does_not_hide_base(self):
         self.assertEqual(len(self.render_options([{"name": "Standard", "price": "250.00"}])), 2)
 
