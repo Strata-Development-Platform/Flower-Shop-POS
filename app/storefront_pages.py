@@ -469,7 +469,7 @@ def content(data, path, section, item, *, preview=False):
                 f'<p class="price">{esc(price(item["price_cents"]))}</p><p>{esc(availability[item["availability"]])}</p>'
                 f'{paragraphs(item["description"])}' + (f'<h2>Sizes</h2><ul class="sizes">{sizes}</ul>' if sizes else "") +
                 f'{shop_action(shop, item, preview, data["products"])}</div></article>')
-        return item["title"], item["description"], body
+        return item["title"], item["description"], body + gallery(path, item)
     if section == "delivery":
         return "Flower delivery", shop["delivery"], (heading("Flower delivery", shop["delivery"]) + directory(path, data) + area_selection(path, data))
     if section == "areas":

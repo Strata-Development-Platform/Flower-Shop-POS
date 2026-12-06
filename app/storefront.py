@@ -54,7 +54,7 @@ ENTRY_FIELDS = {
     "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
     "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "addon_label": 80, "addon_group": 80, "subtitle": 120},
 }
-LIMITS = {"locations": 20, "areas": 250, "collections": 250, "pages": 40, "products": 1200, "redirects": 3000}
+LIMITS = {"locations": 20, "areas": 250, "collections": 250, "pages": 40, "products": 3000, "redirects": 3000}
 
 
 def migrate(db):
@@ -209,6 +209,7 @@ def normalize(db, data):
                 if not isinstance(sequence, str) or (sequence and (not sequence.isascii() or not sequence.isdigit() or len(sequence) > 6)):
                     raise ValueError(f'Check the homepage ordering for {name}.')
                 entry['featured_sequence'] = sequence
+                entry["gallery"] = gallery_rows(item)
                 entry["sizes"] = []
                 for size in rows(item, "sizes", 12):
                     label = clean_text(size, "name", 80)
@@ -318,7 +319,7 @@ def normalize(db, data):
 
 def photo_names(data):
     names = {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"], *data.get("collections", [])) if entry.get("photo")}
-    names.update(picture["photo"] for page in (data["shop"], *data["pages"]) for picture in page.get("gallery", [])
+    names.update(picture["photo"] for page in (data["shop"], *data["pages"], *data["products"]) for picture in page.get("gallery", [])
                  if picture.get("photo"))
     if data["shop"].get("logo"):
         names.add(data["shop"]["logo"])
