@@ -686,7 +686,7 @@ def file_response(pos, route, *, draft=False):
         if draft:
             data = snapshot(db, edited)
         elif published and live_enabled(db):
-            data = apply_live_inventory(db, json.loads(published))
+            data = json.loads(published)
         else:
             return Response(status_code=404)
         if route.startswith("/assets/") and PHOTO.fullmatch(route.rsplit("/", 1)[-1]):
@@ -702,6 +702,8 @@ def file_response(pos, route, *, draft=False):
         elif draft and route in {"/storefront.json", "/robots.txt", "/sitemap.xml", "/checkout/"}:
             return Response(status_code=404)
         else:
+            if not draft:
+                data = apply_live_inventory(db, data)
             rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db))
             if rendered:
                 content, mime = rendered
