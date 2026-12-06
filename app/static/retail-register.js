@@ -105,7 +105,7 @@
   }
   function addProduct(product) {
     if (locked()) return;
-    const existing = items.find(x=>x.sku && x.sku===product.sku && x.product_id===product.fn_id && Number(x.discount)===0 && String(x.price)===String(product.price));
+    const existing = items.find(x=>x.sku && x.sku===product.sku && x.product_id===product.fn_id && x.name===(product.name || product.sku) && Number(x.discount)===0 && String(x.price)===String(product.price));
     if(existing) existing.qty=String(Number(existing.qty)+1);
     else items.push({name:product.name || product.sku,qty:"1",price:product.price == null ? "" : String(product.price),discount:"0",sku:product.sku || "",product_id:product.fn_id ?? null,category:product.category || ""});
     renderItems();changed();status(product.price == null ? "Enter the product's unit price in the receipt before checkout." : `${product.name} added.`);
@@ -127,7 +127,10 @@
     if(reset){catalogPage=1;catalogQuery=$("catalog-search").value.trim();$("catalog-products").replaceChildren();}
     const page=catalogPage, query=catalogQuery;$("catalog-more").disabled=true;
     try {const data=await api(`/api/catalog?page=${page}&q=${encodeURIComponent(query)}`);if(query!==catalogQuery||page!==catalogPage)return;
-      for(const product of data.rows){const button=document.createElement("button");button.type="button";const name=document.createElement("strong");name.textContent=product.name;const sku=document.createElement("small");sku.textContent=product.sku?"SKU "+product.sku:product.category||"";const price=document.createElement("span");price.className="catalog-price";price.textContent=product.price==null?"Enter price":money(product.price);button.append(name,sku,price);button.onclick=()=>addProduct(product);$("catalog-products").append(button);}
+      for(const product of data.rows){
+        const choices=[product,...(product.details?.sizes||[]).map(size=>({...product,name:`${product.name} · ${size.name}`,price:size.price}))];
+        for(const choice of choices){const button=document.createElement("button");button.type="button";const name=document.createElement("strong");name.textContent=choice.name;const sku=document.createElement("small");sku.textContent=choice.sku?"SKU "+choice.sku:choice.category||"";const price=document.createElement("span");price.className="catalog-price";price.textContent=choice.price==null?"Enter price":money(choice.price);button.append(name,sku,price);button.onclick=()=>addProduct(choice);$("catalog-products").append(button);}
+      }
       if(!data.total)$("catalog-products").textContent="No products found.";$("catalog-more").hidden=page*data.pageSize>=data.total;
     }catch(e){status(e.message,true);}finally{$("catalog-more").disabled=false;}
   }
@@ -266,3 +269,4 @@
   }
   boot();
 })();
+
