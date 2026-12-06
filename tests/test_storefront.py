@@ -26,6 +26,27 @@ class StorefrontTest(unittest.TestCase):
         self.assertEqual(response.status_code, status, response.text)
         return response
 
+    def test_bloom_saved_preview_search_and_theme_asset_stay_private(self):
+        with patch.dict(os.environ, {"POS_STOREFRONT_DESIGN": "virginia-heritage"}):
+            with closing(self.main.get_rw()) as db, db:
+                db.executemany("INSERT INTO catalog(fn_id,sku,name,price,cost,category) VALUES(?,?,?,10,2,'')",
+                               [("1", "KW1", "Pink Roses"), ("2", "KW2", "White Lilies")])
+            draft = {"shop": {"name": "Sample", "heritage_layout": "bloom", "bloom_heading": "Fresh today"},
+                     "products": [{"sku": "KW1", "fn_id": "1"}, {"sku": "KW2", "fn_id": "2"}]}
+            saved = self.api("PUT", body={"revision": 0, "draft": draft}).json()
+            self.assertFalse(saved["has_published"])
+            self.assertEqual(saved["design"], "Virginia Heritage")
+            self.assertIn("Fresh today", self.api("GET", "/preview/").text)
+            result = self.api("GET", "/preview/catalog/?q=ROSES+kw1").text
+            self.assertIn("Pink Roses", result)
+            self.assertNotIn("White Lilies", result)
+            self.assertNotIn("cart.js", result)
+            self.assertIn("White Lilies", self.api("GET", "/preview/catalog/").text)
+            image = self.admin.get(self.base + "/preview/assets/theme/bloom.webp")
+            self.assertEqual(image.headers["content-type"], "image/webp")
+            self.assertEqual(self.guest.get("/assets/theme/bloom.webp").status_code, 404)
+            self.api("GET", "/preview/checkout/", status=404)
+
     def test_large_migration_gallery_and_old_links(self):
         with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC":"1", "POS_STOREFRONT_DESIGN":"virginia-heritage"}):
             with closing(self.main.get_rw()) as db, db:

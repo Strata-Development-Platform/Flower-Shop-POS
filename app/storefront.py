@@ -42,6 +42,12 @@ POS_PATHS = {"pos", "api", "static", "register", "login", "logout", "password",
 POS_QUERY = {"register-ticket", "register-workflow", "notification"}
 
 SHOP_FIELDS = {
+    "heritage_layout": 16, "bloom_heading": 120, "bloom_button": 50, "bloom_target": 300,
+    "bloom_image": 16, "bloom_focus": 16, "bloom_palette": 16,
+    **{f"bloom_{key}_{n}": limit for n in range(1, 9) for key, limit in (("label", 60), ("link", 300))},
+    **{f"bloom_tile_{n}": 300 for n in range(1, 5)},
+    **{f"bloom_section_{n}": 20 for n in range(1, 6)},
+    **{f"bloom_{key}_title": 100 for key in ("collections", "selection", "story", "visit")},
     "name": 100, "headline": 120, "intro": 2000, "announcement": 200, "phone": 40, "email": 254,
     "about": 7000, "delivery": 7000, "substitutions": 7000, "returns": 7000, "privacy": 7000,
     "seo_title": 120, "seo_description": 300, "photo_alt": 220,
@@ -711,12 +717,17 @@ def apply_live_inventory(db, data):
     return data
 
 
-def file_response(pos, route, *, draft=False):
+def file_response(pos, route, *, draft=False, query=""):
     with closing(pos.get_db()) as db, db:
         db.execute("BEGIN")
         _, edited, published, _ = state(db, pos)
         if draft:
             data = snapshot(db, edited)
+            if route == "/catalog/" and query.strip():
+                terms = query[:200].casefold().split()
+                data["products"] = [row for row in data["products"]
+                                    if all(term in storefront_pages.search_words(row).casefold() for term in terms)]
+                data["preview_query"] = query[:200]
         elif published and live_enabled(db):
             data = json.loads(published)
         else:
@@ -850,8 +861,8 @@ def install(pos):
         return await action(read_photo)
 
     @app.get(base + "/preview/{path:path}")
-    async def preview_storefront(path: str):
-        return await action(file_response, pos, "/" + path, draft=True)
+    async def preview_storefront(path: str, q: str = ""):
+        return await action(file_response, pos, "/" + path, draft=True, query=q)
 
 def install_public(pos):
     app = pos.app

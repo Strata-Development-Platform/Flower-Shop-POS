@@ -151,3 +151,15 @@ Under **Shop details**, enable only the services the shop wants and publish the 
 - Under **Manage older order summaries**, import up to 5,000 rows per file (4 MiB maximum). Use tab-separated columns `reference`, `email`, `ordered`, `summary`. Use unique references and YYYY-MM-DD dates. Omit recipient information, personal notes and payment details. Imports and withdrawals take effect immediately when history is live. Withdraw a mistaken reference before importing its correction. A conflicting duplicate rejects the entire import.
 - Include **Business and staff records** when backing up inquiries and imported summaries. Verification codes are temporary and excluded. Reconcile withdrawals after restoring an older backup before allowing public access.
 - Verify pickup, delivery, fees, payment options, order receipt and email on the intended installation. Confirm which features depend on the previous provider before ending that contract.
+
+## Preview the Bloom layout in Virginia Heritage
+
+Bloom is optional. Existing drafts and publications use Classic until a new layout is selected and published. Install the matching application and theme files together. If the host uses an external theme directory, update its Virginia Heritage copy to version 1.1.0 as well.
+
+1. Open **Website → Shop details** on a shop assigned Virginia Heritage. Choose **Bloom · full-width flowers** and expand **Edit Bloom layout**.
+2. Upload the shop logo under **Website logo**. A transparent image works best on the dark header. The supplied garden photograph has no lettering. Edit the banner headline and button separately, or choose **Uploaded homepage photo** and set the mobile crop. The Classic headline remains available for switching back.
+3. Choose up to eight menu destinations and labels. The automatic positions look for Signature Collection, All Occasion Bouquets, Sympathy & Funeral, Plants, Weddings and About. Use spare positions for seasonal categories. Wedding links come from the gallery, wedding pages and consultation setting. About includes contact, delivery and other pages. Check these destinations after renaming or hiding content.
+4. Select collection tiles, section headings and section order. Maintain cover images in **Categories**, individual arrangements in **Products**, featured items in **Front page products**, and store addresses and hours in **Locations & delivery**.
+5. Choose **Save draft**, then **Preview saved draft**. Check both locations, phone, search, seasonal links and wedding pages on a phone and desktop. A missing banner destination falls back to the catalog. Draft preview keeps checkout closed.
+
+The selected layout uses the shared product, cart, order and payment services. Test ordering on an isolated installation with test records and a configured sandbox before launch. Review delivery rules, taxes, notices and legacy redirects separately. Saving a draft leaves the previous publication in place.

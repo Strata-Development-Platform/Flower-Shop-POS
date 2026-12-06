@@ -247,6 +247,10 @@ def category_memberships(collections):
     return keys_for
 
 
+def search_words(row):
+    return " ".join(row.get(k, "") for k in ("title", "subtitle", "sku", "description"))
+
+
 def searchable(path, data):
     cards = []
     memberships = category_memberships(data["collections"])
@@ -255,7 +259,7 @@ def searchable(path, data):
         prices = [int(s["price"].replace(".", "")) for s in row["sizes"]]
         if row["price_cents"] is not None:
             prices.append(row["price_cents"])
-        words = " ".join(row.get(k, "") for k in ("title", "subtitle", "sku", "description"))
+        words = search_words(row)
         attrs = (f' data-words="{esc(words)}" data-groups="{esc(json.dumps(sorted(keys)))}"'
                  f' data-prices="{esc(json.dumps(prices))}" data-status="{esc(row["availability"])}"')
         cards.append(product_card(path, row, attrs))
@@ -495,6 +499,61 @@ def content(data, path, section, item, *, preview=False):
                                                + gallery(path, item))
 
 
+def bloom_settings(context):
+    """Only resolve destinations from visible storefront content, never raw editor URLs."""
+    shop, urls = context["shop"], context["urls"]
+    groups, pages = context["collections"], context["pages"]
+    def entry(label, url, children=()):
+        return dict(label=label, url=url, children=children)
+
+    targets = {key: entry(label, urls[key]) for key, label in (
+        ("catalog", "Shop flowers"), ("delivery", "Delivery areas"), ("contact", "Contact & hours"))}
+    info = [targets["contact"], targets["delivery"]]
+    if shop.get("about"):
+        info.insert(0, entry("Our story", urls["about"]))
+    weddings = []
+    if outside(shop.get("portfolio_url", "")):
+        weddings.append(entry("Wedding gallery", shop["portfolio_url"]))
+    if shop.get("consultations"):
+        weddings.append(entry("Request a consultation", urls["consultation"]))
+    for page in pages:
+        item = entry(page["title"], page["url"])
+        targets["page:" + page["slug"]] = item
+        (weddings if "wedding" in page["title"].lower() else info).append(item)
+    targets["about"] = entry("About", info[0]["url"], info)
+    if weddings:
+        targets["weddings"] = entry("Weddings", weddings[0]["url"], weddings)
+    for product in context["products"]:
+        targets["product:" + product["slug"]] = entry(product["title"], product["url"])
+    names = {}
+    for group in groups:
+        key = "group:" + group["category_key"]
+        names.setdefault(group["name"].casefold(), key)
+        targets[key] = entry(group["name"], group["url"], [
+            entry(child["name"], child["url"]) for child in groups
+            if child["parent_key"] == group["category_key"]])
+    defaults = [names.get(name) for name in (
+        "signature collection", "all occasion bouquets", "sympathy & funeral", "plants")]
+    defaults.extend(["weddings", "about", None, None])
+    menu = []
+    for n, default in enumerate(defaults, 1):
+        item = targets.get(shop.get(f"bloom_link_{n}") or default)
+        if item:
+            menu.append(dict(item, label=shop.get(f"bloom_label_{n}") or item["label"]))
+    sections = [shop.get(f"bloom_section_{n}") or key for n, key in enumerate(
+        ("intro", "collections", "selection", "story", "visit"), 1)]
+    roots = [group for group in groups if not group["parent_key"]]
+    by_key = {group["category_key"]: group for group in groups}
+    tiles = []
+    for index in range(4):
+        key = shop.get(f"bloom_tile_{index + 1}")
+        tile = by_key.get(key) if key else (roots[index] if index < len(roots) else None)
+        if tile and tile not in tiles:
+            tiles.append(tile)
+    return dict(menu=menu, tiles=tiles, sections=list(dict.fromkeys(sections)), info=info, weddings=weddings,
+                target=targets.get(shop.get("bloom_target"), targets["catalog"])["url"])
+
+
 def design_label(design):
     try:
         return storefront_themes.load(design).label
@@ -608,6 +667,16 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
                 hero = context["shop"]["photo_url"] or next(
                     (p["photo_url"] for p in context["featured_products"] if p["photo_url"]), "")
                 collection_covers(context["collections"], public_products, hero)
+            if design == "virginia-heritage" and shop.get("heritage_layout") == "bloom":
+                context["bloom"] = bloom_settings(context)
+                if section == "catalog":
+                    query = data.get("preview_query", "") if preview else ""
+                    summary = (f'<p>{len(public_products)} results for “{esc(query)}”. '
+                               f'{link(path, "/catalog/", "Clear search")}</p>' if query else "")
+                    body = (heading("Shop flowers") + summary + ("" if preview else catalog_filter(data))
+                            + '<details class="bloom-directory"><summary>Browse all collections</summary>'
+                            + collection_tree(path, data["collections"]) + '</details>' + searchable(path, data))
+                    context["content"] = storefront_themes.safe_fragment(body)
             # Checkout stays a core component; themes can style it and change its surrounding layout.
             if section != "checkout":
                 custom = theme.render(section, context)

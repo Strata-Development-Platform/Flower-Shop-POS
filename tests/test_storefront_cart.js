@@ -125,11 +125,13 @@ test("catalog combines SKU, parent collection, size price and availability, then
   const cards = ["available", "sold-out"].map(status => ({
     dataset:{words:"Garden roses KW-10", groups:'["parent","child"]', prices:"[5000,7500]", status},
   }));
-  vm.runInNewContext(source, {document:{
+  vm.runInNewContext(source, {URLSearchParams, window:{location:{search:"?q=No+match"}}, document:{
     querySelector:s => s === "[data-catalog-filter]" ? filter : null,
     querySelectorAll:s => s === ".product-grid .product-card" ? cards : [],
   }});
   assert.equal(filter.hidden, false);
+  assert.equal(controls["input[type=search]"].value, "No match");
+  assert.deepEqual(cards.map(c => c.hidden), [true, true]);
   controls["input[type=search]"].value = "kw-10 ROSES";
   controls.select.value = "parent";
   controls["[data-min]"].value = "75";

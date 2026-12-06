@@ -110,9 +110,18 @@
     filter.querySelector("button").onclick = () => {
       input.value = group.value = minimum.value = maximum.value = "";
       available.checked = false;
+      if (typeof window !== "undefined" && window.location && window.history) {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("q");
+        window.history.replaceState(null, "", url);
+      }
       update();
       input.focus();
     };
+    if (typeof window !== "undefined" && window.location) {
+      const query = new URLSearchParams(window.location.search).get("q");
+      if (query !== null) input.value = query;
+    }
     filter.hidden = false;
     filter.addEventListener("input", update);
     update();
@@ -130,7 +139,22 @@
   let pending = null, sending = false, finished = false;
   const dollars = cents => new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(cents / 100);
   const lineKey = item => item.product + ":" + item.size;
-  const save = () => sessionStorage.setItem(storageKey, JSON.stringify(cart));
+  const badge = document.querySelector("[data-bloom-count]");
+  function showCount(items) {
+    if (!badge) return;
+    const count = items.reduce((sum, item) => sum + (Number(item?.quantity) || 0), 0);
+    badge.hidden = !count;
+    badge.textContent = String(count);
+    badge.parentElement.setAttribute("aria-label", "Shopping cart, " + count + (count === 1 ? " item" : " items"));
+  }
+  showCount(cart);
+  if (badge) window.addEventListener("pageshow", event => {
+    if (event.persisted) window.location.reload();
+  });
+  const save = () => {
+    sessionStorage.setItem(storageKey, JSON.stringify(cart));
+    showCount(cart);
+  };
 
   for (const form of document.querySelectorAll("[data-storefront-add]")) {
     form.onsubmit = event => {
@@ -190,6 +214,7 @@
   function hasPayment(){try{return Boolean(payment?.getPending());}catch(_){return true;}}
   function completePayment(result){
     finished=true;pending=null;cart=[];
+    showCount([]);
     try{sessionStorage.removeItem(storageKey);}catch(_){}
     const confirmation=result.confirmation;
     status.textContent=confirmation && Number.isSafeInteger(confirmation.amount_cents) && typeof confirmation.order_number==="string"
@@ -264,6 +289,7 @@
         finished = true;
         pending = null;
         cart = [];
+        showCount(cart);
         try { sessionStorage.removeItem(storageKey); } catch { /* The shop already has the request. */ }
         status.textContent = `The shop received request ${result.reference}. They’ll contact you to confirm your order and arrange payment.`;
       } else {

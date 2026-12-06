@@ -1,3 +1,38 @@
+{% if bloom is defined %}
+{% macro menu() %}
+  {% for item in bloom.menu %}
+    {% if item.children %}
+    <details name="bloom-menu"><summary>{{ item.label }}</summary><div>
+      {% if item.url != item.children[0].url %}<a href="{{ item.url }}">All {{ item.label }}</a>{% endif %}
+      {% for child in item.children %}<a href="{{ child.url }}">{{ child.label }}</a>{% endfor %}
+      <a href="{{ urls.catalog }}">Shop all flowers</a>
+    </div></details>
+    {% else %}<a href="{{ item.url }}">{{ item.label }}</a>{% endif %}
+  {% endfor %}
+{% endmacro %}
+<a class="skip" href="#content">Skip to content</a>
+<header class="bloom-head palette-{{ shop.bloom_palette|default('') }}">
+  <a class="bloom-logo" href="{{ urls.home }}">{% if shop.logo_url %}<img src="{{ shop.logo_url }}" alt="{{ shop.name }}">{% else %}{{ shop.name }}{% endif %}</a>
+  <div class="bloom-tools">
+    <div class="places">{% for location in locations[:2] %}<a href="{{ location.url }}">{{ location.city or location.name }}</a>{% endfor %}</div>
+    {% if shop.phone %}<a class="bloom-phone" href="tel:{{ shop.phone|replace(' ','')|replace('(','')|replace(')','') }}">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2 2 5c1 8 9 16 17 17l3-3-5-5-3 2-6-6 2-3Z"/></svg>{{ shop.phone }}</a>{% endif %}
+
+    <form role="search" action="{{ urls.catalog }}" method="get"><input aria-label="Search flowers" type="search" maxlength="200" name="q" placeholder="Search">
+      <button aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="8"/><path d="m16 16 6 6"/></svg></button></form>
+    {% if preview %}<span aria-label="Cart unavailable in draft preview" title="Cart unavailable in draft preview">Cart (preview)</span>{% else %}
+    <a class="bloom-cart" href="{{ urls.checkout }}" aria-label="Shopping cart"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M1 3h5l4 19h17l3-14H8"/><circle cx="12" cy="27" r="1.8"/><circle cx="25" cy="27" r="1.8"/></svg><span data-bloom-count hidden></span></a>
+    {% endif %}
+  </div>
+  <nav class="bloom-wide" aria-label="Main navigation">{{ menu() }}</nav>
+  <details class="bloom-mobile"><summary>Menu</summary><nav aria-label="Mobile navigation">{{ menu() }}<a href="{{ urls.catalog }}">Shop all flowers</a><a href="{{ urls.contact }}">Contact &amp; hours</a><a href="{{ urls.delivery }}">Delivery areas</a></nav></details>
+</header>
+<main id="content">{{ content }}</main>
+<footer><div><strong>{{ shop.name }}</strong> {{ shop.phone }}</div>
+<nav aria-label="Shop information"><a href="{{ urls.catalog }}">Shop all flowers</a>
+{% for item in bloom.weddings + bloom.info %}<a href="{{ item.url }}">{{ item.label }}</a>{% endfor %}
+{{ footer_links }}</nav></footer>
+{% else %}
 <a class="skip" href="#content">Skip to content</a>
 <header class="masthead">
   <div class="mast">
@@ -32,3 +67,4 @@
   <div><strong>{{ shop.name }}</strong>{% if shop.phone %}{{ shop.phone }}{% endif %}</div>
   <nav aria-label="Shop information"><a href="{{ urls.contact }}">Locations &amp; hours</a><a href="{{ urls.delivery }}">Delivery areas</a>{{ footer_links }}</nav>
 </footer>
+{% endif %}
