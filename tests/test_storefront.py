@@ -108,6 +108,41 @@ class StorefrontTest(unittest.TestCase):
             with closing(self.main.get_db()) as db:
                 self.assertEqual(db.execute("SELECT price FROM catalog WHERE sku='VASE'").fetchone()[0], 65)
 
+    def test_pos_catalog_shares_hidden_product_details_and_size_options(self):
+        self.insert_products()
+        image = BytesIO()
+        Image.new("RGB", (12, 12), "pink").save(image, format="PNG")
+        photo = self.admin.post(self.base + "/photos", content=image.getvalue()).json()["photo"]
+        draft = {"collections":[{"id":"flowers", "name":"Flowers"}, {"id":"roses", "name":"Roses", "parent_id":"flowers"}],
+                 "products":[{"sku":"VASE", "fn_id":"public-internal-reference", "listed":False,
+                              "description":"Fresh flowers", "photo":photo, "category_ids":["flowers","roses"],
+                              "sizes":[{"name":"Deluxe", "price":"75.00"}]}]}
+        self.api("PUT", body={"revision":0, "draft":draft})
+        result = self.admin.get('/api/catalog?page=1&q=VASE').json()['rows'][0]
+        self.assertEqual(result['sku'], 'VASE')
+        self.assertEqual(result['details']['description'], 'Fresh flowers')
+        self.assertEqual(result['details']['photo'], photo)
+        self.assertEqual(result['details']['sizes'], [{'name':'Deluxe', 'price':'75.00'}])
+        self.assertEqual(result['details']['categories'], ['Flowers', 'Roses'])
+        self.assertFalse(result['details']['listed'])
+        self.assertEqual(self.admin.get('/api/catalog?q=VASE').json()[0]['details'], result['details'])
+        self.assertNotIn('details', self.admin.get('/api/catalog?page=1&q=PRIVATE').json()['rows'][0])
+        update = self.admin.put(f"/api/catalog/products/{result['id']}", json={
+            'sku':'VASE-NEW', 'name':'Garden vase', 'price':'55.25', 'original_sku':'VASE',
+            'original_fn_id':'public-internal-reference'})
+        self.assertEqual(update.status_code, 200, update.text)
+        renamed = self.admin.get('/api/catalog?page=1&q=VASE-NEW').json()['rows'][0]
+        self.assertEqual(renamed['details'], result['details'])
+        self.assertEqual(self.api('GET').json()['draft']['products'][0]['sku'], 'VASE-NEW')
+
+    def test_pos_catalog_preserves_legacy_category_names(self):
+        self.insert_products()
+        draft = {"products":[{"sku":"VASE", "fn_id":"public-internal-reference", "listed":False,
+                              "collection":"Roses", "additional_collections":"Flowers\nSympathy"}]}
+        self.api("PUT", body={"revision":0, "draft":draft})
+        details = self.admin.get('/api/catalog?page=1&q=VASE').json()['rows'][0]['details']
+        self.assertEqual(details['categories'], ['Roses', 'Flowers', 'Sympathy'])
+
     def test_public_stock_tracks_live_holds_and_releases(self):
         from app import inventory_reservations
         self.insert_products()
@@ -677,4 +712,5 @@ class StorefrontTest(unittest.TestCase):
             self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,409)
             self.api("POST", "/requests/"+payload["request_key"], {"action":"close"})
             self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,200)
+
 

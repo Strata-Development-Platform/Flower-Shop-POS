@@ -113,7 +113,7 @@ async function openQuickTicketEntry() {
     items.append(row);
     row.querySelector('[data-item-discount]').disabled=!context.can_discount;
     const name=row.querySelector('[data-item-name]');
-    suggestions(name,row.querySelector('.qt-suggestions'),async term=>(await api('/api/catalog?page=1&q='+encodeURIComponent(term))).rows.map(p=>({record:p,label:p.name+' · '+(p.price==null?'Enter price':money(p.price))})),p=>{
+    suggestions(name,row.querySelector('.qt-suggestions'),async term=>(await api('/api/catalog?page=1&q='+encodeURIComponent(term))).rows.flatMap(p=>[p,...(p.details?.sizes||[]).map(size=>({...p,name:p.name+' · '+size.name,price:size.price}))].map(choice=>({record:choice,label:choice.name+' · '+(choice.price==null?'Enter price':money(choice.price))}))),p=>{
       name.value=p.name||p.sku;row.querySelector('[data-item-price]').value=p.price??'';row.product={sku:p.sku||'',product_id:p.fn_id??null,category:p.category||''};ensureNext(row);
     });
     name.addEventListener('input',()=>{row.product={};});
@@ -201,4 +201,5 @@ async function openQuickTicketEntry() {
   }catch(error){say(error.message,true);}
 }
 document.getElementById('quick-ticket-entry')?.addEventListener('click',()=>void openQuickTicketEntry());
+
 

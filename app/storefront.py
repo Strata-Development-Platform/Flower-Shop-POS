@@ -393,6 +393,35 @@ def state(db, pos):
     return 0, normalize(db, {"shop": {"name": pos.read_settings(db).get("shop_name") or ""}}), None, None
 
 
+def add_catalog_details(db, products):
+    """Attach the existing product details to POS records without making a second copy."""
+    row = db.execute("SELECT draft FROM storefront WHERE id=1").fetchone()
+    if not row:
+        return products
+    draft = json.loads(row["draft"])
+    details = {}
+    for item in draft.get("products", []):
+        key = (item.get("sku") or "", item.get("fn_id") or "")
+        if key in details:
+            details[key] = None  # Never associate ambiguous records.
+        else:
+            details[key] = item
+    categories = {item.get("id"): item.get("name", "") for item in draft.get("collections", [])}
+    for product in products:
+        item = details.get((product.get("sku") or "", product.get("fn_id") or ""))
+        if item is None:
+            continue
+        product["details"] = {key: item.get(key) for key in
+            ("title", "description", "photo", "photo_alt", "sizes", "category_ids", "listed", "featured")}
+        if "category_ids" in item:
+            names = [categories[key] for key in item["category_ids"] if key in categories]
+        else:
+            names = [item.get("collection") or product.get("category") or "",
+                     *item.get("additional_collections", "").splitlines()]
+        product["details"]["categories"] = list(dict.fromkeys(name for name in names if name))
+    return products
+
+
 def catalog_labels(db, draft):
     labels = []
     for item in draft["products"]:
@@ -838,6 +867,7 @@ async def public_page(pos, path):
         return await run_in_threadpool(file_response, pos, path)
     except ValueError:
         return Response("The website is temporarily unavailable.", 503, media_type="text/plain")
+
 
 
 
