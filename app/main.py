@@ -1158,7 +1158,8 @@ def catalog_page(params):
     sort = " ORDER BY name COLLATE NOCASE, sku, rowid"
     with closing(get_db()) as con:
         if "page" not in params:
-            return [dict(r) for r in con.execute(f"SELECT {CATALOG_FIELDS} FROM catalog{where}{sort} LIMIT 100", args)]
+            products = [dict(r) for r in con.execute(f"SELECT {CATALOG_FIELDS} FROM catalog{where}{sort} LIMIT 100", args)]
+            return storefront.add_catalog_details(con, products)
         try:
             page = max(1, int(params["page"]))
         except ValueError:
@@ -1170,6 +1171,7 @@ def catalog_page(params):
         rows = [dict(r) for r in con.execute(
             f"SELECT rowid AS id,{CATALOG_FIELDS} FROM catalog{where}{sort} LIMIT ? OFFSET ?",
             (*args, size, (page - 1) * size))]
+        storefront.add_catalog_details(con, rows)
     return {"rows": rows, "total": total, "page": page, "pageSize": size}
 
 
@@ -6829,5 +6831,6 @@ async def browser_protections(request: Request, call_next):
 
 late_fees.install(sys.modules[__name__])
 storefront.install_public(sys.modules[__name__])
+
 
 
