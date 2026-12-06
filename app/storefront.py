@@ -413,7 +413,12 @@ def add_catalog_details(db, products):
             continue
         product["details"] = {key: item.get(key) for key in
             ("title", "description", "photo", "photo_alt", "sizes", "category_ids", "listed", "featured")}
-        product["details"]["categories"] = [categories[key] for key in item.get("category_ids", []) if key in categories]
+        if "category_ids" in item:
+            names = [categories[key] for key in item["category_ids"] if key in categories]
+        else:
+            names = [item.get("collection") or product.get("category") or "",
+                     *item.get("additional_collections", "").splitlines()]
+        product["details"]["categories"] = list(dict.fromkeys(name for name in names if name))
     return products
 
 
