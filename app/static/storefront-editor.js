@@ -80,12 +80,12 @@ function mergeWebsiteAreas(text, areas, redirects) {
   return {additions,links};
 }
 
-async function bindStorefrontSettings(panel) {
+async function bindStorefrontSettings(panel, focusProduct = null) {
   const endpoint = "/api/admin/storefront";
   const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products"], ["categories", "Categories"],
     ["addons", "Website add-ons"], ["frontpage", "Front page products"],
     ["content", "Pages & policies"], ["inbox", "Inquiries"], ["orders", "Website orders"], ["publishing", "Publish"]];
-  let current = "shop", model, draft, dirty = false, busy = false;
+  let current = focusProduct ? "catalog" : "shop", model, draft, dirty = false, busy = false;
   let search = "", catalogPage = 1, lookupVersion = 0;
   let orderStatus = "new", orderVersion = 0;
   const titles = {
@@ -95,8 +95,8 @@ async function bindStorefrontSettings(panel) {
   const help = "Save a draft to update the preview. Publish when you are ready to update the live website.";
   panel.innerHTML = `
     <section class="website-editor">
-      <div class="bar"><h3>Website</h3><span class="sub" data-live-label></span></div>
-      <div class="bar" aria-label="Website settings">${tabs.map(([key,label]) =>
+      <div class="bar"><h3>${focusProduct ? "Product details" : "Website"}</h3><span class="sub" data-live-label></span></div>
+      <div class="bar" aria-label="Website settings" ${focusProduct ? "hidden" : ""}>${tabs.map(([key,label]) =>
         `<button type="button" class="secondary" data-website-tab="${key}">${label}</button>`).join("")}</div>
       <div data-website-fields></div>
       <div class="bar">
@@ -365,12 +365,26 @@ async function bindStorefrontSettings(panel) {
       ${rowList("products", "products", () => '<div data-product-fields></div>', "Search your catalog to add the products you want to show online.")}`;
   }
 
+  function showFocusedProduct() {
+    const i = model.catalog.findIndex(item => item?.id === focusProduct.id);
+    if (i < 0) return '<p>This product is no longer linked. Reload the catalog.</p>';
+    const root = `products.${i}`, row = draft.products[i];
+    return `<p class="sub">Manage the POS product and its website details together. Website details are saved as a draft until published.</p>
+      <datalist id="website-collection-names">${draft.collections.map(c => `<option value="${esc(c.name)}"></option>`).join("")}</datalist>
+      <datalist id="website-addon-groups">${(draft.addon_groups || []).map(g => `<option value="${esc(g.name)}"></option>`).join("")}</datalist>
+      <details class="website-item website-product-item" open data-website-item="${root}">
+      <summary>${productCard(row, model.catalog[i])}</summary><div data-product-fields></div></details>`;
+  }
+
   function productFields(root, row, i) {
     const item = model.catalog[i];
     const shared = item?.id ? `<details><summary>POS name, price and inventory</summary>
       <p class="sub">These changes apply immediately to the POS and the published website. Save website draft changes first.</p>
       <label>Product name <input data-pos-name value="${esc(item.name || "")}"></label>
+      <label>SKU <input data-pos-sku value="${esc(item.sku || "")}"></label>
+      <label>POS category <input data-pos-category value="${esc(item.category || "")}"></label>
       <label>Price <input data-pos-price type="number" min="0" step="0.01" value="${esc(item.raw_price ?? "")}"></label>
+      <label>Cost <input data-pos-cost type="number" min="0" step="0.01" value="${esc(item.cost ?? "")}"></label>
       <label>Stock status <select data-pos-status>${[["untracked","Untracked"],["in-stock","In stock"],["out-of-stock","Out of stock"]].map(([value,label]) =>
         `<option value="${value}"${value === item.stock_status ? " selected" : ""}>${label}</option>`).join("")}</select></label>
       <label>On hand (-1 for unlimited) <input data-pos-quantity type="number" min="-1" step="1" value="${esc(item.stock_quantity ?? -1)}"></label>
@@ -583,7 +597,7 @@ async function bindStorefrontSettings(panel) {
   function draw(focusPath) {
     const openRows = new Set([...fields.querySelectorAll("[data-website-item][open]")].map(el => el.dataset.websiteItem));
     panel.querySelectorAll("[data-website-tab]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.websiteTab === current)));
-    fields.innerHTML = ({shop:showShop, delivery:showDelivery, catalog:showCatalog, categories:showCategories, addons:showAddons, frontpage:showFrontPage, content:showPages,
+    fields.innerHTML = focusProduct ? showFocusedProduct() : ({shop:showShop, delivery:showDelivery, catalog:showCatalog, categories:showCategories, addons:showAddons, frontpage:showFrontPage, content:showPages,
       inbox:showInbox, orders:showOrders, publishing:showPublish})[current]();
     for (const item of fields.querySelectorAll("[data-website-item]")) {
       if (openRows.has(item.dataset.websiteItem) || item.dataset.websiteItem === focusPath ||
@@ -800,7 +814,10 @@ async function bindStorefrontSettings(panel) {
         cost:item.cost, category:item.category, stock_status:item.stock_status, stock_quantity:item.stock_quantity};
       const body = {...expected, original_sku:item.sku, original_fn_id:item.fn_id, expected_product:expected,
         name:container.querySelector("[data-pos-name]").value,
+        sku:container.querySelector("[data-pos-sku]").value,
+        category:container.querySelector("[data-pos-category]").value,
         price:container.querySelector("[data-pos-price]").value,
+        cost:container.querySelector("[data-pos-cost]").value,
         stock_status:container.querySelector("[data-pos-status]").value,
         stock_quantity:container.querySelector("[data-pos-quantity]").value};
       busy = true; fields.inert = true; updateActions();
@@ -898,12 +915,23 @@ async function bindStorefrontSettings(panel) {
     model = await jget(endpoint);
     draft = model.draft;
     prepareCategoryIds();
+    if (focusProduct && !model.catalog.some(item => item?.id === focusProduct.id)) {
+      if (draft.products.some(row => row.sku === focusProduct.sku || (focusProduct.fn_id && row.fn_id === focusProduct.fn_id)))
+        throw new Error("This product has an ambiguous website link. Resolve it in website settings before editing.");
+      draft.products.push({sku:focusProduct.sku || "", fn_id:focusProduct.fn_id || "", listed:false,
+        featured:false, availability:"call", sizes:[]});
+      model.catalog.push({...focusProduct, raw_price:focusProduct.price,
+        price:focusProduct.price == null ? null : Math.round(Number(focusProduct.price) * 100)});
+      changed();
+    }
     draw();
-    status.textContent = help;
+    status.textContent = dirty ? "Save this hidden product draft to start managing its website details." : help;
   } catch (error) {
     status.textContent = error.message;
   }
   updateActions();
+  return {hasUnsaved: () => dirty, isBusy: () => busy};
 }
+
 
 
