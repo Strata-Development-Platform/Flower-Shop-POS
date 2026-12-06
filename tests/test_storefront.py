@@ -61,6 +61,38 @@ class StorefrontTest(unittest.TestCase):
             draft["pages"][0]["gallery"][0]["photo"] = "../private.jpg"
             self.api("PUT", body={"revision":4,"draft":draft}, status=400)
 
+    def test_full_catalog_retains_product_galleries_and_only_serves_listed_photos(self):
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1", "POS_STOREFRONT_DESIGN": "virginia-heritage"}):
+            with closing(self.main.get_rw()) as db, db:
+                db.executemany("INSERT INTO catalog(fn_id,sku,name,price,disabled) VALUES(?,?,?,10,?)",
+                               [(str(i), f"S{i}", f"Rose {i}", int(i >= 494)) for i in range(2200)])
+            photos = []
+            for color in ("red", "pink", "blue", "white"):
+                image = BytesIO()
+                Image.new("RGB", (12, 12), color).save(image, format="PNG")
+                photos.append(self.admin.post(self.base + "/photos", content=image.getvalue()).json()["photo"])
+            draft = {"shop": {"name": "Shop", "phone": "123", "website_url": "https://example.test"},
+                     "products": [{"sku": f"S{i}", "fn_id": str(i), "listed": i < 494} for i in range(2200)]}
+            draft["products"][0].update(photo=photos[0], gallery=[
+                {"photo": photos[1], "caption": "<side>", "photo_alt": "Pink & red"},
+                {"photo": photos[2]}])
+            draft["products"][-1]["gallery"] = [{"photo": photos[3]}]
+            saved = self.api("PUT", body={"revision": 0, "draft": draft}).json()["draft"]["products"]
+            self.assertEqual(len(saved), 2200)
+            self.assertEqual(saved[-1]["gallery"][0]["photo"], photos[3])
+            preview = self.api("GET", "/preview/products/rose-0/").text
+            self.assertIn("&lt;side&gt;", preview)
+            self.assertIn('alt="Pink &amp; red"', preview)
+            self.assertLess(preview.index(photos[1]), preview.index(photos[2]))
+            self.assertEqual(self.guest.get("/assets/" + photos[1]).status_code, 404)
+            self.api("POST", "/publish", {"revision": 1})
+            self.api("POST", "/activation", {"revision": 2, "enabled": True})
+            self.assertIn(photos[2], self.guest.get("/products/rose-0/").text)
+            self.assertEqual(self.guest.get("/assets/" + photos[1]).status_code, 200)
+            self.assertEqual(self.guest.get("/assets/" + photos[3]).status_code, 404)
+            draft["products"][0]["gallery"][0]["photo"] = "../private.jpg"
+            self.api("PUT", body={"revision": 3, "draft": draft}, status=400)
+
     def insert_products(self):
         with closing(self.main.get_rw()) as db, db:
             db.executemany("INSERT INTO catalog(fn_id,sku,name,price,cost,category) VALUES(?,?,?,?,?,?)", [

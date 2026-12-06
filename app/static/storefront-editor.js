@@ -251,10 +251,12 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   }
 
   function galleryEditor(root) {
-    return `<h5>Photo gallery</h5><label>Add several photos in order
+    const product = root.startsWith("products.");
+    return `<h5>${product ? "Additional product photos" : "Photo gallery"}</h5><label>Add several photos in order
       <input type="file" multiple accept="image/jpeg,image/png,image/webp" data-gallery-upload="${root}"></label>` +
-      rowList(root + ".gallery", "gallery", key => photoFields(key) + field(key + ".caption", "Caption or staff name"),
-        "Add wedding photos or staff portraits. Visitors can open each full image.");
+      rowList(root + ".gallery", "gallery", key => photoFields(key) + field(key + ".caption", product ? "Caption" : "Caption or staff name"),
+        product ? "These photos appear below the product details. The main photo stays on the catalog card."
+                : "Add wedding photos or staff portraits. Visitors can open each full image.");
   }
 
   async function uploadGallery(input) {
@@ -407,6 +409,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       ${field(`${root}.featured_position`, "Homepage position (optional; lower numbers first)")}
       ${addonChoices(root, row, i)}
       ${photoFields(root)}
+      ${galleryEditor(root)}
       <details><summary>Sizes and prices</summary>${rowList(`${root}.sizes`, "sizes")}</details>${searchPreview(root, "product details")}`;
   }
 
