@@ -4167,6 +4167,7 @@ async function renderCatalog() {
   $("#view").innerHTML = `${pageHeading("Catalog", "", canManage ? actionButton("Add product", 'id="cat-add"', "primary") : "")}
     <section class="panel catalog-workspace" aria-labelledby="catalog-results-title">
       <form class="bar catalog-search" id="catalog-search">
+        <label for="cat-bucket">Products</label><select id="cat-bucket"><option value="active">Active products</option><option value="disabled">Disabled products</option></select>
         <label for="catsearch">Find a product</label>
         <input id="catsearch" type="search" maxlength="200" placeholder="Name, SKU or category">
         <label for="cat-filter">Category</label>
@@ -4178,11 +4179,13 @@ async function renderCatalog() {
         <p id="catalog-result-count" class="sub" role="status"></p></div>
       ${canManage ? `<div class="bar catalog-selection">
         <span id="cat-selection" class="sub" role="status">0 selected</span>
+        <button type="button" id="cat-status" class="secondary" disabled>Disable selected</button>
         <button type="button" id="cat-delete" class="secondary" disabled>Review selected for deletion</button>
         <button type="button" id="cat-clear" class="text-button" disabled>Clear selection</button>
       </div>` : ""}
       <div id="cat-body"></div>
     </section>
+    <dialog id="cat-photo-view" class="catalog-photo-view" aria-label="Product photo"><button type="button" id="cat-photo-close" class="secondary">Close</button><img alt=""></dialog>
     ${canManage ? `<dialog id="cat-product-details" aria-label="Manage product">
       <div class="bar"><button type="button" id="cat-product-details-close" class="secondary">Close product</button></div>
       <div id="cat-product-details-content"></div>
@@ -4222,7 +4225,7 @@ async function renderCatalog() {
         <div class="bar"><button type="button" id="cat-delete-confirm" class="secondary"></button>
           <button type="button" id="cat-delete-cancel" class="secondary">Cancel</button></div>
       </dialog>` : ""}`;
-  const search = $("#catsearch"), filter = $("#cat-filter"), target = $("#cat-body");
+  const search = $("#catsearch"), filter = $("#cat-filter"), bucket = $("#cat-bucket"), target = $("#cat-body");
   const heading = $("#catalog-results-title"), count = $("#catalog-result-count"), clearFilters = $("#cat-clear-filters");
   const selected = new Map();
   let page = 1, requestId = 0, categoryRevision = 0, searchTimer;
@@ -4246,6 +4249,8 @@ async function renderCatalog() {
       ? `${formatCount(selected.size)} selected${rows ? ` · ${formatCount(visible)} on this page · ${formatCount(selected.size - visible)} off this page` : ""}`
       : "0 selected";
     $("#cat-delete").disabled = !selected.size || !rows;
+    $("#cat-status").disabled = !selected.size || !rows;
+    $("#cat-status").textContent = bucket.value === "disabled" ? "Enable selected" : "Disable selected";
     $("#cat-clear").disabled = !selected.size;
     const all = target.querySelector("#cat-page-select");
     if (all) {
@@ -4268,7 +4273,7 @@ async function renderCatalog() {
     const id = ++requestId;
     startLoad();
     try {
-      const result = await jget("/api/catalog?" + new URLSearchParams({q: search.value.trim(), category: filter.value, page: next}));
+      const result = await jget("/api/catalog?" + new URLSearchParams({q: search.value.trim(), category: filter.value, bucket:bucket.value, page: next}));
       if (id !== requestId || !target.isConnected) return;
       page = result.page;
       rows = result.rows;
@@ -4284,7 +4289,7 @@ async function renderCatalog() {
         ${rows.map(product => {
           const name = esc(product.name || product.sku || "product");
           return `<tr>${canManage ? `<td><input type="checkbox" data-cat-select="${product.id}" aria-label="Select ${name}"></td>` : ""}
-            <td>${name}${product.details ? `<div class="sub">${product.details.listed ? "Shown on website" : "Hidden from website"}${product.details.sizes?.length ? ` · ${product.details.sizes.length} size options` : ""}${product.details.categories?.length ? ` · ${esc(product.details.categories.join(", "))}` : ""}</div>${canManage && product.details.photo ? `<img class="website-thumb" src="/api/admin/storefront/photos/${encodeURIComponent(product.details.photo)}" alt="">` : ""}${product.details.description ? `<div class="sub">${esc(product.details.description)}</div>` : ""}` : ""}</td><td>${esc(product.sku || "—")}</td><td>${esc(product.category || "—")}</td>
+            <td>${name}${product.details ? `<div class="sub">${product.details.listed ? "Shown on website" : "Hidden from website"}${product.details.sizes?.length ? ` · ${product.details.sizes.length} size options` : ""}${product.details.categories?.length ? ` · ${esc(product.details.categories.join(", "))}` : ""}</div>${canManage && product.details.photo ? `<button type="button" class="catalog-photo-button" data-cat-photo="${encodeURIComponent(product.details.photo)}" aria-label="View photo of ${name}"><img class="catalog-photo-thumb" src="/api/admin/storefront/photos/${encodeURIComponent(product.details.photo)}" alt=""></button>` : ""}${product.details.description ? `<div class="sub">${esc(product.details.description)}</div>` : ""}` : ""}</td><td>${esc(product.sku || "—")}</td><td>${esc(product.category || "—")}</td>
             <td class="num">${money(product.price) || "—"}</td><td>${esc(({"in-stock":"In stock", "out-of-stock":"Out of stock"})[product.stock_status] || "Not tracked")}${product.stock_quantity == null || product.stock_quantity === -1 ? " · Unlimited" : ` · ${esc(product.stock_quantity)} on hand`}</td>
             ${canManage ? `<td class="num">${money(product.cost) || "—"}</td><td><div class="catalog-row-actions">
               <button type="button" class="secondary" data-cat-manage="${product.id}" aria-label="Manage ${name}">Manage</button>
@@ -4292,6 +4297,12 @@ async function renderCatalog() {
               <button type="button" class="text-button" data-cat-delete="${product.id}" aria-label="Delete ${name}">Delete</button></div></td>` : ""}</tr>`;
         }).join("")}</tbody></table></div>${financePager(result)}` : '<p class="empty-state">No products match these filters.</p>';
       bindFinance(target, {changePage: nextPage => refresh(nextPage, {page: true})});
+      for (const button of target.querySelectorAll("[data-cat-photo]")) button.onclick = () => {
+        const dialog = $("#cat-photo-view"), image = dialog.querySelector("img");
+        image.src = "/api/admin/storefront/photos/" + button.dataset.catPhoto;
+        image.alt = button.getAttribute("aria-label").replace(/^View photo of /, "");
+        dialog.showModal();
+      };
       if (canManage) {
         const byId = new Map(rows.map(product => [product.id, product]));
         const select = (product, checked) => checked ? selected.set(product.id, product) : selected.delete(product.id);
@@ -4416,6 +4427,18 @@ async function renderCatalog() {
     $("#cat-add").onclick = event => edit(null, event.currentTarget);
     $("#cat-cancel").onclick = () => $("#cat-editor").close();
     $("#cat-delete").onclick = () => reviewDelete([...selected.values()]);
+    $("#cat-status").onclick = async () => {
+      if (!rows || !selected.size) return;
+      const disabled = bucket.value !== "disabled", products = [...selected.values()];
+      const action = disabled ? "Disable" : "Enable";
+      if (!confirm(`${action} ${products.length} selected product(s)?${disabled ? " Disabled products are removed from catalog searches and cannot be ordered on the website." : ""}`)) return;
+      const button = $("#cat-status"); button.disabled = true;
+      try {
+        const result = await jpost("/api/catalog/status", {disabled, products:products.map(({id,sku,fn_id}) => ({id,sku,fn_id}))});
+        selected.clear(); toast(`${result.updated} product(s) ${disabled ? "disabled" : "enabled"}`);
+        await refreshAfterChange({focus:heading});
+      } catch (error) { toast(error.message, false); updateSelection(); }
+    };
     $("#cat-clear").onclick = () => { selected.clear(); updateSelection(); heading.focus(); };
   }
   $("#catalog-search").onsubmit = event => { event.preventDefault(); refresh(); };
@@ -4426,6 +4449,8 @@ async function renderCatalog() {
     searchTimer = setTimeout(() => { if (target.isConnected) refresh(); }, 250);
   };
   filter.onchange = () => refresh();
+  bucket.onchange = () => { selected.clear(); refresh(); };
+  $("#cat-photo-close").onclick = () => $("#cat-photo-view").close();
   clearFilters.onclick = () => {
     search.value = filter.value = "";
     search.focus();
@@ -7045,4 +7070,5 @@ function syncDeliveryFeeOverride() {
   status.hidden = reset.hidden = !deliveryFeeOverride;
   status.textContent = deliveryFeeOverride ? "Manual delivery fee" + (deliveryRoute?.charge != null ? " · Calculated fee " + money(deliveryRoute.charge) : "") : "";
 }
+
 

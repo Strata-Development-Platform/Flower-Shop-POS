@@ -135,6 +135,29 @@ class StorefrontTest(unittest.TestCase):
         self.assertEqual(renamed['details'], result['details'])
         self.assertEqual(self.api('GET').json()['draft']['products'][0]['sku'], 'VASE-NEW')
 
+    def test_disabled_product_bucket_preserves_details_and_disables_storefront(self):
+        self.insert_products()
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC":"1"}):
+            self.api("PUT", body={"revision":0,"draft":{"shop":{"name":"Shop","phone":"8045550101","website_url":"https://shop.example.test"},
+                "products":[{"sku":"VASE","fn_id":"public-internal-reference","description":"Fresh flowers","availability":"available"}]}})
+            self.api("POST", "/publish", {"revision":1})
+            self.api("POST", "/activation", {"revision":2,"enabled":True})
+            item = self.admin.get('/api/catalog?page=1&q=VASE').json()['rows'][0]
+            identity = {key:item[key] for key in ('id','sku','fn_id')}
+            self.assertEqual(self.admin.post('/api/catalog/status',json={'products':[identity], 'disabled':True}).status_code,200)
+            self.assertEqual(self.admin.get('/api/catalog?page=1&q=VASE').json()['total'],0)
+            archived = self.admin.get('/api/catalog?page=1&q=VASE&bucket=disabled').json()['rows'][0]
+            self.assertEqual(archived['details']['description'], 'Fresh flowers')
+            self.assertEqual(self.guest.get('/storefront.json').json()['products'][0]['availability'], 'sold-out')
+            changed = self.admin.put(f"/api/catalog/products/{item['id']}",json={'sku':'VASE','name':'Garden vase',
+                'price':'60','original_sku':'VASE','original_fn_id':'public-internal-reference'})
+            self.assertEqual(changed.status_code,200,changed.text)
+            self.assertEqual(self.guest.get('/storefront.json').json()['products'][0]['availability'], 'sold-out')
+            self.assertEqual(self.admin.post('/api/catalog/status',json={'products':[identity], 'disabled':False}).status_code,200)
+            self.assertEqual(self.admin.get('/api/catalog?page=1&q=VASE').json()['total'],1)
+            self.assertEqual(self.guest.get('/storefront.json').json()['products'][0]['availability'], 'available')
+            self.assertEqual(self.admin.post('/api/catalog/status',json={'products':[identity], 'disabled':False}).status_code,409)
+
     def test_pos_catalog_preserves_legacy_category_names(self):
         self.insert_products()
         draft = {"products":[{"sku":"VASE", "fn_id":"public-internal-reference", "listed":False,
@@ -712,5 +735,6 @@ class StorefrontTest(unittest.TestCase):
             self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,409)
             self.api("POST", "/requests/"+payload["request_key"], {"action":"close"})
             self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,200)
+
 
 

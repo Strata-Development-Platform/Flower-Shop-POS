@@ -128,12 +128,12 @@ def rows(source, key, limit):
 def catalog_product(db, source):
     fn_id, sku = (clean_text(source, field, 240) for field in ("fn_id", "sku"))
     if fn_id:
-        result = db.execute("SELECT rowid AS id,fn_id,sku,name,price,cost,category,stock_status,stock_quantity FROM catalog WHERE fn_id=? LIMIT 2", (fn_id,)).fetchall()
+        result = db.execute("SELECT rowid AS id,fn_id,sku,name,price,cost,category,stock_status,stock_quantity,disabled FROM catalog WHERE fn_id=? LIMIT 2", (fn_id,)).fetchall()
         if len(result) == 1:
             return result[0]
     if not sku:
         return None
-    return db.execute("""SELECT rowid AS id,fn_id,sku,name,price,cost,category,stock_status,stock_quantity FROM catalog
+    return db.execute("""SELECT rowid AS id,fn_id,sku,name,price,cost,category,stock_status,stock_quantity,disabled FROM catalog
         WHERE sku=? AND coalesce(fn_id,'')=?""", (sku, fn_id)).fetchone()
 
 
@@ -472,7 +472,7 @@ def snapshot(db, draft, *, publish=False):
         if cents is None or not 0 <= cents <= 100_000_000:
             cents = None
         public = {key: value for key, value in item.items() if key not in {"fn_id", "sku", "listed"}}
-        if (row["stock_status"] == "out-of-stock" or row["stock_quantity"] == 0) and public["availability"] != "sold-out":
+        if (row["disabled"] or row["stock_status"] == "out-of-stock" or row["stock_quantity"] == 0) and public["availability"] != "sold-out":
             public["catalog_previous_availability"] = public["availability"]
             public["availability"] = "sold-out"
         if 'category_ids' not in item and not item['collection'] and row['category']:
@@ -689,8 +689,8 @@ def photo_response(db, name):
 
 def apply_live_inventory(db, data):
     """Reflect current catalog stock and active holds without changing published content."""
-    stock = {row[0].casefold(): (row[1], row[2]) for row in db.execute(
-        "SELECT sku,stock_status,stock_quantity FROM catalog WHERE sku IS NOT NULL")}
+    stock = {row[0].casefold(): (row[1], row[2], row[3]) for row in db.execute(
+        "SELECT sku,stock_status,stock_quantity,disabled FROM catalog WHERE sku IS NOT NULL")}
     held = {row[0].casefold(): row[1] for row in db.execute("""
         SELECT l.sku, sum(l.quantity) FROM inventory_reservation_lines l
         JOIN inventory_reservations r ON r.request_key=l.request_key
@@ -701,7 +701,7 @@ def apply_live_inventory(db, data):
             continue
         key = sku.casefold()
         current = stock.get(key)
-        if not current or current[0] == "out-of-stock" or (
+        if not current or current[2] or current[0] == "out-of-stock" or (
             current[1] not in (None, -1) and current[1] - held.get(key, 0) <= 0
         ):
             product["availability"] = "sold-out"
@@ -867,6 +867,7 @@ async def public_page(pos, path):
         return await run_in_threadpool(file_response, pos, path)
     except ValueError:
         return Response("The website is temporarily unavailable.", 503, media_type="text/plain")
+
 
 
 

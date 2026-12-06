@@ -674,3 +674,9 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .website-editor [data-website-tab][aria-pressed=true] { text-decoration: underline; text-underline-offset: .25em; }
 .website-editor .website-order{border-top:1px solid var(--line, #aeb3aa);margin-top:1rem;padding-top:.7rem}
 .website-editor .website-order h5{margin:.25rem 0}
+
+.catalog-photo-button { display: block; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+.catalog-photo-thumb { display: block; width: 72px; height: 72px; object-fit: cover; border-radius: 6px; }
+.catalog-photo-view { max-width: min(94vw, 1100px); max-height: 94vh; padding: 1rem; text-align: center; }
+.catalog-photo-view::backdrop { background: rgba(0, 0, 0, .75); }
+.catalog-photo-view img { display: block; max-width: min(90vw, 1050px); max-height: 80vh; width: auto; height: auto; object-fit: contain; margin: .75rem auto 0; }
