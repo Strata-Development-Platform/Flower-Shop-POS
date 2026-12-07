@@ -1,0 +1,234 @@
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import patch
+import test_locations
+from app import dispatch
+
+
+class DispatchTest(unittest.TestCase):
+    day = "2026-12-07"
+    api = "/api/dispatch/routes"
+    phone = "/delivery-log/api"
+
+    def setUp(self):
+        f = test_locations.LocationTest("runTest")
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        self.f = f
+        self.owner = f.owner
+        self.pos = f.main
+        self.post = f.post
+        self.get = f.get
+        with self.pos.get_rw() as db:
+            for eid, address in [
+                (2, "10 Rose Street, Orangeburg SC 29115"),
+                (3, "10 Rose Street, Orangeburg SC 29115"),
+                (4, "21 Pine St, Cope SC 29038"),
+            ]:
+                db.execute(
+                    """INSERT INTO orders(entity_id,increment_id,detail_status,delivery_date,shipping_addr_raw,order_type)
+                    VALUES(?,?,'Ready for Delivery',?,?,'Phone / Delivery')""",
+                    (eid, str(500 + eid), self.day, address),
+                )
+        self.a, self.aid = self.driver("Alice", 1)
+        self.b, self.bid = self.driver("Brenda", 1)
+
+    def driver(self, name, loc):
+        _, uid, _ = self.f.add_staff(name, [(loc, "driver")])
+        code = name + "Code123"
+        self.assertEqual(
+            self.owner.put("/api/admin/delivery-log/codes/" + str(uid), json={"code": code}).status_code,
+            200,
+        )
+        client = self.f.client()
+        self.post(client, self.phone + "/session", {"code": code})
+        return client, uid
+
+    def board(self):
+        return self.get(self.owner, self.api + "?date=" + self.day)
+
+    def change(self, action, status=200, **kw):
+        return self.post(
+            self.owner,
+            self.api,
+            dict(day=self.day, revision=self.board()["revision"], action=action, **kw),
+            status,
+        )
+
+    def stops(self, client):
+        return self.get(client, self.phone + "/stops?date=" + self.day)
+
+    def create(self):
+        self.change("save", plans=[dict(name="Town", ids=[3, 2])])
+        rid = self.board()["routes"][0]["id"]
+        self.change("publish", route=rid)
+        return rid
+
+    def act(self, client, action, status=200, **kw):
+        r = self.stops(client)["routes"][0]
+        return self.post(
+            client,
+            self.phone + "/routes",
+            dict(route=r["id"], revision=r["revision"], action=action, **kw),
+            status,
+        )
+
+    def test_claim_race_start_proof_and_failed_attempt(self):
+        rid = self.create()
+        r = self.stops(self.a)["routes"][0]
+        self.assertEqual(r["stops"], 1)
+        self.assertEqual([x["entity_id"] for x in self.stops(self.a)["rows"]], [4])
+
+        def claim(c):
+            return c.post(
+                self.phone + "/routes", json=dict(route=rid, revision=r["revision"], action="claim")
+            ).status_code
+
+        with ThreadPoolExecutor(2) as pool:
+            outcomes = list(pool.map(claim, [self.a, self.b]))
+        self.assertEqual(sorted(outcomes), [200, 409])
+        winner, other = (self.a, self.b) if outcomes[0] == 200 else (self.b, self.a)
+        self.assertEqual([x["entity_id"] for x in self.stops(winner)["rows"]][:2], [3, 2])
+        endpoint = self.phone + "/stops/3/delivered"
+        self.post(winner, endpoint, {"route": rid}, 409)
+        self.act(winner, "start")
+        self.post(other, endpoint, {"route": rid}, 409)
+        self.assertEqual(
+            next(x for x in self.board()["rows"] if x["id"] == 2)["status"], "out for delivery"
+        )
+        key = self.f.share_driver_location(winner)
+        self.post(winner, endpoint, dict(route=rid, date=self.day, location_share_key=key))
+        self.act(winner, "attempt", id=2, reason="Office closed")
+        board = self.board()
+        self.assertEqual(board["routes"][0]["state"], "closed")
+        self.assertEqual(board["attempts"][0]["reason"], "Office closed")
+        self.assertEqual(next(x for x in board["rows"] if x["id"] == 2)["status"], "ready for delivery")
+        self.assertTrue(next(x for x in board["rows"] if x["id"] == 3)["done"])
+
+    def test_scope_and_changed_ticket(self):
+        rid = self.create()
+        outsider, _ = self.driver("Other", self.f.branch)
+        self.assertFalse(self.stops(outsider)["routes"])
+        self.post(outsider, self.phone + "/routes", dict(action="claim", route=rid, revision=2), 409)
+        self.act(self.a, "claim")
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET shipping_addr_raw='Different address' WHERE entity_id=2")
+        self.assertTrue(self.stops(self.a)["routes"][0]["blocked"])
+        self.act(self.a, "start", 409)
+        self.act(self.a, "release")
+        self.change("withdraw", route=rid)
+        self.change("return", route=rid, id=2)
+        self.change("assign", route=rid, driver=self.bid)
+        self.act(self.b, "start")
+
+    def test_split_merge_and_rollback(self):
+        self.change("strict", value=True)
+        self.assertFalse(self.stops(self.a)["rows"])
+        self.change("save", 409, plans=[dict(name="A", ids=[2]), dict(name="B", ids=[2])])
+        self.assertFalse(self.board()["routes"])
+        self.change("save", plans=[dict(name="A", ids=[2, 3, 4])])
+        self.change("save", plans=[dict(name="B", ids=[4])])
+        a, b = self.board()["routes"]
+        self.assertEqual(a["items"], [2, 3])
+        self.change("save", plans=[dict(name="A", route=a["id"], ids=[4, 3, 2])])
+        a, b = self.board()["routes"]
+        self.assertEqual(a["items"], [4, 3, 2])
+        self.assertEqual(b["state"], "closed")
+
+    def test_suggestions_and_exclusions(self):
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET channel_suffix='PU' WHERE entity_id=4")
+        self.assertEqual([x["id"] for x in self.board()["rows"]], [2, 3])
+        result = self.change("suggest", ids=[2, 3], count=2, depart="09:00", roads=False)
+        self.assertEqual(result["plans"][0]["ids"], [2, 3])
+        self.assertIsNone(result["plans"][0]["miles"])
+        self.assertFalse(self.board()["routes"])
+
+    def test_windows_road_estimates_and_stale_edits(self):
+        old = self.board()["revision"]
+        self.change("window", id=2, earliest="09:30", deadline="09:45", service=15)
+        self.post(self.owner, self.api, dict(action="strict", value=True, day=self.day, revision=old), 409)
+        self.change("window", 409, id=3, earliest="10:30", deadline="09:45", service=10)
+        matrix = {(0, 1): (10, 1609), (1, 0): (10, 1609)}
+        with patch.object(self.pos, "google_api_key", return_value="fixture"), patch.object(
+            dispatch, "road_matrix", return_value=matrix
+        ):
+            plan = self.change("suggest", ids=[2, 3], count=1, depart="09:00", roads=True)["plans"][0]
+            self.assertEqual(plan["eta"]["2"], "09:30")
+            self.assertEqual(plan["minutes"], 55)
+            self.assertEqual(plan["miles"], 2)
+            self.assertFalse(plan["late"])
+            late = self.change("suggest", ids=[2, 3], count=1, depart="10:00", roads=True)["plans"][0]
+            self.assertEqual(late["late"], ["502"])
+
+    def test_legacy_assignment_blocked_and_permission_required(self):
+        rid = self.create()
+        clerk, _, _ = self.f.add_staff("salesclerk", [(1, "sales")])
+        self.get(clerk, self.api + "?date=" + self.day, 403)
+        self.post(clerk, self.api, {}, 403)
+        self.post(self.owner, "/api/dispatch/2/driver", {"driver_id": self.bid}, 409)
+        self.act(self.a, "claim")
+        self.change("return", route=rid, id=2)
+        self.assertEqual(self.stops(self.a)["routes"][0]["tickets"], 1)
+
+    def test_cancelled_and_future_tickets_cannot_be_started(self):
+        self.create()
+        self.act(self.a, "claim")
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET detail_status='Cancelled' WHERE entity_id=2")
+            db.execute("UPDATE orders SET delivery_date='2026-12-08' WHERE entity_id=3")
+        self.act(self.a, "start", 409)
+        self.assertTrue(self.stops(self.a)["routes"][0]["blocked"])
+        self.assertEqual([r["entity_id"] for r in self.stops(self.a)["rows"]], [4])
+
+    def test_nearby_stops_share_routes(self):
+        rows = [
+            dict(id=i, address=str(i), time=None, earliest=None, service=5, ticket=str(i))
+            for i in range(1, 5)
+        ]
+        matrix = {
+            (i, j): (1 if {i, j} in ({1, 3}, {2, 4}) else 20, 1000)
+            for i in range(5)
+            for j in range(5)
+            if i != j
+        }
+        with patch.object(self.pos, "google_api_key", return_value="fixture"), patch.object(
+            dispatch, "road_matrix", return_value=matrix
+        ):
+            plans = dispatch.suggest(self.pos, rows, 2, "Shop", "09:00", True)["plans"]
+        self.assertEqual({frozenset(p["ids"]) for p in plans}, {frozenset([1, 3]), frozenset([2, 4])})
+
+    def test_driver_acknowledges_dispatch_changes(self):
+        rid = self.create()
+        self.act(self.a, "claim")
+        self.act(self.a, "start")
+        self.change("return", route=rid, id=3)
+        notice = self.stops(self.a)["notices"][0]
+        self.assertFalse(self.stops(self.b)["notices"])
+        body = dict(action="ack", id=notice["id"])
+        self.post(self.b, self.phone + "/routes", body, 409)
+        self.post(self.a, self.phone + "/routes", body)
+        self.assertFalse(self.stops(self.a)["notices"])
+        self.assertTrue(self.board()["notices"][0]["acknowledged"])
+
+    def test_multiple_available_lists_and_single_active_claim(self):
+        self.change("save", plans=[dict(name="Town", ids=[2, 3]), dict(name="Country", ids=[4])])
+        for route in self.board()["routes"]:
+            self.change("publish", route=route["id"])
+        a, b = self.stops(self.a)["routes"]
+        self.act(self.a, "claim")
+        self.post(
+            self.a, self.phone + "/routes", dict(action="claim", route=b["id"], revision=b["revision"]), 409
+        )
+        self.act(self.b, "claim")
+        self.assertEqual([x["entity_id"] for x in self.stops(self.b)["rows"]], [4])
+
+    def test_route_matrix_response_and_partial_failure(self):
+        from unittest.mock import MagicMock
+
+        conn = MagicMock()
+        conn.getresponse.return_value.status = 200
+        conn.getresponse.return_value.read.return_value = b'[{"destinationIndex":1,"duration":"90s","distanceMeters":600,"condition":"ROUTE_EXISTS"},{"originIndex":1,"condition":"ROUTE_NOT_FOUND"}]'
+        with patch.object(dispatch, "HTTPSConnection", return_value=conn):
+            self.assertEqual(dispatch.road_matrix("key", ["Shop", "Stop"]), {(0, 1): (1.5, 600)})
+            conn.close.assert_called_once()
