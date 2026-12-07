@@ -1683,7 +1683,7 @@ function issueOrderRefund(order, onRecorded) {
   dialog.showModal();
 }
 
-async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = null) {
+async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = null, {previewTicket = false} = {}) {
   const tab = state.tab, page = document.body.dataset.page, request = ++orderDetailRequest;
   const [o, pi] = await Promise.all([
     jget("/api/order/" + eid), jget(`/api/order/${eid}/prints`)]);
@@ -1789,6 +1789,11 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       ${o.removed ? (o.removal_receipt ? removalReceiptMarkup(o.removal_receipt) : '<p><strong>Removed after refund · retained in Accounting</strong></p>') : ""}
       ${o.removal_pending ? '<p class="notice"><strong>Removal pending.</strong> Resume removal from More actions. Completed refunds are saved; payment and order changes are locked until this is completed or canceled.</p>' : ''}
     </div>
+    ${previewTicket ? `<details open class="order-ticket-preview">
+      <summary>Ticket preview</summary>
+      <iframe title="Printable ticket" src="/print/${eid}/ticket?format=current"
+        style="width:100%;height:72vh;border:0"></iframe>
+    </details>` : ""}
     <section class="bar actions" id="order-controls" aria-label="Order information">
       <label>Status <select id="set-status">${statusOpts}</select></label>
       <span class="sub">Taken by ${esc(o.employee || "—")} · Designer ${esc(o.designer || "—")} ${o.fsn_number ? `· FSN ${esc(o.fsn_number)}` : ""}
@@ -1945,6 +1950,8 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     try {
       await jpost(`/api/order/${eid}/correct`, {field: button.dataset.cardField, value});
       toast("Card saved");
+      const preview = input.isConnected && document.querySelector(".order-ticket-preview iframe");
+      if (preview) preview.contentWindow.location.reload();
       if (input.id === "edit-ack" && !value.trim() && input.isConnected) await openOrder(eid, goBack);
     } catch (err) { toast(err.message, false); }
     finally { button.disabled = false; }
