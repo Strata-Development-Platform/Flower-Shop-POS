@@ -11,7 +11,7 @@
   {% endfor %}
 {% endmacro %}
 <a class="skip" href="#content">Skip to content</a>
-<header class="bloom-head palette-{{ shop.bloom_palette|default('') }}">
+<header id="page-top" class="bloom-head palette-{{ shop.bloom_palette|default('') }}">
   <a class="bloom-logo" href="{{ urls.home }}">{% if shop.logo_url %}<img src="{{ shop.logo_url }}" alt="{{ shop.name }}">{% else %}{{ shop.name }}{% endif %}</a>
   <div class="bloom-tools">
     <div class="places">{% for location in locations[:2] %}<a href="{{ location.url }}">{{ location.city or location.name }}</a>{% endfor %}</div>
@@ -28,10 +28,67 @@
   <details class="bloom-mobile"><summary>Menu</summary><nav aria-label="Mobile navigation">{{ menu() }}<a href="{{ urls.catalog }}">Shop all flowers</a><a href="{{ urls.contact }}">Contact &amp; hours</a><a href="{{ urls.delivery }}">Delivery areas</a></nav></details>
 </header>
 <main id="content">{{ content }}</main>
-<footer><div><strong>{{ shop.name }}</strong> {{ shop.phone }}</div>
-<nav aria-label="Shop information"><a href="{{ urls.catalog }}">Shop all flowers</a>
-{% for item in bloom.weddings + bloom.info %}<a href="{{ item.url }}">{{ item.label }}</a>{% endfor %}
-{{ footer_links }}</nav></footer>
+<footer class="bloom-footer">
+  <div class="bf-grid{% if not bloom.signup %} bf-three{% endif %}">
+    <section>
+      <h2>{{ shop.footer_brand_title|default('') or shop.name }}</h2>
+      {% for place in locations %}
+      <address>
+        <a href="{{ place.url }}">{% if locations|length > 1 %}<b>{{ place.city or place.name }}</b><br>{% endif %}
+          {{ place.address }}<br>{{ place.city }}{% if place.region %}, {{ place.region }}{% endif %} {{ place.zip }}</a>
+        {% if place.phone %}<br><a href="tel:{{ place.phone|replace(' ','') }}">{{ place.phone }}</a>{% endif %}
+      </address>
+      {% endfor %}
+      {% if shop.phone and (not locations or not locations[0].phone) %}<a href="tel:{{ shop.phone|replace(' ','') }}">{{ shop.phone }}</a>{% endif %}
+      {% if bloom.social and shop.footer_social|default('') != 'off' %}<nav class="bf-social" aria-label="Follow us">
+        {% for name, url in bloom.social %}<a href="{{ url }}" aria-label="{{ name }}" title="{{ name }}">
+          {% if name == 'Instagram' %}<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><circle cx="12" cy="12" r="4.3"/><circle cx="17.7" cy="6.5" r=".6"/></svg>
+          {% elif name == 'Pinterest' %}<i aria-hidden="true">P</i>{% else %}<span aria-hidden="true">f</span>{% endif %}
+        </a>{% endfor %}
+      </nav>{% endif %}
+    </section>
+    <section><h2>{{ shop.footer_hours_title|default('') or 'Store Hours' }}</h2>
+      {% for place in locations %}
+      <div class="bf-hours">
+        {% if locations|length > 1 %}<b><a href="{{ place.url }}">{{ place.city or place.name }}</a></b>{% endif %}
+        {% if place.hours %}<p>{{ place.hours }}</p>{% endif %}
+        {% if place.special_hours %}<p>{{ place.special_hours }}</p>{% endif %}
+        {% if place.map_mode|default('') != 'off' and (place.map_query|default('') or (place.address and place.city)) %}
+        <a class="bf-map" href="{{ place.url }}#store-map">Map &amp; directions</a>
+        {% else %}<a class="bf-map" href="{{ place.url }}">Store details</a>{% endif %}
+      </div>
+      {% else %}<a href="{{ urls.contact }}">Contact the shop for hours</a>{% endfor %}
+    </section>
+    <section><h2>{{ shop.footer_links_title|default('') or 'Resources' }}</h2>
+      <nav class="bf-links" aria-label="Shop resources">
+        {% for label, url in bloom.resources %}<a href="{{ url }}">{{ label }}</a>{% endfor %}
+      </nav>
+    </section>
+    {% if bloom.signup %}
+    <section class="visitor"><h2>{{ shop.footer_news_title|default('') or 'Newsletter' }}</h2>
+      <p>{{ shop.newsletter_text|default('') or 'Get seasonal updates and special offers by email.' }}</p>
+      {% if preview %}<p>Signup is disabled in preview.</p>{% else %}<noscript>Enable JavaScript to request updates.</noscript>{% endif %}
+      <form method="post" action="{{ bloom.subscribe }}" data-visitor="newsletter">
+        <fieldset{% if preview %} disabled{% endif %}>
+          <input name="email" type="email" required autocomplete="email" maxlength="254" aria-label="Newsletter email address" placeholder="Your email">
+          <input type="hidden" name="consent" value="subscribe">
+          <label hidden>Leave empty<input name="website" tabindex="-1" autocomplete="off"></label>
+          <button type="submit">Subscribe</button>
+        </fieldset>
+      </form>
+      <p role="status"></p>
+    </section>
+    {% endif %}
+  </div>
+  <div class="bf-base">
+    {% if bloom.payments %}<ul aria-label="Payment methods we accept">{% for method in bloom.payments %}<li>{{ method }}</li>{% endfor %}</ul>
+    {% else %}<a href="{{ urls.contact }}">Contact us about payment options</a>{% endif %}
+    {% if bloom.policies %}<nav aria-label="Store policies">{% for label, url in bloom.policies %}<a href="{{ url }}">{{ label }}</a>{% endfor %}</nav>{% endif %}
+    {% if shop.footer_credit|default('') != 'off' %}<a class="bf-credit" href="https://flowershop-pos.com/">Flower Shop POS</a>{% endif %}
+    <small>Copyright © {{ bloom.year }} {{ shop.name }}</small>
+    <a class="bf-top" href="#page-top">Back to top ↑</a>
+  </div>
+</footer>
 {% else %}
 <a class="skip" href="#content">Skip to content</a>
 <header class="masthead">

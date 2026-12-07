@@ -78,3 +78,11 @@ button:disabled{opacity:.55;cursor:default}
 .product-card>a{display:block;text-decoration:none;color:inherit}
 .product-card>a:hover h3{text-decoration:underline}
 .product-card[hidden],.visitor [hidden]{display:none!important}
+
+[data-store-map] {margin:2rem 0;scroll-margin-top:1rem}
+[data-store-map] iframe {display:block;width:100%;height:clamp(18rem,42vw,30rem);border:1px solid var(--rule);margin:1rem 0}
+.shop-prose {max-width:72ch;margin:1.5rem 0;overflow-wrap:anywhere;line-height:1.65}
+.shop-prose .align-left {text-align:left}
+.shop-prose .align-center {text-align:center}
+.shop-prose .align-right {text-align:right}
+.shop-prose blockquote {margin:1rem 0;padding-left:1rem;border-left:3px solid var(--accent)}

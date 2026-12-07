@@ -51,6 +51,93 @@ class VisitorTest(unittest.TestCase):
         self.assertNotIn(code, result.text)
         return code
 
+    def test_bloom_footer_newsletter_and_location_maps(self):
+        self.draft["shop"].update(heritage_layout="bloom", footer_payments="Visa, Discover",
+                                  instagram="https://example.test/photos", returns="Call us")
+        self.draft["locations"] = [
+            dict(name=city, city=city, region="VA", address=street, zip=postal, hours="Mon–Sat")
+            for city, street, postal in [("King William", "527 Sharon Road", "23086"),
+                                        ("West Point", "1302 Lee Street, Suite B", "23181")]]
+        self.draft["areas"].extend(dict(name=city, region="VA", kind="town")
+                                   for city in ("West Point", "King William", "Other"))
+        self.publish()
+        from urllib.parse import unquote
+        for prefix in ("locations", "delivery"):
+            for slug, address, other in [("king-william", "527 Sharon Road, King William, VA, 23086", "1302"),
+                                         ("west-point", "1302 Lee Street, Suite B, West Point, VA, 23181", "527")]:
+                path = f"/{prefix}/{slug}/"
+                for result in (self.guest.get(path), self.admin.get(self.base + "/preview" + path)):
+                    self.assertEqual(result.status_code, 200)
+                    self.assertIn("frame-src https://www.google.com/maps", result.headers["content-security-policy"])
+                    self.assertEqual(result.text.count("<iframe"), 1)
+                    self.assertIn("maps?q=" + address, unquote(result.text))
+                    self.assertIn("destination=" + address, unquote(result.text))
+                    self.assertNotIn("maps?q=" + other, unquote(result.text))
+        unrelated = self.guest.get("/delivery/other/")
+        self.assertNotIn("<iframe", unrelated.text)
+        self.assertNotIn("frame-src", unrelated.headers["content-security-policy"])
+        self.assertNotIn("www.google.com/maps", self.guest.get("/checkout/").headers["content-security-policy"])
+        contact = self.guest.get("/contact/").text
+        for label in ("Store Hours", "Resources", "Newsletter", "Shopping Cart", "Sitemap", "Copyright",
+                      "Visa", "Discover", "Returns", 'data-visitor="newsletter"', 'data-visitor="contact"'):
+            self.assertIn(label, contact)
+        self.assertNotIn("Apple Pay", contact)
+        self.assertIn("fieldset disabled", self.admin.get(self.base + "/preview/").text)
+        self.assertEqual(self.post("newsletter").status_code, 400)
+        self.assertEqual(self.post("newsletter", consent="subscribe", email="bad").status_code, 400)
+        self.assertEqual(self.post("newsletter", consent="subscribe").status_code, 200)
+        row = self.admin.get(self.base + "/inquiries").json()["rows"][0]
+        self.assertEqual(row["kind"], "newsletter")
+        self.assertEqual(row["details"]["email"], self.email)
+        self.assertNotIn(self.email, self.guest.get("/").text)
+
+    def test_footer_signup_can_be_disabled(self):
+        self.draft["shop"].update(heritage_layout="bloom", newsletter_mode="off")
+        self.publish()
+        self.assertNotIn('data-visitor="newsletter"', self.guest.get("/").text)
+        self.assertEqual(self.post("newsletter", consent="subscribe").status_code, 404)
+
+    def test_formatted_pages_round_trip_and_safe_render(self):
+        self.draft["shop"].update(heritage_layout="bloom", about_html=(
+            '<h2 onclick="bad()">Our family</h2><p style="text-align:center;color:red">'
+            '<b>Welcome</b> &amp; enjoy <a href="https://example.test/gallery">photos</a></p>'),
+            returns_html="<ul><li>Call first</li></ul>")
+        self.draft["pages"][0]["description_html"] = (
+            '<h3>Events</h3><img src=x onerror=bad()><iframe src="https://evil.test"></iframe>'
+            '<a href="java&#115;cript:bad()">Unsafe</a><ol><li><em>Roses</em></li></ol>')
+        self.publish()
+        saved = self.admin.get(self.base).json()["draft"]
+        self.assertIn("Our family", saved["shop"]["about"])
+        self.assertNotIn("<h2>", saved["shop"]["about"])
+        self.assertIn('class="align-center"', saved["shop"]["about_html"])
+        for client, prefix in ((self.guest, ""), (self.admin, self.base + "/preview")):
+            about = client.get(prefix + "/about/").text
+            self.assertIn("<h2>Our family</h2>", about)
+            self.assertIn('<a href="https://example.test/gallery">photos</a>', about)
+            self.assertNotIn("onclick=", about)
+            page = client.get(prefix + "/pages/weddings/").text
+            self.assertIn("<ol><li><em>Roses</em></li></ol>", page)
+            for bad in ("javascript:", "onerror=", "evil.test", "<iframe"):
+                self.assertNotIn(bad, page)
+            self.assertIn("<li>Call first</li>", client.get(prefix + "/policies/returns/").text)
+
+    def test_map_overrides_and_footer_configuration(self):
+        self.draft["shop"].update(heritage_layout="bloom", footer_link_1="page:weddings",
+                                  footer_label_1="Plan your day", footer_link_5="off", footer_credit="off")
+        self.draft["locations"] = [dict(name="Studio", city="Town", address="Main", map_mode="store",
+                                       map_query="37.1,-77.2", map_zoom="18", directions_url="https://example.test/route"),
+                                   dict(name="Office", city="Other", address="Side", map_mode="off")]
+        self.draft["areas"].append(dict(name="Town", kind="town"))
+        self.publish()
+        page = self.guest.get("/locations/studio/").text
+        self.assertIn("q=37.1%2C-77.2&amp;z=18", page)
+        self.assertIn('href="https://example.test/route"', page)
+        self.assertIn("Plan your day", page)
+        self.assertNotIn(">Admin</a>", page)
+        self.assertNotIn("bf-credit", page)
+        self.assertNotIn("<iframe", self.guest.get("/locations/office/").text)
+        self.assertNotIn("<iframe", self.guest.get("/delivery/town/").text)
+
     def test_opt_in_preview_sitemap_and_contact(self):
         self.publish()
         self.assertIn("fieldset disabled", self.admin.get(self.base+"/preview/contact/").text)

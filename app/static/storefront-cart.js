@@ -1,8 +1,8 @@
 "use strict";
 
 (() => {
-  const visitor = document.querySelector("form[data-visitor]");
-  if (visitor && visitor.dataset?.visitor) {
+  for (const visitor of document.querySelectorAll("form[data-visitor]")) {
+    if (!visitor.dataset?.visitor) continue;
     const region = visitor.closest(".visitor");
     const status = region.querySelector("[role=status]");
     const results = region.querySelector("[data-history]");

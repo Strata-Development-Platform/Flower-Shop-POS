@@ -166,20 +166,32 @@ def submit(pos, site, action, body, client):
         db.execute("BEGIN IMMEDIATE")
         saved = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
         shop = json.loads(saved[0])["shop"] if saved and saved[0] and site.live_enabled(db) else {}
-        if action not in flags or not shop.get(flags[action]):
+        if action == "newsletter":
+            enabled = (shop.get("heritage_layout") == "bloom" and shop.get("newsletter_mode") != "off"
+                       and site.design_key(db) == "virginia-heritage")
+        else:
+            enabled = action in flags and shop.get(flags[action])
+        if not enabled:
             return response({"error":"This service is unavailable."}, 404)
         if body.get("website"):
             return response({"error":"Please leave the website field empty."}, 400)
         email = email_of(body)
         if not reserve(db, pos, action, client, email, now):
             return response({"error":"Please wait 15 minutes before trying again."}, 429)
-        if action in ("contact", "consultation"):
-            details = inquiry(body, action)
+        if action in ("contact", "consultation", "newsletter"):
+            if action == "newsletter":
+                if body.get("consent") != "subscribe":
+                    raise ValueError("Please request a newsletter subscription.")
+                details = dict(name=email, email=email, phone="",
+                               message="Requested email updates and offers through the website footer. Confirm the address before adding it to the mailing list.")
+            else:
+                details = inquiry(body, action)
             key = secrets.token_hex(16)
             notice = bool(shop.get("inquiry_notices") and shop.get("email"))
             db.execute("INSERT INTO storefront_inquiries(id,created,kind,details,notice) VALUES (?,?,?,?,?)",
                        (key, pos.now_iso(), action, json.dumps(details), "pending" if notice else "off"))
-            return response({"message":"Thank you. The shop received your inquiry.",
+            return response({"message":("Thank you. The shop received your newsletter request." if action == "newsletter"
+                                        else "Thank you. The shop received your inquiry."),
                              "reference":key[:12].upper()},
                             background=BackgroundTask(notify, pos, key, shop["email"]) if notice else None)
         mailbox = digest(pos, "email", email)
