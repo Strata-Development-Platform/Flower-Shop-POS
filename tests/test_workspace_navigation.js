@@ -2305,20 +2305,23 @@ test("proposal wizard walks through type, customer and venue without losing ente
   types[0].onclick();assert.equal(node("#pn-role-wrap").hidden,true);
 });
 
-test("proposal email requires recipient review and retries the same request after an interrupted send", async () => {
+test("proposal email prepares automatically and retries the same request after an interrupted send", async () => {
   const {context} = loadApp(), nodes = new Map(), calls = [];
   const dialog = {open:false, events:{}, showModal(){this.open=true;}, close(){this.open=false;this.events.close?.();}, addEventListener(name, fn){this.events[name]=fn;}};
   function node(selector) {if (!nodes.has(selector)) nodes.set(selector, {value:"", textContent:"", disabled:false, validity:{valid:true}}); return nodes.get(selector);}
-  context.document.querySelector = selector => selector === "#p-email-dialog" ? dialog : node(selector);
+  context.document.querySelector = selector => selector === "#p-email-dialog" ? dialog : selector === "#p-email-review" ? null : node(selector);
   context.uniquePaymentKey = () => "a".repeat(32);
   let attempt=0;
   context.jpost = async (url,body) => {calls.push({url,body}); if(url.endsWith("/preview")) return {rows:[{email:body.recipient_email}],digest:"verified"};
     if(++attempt===1) throw new Error("Network interrupted"); return {sent:["proposal:7"],failed:[],uncertain:[],not_attempted:[],skipped:[]};};
   context.bindProposalEmail(7);
-  node("#p-email").onclick();
-  assert.equal(node("#p-email-send").disabled,true);
+  assert.doesNotMatch(source, /id="p-email-review"/);
   node("#p-email-address").value="client@example.test";
-  await node("#p-email-review").onclick();
+  const preparing = node("#p-email").onclick();
+  assert.equal(node("#p-email-send").disabled,true);
+  await preparing;
+  assert.equal(calls[0].url,"/api/proposal/7/email/preview");
+  assert.equal(calls[0].body.recipient_email,"client@example.test");
   assert.equal(node("#p-email-send").disabled,false);
   await node("#p-email-send").onclick();
   assert.match(node("#p-email-status").textContent,/Network interrupted/);
@@ -2378,4 +2381,53 @@ test("order invoice email requires review and retains the request when a respons
   assert.deepEqual(calls[1],calls[2]);assert.equal(calls[2].url,"/api/order/8/email-invoice/send");
   assert.match(node("#invoice-email-status").textContent,/Invoice accepted/);
   assert.equal(node("#invoice-email-send").disabled,true);
+});
+
+test("Today is the default even when wire service is available, with permission and deep link fallbacks", async () => {
+  const nodes = new Map(), opened = [];
+  const context = vm.createContext({
+    $: key => {
+      if (!nodes.has(key)) nodes.set(key, {dataset:{}, parentElement:{}, replaceChildren() {}});
+      return nodes.get(key);
+    },
+    $$: () => [], Option: function(){}, location: {hash:""},
+    matchMedia: () => ({addEventListener(){}}), syncSettingsNavigation(){},
+    bindAdminNavigation(){}, loadWorkspaceBrand(){}, WORKSPACES:{orders:true},
+    show: tab => opened.push(tab)
+  });
+  vm.runInContext(readFileSync(path.join(__dirname,"../app/static/staff.js"),"utf8"),context);
+  context.bindDisplaySettings = () => {};
+  const staff = {locations:[],permissions:["sell","orders"]};
+  context.jget = async () => staff;
+  await context.startStaffWorkspace();
+  context.location.hash = "#orders";
+  await context.startStaffWorkspace();
+  staff.permissions = ["sell"];
+  await context.startStaffWorkspace();
+  assert.deepEqual(opened,["today","orders","fsn-orders"]);
+});
+
+test("editing an event item opens a populated dialog and saves to the existing item", async () => {
+  const {context} = loadApp(), edit = {dataset:{iid:"9"},isConnected:true,getBoundingClientRect:()=>({top:100})};
+  const controls = {}, fields = {namedItem:key=>fields[key],item:{},description:{},qty:{},price:{}};
+  const form = {elements:fields,querySelector:key=>controls[key] ||= {}};
+  const dialog = {setAttribute(){},querySelector:()=>form,showModal(){this.open=true;},close(){this.open=false;}};
+  const sections = {querySelectorAll:key=>key===".pi-edit"?[edit]:[],append(node){assert.equal(node,dialog);}};
+  context.document.querySelector = key => key==="#p-sections"?sections:key==="#p-section-add"?{}:null;
+  context.document.querySelectorAll = () => [];
+  context.document.createElement = tag => {assert.equal(tag,"dialog");return dialog;};
+  context.jget = async () => ({sections:[{id:1,name:"Flowers"}],items:[{id:9,section_id:1,name:"Roses",qty:2,price:5}]});
+  const calls=[];
+  context.jpost = async (url,body) => calls.push({url,body});
+  context.toast = context.openProposal = () => {};
+  await context.renderProposalSections(7,true,"event");
+  edit.onclick();
+  assert.equal(dialog.open,true);
+  assert.equal(fields.item.value,"Roses");
+  fields.qty.value="4";
+  await form.onsubmit({preventDefault(){}});
+  assert.equal(dialog.open,false);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url,"/api/proposal/7/items/9");
+  assert.equal(calls[0].body.qty,"4");
 });
