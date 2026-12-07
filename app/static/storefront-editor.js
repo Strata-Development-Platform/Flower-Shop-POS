@@ -360,7 +360,8 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       <p>Confirm each address before adding it to your mailing list. The POS does not send marketing emails automatically.</p>
       ${field("shop.newsletter_text","Signup invitation",{placeholder:"Get seasonal updates and special offers by email."})}
       ${field("shop.footer_payments","Accepted payment methods, separated by commas",{placeholder:"Enter only methods you accept"})}
-      <p>These labels do not enable payment processing. Leave blank to direct customers to the shop for payment information.</p>
+      <button type="button" class="secondary" data-add-payment-logos>Add Visa, Mastercard, Amex, Discover, Google Pay and Apple Pay</button>
+      <p>Remove any methods you do not accept. Other methods appear as text. Leave the list blank to show a contact link. These settings only change the footer.</p>
       <h5>Homepage collection photos</h5>
       <p>Choose up to four collections. Set their cover photos under Categories.</p>
       ${[1,2,3,4].map(n => select("bloom_tile_"+n,"Collection "+n,[["","Automatic"],["off","Hide"],
@@ -983,6 +984,18 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   fields.onclick = async event => {
     const button = event.target.closest("button");
     if (!button || button.disabled) return;
+    if (button.hasAttribute("data-add-payment-logos")) {
+      const input = fields.querySelector('[data-website-value="shop.footer_payments"]');
+      const methods = input.value.split(",").map(value => value.trim()).filter(Boolean);
+      const key = value => value.toLowerCase().replace(/[ -]/g, "").replace(/^amex$/, "americanexpress").replace(/^gpay$/, "googlepay");
+      for (const name of ["Visa", "Mastercard", "American Express", "Discover", "Google Pay", "Apple Pay"]) {
+        if (!methods.some(existing => key(existing) === key(name))) methods.push(name);
+      }
+      input.value = methods.join(", ");
+      input.dispatchEvent(new Event("input", {bubbles:true}));
+      input.focus();
+      return;
+    }
     if (button.dataset.copyCommand) { formatCopy(button); return; }
     if (button.hasAttribute("data-save-pos-product")) {
       if (busy) return;
