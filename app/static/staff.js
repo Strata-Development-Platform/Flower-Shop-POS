@@ -170,7 +170,7 @@ async function startStaffWorkspace() {
     if (!event.matches) setMenu(false);
   });
   $("#global-search").hidden = !mayOpen("search");
-  $("#shop-brand-home").dataset.tab = Object.keys(tabPermissions).find(mayOpen) || "profile";
+  $("#shop-brand-home").dataset.tab = mayOpen("today") ? "today" : (Object.keys(tabPermissions).find(mayOpen) || "profile");
   $("#shop-brand-home").hidden = false;
   loadWorkspaceBrand();
   if (typeof startRetailEmbeddedWorkflow === "function" && await startRetailEmbeddedWorkflow()) return;
