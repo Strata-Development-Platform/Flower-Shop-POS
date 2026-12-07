@@ -61,6 +61,9 @@ main.PRINTS.mkdir()
 img = (main.APP / "static" / "flowers" / "counter.webp").read_bytes()
 assert client.post("/api/settings/shop-logo", content=img).status_code == 200
 with closing(main.get_rw()) as db, db:
+    db.execute("INSERT INTO dispatch_routes(id,location,day,name,state,driver,created) VALUES(1,1,'2026-12-07','Town','claimed',102,'now')")
+    db.execute("INSERT INTO dispatch_items VALUES(9,1,1,'fixture',0)")
+    db.execute("INSERT INTO dispatch_attempts(route,entity_id,driver,at,reason) VALUES(1,9,102,'now','Closed')")
     db.execute("UPDATE catalog SET inventory_token='inventory-test-token' WHERE rowid=(SELECT min(rowid) FROM catalog)")
     db.execute("INSERT INTO inventory_consumed_items VALUES('pos:123','sample-sku','inventory-test-token',1)")
     db.execute("UPDATE standing_orders SET frequency='monthly', next_date='2027-02-28', anchor_day=31")
@@ -210,6 +213,10 @@ assert vendor_report["totals"]["paid_cents"] == 1000
 original = client.get("/print/9/invoice?format=original")
 assert original.status_code == 200 and "Sample original print" in original.text and "color: blue" in original.text, original.text[:300]
 with closing(main.get_db()) as db:
+    restored_driver = db.execute("SELECT driver FROM dispatch_routes WHERE name='Town'").fetchone()[0]
+    assert restored_driver != 102
+    assert db.execute("SELECT driver FROM dispatch_attempts WHERE entity_id=9").fetchone()[0] == restored_driver
+    assert db.execute("SELECT route FROM dispatch_items WHERE entity_id=9").fetchone()[0] == 1
     assert db.execute("PRAGMA foreign_key_check").fetchone() is None
     assert db.execute("SELECT count(*) FROM orders").fetchone()[0] == 9
     assert db.execute("SELECT count(*) FROM imported_payment_activity").fetchone()[0] == 2
