@@ -316,7 +316,7 @@ async function renderToday(initial = "orders", returnTo = null) {
         <div class="side-stack">
           <section class="panel delivery-summary"><h2>Delivery run</h2>
             <div class="bar">${countButton("ready", "ready")} ${countButton("enRoute", "out for delivery")}</div>
-            ${mayOpen("deliveries") ? actionButton("Open delivery board", 'data-tab="deliveries"', "text-button") : ""}
+            ${mayOpen("deliveries") ? actionButton("Master Delivery List", 'id="today-master-list"', "text-button") : ""}
           </section>
           <section class="panel"><h2>Needs attention</h2>
             <ul class="attention-list"><li>${countButton("addresses", "missing an address")}</li>
@@ -324,6 +324,8 @@ async function renderToday(initial = "orders", returnTo = null) {
           </section>
         </div>
       </div>`;
+    const master = target.querySelector("#today-master-list");
+    if (master) master.onclick = () => { delState.date = day; delState.view = "master"; show("deliveries"); };
     const title = target.querySelector("#today-queue-title");
     const list = target.querySelector(".today-order-list");
     const filterButtons = target.querySelectorAll("[data-today-filter]");
