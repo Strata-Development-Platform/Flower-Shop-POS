@@ -38,7 +38,7 @@ async function renderDeliveryHistory(restore = {}) {
           <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6l6 6-6 6"/></svg></button>
         <label>Show <select name="scope"><option value="day">Deliveries on this date</option>
           <option value="unlinked">Unlinked paper tickets, all dates</option></select></label>
-        <label>Search <input type="search" name="q" maxlength="120" placeholder="Ticket, recipient or driver"></label>
+        <label>Search <input type="search" name="q" maxlength="120" placeholder="Ticket, recipient, driver or route"></label>
         <button type="submit">Search</button>
       </form>
       <div id="history-rows" aria-live="polite"><p class="loading">Loading deliveries…</p></div>
@@ -85,7 +85,7 @@ async function renderDeliveryHistory(restore = {}) {
                 ${row.recipient ? `<div class="sub">Received by ${esc(row.recipient)}</div>` : ""}
                 ${row.note ? `<div class="sub">${esc(row.note)}</div>` : ""}
                 ${row.actual_miles != null ? `<div class="sub">${esc(row.actual_miles)} mi reported</div>` : ""}</td>
-              <td>${esc(row.driver)}</td><td>${esc(row.delivered_local || "—")}</td>
+              <td>${esc(row.driver)}<div class="sub">${esc(row.route_name)}</div></td><td>${esc(row.delivered_local || "—")}</td>
               <td>${historyProofLinks(row) || "—"}</td>
               ${admin ? `<td><div class="heading-actions"><button type="button" class="secondary" data-edit="${i}">Edit</button>
                 <button type="button" class="secondary" data-delete="${i}">Delete report</button>

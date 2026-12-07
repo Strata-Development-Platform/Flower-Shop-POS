@@ -3585,12 +3585,19 @@ async def delete_order(eid: int, request: Request):
             OR (tbl='order_items' AND row_id GLOB ?)
             OR (tbl='customers' AND row_id=? AND field='order' AND new=?)""",
                     (str(eid), f"{eid}:*", str(order["customer_id"]), order["increment_id"]))
+        route = delivery_log.dispatch.membership(con, eid)
         con.execute("DELETE FROM orders WHERE entity_id=?", (eid,))
+        if route:
+            delivery_log.dispatch.finish_empty(con, sys.modules[__name__], route["id"], staff.actor())
         audit(con, "orders", eid, "delete", order["increment_id"], None)
     return {"ok": True}
 
 
 def status_change_error(con, row, new, user):
+    if new.casefold() in fsn_orders.DELIVERED:
+        route = delivery_log.dispatch.membership(con, row["entity_id"])
+        if route and not user.allows("dispatch", route["location"]):
+            return "Complete this routed delivery in the driver app or ask dispatch.", 409
     if order_removal.pending(con,row['entity_id']):
         return 'This order has a removal pending. Complete or cancel removal before changing its status.',409
     if new.casefold() in financials.CANCELLED:
@@ -3607,6 +3614,8 @@ def write_order_status(con, row, new):
     eid = row["entity_id"]
     if row["detail_status"] == new:
         return False
+    if new.casefold() in fsn_orders.DELIVERED:
+        delivery_log.dispatch.completed(con, sys.modules[__name__], eid, staff.actor())
     if row["is_draft"] and new.casefold() in financials.CANCELLED:
         inventory_reservations.release_for_order(con, eid)
     con.execute("UPDATE orders SET detail_status=? WHERE entity_id=?", (new, eid))
@@ -4950,7 +4959,9 @@ def delivery_schedule(p):
                       shipping_addr_raw, shipping_information, coalesce(fulfillment_location_id,1) AS fulfillment_location_id,
                       coalesce(selling_location_id,1) AS selling_location_id, delivery_instructions,
                       coalesce((SELECT driver_id FROM delivery_log_paper p WHERE p.entity_id=orders.entity_id),
-                          (SELECT driver_id FROM delivery_assignments d WHERE d.entity_id=orders.entity_id)) AS driver_id,
+                          (SELECT driver_id FROM delivery_assignments d WHERE d.entity_id=orders.entity_id),
+                          (SELECT r.driver FROM dispatch_items i JOIN dispatch_routes r ON r.id=i.route
+                           WHERE i.entity_id=orders.entity_id AND NOT i.done)) AS driver_id,
                       delivery_status,
                       CASE WHEN {delivery_log.PAPER_LINK}
                           AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')

@@ -448,6 +448,7 @@ ROUTES = {
     "void_item": "approvals", "queue_email_receipt": "sell", "record_credit_memo": "approvals",
     "set_design_notes": "production", "set_photo_refs": "production",
     "validate_address": "approvals", "set_draft": "approvals",
+    "dispatch_board": "dispatch", "dispatch_manage": "dispatch",
     "deliveries_day": "dispatch", "deliveries_month": "dispatch",
     "report_mileage": "reports",
     "timeclock_request": "authenticated", "payroll": "authenticated", "payment_type_choices": "authenticated",

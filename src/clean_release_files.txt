@@ -31,6 +31,7 @@ app/customer_duplicates.py
 app/customer_email.py
 app/customer_updates.py
 app/db_schema.py
+app/dispatch.py
 app/delivery_log.py
 app/delivery_reports.py
 app/delivery_routing.py
@@ -102,6 +103,7 @@ app/static/cardpointe-tokenizer.js
 app/static/catalog-barcode.js
 app/static/credits-footer.css
 app/static/customer-duplicates.js
+app/static/dispatch.js
 app/static/delivery-history.js
 app/static/delivery-log/delivery.css
 app/static/delivery-log/delivery.js

@@ -695,3 +695,12 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .web-prose .align-center {text-align:center}
 .web-prose .align-right {text-align:right}
 .web-prose blockquote {margin:1rem 0;padding-left:1rem;border-left:3px solid #ae8543}
+
+.dispatch-routes { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,23rem),1fr));gap:1rem;align-items:start }
+.dispatch-route { min-width:0;overflow-wrap:anywhere }
+.route-manifest { padding-left:1.5rem }
+.route-manifest li { padding:.6rem 0;border-top:1px solid var(--line) }
+#d-master [data-ticket] input { width:1.35rem;height:1.35rem }
+#d-master .bar { margin:.7rem 0 }
+#d-master :is([data-number],[data-cap],[data-limit]) { width:6rem }
+#d-master [data-update] { font-weight:600 }

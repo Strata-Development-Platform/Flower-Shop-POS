@@ -128,6 +128,7 @@ if __package__:
     from .late_fees import SCHEMA as LATE_FEE_SCHEMA
     from .fsn_reference import SCHEMA as FSN_REFERENCE_SCHEMA
     from .fsn import TOKEN_SCHEMA
+    from .dispatch import SCHEMA as DISPATCH_SCHEMA
     from .delivery_log import PAPER_SCHEMA, POSITION_SCHEMA, REPORT_REMOVAL_SCHEMA
     from .fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
     from .order_refunds import REMOVAL_SCHEMA
@@ -137,12 +138,14 @@ else:
     from late_fees import SCHEMA as LATE_FEE_SCHEMA
     from fsn_reference import SCHEMA as FSN_REFERENCE_SCHEMA
     from fsn import TOKEN_SCHEMA
+    from dispatch import SCHEMA as DISPATCH_SCHEMA
     from delivery_log import PAPER_SCHEMA, POSITION_SCHEMA, REPORT_REMOVAL_SCHEMA
     from fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
     from order_refunds import REMOVAL_SCHEMA
     from payroll import SCHEMA as PAYROLL_SCHEMA
     from wire_out import SCHEMA as WIRE_OUT_SCHEMA
 
+OPTIONAL.update(DISPATCH_SCHEMA)
 OPTIONAL.update(FSN_REFERENCE_SCHEMA)
 OPTIONAL.update(ORDER_REMOVAL_SCHEMA)
 OPTIONAL.update(PAYROLL_SCHEMA)

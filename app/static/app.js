@@ -950,13 +950,13 @@ async function renderProposalSections(pid, local, proposalType) {
 }
 
 /* ---------- deliveries ---------- */
-const delState = {date: businessDay(), view: "board"};
+const delState = {date: businessDay(), view: "master"};
 function delMonth() { return delState.date.slice(0, 7); }  // YYYY-MM
 
 async function renderDeliveries() {
   const day = delState.date;
   const [year, month] = delMonth().split("-").map(Number);
-  const modes = [["board", "Day board"], ["calendar", "Calendar"], ["sheet", "Route sheets"]];
+  const modes = [["master", "Master Delivery List"], ["board", "Day board"], ["calendar", "Calendar"], ["sheet", "Route sheets"]];
   $("#view").innerHTML = `${pageHeading("Delivery board", dateLabel(day), actionButton("Print route sheet", 'id="print-route" disabled'))}
     <div class="dispatch-view-tabs" aria-label="Delivery views">${modes.map(([id, label]) =>
       `<button type="button" class="secondary" data-delivery-view="${id}" aria-pressed="${id === delState.view}">${label}</button>`).join("")}</div>
@@ -967,6 +967,7 @@ async function renderDeliveries() {
       <label for="d-date">Delivery date</label><input id="d-date" type="date" value="${day}">
       <span id="d-day-total" class="sub" role="status"></span>
     </div>
+    <div id="d-master" ${delState.view !== "master" ? "hidden" : ""}></div>
     <div id="d-cal" ${delState.view !== "calendar" ? "hidden" : ""}></div>
     <div id="d-board" ${delState.view !== "board" ? "hidden" : ""}></div>
     <div id="d-sheet" ${delState.view !== "sheet" ? "hidden" : ""}></div>`;
@@ -983,6 +984,13 @@ async function renderDeliveries() {
     delState.date = event.target.value || delState.date;
     renderDeliveries();
   };
+  if (delState.view === "master") {
+    $("#print-route").hidden = true;
+    const target = $("#d-master");
+    try { await renderDispatch(target, day); }
+    catch (error) { target.textContent = error.message; }
+    return;
+  }
   await Promise.all([delState.view === "calendar" && drawDeliveryCalendar(), drawRouteSheet()]);
 }
 function shiftMonth(delta) {
