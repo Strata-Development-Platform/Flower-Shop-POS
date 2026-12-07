@@ -481,6 +481,8 @@ def install(pos):
             if not con.execute("""SELECT 1 FROM staff_locations g JOIN staff_accounts a ON a.id=g.staff_id
                 WHERE a.active AND g.staff_id=? AND g.location_id=? AND g.grant_name='driver'""", (driver, order["location"])).fetchone():
                 return error("Choose an active driver at the fulfillment location.")
+            if pos.delivery_log.dispatch.membership(con, eid):
+                return error("Manage this ticket on the Master Delivery List.", 409)
             old = con.execute("SELECT driver_id,outcome FROM delivery_assignments WHERE entity_id=?", (eid,)).fetchone()
             if (old and old["outcome"] == "delivered") or con.execute(f"""SELECT 1 FROM orders
                     WHERE entity_id=? AND ({pos.delivery_log.PAPER_LINK} OR EXISTS (
@@ -549,6 +551,8 @@ def install(pos):
             return error(str(exc))
         with closing(pos.get_rw()) as con, con:
             con.execute("BEGIN IMMEDIATE")
+            if pos.delivery_log.dispatch.membership(con, eid):
+                return error("Complete this ticket in the driver route.", 409)
             row = con.execute(f"""SELECT d.outcome,EXISTS (SELECT 1 FROM delivery_log_paper p WHERE p.entity_id=o.entity_id) AS linked
                 FROM delivery_assignments d JOIN orders o USING(entity_id)
                 WHERE o.entity_id=? AND d.driver_id=? AND coalesce(o.fulfillment_location_id,1)=?
@@ -635,6 +639,8 @@ def register_transfer(app, pos, data, user, audit):
             with closing(pos.get_rw()) as con, con:
                 con.execute("BEGIN IMMEDIATE")
                 order, settings = transfer_inputs(con, eid, target, user())
+                if pos.delivery_log.dispatch.membership(con, eid):
+                    raise ValueError("Return this ticket to the master list before transferring it.")
                 if body.get("confirmed") is not True and delivery_routing.is_delivery({**dict(order), "shipping_address": order["shipping_addr_raw"]}):
                     raise ValueError("Confirm the delivery review before transferring.")
                 route = None
