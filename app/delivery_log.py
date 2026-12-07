@@ -18,10 +18,10 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
+    from . import dispatch, delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
     from .request_payloads import json_object
 else:
-    import delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
+    import dispatch, delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
     from request_payloads import json_object
 
 
@@ -82,8 +82,10 @@ SCHEDULE_DAY = "coalesce(delivery_local_day(o.delivery_date,l.id),delivery_local
 
 
 def migrate(con):
-    for statement in SCHEMA:
+    for statement in (*SCHEMA, *dispatch.SCHEMA.values()):
         con.execute(statement)
+    con.execute("CREATE INDEX IF NOT EXISTS dispatch_by_route ON dispatch_items(route,done,position)")
+    con.execute("CREATE INDEX IF NOT EXISTS dispatch_by_day ON dispatch_routes(location,day,state)")
 
 
 def error(message, status=400):
@@ -294,6 +296,8 @@ def completion_stop(con, pos, digest, eid, expected_day):
     stop = stops[0]
     if stop["outcome"] == "delivered":
         return {"ok": True, "already_delivered": True}
+    if not dispatch.can_complete(con, pos, eid, driver["id"]):
+        return error("This stop is reserved or has changed. Refresh your route.", 409)
     if expected_day and stop["delivery_date"] != expected_day:
         return error("This delivery date changed. Close the form and refresh the list.", 409)
     return stop, driver["id"]
@@ -324,6 +328,9 @@ def save_delivery(pos, digest, eid, data):
         if not isinstance(check, tuple):
             return check
         stop, driver_id = check
+        route = dispatch.membership(con, eid)
+        if data.get("route") != (route["id"] if route else None):
+            return error("The route changed. Refresh your stops.", 409)
         if required := require_shared_location(con, driver_id, digest, data.get("location_share_key")):
             return required
         stamp = pos.now_iso()
@@ -342,6 +349,7 @@ def save_delivery(pos, digest, eid, data):
         pos.audit(con, "delivery_assignments", eid, "outcome", stop["assignment_outcome"], "delivered", actor=actor)
         if actual_miles is not None:
             pos.audit(con, "delivery_assignments", eid, "actual_miles", None, actual_miles, actor=actor)
+        dispatch.completed(con, pos, eid, actor)
         pos.save_version(con, eid, actor, "delivery")
     return {"ok": True}
 
@@ -574,11 +582,13 @@ HISTORY_SQL = """WITH raw_records AS (
         AND NOT EXISTS (SELECT 1 FROM delivery_log_paper paper WHERE paper.entity_id=o.entity_id)
 ), records AS (SELECT * FROM raw_records r WHERE NOT EXISTS (
     SELECT 1 FROM delivery_log_report_removals x WHERE x.source=r.source AND x.record_id=r.record_id))
-SELECT r.*,a.name AS driver,l.name AS location_name,o.increment_id,coalesce(o.selling_location_id,1) AS selling_location_id,
+SELECT r.*,route.name AS route_name,a.name AS driver,l.name AS location_name,o.increment_id,coalesce(o.selling_location_id,1) AS selling_location_id,
     coalesce(r.delivery_day,log_local_day(r.delivered_at,r.location_id)) AS log_day,
     coalesce(r.delivery_time,log_local_clock(r.delivered_at,r.location_id)) AS log_clock
 FROM records r JOIN locations l ON l.id=r.location_id JOIN staff_accounts a ON a.id=r.driver_id
-LEFT JOIN orders o ON o.entity_id=r.entity_id"""
+LEFT JOIN orders o ON o.entity_id=r.entity_id
+LEFT JOIN dispatch_items item ON item.entity_id=r.entity_id AND item.done
+LEFT JOIN dispatch_routes route ON route.id=item.route"""
 
 
 def delivery_history(pos, requested_day, unlinked, query, page):
@@ -600,7 +610,7 @@ def delivery_history(pos, requested_day, unlinked, query, page):
         if query:
             conditions.append("""instr(lower(coalesce(r.ticket_reference,'') || ' ' || coalesce(r.destination,'') || ' ' ||
                 coalesce(r.address,'') || ' ' || coalesce(r.recipient,'') || ' ' ||
-                coalesce(o.increment_id,'') || ' ' || a.name),lower(?))>0""")
+                coalesce(o.increment_id,'') || ' ' || a.name || ' ' || coalesce(route.name,'')),lower(?))>0""")
             params.append(query)
         rows = con.execute(HISTORY_SQL + " WHERE " + " AND ".join(conditions) + """
             ORDER BY log_day DESC, coalesce(r.delivery_time,log_local_clock(r.delivered_at,r.location_id),'') DESC,
@@ -673,6 +683,7 @@ def link_paper(pos, record_id, eid, *, use_paper_proof=False):
                 return error("This order already has a delivery record. Confirm which proof to show.", 409)
         con.execute("UPDATE delivery_log_paper SET entity_id=? WHERE id=?", (eid, record_id))
         if eid is not None:
+            dispatch.completed(con, pos, eid, staff.actor())
             fsn_orders.queue_delivery(con, eid, delivery_day=paper["delivery_day"], delivery_time=paper["delivery_time"])
         pos.audit(con, "delivery_log_paper", record_id, "entity_id", paper["entity_id"], eid)
     return {"ok": True}
@@ -824,6 +835,7 @@ def set_code(pos, driver_id, code):
 
 
 def install(pos):
+    dispatch.install(pos)
     app = pos.app
     assets = pos.APP / "static" / "delivery-log"
 
@@ -858,12 +870,15 @@ def install(pos):
                 day = today if date is None else parse_day(date)
             except ValueError as exc:
                 return error(str(exc))
+            con.execute("BEGIN")
             stops, zones = driver_stops(con, pos, driver["id"], day=day)
             rows = [stop_view(row, zones[row["location_id"]], driver["id"]) for row in stops]
             locations = driver_locations(con, driver["id"])
             paper = paper_driver_stops(con, driver["id"], day, {stop["entity_id"] for stop in rows}, zones)
-        rows.sort(key=lambda row: (row["outcome"] == "delivered", row["scheduled_time"] or "24:00", row["entity_id"]))
-        return {"name": driver["name"], "date": day, "today": today, "rows": rows + paper, "locations": locations}
+            routes, rows, notices, other_day = dispatch.driver_view(con, pos, driver["id"], day, rows, locations)
+        rows.sort(key=lambda row: (row["outcome"] == "delivered", row.get("position", 1000000), row["scheduled_time"] or "24:00", row["entity_id"]))
+        return {"name": driver["name"], "date": day, "today": today, "rows": rows + paper, "locations": locations, "routes": routes,
+                "notices": notices, "other_route_day": other_day}
 
     @app.post(ROOT + "/api/stops/{eid}/delivered")
     async def delivery_log_delivered(eid: int, request: Request):
