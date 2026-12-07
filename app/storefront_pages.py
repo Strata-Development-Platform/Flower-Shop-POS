@@ -435,7 +435,7 @@ def checkout_view():
 <p>Prices shown are the product subtotal. The shop will confirm availability, delivery fees, tax, and payment with you.</p>
 <noscript><p>Enable JavaScript or call the shop to place your order.</p></noscript></section>
 <form data-storefront-checkout>
-<h2>Request your order</h2>
+<h2>Order details</h2>
 <fieldset><legend>Your contact details</legend>
 <label>Name <input name="name" autocomplete="name" maxlength="120" required></label>
 <label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
