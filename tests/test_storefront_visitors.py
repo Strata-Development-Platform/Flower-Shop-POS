@@ -121,6 +121,17 @@ class VisitorTest(unittest.TestCase):
                 self.assertNotIn(bad, page)
             self.assertIn("<li>Call first</li>", client.get(prefix + "/policies/returns/").text)
 
+    def test_checkout_heading_and_configured_payment_marks(self):
+        methods = ["Visa", "Mastercard", "American Express", "Discover", "Google Pay", "Apple Pay"]
+        self.draft["shop"].update(heritage_layout="bloom", footer_payments=", ".join(methods + ["Cash"]))
+        self.publish()
+        page = self.guest.get("/checkout/").text
+        self.assertIn("<h2>Order details</h2>", page)
+        self.assertNotIn("Request your order", page)
+        for method in methods:
+            self.assertIn(f'role="img" aria-label="{method}"', page)
+        self.assertIn("<span>Cash</span>", page)
+
     def test_map_overrides_and_footer_configuration(self):
         self.draft["shop"].update(heritage_layout="bloom", footer_link_1="page:weddings",
                                   footer_label_1="Plan your day", footer_link_5="off", footer_credit="off")
@@ -135,6 +146,7 @@ class VisitorTest(unittest.TestCase):
         self.assertIn("Plan your day", page)
         self.assertNotIn(">Admin</a>", page)
         self.assertNotIn("bf-credit", page)
+        self.assertIn("Contact us about payment options", page)
         self.assertNotIn("<iframe", self.guest.get("/locations/office/").text)
         self.assertNotIn("<iframe", self.guest.get("/delivery/town/").text)
 
