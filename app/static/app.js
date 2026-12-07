@@ -452,10 +452,23 @@ function bindReviewedDocumentEmail(prefix, endpoint, label) {
   const dialog = $("#" + prefix + "-dialog"), address = $("#" + prefix + "-address"), status = $("#" + prefix + "-status");
   const review = $("#" + prefix + "-review"), send = $("#" + prefix + "-send"), close = $("#" + prefix + "-close");
   let revision = 0, sending = false;
-  $("#" + prefix).onclick = () => {status.textContent = ""; send.disabled = true; dialog.showModal();};
-  address.oninput = () => {revision++; send.disabled = true; status.textContent = "Review the changed recipient before sending.";};
-  review.onclick = async () => {
+  let pending;
+  $("#" + prefix).onclick = () => {
+    status.textContent = "";
+    send.disabled = true;
+    dialog.showModal();
+    if (!review) return prepare(++revision);
+  };
+  address.oninput = () => {
     const current = ++revision;
+    if (pending) clearTimeout(pending);
+    send.disabled = true;
+    status.textContent = review ? "Review the changed recipient before sending." : "";
+    if (!review) pending = setTimeout(() => prepare(current), 300);
+  };
+  if (review) review.onclick = () => prepare(++revision);
+  async function prepare(current) {
+    if (!dialog.open || current !== revision) return;
     send.disabled = true;
     if (!address.validity.valid) {status.textContent = "Enter a valid recipient email address."; return;}
     const scope = {recipient_email: address.value.trim()};
@@ -469,7 +482,10 @@ function bindReviewedDocumentEmail(prefix, endpoint, label) {
       const request_key = uniquePaymentKey();
       send.disabled = false;
       send.onclick = async () => {
-        sending = true; address.disabled = review.disabled = send.disabled = close.disabled = true;
+        if (sending || current !== revision || !dialog.open) return;
+        sending = true;
+        if (review) review.disabled = true;
+        address.disabled = send.disabled = close.disabled = true;
         status.textContent = `Sending ${label}…`;
         try {
           const outcome = await jpost(`${endpoint}/send`, {...scope, digest: result.digest, request_key});
@@ -486,10 +502,10 @@ function bindReviewedDocumentEmail(prefix, endpoint, label) {
         } finally {sending = false; close.disabled = false;}
       };
     } catch (error) {if (dialog.open && current === revision) status.textContent = error.message;}
-  };
+  }
   close.onclick = () => dialog.close();
   dialog.addEventListener("cancel", event => {if (sending) event.preventDefault();});
-  dialog.addEventListener("close", () => {revision++; address.disabled = review.disabled = false; send.disabled = true; send.textContent = `Send ${label}`; close.textContent = "Cancel";});
+  dialog.addEventListener("close", () => {revision++; if (pending) clearTimeout(pending); if (review) review.disabled = false; address.disabled = false; send.disabled = true; send.textContent = `Send ${label}`; close.textContent = "Cancel";});
 }
 
 function bindProposalEmail(pid) {
@@ -598,11 +614,11 @@ async function openProposal(pid, initialPanel = "design") {
     </section></div>
     <dialog class="proposal-email-dialog" id="p-email-dialog" aria-labelledby="p-email-title">
       <h2 id="p-email-title">Email proposal</h2>
-      <p>Review the recipient and proposal before sending the matching PDF.</p>
+      <p>The proposal will be attached as a PDF.</p>
       <label class="proposal-field">To <input id="p-email-address" type="email" maxlength="254" value="${esc(customer.email || "")}" required></label>
       <p><a target="_blank" rel="noopener" href="/print/proposal/${pid}/contract">Preview proposal</a></p>
       <p id="p-email-status" role="status"></p>
-      <div class="proposal-actions"><button type="button" id="p-email-review">Review email</button>
+      <div class="proposal-actions">
         <button type="button" id="p-email-send" disabled>Send proposal</button>
         <button type="button" id="p-email-close" class="secondary">Cancel</button></div>
     </dialog>`;
@@ -847,15 +863,68 @@ async function renderProposalSections(pid, local, proposalType) {
   };
   $("#p-sections").querySelectorAll(".pi-edit").forEach(button => button.onclick = () => {
     const item = items.find(row => String(row.id) === button.dataset.iid);
-    const section = item.section_id;
-    $(`.pi-name[data-sec="${section}"]`).value = item.name;
-    $(`.pi-description[data-sec="${section}"]`).value = item.description || "";
-    $(`.pi-qty[data-sec="${section}"]`).value = item.qty;
-    $(`.pi-price[data-sec="${section}"]`).value = item.price;
-    const save = $(`.pi-add[data-sec="${section}"]`);
-    save.dataset.editId = item.id;
-    save.textContent = "Save item";
-    $(`.pi-name[data-sec="${section}"]`).focus();
+    const dialog = document.createElement("dialog");
+    dialog.className = "proposal-email-dialog";
+    dialog.setAttribute("aria-labelledby", "edit-item-title");
+    dialog.innerHTML = `<form>
+      <h2 id="edit-item-title">Edit event item</h2>
+      <label class="proposal-field">Item <input name="item" required autofocus list="proposal-choices-${item.section_id}"></label>
+      <label class="proposal-field">Description <textarea name="description" rows="4" maxlength="4000"></textarea></label>
+      <div class="proposal-form-grid">
+        <label>Quantity <input name="qty" type="number" step="any" required></label>
+        <label>Unit price ($) <input name="price" type="number" step="0.01" required></label>
+      </div>
+      <p role="alert" class="err"></p>
+      <div class="proposal-actions"><button type="submit">Save item</button>
+        <button type="button" class="secondary">Cancel</button></div>
+    </form>`;
+    const form = dialog.querySelector("form"), fields = form.elements;
+    fields.namedItem("item").value = item.name;
+    fields.description.value = item.description || "";
+    fields.qty.value = item.qty;
+    fields.price.value = item.price;
+    const save = form.querySelector('[type="submit"]'), cancel = form.querySelector('[type="button"]');
+    cancel.onclick = () => dialog.close();
+    dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
+    dialog.onclose = () => dialog.remove();
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (save.disabled) return;
+      save.disabled = cancel.disabled = true;
+      const error = form.querySelector('[role="alert"]');
+      error.textContent = "";
+      try {
+        await jpost(`/api/proposal/${pid}/items/${item.id}`, {
+          section_id: Number(item.section_id) || null, name: fields.namedItem("item").value.trim(),
+          description: fields.description.value, qty: fields.qty.value, price: fields.price.value
+        });
+      } catch (err) {
+        error.textContent = err.message;
+        save.disabled = cancel.disabled = false;
+        return;
+      }
+      if (!button.isConnected) return;
+      dialog.close();
+      const top = button.getBoundingClientRect().top;
+      const drafts = Array.from(document.querySelectorAll("#p-sections #p-section-name, #p-sections .proposal-item-entry input"), input => [
+        input.id ? "#" + input.id : `.${input.className}[data-sec="${input.dataset.sec}"]`, input.value
+      ]);
+      toast("Item saved");
+      try {
+        await openProposal(pid);
+        const edited = $(`.pi-edit[data-iid="${item.id}"]`);
+        if (edited) {
+          for (const [selector, value] of drafts) {
+            const input = $("#p-sections").querySelector(selector);
+            if (input) input.value = value;
+          }
+          edited.focus({preventScroll: true});
+          window.scrollBy(0, edited.getBoundingClientRect().top - top);
+        }
+      } catch (err) { toast("Item saved. Refresh the proposal to see the update.", false); }
+    };
+    $("#p-sections").append(dialog);
+    dialog.showModal();
   });
   $("#p-sections").querySelectorAll(".pi-add").forEach(b => b.onclick = async () => {
     const sec = b.dataset.sec;
@@ -866,7 +935,7 @@ async function renderProposalSections(pid, local, proposalType) {
                   price: document.querySelector(`.pi-price[data-sec="${sec}"]`).value};
     b.disabled = true;
     try {
-      await jpost(`/api/proposal/${pid}/items${b.dataset.editId ? "/" + b.dataset.editId : ""}`, body);
+      await jpost(`/api/proposal/${pid}/items`, body);
       toast("Item saved");
       if (b.isConnected) await openProposal(pid);
     }
