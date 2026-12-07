@@ -51,6 +51,66 @@ function mapLink(address) {
 const dayLabel = new Intl.DateTimeFormat("en-US", {dateStyle: "full", timeZone: "UTC"});
 const clockLabel = new Intl.DateTimeFormat("en-US", {timeStyle: "short", timeZone: "UTC"});
 
+function routeButton(label, route, action, id) {
+  const button = node("button", label, action === "release" || action === "attempt" ? "secondary" : "");
+  button.type = "button";
+  button.onclick = async () => {
+    const body = {route: route.id, revision: route.revision, action, id};
+    if (action === "attempt") {
+      body.reason = prompt("Why could this order not be delivered? It will return to dispatch for follow-up.")?.trim();
+      if (!body.reason) return;
+    }
+    if (action === "start" && !confirm("Are all listed orders loaded? Starting marks them Out for Delivery.")) return;
+    button.disabled = true;
+    try {
+      await api("routes", body);
+      message({claim:"Route reserved. Check the load before starting.", start:"Route started.",
+        release:"Route released.", attempt:"Returned to dispatch.", ack:"Dispatch notified."}[action]);
+    } catch (error) { message(error.message, true); }
+    finally { await refreshStops({keepMessage:true}); button.disabled = false; }
+  };
+  return button;
+}
+
+function renderRoutes(routes, rows, notices, otherDay) {
+  const root = byId("route-lists");
+  root.replaceChildren();
+  for (const notice of notices) {
+    const card = node("article", "", "panel stop");
+    card.append(node("h3", "Dispatch update"), node("p", notice.message),
+      routeButton("Acknowledge", {}, "ack", notice.id));
+    root.append(card);
+  }
+  if (otherDay) {
+    const jump = node("button", "Open my route for " + otherDay);
+    jump.onclick = () => { dayInput.value = otherDay; refreshStops(); };
+    root.append(jump);
+  }
+  const mine = routes.filter(r => r.state !== "available");
+  for (const [title, group] of [["My route", mine], ["Available routes", routes.filter(r => r.state === "available")]]) {
+    if (!group.length) continue;
+    root.append(node("h2", title));
+    for (const route of group) {
+      const card = node("article", "", "panel stop");
+      card.append(node("h3", route.name), node("p", route.location + " · " + route.tickets +
+        " remaining · " + route.stops + " destinations"));
+      if (route.areas?.length) card.append(node("p", "Delivery ZIP codes · " + route.areas.join(", ")));
+      if (route.blocked) card.append(node("p", "A ticket changed. Contact dispatch before continuing.", "status"));
+      const actions = node("div", "", "toolbar");
+      if (route.state === "available" && !route.blocked && !mine.length && !otherDay)
+        actions.append(routeButton("Claim route", route, "claim"));
+      if (route.state === "claimed") {
+        if (!route.blocked) actions.append(routeButton("Start route", route, "start"));
+        actions.append(routeButton("Release route", route, "release"));
+      }
+      if (route.state === "started") card.append(node("p", "Out for delivery", "status"));
+      card.append(actions);
+      root.append(card);
+      for (const row of rows.filter(x => x.route === route.id)) root.append(stopCard(row));
+    }
+  }
+}
+
 function stopCard(stop) {
   const card = node("article", "", "panel stop");
   const delivered = stop.outcome === "delivered";
@@ -64,6 +124,11 @@ function stopCard(stop) {
     node("h3", stop.recipient || "Recipient unavailable"),
     node("address", stop.address || "Address unavailable"),
     node("p", status, "status"));
+  if (stop.route) {
+    const timing = [stop.earliest && "After " + stop.earliest, stop.deadline && "Arrive by " + stop.deadline,
+      stop.service + " min at stop"].filter(Boolean);
+    card.append(node("p", timing.join(" · "), "instructions"));
+  }
   if (stop.delivery_instructions) card.append(node("p", stop.delivery_instructions, "instructions"));
   if (delivered && stop.note) card.append(node("p", stop.note, "instructions"));
   if (delivered && stop.actual_miles != null) card.append(node("p", `${stop.actual_miles} mi reported`));
@@ -80,11 +145,13 @@ function stopCard(stop) {
       actions.append(link);
     }
   }
-  if (!delivered) {
+  if (!delivered && (!stop.route || stop.started)) {
     const button = node("button", "Mark delivered");
     button.type = "button";
     button.onclick = () => openProof(stop);
     actions.append(button);
+    if (stop.route) actions.append(routeButton("Unable to deliver",
+      {id:stop.route, revision:stop.route_revision}, "attempt", stop.entity_id));
   } else if (stop.can_add_proof) {
     const button = node("button", "Add proof", "secondary");
     button.type = "button";
@@ -100,6 +167,7 @@ function loggedOut() {
   locationEnabled = false;
   pauseLocation("Location sharing is off.");
   dialog.close();
+  byId("route-lists").replaceChildren();
   byId("pending-stops").replaceChildren();
   byId("delivered-stops").replaceChildren();
   byId("day-label").textContent = "";
@@ -134,10 +202,11 @@ async function refreshStops({keepMessage = false} = {}) {
     const label = dayLabel.format(new Date(data.date + "T12:00:00Z"));
     const heading = data.date === data.today ? "Today · " + label : label;
     if (byId("day-label").textContent !== heading) byId("day-label").textContent = heading;
-    const rows = JSON.stringify(data.rows);
+    const rows = JSON.stringify([data.routes, data.rows, data.notices, data.other_route_day]);
     if (rows !== displayedStops) {
       displayedStops = rows;
-      renderStops("pending-stops", data.rows.filter(stop => stop.outcome !== "delivered"), "No pending deliveries for this date.");
+      renderRoutes(data.routes || [], data.rows, data.notices || [], data.other_route_day);
+      renderStops("pending-stops", data.rows.filter(stop => !stop.route && stop.outcome !== "delivered"), "No other pending deliveries for this date.");
       renderStops("delivered-stops", data.rows.filter(stop => stop.outcome === "delivered"), "No completed deliveries for this date.");
     }
     byId("stops").hidden = false;
@@ -316,6 +385,7 @@ byId("complete").onsubmit = async event => {
     } else if (proofMode === "add") {
       endpoint = "proof/" + (activeStop.paper_id ? "paper/" + activeStop.paper_id : "order/" + activeStop.entity_id);
     } else {
+      data.route = activeStop.route;
       endpoint = "stops/" + activeStop.entity_id + "/delivered";
     }
     const result = await api(endpoint, data);
