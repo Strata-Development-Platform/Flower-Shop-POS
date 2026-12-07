@@ -145,3 +145,30 @@ test("catalog combines SKU, parent collection, size price and availability, then
   controls.button.onclick();
   assert.deepEqual(cards.map(c => c.hidden), [false, false]);
 });
+
+test("contact and newsletter forms submit independently on the same page", async () => {
+  const sent = [];
+  function form(kind) {
+    const status = {}, button = {}, fieldset = {};
+    return {dataset:{visitor:kind}, action:"/website-visitor/"+kind, elements:{}, status,
+      closest:()=>({querySelector:()=>status}), querySelector:s=>s==="button"?button:fieldset,
+      reset(){}, values:[["email","reader@example.test"],["consent","subscribe"]]};
+  }
+  const contact = form("contact"), newsletter = form("newsletter");
+  vm.runInNewContext(source, {
+    document:{querySelector:()=>null,querySelectorAll:s=>s==="form[data-visitor]"?[contact,newsletter]:[]},
+    FormData:class {constructor(f){return f.values;}},
+    fetch:async (target,options)=>{
+      sent.push([target,JSON.parse(options.body)]);
+      return {ok:true,json:async()=>({message:"Received",reference:"ABC"})};
+    }
+  });
+  await newsletter.onsubmit({preventDefault(){}});
+  assert.equal(sent[0][0],"/website-visitor/newsletter");
+  assert.equal(sent[0][1].consent,"subscribe");
+  assert.equal(newsletter.hidden,true);
+  assert.equal(contact.hidden,undefined);
+  assert.match(newsletter.status.textContent,/Received/);
+  await contact.onsubmit({preventDefault(){}});
+  assert.equal(sent[1][0],"/website-visitor/contact");
+});

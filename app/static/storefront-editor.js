@@ -238,7 +238,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       if (!target.isConnected) return;
       target.innerHTML = (data.rows.map(row => {
         const d = row.details;
-        return `<article class="website-item"><h5>${row.kind === "consultation" ? "Event consultation" : "Contact"} · ${esc(d.name)}</h5>
+        return `<article class="website-item"><h5>${row.kind === "newsletter" ? "Newsletter signup" : row.kind === "consultation" ? "Event consultation" : "Contact"} · ${esc(d.name)}</h5>
           <p>${esc(row.created)} · ${esc(row.id.slice(0,12).toUpperCase())} · Email notice ${esc(row.notice)}</p>
           <p><a href="mailto:${encodeURIComponent(d.email)}">${esc(d.email)}</a> ${esc(d.phone)}</p>
           ${row.kind === "consultation" ? `<p>Event date ${esc(d.date || "undecided")} · Location ${esc(d.location || "undecided")} · Guests ${esc(d.guests || "undecided")}</p>` : ""}
@@ -341,6 +341,26 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       ${["Signature Collection","All Occasion Bouquets","Sympathy & Funeral","Plants","Weddings","About","Unused","Unused"].map((name,i) =>
         select("bloom_link_"+(i+1),"Position "+(i+1),[["","Automatic / "+name],["off","Hide"],...destinations]) +
         field("shop.bloom_label_"+(i+1),"Optional label "+(i+1))).join("")}
+      <h5>Website footer</h5>
+      <p>Addresses and hours come from Locations &amp; delivery. Each store map follows its saved street address. Update social links in the website settings.</p>
+      ${field("shop.footer_brand_title","Contact heading",{placeholder:"Shop name"})}
+      ${select("footer_social","Social links",[["","Show configured profiles"],["off","Hide"]])}
+      ${select("footer_credit","Flower Shop POS credit",[["","Show"],["off","Hide"]])}
+      <details><summary>Customize resource links</summary>
+      <p>Choose links in display order. Automatic links follow the pages and services available. Select Hide to remove a link.</p>
+      ${Array.from({length:10},(_,i) => select("footer_link_"+(i+1),"Resource "+(i+1),
+        [["","Automatic"],["off","Hide"],["cart","Shopping Cart"],["sitemap","Sitemap"],["search","Search"],
+         ["admin","Admin"],["history","Customer orders"],...destinations]) +
+         field("shop.footer_label_"+(i+1),"Optional resource label "+(i+1))).join("")}
+      </details>
+      ${field("shop.footer_hours_title","Hours heading",{placeholder:"Store Hours"})}
+      ${field("shop.footer_links_title","Links heading",{placeholder:"Resources"})}
+      ${field("shop.footer_news_title","Signup heading",{placeholder:"Newsletter"})}
+      ${select("newsletter_mode","Newsletter signup",[["","Collect requests in Website → Inquiries"],["off","Hide signup"]])}
+      <p>Confirm each address before adding it to your mailing list. The POS does not send marketing emails automatically.</p>
+      ${field("shop.newsletter_text","Signup invitation",{placeholder:"Get seasonal updates and special offers by email."})}
+      ${field("shop.footer_payments","Accepted payment methods, separated by commas",{placeholder:"Enter only methods you accept"})}
+      <p>These labels do not enable payment processing. Leave blank to direct customers to the shop for payment information.</p>
       <h5>Homepage collection photos</h5>
       <p>Choose up to four collections. Set their cover photos under Categories.</p>
       ${[1,2,3,4].map(n => select("bloom_tile_"+n,"Collection "+n,[["","Automatic"],["off","Hide"],
@@ -382,9 +402,12 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       textFields(root, [["name", "Location name"], ["phone", "Phone"], ["address", "Street address"],
         ["city", "City"], ["region", "State"], ["zip", "ZIP code"], ["hours", "Regular hours", {area:true}],
         ["special_hours", "Holiday and special hours", {area:true}], ["directions_url", "Directions link (optional)", {type:"url"}],
+        ["map_mode", "Interactive Google map", {options:[["","Store and matching delivery town"],["store","Store page only"],["off","Hide map"]]}],
+        ["map_query", "Map pin override", {placeholder:"Optional address or latitude, longitude. Defaults to the store address."}],
+        ["map_zoom", "Map zoom", {options:[["","Street (default)"],["12","Town"],["14","Neighborhood"],["16","Street"],["18","Building"]]}],
         ["description", "What visitors should know", {area:true}]]) + searchPreview(root, "location"),
       "Add each storefront or pickup location with its own hours and contact details.")}
-      <h4>Delivery areas</h4>${field("shop.delivery", "Delivery instructions and policy", {area:true})}
+      <h4>Delivery areas</h4>${richField("shop.delivery", "Delivery instructions and policy")}
       <label>Import delivery pages and old links from a tab-separated file with columns kind, name, region, slug and old
         <input type="file" accept=".tsv,.txt" data-import-areas></label>
       ${rowList("areas", "areas", root => textFields(root, [["name", "Town, facility or ZIP code"], ["region", "State"],
@@ -513,17 +536,122 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       ${missing.map(sku => `<label><input type="checkbox" data-addon-path="${esc(root)}" data-addon-sku="${esc(sku)}" checked> ${esc(sku)} (unavailable; uncheck to remove)</label>`).join("")}</details>`;
   }
 
+  function pageLink(value) {
+    if (!value || /[\s\\\x00-\x1f]/.test(value) || value.startsWith("//")) return "";
+    if (/^(\/|#)/.test(value)) return value;
+    try {
+      const url = new URL(value);
+      if (url.protocol === "https:" && !url.username && !url.password) return value;
+      if (["mailto:", "tel:"].includes(url.protocol) && url.pathname && !/%0[ad]/i.test(value)) return value;
+    } catch {}
+    return "";
+  }
+
+  // Rebuild a small, inert subset before inserting pasted or saved content into the POS.
+  // The server independently validates every save and public render.
+  function pageMarkup(html) {
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const allowed = new Set("p div h2 h3 blockquote ul ol li br strong em u s a b i strike span".split(" "));
+    function serialize(node, depth) {
+      if (node.nodeType === 3) return esc(node.data);
+      if (depth > 48 || node.nodeType !== 1) return "";
+      const tag = node.localName;
+      if (["script","style","template","svg","math","iframe","object"].includes(tag)) return "";
+      const body = Array.from(node.childNodes, n => serialize(n, depth+1)).join("");
+      if (!allowed.has(tag)) return body;
+      if (tag === "br") return "<br>";
+      const href = tag === "a" && pageLink(node.getAttribute("href"));
+      const align = node.style.textAlign || node.getAttribute("align") || node.className.toString().replace(/^align-/,"");
+      const attr = href ? ' href="' + esc(href) + '"' :
+        ["left","center","right"].includes(align) ? ' class="align-' + align + '"' : "";
+      return "<" + tag + attr + ">" + body + "</" + tag + ">";
+    }
+    return Array.from(template.content.childNodes, n => serialize(n,0)).join("");
+  }
+
+  function richField(path, label) {
+    const saved = get(path + "_html");
+    const content = saved ? pageMarkup(saved) : (get(path) || "").split(/\n\s*\n/).map(
+      line => "<p>" + (esc(line).replaceAll("\n","<br>") || "<br>") + "</p>").join("");
+    const tools = [["formatBlock","Paragraph","p"],["formatBlock","Heading","h2"],["formatBlock","Subheading","h3"],
+      ["bold","Bold"],["italic","Italic"],["underline","Underline"],["insertUnorderedList","Bullets"],
+      ["insertOrderedList","Numbering"],["formatBlock","Quote","blockquote"],["justifyLeft","Left"],
+      ["justifyCenter","Center"],["justifyRight","Right"],["createLink","Link"],["unlink","Unlink"],
+      ["removeFormat","Clear styling"],["undo","Undo"],["redo","Redo"]];
+    return `<section class="web-copy"><h5>${label}</h5>
+      <div role="group" aria-label="${label} formatting">${tools.map(([cmd,name,value]) =>
+        `<button type="button" class="secondary" data-copy-command="${cmd}" data-copy-value="${value || ""}">${name}</button>`).join("")}</div>
+      <div class="web-prose" data-copy-path="${esc(path)}" contenteditable="true" role="textbox"
+        aria-multiline="true" aria-label="${label}" spellcheck="true">${content}</div></section>`;
+  }
+
+  function readCopy(box) {
+    const path = box.dataset.copyPath;
+    set(path, box.innerText.trim());
+    set(path + "_html", box.innerText.trim() ? pageMarkup(box.innerHTML) : "");
+    changed();
+  }
+
+  const ranges = new WeakMap();
+  function rememberSelection(event) {
+    const box = event.target.closest("[data-copy-path]");
+    const selection = window.getSelection();
+    if (box && selection.rangeCount && box.contains(selection.anchorNode) && box.contains(selection.focusNode))
+      ranges.set(box, selection.getRangeAt(0).cloneRange());
+  }
+  for (const event of ["keyup","mouseup","focusout"]) fields.addEventListener(event, rememberSelection);
+  fields.addEventListener("mousedown", event => {
+    if (event.target.closest("[data-copy-command]")) event.preventDefault();
+  });
+  fields.addEventListener("drop", event => {
+    if (event.target.closest("[data-copy-path]")) event.preventDefault();
+  });
+  fields.addEventListener("paste", event => {
+    const box = event.target.closest("[data-copy-path]");
+    if (!box) return;
+    event.preventDefault();
+    const html = event.clipboardData.getData("text/html");
+    if (html) document.execCommand("insertHTML", false, pageMarkup(html));
+    else document.execCommand("insertText", false, event.clipboardData.getData("text/plain"));
+    readCopy(box);
+  });
+
+  function formatCopy(button) {
+    const box = button.closest(".web-copy").querySelector("[data-copy-path]");
+    const cmd = button.dataset.copyCommand;
+    box.focus();
+    const selection = window.getSelection(), saved = ranges.get(box);
+    if (saved && box.contains(saved.commonAncestorContainer)) {
+      selection.removeAllRanges();
+      selection.addRange(saved);
+    }
+    if (!selection.rangeCount || !box.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
+    let value = button.dataset.copyValue;
+    if (cmd === "createLink") {
+      if (selection.isCollapsed) { status.textContent = "Select the words to link first."; return; }
+      value = window.prompt("Enter an HTTPS address, /page/ path, mailto: address or tel: number.");
+      if (value === null) return;
+      value = pageLink(value.trim());
+      if (!value) { status.textContent = "Enter a valid link."; return; }
+    }
+    document.execCommand("styleWithCSS", false, false);
+    document.execCommand(cmd, false, value);
+    readCopy(box);
+    rememberSelection({target:box});
+  }
+
   function showPages() {
-    return `<h4>Pages</h4>${field("shop.about", "About the shop", {area:true})}
+    return `<h4>Pages</h4>${richField("shop.about", "About the shop")}
       ${galleryEditor("shop")}<h5>Custom pages</h5>
       ${rowList("pages", "pages", root => textFields(root, [
-        ["title", "Page title"], ["description", "Page text", {area:true}], ["link_url", "Button link (optional)", {type:"url"}],
+        ["title", "Page title"], ["link_url", "Button link (optional)", {type:"url"}],
         ["link_label", "Button label (optional)"],
-      ]) + field(root + ".consultation_link", "Show a consultation button when consultations are enabled", {type:"checkbox"}) +
+      ]) + richField(root + ".description", "Page text") + field(root + ".consultation_link", "Show a consultation button when consultations are enabled", {type:"checkbox"}) +
         photoFields(root) + galleryEditor(root) +
         searchPreview(root, "page text"), "Add pages for weddings, your team, or other shop services.")}
-      <h4>Policies</h4>${textFields("shop", [["substitutions", "Substitutions", {area:true}],
-        ["returns", "Returns and satisfaction guarantee", {area:true}], ["privacy", "Privacy", {area:true}]])}`;
+      <h4>Policies</h4>${richField("shop.substitutions","Substitutions")}
+      ${richField("shop.returns","Returns and satisfaction guarantee")}${richField("shop.privacy","Privacy")}`;
   }
 
   function showPublish() {
@@ -715,6 +843,8 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   }
 
   fields.oninput = event => {
+    const box = event.target.closest("[data-copy-path]");
+    if (box) { readCopy(box); return; }
     const posField = ["name", "sku", "category", "price", "cost", "status", "quantity"].find(key => event.target.hasAttribute(`data-pos-${key}`));
     if (posField) {
       const root = event.target.closest("[data-website-item]")?.dataset.websiteItem;
@@ -853,6 +983,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   fields.onclick = async event => {
     const button = event.target.closest("button");
     if (!button || button.disabled) return;
+    if (button.dataset.copyCommand) { formatCopy(button); return; }
     if (button.hasAttribute("data-save-pos-product")) {
       if (busy) return;
       if (dirty) { status.textContent = "Save the website draft before editing the POS product."; return; }

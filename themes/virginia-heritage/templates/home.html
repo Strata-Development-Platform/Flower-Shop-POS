@@ -57,7 +57,7 @@
   {% for location in locations %}
   <article><h3><a href="{{ location.url }}">{{ location.name }}</a></h3>
     <address>{{ location.address }}<br>{{ location.city }}{% if location.city and location.region %}, {% endif %}{{ location.region }} {{ location.zip }}</address>
-    {% if bloom is defined and location.address %}<a href="https://www.google.com/maps/dir/?api=1&amp;destination={{ (location.address ~ ', ' ~ location.city ~ ', ' ~ location.region ~ ' ' ~ location.zip)|urlencode }}">Get directions</a>{% endif %}
+    {% if bloom is defined and location.address %}<a href="{{ location.map_directions }}">Get directions</a>{% endif %}
     {% if location.hours %}<p>{{ location.hours }}</p>{% endif %}
     {% if location.special_hours %}<p>{{ location.special_hours }}</p>{% endif %}
   </article>

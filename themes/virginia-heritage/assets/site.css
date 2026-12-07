@@ -181,3 +181,41 @@ body:has(.bloom-hero) {overflow-x:clip}
 @media(min-width:65.01rem) {
   .bloom-logo img {transform:scale(1.19) translateY(.2vw)}
 }
+
+/* Keep the original shop's four columns and separate centered policy band. */
+footer.bloom-footer {display:block;width:100%;margin:4rem 0 0;padding:0;background:#f5f4f0;color:var(--pine);font:1rem/1.65 system-ui,sans-serif}
+.bloom-footer a {color:inherit;text-decoration:none}
+.bloom-footer a:hover,.bloom-footer .bf-map {text-decoration:underline}
+.bloom-footer :focus-visible {outline:3px solid var(--pine);outline-offset:3px}
+.bf-grid {display:grid;grid-template-columns:1.05fr 1.15fr .95fr 1.2fr;max-width:88rem;margin:auto;padding:3.4rem 3%}
+.bf-grid.bf-three {grid-template-columns:repeat(3,1fr)}
+.bf-grid>section {min-width:0;padding:0 clamp(1rem,2.4vw,3rem);margin:0}
+.bf-grid>section+section {border-left:1px solid #cfcac1}
+.bf-grid h2 {font:500 .94rem/1.5 system-ui,sans-serif;letter-spacing:.16em;text-transform:uppercase;border-bottom:3px double #cfcac1;padding-bottom:1rem;margin-bottom:1.15rem}
+.bf-grid address,.bf-hours {font-style:normal;margin:0 0 1.2rem}
+.bf-grid p {white-space:pre-line;margin:0 0 .75rem}
+.bf-links {display:flex;flex-direction:column;align-items:start;gap:.27rem}
+.bf-links a {font-size:1rem}
+.bf-social {gap:.65rem}
+.bf-social a {display:grid;place-items:center;width:2.25rem;height:2.25rem;border-radius:50%;background:#846336;color:white;font:bold 1.55rem/1 Arial,sans-serif}
+.bf-social svg {width:1.4rem;fill:none;stroke:currentColor;stroke-width:1.8}
+.bf-social i {font-family:Georgia,serif}
+.bloom-footer .visitor input[type=email],.bloom-footer .visitor button {display:block;width:100%;min-height:3.1rem;text-align:center;border-radius:0}
+.bloom-footer .visitor input[type=email] {background:white;color:#222;border:1px solid #a5a29c}
+.bloom-footer .visitor button {margin:.7rem 0;background:transparent;border:1px solid #856639;color:var(--pine);letter-spacing:.18em;text-transform:uppercase;font-weight:600}
+.bloom-footer .visitor button:hover {background:var(--pine);color:white}
+.bf-base {position:relative;text-align:center;padding:2.6rem 4% 1.5rem;border-top:1px solid #cfcac1;font-size:.9rem}
+.bf-base nav,.bf-base ul {display:flex;justify-content:center;flex-wrap:wrap;gap:.5rem 1rem;margin:1rem auto}
+.bf-base ul {list-style:none;padding:0;gap:.35rem}
+.bf-base li {background:white;border:1px solid #d8d4cb;border-radius:.25rem;padding:.22rem .6rem;font-size:.82rem;font-weight:600}
+.bf-credit {display:block;max-width:13rem;margin:2rem auto 1rem;padding-top:1rem;border-top:1px solid #cfcac1;font:1.5rem var(--serif)}
+.bf-top {position:absolute;bottom:1.5rem;right:5%}
+@media(max-width:64rem){
+  .bf-grid,.bf-grid.bf-three {grid-template-columns:repeat(2,minmax(0,1fr));row-gap:2rem}
+  .bf-grid>section:nth-child(odd) {border-left:0}
+}
+@media(max-width:38rem){
+  .bf-grid,.bf-grid.bf-three {grid-template-columns:1fr;padding:2rem 3%}
+  .bf-grid>section+section {border-left:0}
+  .bf-top {position:static;display:block;margin-top:1rem}
+}

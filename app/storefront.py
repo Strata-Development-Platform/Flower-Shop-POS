@@ -42,6 +42,10 @@ POS_PATHS = {"pos", "api", "static", "register", "login", "logout", "password",
 POS_QUERY = {"register-ticket", "register-workflow", "notification"}
 
 SHOP_FIELDS = {
+    "footer_brand_title": 100, "footer_social": 10, "footer_credit": 10,
+    **{f"footer_{key}_{n}": limit for n in range(1, 11) for key, limit in (("label", 60), ("link", 300))},
+    "footer_payments": 180, "newsletter_text": 220, "newsletter_mode": 12,
+    "footer_hours_title": 50, "footer_links_title": 50, "footer_news_title": 50,
     "heritage_layout": 16, "bloom_heading": 120, "bloom_button": 50, "bloom_target": 300,
     "bloom_image": 16, "bloom_focus": 16, "bloom_palette": 16,
     **{f"bloom_{key}_{n}": limit for n in range(1, 9) for key, limit in (("label", 60), ("link", 300))},
@@ -153,11 +157,26 @@ def gallery_rows(item):
     return gallery
 
 
+def formatted_field(source, result, key, limit):
+    name = key + "_html"
+    raw = clean_text(source, name, 80000)
+    if not raw:
+        return
+    html, plain = storefront_pages.storefront_rich.clean(raw)
+    if len(plain) > limit or len(html) > 80000:
+        raise ValueError(f"Shorten {key} to {limit} characters or simplify its formatting.")
+    result[key] = plain
+    if plain:
+        result[name] = html
+
+
 def normalize(db, data):
     source = data.get("shop", {})
     if not isinstance(source, dict):
         raise ValueError("Enter the shop information.")
     shop = {key: clean_text(source, key, limit) for key, limit in SHOP_FIELDS.items()}
+    for key in ("about", "delivery", "substitutions", "returns", "privacy"):
+        formatted_field(source, shop, key, SHOP_FIELDS[key])
     shop['featured_order'] = clean_text(source, 'featured_order', 10) or 'manual'
     if shop['featured_order'] not in ('manual', 'random'):
         raise ValueError('Choose a front page product order.')
@@ -238,6 +257,7 @@ def normalize(db, data):
                     if type(entry['enabled']) is not bool:
                         raise ValueError('Choose whether each category is shown on the website.')
                 if section == "pages":
+                    formatted_field(item, entry, "description", fields["description"])
                     entry["link_url"] = https_url(item, "link_url")
                     entry["gallery"] = gallery_rows(item)
                     entry["consultation_link"] = item.get("consultation_link", False)
@@ -249,6 +269,11 @@ def normalize(db, data):
                         raise ValueError("Choose a delivery area type.")
                     entry["collection_id"] = clean_text(item, "collection_id", 80)
                 if section == "locations":
+                    entry["map_mode"] = clean_text(item, "map_mode", 12)
+                    entry["map_query"] = clean_text(item, "map_query", 240)
+                    entry["map_zoom"] = clean_text(item, "map_zoom", 2)
+                    if entry["map_mode"] not in ("", "store", "off") or entry["map_zoom"] not in ("", "12", "14", "16", "18"):
+                        raise ValueError("Choose a map display and zoom level.")
                     entry["directions_url"] = https_url(item, "directions_url")
             if "photo_alt" in fields:
                 entry["photo"] = photo(item)
@@ -767,6 +792,8 @@ def file_response(pos, route, *, draft=False, query=""):
         response.headers["Cache-Control"] = "private, no-store"
         response.headers["Content-Security-Policy"] = ("default-src 'none'; img-src 'self'; style-src 'self'; "
                                                        "script-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
+        if route.startswith(("/locations/", "/delivery/")) and b' data-store-map>' in response.body:
+            response.headers["Content-Security-Policy"] += "; frame-src https://www.google.com/maps"
         if not draft and route=="/checkout/" and getattr(pos,"cardpointe_production_enabled",lambda:False)():
             try:
                 site=pos.cardpointe_activation_status()["site"]

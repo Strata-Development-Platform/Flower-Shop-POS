@@ -1,4 +1,5 @@
 """Render the same crawlable website for preview, hosting, and static export."""
+from datetime import date
 from html import escape
 import json
 from pathlib import Path
@@ -7,9 +8,9 @@ import re
 from urllib.parse import quote, urlsplit
 
 if __package__:
-    from . import storefront_themes
+    from . import storefront_themes, storefront_rich
 else:
-    import storefront_themes
+    import storefront_themes, storefront_rich
 
 STYLE = Path(__file__).resolve().parent / "static" / "storefront.css"
 DESIGNS = {
@@ -93,6 +94,14 @@ def paragraphs(text):
     return "".join(f"<p>{esc(line).replace(chr(10), '<br>')}</p>" for line in re.split(r"\n\s*\n", text) if line.strip())
 
 
+def page_heading(title, row, key):
+    formatted = row.get(key + "_html")
+    if not formatted:
+        return heading(title, row[key])
+    html, _ = storefront_rich.clean(formatted)
+    return heading(title) + '<div class="shop-prose">' + html + '</div>'
+
+
 def image(path, item, *, lazy=True):
     name = item.get("photo", "")
     if not ASSET.fullmatch(name):
@@ -115,6 +124,38 @@ def gallery(path, page):
 
 def price(cents):
     return "Call for price" if cents is None else f"${cents / 100:,.2f}"
+
+
+def map_address(row):
+    return ", ".join(filter(None, (row.get("address"), row.get("city"), row.get("region"), row.get("zip"))))
+
+
+def directions_url(row):
+    destination = quote(row.get("map_query") or map_address(row), safe="")
+    return outside(row.get("directions_url", "")) or "https://www.google.com/maps/dir/?api=1&destination=" + destination
+
+
+def store_map(row, anchor="store-map"):
+    if row.get("map_mode") == "off" or not (row.get("map_query") or (row.get("address") and row.get("city"))):
+        return ""
+    address = map_address(row)
+    query = quote(row.get("map_query") or address, safe="")
+    zoom = row.get("map_zoom") or "16"
+    directions = directions_url(row)
+    name = esc(row["name"])
+    return (f'<section id="{anchor}" data-store-map><h2>Find {name}</h2><p>{esc(address)}</p>'
+            f'<iframe loading="lazy" title="Map showing {name}" referrerpolicy="no-referrer" '
+            f'src="https://www.google.com/maps?q={query}&amp;z={esc(zoom)}&amp;output=embed"></iframe>'
+            f'<a class="button" href="{esc(directions)}">'
+            f'Get directions to {esc(row["city"])}</a></section>')
+
+
+def town_maps(data, area):
+    if area.get("kind", "town") != "town":
+        return ""
+    return "".join(store_map(row, "store-map-" + str(i)) for i, row in enumerate(data["locations"])
+                   if not row.get("map_mode") and row["city"].strip().casefold() == area["name"].strip().casefold()
+                   and (not area.get("region") or row["region"].casefold() == area["region"].casefold()))
 
 
 def addresses(data, path):
@@ -475,28 +516,64 @@ def content(data, path, section, item, *, preview=False):
                 f'{shop_action(shop, item, preview, data["products"])}</div></article>')
         return item["title"], item["description"], body + gallery(path, item)
     if section == "delivery":
-        return "Flower delivery", shop["delivery"], (heading("Flower delivery", shop["delivery"]) + directory(path, data) + area_selection(path, data))
+        return "Flower delivery", shop["delivery"], (page_heading("Flower delivery", shop, "delivery") + directory(path, data) + area_selection(path, data))
     if section == "areas":
         title = "Flower delivery to " + ", ".join(filter(None, (item["name"], item["region"])))
         zips = f'<p>ZIP codes served: {esc(item["zips"])}</p>' if item["zips"] else ""
-        return title, item["description"], (heading(title, item["description"]) + zips
+        return title, item["description"], (heading(title, item["description"]) + zips + town_maps(data, item)
                 + link(path, "/catalog/", "Browse flowers", css="button") + area_selection(path, data, item)
                 + '<p>' + link(path, "/delivery/", "All delivery locations") + '</p>')
     if section == "contact":
         return "Contact & hours", "", (heading("Contact & hours") + f'<p>{phone(shop["phone"])} {email(shop["email"])}</p>' + addresses(data, path)
                 + ('<h2>Message the shop</h2>' + visitor_form(path, "contact", preview) if shop.get("contact_form") else ""))
     if section == "locations":
-        return item["name"], item["description"], heading(item["name"], item["description"]) + location_details(item)
+        pin = store_map(item)
+        details = location_details(dict(item, directions_url="") if pin else item)
+        return item["name"], item["description"], heading(item["name"], item["description"]) + details + pin
     if section == "about":
-        return "About " + shop["name"], shop["about"], heading("About " + shop["name"], shop["about"]) + gallery(path, shop)
+        return "About " + shop["name"], shop["about"], page_heading("About " + shop["name"], shop, "about") + gallery(path, shop)
     if section == "policy":
         title = POLICIES[item]
-        return title, shop[item], heading(title, shop[item])
-    return item["title"], item["description"], (heading(item["title"], item["description"]) + image(path, item, lazy=False)
+        return title, shop[item], page_heading(title, shop, item)
+    return item["title"], item["description"], (page_heading(item["title"], item, "description") + image(path, item, lazy=False)
                                                + external(item["link_url"], item["link_label"] or "Learn more", css="button")
                                                + (link(path, "/request-a-consultation/", "Request a consultation", css="button")
                                                   if item.get("consultation_link") and shop.get("consultations") else "")
                                                + gallery(path, item))
+
+
+def footer_resources(context, path):
+    shop, urls = context["shop"], context["urls"]
+    links = {"contact": ("Contact Us", urls["contact"]), "sitemap": ("Sitemap", relative(path, "/sitemap/")),
+             "search": ("Search", urls["catalog"] + ("" if context["preview"] else "#flower-search")),
+             "admin": ("Admin", "/pos"), "catalog": ("Shop flowers", urls["catalog"]),
+             "delivery": ("Delivery areas", urls["delivery"])}
+    if not context["preview"]:
+        links["cart"] = ("Shopping Cart", urls["checkout"])
+        if shop.get("order_history"):
+            links["history"] = ("Customer orders", urls["history"])
+    if shop.get("about"):
+        links["about"] = ("About us", urls["about"])
+    if context["bloom"]["weddings"]:
+        links["weddings"] = ("Weddings", context["bloom"]["weddings"][0]["url"])
+    for group in context["collections"]:
+        links["group:" + group["category_key"]] = (group["name"], group["url"])
+    pages = []
+    for page in context["pages"]:
+        key = "page:" + page["slug"]
+        links[key] = (page["title"], page["url"])
+        if "wedding" not in page["title"].lower():
+            pages.append(key)
+    defaults = ["contact", "cart", "sitemap", "search", "admin", "history", *pages, "delivery", "about"]
+    seen, result = set(), []
+    for index in range(10):
+        key = shop.get(f"footer_link_{index+1}") or (defaults[index] if index < len(defaults) else "")
+        if key in links:
+            label, url = links[key]
+            if url not in seen:
+                result.append((shop.get(f"footer_label_{index+1}") or label, url))
+                seen.add(url)
+    return result
 
 
 def bloom_settings(context):
@@ -636,6 +713,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
             return {**row, "url": relative(path, url_for(prefix, row)),
                     "photo_url": relative(path, "/assets/" + row["photo"]) if ASSET.fullmatch(row.get("photo", "")) else "",
                     **({"collection_names": [row.get("collection", ""), *row.get("additional_collections", "").splitlines()]} if prefix == "products" else {}),
+                    **({"map_directions": directions_url(row)} if prefix == "locations" else {}),
                     **({"category_keys": [category_key(c) for c in data['collections'] if belongs_to_category(row, c)]} if prefix == "products" else {}),
                     **({"category_key": category_key(row), "parent_key": category_parent(row)} if prefix == "collections" else {}),
                     **({"price_label": price(row["price_cents"])} if prefix == "products" else {})}
@@ -669,6 +747,16 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
                 collection_covers(context["collections"], public_products, hero)
             if design == "virginia-heritage" and shop.get("heritage_layout") == "bloom":
                 context["bloom"] = bloom_settings(context)
+                context["bloom"].update(
+                    year=date.today().year,
+                    signup=shop.get("newsletter_mode") != "off",
+                    payments=list(dict.fromkeys(x.strip() for x in shop.get("footer_payments", "").split(",") if x.strip())),
+                    policies=[(label, relative(path, f"/policies/{key}/")) for key, label in POLICIES.items() if shop.get(key)],
+                    social=[(name, outside(shop.get(name.lower(), ""))) for name in ("Instagram", "Pinterest", "Facebook")
+                            if outside(shop.get(name.lower(), ""))],
+                    resources=footer_resources(context, path),
+                    subscribe=relative(path, "/website-visitor/newsletter"),
+                )
                 if section == "catalog":
                     query = data.get("preview_query", "") if preview else ""
                     summary = (f'<p>{len(public_products)} results for “{esc(query)}”. '
