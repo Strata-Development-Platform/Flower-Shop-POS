@@ -770,10 +770,10 @@ async def login(request: Request):
 PASSWORD_CHANGE_PAGE = LOGIN_PAGE[:LOGIN_PAGE.index('<form method="post"')] + """
 <form method="post" action="/password/change">
   <h1>Change your temporary password</h1>
-  <p>Choose a new password before opening the POS.</p>
+  <p>Choose a new password of at least 6 characters before opening the POS.</p>
   <label>Temporary password <input name="current_password" type="password" autocomplete="current-password" required></label>
-  <label>New password <input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
-  <label>Confirm new password <input name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+  <label>New password <input name="password" type="password" autocomplete="new-password" minlength="6" maxlength="256" required></label>
+  <label>Confirm new password <input name="confirmation" type="password" autocomplete="new-password" minlength="6" maxlength="256" required></label>
   <div class="err" role="alert">%%ERR%%</div>
   <button>Change password and continue</button>
   <button type="submit" formaction="/logout" formnovalidate>Sign out</button>
