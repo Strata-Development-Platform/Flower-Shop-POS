@@ -14,6 +14,29 @@ STYLE = """
 .timesheet-grid th{background:#edf5f1;color:#183d2f}.timesheet-grid .sheet-person{width:140px}.sheet-shift{border-left:4px solid #258064;background:#f0f7f4;color:#183d2f;padding:.5rem;margin:.3rem 0 .7rem;border-radius:4px;font-size:.85rem}
 .sheet-shift p{margin:.25rem 0}.sheet-bar{display:flex;height:10px;border:1px solid #647f73;border-radius:3px;overflow:hidden;margin:.5rem 0}.sheet-work{background:#258064}.sheet-paid{background:#d9a52a}.sheet-unpaid{background:#a36bbc}
 .sheet-break{border-left:3px solid #d9a52a;padding-left:.35rem}.sheet-break.unpaid{border-color:#a36bbc}.sheet-muted{font-size:.8rem;color:#52675d}.sheet-open{font-weight:700}.sheet-legend{display:flex;gap:1rem;flex-wrap:wrap;font-size:.9rem}.sheet-legend span:before{content:'';display:inline-block;width:.8rem;height:.8rem;margin-right:.3rem;background:#258064}.sheet-legend .paid:before{background:#d9a52a}.sheet-legend .unpaid:before{background:#a36bbc}
+
+.sheet-shift.sheet-corrected,.sheet-corrected,.sheet-corrected td,.sheet-corrected summary{color:#a01320;background:#fff3f3;border-color:#b31c29}
+.sheet-shift summary{cursor:pointer;font-weight:600}
+.sheet-shift .sheet-edit{padding:.25rem .45rem;font-size:.82rem;min-height:0}
+.timesheet-grid .sheet-total{background:#eff6f2;font-variant-numeric:tabular-nums}
+.timesheet-grid .sheet-period{width:145px}
+.sheet-period-item+.sheet-period-item{border-top:1px solid #abc1b6;margin-top:.55rem;padding-top:.55rem}
+.sheet-period-item small,.sheet-period-item strong{display:block}
+.sheet-period-end{border-left:3px solid #257253;padding-left:.4rem}
+@media screen{
+.timesheet-grid th[scope=row],.timesheet-grid .sheet-person{position:sticky;left:0;z-index:1}
+.timesheet-grid td,.timesheet-grid th{padding:.42rem}
+}
+@media screen and (max-width:720px){
+.timesheet-grid,.timesheet-grid tbody,.timesheet-grid tr,.timesheet-grid caption{display:block;min-width:0;width:auto}
+.timesheet-grid thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.timesheet-grid th[scope=row]{display:block;position:static}
+.timesheet-grid td[data-label]{display:grid;grid-template-columns:6.2rem minmax(0,1fr);align-items:start;gap:.3rem}
+.timesheet-grid td[data-label]::before{content:attr(data-label);grid-column:1;grid-row:1;font-weight:600}
+.timesheet-grid td[data-label]>*{grid-column:2}
+.timesheet-grid tr{margin-bottom:1rem}
+}
+@media print{.sheet-edit{display:none}.timesheet-grid .sheet-period{width:14%}.sheet-corrected{print-color-adjust:exact}}
 @media print{.timesheet-scroll{overflow:visible}.timesheet-grid{min-width:0;font-size:8pt}.timesheet-grid th,.timesheet-grid td{padding:.25rem}.timesheet-grid .sheet-person{width:12%}.sheet-shift{font-size:8pt;padding:.25rem;break-inside:avoid}.sheet-bar{print-color-adjust:exact;-webkit-print-color-adjust:exact}}
 """
 
@@ -68,7 +91,7 @@ def grids(cards, first, last, zone, now, start, end, workers=()):
                     if point < b:
                         pieces.append({'kind': 'work', 'seconds': b - point})
                     unpaid = sum(p['end'] - p['start'] for p in breaks if p['kind'] == 'unpaid')
-                    shifts.append({'id': card['id'], 'location': card['location_name'], 'start': a, 'end': b,
+                    shifts.append({'id': card['id'], 'corrected': bool(card.get('corrected')), 'location': card['location_name'], 'start': a, 'end': b,
                                    'continued': a != card['started'], 'continues': b != finish,
                                    'open': card['ended'] is None and b == now, 'breaks': breaks, 'pieces': pieces,
                                    'paid': b - a - unpaid, 'elapsed': b - a})
@@ -80,27 +103,64 @@ def grids(cards, first, last, zone, now, start, end, workers=()):
     return result
 
 
-def render(weeks):
+def printable_grid(html):
+    return html.replace("<details>", "<details open>")
+
+
+def period_cell(summary, week):
+    parts = []
+    for period in summary["pay_periods"]:
+        end = period["end_day"]
+        ending = week["first"] <= end <= week["last"]
+        label = "Period ends " + end if ending else "Through " + end
+        style = "sheet-period-item sheet-period-end" if ending else "sheet-period-item"
+        parts.append(f'<div class="{style}"><small>{escape(period["schedule_name"])} · {period["start_day"]}</small>'
+                     f'<small>{label}</small><strong>{duration_label(period["paid"])}</strong></div>')
+    for name in summary["missing_schedules"]:
+        parts.append(f'<small>No period set for {escape(name)}</small>')
+    return '<td class="sheet-total" data-label="Pay period">' + (''.join(parts) or 'No period set') + '</td>'
+
+
+def render(weeks, totals=None, *, edit=False):
+    summaries = {item["worker"]: item for item in totals or ()}
     e = lambda value: escape(str(value))
     hours = duration_label
-    html = '<div class="sheet-legend" aria-label="Timesheet legend"><span>Working</span><span class="paid">Paid break</span><span class="unpaid">Unpaid break</span></div>'
+    html = '<div class="sheet-legend" aria-label="Timesheet legend"><span>Working</span><span class="paid">Paid break</span><span class="unpaid">Unpaid break</span><b class="sheet-corrected">Corrected</b></div>'
     for week in weeks:
         clock = lambda seconds: tc.local_time(seconds, week['zone']).strftime('%I:%M %p %Z').lstrip('0')
         rows = ''
         for row in week['rows']:
             cells = ''
-            for cell in row['cells']:
+            for day, cell in zip(week['days'], row['cells']):
                 shifts = ''
                 for s in cell['shifts']:
                     left = 'Continued at' if s['continued'] else 'Clock in'
                     right = 'On clock as of' if s['open'] else 'Continues after' if s['continues'] else 'Clock out'
                     bars = ''.join(f'<span class="sheet-{p["kind"]}" style="width:{p["seconds"] / s["elapsed"] * 100:.4f}%"></span>' for p in s['pieces'])
                     breaks = ''.join(f'<p class="sheet-break {e(p["kind"])}">{e(p["kind"].capitalize())} break: {e(clock(p["start"]))} – {e(clock(p["end"]))}{" (open)" if p["open"] else " (continued)" if p["continued"] or p["continues"] else ""}</p>' for p in s['breaks'])
-                    shifts += f'<article class="sheet-shift"><strong>{e(s["location"])}</strong><p>{left} {e(clock(s["start"]))}</p><p class="{"sheet-open" if s["open"] else ""}">{right} {e(clock(s["end"]))}</p><div class="sheet-bar" aria-hidden="true">{bars}</div>{breaks}<p>{hours(s["paid"])} paid</p></article>'
-                total = f'<p class="sheet-muted">Day total {hours(cell["paid"])} paid</p>' if shifts else ''
-                cells += f'<td>{shifts or "<span class=\"sheet-muted\">No time recorded</span>"}{total}</td>'
-            rows += f'<tr><th scope="row">{e(row["name"])}<div class="sheet-muted">{hours(row["paid"])} paid</div></th>{cells}</tr>'
+                    style = "sheet-shift sheet-corrected" if s["corrected"] else "sheet-shift"
+                    marker = " · Corrected" if s["corrected"] else ""
+                    button = (f'<button type="button" class="secondary sheet-edit" data-time-edit="{s["id"]}">Correct</button>'
+                              if edit else "")
+                    finish = "Open" if s["open"] else clock(s["end"])
+                    shifts += (
+                        f'<article class="{style}"><details>'
+                        f'<summary>{e(clock(s["start"]))} – {e(finish)}{marker}</summary>'
+                        f'<strong>{e(s["location"])}</strong><p>{left} {e(clock(s["start"]))}</p>'
+                        f'<p class="{"sheet-open" if s["open"] else ""}">{right} {e(clock(s["end"]))}</p>'
+                        f'<div class="sheet-bar" aria-hidden="true">{bars}</div>{breaks}'
+                        f'<p>{hours(s["paid"])} paid</p></details>{button}</article>'
+                    )
+                total = f'<strong>{cell["paid"] / 3600:.2f} h</strong>' if shifts else '<span class="sheet-muted">—</span>'
+                cells += f'<td data-label="{e(day["label"])}">{total}{shifts}</td>'
+            cells += f'<td class="sheet-total" data-label="Week"><strong>{hours(row["paid"])}</strong></td>'
+            if totals is not None:
+                cells += period_cell(summaries.get(row["worker"], dict(pay_periods=[], missing_schedules=[])), week)
+            rows += f'<tr><th scope="row">{e(row["name"])}</th>{cells}</tr>'
         headings = ''.join(f'<th scope="col"><time datetime="{day["date"]}">{e(day["label"])}</time></th>' for day in week['days'])
-        empty = f'<tr><td colspan="{len(week["days"]) + 1}">No time recorded for this range.</td></tr>'
-        html += f'<div class="timesheet-scroll" tabindex="0" role="region" aria-label="Weekly timesheet {week["first"]}"><table class="timesheet-grid"><caption>{week["first"]} – {week["last"]} · {e(week["zone"])}</caption><thead><tr><th scope="col" class="sheet-person">Worker / paid time</th>{headings}</tr></thead><tbody>{rows or empty}</tbody></table></div>'
-    return html + '<p class="sheet-muted">Clock times use the time zone shown above. Shifts crossing midnight are continued in the next day. Grid totals cover calendar days in this range; payroll uses the configured workday and pay-period rules. Open shifts and breaks run through the last refresh.</p>'
+        headings += '<th scope="col">Week paid</th>'
+        if totals is not None:
+            headings += '<th scope="col" class="sheet-period">Pay period paid</th>'
+        empty = f'<tr><td colspan="{len(week["days"]) + 2 + int(totals is not None)}">No time recorded for this range.</td></tr>'
+        html += f'<div class="timesheet-scroll" tabindex="0" role="region" aria-label="Weekly timesheet {week["first"]}"><table class="timesheet-grid"><caption>{week["first"]} – {week["last"]} · {e(week["zone"])}</caption><thead><tr><th scope="col" class="sheet-person">Worker</th>{headings}</tr></thead><tbody>{rows or empty}</tbody></table></div>'
+    return html + '<p class="sheet-muted">Select a shift for breaks and location. Clock times use the time zone shown above. Shifts crossing midnight are continued in the next day. Grid totals cover calendar days in this range; payroll uses the configured workday and pay-period rules. Open shifts and breaks run through the last refresh.</p>'
