@@ -33,6 +33,8 @@ Select-all covers the current location and applied filters, not every shop or hi
 
 ### Delivery and mobile proof
 
+On startup the POS repairs missing or Unspecified order types when the shipping method is **Hand Delivery** or **Hand Delivery - Hand Delivery** and there is no conflicting pickup, taken or outgoing wire indicator. Each repair records the original type in the order audit log. The neutral **Imported / Delivery** label preserves the original sales channel, charges and status. Today and dispatch also recognize matching orders imported between restarts. Only ready orders enter the Master Delivery List.
+
 **Deliveries → Master Delivery List** opens the dispatch board for the selected fulfillment location. Choose a single shop when working across locations. Local deliveries marked Ready for Delivery, Ready to Go, Ready-to-Go or Ready to Deliver appear automatically. Earlier unfinished runs stay visible. Open the original date to plan an overdue ticket, or correct its schedule first. Pickups, outgoing wires, drafts, cancellations and rejected wires do not enter dispatch.
 
 1. Use **Set timing** for earliest arrival, arrival deadline and minutes at a stop. Read ticket notes for funeral times, setup and special instructions. Matching addresses travel together, but each ticket keeps its own delivery record.

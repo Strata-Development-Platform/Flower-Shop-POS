@@ -850,7 +850,8 @@ async def api_orders(request: Request):
 
 def order_list_query(p):
     sql = (f"SELECT entity_id, increment_id, channel_suffix, {DISPLAY_ORDER_STATUS_SQL} AS detail_status, created_at, "
-           "delivery_date, customer_name, customer_email, shipping_name AS recipient_name, order_type, employee, designer, "
+           "delivery_date, customer_name, customer_email, shipping_name AS recipient_name, "
+           f"{order_intake.EFFECTIVE_TYPE_SQL} AS order_type, employee, designer, "
            "CASE WHEN source = 'clone' THEN COALESCE(pos_cents(grand_total),pos_cents(base_grand_total)) "
            "ELSE COALESCE(pos_cents(base_grand_total),pos_cents(grand_total)) END / 100.0 AS grand_total, "
            f"selling_location_id, fulfillment_location_id, payment_method_print, has_invoice, has_ticket, has_workorder, source, "
@@ -867,7 +868,7 @@ def order_list_query(p):
         sql += f" AND {DISPLAY_ORDER_STATUS_SQL} = ?"
         args.append(p["status"])
     if p.get("type"):
-        sql += " AND order_type = ?"
+        sql += f" AND {order_intake.EFFECTIVE_TYPE_SQL} = ?"
         args.append(p["type"])
     if p.get("channel"):
         sql += " AND channel_suffix = ?"
@@ -972,7 +973,7 @@ def order_filter_options():
     try:
         one = lambda sql: [r[0] for r in con.execute(sql) if r[0] is not None]
         return {"statuses": one(f"SELECT DISTINCT {DISPLAY_ORDER_STATUS_SQL} FROM orders ORDER BY 1"),
-                "types": one("SELECT DISTINCT order_type FROM orders ORDER BY 1"),
+                "types": one(f"SELECT DISTINCT {order_intake.EFFECTIVE_TYPE_SQL} FROM orders ORDER BY 1"),
                 "employees": one("SELECT DISTINCT employee FROM orders WHERE employee IS NOT NULL ORDER BY 1"),
                 "designers": one("SELECT DISTINCT designer FROM orders WHERE designer IS NOT NULL ORDER BY 1"),
                 "channels": one("SELECT DISTINCT channel_suffix FROM orders ORDER BY 1")}
@@ -990,13 +991,14 @@ async def api_order(eid: int, request: Request):
 
 def order_detail(eid):
     with CUSTOMER_DIRECTORY.read(DB) as con:
-        o = con.execute(f"SELECT *,{order_ticket.PRINTED_SQL} AS ticket_is_printed FROM orders "
+        o = con.execute(f"SELECT *,{order_intake.EFFECTIVE_TYPE_SQL} AS effective_type,{order_ticket.PRINTED_SQL} AS ticket_is_printed FROM orders "
                         f"WHERE entity_id=? AND NOT {fsn_orders.rejected_order()}", (eid,)).fetchone()
         user = staff.CURRENT.get()
         removed = o is not None and order_refunds.removed(con, eid)
         if o is None or removed and not (user and user.admin):
             return JSONResponse({"error": "Order not found."}, 404)
         out = dict(o)
+        out["order_type"] = out.pop("effective_type")
         out["fulfillment_date"] = financials.date_text(out["delivery_date"]) or financials.date_text(out["delivery_date_disp"])
         checks = con.execute("SELECT DISTINCT check_number FROM payments WHERE entity_id=? AND source='clone' AND amount>0 AND check_number IS NOT NULL ORDER BY id", (eid,)).fetchall()
         out["check_number"] = ", ".join(row[0] for row in checks) or None
@@ -4878,7 +4880,8 @@ async def cms_update(slug: str, request: Request):
 # Deliveries — route-sheet view over orders (delivery_date keyed)
 # ===============================================
 DELIVERY_TYPES_SQL = (
-    "(order_type LIKE '%/ Delivery' OR order_type = 'Subscription / Standing Order') "
+    "(order_type LIKE '%/ Delivery' OR order_type = 'Subscription / Standing Order' "
+    f"OR {order_intake.LEGACY_HAND_DELIVERY_SQL}) "
     "AND lower(trim(coalesce(channel_suffix, ''))) NOT IN ('pu', 'pu-ha', 'wire out', 'wire out-ha')"
 )
 DELIVERY_DAY_SQL = "COALESCE(date(delivery_date), pos_date(delivery_date), pos_date(delivery_date_disp))"
@@ -4966,7 +4969,7 @@ def delivery_schedule(p):
                       CASE WHEN {delivery_log.PAPER_LINK}
                           AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')
                           THEN 'Taken/Delivered' ELSE {DELIVERY_STATUS_SQL} END AS detail_status, employee, designer,
-                      order_type, {DELIVERY_TOTAL_SQL} AS total_cents, payment_method_print, total_paid,
+                      {order_intake.EFFECTIVE_TYPE_SQL} AS order_type, {DELIVERY_TOTAL_SQL} AS total_cents, payment_method_print, total_paid,
                       card_message, source, {delivery_draft_column(con)} AS is_draft, {order_ticket.PRINTED_SQL} AS ticket_is_printed
                FROM orders
                WHERE {DELIVERY_DAY_SQL} = ?{fulfill}{scope}

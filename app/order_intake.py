@@ -10,7 +10,35 @@ else:
     import staff
 
 
+# Floranext can supply the shipping method without an order type. Keep the
+# original channel and never infer a local delivery from an address or fee.
+LEGACY_HAND_DELIVERY_SQL = """(
+    lower(trim(coalesce(order_type,''))) IN ('','unspecified')
+    AND lower(trim(shipping_information)) IN ('hand delivery','hand delivery - hand delivery')
+    AND trim(coalesce(pickup_time,'')) = ''
+    AND lower(trim(coalesce(channel_suffix,''))) NOT GLOB 'pu*'
+    AND lower(coalesce(increment_id,'')) NOT GLOB '*-pu*'
+    AND replace(replace(lower(coalesce(channel_suffix,'') || ' ' || coalesce(increment_id,'')
+        || ' ' || coalesce(detail_status,'')), ' ', ''), '-', '') NOT LIKE '%wireout%'
+    AND lower(trim(coalesce(detail_status,''))) NOT IN ('pickup','picked up','ready for pickup','taken')
+    AND lower(trim(coalesce(channel_suffix,''))) NOT GLOB 'taken*'
+    AND lower(coalesce(increment_id,'')) NOT GLOB '*-taken*'
+)"""
+EFFECTIVE_TYPE_SQL = f"CASE WHEN {LEGACY_HAND_DELIVERY_SQL} THEN 'Imported / Delivery' ELSE order_type END"
+
+
+def repair_hand_deliveries(con):
+    # The caller holds the schema upgrade transaction. Once repaired, the
+    # explicit type excludes the row from subsequent upgrades.
+    con.execute(f"""INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new)
+        SELECT strftime('%Y-%m-%dT%H:%M:%SZ','now'),'legacy fulfillment repair',
+               'orders',entity_id,'order_type',order_type,'Imported / Delivery'
+        FROM orders WHERE {LEGACY_HAND_DELIVERY_SQL}""")
+    con.execute(f"UPDATE orders SET order_type='Imported / Delivery' WHERE {LEGACY_HAND_DELIVERY_SQL}")
+
+
 def migrate(con):
+    repair_hand_deliveries(con)
     con.execute("""CREATE TABLE IF NOT EXISTS order_taker_preferences (
         administrator INTEGER NOT NULL REFERENCES staff_accounts(id),
         location INTEGER NOT NULL REFERENCES locations(id),
