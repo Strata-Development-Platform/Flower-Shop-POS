@@ -105,6 +105,74 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(next(x for x in board["rows"] if x["id"] == 2)["status"], "ready for delivery")
         self.assertTrue(next(x for x in board["rows"] if x["id"] == 3)["done"])
 
+    def test_plan_before_ready_then_release_without_rebuilding(self):
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET detail_status='In Progress' WHERE entity_id=2")
+            db.execute("UPDATE orders SET detail_status='Ready-to-Go' WHERE entity_id=3")
+        rows = {r["id"]: r for r in self.board()["rows"]}
+        self.assertFalse(rows[2]["ready"])
+        self.assertTrue(rows[3]["ready"])
+        self.assertFalse(next(r for r in self.stops(self.a)["rows"] if r["entity_id"] == 2)["ready"])
+        plans = self.change("suggest", ids=[2, 3, 4], count=2, depart="09:00", roads=False)["plans"]
+        self.assertEqual(len(plans), 2)
+        self.change("save", plans=[dict(name=f"Run {i}", ids=p["ids"]) for i, p in enumerate(plans)])
+        route = next(r for r in self.board()["routes"] if 2 in r["items"])
+        self.assertIn(3, route["items"])
+        rid = route["id"]
+        self.change("publish", 409, route=rid)
+        self.change("assign", 409, route=rid, driver=self.aid)
+        self.assertFalse(self.stops(self.a)["routes"])
+        self.change("ready", id=2)
+        self.assertEqual(next(r for r in self.board()["rows"] if r["id"] == 2)["route"], rid)
+        self.change("publish", route=rid)
+        self.act(self.a, "claim")
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET detail_status='In Progress' WHERE entity_id=3")
+        self.act(self.a, "start", 409)
+        self.change("ready", id=3)
+        self.act(self.a, "start")
+        self.assertTrue(all(r["out_for_delivery"] for r in self.stops(self.a)["rows"] if r.get("route")))
+
+    def test_daily_scope_and_production_permission(self):
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET detail_status='Processing',shipping_addr_raw=NULL WHERE entity_id=2")
+            db.execute("UPDATE orders SET detail_status='Processing',delivery_date='2026-12-06' WHERE entity_id=3")
+            db.execute("UPDATE orders SET detail_status='Cancelled' WHERE entity_id=4")
+        self.assertEqual([r["id"] for r in self.board()["rows"]], [2])
+        self.change("suggest", 409, ids=[2], count=1, depart="09:00")
+        dispatcher, _, _ = self.f.add_staff("dispatchonly", [(1, "dispatcher")])
+        self.post(dispatcher, self.api, dict(day=self.day, revision=self.board()["revision"],
+                                           action="ready", id=2), 409)
+        self.assertFalse(self.board()["rows"][0]["ready"])
+
+    def test_all_locations_plan_independently_by_fulfillment_shop(self):
+        west = self.f.branch
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET fulfillment_location_id=? WHERE entity_id=4", (west,))
+        url = self.api + "?date=" + self.day + "&location="
+        self.get(self.owner, url + str(west), 403)
+        self.post(self.owner, "/api/staff/location", {"location_id": None})
+        east_list = self.get(self.owner, url + "1")
+        west_list = self.get(self.owner, url + str(west))
+        self.assertEqual({r["id"] for r in east_list["rows"]}, {2, 3})
+        self.assertEqual([r["id"] for r in west_list["rows"]], [4])
+        self.assertFalse(west_list["drivers"])
+        self.assertTrue(east_list["drivers"])
+        body = dict(day=self.day, revision=west_list["revision"], location=west, action="save")
+        self.post(self.owner, self.api, dict(body, plans=[dict(name="Mixed", ids=[2, 4])]), 409)
+        self.post(self.owner, self.api, dict(body, plans=[dict(name="West", ids=[4])]))
+        self.assertFalse(self.get(self.owner, url + "1")["routes"])
+        self.assertEqual(self.get(self.owner, url + str(west))["routes"][0]["items"], [4])
+
+    def test_refinement_moves_stops_between_runs_and_preserves_deadlines(self):
+        def evaluate(run):
+            # Two neighborhoods with an expensive crossing and a deadline at stop 3.
+            crossings = sum(a % 2 != b % 2 for a, b in zip(run, run[1:]))
+            return int(3 in run and run[0] != 3), len(run) * 5 + 30 * crossings, crossings, [], []
+        runs = dispatch.improve_runs([[1, 2], [3, 4]], evaluate)
+        self.assertEqual({frozenset(r) for r in runs}, {frozenset([1, 3]), frozenset([2, 4])})
+        self.assertTrue(any(r[0] == 3 for r in runs))
+
     def test_scope_and_changed_ticket(self):
         rid = self.create()
         outsider, _ = self.driver("Other", self.f.branch)
@@ -158,7 +226,9 @@ class DispatchTest(unittest.TestCase):
             filtered = self.get(self.owner, "/api/orders?type=Imported%20%2F%20Delivery")
             self.assertEqual(len(filtered["rows"]), 9)
             self.assertEqual(self.get(self.owner, "/api/order/2")["order_type"], "Imported / Delivery")
-            self.assertEqual([r["id"] for r in self.board()["rows"]], [2])
+            master = self.board()["rows"]
+            self.assertEqual(len(master), 9)
+            self.assertEqual([r["id"] for r in master if r["ready"]], [2])
             self.assertIn(2, [r["entity_id"] for r in self.stops(self.a)["rows"]])
             with self.pos.get_rw() as db:
                 self.pos.db_schema.initialize(db)
@@ -233,6 +303,8 @@ class DispatchTest(unittest.TestCase):
         with self.pos.get_rw() as db:
             db.execute("UPDATE orders SET detail_status='Cancelled' WHERE entity_id=2")
             db.execute("UPDATE orders SET delivery_date='2026-12-08' WHERE entity_id=3")
+        blocked = {r["id"] for r in self.board()["rows"] if r.get("blocked")}
+        self.assertEqual(blocked, {2, 3})
         self.act(self.a, "start", 409)
         self.assertTrue(self.stops(self.a)["routes"][0]["blocked"])
         self.assertEqual([r["entity_id"] for r in self.stops(self.a)["rows"]], [4])
