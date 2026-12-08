@@ -1552,6 +1552,39 @@ class LocationTest(unittest.TestCase):
             self.assertNotIn("build_revision", {row["key"] for row in self.get(self.owner, route + "?view=location")})
         self.assertEqual(self.client().get(route).status_code, 303)
 
+    def test_admin_can_issue_permanent_six_character_staff_password(self):
+        admin, _, _ = self.add_staff("manager", [], "admin")
+        path = "/api/admin/staff"
+        profile = dict(username="counter", name="Counter", must_change_password=False,
+                       grants=[dict(location_id=1, grant_name="sales")])
+        for invalid in ("12345", "x" * 257):
+            self.post(admin, path, dict(profile, password=invalid), 400)
+        self.post(admin, path, dict(profile, password="123456", must_change_password="false"), 400)
+        uid = self.post(admin, path, dict(profile, password="123456"))["id"]
+        client = self.client()
+        response = client.post("/login", data=dict(username="counter", password="123456"))
+        self.assertEqual(response.headers["location"], "/")
+        self.get(client, "/api/orders")
+        self.post(client, "/api/staff/password", dict(current_password="123456", password="short"), 400)
+        self.post(client, "/api/staff/password", dict(current_password="123456", password="abcdef"))
+        self.post(admin, path, dict(profile, id=uid, password="654321"))
+        self.assertEqual(client.get("/").headers["location"], "/login")
+        self.assertEqual(client.post("/login", data=dict(username="counter", password="654321")).headers["location"], "/")
+        self.get(client, "/api/orders")
+
+    def test_optional_temporary_password_survives_unrelated_staff_edits(self):
+        path = "/api/admin/staff"
+        profile = dict(username="newhire", name="New Hire", grants=[dict(location_id=1, grant_name="sales")])
+        uid = self.post(self.owner, path, dict(profile, password="abcdef", must_change_password=True))["id"]
+        self.post(self.owner, path, dict(profile, id=uid, password="", must_change_password=False))
+        client = self.client()
+        self.sign_in_temporary(client, "newhire", "abcdef")
+        self.get(client, "/api/orders", 403)
+        self.assertIn('minlength="6"', client.get("/password/change").text)
+        self.change_temporary_password(client, "abcdef", "abcdeZ")
+        self.post(self.owner, path, dict(profile, id=uid, password="", must_change_password=True))
+        self.get(client, "/api/orders")
+
     def test_staff_password_reset_requires_rotation(self):
         sales, uid, profile = self.add_staff("resetcase", [(self.branch, "sales")])
         self.post(self.owner, "/api/admin/staff", {**profile, "id": uid, "password": "reset password only"})
