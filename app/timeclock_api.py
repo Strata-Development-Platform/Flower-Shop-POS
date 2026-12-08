@@ -293,7 +293,7 @@ def dashboard(db, user, filters, now, *, weekly=False):
     locations = managing_locations(db, user)
     if not locations:
         raise tc.TimeError("You do not have permission to view the Timeclock Dashboard.", 403)
-    selection = filters.get("location", user.location)
+    selection = filters.get("location", "all" if weekly and user.admin else user.location)
     allowed = {loc["id"] for loc in locations}
     if selection not in (None, "all"):
         selection = tc.integer(selection, "location")
@@ -348,8 +348,9 @@ def dashboard(db, user, filters, now, *, weekly=False):
     if weekly:
         workers = [{**item, **{key: value for key, value in profile(db, item['worker'], min(end - 1, now)).items()
                                if key in ('relationship', 'schedule')}} for item in workers]
-    cards = tc.rows(db, f"""SELECT c.*,a.name,l.name AS location_name FROM time_cards c
-        JOIN staff_accounts a ON a.id=c.worker JOIN locations l ON l.id=c.location
+    cards = tc.rows(db, f"""SELECT c.*,a.name,l.name AS location_name,
+        c.id IN (SELECT card FROM time_history WHERE action='corrected' AND card IS NOT NULL) AS corrected
+        FROM time_cards c JOIN staff_accounts a ON a.id=c.worker JOIN locations l ON l.id=c.location
         WHERE c.location IN ({marks}) AND c.started<? AND (c.ended IS NULL OR c.ended>?)
         AND (? IS NULL OR c.schedule=?) ORDER BY c.started DESC,c.id DESC""", (*allowed, end, start, sid, sid))
     corrections = tc.rows(db, f"""SELECT r.*,a.name,l.name AS location_name FROM time_corrections r
@@ -410,7 +411,7 @@ def dashboard(db, user, filters, now, *, weekly=False):
     comparison = timeclock_review.summaries(db, [item for item in workers if item['worker'] in related],
         first.isoformat(), last.isoformat(), tz, now, locations=allowed, schedule=sid) if weekly else []
     return {"now": now, "zone": tz, "display_zone": display_zone, "locale": schedule["locale"] if schedule else None,
-            "weekly_grid": timeclock_grid.render(grid),
+            "weekly_grid": timeclock_grid.render(grid, comparison if weekly else None, edit=weekly),
             "week_totals": comparison,
             "comparison_html": timeclock_review.render(comparison, first.isoformat(), last.isoformat(), scoped=True) if weekly else '',
             "current_week": timeclock_review.monday(today).isoformat(),
@@ -584,6 +585,22 @@ def close_period(db, user, data, now):
     return {"id": p["id"], "missing_rates": sorted(missing)}
 
 
+def terminal_week(db, worker, schedule, now):
+    """Only the verified worker's hours belong on a shared terminal."""
+    zone = schedule["zone"]
+    first = timeclock_review.monday(tc.local_time(now, zone).date())
+    last = first + timedelta(days=6)
+    start = tc.midnight(first, zone)
+    end = tc.midnight(last + timedelta(days=1), zone)
+    cards = sheet.timecards(db, worker["worker"], start, end)
+    for card in cards:
+        card["breaks"] = tc.card_breaks(db, card["id"])
+    args = first.isoformat(), last.isoformat(), zone, now
+    grid = timeclock_grid.grids(cards, *args, start, end, [worker])
+    totals = timeclock_review.summaries(db, [worker], *args)
+    return timeclock_grid.render(grid, totals)
+
+
 def my_time(db, user, now, query):
     p = profile(db, user.id)
     locations = worker_locations(db, user.id)
@@ -675,7 +692,7 @@ def my_time(db, user, now, query):
     grid = timeclock_grid.grids(cards, grid_first, grid_last, schedule["zone"], now, start, end,
                                [{"worker": user.id, "name": p["name"]}])
     return {"worker": p["name"], "relationship": p["relationship"], "locations": locations, "active": active,
-            "weekly_grid": timeclock_grid.render(grid),
+            "weekly_grid": timeclock_grid.render(grid, comparison if mode == "week" else None),
             "week_totals": comparison,
             "comparison_html": timeclock_review.render(comparison, first.isoformat(), last.isoformat()),
             "display_zone": staff.location_time_zone(db, active),
@@ -844,12 +861,14 @@ def dispatch(pos, operation, method, data, user, token, client):
                                           staff.digest(account["password_hash"]), now + AUTH_SECONDS))
             settings = tc.get_schedule(db, p["schedule"])
             timezone_name, _ = work_context(db, settings, current.location)
-            return {"nonce": nonce, "expires_in": AUTH_SECONDS, "worker": p["name"], "relationship": p["relationship"],
+            result = {"nonce": nonce, "expires_in": AUTH_SECONDS, "worker": p["name"], "relationship": p["relationship"],
                     "location": db.execute("SELECT name FROM locations WHERE id=?", (current.location,)).fetchone()[0],
                     "zone": timezone_name, "display_zone": staff.location_time_zone(db, current.location),
                     "locale": settings["locale"], **status(db, p["worker"], current.location),
+                    "weekly_grid": terminal_week(db, p, settings, now),
                     "last_punch": punch_receipt(db, p["worker"]),
                     "jobs": tc.rows(db, "SELECT name FROM time_jobs WHERE worker=? AND active ORDER BY name", (p["worker"],))}
+            return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
     elif operation in ("punch", "cancel"):
         nonce = tc.plain(data.get("nonce"), "timeclock authorization", 64)
         with transaction(pos) as db:
