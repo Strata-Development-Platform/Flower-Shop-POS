@@ -144,6 +144,7 @@ async function show(tab) {
   if (!mayOpen(tab)) return;
   orderDetailRequest++;
   state.tab = tab;
+  if (typeof refreshStandingAlerts === "function") refreshStandingAlerts();
   setWorkspace(tab);
   setMenu(false);
   const view = $("#view");
@@ -162,95 +163,6 @@ function showLedgerReport(type) {
   Object.assign(reportState, {type, page: 1});
   if (type === "accounts-receivable") reportState.receivableView = "open";
   return renderReports();
-}
-
-/* ---------- standing orders ---------- */
-const SO_FREQS = [["weekly", "Weekly"], ["biweekly", "Biweekly"], ["monthly", "Monthly"],
-                  ["quarterly", "Quarterly"], ["yearly", "Yearly"]];
-async function renderStandingOrders() {
-  const d = await jget("/api/standing-orders");
-  if (state.tab !== "standing") return;
-  window.__so_rows = d.rows;
-  $("#view").innerHTML = `
-    <h2 style="padding:0 1rem">Standing Orders</h2>
-    <section id="so-due"><h3>Due now</h3><div class="sub">loading…</div></section>
-    <section><h3>Schedules (${d.total})</h3>
-      <table class="grid"><thead><tr><th>customer</th><th>product</th><th>frequency</th>
-        <th>next date</th><th>price</th><th>status</th><th>notes</th><th></th></tr></thead>
-      <tbody>${d.rows.map(r => `<tr data-sid="${r.id}">
-        <td>${esc(r.customer_name)}</td><td>${esc(r.description)}</td>
-        <td>${esc(r.frequency)}</td><td>${esc(dateLabel(r.next_date, "short"))}</td>
-        <td class="num">${money(r.price)}</td><td>${esc(r.status)}</td>
-        <td class="sub">${esc(r.notes || "")}${r.store_credit_issued ? `<p><strong>Store credit issued ${money(r.store_credit_issued)}</strong></p>` : ""}</td>
-        <td class="act">
-          <button class="mini so-gen" data-sid="${r.id}" data-date="${esc(r.next_date)}">generate</button>
-          <button class="mini so-edit" data-sid="${r.id}">edit</button>
-          <button class="mini so-del" data-sid="${r.id}">✕</button></td></tr>`).join("")}
-      </tbody></table>
-      ${d.total ? "" : '<p class="sub">no schedules yet — add one below.</p>'}</section>
-    <section id="so-form">
-      <h3>Add schedule</h3>
-      <div class="bar"><input id="so-name" placeholder="customer name *" style="flex:1">
-        <input id="so-desc" placeholder="product description *" style="flex:1"></div>
-      <div class="bar"><label>frequency <select id="so-freq">
-        ${SO_FREQS.map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></label>
-        <label>next date <input id="so-date" type="date"></label>
-        <label>price <input id="so-price" type="number" step="0.01"></label></div>
-      <div class="bar"><input id="so-notes" placeholder="notes" style="flex:1">
-        <button id="so-add">add schedule</button></div></section>`;
-  $("#view").querySelectorAll(".so-gen").forEach(b => b.onclick = () => generateStanding(b));
-  $("#view").querySelectorAll(".so-edit").forEach(b => b.onclick = () => editStanding(b.dataset.sid));
-  $("#view").querySelectorAll(".so-del").forEach(b => b.onclick = () => deleteStanding(b.dataset.sid));
-  $("#so-add").onclick = async () => {
-    const body = {customer_name: $("#so-name").value.trim(), description: $("#so-desc").value.trim(),
-                  frequency: $("#so-freq").value, next_date: $("#so-date").value, price: $("#so-price").value};
-    try { await jpost("/api/standing-orders", body); toast("schedule added"); renderStandingOrders(); }
-    catch (err) { toast(err.message, false); }
-  };
-  await renderSoDue();
-}
-async function renderSoDue() {
-  const target = $("#so-due");
-  const d = await jget("/api/standing-orders/due");
-  if (!target.isConnected) return;
-  target.innerHTML = d.total
-    ? `<table class="grid"><thead><tr><th>customer</th><th>product</th><th>due date</th><th>price</th><th></th></tr></thead>
-       <tbody>${d.rows.map(r => `<tr data-sid="${r.id}"><td>${esc(r.customer_name)}</td><td>${esc(r.description)}</td>
-         <td>${esc(dateLabel(r.next_date, "short"))}</td><td class="num">${money(r.price)}</td>
-         <td><button class="mini so-gen-now" data-sid="${r.id}" data-date="${esc(r.next_date)}">create draft order</button></td></tr>`).join("")}</tbody></table>`
-    : '<p class="sub">nothing due.</p>';
-  target.querySelectorAll(".so-gen-now").forEach(b => b.onclick = () => generateStanding(b));
-}
-async function generateStanding(button) {
-  button.disabled = true;
-  try {
-    const r = await jpost(`/api/standing-orders/${button.dataset.sid}/generate`, {next_date: button.dataset.date});
-    toast(`draft order ${r.order.increment_id} created — next: ${r.next_date}`);
-    renderStandingOrders();
-  } catch (err) { toast(err.message, false); }
-  finally { button.disabled = false; }
-}
-function editStanding(sid) {
-  const row = (window.__so_rows || []).find(r => String(r.id) === String(sid));
-  if (!row) return;
-  const name = prompt("customer name:", row.customer_name || "");
-  if (name === null) return;
-  const desc = prompt("product description:", row.description || "");
-  if (desc === null) return;
-  const freq = prompt("frequency (weekly/biweekly/monthly/quarterly/yearly):", row.frequency || "monthly");
-  if (freq === null) return;
-  const ndate = prompt("next date (YYYY-MM-DD):", (row.next_date || "").slice(0, 10));
-  if (ndate === null) return;
-  const price = prompt("price:", row.price || "");
-  if (price === null) return;
-  jpost(`/api/standing-orders/${sid}`, {customer_name: name, description: desc, frequency: freq,
-    next_date: ndate, price: price}).then(() => { toast("schedule saved"); renderStandingOrders(); })
-    .catch(err => toast(err.message, false));
-}
-async function deleteStanding(sid) {
-  if (!confirm("Delete this schedule?")) return;
-  try { await jpost(`/api/standing-orders/${sid}/delete`, {}); toast("schedule deleted"); renderStandingOrders(); }
-  catch (err) { toast(err.message, false); }
 }
 
 /* ---------- proposals ---------- */
@@ -1777,6 +1689,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
           ${!o.removed ? `<details class="order-action-menu" name="order-actions">
             <summary>More actions</summary>
             <div class="order-menu-panel">
+              ${mayOpen("standing") && activeStaff.location!=null && !cancelled ? '<button id="make-standing" class="secondary">Create standing order</button>' : ""}
               <button id="btn-validate" class="secondary" title="Check the order’s postal address fields">Validate address${o.address_validated ? " ✓" : ""}</button>
               <button id="btn-draft" class="secondary">${o.is_draft ? "Publish draft" : "Mark as draft"}</button>
               ${o.can_request_removal ? `<button id="btn-delete-order" type="button" class="secondary">${o.removal_pending ? 'Resume removal…' : 'Delete order…'}</button>` : ""}
@@ -1971,6 +1884,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       await openOrder(eid, goBack);
     } catch (err) { toast(err.message, false); }
   });
+  if ($("#make-standing")) $("#make-standing").onclick=()=>standingEditor(standingFromTicket(o));
   const editItems = $("#edit-order-items");
   if (editItems) editItems.onclick = () => editOrderItems(eid, () => openOrder(eid, goBack));
   for (const button of $$("[data-edit-item]")) button.onclick = () => editOrderItems(eid, () => openOrder(eid, goBack), Number(button.dataset.editItem));
