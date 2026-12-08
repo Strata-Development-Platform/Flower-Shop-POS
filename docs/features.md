@@ -55,10 +55,20 @@ In **Delivery Log** administration, set or replace a driver's private delivery c
 
 - **Customers** lists saved buyers, contacts, history, and verified house-account totals. Open a customer and choose **Edit profile** to update name, company, email, primary/home/cell phones, mailing address, and another saved delivery address. Sales staff with account access, administrators, and company bookkeepers can save contact corrections. Changes are audited; existing orders and payments retain their recorded details. A concurrent edit or merge requires reopening the editor before saving. A permitted user can link an unassigned order to the correct buyer. Administrators can link duplicate customer profiles after verification. Direct relationships and archived order numbers remain visible for audit.
 - **Catalog** supports searches by name or SKU, category browsing, product creation and updates, pricing and cost, and eligible deletion. Order lines retain the price entered for that order.
-- **Standing orders** stores recurring arrangements, frequency, next date, customer, price, and notes. Review due schedules, then generate a draft order. The schedule advances once. Review the draft before publishing and collecting payment.
+- **Standing orders** shows upcoming deliveries and pickups above the complete schedule list. Ended schedules remain visible by default. Filter by status or search by sender, recipient or arrangement.
 - **Shortcuts** includes saved venues and addresses, and can show stored message and product suggestions. Manage address shortcuts in Settings. Validate addresses before relying on an imported postal code.
 - **Gift cards** supports issuing a code and recording redemption against its balance. It is a local gift-card register. Verify the balance and record the separate sale tender according to shop procedure.
 - **Feedback**, **CMS pages**, and **galleries** support local feedback records, simple page content, and image collections with ordering. Gallery uploads are validated and re-encoded as still images. Reference and campaign records are for viewing in the POS. Campaign sending and a public storefront are outside this workflow.
+
+### Standing orders and reminders
+
+Choose **Add schedule**, or open a ticket and choose **More actions → Create standing order**. An existing schedule can load details from a ticket number. Review the sender, recipient, address, product quantities, pricing, message and instructions. Payments and discounts are never copied. Keep staff instructions in internal notes.
+
+Choose the first unprocessed date and an optional inclusive end date. Weekly schedules can include multiple weekdays. Monthly schedules can repeat by date, numbered weekday (such as the second Tuesday), or last occurrence of a weekday. Quarterly, yearly and longer intervals are supported. A short month uses its last available day and preserves the original date for longer months. Older monthly descriptions that explicitly name an ordinal weekday of each month use that rule when the next date agrees.
+
+Staff with standing order access see shared in-POS reminders the day before and on the scheduled date in the store’s time zone. The POS checks every minute while open. **Acknowledge** clears that reminder for the store, records who acknowledged it, and leaves the schedule unchanged. Each day has its own acknowledgment. A ticket prepared early still gets a day-of reminder with a link to the existing ticket.
+
+**Process order** lets staff change a single occurrence and create an unpaid draft. Review and publish the ticket separately. **Skip date** advances without a ticket. **Pause** temporarily suspends a series. **End** retains the schedule and stops reminders. A completed final occurrence stays in history. Historical imports saved as an internal note beginning with `Standing order ended YYYY-MM-DD. ` also appear as read-only references linked to the original ticket. They never generate orders.
 
 ## Events and proposals
 
