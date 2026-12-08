@@ -336,7 +336,7 @@ def restore_rows(db, archive, entry, details, staff_ids):
         'payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
         'proposal_payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
         'wire_out_orders': {'house_send_approval', 'recovery_hold', 'cancellation_verification'},
-        'standing_orders': {'anchor_day'},
+        'standing_orders': {'anchor_day', 'schedule_config', 'schedule_activity'},
     }
     compatible = set(columns) <= set(expected) and set(expected) - set(columns) <= additions.get(table, set())
     if not compatible:
