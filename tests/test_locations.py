@@ -14,6 +14,117 @@ from fastapi.testclient import TestClient
 
 
 class LocationTest(unittest.TestCase):
+    def test_standing_two_terminals_process_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from app import standing
+        manager, _, _ = self.add_staff("second-terminal", [(1, "manager")])
+        url = "/api/standing-orders"
+        with patch.object(standing, "today", return_value=date(2027, 1, 12)):
+            sid = self.post(self.owner, url, dict(customer_name="Sender", description="Roses",
+                            price=35, next_date="2027-01-12", frequency="weekday"))["id"]
+            target = f"{url}/{sid}"
+            old = self.get(self.owner, url)["rows"][0]
+            self.post(manager, target, dict(notes="Use pink roses"))
+            self.post(self.owner, target+"/generate", dict(next_date=old["next_date"], revision=old["revision"]), 409)
+            barrier = Barrier(2)
+            def process(client):
+                barrier.wait(timeout=10)
+                return client.post(target+"/generate", json={"next_date": old["next_date"]}).status_code
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                self.assertEqual(sorted(pool.map(process, [self.owner, manager])), [200, 409])
+            saved = self.get(manager, url)["rows"][0]
+            self.assertEqual(saved["next_date"], "2027-02-09")
+            self.assertEqual(len(saved["activity"]), 1)
+            with self.main.get_db() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM orders WHERE is_draft=1").fetchone()[0], 1)
+
+    def test_standing_calendar_rules(self):
+        from app import standing as so
+        advance = so.advance
+        self.assertEqual(advance(date(2027,1,12), "weekday", 12), date(2027,2,9))
+        self.assertEqual(advance(date(2027,1,29), "last", 29), date(2027,2,26))
+        self.assertEqual(advance(date(2028,2,29), "yearly", 29), date(2029,2,28))
+        self.assertEqual(advance(date(2027,2,28), "monthly", 31), date(2027,3,31))
+        self.assertEqual(advance(date(2027,1,11), "weekly", 11, 2, [0,4]), date(2027,1,15))
+        self.assertEqual(advance(date(2027,1,15), "weekly", 11, 2, [0,4]), date(2027,1,25))
+        with self.assertRaises(ValueError):
+            so.clean(dict(customer_name="Test",description="Flowers",frequency="weekday",next_date="2027-01-29"))
+        old = dict(frequency="monthly", description="Second Tuesday of each month.", next_date="2027-01-12")
+        self.assertEqual(so.unpack(old)["frequency"], "weekday")
+        self.assertEqual(so.unpack(dict(old,next_date="2027-01-13"))["frequency"], "monthly")
+
+    def test_standing_reminders_and_final_draft(self):
+        from app import standing
+        url = "/api/standing-orders"
+        owner = self.owner
+        manager, _, _ = self.add_staff("clockless", [(1,"manager")])
+        payload = dict(customer_name="Sender", recipient_name="Recipient", shipping_address="12 Main St",
+                       recipient_phone="8045550145",card_message="Thank you",delivery_instructions="Side door",
+                       items=[dict(name="Roses",qty=2,price="15"),dict(name="Vase",price="5")],
+                       frequency="weekday",next_date="2027-01-12",end_date="2027-01-12",delivery_charge="4")
+        sid = self.post(owner,url,payload)["id"]
+        target = f"{url}/{sid}"
+        alerts = lambda client:self.get(client,url+"/due")["alerts"]
+        ack = dict(action="acknowledge",date="2027-01-12",phase="tomorrow")
+        with patch.object(standing,"today",return_value=date(2027,1,10)) as clock:
+            self.assertEqual(alerts(owner),[])
+            clock.return_value += timedelta(days=1)
+            self.assertEqual(alerts(owner)[0]["phase"],"tomorrow")
+            self.post(manager,target,ack)
+            self.assertEqual(alerts(owner),[])
+            self.assertEqual(self.get(owner,url)["rows"][0]["next_date"],ack["date"])
+            process = dict(next_date=ack["date"])
+            process["details"] = dict(card_message="This ticket only",payment={"amount":99},
+                                      charge_to_house_account=True,next_date="2030-01-01")
+            result = self.post(owner,target+"/generate",process)
+            self.post(manager,target+"/generate",process,409)
+            self.assertEqual(result["next_date"],"2027-02-09")
+            eid = result["order"]["entity_id"]
+            ticket = self.get(owner,f"/api/order/{eid}")
+            self.assertEqual(ticket["is_draft"],1)
+            self.assertEqual(ticket["shipping_name"],"Recipient")
+            self.assertEqual(ticket["card_message"],"This ticket only")
+            self.assertEqual(self.get(owner,url)["rows"][0]["card_message"],"Thank you")
+            self.assertEqual(ticket["delivery_instructions"],"Side door")
+            self.assertEqual(len(ticket["items"]),2)
+            self.assertEqual(ticket["payments"],[])
+            self.assertEqual(alerts(manager),[])
+            clock.return_value += timedelta(days=1)
+            self.assertEqual(alerts(manager)[0]["order"],eid)
+            self.assertEqual(alerts(owner)[0]["phase"],"today")
+            self.post(owner,target,ack,409)
+            self.post(owner,target,dict(ack,phase="today"))
+            self.assertEqual(alerts(manager),[])
+            self.assertEqual(self.get(owner,url)["rows"][0]["display_status"],"ended")
+            self.post(owner,target+"/generate",dict(next_date=result["next_date"]),409)
+            clock.return_value += timedelta(days=1)
+            self.assertEqual(self.get(owner,url)["upcoming"],[])
+
+    def test_standing_retention_skip_pickup_and_location_scope(self):
+        from app import standing
+        url = "/api/standing-orders"
+        owner = self.owner
+        self.post(owner,"/api/order/1/note",dict(text="Standing order ended 2026-01-01. Historical bouquet"))
+        self.post(owner,"/api/order/1/note",dict(text="Private ordinary note"))
+        with patch.object(standing,"today",return_value=date(2027,1,1)):
+            sid = self.post(owner,url,dict(customer_name="Sender",description="Vase",price=15,
+                frequency="weekly",next_date="2027-01-01",fulfillment="pickup",pickup_time="11:30"))["id"]
+            target = f"{url}/{sid}"
+            self.assertEqual(len(self.get(owner,url)["references"]),1)
+            self.post(owner,target+"/generate",dict(next_date="2027-01-01",skip=True))
+            self.assertFalse(self.get(owner,url)["alerts"])
+            result=self.post(owner,target+"/generate",dict(next_date="2027-01-08"))
+            ticket=self.get(owner,"/api/order/"+str(result["order"]["entity_id"]))
+            self.assertEqual(ticket["pickup_time"],"11:30")
+            self.post(owner,target,dict(status="ended"))
+            self.assertEqual(self.get(owner,url)["rows"][0]["display_status"],"ended")
+            self.assertFalse(self.get(owner,url)["upcoming"])
+            self.post(owner,"/api/staff/location",{"location_id":self.branch})
+            self.assertEqual(self.get(owner,url)["references"],[])
+            self.assertEqual(self.get(owner,url)["rows"],[])
+            self.post(owner,target,dict(status="active"),403)
+
     def test_payment_provider_settings_view_is_validated_and_persisted(self):
         rows=self.get(self.owner, '/api/settings')
         self.assertEqual(next(row['value'] for row in rows if row['key']=='payment_settings_provider'), 'cardpointe')
