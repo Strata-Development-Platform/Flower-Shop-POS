@@ -5683,181 +5683,218 @@ async def delivery_charges_list(request: Request):
 # ===============================================
 # Standing Orders — recurring-order scheduler (clone-side)
 # ===============================================
-STANDING_DAYS = {"weekly": 7, "biweekly": 14}
-STANDING_MONTHS = {"monthly": 1, "quarterly": 3, "yearly": 12}
-STANDING_FREQS = STANDING_DAYS.keys() | STANDING_MONTHS.keys()
-
-
-def standing_order_date(value):
-    try:
-        return date.fromisoformat(order_intake.validate_fulfillment_date(value))
-    except ValueError:
-        raise ValueError("Enter a valid next date for the standing order.") from None
-
-
-def standing_frequency(value):
-    frequency = value.strip().lower() if isinstance(value, str) else ""
-    if frequency not in STANDING_FREQS:
-        raise ValueError("Choose weekly, biweekly, monthly, quarterly, or yearly.")
-    return frequency
-
-
-def advance_standing_date(day, frequency, anchor):
-    if frequency in STANDING_DAYS:
-        return day + timedelta(days=STANDING_DAYS[frequency])
-    year, month_index = divmod(day.year * 12 + day.month - 1 + STANDING_MONTHS[frequency], 12)
-    month = month_index + 1
-    return date(year, month, min(anchor, monthrange(year, month)[1]))
+if __package__:
+    from . import standing
+else:
+    import standing
 
 
 def standing_orders_present(con):
     return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='standing_orders'").fetchone()
 
 
+def standing_board(db, *, alerts_only=False):
+    loc = branch_id()
+    shops = {r[0]: r[1] for r in db.execute("SELECT id,name FROM locations")}
+    days, settings, rows, upcoming = {}, {}, [], []
+    if standing_orders_present(db):
+        for raw in db.execute("""SELECT * FROM standing_orders WHERE status != 'deleted'
+            AND (? IS NULL OR coalesce(location_id,1)=?) ORDER BY next_date,id""", (loc, loc)):
+            r = standing.unpack(raw)
+            store = r.get("location_id") or 1
+            if store not in days:
+                days[store] = standing.today(db, store)
+            today = days[store]
+            r["store"] = shops.get(store, "")
+            r["today"] = str(today)
+            r["display_status"] = standing.state(r, today)
+            try:
+                entries = standing.calendar_rows(r, today, today + timedelta(days=1 if alerts_only else 31))
+            except (ValueError, OverflowError):
+                r["display_status"] = "needs review"
+                entries = []
+            if not alerts_only:
+                if store not in settings:
+                    settings[store] = read_settings(db, location=store)
+                try:
+                    r["estimate"] = str(checkout_price(standing.draft(r), settings[store], db).total)
+                except ValueError:
+                    r["estimate"] = None
+            for entry in entries:
+                entry["store"] = r["store"]
+                if entry["order"]:
+                    entry["total"] = r["activity"][entry["date"]].get("total")
+                upcoming.append(entry)
+            rows.append(r)
+    upcoming.sort(key=lambda item: (item["date"], item["customer_name"] or ""))
+    alerts = [e for e in upcoming if e["phase"] and not e["acknowledged"]]
+    if alerts_only:
+        return {"rows": [e for e in upcoming if e["actionable"]], "alerts": alerts}
+    refs = standing.references(db, loc) if staff.authorized(staff.CURRENT.get(), "orders") else []
+    for ref in refs:
+        ref["store"] = shops.get(ref["location_id"], "")
+    return dict(rows=rows, total=len(rows), upcoming=upcoming, alerts=alerts, references=refs)
+
+
 @app.get("/api/standing-orders")
 async def standing_orders_list(request: Request):
-    redir = await guard(request)
-    if redir:
-        return redir
-    with closing(get_db()) as con:
-        rows = []
-        if standing_orders_present(con):
-            rows = [dict(r) for r in con.execute(
-                "SELECT * FROM standing_orders WHERE status != 'deleted' AND (? IS NULL OR coalesce(location_id,1)=?) ORDER BY next_date", (branch_id(),branch_id()))]
-    return {"total": len(rows), "rows": rows}
+    if denied := await guard(request):
+        return denied
+    with closing(get_db()) as db:
+        return JSONResponse(standing_board(db), headers={"Cache-Control": "private, no-store"})
+
+
+@app.get("/api/standing-orders/due")
+async def standing_orders_due(request: Request):
+    if denied := await guard(request):
+        return denied
+    with closing(get_db()) as db:
+        data = standing_board(db, alerts_only=True)
+        return JSONResponse(dict(data, total=len(data["rows"])), headers={"Cache-Control": "private, no-store"})
+
+
+def standing_values(db, body, old=None):
+    values = standing.clean(body, old)
+    cid = values["customer_id"]
+    if cid is not None and (type(cid) is not int or not db.execute(
+            "SELECT 1 FROM customers WHERE customer_id=?", (cid,)).fetchone()):
+        raise ValueError("Choose an existing customer.")
+    return values
 
 
 @app.post("/api/standing-orders")
 async def standing_orders_create(request: Request):
-    redir = await guard(request)
-    if redir:
-        return redir
+    if denied := await guard(request):
+        return denied
     if branch_id() is None:
         return JSONResponse({"error": "Select a location."}, 400)
     body = await json_object(request, STANDARD_JSON_LIMIT)
-    name = (body.get("customer_name") or "").strip()
-    desc = (body.get("description") or "").strip()
-    try:
-        freq = standing_frequency(body.get("frequency", "monthly"))
-        ndate = standing_order_date(body.get("next_date"))
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, 400)
-    if not name or not desc:
-        return JSONResponse({"error": "Enter the customer name and arrangement description."}, 400)
-    with closing(get_rw()) as con, con:
-        cur = con.execute(
-            "INSERT INTO standing_orders(customer_id, customer_name, description, frequency, "
-            "next_date, anchor_day, price, status, notes, source, created_at, location_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-            (body.get("customer_id"), name, desc, freq, ndate.isoformat(), ndate.day, money(body.get("price")),
-             "active", body.get("notes"), "clone", now_iso(), branch_id()))
-        audit(con, "standing_orders", cur.lastrowid, "schedule", None, f"{name} / {desc} / {freq}")
-        return {"ok": True, "id": cur.lastrowid}
+    with closing(get_rw()) as db, db:
+        try:
+            values = standing_values(db, body)
+        except (ValueError, DecimalException, OverflowError) as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        values.update(source="clone", created_at=now_iso(), location_id=branch_id())
+        columns = ",".join(values)
+        params = ",".join("?" for _ in values)
+        sid = db.execute(f"INSERT INTO standing_orders({columns}) VALUES ({params})", tuple(values.values())).lastrowid
+        audit(db, "standing_orders", sid, "schedule", None, json.dumps(values))
+        return {"ok": True, "id": sid}
+
+
+def standing_record(db, sid):
+    loc = branch_id()
+    row = db.execute("""SELECT * FROM standing_orders WHERE id=? AND status!='deleted'
+                        AND (? IS NULL OR coalesce(location_id,1)=?)""", (sid, loc, loc)).fetchone()
+    return standing.unpack(row) if row else None
+
+
+def acknowledge_standing(db, r, body):
+    today = standing.today(db, r.get("location_id") or 1)
+    key, phase = body.get("date"), body.get("phase")
+    entries = standing.calendar_rows(r, today, today + timedelta(days=1))
+    if phase not in ("today", "tomorrow") or not any(e["date"] == key and e["phase"] == phase for e in entries):
+        return JSONResponse({"error": "That reminder has changed. Refresh the list."}, 409)
+    event = r["activity"].setdefault(key, {})
+    if not event.get(phase):
+        event[phase] = {"by": staff.CURRENT.get().name, "at": now_iso()}
+        db.execute("UPDATE standing_orders SET schedule_activity=? WHERE id=?", (json.dumps(r["activity"]), r["id"]))
+        audit(db, "standing_orders", r["id"], "acknowledge", None, f"{key} {phase}")
+    return {"ok": True}
 
 
 @app.post("/api/standing-orders/{sid}")
 async def standing_orders_update(sid: int, request: Request):
-    redir = await guard(request)
-    if redir:
-        return redir
+    if denied := await guard(request):
+        return denied
     body = await json_object(request, STANDARD_JSON_LIMIT)
-    try:
-        if "frequency" in body:
-            body["frequency"] = standing_frequency(body["frequency"])
-        if "next_date" in body:
-            body["next_date"] = standing_order_date(body["next_date"]).isoformat()
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, 400)
-    with closing(get_rw()) as con, con:
-        con.execute("BEGIN IMMEDIATE")
-        cur = con.execute("SELECT * FROM standing_orders WHERE id = ?", (sid,)).fetchone()
-        if cur is None:
-            return JSONResponse({"error": "not found"}, 404)
-        updates = {}
-        for f in ("customer_name", "description", "frequency", "next_date", "price", "status", "notes"):
-            if f in body:
-                updates[f] = body[f]
-        if not updates:
-            return {"ok": True, "noop": True}
-        if any(key in updates and updates[key] != cur[key] for key in ("next_date", "frequency")):
-            try:
-                updates["anchor_day"] = standing_order_date(updates.get("next_date", cur["next_date"])).day
-            except ValueError as exc:
-                return JSONResponse({"error": str(exc)}, 400)
-        sets = ", ".join(f"{f} = ?" for f in updates)
-        con.execute(f"UPDATE standing_orders SET {sets} WHERE id = ?", (*updates.values(), sid))
-        audit(con, "standing_orders", sid, "update", None, json.dumps(updates))
+    with closing(get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        r = standing_record(db, sid)
+        if not r:
+            return JSONResponse({"error": "Standing order not found."}, 404)
+        if (body.get("expected_date", r["next_date"]) != r["next_date"]
+                or body.get("revision", r["revision"]) != r["revision"]):
+            return JSONResponse({"error": "Schedule changed. Refresh before editing."}, 409)
+        try:
+            if body.get("action") == "acknowledge":
+                return acknowledge_standing(db, r, body)
+            values = standing_values(db, body, r)
+        except (ValueError, DecimalException, OverflowError) as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        sets = ",".join(f"{k}=?" for k in values)
+        db.execute(f"UPDATE standing_orders SET {sets} WHERE id=?", (*values.values(), sid))
+        audit(db, "standing_orders", sid, "update", json.dumps({k:r.get(k) for k in values}), json.dumps(values))
         return {"ok": True}
 
 
 @app.post("/api/standing-orders/{sid}/delete")
 async def standing_orders_delete(sid: int, request: Request):
-    redir = await guard(request)
-    if redir:
-        return redir
-    con = get_rw()
-    try:
-        con.execute("UPDATE standing_orders SET status = 'deleted' WHERE id = ?", (sid,))
-        con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
-                    (now_iso(), staff.actor(), "standing_orders", str(sid), "delete", None, "deleted"))
-        con.commit()
-        return {"ok": True}
-    finally:
-        con.close()
-
-
-@app.get("/api/standing-orders/due")
-async def standing_orders_due(request: Request):
-    redir = await guard(request)
-    if redir:
-        return redir
-    with closing(get_db()) as con:
-        rows = []
-        if standing_orders_present(con):
-            rows = [dict(r) for r in con.execute(
-                "SELECT id,customer_id,customer_name,description,frequency,next_date,price,notes "
-                "FROM standing_orders WHERE status='active' AND (? IS NULL OR coalesce(location_id,1)=?) AND next_date <= date('now', '+1 day') "
-                "ORDER BY next_date", (branch_id(),branch_id()))]
-    return {"total": len(rows), "rows": rows}
+    if denied := await guard(request):
+        return denied
+    # Older clients can still end a series. Keep it visible for reference.
+    with closing(get_rw()) as db, db:
+        db.execute("UPDATE standing_orders SET status='ended' WHERE id=? AND status!='deleted'", (sid,))
+        audit(db, "standing_orders", sid, "status", None, "ended")
+    return {"ok": True}
 
 
 @app.post("/api/standing-orders/{sid}/generate")
 async def standing_orders_generate(sid: int, request: Request):
-    redir = await guard(request)
-    if redir:
-        return redir
+    if denied := await guard(request):
+        return denied
     if branch_id() is None:
         return JSONResponse({"error": "Select a location."}, 400)
     body = await json_object(request, allow_empty=True)
-    expected_date = body.get("next_date")
-    with closing(get_rw()) as con:
-        con.execute("BEGIN IMMEDIATE")
-        schedule = con.execute("SELECT * FROM standing_orders WHERE id=? AND status='active'", (sid,)).fetchone()
-        if schedule is None:
-            return JSONResponse({"error": "Standing order not found."}, 404)
-        if expected_date is not None and expected_date != schedule["next_date"]:
-            return JSONResponse({"error": "This standing order already advanced. Refresh the schedule."}, 409)
+    with closing(get_rw()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        r = standing_record(db, sid)
+        if not r or standing.state(r, standing.today(db, branch_id())) != "active":
+            return JSONResponse({"error": "This standing order is unavailable or has ended."}, 409)
+        key = r["next_date"]
+        if (body.get("next_date") != key or r["activity"].get(key, {}).get("result")
+                or body.get("revision", r["revision"]) != r["revision"]):
+            return JSONResponse({"error": "Refresh the schedule before processing this date."}, 409)
+        skip = body.get("skip") is True
         try:
-            day = standing_order_date(schedule["next_date"])
-            frequency = standing_frequency(schedule["frequency"])
-            anchor = schedule["anchor_day"] or day.day
-            next_date = advance_standing_date(day, frequency, anchor).isoformat()
+            d = standing.day(key)
+            following = str(standing.next_day(r, d))
         except (ValueError, OverflowError) as exc:
             return JSONResponse({"error": str(exc)}, 400)
-        order = insert_order(con, {
-            "customer_id": schedule["customer_id"], "customer_name": schedule["customer_name"],
-            "order_type": "Subscription / Standing Order", "delivery_date": day.isoformat(),
-            "items": [{"name": schedule["description"], "qty": 1, "price": schedule["price"]}],
-        }, require_payment_type=False, require_contacts=False)
-        if isinstance(order, Response):
-            return order
-        eid = order["entity_id"]
-        con.execute("UPDATE orders SET is_draft=1 WHERE entity_id=?", (eid,))
-        audit(con, "orders", eid, "is_draft", 0, 1)
-        save_version(con, eid, staff.actor(), "draft")
-        con.execute("UPDATE standing_orders SET next_date=?,anchor_day=? WHERE id=?", (next_date, anchor, sid))
-        audit(con, "standing_orders", sid, "next_date", schedule["next_date"], next_date)
-        con.commit()
-        return {"ok": True, "order": order, "next_date": next_date}
+        order = None
+        event = r["activity"].setdefault(key, {})
+        if not skip:
+            template = r
+            if "details" in body:
+                if not isinstance(body["details"], dict):
+                    return JSONResponse({"error": "Enter valid ticket details."}, 400)
+                details = {k: v for k, v in body["details"].items() if k in (
+                    *standing.CONTACT, "customer_id", "customer_name", "items", "delivery_charge", "fulfillment", "notes")}
+                try:
+                    template = standing.unpack(standing_values(db, details, r))
+                except (ValueError, DecimalException, OverflowError) as exc:
+                    return JSONResponse({"error": str(exc)}, 400)
+            order = insert_order(db, standing.draft(template), require_payment_type=False, require_contacts=False)
+            if isinstance(order, Response):
+                return order
+            eid = order["entity_id"]
+            event.update(order=eid, ticket=order["increment_id"], total=order["grand_total"])
+            db.execute("UPDATE orders SET is_draft=1 WHERE entity_id=?", (eid,))
+            note = f"Standing order #{sid} · {key}"
+            if template.get("original"):
+                note += " · Original ticket " + template["original"]
+            if template.get("notes"):
+                note += "\n" + template["notes"]
+            db.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,?)",
+                       (eid, now_iso()[:19], "Note", note, staff.actor(), "clone"))
+            audit(db, "orders", eid, "is_draft", 0, 1)
+            save_version(db, eid, staff.actor(), "draft")
+        event.update(result="skipped" if skip else "draft", at=now_iso(), by=staff.CURRENT.get().name)
+        db.execute("""UPDATE standing_orders SET next_date=?,anchor_day=?,frequency=?,schedule_activity=?
+                      WHERE id=?""", (following, r.get("anchor_day") or d.day, r["frequency"], json.dumps(r["activity"]), sid))
+        audit(db, "standing_orders", sid, "skip" if skip else "next_date", key, following)
+        db.commit()
+        return {"ok": True, "order": order, "next_date": following}
 
 
 # --- categories: distinct catalog categories with product counts ---
