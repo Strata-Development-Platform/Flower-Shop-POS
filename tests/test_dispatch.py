@@ -135,6 +135,62 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(a["items"], [4, 3, 2])
         self.assertEqual(b["state"], "closed")
 
+    def test_imported_hand_delivery_today_dispatch_and_upgrade(self):
+        # Nine hand deliveries and three suffix-only pickups from a mixed import.
+        with self.pos.get_rw() as db:
+            db.execute("DELETE FROM orders WHERE entity_id BETWEEN 2 AND 4")
+            for eid, suffix in enumerate(
+                ["", "HA", "", "Web", "", "", "HA", "FSN-In", "", "PU-HA", "PU-COD", "PU-COD"], 2
+            ):
+                db.execute(
+                    """INSERT INTO orders(entity_id,increment_id,channel_suffix,order_type,shipping_information,
+                    detail_status,delivery_date,shipping_addr_raw,grand_total)
+                    VALUES(?,?,?,NULL,'Hand Delivery - Hand Delivery',?,?, '12 Main St',42)""",
+                    (eid, str(500 + eid), suffix, "Ready for Delivery" if eid == 2 else "processing", self.day),
+                )
+        schedule = "/api/deliveries?date=" + self.day
+        for _ in range(2):
+            rows = self.get(self.owner, schedule + "&all=1&scope=sales")["rows"]
+            self.assertEqual(len(rows), 12)
+            self.assertEqual(sum(r["order_type"] == "Imported / Delivery" for r in rows), 9)
+            self.assertEqual(len(self.get(self.owner, schedule)["rows"]), 9)
+            self.assertIn("Imported / Delivery", self.get(self.owner, "/api/filters")["types"])
+            filtered = self.get(self.owner, "/api/orders?type=Imported%20%2F%20Delivery")
+            self.assertEqual(len(filtered["rows"]), 9)
+            self.assertEqual(self.get(self.owner, "/api/order/2")["order_type"], "Imported / Delivery")
+            self.assertEqual([r["id"] for r in self.board()["rows"]], [2])
+            self.assertIn(2, [r["entity_id"] for r in self.stops(self.a)["rows"]])
+            with self.pos.get_rw() as db:
+                self.pos.db_schema.initialize(db)
+        with self.pos.get_db() as db:
+            self.assertEqual(db.execute(
+                "SELECT count(*) FROM audit_log WHERE actor='legacy fulfillment repair' AND old IS NULL"
+            ).fetchone()[0], 9)
+            self.assertEqual(db.execute(
+                "SELECT count(*) FROM orders WHERE entity_id>1 AND grand_total=42"
+            ).fetchone()[0], 12)
+        self.change("save", plans=[dict(name="Imported", ids=[2])])
+        self.change("publish", route=self.board()["routes"][0]["id"])
+        self.act(self.a, "claim")
+        self.act(self.a, "start")
+        self.assertEqual(self.get(self.owner, "/api/order/2")["detail_status"], "Out for Delivery")
+
+    def test_repair_requires_explicit_shipping_and_preserves_conflicting_types(self):
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET order_type=' Unspecified ',shipping_information=' hand DELIVERY ' WHERE entity_id=2")
+            db.execute("UPDATE orders SET order_type=NULL,shipping_information='Residential' WHERE entity_id=3")
+            db.execute("UPDATE orders SET order_type='Phone / Taken',shipping_information='Hand Delivery' WHERE entity_id=4")
+            for eid, suffix, ref, pickup in [
+                (5, "Wire Out-HA", "505", None), (6, "", "506-Wire-Out", None),
+                (7, "", "507-PU-COD", None), (8, "", "508", "13:30"),
+            ]:
+                db.execute("""INSERT INTO orders(entity_id,channel_suffix,increment_id,pickup_time,shipping_information)
+                    VALUES(?,?,?,?,'Hand Delivery')""", (eid, suffix, ref, pickup))
+            self.pos.order_intake.repair_hand_deliveries(db)
+            types = dict(db.execute("SELECT entity_id,order_type FROM orders WHERE entity_id>=2"))
+            self.assertEqual(types, {2: "Imported / Delivery", 3: None, 4: "Phone / Taken",
+                                     5: None, 6: None, 7: None, 8: None})
+
     def test_suggestions_and_exclusions(self):
         with self.pos.get_rw() as db:
             db.execute("UPDATE orders SET channel_suffix='PU' WHERE entity_id=4")
