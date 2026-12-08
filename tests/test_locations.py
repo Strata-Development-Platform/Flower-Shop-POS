@@ -325,6 +325,9 @@ class LocationTest(unittest.TestCase):
         with patch.object(timeclock_api, "time", return_value=1794652200) as clock:
             auth = self.post(cashier, base + "verify", verification)
             self.assertEqual(auth["actions"], ["in"])
+            self.assertIn("clock-worker", auth["weekly_grid"])
+            self.assertNotIn("clock-cashier", auth["weekly_grid"])
+            self.assertNotIn("data-time-edit", auth["weekly_grid"])
             request = {"nonce": auth["nonce"], "request_key": "one", "action": "in"}
             self.post(owner, base + "punch", request, 403)
             saved = self.post(cashier, base + "punch", request)
@@ -385,6 +388,14 @@ class LocationTest(unittest.TestCase):
         p = self.post(owner, base + "period", {
             "schedule": schedule, "start_day": "2026-01-01", "end_day": "2026-01-10",
         })["id"]
+        self.post(owner, base + "period", {
+            "schedule": schedule, "start_day": "2026-01-11", "end_day": "2026-01-20",
+        })
+        grid = self.get(owner, base + "weekly?week=2026-01-07")["weekly_grid"]
+        self.assertIn("Period ends 2026-01-10", grid)
+        self.assertIn("Through 2026-01-20", grid)
+        self.assertIn("2:00 (2.00 h)", grid)
+        self.assertIn("salary-worker", grid)
         self.post(owner, base + "close", {"id": p}, 409)
         self.assertEqual(len(self.post(owner, base + "approve", {"cards": [{"id": cid, "revision": 1} for cid in ids]})["approved"]), 3)
         change = {"card": ids[0], "revision": 1, "started": "2026-01-03T23:00:00-05:00",
@@ -471,6 +482,23 @@ class LocationTest(unittest.TestCase):
             punch("out", auth())
             current = self.get(worker, base + "mine")
             self.assertEqual(current["week"]["paid"], 6000)
+            for grid in (current["weekly_grid"], auth()["weekly_grid"]):
+                self.assertIn("Mon Nov 09", grid)
+                self.assertIn("Sun Nov 15", grid)
+                self.assertIn("1:40 (1.67 h)", grid)
+                self.assertIn("5:40 (5.67 h)", grid)
+                self.assertIn("Period ends 2026-11-15", grid)
+                self.assertNotIn("sheet-shift sheet-corrected", grid)
+                self.assertNotIn("113.33", grid)
+            report = self.get(admin, base + "weekly?week=2026-11-05")
+            self.assertIn('data-time-edit="' + str(historical) + '"', report["weekly_grid"])
+            self.assertIn("sheet-shift sheet-corrected", report["weekly_grid"])
+            printed = admin.get(base + "weekly-print?week=2026-11-05")
+            self.assertEqual(printed.status_code, 200)
+            self.assertIn("sheet-shift sheet-corrected", printed.text)
+            self.assertIn("<details open>", printed.text)
+            self.assertNotIn("data-time-edit", current["weekly_grid"])
+            self.assertIn("sheet-shift sheet-corrected", self.get(worker, base + "mine?week=2026-11-05")["weekly_grid"])
             self.assertEqual(current["week"]["worked"], 5400)
             self.assertEqual(current["pay_period"]["paid"], 20400)
             self.assertEqual(current["pay_period"]["earnings"], "113.33")
