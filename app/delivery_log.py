@@ -210,6 +210,7 @@ def driver_stops(con, pos, driver_id, *, day=None, eid=None):
     condition = "o.entity_id=?" if eid is not None else f"{SCHEDULE_DAY}=?"
     rows = con.execute(f"""SELECT o.entity_id,o.increment_id,{SCHEDULE_DAY} AS delivery_date,
         o.delivery_date AS schedule,o.delivery_date_disp AS schedule_display,
+        lower(trim({pos.DELIVERY_STATUS_SQL})) AS dispatch_status,
         o.shipping_name,o.shipping_addr_raw,o.recipient_text,o.recipient_lines,o.recipient_email,
         o.delivery_instructions,l.id AS location_id,l.name AS location_name,
         CASE WHEN {completed} THEN 'delivered' ELSE coalesce(d.outcome,'pending') END AS outcome,
@@ -244,6 +245,9 @@ def driver_stops(con, pos, driver_id, *, day=None, eid=None):
 
 def stop_view(row, zone, driver_id):
     row = dict(row)
+    status = row.pop("dispatch_status", "")
+    row["ready"] = status in dispatch.READY
+    row["out_for_delivery"] = status == dispatch.OUT
     row["recipient"] = "\n".join(print_contacts.identity_lines(row, "recipient")) or None
     row["address"] = "\n".join(print_contacts.postal_lines(row.pop("shipping_addr_raw"))) or None
     _, clock = scheduled_delivery(row.pop("schedule"), zone)
