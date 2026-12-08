@@ -704,3 +704,12 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 #d-master .bar { margin:.7rem 0 }
 #d-master :is([data-number],[data-cap],[data-limit]) { width:6rem }
 #d-master [data-update] { font-weight:600 }
+.dispatch-store { margin-block:1.25rem 2rem;min-width:0 }
+.dispatch-store + .dispatch-store { border-top:2px solid var(--line);padding-top:1rem }
+.dispatch-mark { display:inline-block;font-weight:700;padding:.2rem .55rem;border-radius:1rem;background:#e9edf1;color:#243748;white-space:nowrap }
+.dispatch-mark.is-ready { background:#dcf5e4;color:#116333 }
+.dispatch-mark.is-waiting { background:#ffe3e1;color:#a31c23 }
+.dispatch-plan { align-items:end }
+.dispatch-store summary { cursor:pointer;font-weight:600 }
+.dispatch-store [data-ticket] td { vertical-align:top }
+@media print { .dispatch-mark { print-color-adjust:exact } }
