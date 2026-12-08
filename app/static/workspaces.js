@@ -14,7 +14,7 @@ const WORKSPACES = {
   settings: ["garden", "Settings", "Settings"],
   "wire-services": ["garden", "Settings", "Wire Service settings"],
   new: ["counter", "Counter", "Take Order"],
-  deliveries: ["dispatch", "Deliveries", "Delivery board"],
+  deliveries: ["dispatch", "Deliveries", "Master Delivery List"],
   pipeline: ["events", "Events", "Pipeline"],
   proposals: ["events", "Events", "Proposals"],
   "event-galleries": ["events", "Events", "Galleries"],
@@ -32,7 +32,7 @@ const WORKSPACES = {
   "ledger-gifts": ["ledger", "Accounting", "Gift cards"],
   billing: ["ledger", "Accounting", "Vendor invoices"],
   search: ["garden", "Shop", "Search results"],
-  "delivery-history": ["dispatch", "Deliveries", "Delivery Log"],
+  "delivery-history": ["dispatch", "Deliveries", "Delivery History"],
   "delivery-log-admin": ["dispatch", "Administration", "Driver access & locations"],
   "staff-admin": ["people", "Employees", "Identity & access"],
   "branch-settings": ["garden", "Settings", "Location settings"],
@@ -47,7 +47,7 @@ const WORKSPACES = {
 };
 const WORKSPACE_MENUS = {
   people: [["staff-admin","Employees & locations"],["timeclock-dashboard","Time review"],["payroll","Payroll"]],
-  dispatch: [["deliveries","Board"],["production","Production"],["delivery-history","History"],["driver-stops","My stops"],["delivery-log-admin","Driver access"]],
+  dispatch: [["deliveries","Master list"],["production","Production"],["delivery-history","History"],["driver-stops","My stops"],["delivery-log-admin","Driver access"]],
   house: [["ledger-receivables","House accounts due"],["collections","House accounts due"],["ledger-house","Activity"],["ledger-house-invoices","Invoices"],["ledger-aging","Aging"],["late-fees","Late fees"],["ledger-review","Review"]],
   wire: [["fsn-orders", "Inbox"], ["fsn-florists", "Find florists"], ["fsn-history", "Order history"]],
   counter: [["new", "Take Order"], ["orders", "Orders"], ["customers", "Customers"]],
