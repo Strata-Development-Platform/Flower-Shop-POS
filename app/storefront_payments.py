@@ -43,6 +43,10 @@ class SubmitRateLimited(Exception):
 
 def migrate(db):
     db.execute(SCHEMA)
+    # All sessions issued before sandbox support were production quotes.
+    if "environment" not in {r[1] for r in db.execute("PRAGMA table_info(storefront_payment_sessions)")}:
+        db.execute("""ALTER TABLE storefront_payment_sessions ADD COLUMN environment TEXT
+            NOT NULL DEFAULT 'production' CHECK(environment IN ('production','uat'))""")
     if __package__:
         from . import stripe_storefront_test
     else:
@@ -57,9 +61,30 @@ def response(data,status=200):
 def fail(message,status=409):
     return response({"error":message},status)
 
+def environment(pos):
+    return "uat" if getattr(pos,"cardpointe_sandbox_ledger_enabled",lambda:False)() else "production"
+
+def sandbox_credentials(pos):
+    credentials=pos.cardpointe_settings.read(pos.CARDPOINTE_CONFIG,"uat")
+    if not credentials or not re.fullmatch(r"[A-Za-z0-9-]+-uat",credentials["site"],re.I):
+        raise ValueError("Sandbox credentials unavailable.")
+    return credentials
+
+def payment_site(pos):
+    if environment(pos)=="uat":
+        return sandbox_credentials(pos)["site"]
+    return pos.cardpointe_activation_status()["site"]
+
 def enabled(pos):
-    return (not pos.DEMO_MODE and os.environ.get("POS_CARDPOINTE_STOREFRONT_ALLOWED")=="1"
-            and pos.cardpointe_production_enabled())
+    if pos.DEMO_MODE or os.environ.get("POS_CARDPOINTE_STOREFRONT_ALLOWED")!="1":
+        return False
+    if environment(pos)=="uat":
+        try:
+            sandbox_credentials(pos)
+            return True
+        except (ValueError,OSError,KeyError):
+            return False
+    return pos.cardpointe_production_enabled()
 
 def operator(db):
     try:
@@ -158,12 +183,17 @@ def create_quote(pos,raw,client):
             return fail("Online payment temporarily unavailable. Contact the shop.",429)
         u=operator(db)
         body,totals=server_checkout(pos,db,raw,u,key)
+        mode=environment(pos)
+        if mode=="uat":
+            body["delivery_instructions"]="SANDBOX TEST - DO NOT FULFILL. "+body.get("delivery_instructions","")
         frozen=json.dumps(body,sort_keys=True,separators=(",",":"))
         digest=hashlib.sha256(frozen.encode()).hexdigest()
-        db.execute("INSERT INTO storefront_payment_sessions VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        db.execute("""INSERT INTO storefront_payment_sessions
+                   (request_key,secret_hash,client_hash,created,expires,actor,location_id,register_id,
+                    digest,checkout,amount_cents,environment) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (key,hashlib.sha256(secret.encode()).hexdigest(),client_hash,now,now+900,
-                    u.id,u.location,u.register,digest,frozen,totals["amount_cents"]))
-        return response({"request_key":key,"secret":secret,"expires":now+900,**totals})
+                    u.id,u.location,u.register,digest,frozen,totals["amount_cents"],mode))
+        return response({"request_key":key,"secret":secret,"expires":now+900,"sandbox":mode=="uat",**totals})
 
 def session(db,key,secret):
     if not isinstance(key,str) or not re.fullmatch(r"[a-f0-9]{32}",key) or not isinstance(secret,str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}",secret):
@@ -181,7 +211,7 @@ def existing(db,row):
         raise ValueError("Ambiguous checkout evidence.")
     attempt=gateway_attempts.get(db,ids[0][0]) if ids else None
     if attempt and (attempt["environment"],attempt["provider"],attempt["actor"],attempt["amount_cents"])!=(
-            "production","cardpointe",str(row["actor"]),row["amount_cents"]):
+            row["environment"],"cardpointe",str(row["actor"]),row["amount_cents"]):
         raise ValueError("Payment evidence does not match this quote.")
     return attempt
 
@@ -233,7 +263,7 @@ def read_status(pos,key,secret):
         row=session(db,key,secret)
         attempt=existing(db,row)
         status=attempt["status"] if attempt else ("expired" if row["expires"]<int(time.time()) else "ready")
-        data={"request_key":key,"status":status,"amount_cents":row["amount_cents"]}
+        data={"request_key":key,"sandbox":row["environment"]=="uat","status":status,"amount_cents":row["amount_cents"]}
         if status=="posted":
             data["reference"]=key[:12].upper()
             data["confirmation"]=posted_confirmation(db,row,attempt)
@@ -259,6 +289,9 @@ async def submit(pos,request,key,secret,token,expiry):
             with closing(pos.get_rw()) as db,db:
                 db.execute("BEGIN IMMEDIATE")
                 row=session(db,key,secret)
+                mode=row["environment"]
+                if mode!=environment(pos):
+                    return fail("Payment mode changed. Reload checkout before paying.")
                 u=operator(db)
                 if (u.id,u.location,u.register)!=(row["actor"],row["location_id"],row["register_id"]):
                     raise ValueError("Online checkout configuration changed.")
@@ -268,7 +301,8 @@ async def submit(pos,request,key,secret,token,expiry):
                     return fail("The quote expired. Review a new order.")
                 if not attempt and token and not quote_matches_catalog(pos, db, json.loads(row["checkout"]), exclude_hold="card:" + key):
                     return fail("An item or price changed. Review your cart and request a new quote.",409)
-                if not attempt and token:
+                # Sandbox orders never reserve or consume sellable stock.
+                if mode=="production" and not attempt and token:
                     requested = {}
                     for line in json.loads(row["checkout"])["items"]:
                         requested[line["sku"]] = requested.get(line["sku"], 0) + int(line["qty"])
@@ -276,13 +310,13 @@ async def submit(pos,request,key,secret,token,expiry):
                         return fail("The stock hold is closed. Review a new quote.",409)
             if not attempt and row["expires"]<int(time.time()):
                 return fail("The quote expired. Review a new order.")
-            gateway=pos.production_gateway()
+            gateway=pos.cardpointe.CardPointe(**sandbox_credentials(pos)) if mode=="uat" else pos.production_gateway()
             if attempt and attempt["merchant"]!=gateway.merchant_id:
                 raise ValueError("Merchant identity changed.")
             if attempt and attempt["status"] in ("sending","uncertain","review"):
                 with closing(pos.get_rw()) as db:
                     attempt=gateway_attempts.recover_interrupted_sender(db,attempt["id"])
-                    attempt=cardpointe_execution.reconcile(db,gateway,attempt["id"],environment="production")
+                    attempt=cardpointe_execution.reconcile(db,gateway,attempt["id"],environment=mode)
                 token=expiry=None
             if attempt:
                 # No new authorization from an existing public reference, even pending.
@@ -295,8 +329,11 @@ async def submit(pos,request,key,secret,token,expiry):
             body=json.loads(row["checkout"])
             marker=staff.CURRENT.set(u)
             try:
-                result=await pos.gateway_production.complete_order(pos,request,body,gateway=gateway,
-                    actor=str(u.id),token=token,expiry=expiry,staff_guard=False,ecommerce=True)
+                options=dict(gateway=gateway,actor=str(u.id),token=token,expiry=expiry,ecommerce=True)
+                if mode=="uat":
+                    result=await pos.gateway_sandbox_ledger.complete_order(pos,request,body,**options)
+                else:
+                    result=await pos.gateway_production.complete_order(pos,request,body,staff_guard=False,**options)
             finally:
                 staff.CURRENT.reset(marker)
             if isinstance(result,Response):
@@ -329,11 +366,11 @@ def install(pos,storefront):
                 with closing(pos.get_db()) as db:
                     u=operator(db)
                     if not order_pricing.configured_credit_fee_rate(pos.read_settings(db,location=u.location)):
+                        site=payment_site(pos)
                         active=True
-                        site=pos.cardpointe_activation_status()["site"]
             except (ValueError,OSError,sqlite3.Error):
                 pass
-        return response({"enabled":active,"site":site,"pickup_only":True})
+        return response({"enabled":active,"site":site,"pickup_only":True,"sandbox":active and site.lower().endswith("-uat")})
 
     @app.post("/checkout/payment/quote")
     async def storefront_payment_quote(request: Request):

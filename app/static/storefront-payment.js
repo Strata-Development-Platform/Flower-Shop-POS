@@ -70,14 +70,20 @@
     if(getPending())throw new Error("Recover the original payment before starting another.");
     const quote=await call("quote",order);
     if(!Number.isSafeInteger(quote.amount_cents)||quote.amount_cents<=0)throw new Error("Invalid payment quote.");
+    if(Boolean(quote.sandbox)!==Boolean(config.sandbox)||Boolean(quote.sandbox)!==/-uat$/i.test(config.site))
+      throw new Error("Payment mode changed. Reload checkout before paying.");
     const saved={request_key:quote.request_key,secret:quote.secret,submitted:false};
     save(saved);
     return await new Promise((resolve,reject)=>{
       const dialog=document.createElement("dialog");
       dialog.innerHTML='<h2>Review pickup payment</h2><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><button type="button" data-pay disabled>Pay now</button> <button type="button" data-close>Cancel</button>';
+      if(quote.sandbox){
+        dialog.querySelector("h2").textContent="Sandbox test order";
+        dialog.querySelector("[data-pay]").textContent="Submit test payment";
+      }
       document.body.append(dialog);
       dialog.querySelector("[data-total]").textContent="Subtotal "+money(quote.subtotal_cents)+" + tax "+money(quote.tax_cents)+" = "+money(quote.amount_cents);
-      dialog.querySelector("[data-reference]").textContent="Payment reference: "+saved.request_key;
+      dialog.querySelector("[data-reference]").textContent=(quote.sandbox?"Use a test card only. No money will be collected. The shop will not fulfill this order. ":"")+"Payment reference: "+saved.request_key;
       const status=dialog.querySelector('[role="status"]'),button=dialog.querySelector("[data-pay]"),close=dialog.querySelector("[data-close]");
       let token=null,destroy=null,busy=false,done=false;
       function finish(error,result){
@@ -113,7 +119,7 @@
         dialog.showModal();
         destroy=root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"),config.site,value=>{
           if(!done&&!saved.submitted){token=value;button.disabled=false;status.textContent="Confirm the total before paying.";}
-        },()=>{status.textContent="Card entry incomplete.";});
+        },()=>{status.textContent="Card entry incomplete.";},{uatCvv:Boolean(quote.sandbox)});
       }catch(error){clear();finish(error);}
     });
     });

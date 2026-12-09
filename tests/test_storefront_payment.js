@@ -181,3 +181,13 @@ test("unavailable shared storage blocks payment and preserves legacy reference",
   await assert.rejects(window.POSStorefrontPayment.pay({},{}),/storage unavailable/);
   assert.equal(legacy.has(key),true);assert.equal(calls,0);
 });
+
+test("a stale sandbox page cannot open card entry for a live quote or vice versa",async()=>{
+  for(const sandbox of [true,false]){
+    const app=fixture(null,{amount_cents:1000,sandbox:!sandbox});
+    app.storage.clear();
+    await assert.rejects(app.payment.pay({},{sandbox,site:sandbox?"example-uat":"example"}),/mode changed/);
+    assert.equal(app.calls.length,1);
+    assert.equal(app.payment.getPending(),null);
+  }
+});

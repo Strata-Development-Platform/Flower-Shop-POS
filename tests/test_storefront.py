@@ -243,6 +243,70 @@ class StorefrontTest(unittest.TestCase):
             self.assertEqual(availability(), 'available')
             self.assertIn('Add to cart', self.guest.get('/products/garden-vase/').text)
 
+    def test_sandbox_storefront_posts_once_without_live_stock_or_production(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+        self.insert_products()
+        _, worker, _ = self.fixture.add_staff('web-test', [(1, 'sales')])
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=2,stock_status='in-stock' WHERE sku='VASE'")
+            db.execute("UPDATE cardpointe_environment SET mode='uat'")
+        gateway=Mock(merchant_id='123',base='https://example-uat.cardconnect.com/cardconnect/rest/')
+        gateway.authorize.return_value={'merchid':'123','retref':'123456789012'}
+        gateway.inquire.side_effect=lambda ref:{'merchid':'123','retref':ref,'respstat':'A',
+            'orderid':gateway.authorize.call_args.kwargs['order_id'],
+            'amount':f"{gateway.authorize.call_args.kwargs['cents']/100:.2f}",'setlstat':'Queued for Capture'}
+        env={'POS_STOREFRONT_PUBLIC':'1','POS_CARDPOINTE_STOREFRONT_STAFF':str(worker),
+             'POS_CARDPOINTE_STOREFRONT_REGISTER':'1','POS_CARDPOINTE_STOREFRONT_ALLOWED':'1'}
+        with TemporaryDirectory() as tmp, patch.dict(os.environ,env), \
+             patch.object(self.main,'CARDPOINTE_CONFIG',Path(tmp)/'gateway'), \
+             patch.object(self.main.cardpointe,'CardPointe',return_value=gateway) as factory, \
+             patch.object(self.main,'production_gateway',side_effect=AssertionError('live gateway')):
+            self.api('PUT',body={'revision':0,'draft':{'shop':{'name':'Shop','phone':'8045550101','website_url':'https://shop.example.test'},
+                'products':[{'sku':'VASE','fn_id':'public-internal-reference','availability':'available'}]}})
+            self.api('POST','/publish',{'revision':1})
+            self.api('POST','/activation',{'revision':2,'enabled':True})
+            path='/checkout/payment/'
+            self.assertFalse(self.guest.get(path+'context').json()['enabled'])
+            credentials=dict(site='example-uat',merchant_id='123',username='fixture',password='fixture-only')
+            self.main.cardpointe_settings.save(self.main.CARDPOINTE_CONFIG,'uat',credentials)
+            context=self.guest.get(path+'context').json()
+            self.assertEqual(context,dict(enabled=True,site='example-uat',pickup_only=True,sandbox=True))
+            self.assertIn('frame-src https://example-uat.cardconnect.com',
+                          self.guest.get('/checkout/').headers['content-security-policy'])
+            tomorrow=(datetime.now(ZoneInfo('America/New_York')).date()+timedelta(days=1)).isoformat()
+            cart={'items':[{'product':'garden-vase','size':-1,'variant':'','quantity':1,'unit_cents':5525}],
+                'name':'Website Test','email':'buyer@example.test','phone':'8045550182',
+                'billing_address':'19 Garden Lane, Sample VA 23181','fulfillment':'pickup','date':tomorrow,'time':'12:00'}
+            def post(action,body):
+                return self.guest.post(path+action,json=body,headers={'Origin':'https://pos.example.test'})
+            quote=post('quote',cart).json()
+            self.assertTrue(quote['sandbox'],quote)
+            identity={k:quote[k] for k in ('request_key','secret')}
+            payload=dict(identity,token='9000000000000000',expiry='1230')
+            with patch.object(self.main,'cardpointe_sandbox_ledger_enabled',return_value=False), \
+                 patch.object(self.main,'cardpointe_production_enabled',return_value=True):
+                self.assertEqual(post('submit',payload).status_code,409)
+                gateway.authorize.assert_not_called()
+            result=post('submit',payload)
+            self.assertEqual(result.status_code,200,result.text)
+            data=result.json()
+            self.assertTrue(data['sandbox'])
+            self.assertEqual(data['status'],'posted')
+            self.assertEqual(data['confirmation']['amount_cents'],quote['amount_cents'])
+            self.assertTrue(data['confirmation']['order_number'])
+            self.assertEqual(post('submit',payload).json(),data)
+            self.assertEqual(post('status',identity).json(),data)
+            factory.assert_called_with(**credentials)
+            gateway.authorize.assert_called_once()
+            self.assertTrue(gateway.authorize.call_args.kwargs['ecommerce'])
+            gateway.inquire.assert_called_once()
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='VASE'").fetchone()[0],2)
+                self.assertEqual(db.execute("SELECT count(*) FROM inventory_reservations WHERE request_key=?",('card:'+quote['request_key'],)).fetchone()[0],0)
+                self.assertEqual(tuple(db.execute("SELECT environment,status FROM gateway_payment_attempts WHERE checkout_key=?",(quote['request_key'],)).fetchone()),('uat','posted'))
+                self.assertTrue(self.main.cardpointe_sandbox_cleanup.blockers(db))
+
     def test_paid_website_checkout_posts_stock_once_with_simulated_gateway(self):
         from contextlib import nullcontext
         from app import storefront_payments
