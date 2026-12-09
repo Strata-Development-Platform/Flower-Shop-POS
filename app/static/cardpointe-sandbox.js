@@ -1,5 +1,10 @@
 (function(root) {
   "use strict";
+  function paymentLabel(value) {
+    return ({voided:"Voided", refunded:"Refunded",
+      partially_refunded:"Partially refunded", approved:"Approved",
+      declined:"Declined", review:"Needs review", uncertain:"Needs review"})[value] || value;
+  }
   async function bind(panel, api) {
     panel.innerHTML = '<h3>Sandbox payment tools</h3><p role="status">Loading sandbox…</p><div data-content></div>';
     const status = panel.querySelector('[role="status"]'), content = panel.querySelector('[data-content]');
@@ -25,16 +30,17 @@
         const line = document.createElement("div");
         line.className = "bar";
         const label = document.createElement("span");
-        label.textContent = row.id + " · $" + (row.amount_cents/100).toFixed(2) + " · " + row.status + (row.order_number ? " · Test order " + row.order_number : "");
+        label.textContent = row.id + " · $" + (row.amount_cents/100).toFixed(2) + " · " + (row.recorded_return ? paymentLabel(row.recorded_return) + " (POS record)" : paymentLabel(row.status)) + (row.order_number ? " · Test order " + row.order_number : "");
         const inspect = document.createElement("button");
         inspect.type = "button"; inspect.textContent = "Check gateway";
         inspect.onclick = async () => {
           inspect.disabled = true;
           try {
             const result = await api.post(endpoint + "/" + encodeURIComponent(row.id) + "/inspect", {});
-            status.textContent = "Attempt " + row.id + " · Saved status: " + result.local_status +
-              " · Latest inquiry: " + result.observed_status + ". " + (result.diagnostic || "") +
-              (["review","uncertain"].includes(result.observed_status) ? " Payment unconfirmed. Do not resubmit." : "") +
+            const verified = ["voided","refunded","partially_refunded"].includes(result.observed_status);
+            status.textContent = "Attempt " + row.id + " · Original payment status: " + result.local_status +
+              " · Latest inquiry: " + paymentLabel(result.observed_status) + (verified ? " — Verified" : "") + ". " + (result.diagnostic || "") +
+              (["review","uncertain"].includes(result.observed_status) ? " Check the transaction history. Do not resubmit." : "") +
               " No records changed.";
           } catch (_) { status.textContent = "Inquiry failed. Do not retry the charge."; }
           finally { inspect.disabled = false; }
@@ -46,7 +52,7 @@
           order.textContent="Open test order";
           line.append(order);
         }
-        if(row.status==="approved"){
+        if(row.status==="approved" && !row.recorded_return){
           const receipt=document.createElement("button");receipt.type="button";receipt.textContent="Review test receipt data";
           receipt.onclick=async()=>{
             receipt.disabled=true;
@@ -82,7 +88,7 @@
           };
           line.append(recover);
         }
-        if (row.reversal_status) {
+        if (row.reversal_status && row.reversal_status !== "verified") {
           const detail=document.createElement("span");
           detail.textContent=" · "+row.reversal_kind+": "+row.reversal_status;
           line.append(detail);
