@@ -424,6 +424,42 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(self.get(worker, "/api/order/1")["printed_on"], before)
         self.assertNotIn('id="confirm-ticket-printed"', worker.get("/print/1/ticket?format=current").text)
 
+    def test_store_directory_is_admin_only_and_updates_effective_contact_details(self):
+        path = "/api/admin/locations"
+        admin, _, _ = self.add_staff("directory-admin", [], "admin")
+        manager, _, _ = self.add_staff("directory-manager", [(1,"manager")])
+        self.get(manager,path,403)
+        self.post(manager,path,dict(code="NO",name="No"),403)
+        self.post(admin,"/api/staff/location",{"location_id":1})
+        self.post(self.owner,"/api/staff/location",{"location_id":self.branch})
+        self.post(self.owner,"/api/location/settings",{"display_time_zone":"America/Chicago"})
+        def entry(loc):
+            return next(r for r in self.get(admin,path)["rows"] if r["id"]==loc)
+        row = entry(self.branch)
+        self.assertNotIn("settings", row)
+        self.assertEqual(row["defaults"]["shop_addr1"],"")
+        contacts = dict(shop_addr1="12 Main St",shop_addr2="West Point, VA 23181",
+                        shop_phone="804-555-0100",shop_email="west@example.test",
+                        shop_website="example.test/west",hours="Mon–Fri 9–5\nSaturday 9–12")
+        profile = dict(id=self.branch,name="West Point",code=row["code"],contacts=contacts)
+        self.post(admin,path,profile)
+        self.assertEqual(entry(self.branch)["contacts"],contacts)
+        self.assertEqual(self.get(admin,"/api/staff/session")["location"],1)
+        with self.main.get_db() as db:
+            effective=self.main.read_settings(db,location=self.branch)
+            self.assertEqual(effective["display_time_zone"],"America/Chicago")
+            self.assertEqual({k:effective[k] for k in contacts},contacts)
+            self.assertEqual(self.main.directions_origin(db,self.branch),"12 Main St, West Point, VA 23181")
+            self.assertIn("10 Shop Lane",self.main.directions_origin(db,1))
+        for invalid in ({"shop_email":"bad"},{"shop_website":"javascript:alert(1)"},{"tax_rate":"0"}):
+            self.post(admin,path,dict(profile,name="Rejected",contacts=invalid),400)
+        self.assertEqual(entry(self.branch)["name"],"West Point")
+        self.post(admin,path,dict(profile,contacts={"shop_email":None}))
+        self.assertNotIn("shop_email",entry(self.branch)["contacts"])
+        self.assertEqual(entry(self.branch)["contacts"]["hours"],contacts["hours"])
+        new=self.post(admin,path,dict(name="Another store",code="THIRD",contacts=contacts))["id"]
+        self.assertEqual(entry(new)["contacts"],contacts)
+
     def test_location_time_zone_applies_to_manual_time_and_printed_timecards(self):
         from app import timeclock_api as clock
 
