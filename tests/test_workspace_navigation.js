@@ -2580,3 +2580,32 @@ test("FSN never opens a ticket for a rejected, revised or out-of-location decisi
   }
   assert.deepEqual(opened, []);
 });
+
+test("Google Maps links include every destination in order across desktop, mobile and URL limits", () => {
+  const context = vm.createContext({URLSearchParams});
+  vm.runInContext(readFileSync(path.join(__dirname,"../app/static/route-map.js"),"utf8"),context);
+  for (const [count,limit,size] of [[1,10,1],[10,10,1],[23,10,1],[9,4,1],[9,10,100]]) {
+    const stops=Array.from({length:count},(_,i)=>i+" Main & Rose #"+i+" "+ "é".repeat(size));
+    const parts=context.routeMapLinks("Shop",stops,limit);
+    let origin="Shop";
+    const mapped=[];
+    for(const part of parts){
+      assert.ok(part.href.length<=2048);
+      const url=new URL(part.href), q=url.searchParams;
+      assert.equal(url.origin+url.pathname,"https://www.google.com/maps/dir/");
+      assert.equal(q.get("travelmode"),"driving");
+      assert.equal(q.get("origin"),origin);
+      const via=q.has("waypoints")?q.get("waypoints").split("|"):[];
+      assert.ok(via.length<limit);
+      origin=q.get("destination");
+      mapped.push(...via,origin);
+    }
+    assert.deepEqual(mapped,stops);
+    if(size===1)assert.equal(parts.length,Math.ceil(count/limit));
+  }
+  const long=context.routeMapLinks("Shop",["é".repeat(180),"ø".repeat(180)],10);
+  assert.equal(long.length,2);
+  assert.equal(long[1].currentLocation,true);
+  assert.equal(new URL(long[1].href).searchParams.get("destination"),"ø".repeat(180));
+  assert.equal(new URL(context.routeMapLinks(null,["Stop"],4)[0].href).searchParams.has("origin"),false);
+});

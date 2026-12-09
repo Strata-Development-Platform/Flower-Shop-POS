@@ -488,7 +488,7 @@ def queue_delivery(db, eid, stamp=None, *, delivery_day=None, delivery_time=None
                       (eid,)).fetchone():
         return
     if stamp is not None:
-        location = db.execute("SELECT coalesce(fulfillment_location_id,1) FROM orders WHERE entity_id=?", (eid,)).fetchone()[0]
+        location = db.execute("SELECT coalesce(fulfillment_location_id,selling_location_id,1) FROM orders WHERE entity_id=?", (eid,)).fetchone()[0]
         local = datetime.fromisoformat(stamp)
         if local.tzinfo is None:
             local = local.replace(tzinfo=timezone.utc)

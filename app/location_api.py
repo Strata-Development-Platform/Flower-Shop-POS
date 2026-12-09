@@ -284,6 +284,54 @@ def install(pos):
             return error(str(exc))
         return {"ok": True, "id": target}
 
+    contact_keys = ("shop_addr1", "shop_addr2", "shop_phone", "shop_email", "shop_website", "hours")
+
+    def directory_entry(con, row, defaults):
+        custom = staff.location_settings(con, row["id"])
+        base = defaults.copy()
+        if row["id"] != 1:
+            base.update(shop_addr1="", shop_addr2="", shop_phone="")
+        return dict(row, defaults=base, contacts={k: custom[k] for k in contact_keys if k in custom})
+
+    @app.get("/api/admin/locations")
+    async def store_directory(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        with closing(pos.get_db()) as con:
+            settings = pos.read_settings(con)
+            defaults = {k: settings.get(k, "") for k in contact_keys}
+            rows = [directory_entry(con, row, defaults) for row in con.execute(
+                "SELECT id,code,name,active FROM locations ORDER BY active DESC,name COLLATE NOCASE")]
+        return {"rows": rows, "defaults": dict(defaults, shop_addr1="", shop_addr2="", shop_phone="")}
+
+    def save_contacts(con, target, changes):
+        if not isinstance(changes, dict) or changes.keys() - set(contact_keys):
+            raise ValueError("Choose valid store contact fields.")
+        settings = staff.location_settings(con, target)
+        for key, value in changes.items():
+            before = settings.get(key)
+            if value is None:
+                settings.pop(key, None)
+            else:
+                if not isinstance(value, str) or len(value) > 500:
+                    raise ValueError("Store contact fields accept up to 500 characters each.")
+                value = value.strip()
+                if key != "hours" and re.search(r"[\x00-\x1f\x7f]", value):
+                    raise ValueError("Use one line per contact field.")
+                if key == "shop_email" and value and not re.fullmatch(r"[^@\s]+@[^@\s]+", value):
+                    raise ValueError("Enter a valid store email address.")
+                if key == "shop_website" and value and not re.fullmatch(
+                        r"(?:https?://)?[a-z0-9.-]+(?::[0-9]+)?(?:[/?#][^\s]*)?", value, re.I):
+                    raise ValueError("Enter a website such as example.com or https://example.com.")
+                settings[key] = value
+            if before != settings.get(key):
+                audit(con, "locations", target, key, before, settings.get(key))
+        con.execute("UPDATE locations SET settings=? WHERE id=?", (json.dumps(settings), target))
+        if changes.keys() & {"shop_addr1", "shop_addr2"}:
+            effective = pos.read_settings(con, location=target)
+            if delivery_routing.enabled(effective):
+                delivery_routing.shop_address(effective)
+
     @app.post("/api/admin/locations")
     async def save_location(request: Request):
         if denied := await pos.guard(request):
@@ -309,6 +357,8 @@ def install(pos):
                 elif not con.execute("UPDATE locations SET code=?,name=?,active=? WHERE id=?",
                                      (code.upper(), name.strip(), active, target)).rowcount:
                     return error("Location not found.", 404)
+                if "contacts" in body:
+                    save_contacts(con, target, body["contacts"])
                 audit(con, "locations", target, "profile", None, json.dumps({"code": code.upper(), "name": name.strip(), "active": active}))
         except sqlite3.IntegrityError:
             return error("That location code is already in use.", 409)
@@ -438,7 +488,7 @@ def install(pos):
         with closing(pos.get_db()) as con:
             rows = [dict(row) for row in con.execute(f"""SELECT entity_id,increment_id,delivery_date,detail_status,
                 shipping_name,card_message,design_notes,{pos.order_ticket.PRINTED_SQL} AS ticket_is_printed
-                FROM orders WHERE NOT {pos.fsn_orders.rejected_order()} AND (? IS NULL OR coalesce(fulfillment_location_id,1)=?)
+                FROM orders WHERE NOT {pos.fsn_orders.rejected_order()} AND (? IS NULL OR coalesce(fulfillment_location_id,selling_location_id,1)=?)
                 AND NOT is_draft AND lower(coalesce(detail_status,status,'')) NOT IN ('cancelled','canceled','voided','taken/delivered')
                 AND NOT EXISTS (SELECT 1 FROM wire_out_orders WHERE entity_id=orders.entity_id)
                 ORDER BY delivery_date IS NULL,delivery_date,entity_id DESC LIMIT 100""", (pos.branch_id(), pos.branch_id()))]
@@ -485,7 +535,7 @@ def install(pos):
             return error("Choose a driver.")
         with closing(pos.get_rw()) as con, con:
             con.execute("BEGIN IMMEDIATE")
-            order = con.execute(f"""SELECT coalesce(fulfillment_location_id,1) location FROM orders
+            order = con.execute(f"""SELECT coalesce(fulfillment_location_id,selling_location_id,1) location FROM orders
                 WHERE entity_id=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft AND shipping_addr_raw IS NOT NULL
                 AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided','taken/delivered')""", (eid,)).fetchone()
             if not order or not user().allows("dispatch", order["location"]):
@@ -517,7 +567,7 @@ def install(pos):
         with closing(pos.get_rw()) as con, con:
             con.execute("BEGIN IMMEDIATE")
             row = con.execute(f"""SELECT delivery_instructions FROM orders WHERE entity_id=? AND NOT {pos.delivery_log.PAPER_LINK}
-                AND coalesce(fulfillment_location_id,1)=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft
+                AND coalesce(fulfillment_location_id,selling_location_id,1)=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft
                 AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided','taken/delivered')""",
                 (eid, user().location)).fetchone()
             if not row:
@@ -534,8 +584,8 @@ def install(pos):
         with closing(pos.get_db()) as con:
             rows = [dict(row) for row in con.execute(f"""SELECT o.entity_id, o.increment_id,o.delivery_date,
                 o.shipping_name,o.shipping_addr_raw,o.delivery_instructions,o.recipient_text,o.recipient_lines,d.outcome,d.note,d.actual_miles,
-                coalesce(o.fulfillment_location_id,1) location FROM delivery_assignments d JOIN orders o USING(entity_id)
-                WHERE d.driver_id=? AND coalesce(o.fulfillment_location_id,1)=? AND NOT o.is_draft
+                coalesce(o.fulfillment_location_id,o.selling_location_id,1) location FROM delivery_assignments d JOIN orders o USING(entity_id)
+                WHERE d.driver_id=? AND coalesce(o.fulfillment_location_id,o.selling_location_id,1)=? AND NOT o.is_draft
                 AND NOT EXISTS (SELECT 1 FROM delivery_log_paper p WHERE p.entity_id=o.entity_id)
                 AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided')
                 AND (d.outcome<>'delivered' OR date(d.updated_at)=date('now')) ORDER BY o.delivery_date,o.entity_id""",
@@ -567,7 +617,7 @@ def install(pos):
                 return error("Complete this ticket in the driver route.", 409)
             row = con.execute(f"""SELECT d.outcome,EXISTS (SELECT 1 FROM delivery_log_paper p WHERE p.entity_id=o.entity_id) AS linked
                 FROM delivery_assignments d JOIN orders o USING(entity_id)
-                WHERE o.entity_id=? AND d.driver_id=? AND coalesce(o.fulfillment_location_id,1)=?
+                WHERE o.entity_id=? AND d.driver_id=? AND coalesce(o.fulfillment_location_id,o.selling_location_id,1)=?
                 AND NOT o.is_draft AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided')""",
                 (eid, user().id, pos.branch_id())).fetchone()
             if not row:
@@ -596,7 +646,7 @@ def register_transfer(app, pos, data, user, audit):
             raise ValueError("Choose a different location you can manage.")
         if not con.execute("SELECT 1 FROM locations WHERE id=? AND active=1", (target,)).fetchone():
             raise ValueError("Choose an active fulfillment location.")
-        order = con.execute(f"""SELECT coalesce(fulfillment_location_id,1) fulfillment, shipping_addr_raw,
+        order = con.execute(f"""SELECT coalesce(fulfillment_location_id,selling_location_id,1) fulfillment, shipping_addr_raw,
             delivery_charge,order_type,channel_suffix,detail_status,status,{pos.delivery_log.PAPER_LINK} AS linked
             FROM orders WHERE entity_id=?""", (eid,)).fetchone()
         if not order or u.location is None or order["fulfillment"] != u.location or not u.allows("approvals", order["fulfillment"]):

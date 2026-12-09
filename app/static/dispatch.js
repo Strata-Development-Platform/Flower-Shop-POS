@@ -2,9 +2,9 @@
 
 // Each shop has its own plans, drivers, origin and refresh cycle.
 async function renderDispatch(target, day) {
-  const shops=activeStaff.locations.filter(s=>activeStaff.location==null || s.id===activeStaff.location);
+  const shops=activeStaff.locations.filter(s=>activeStaff.admin || s.id===activeStaff.location);
   target.innerHTML=(shops.length>1?`<label>Fulfillment store
-    <select data-store-filter><option value="">All stores</option>
+    <select data-store-filter><option value="">All stores · separate master lists</option>
     ${shops.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select></label>`:"")+
     shops.map(s=>`<section class="dispatch-store" data-store="${s.id}"></section>`).join("");
   const filter=target.querySelector("[data-store-filter]");
@@ -54,12 +54,21 @@ async function renderStoreList(panel,day,shop,previous={}) {
     return row.ready ? '<span class="dispatch-mark is-ready">● Ready to go</span>' :
       '<span class="dispatch-mark is-waiting">● Not ready</span>';
   };
-  const ticket = (row,link=false) => `${readiness(row)} ${link && mayOpen("orders") ?
+  const canOpen = row => activeStaff.location==null || activeStaff.location===row.selling_store;
+  const ticket = (row,link=false) => `${readiness(row)} ${link && mayOpen("orders") && canOpen(row) ?
     button("#"+row.ticket,"open",row.id,"text-button") : `<b>#${esc(row.ticket)}</b>`} ${esc(row.recipient)}
-    <div>${esc(row.address)}</div><div class="sub">${esc(row.notes)}</div>`;
+    <div>${esc(row.address)}</div><div class="sub">${esc(row.notes)}</div>
+    ${link && activeStaff.admin && row.selling_store && !canOpen(row) ?
+      '<small>Select All locations in the POS to open the full ticket.</small>' : ""}`;
+  const directions = (row,route) => {
+    const params=new URLSearchParams({api:"1",travelmode:"driving",destination:mapAddress(row.address)});
+    if(data.origin && route.state!=="started") params.set("origin",data.origin);
+    return "https://www.google.com/maps/dir/?"+params;
+  };
   const manifest = (r,controls) => `<ol class="route-manifest">${r.items.map((id,i)=>{
     const row=rows.get(id);
-    return `<li>${ticket(row)}<div>${esc(timing(row))} · ${esc(label(row))}</div>
+    return `<li>${ticket(row)} ${controls && row.address ?
+      `<a target="_blank" rel="noopener noreferrer" href="${esc(directions(row,r))}">Directions</a>` : ""}<div>${esc(timing(row))} · ${esc(label(row))}</div>
       ${controls && !row.done ? `<div class="bar">
         ${r.state==="draft" && i ? button("Move up","up",id) : ""}
         ${r.state==="draft" && i<r.items.length-1 ? button("Move down","down",id) : ""}
@@ -75,7 +84,7 @@ async function renderStoreList(panel,day,shop,previous={}) {
       <p>${esc(r.driver_name || "No driver")} · ${esc(r.day)} · ${count} remaining · ${addresses.size} destinations</p>
       ${held?`<p class="notice">${waiting} need attention. Finish or move these tickets before releasing this list.</p>`:""}
       <div data-driver-position></div>
-      <div class="bar">${button("Print list","print")}${button("Map route","map")}
+      <div class="bar">${button("Print list","print")}${count?button("Map route","map"):""}
       ${r.state==="draft" && !held ? button("Make available","publish","","primary") : ""}
       ${r.state==="available" ? button("Withdraw for editing","withdraw") : ""}
       ${r.state==="claimed" ? button("Release driver","release") : ""}
@@ -88,10 +97,12 @@ async function renderStoreList(panel,day,shop,previous={}) {
   const readyCount=due.filter(x=>x.ready).length;
   const readyButton=row=>permissions("production") && row.ready===false && !row.done && !row.blocked &&
     row.day===day && row.status!=="out for delivery" ? button("Mark ready","ready",row.id) : "";
-  target.innerHTML=`<div class="bar"><h2>${esc(shop.name)}</h2>${button("Refresh","refresh")}
+  target.innerHTML=`<div class="bar"><h2>${esc(shop.name)} · Master Delivery List</h2>${button("Refresh","refresh")}
     ${button("Print master list","master-print")}
-    ${activeStaff.admin ? button("Driver locations","locations") : ""}
+    ${activeStaff.admin ? '<button type="button" class="secondary" data-tab="store-locations">Store addresses</button>' + button("Driver locations","locations") : ""}
     <span role="status" data-update></span></div>
+    ${data.origin ? `<p><strong>Routes start at</strong> ${esc(data.origin)}</p>` :
+      '<p class="notice">Set this store’s street and city under Settings → Store locations. Until then, maps start at the device location and lists use area grouping.</p>'}
     <div class="bar dispatch-counts">
       <span class="dispatch-mark is-waiting">● ${due.length-readyCount} not ready</span>
       <span class="dispatch-mark is-ready">● ${readyCount} ready to go</span>
@@ -191,23 +202,18 @@ async function renderStoreList(panel,day,shop,previous={}) {
       if(action==="day"){delState.date=b.dataset.id;return renderDeliveries();}
       if(action==="master-print"){
         const sheet=document.createElement("section");
+        sheet.dataset.printContext=data.origin || "";
         sheet.innerHTML=data.rows.map(x=>`<section>${ticket(x)} ${esc(x.day)} ${esc(timing(x))} · ${esc(routes.get(x.route)?.name || label(x))}</section>`).join("");
         return terminalPrint.report(sheet,shop.name+" · Master Delivery List · "+day);
       }
       if(action==="print"){
         const sheet=document.createElement("section");
-        sheet.dataset.printContext=[shop.name,r.day,r.driver_name,names[r.state]].filter(Boolean).join(" · ");
+        sheet.dataset.printContext=[shop.name,data.origin,r.day,r.driver_name,names[r.state]].filter(Boolean).join(" · ");
         sheet.innerHTML=manifest(r,false);
         return terminalPrint.report(sheet,r.name);
       }
       if(action==="map"){
-        const addresses=[...new Set(r.items.map(i=>rows.get(i)).filter(x=>!x.done && x.address).map(x=>mapAddress(x.address)))];
-        if(!addresses.length) throw Error("No pending addresses.");
-        if(addresses.length>10) throw Error("Open individual stops in the driver app for routes over ten destinations.");
-        const params=new URLSearchParams({api:"1",travelmode:"driving",destination:addresses.pop()});
-        if(data.origin) params.set("origin",data.origin);
-        if(addresses.length) params.set("waypoints",addresses.join("|"));
-        window.open("https://www.google.com/maps/dir/?"+params,"_blank","noopener,noreferrer");
+        await openRouteMap(()=>request({action:"map",route:r.id}),shop.name+" · "+r.name);
         return;
       }
       if(action==="cancel-preview") return preview.close();
