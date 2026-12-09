@@ -1,5 +1,7 @@
 # Floranext agent migration toolkit
 
+Follow the [batch migration procedure](batch-procedure.md) for the reusable agent assignment, incremental imports, restart records and cutover checks.
+
 Start here when moving a florist away from Floranext. **Minimize manual verification and match every account balance exactly.** Preserve unsupported information as readable history without creating new collections from historical receipts.
 
 | Path | Purpose |

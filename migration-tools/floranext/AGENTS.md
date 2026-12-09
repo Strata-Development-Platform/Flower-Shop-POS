@@ -1,5 +1,7 @@
 # Agent instructions for Floranext migrations
 
+Follow the [batch migration procedure](batch-procedure.md) for the reusable agent assignment, incremental imports, restart records and cutover checks.
+
 Read README.md, specifications/migration-specification.md and specifications/tool-contract.md first. Templates are not completed source evidence.
 
 1. Minimize customer verification. Validate all accounts automatically; staff review only exceptions. Every account's gross due, unapplied credit, net balance and available fee components must match at the same cutoff with zero tolerance. Aggregate parity cannot hide individual differences. Do not invent payments, write-offs or balancing adjustments.
