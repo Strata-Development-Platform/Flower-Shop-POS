@@ -59,7 +59,8 @@ async function renderStoreList(panel,day,shop,previous={}) {
     <div>${esc(row.address)}</div><div class="sub">${esc(row.notes)}</div>`;
   const manifest = (r,controls) => `<ol class="route-manifest">${r.items.map((id,i)=>{
     const row=rows.get(id);
-    return `<li>${ticket(row)}<div>${esc(timing(row))} · ${esc(label(row))}</div>
+    return `<li>${ticket(row)} ${controls && row.address ?
+      `<a target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/dir/?api=1&amp;travelmode=driving&amp;destination=${encodeURIComponent(mapAddress(row.address))}">Directions</a>` : ""}<div>${esc(timing(row))} · ${esc(label(row))}</div>
       ${controls && !row.done ? `<div class="bar">
         ${r.state==="draft" && i ? button("Move up","up",id) : ""}
         ${r.state==="draft" && i<r.items.length-1 ? button("Move down","down",id) : ""}
@@ -75,7 +76,7 @@ async function renderStoreList(panel,day,shop,previous={}) {
       <p>${esc(r.driver_name || "No driver")} · ${esc(r.day)} · ${count} remaining · ${addresses.size} destinations</p>
       ${held?`<p class="notice">${waiting} need attention. Finish or move these tickets before releasing this list.</p>`:""}
       <div data-driver-position></div>
-      <div class="bar">${button("Print list","print")}${button("Map route","map")}
+      <div class="bar">${button("Print list","print")}${count?button("Map route","map"):""}
       ${r.state==="draft" && !held ? button("Make available","publish","","primary") : ""}
       ${r.state==="available" ? button("Withdraw for editing","withdraw") : ""}
       ${r.state==="claimed" ? button("Release driver","release") : ""}
@@ -201,13 +202,7 @@ async function renderStoreList(panel,day,shop,previous={}) {
         return terminalPrint.report(sheet,r.name);
       }
       if(action==="map"){
-        const addresses=[...new Set(r.items.map(i=>rows.get(i)).filter(x=>!x.done && x.address).map(x=>mapAddress(x.address)))];
-        if(!addresses.length) throw Error("No pending addresses.");
-        if(addresses.length>10) throw Error("Open individual stops in the driver app for routes over ten destinations.");
-        const params=new URLSearchParams({api:"1",travelmode:"driving",destination:addresses.pop()});
-        if(data.origin) params.set("origin",data.origin);
-        if(addresses.length) params.set("waypoints",addresses.join("|"));
-        window.open("https://www.google.com/maps/dir/?"+params,"_blank","noopener,noreferrer");
+        await openRouteMap(()=>request({action:"map",route:r.id}),r.name);
         return;
       }
       if(action==="cancel-preview") return preview.close();
