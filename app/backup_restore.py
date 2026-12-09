@@ -331,7 +331,7 @@ def restore_rows(db, archive, entry, details, staff_ids):
     # These additions are nullable evidence fields. Older backups restore them as
     # unknown; never synthesize phone labels or cash received from payment totals.
     additions = {
-        'customers': {'phone_home', 'phone_cell'},
+        'customers': {'phone_home', 'phone_cell', 'attention', 'billing_custom'},
         'orders': {'sender_phone_home', 'sender_phone_cell'},
         'payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
         'proposal_payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},

@@ -71,10 +71,15 @@ class QuickTicketTest(unittest.TestCase):
         self.assertEqual(detail['payments'], [])
         self.assertEqual(detail['financial']['due'], 21.4)
         self.assertTrue(detail['financial']['house'])
+        url = f"/api/customer/{detail['customer_id']}/profile"
+        self.post(url, {'expected_revision':self.get(url)['record_revision'], 'fields':{'attention':'Office'}})
         raw = self.draft(method='house_account', payment_state='house', paper_number='P-124',
             sender={**body['sender'], 'customer_id': detail['customer_id']},
             recipient={**body['recipient'], 'customer_id': first['recipient_id']})
         second = self.post('/api/quick-ticket/checkout', self.payload(raw))
+        updated = self.detail(second['entity_id'])
+        self.assertIn('Attn: Office', updated['sender_text'])
+        self.assertNotIn('Attn: Office', updated['shipping_addr_raw'])
         with closing(self.main.get_db()) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM customers').fetchone()[0], 2)
             self.assertEqual(db.execute('SELECT count(*) FROM payments WHERE entity_id IN (?,?)', (first['entity_id'], second['entity_id'])).fetchone()[0], 0)

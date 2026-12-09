@@ -270,10 +270,7 @@ def audit(con, tbl, row_id, field, old, new, actor=None, at=None):
 
 
 def customer_address(profile):
-    city_state = ", ".join(str(profile[key]).strip() for key in ("city", "state") if profile.get(key))
-    locality = " ".join(str(value).strip() for value in (city_state, profile.get("zip")) if value)
-    address = "\n".join(str(value).strip() for value in (profile.get("street"), locality) if value)
-    return address or profile.get("billing_raw")
+    return customer_updates.mailing_address(profile)
 
 
 def directions_origin(con, location=None):
@@ -291,8 +288,10 @@ def create_customer_record(con, profile):
                 (cid, profile.get("name"), norm_email(profile.get("email")), profile.get("phone"),
                  profile.get("street"), profile.get("city"), profile.get("state"), profile.get("zip"),
                  profile.get("company"), profile.get("country")))
-    phones = customer_updates.clean({key: profile.get(key) for key in ('phone_home', 'phone_cell')})
-    con.execute('UPDATE customers SET phone_home=?,phone_cell=? WHERE customer_id=?', (phones['phone_home'],phones['phone_cell'],cid))
+    contact = customer_updates.clean({key: profile.get(key) for key in ('phone_home', 'phone_cell', 'attention')})
+    con.execute('UPDATE customers SET phone_home=?,phone_cell=?,attention=? WHERE customer_id=?',
+                (contact['phone_home'], contact['phone_cell'], contact['attention'] or None, cid))
+    profile = {**profile, 'attention': contact['attention']}
     if profile.get("street"):
         con.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw,street,city,state,zip) "
                     "VALUES ('customer',?,'billing',?,?,?,?,?)",
@@ -1386,13 +1385,16 @@ def customer_contacts(term):
         accounts = CUSTOMER_CONTACTS.profiles(con)
         matches = []
         for key, profile in accounts.search(term, registered_only=True)[:10]:
-            billing = customer_address(profile)
+            profile = customer_updates.mailing_fields(profile)
+            billing = customer_updates.mailing_address(profile, include_attention=False)
             shipping = (profile.get("shipping_raw") or "").strip()
-            delivery = shipping or (billing if profile.get("street") else profile.get("billing_raw"))
+            delivery = shipping or profile.get("billing_raw")
+            if not shipping and profile.get("street"):
+                delivery = customer_updates.mailing_address({**profile, "billing_custom": False}, include_attention=False)
             matches.append({**{field: profile.get(field) for field in
                                ("customer_id", "name", "email", "phone", "street", "city", "state", "zip", "country", "company")},
                             **customer_updates.metadata(con, profile["customer_id"]),
-                            "account_key": key, "billing_address": billing,
+                            "account_key": key, "billing_address": billing, "billing_custom": bool(profile.get("billing_custom")),
                             "delivery_address": (delivery or "").strip() or None})
         return matches
 
@@ -3185,7 +3187,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     if not isinstance(newc, dict):
         return JSONResponse({"error": "Enter a valid customer profile."}, 400)
     try:
-        customer_updates.clean({key: newc.get(key) for key in ('phone_home', 'phone_cell')})
+        customer_updates.clean({key: newc.get(key) for key in ('phone_home', 'phone_cell', 'attention')})
     except ValueError as exc:
         return JSONResponse({'error': str(exc)}, 400)
     if charge and not cid:

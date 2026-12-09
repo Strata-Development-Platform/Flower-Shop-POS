@@ -44,9 +44,11 @@ def possible_matches(accounts, profile):
             if len(street) >= 5 and street == words(contact.get('street')) and (not postal or not contact.get('zip') or postal == words(contact.get('zip'))):
                 reasons.add('Same address'); score = max(score, 60)
         if reasons:
+            primary = customer_updates.mailing_fields(primary)
             matches.append((score, {**{field: primary.get(field) for field in ('customer_id', *MATCH_FIELDS)},
                                     'account_key': key, 'match_reasons': sorted(reasons),
-                                    'billing_address': primary.get('billing_raw')}))
+                                    'billing_address': customer_updates.mailing_address(primary, include_attention=False),
+                                    'billing_custom': bool(primary.get('billing_custom'))}))
     matches.sort(key=lambda pair: (-pair[0], words(pair[1]['name']), pair[1]['customer_id']))
     rows = [row for _, row in matches[:10]]
     # Bind the explicit "create new" decision to these sender details and all matches,
@@ -57,10 +59,11 @@ def possible_matches(accounts, profile):
             'review_token': sha256(json.dumps(material, sort_keys=True).encode()).hexdigest()}
 
 if __package__:
-    from . import financials, imported_payments
+    from . import financials, imported_payments, customer_updates
 else:
     import financials
     import imported_payments
+    import customer_updates
 
 
 def links(db):
@@ -233,7 +236,7 @@ class Accounts:
                 continue
             contacts = self.members.get(key) or [profile]
             if term and not any(
-                any(term in str(contact.get(field) or "").casefold() for field in ("name", "company", "email", "phone", "phone_home", "phone_cell"))
+                any(term in str(contact.get(field) or "").casefold() for field in ("name", "company", "attention", "email", "phone", "phone_home", "phone_cell"))
                 or (len(phone) >= 3 and any(phone in re.sub(r"\D", "", str(contact.get(field) or "")) for field in ("phone", "phone_home", "phone_cell")))
                 for contact in contacts
             ):
@@ -331,6 +334,8 @@ class Accounts:
             "store_credit_balance": sum(row["cents"] for row in credits) / 100,
             "store_credit_history": [{**row, "amount":row["cents"] / 100} for row in credits],
             "company": profile.get("company"), "billing_raw": profile.get("billing_raw"),
+            "mailing_address": customer_updates.mailing_address(profile),
+            "shipping_raw": profile.get("shipping_raw"), "fax": profile.get("fax"),
             "since": profile.get("since"), "ambiguous_email": profile.get("ambiguous_email", False),
             "members": [{field: member.get(field) for field in ("customer_id", "name", "email", "phone", "phone_home", "phone_cell", "company", "street", "city", "state", "zip", "billing_raw", "shipping_raw")}
                         for member in self.members.get(key, [])],

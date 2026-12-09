@@ -2288,6 +2288,7 @@ async function renderNewOrder() {
       <details id="intake-sender" open><summary>Sender contact for this order</summary>
         <div class="intake-fields"><label>Sender name (required) <input id="f-sender" autocomplete="off" required></label>
           <label>Sender phone (required) <input id="f-sender-phone" type="tel" required></label>
+          <label>Attn <input id="f-sender-attention" maxlength="254" placeholder="Person or department"></label>
           <label>Sender email <input id="f-sender-email" type="email"></label>
           <label>Add another phone number<select id="f-add-phone"><option value="">Choose phone type…</option><option value="home">Home</option><option value="cell">Cell</option></select></label>
           <label id="f-phone-home-label" hidden>Home phone<input id="f-phone-home" type="tel" maxlength="100"></label>
@@ -2734,7 +2735,7 @@ function intakeSenderContact() {
 
 function senderCustomerProfile() {
   const address = senderAddressValues();
-  return {phone_home: $("#f-phone-home")?.value.trim() || "", phone_cell: $("#f-phone-cell")?.value.trim() || "", name: $("#f-sender").value.trim(), email: $("#f-sender-email").value.trim(), phone: $("#f-sender-phone").value.trim(),
+  return {attention: $("#f-sender-attention")?.value?.trim() || "", phone_home: $("#f-phone-home")?.value.trim() || "", phone_cell: $("#f-phone-cell")?.value.trim() || "", name: $("#f-sender").value.trim(), email: $("#f-sender-email").value.trim(), phone: $("#f-sender-phone").value.trim(),
     street: [address.street, address.unit].filter(Boolean).join("\n"), city: address.city, state: address.state,
     zip: address.postal, country: address.country, company: address.company};
 }
@@ -2839,7 +2840,10 @@ function syncIntakeAcknowledgment() {
 
 function fillSenderFromBuyer() {
   $("#f-sender").value = cust?.name || "";
-  fillIntakeAddress("f-sender-address", savedIntakeAddress(cust?.billing_address, profileAddressFields(cust)));
+  const attention = $("#f-sender-attention");
+  if (attention) attention.value = cust?.attention || "";
+  fillIntakeAddress("f-sender-address", savedIntakeAddress(cust?.billing_address,
+    {company: cust?.company, ...(cust?.billing_custom ? {} : profileAddressFields(cust))}));
   $("#f-sender-phone").value = cust?.phone || "";
   $("#f-sender-email").value = cust?.email || "";
   for (const type of ["home", "cell"]) {
@@ -3520,6 +3524,7 @@ async function saveOrder(printReceipt, sandbox = false) {
     ? formattedIntakeAddress(wireDraft?.address || intakeAddressValues("f-address")) : "";
   const sender = intakeSenderContact();
   const {company: senderCompany, ...senderAddress} = senderAddressValues();
+  const senderProfile = senderCustomerProfile();
   const creditApproval = storeCreditConfirmation(orderQuote.store_credit_cents, cust?.name || sender.name || "this customer");
   if (creditApproval === null) return;
   const body = {
@@ -3531,7 +3536,7 @@ async function saveOrder(printReceipt, sandbox = false) {
     expected_payment_total: orderQuote.payment_total ?? 0,
     amount_paid: orderQuote.payment_total,
     customer_id: cust?.customer_id || null,
-    new_customer: cust ? null : senderCustomerProfile(),
+    new_customer: cust ? null : senderProfile,
     match_sender_customer: true,
     customer_match_review: cust ? null : senderMatchController()?.token() || null,
     customer_name: sender.name,
@@ -3541,7 +3546,8 @@ async function saveOrder(printReceipt, sandbox = false) {
     delivery_date: $("#f-ddate").value || null,
     ...(pickup ? {pickup_time: $("#f-pickup-time").value} : {}),
     sender_name: sender.name,
-    sender_address: formattedIntakeAddress(senderAddress),
+    sender_address: [senderProfile.attention && "Attn: " + senderProfile.attention,
+      formattedIntakeAddress(senderAddress)].filter(Boolean).join("\n"),
     sender_company: senderCompany || null,
     sender_phone: sender.phone,
     sender_phone_home: $("#f-phone-home").value.trim(),
@@ -3928,7 +3934,7 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
   });
   if (billing.some(row => "house_account_due" in row)) columns.push(["house_account_due", "House account due", "house-due"]);
   if (billing.some(row => row.house_account_due_date)) columns.push(["house_account_due_date", "House account due date", "date"]);
-  const address = [c.street, [[c.city, c.state].filter(Boolean).join(", "), c.zip].filter(Boolean).join(" ")]
+  const address = c.mailing_address || [c.street, [[c.city, c.state].filter(Boolean).join(", "), c.zip].filter(Boolean).join(" ")]
     .filter(Boolean).join("\n") || c.billing_raw || "Address unavailable";
   const canEditProfile = c.customer_id != null && (permissions("sell") || activeStaff.company_reports);
   const canPay = house?.open_invoices > 0 && permissions("collect") && mayOpen("collections");
@@ -3951,6 +3957,8 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
           ${c.phone_home ? `<div><dt>Home phone</dt><dd>${esc(c.phone_home)}</dd></div>` : ""}
           ${c.phone_cell ? `<div><dt>Cell phone</dt><dd>${esc(c.phone_cell)}</dd></div>` : ""}
           <div><dt>Email</dt><dd>${esc(c.email || "—")}</dd></div>
+          ${c.fax ? `<div><dt>Fax</dt><dd>${esc(c.fax)}</dd></div>` : ""}
+          ${c.shipping_raw ? `<div><dt>Saved delivery address</dt><dd class="contact-lines">${esc(c.shipping_raw)}</dd></div>` : ""}
           <div><dt>Mailing address</dt><dd class="contact-lines">${esc(address)}</dd></div>
         </dl>
         ${c.ambiguous_email ? '<p class="finance-note">This email belongs to multiple profiles. Review the buyer before linking the records.</p>' : ""}
@@ -4049,23 +4057,35 @@ async function renderCustomerDetail(id, page = 1, goBack = () => show("customers
 }
 
 const CUSTOMER_PROFILE_FIELDS = [
-  ["name", "Customer name", "text"], ["company", "Company", "text"], ["email", "Email", "email"],
+  ["name", "Customer name", "text"], ["company", "Company", "text"],
+  ["attention", "Attn (person or department)", "text"], ["email", "Email", "email"],
   ["phone", "Primary phone", "tel"], ["phone_home", "Home phone", "tel"], ["phone_cell", "Cell phone", "tel"],
-  ["street", "Street / mailing address", "textarea"], ["city", "City", "text"], ["state", "State / province", "text"],
+  ["fax", "Fax", "tel"], ["street", "Street / mailing address", "textarea"], ["city", "City", "text"], ["state", "State / province", "text"],
   ["zip", "ZIP / postal code", "text"], ["country", "Country", "text"],
+  ["billing_raw", "Saved billing address", "textarea"],
   ["shipping_raw", "Other saved delivery address", "textarea"],
+  ["grp", "Customer group", "text"],
+  ["since", "Customer since", "text"], ["dob", "Date of birth", "text"],
+  ["gender", "Gender", "text"], ["vat", "VAT / tax ID", "text"],
+  ["confirmed", "Imported confirmation status", "text"], ["account_lock", "Imported account lock status", "text"],
 ];
 
 function customerProfileEditorMarkup(profile) {
+  const field = ([key, label, type]) => {
+    const attrs = `name="${key}" maxlength="${type === "textarea" ? (key === "street" ? 2000 : 4000) : 254}"${key === "name" ? " required" : ""}`;
+    const help = key === "billing_raw" ? `<small>${profile.billing_custom ? "Custom billing address in use. " : ""}Edit this block to override the street and city on billing documents. Clear it to use the address fields. Enter Attn separately above.</small>` : "";
+    return `<label${type === "textarea" ? ' class="profile-wide"' : ""}>${label}${type === "textarea"
+      ? `<textarea ${attrs} rows="3">${esc(profile[key] || "")}</textarea>`
+      : `<input ${attrs} type="${type}" value="${esc(profile[key] || "")}">`}${help}</label>`;
+  };
+  const extra = CUSTOMER_PROFILE_FIELDS.findIndex(([key]) => key === "grp");
   return `<form><h2 id="customer-profile-editor-title">Edit customer profile</h2>
-    <p>Update the saved contact details used for future orders and account documents.</p>
-    ${profile.billing_raw ? `<details><summary>Current mailing address</summary><p class="contact-lines">${esc(profile.billing_raw)}</p></details>` : ""}
-    <div class="customer-profile-fields">${CUSTOMER_PROFILE_FIELDS.map(([key, label, type]) => {
-      const attrs = `name="${key}" maxlength="${type === "textarea" ? (key === "street" ? 2000 : 4000) : 254}"${key === "name" ? " required" : ""}`;
-      return `<label${type === "textarea" ? ' class="profile-wide"' : ""}>${label}${type === "textarea"
-        ? `<textarea ${attrs} rows="3">${esc(profile[key] || "")}</textarea>`
-        : `<input ${attrs} type="${type}" value="${esc(profile[key] || "")}">`}</label>`;
-    }).join("")}</div>
+    <p>Changes apply to future orders and account documents. Existing tickets keep their original details.</p>
+    <div class="customer-profile-fields">${CUSTOMER_PROFILE_FIELDS.slice(0, extra).map(field).join("")}</div>
+    <details><summary>Additional customer information</summary>
+      <p class="sub">Imported confirmation and lock values are for reference and do not control POS access.</p>
+      <div class="customer-profile-fields">${CUSTOMER_PROFILE_FIELDS.slice(extra).map(field).join("")}</div>
+    </details>
     <p class="err" role="alert" data-profile-error></p>
     <div class="bar"><button type="submit" class="primary">Save profile</button><button type="button" data-profile-cancel>Cancel</button></div>
   </form>`;
@@ -7081,7 +7101,7 @@ async function reviewCustomerUpdate() {
   const fields = customerProfileChanges();
   if (!Object.keys(fields).length) return {};
   const buyer = cust;
-  const labels = {name:"Name", email:"Email", phone:"Primary phone", phone_home:"Home phone", phone_cell:"Cell phone",
+  const labels = {attention:"Attn", name:"Name", email:"Email", phone:"Primary phone", phone_home:"Home phone", phone_cell:"Cell phone",
     street:"Street", city:"City", state:"State", zip:"ZIP / postal code", country:"Country", company:"Company"};
   const dialog = document.createElement("dialog");
   dialog.className = "customer-update-dialog";

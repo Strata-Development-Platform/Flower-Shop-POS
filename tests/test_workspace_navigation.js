@@ -2197,7 +2197,7 @@ test("customer profile editor escapes contacts and includes independent home/cel
   const html = context.customerProfileEditorMarkup({name:'<script>bad</script>', email:'" onfocus="bad',
     phone_home:'8035550100', phone_cell:'8035550200', shipping_raw:'</textarea><script>bad</script>'});
   assert.doesNotMatch(html, /<script>|onfocus="bad/);
-  for (const key of ['name','company','email','phone','phone_home','phone_cell','street','city','state','zip','country','shipping_raw']) {
+  for (const key of ['name','company','email','phone','phone_home','phone_cell','street','city','state','zip','country','shipping_raw','attention','billing_raw','fax','grp','since','dob','gender','vat','confirmed','account_lock']) {
     assert.ok(html.includes(`name="${key}"`), key);
   }
   assert.match(html, /&lt;\/textarea&gt;/);
@@ -2206,7 +2206,7 @@ test("customer profile editor escapes contacts and includes independent home/cel
 function profileEditorApp() {
   const {context} = loadApp();
   const profile={customer_id:7,record_revision:'saved-revision',name:'Saved Buyer',email:'old@example.test',street:'10 Road'};
-  const elements=Object.fromEntries(['name','company','email','phone','phone_home','phone_cell','street','city','state','zip','country','shipping_raw']
+  const elements=Object.fromEntries(['name','company','email','phone','phone_home','phone_cell','street','city','state','zip','country','shipping_raw','attention','billing_raw','fax','grp','since','dob','gender','vat','confirmed','account_lock']
     .map(key=>[key,{value:profile[key]||'',focus(){}}]));
   const cancel={},error={},submit={};
   const controls=[...Object.values(elements),cancel,submit];
@@ -2227,11 +2227,12 @@ test("profile save submits only changed contacts with the reviewed revision and 
   const ui=profileEditorApp();let sent,refresh=0,finish;
   ui.context.jpost=(url,body)=>{sent={url,body};return new Promise(resolve=>finish=resolve);};
   await ui.context.openCustomerProfileEditor(7,()=>refresh++,ui.opener);
+  ui.elements.attention.value='Accounts Payable';
   ui.elements.phone_cell.value='8035550100';
   const saving=ui.form.onsubmit({preventDefault(){}});
   assert.equal(sent.url,'/api/customer/7/profile');
   assert.equal(sent.body.expected_revision,'saved-revision');
-  assert.equal(JSON.stringify(sent.body.fields),JSON.stringify({phone_cell:'8035550100'}));
+  assert.equal(JSON.stringify(sent.body.fields),JSON.stringify({attention:'Accounts Payable',phone_cell:'8035550100'}));
   assert.ok(ui.controls.every(control=>control.disabled));
   ui.handlers.cancel({preventDefault(){}});
   assert.equal(ui.dialog.open,true);
@@ -2482,7 +2483,8 @@ test("Today is the default even when wire service is available, with permission 
   await context.startStaffWorkspace();
   staff.permissions = ["sell"];
   await context.startStaffWorkspace();
-  assert.deepEqual(opened,["today","orders","fsn-orders"]);
+  // Web Orders is the first available workspace for a sell-only login.
+  assert.deepEqual(opened,["today","orders","web-orders"]);
 });
 
 test("editing an event item opens a populated dialog and saves to the existing item", async () => {

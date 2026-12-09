@@ -9,7 +9,7 @@ else:
     import customer_accounts, fsn_orders
 
 PAGE_SIZE = 20
-CUSTOMER_FIELDS = ('name', 'company', 'email', 'phone', 'street', 'city', 'state', 'zip', 'country', 'billing_raw', 'shipping_raw')
+CUSTOMER_FIELDS = ('name', 'company', 'attention', 'fax', 'phone_home', 'phone_cell', 'email', 'phone', 'street', 'city', 'state', 'zip', 'country', 'billing_raw', 'shipping_raw')
 ORDER_FIELDS = ('increment_id', 'customer_name', 'customer_email', 'billing_name', 'shipping_name',
                 'sender_text', 'sender_lines', 'sender_email', 'recipient_text', 'recipient_lines', 'recipient_email', 'billing_addr_raw',
                 'shipping_addr_raw', 'shipping_information', 'delivery_instructions', 'card_message',

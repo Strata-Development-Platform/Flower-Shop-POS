@@ -56,6 +56,58 @@ class CustomerProfilesTest(unittest.TestCase):
         self.save({'name': 'Stale'}, original['record_revision'], 409)
         self.assertEqual(self.profile()['name'], 'Updated Buyer')
 
+    def test_inline_attention_keeps_the_street_when_cleared(self):
+        with closing(self.main.get_rw()) as db, db:
+            db.execute('UPDATE customers SET street=NULL,billing_raw=? WHERE customer_id=?',
+                       ('Attn: Purchasing, 12 Main St, Town, VA 23181', self.cid))
+        self.assertEqual(self.profile()['attention'], 'Purchasing')
+        saved = self.save({'attention':''})['profile']
+        self.assertEqual(self.main.customer_address(saved), '12 Main St, Town, VA 23181')
+
+    def test_imported_attention_and_complete_profile_round_trip(self):
+        with closing(self.main.get_rw()) as db, db:
+            db.execute('UPDATE customers SET billing_raw=? WHERE customer_id=?',
+                       ('ATTN: Old department<br>10 Old Road', self.cid))
+        original = self.profile()
+        self.assertEqual(original['attention'], 'Old department')
+        self.assertEqual(original['billing_raw'], '10 Old Road')
+        details = dict(grp='Business', since='2012', confirmed='Yes', account_lock='No',
+                       gender='Other', fax='555-0199', dob='May 2', vat='EX-12')
+        saved = self.save(dict(details, attention='Attn: Accounts Payable',
+                               billing_raw='PO Box 7\nTown, VA 23181'))['profile']
+        self.assertEqual(saved['attention'], 'Accounts Payable')
+        self.assertTrue(saved['billing_custom'])
+        self.assertEqual({k:saved[k] for k in details}, details)
+        lookup = self.pos.get(self.owner, '/api/customers/search?q=Payable')[0]
+        self.assertEqual(lookup['attention'], 'Accounts Payable')
+        self.assertEqual(lookup['delivery_address'], '10 Old Road')
+        detail = self.pos.get(self.owner, f'/api/customer/{self.cid}')
+        self.assertEqual(detail['mailing_address'], 'Attn: Accounts Payable\nPO Box 7\nTown, VA 23181')
+        statement = self.owner.get(f'/print/accounts/customer:{self.cid}/receivables')
+        self.assertEqual(statement.status_code, 200)
+        self.assertIn('Attn: Accounts Payable', statement.text)
+        self.assertNotIn('Old department', statement.text)
+        self.save({'attention':'', 'billing_raw':'', 'fax':''})
+        self.assertEqual(self.profile()['attention'], '')
+        self.assertEqual(self.main.customer_address(self.profile()), '10 Old Road')
+        self.save({'billing_custom': True}, status=400)
+        self.save({'attention':'First\nSecond'}, status=400)
+
+    def test_attention_on_new_and_imported_street_does_not_duplicate_or_reappear(self):
+        with closing(self.main.get_rw()) as db, db:
+            db.execute('UPDATE customers SET street=? WHERE customer_id=?',
+                       ('Attention: Office\n25 Main Street', self.cid))
+        self.assertEqual(self.profile()['street'], '25 Main Street')
+        self.save({'city':'Richmond', 'state':'VA'})
+        self.assertEqual(self.main.customer_address(self.profile()), 'Attn: Office\n25 Main Street\nRichmond, VA')
+        self.save({'attention':''})
+        self.assertNotIn('Office', self.main.customer_address(self.profile()))
+        order = self.pos.post(self.owner, '/api/orders', {
+            'new_customer': {'name':'Business Buyer', 'attention':'Office', 'street':'10 Main St'},
+            'payment_method':'cash', 'items':[{'name':'Flowers', 'price':20}]})
+        ticket = self.pos.get(self.owner, f"/api/order/{order['entity_id']}")
+        self.assertEqual(ticket['billing_addr_raw'], 'Attn: Office\n10 Main St')
+
     def test_clears_optional_contacts_and_does_not_erase_archived_address_on_name_edit(self):
         with closing(self.main.get_rw()) as db, db:
             db.execute('UPDATE customers SET street=NULL,billing_raw=? WHERE customer_id=?', ('Original imported mailing block', self.cid))

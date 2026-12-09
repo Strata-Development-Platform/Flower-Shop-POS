@@ -111,7 +111,10 @@
     renderItems();changed();status(product.price == null ? "Enter the product's unit price in the receipt before checkout." : `${product.name} added.`);
   }
   function fill(role,value) { for(const key of ["name","phone","address","email"]) $(`${role}-${key}`).value=value[key] || ""; $(role==="sender"?"sender-details":"recipient-details").open=true; routeToken=null; changed(); }
-  function address(profile,recipient=false) { return (recipient ? profile.delivery_address : profile.billing_address) || POSCommon.postalAddress(profile); }
+  function address(profile,recipient=false) {
+    const postal = (recipient ? profile.delivery_address : profile.billing_address) || POSCommon.postalAddress(profile);
+    return !recipient && profile.attention ? ["Attn: " + profile.attention, postal].filter(Boolean).join("\n") : postal;
+  }
   async function selectCustomer(profile) {
     customer=profile;fill("sender",{...profile,address:address(profile)});$("customer-picked").textContent=profile.name;$("clear-customer").hidden=false;$("customer-results").replaceChildren();$("customer-lookup").value="";
     previous.length=0; $("previous-recipient-label").hidden=true;
