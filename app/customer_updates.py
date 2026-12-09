@@ -1,19 +1,65 @@
 """Explicit, optimistic customer contact edits for order intake and profile management."""
 from hashlib import sha256
 import json
+import re
 
-FIELDS = ('name', 'email', 'phone', 'phone_home', 'phone_cell', 'street', 'city', 'state', 'zip', 'country', 'company')
+FIELDS = ('name', 'email', 'phone', 'phone_home', 'phone_cell', 'street', 'city', 'state', 'zip', 'country', 'company', 'attention')
+DETAILS = ('grp', 'since', 'confirmed', 'account_lock', 'gender', 'fax', 'dob', 'vat')
+PROFILE_FIELDS = (*FIELDS, *DETAILS, 'billing_raw', 'shipping_raw')
+POSTAL = {'street', 'city', 'state', 'zip', 'country'}
+ATTN = re.compile(r'^\s*(?:attn\.?|attention)\s*:\s*(.+?)\s*$', re.I)
 
 
-def clean(fields):
-    if not isinstance(fields, dict) or set(fields) - set(FIELDS):
+def mailing_fields(record):
+    """Expose labeled imported lines without rewriting the archive on read."""
+    result = dict(record)
+    attention = result.get('attention') or None
+    for key in ('street', 'billing_raw'):
+        value = result.get(key) or ''
+        if not re.search(r'(?:attn\.?|attention)\s*:', value, re.I):
+            continue
+        kept = []
+        # Only separate explicitly labeled lines. Preserve other names, units
+        # and punctuation, including commas in department names.
+        lines = re.split(r'\r?\n|<br\s*/?>|,\s*(?=(?:attn\.?|attention)\s*:)', value, flags=re.I)
+        for line in lines:
+            match = ATTN.fullmatch(line)
+            if match:
+                parts = re.split(r',\s*(?=\d+\s|P\.?\s*O\.?\s+Box\b)', match[1], maxsplit=1, flags=re.I)
+                if attention is None or parts[0].casefold() == attention.casefold():
+                    attention = parts[0]
+                    kept.extend(parts[1:])
+                    continue
+            kept.append(line)
+        result[key] = '\n'.join(kept).strip()
+    result['attention'] = attention or ''
+    return result
+
+
+def mailing_address(record, *, include_attention=True):
+    row = mailing_fields(record)
+    city_state = ', '.join(str(row[k]).strip() for k in ('city', 'state') if row.get(k))
+    locality = ' '.join(str(v).strip() for v in (city_state, row.get('zip')) if v)
+    structured = '\n'.join(v.strip() for v in (row.get('street'), locality) if v)
+    address = row.get('billing_raw') if row.get('billing_custom') else structured or row.get('billing_raw')
+    if include_attention and row['attention']:
+        return '\n'.join(filter(None, ('Attn: ' + row['attention'], address)))
+    return address
+
+
+def clean(fields, *, profile_edit=False):
+    if not isinstance(fields, dict) or set(fields) - set(PROFILE_FIELDS if profile_edit else FIELDS):
         raise ValueError('Enter valid customer contact fields.')
     result = {}
     for key, value in fields.items():
         if value is None:
             value = ''
-        if not isinstance(value, str) or '\0' in value or len(value) > (2000 if key == 'street' else 254):
+        if not isinstance(value, str) or '\0' in value or len(value) > {'street': 2000, 'billing_raw': 4000, 'shipping_raw': 4000}.get(key, 254):
             raise ValueError('Enter valid customer contact details.')
+        if key == 'attention':
+            if any(c in value for c in '\r\n'):
+                raise ValueError('Enter the attention name on one line.')
+            value = re.sub(r'^\s*(?:attn\.?|attention)\s*:\s*', '', value, flags=re.I)
         result[key] = value.strip()
     if 'name' in result and not result['name']:
         raise ValueError('Customer name is required.')
@@ -25,8 +71,9 @@ def metadata(con, cid):
     if not row:
         return {}
     record = dict(row)
-    material = {key: record.get(key) for key in (*FIELDS, 'billing_raw')}
+    material = {key: record.get(key) for key in (*FIELDS, 'billing_raw', 'billing_custom')}
     return {'record_revision': sha256(json.dumps(material, sort_keys=True).encode()).hexdigest(),
+            'attention': mailing_fields(record)['attention'],
             'phone_home': record.get('phone_home'), 'phone_cell': record.get('phone_cell')}
 
 
@@ -36,10 +83,24 @@ def apply(pos, con, cid, update):
     if update['expected_revision'] != metadata(con, cid).get('record_revision'):
         raise ValueError('The customer record changed. Select the customer again and review your edits.')
     fields = clean(update['fields'])
-    if not fields:
-        return
+    write_changes(pos, con, cid, fields)
+
+
+def write_changes(pos, con, cid, fields):
     old = dict(con.execute('SELECT * FROM customers WHERE customer_id=?', (cid,)).fetchone())
-    fields = {key:value for key,value in fields.items() if value != (old.get(key) or '')}
+    current = mailing_fields(old)
+    fields = {key:value for key,value in fields.items() if value != (current.get(key) or '')}
+    billing_changed = bool(fields.keys() & (POSTAL | {'attention', 'billing_raw'}))
+    if billing_changed:
+        # Move a legacy attention line into its own field on the first address edit.
+        updated = {**current, **fields}
+        if 'billing_raw' in fields:
+            updated['billing_custom'] = int(bool(fields['billing_raw']))
+        if not updated.get('billing_custom') and (POSTAL & fields.keys() or 'billing_raw' in fields):
+            updated['billing_raw'] = mailing_address({**updated, 'billing_raw': None}, include_attention=False)
+        for key in ('attention', 'street', 'billing_raw', 'billing_custom'):
+            if updated.get(key) != old.get(key):
+                fields[key] = updated.get(key)
     if not fields:
         return
     if __package__:
@@ -59,13 +120,18 @@ def apply(pos, con, cid, update):
     for key, value in fields.items():
         if (old.get(key) or '') != value:
             pos.audit(con, 'customers', cid, key, old.get(key), value)
-    if set(fields) & {'street', 'city', 'state', 'zip', 'country', 'company'}:
+    if billing_changed:
         current = dict(con.execute('SELECT * FROM customers WHERE customer_id=?', (cid,)).fetchone())
-        address = pos.customer_address({**current, 'billing_raw': None})
-        con.execute('UPDATE customers SET billing_raw=? WHERE customer_id=?', (address, cid))
+        address = mailing_address(current)
         con.execute("DELETE FROM addresses WHERE owner_kind='customer' AND owner_id=? AND kind='billing'", (str(cid),))
         con.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw,street,city,state,zip) VALUES('customer',?,'billing',?,?,?,?,?)",
                     (str(cid), address, current['street'], current['city'], current['state'], current['zip']))
+
+    if 'shipping_raw' in fields:
+        con.execute("DELETE FROM addresses WHERE owner_kind='customer' AND owner_id=? AND kind='shipping'", (str(cid),))
+        if fields['shipping_raw']:
+            con.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw) VALUES('customer',?,'shipping',?)",
+                        (str(cid), fields['shipping_raw']))
 
     if before is not None and customer_accounts.Accounts(con, order_rows=order_rows).order_accounts != before:
         raise StaleProfile('This email would move existing guest orders between accounts. Review and link those orders before saving. Your edits have not been saved.')
@@ -74,9 +140,6 @@ def apply(pos, con, cid, update):
 def remember(pos, db, cid, record):
     db.execute('INSERT INTO customer_contact_versions(customer_id,profile,created_at) VALUES(?,?,?)',
                (cid, json.dumps(record), pos.now_iso()))
-
-
-PROFILE_FIELDS = (*FIELDS, 'shipping_raw')
 
 
 class StaleProfile(ValueError):
@@ -94,48 +157,17 @@ def profile(db, cid):
     if row is None:
         raise LookupError('Customer profile not found.')
     record = dict(row)
-    return {**{key: record.get(key) for key in PROFILE_FIELDS}, 'customer_id': cid,
-            'billing_raw': record.get('billing_raw'), 'account_key': customer_accounts.account_key(cid),
+    editable = mailing_fields(record)
+    return {**{key: editable.get(key) for key in PROFILE_FIELDS}, 'customer_id': cid,
+            'billing_custom': bool(record.get('billing_custom')), 'account_key': customer_accounts.account_key(cid),
             'record_revision': sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()}
 
 
 def save_profile(pos, db, cid, body):
-    if __package__:
-        from . import customer_accounts
-    else:
-        import customer_accounts
     if not isinstance(body, dict) or set(body) != {'expected_revision', 'fields'}:
         raise ValueError('Review the customer profile before saving.')
     current = profile(db, cid)
     if current['customer_id'] != cid or current['record_revision'] != body['expected_revision']:
         raise StaleProfile('This profile changed or was merged. Close and reopen Edit profile to review the saved details. Your edits have not been saved.')
-    fields = body['fields']
-    if not isinstance(fields, dict) or set(fields) - set(PROFILE_FIELDS):
-        raise ValueError('Enter valid customer contact fields.')
-    contact = clean({key: value for key, value in fields.items() if key in FIELDS})
-    if 'shipping_raw' in fields:
-        shipping = fields['shipping_raw']
-        if shipping is None:
-            shipping = ''
-        if not isinstance(shipping, str) or '\0' in shipping or len(shipping) > 4000:
-            raise ValueError('Enter a valid saved delivery address.')
-        contact['shipping_raw'] = shipping.strip()
-    changes = {key: value for key, value in contact.items() if value != (current.get(key) or '')}
-    if not changes:
-        return current
-    previous = dict(db.execute('SELECT * FROM customers WHERE customer_id=?', (cid,)).fetchone())
-    basic = {key: value for key, value in changes.items() if key in FIELDS}
-    if not basic:
-        remember(pos, db, cid, previous)
-    apply(pos, db, cid, {'expected_revision': metadata(db, cid)['record_revision'], 'fields': basic})
-    if 'shipping_raw' in changes:
-        value = changes['shipping_raw']
-        db.execute('UPDATE customers SET shipping_raw=? WHERE customer_id=?', (value, cid))
-        pos.audit(db, 'customers', cid, 'shipping_raw', previous.get('shipping_raw'), value)
-        db.execute("DELETE FROM addresses WHERE owner_kind='customer' AND owner_id=? AND kind='shipping'", (str(cid),))
-        if value:
-            db.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw) VALUES('customer',?,'shipping',?)", (str(cid), value))
-    saved = profile(db, cid)
-    if previous.get('billing_raw') != saved.get('billing_raw'):
-        pos.audit(db, 'customers', cid, 'billing_raw', previous.get('billing_raw'), saved.get('billing_raw'))
-    return saved
+    write_changes(pos, db, cid, clean(body['fields'], profile_edit=True))
+    return profile(db, cid)

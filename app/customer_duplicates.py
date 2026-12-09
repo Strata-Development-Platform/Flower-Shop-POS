@@ -8,9 +8,9 @@ import re
 import unicodedata
 
 if __package__:
-    from . import customer_accounts, financials, print_contacts, receivables, store_credit
+    from . import customer_accounts, customer_updates, financials, print_contacts, receivables, store_credit
 else:
-    import customer_accounts, financials, print_contacts, receivables, store_credit
+    import customer_accounts, customer_updates, financials, print_contacts, receivables, store_credit
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS customer_merge_history (
     id INTEGER PRIMARY KEY, request_key TEXT NOT NULL UNIQUE, payload_hash TEXT NOT NULL,
@@ -22,7 +22,7 @@ CONTACT_SCHEMA = """CREATE TABLE IF NOT EXISTS customer_contact_versions (
     id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(customer_id),
     profile TEXT NOT NULL, created_at TEXT NOT NULL)"""
 FIELDS = {'name': 'Name', 'email': 'Email', 'phone': 'Primary phone', 'phone_home': 'Home phone',
-          'phone_cell': 'Cell phone', 'company': 'Company', 'billing_address': 'Billing address',
+          'phone_cell': 'Cell phone', 'company': 'Company', 'attention': 'Attn', 'fax': 'Fax', 'billing_address': 'Billing address',
           'shipping_address': 'Other saved delivery address'}
 ADDRESS = ('street', 'city', 'state', 'zip', 'country')
 SUFFIXES = {'street':'st', 'road':'rd', 'avenue':'ave', 'boulevard':'blvd', 'drive':'dr', 'lane':'ln',
@@ -143,7 +143,11 @@ def candidates(db, term='', page=1, page_size=50):
 
 
 def field_value(profile, key):
+    if key in ('attention', 'billing_address'):
+        profile = customer_updates.mailing_fields(profile)
     if key == 'billing_address':
+        if profile.get('billing_custom'):
+            return profile.get('billing_raw') or ''
         return '\n'.join(str(profile.get(field) or '') for field in ADDRESS).strip() or profile.get('billing_raw') or ''
     if key == 'shipping_address': return profile.get('shipping_raw') or ''
     return profile.get(key) or ''
@@ -176,9 +180,11 @@ def summary(db, report, cid):
 def merge_contacts(pos, db, primary, duplicates, profiles, choices):
     selected = {key:next(profile for profile in profiles if profile['customer_id'] == source) for key,source in choices.items()}
     updates = {key:profile.get(key) for key,profile in selected.items() if key not in ('billing_address','shipping_address')}
-    billing = selected['billing_address']
+    updates['attention'] = field_value(selected['attention'], 'attention')
+    billing = customer_updates.mailing_fields(selected['billing_address'])
     updates.update({key:billing.get(key) for key in ADDRESS})
     updates['billing_raw'] = billing.get('billing_raw')
+    updates['billing_custom'] = billing.get('billing_custom')
     updates['shipping_raw'] = selected['shipping_address'].get('shipping_raw')
     if not str(updates.get('name') or '').strip(): raise ValueError('Choose a nonempty customer name for the merged account.')
     previous = next(profile for profile in profiles if profile['customer_id'] == primary)

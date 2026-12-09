@@ -81,8 +81,16 @@ def prepare(pos, db, raw, *, strict=False):
                 raise ValueError('The selected contact no longer exists. Select it again.')
         contacts[role] = dict(fields=fields, customer_id=cid)
     sender, recipient = (contacts[role]['fields'] for role in ('sender', 'recipient'))
+    sender_address = pos.customer_address(sender)
+    if contacts['sender']['customer_id']:
+        saved = customer_updates.profile(db, contacts['sender']['customer_id'])
+        # A billing contact belongs on the sender copy, never in the delivery route.
+        mailing = {**sender, 'attention': saved['attention']}
+        if saved['billing_custom'] and all((saved.get(k) or '') == sender[k] for k in ('street', 'city', 'state', 'zip')):
+            mailing.update(billing_custom=True, billing_raw=saved['billing_raw'])
+        sender_address = pos.customer_address(mailing)
     adapted = {**raw, 'customer_id': contacts['sender']['customer_id'],
-        'sender': {**sender, 'address': pos.customer_address(sender) or ''},
+        'sender': {**sender, 'address': sender_address or ''},
         'recipient': {**recipient, 'address': pos.customer_address(recipient) or ''},
         'delivery_date': fulfillment_day,
         'delivery_fee_override': raw.get('fulfillment') == 'delivery',
@@ -194,7 +202,7 @@ def quote(pos, raw):
         for role, contact in entry['contacts'].items():
             fields, cid = contact['fields'], contact['customer_id']
             if cid:
-                current = dict(db.execute('SELECT * FROM customers WHERE customer_id=?', (cid,)).fetchone())
+                current = customer_updates.mailing_fields(db.execute('SELECT * FROM customers WHERE customer_id=?', (cid,)).fetchone())
                 if any(fields[key] != (current.get(key) or '') for key in FIELDS):
                     updates[role] = {'expected_revision': entry['raw_contacts'][role].get('record_revision'), 'fields': fields}
             elif fields['name']:

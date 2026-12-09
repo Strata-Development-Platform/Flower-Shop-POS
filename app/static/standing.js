@@ -130,7 +130,8 @@ function standingEditor(r={},once=false,restart=null) {
   let customer=r.customer_id||null;
   bindProposalCustomerLookup(el.customer_name,el.sender_phone,find("[data-matches]"),c=>{
     customer=c.customer_id;el.customer_name.value=c.name||c.company||"";el.sender_phone.value=c.phone||"";
-    el.billing_address.value=[c.street,c.city,c.state,c.zip].filter(Boolean).join(", ");
+    const address=c.billing_address || [c.street,c.city,c.state,c.zip].filter(Boolean).join(", ");
+    el.billing_address.value=[c.attention && "Attn: "+c.attention,address].filter(Boolean).join("\n");
   },()=>{customer=null;});
   const sync=()=>{
     const freq=el.frequency.value, weekly=["weekly","biweekly"].includes(freq),pickup=el.fulfillment.value==="pickup";
