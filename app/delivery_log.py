@@ -229,7 +229,7 @@ def driver_stops(con, pos, driver_id, *, day=None, eid=None):
         CASE WHEN {completed} THEN a.name END AS delivered_by,
         d.outcome AS assignment_outcome
         FROM orders o
-        JOIN locations l ON l.id=coalesce(o.fulfillment_location_id,1) AND l.active=1
+        JOIN locations l ON l.id=coalesce(o.fulfillment_location_id,o.selling_location_id,1) AND l.active=1
         JOIN staff_locations g ON g.staff_id=? AND g.location_id=l.id AND g.grant_name='driver'
         LEFT JOIN delivery_assignments d ON d.entity_id=o.entity_id
         LEFT JOIN delivery_log_proof p ON p.entity_id=o.entity_id
@@ -373,7 +373,7 @@ def delivery_record(con, eid):
         p.recipient,coalesce(p.note,d.note) AS note,a.name AS driver,
         p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature,
         CASE WHEN d.outcome='delivered' THEN d.actual_miles END AS actual_miles,
-        coalesce(o.fulfillment_location_id,1) AS location_id
+        coalesce(o.fulfillment_location_id,o.selling_location_id,1) AS location_id
         FROM orders o LEFT JOIN delivery_log_proof p USING(entity_id)
         LEFT JOIN delivery_assignments d ON d.entity_id=o.entity_id AND d.outcome='delivered'
         JOIN staff_accounts a ON a.id=coalesce(p.driver_id,d.driver_id)
@@ -576,7 +576,7 @@ HISTORY_SQL = """WITH raw_records AS (
         p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature
     FROM delivery_log_paper p
     UNION ALL
-    SELECT 'order',o.entity_id,o.entity_id,coalesce(o.fulfillment_location_id,1),coalesce(p.driver_id,d.driver_id),
+    SELECT 'order',o.entity_id,o.entity_id,coalesce(o.fulfillment_location_id,o.selling_location_id,1),coalesce(p.driver_id,d.driver_id),
         NULL,NULL,coalesce(p.delivered_at,d.updated_at),coalesce(p.delivered_at,d.updated_at),NULL,
         o.shipping_name,o.shipping_addr_raw,p.recipient,coalesce(p.note,d.note),d.actual_miles,
         p.photo IS NOT NULL,p.signature IS NOT NULL
@@ -653,7 +653,7 @@ def matching_orders(pos, record_id, query):
         rows = con.execute(f"""SELECT entity_id,increment_id,shipping_name,shipping_addr_raw,delivery_date,
             EXISTS (SELECT 1 FROM delivery_log_proof p WHERE p.entity_id=orders.entity_id) AS has_recorded_proof
             FROM orders
-            WHERE coalesce(fulfillment_location_id,1)=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft
+            WHERE coalesce(fulfillment_location_id,selling_location_id,1)=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft
             AND lower(trim({pos.DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')
             AND NOT EXISTS (SELECT 1 FROM refunded_order_removals r WHERE r.entity_id=orders.entity_id)
             AND (instr(lower(increment_id),lower(?))>0 OR instr(lower(shipping_name),lower(?))>0
@@ -675,7 +675,7 @@ def link_paper(pos, record_id, eid, *, use_paper_proof=False):
         if eid == paper["entity_id"]:
             return {"ok": True}
         if eid is not None:
-            order = con.execute(f"""SELECT 1 FROM orders WHERE entity_id=? AND coalesce(fulfillment_location_id,1)=?
+            order = con.execute(f"""SELECT 1 FROM orders WHERE entity_id=? AND coalesce(fulfillment_location_id,selling_location_id,1)=?
                 AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft
                 AND lower(trim({pos.DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')""",
                 (eid, paper["location_id"])).fetchone()
@@ -726,7 +726,7 @@ def edit_history(pos, source, record_id, data):
             fields["location_id"] = location
         else:
             table, key = "delivery_log_proof", "entity_id"
-            order = con.execute(f"""SELECT coalesce(fulfillment_location_id,1) AS location_id FROM orders
+            order = con.execute(f"""SELECT coalesce(fulfillment_location_id,selling_location_id,1) AS location_id FROM orders
                 WHERE entity_id=? AND NOT ({PAPER_LINK})
                 AND (EXISTS (SELECT 1 FROM delivery_log_proof WHERE entity_id=orders.entity_id)
                   OR EXISTS (SELECT 1 FROM delivery_assignments WHERE entity_id=orders.entity_id AND outcome='delivered'))""",
@@ -807,7 +807,7 @@ def admin_summary(pos):
             WHERE {ACTIVE_DRIVER} ORDER BY a.name COLLATE NOCASE,a.id""")]
         deliveries = [dict(row) for row in con.execute("""SELECT p.entity_id,p.delivered_at,p.recipient,
             p.photo IS NOT NULL AS has_photo,p.signature IS NOT NULL AS has_signature,a.name AS driver,
-            o.increment_id,p.note,coalesce(o.fulfillment_location_id,1) AS location_id
+            o.increment_id,p.note,coalesce(o.fulfillment_location_id,o.selling_location_id,1) AS location_id
             FROM delivery_log_proof p JOIN orders o USING(entity_id) JOIN staff_accounts a ON a.id=p.driver_id
             ORDER BY p.delivered_at DESC,p.entity_id DESC LIMIT 50""")]
     now = datetime.now(timezone.utc)
@@ -880,6 +880,9 @@ def install(pos):
             locations = driver_locations(con, driver["id"])
             paper = paper_driver_stops(con, driver["id"], day, {stop["entity_id"] for stop in rows}, zones)
             routes, rows, notices, other_day = dispatch.driver_view(con, pos, driver["id"], day, rows, locations)
+            origins = {loc: pos.directions_origin(con, loc) for loc in {row["location_id"] for row in rows}}
+            for row in rows:
+                row["directions_origin"] = origins[row["location_id"]]
         rows.sort(key=lambda row: (row["outcome"] == "delivered", row.get("position", 1000000), row["scheduled_time"] or "24:00", row["entity_id"]))
         return {"name": driver["name"], "date": day, "today": today, "rows": rows + paper, "locations": locations, "routes": routes,
                 "notices": notices, "other_route_day": other_day}
