@@ -32,7 +32,10 @@
           inspect.disabled = true;
           try {
             const result = await api.post(endpoint + "/" + encodeURIComponent(row.id) + "/inspect", {});
-            status.textContent = "Local: " + result.local_status + " · Gateway: " + result.observed_status + ". No records changed.";
+            status.textContent = "Attempt " + row.id + " · Saved status: " + result.local_status +
+              " · Latest inquiry: " + result.observed_status + ". " + (result.diagnostic || "") +
+              (["review","uncertain"].includes(result.observed_status) ? " Payment unconfirmed. Do not resubmit." : "") +
+              " No records changed.";
           } catch (_) { status.textContent = "Inquiry failed. Do not retry the charge."; }
           finally { inspect.disabled = false; }
         };
@@ -71,7 +74,9 @@
             try {
               const result=await api.post(endpoint+"/"+encodeURIComponent(row.id)+"/reconcile",{});
               await refresh();
-              status.textContent="Verified status: "+result.status+". No payment resent or order saved.";
+              status.textContent = (["review","uncertain"].includes(result.status)
+                ? "Payment still unconfirmed. Select Check gateway for details. Do not resubmit."
+                : "Verified status: " + result.status + ".") + " No payment resent or order saved.";
             } catch(e){status.textContent=e.message;}
             finally {recover.disabled=false;}
           };
@@ -146,8 +151,19 @@
           const result = await api.post(routes.submit || "/api/orders/cardpointe/uat-submit", {order, token:data.token, expiry:data.expiry});
           outcome = result;
           msg.textContent = result.collection_saved ? 'Sandbox account payment approved and recorded. Refund it and remove the test order before production.' : result.order_saved ? "Sandbox payment approved; test order " + result.order.increment_id + " saved. Refund and remove it before production." : "Sandbox result: " + result.status + " · " + result.id + ". No order saved.";
-        } catch (_) {
-          msg.textContent = "Submission outcome unknown. Do not resubmit. Review attempts using checkout reference " + order.request_key;
+        } catch (error) {
+          const detail = error?.details;
+          const id = /^[a-f0-9]{32}$/.test(detail?.attempt_id) ? detail.attempt_id : null;
+          const state = {
+            review: "The POS could not verify the gateway response.",
+            uncertain: "The POS could not confirm the gateway outcome.",
+            declined: "The gateway decline was verified.",
+            sending: "Payment is still being checked."
+          }[detail?.payment_status];
+          msg.textContent = (id && typeof state === "string" ? state + " Attempt " + id + "." :
+            "No confirmed checkout result" + (Number.isInteger(error?.status) ? " (HTTP " + error.status + ")" : "") + ".") +
+            (detail?.order_saved === false ? " No order saved." : "") +
+            " Do not resubmit. In Payment processing, select Check gateway under Sandbox payment tools. Checkout reference " + order.request_key;
         } finally {
           data.token = ""; data.expiry = ""; busy = false;
           if (panel.isConnected) refresh().catch(() => {});
@@ -180,4 +196,3 @@
     return bind(document.createElement("section"), {...api, checkout:order, site:config.site, routes:resolved, ledgerEnabled:config.ledger_enabled});
   }});
 })(window);
-
