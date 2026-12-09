@@ -11,9 +11,9 @@ import venv
 
 from app import build_revision
 from app.stage_print_connector import FILENAME, stage
+from src.package_clean import release_paths
 
 ROOT = Path(__file__).resolve().parent
-FILE_LIST = ROOT / "src" / "clean_release_files.txt"
 
 RUNNER = '''#!/bin/sh
 set -eu
@@ -34,11 +34,7 @@ exec "$root/.venv/bin/python" -m uvicorn app.main:app --host 127.0.0.1 --port 80
 
 def install(target, mode, wheelhouse=None, print_connector=None):
     target = target.expanduser().resolve()
-    paths = [Path(line) for line in FILE_LIST.read_text().splitlines()]
-    for path in paths:
-        if (path.is_absolute() or ".." in path.parts or (ROOT / path).resolve() != ROOT / path
-                or not (ROOT / path).is_file()):
-            raise ValueError(f"Invalid source package entry: {path}")
+    paths = release_paths(ROOT)
     target.mkdir(mode=0o700)
     try:
         code, data = target / "app", target / "data"
