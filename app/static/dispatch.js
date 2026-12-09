@@ -1,22 +1,43 @@
 "use strict";
 
-// The board revision covers both ticket changes and route ownership.
+// Each shop has its own plans, drivers, origin and refresh cycle.
 async function renderDispatch(target, day) {
-  const endpoint = "/api/dispatch/routes";
-  const read = () => jget(endpoint + "?date=" + encodeURIComponent(day));
-  if (activeStaff.location == null) {
-    target.textContent = "Choose a fulfillment location above to manage delivery routes.";
-    return;
+  const shops=activeStaff.locations.filter(s=>activeStaff.location==null || s.id===activeStaff.location);
+  target.innerHTML=(shops.length>1?`<label>Fulfillment store
+    <select data-store-filter><option value="">All stores</option>
+    ${shops.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select></label>`:"")+
+    shops.map(s=>`<section class="dispatch-store" data-store="${s.id}"></section>`).join("");
+  const filter=target.querySelector("[data-store-filter]");
+  if(filter){
+    document.querySelector(".dispatch-toolbar").append(filter.parentElement);
+    filter.value=shops.some(s=>s.id===delState.store)?String(delState.store):"";
+    filter.onchange=()=>{
+      delState.store=Number(filter.value);
+      for(const panel of target.querySelectorAll("[data-store]"))
+        panel.hidden=Boolean(filter.value && panel.dataset.store!==filter.value);
+    };
+    filter.onchange();
   }
-  const [data, drivers] = await Promise.all([read(), jget("/api/dispatch/drivers")]);
-  if (!target.isConnected) return;
+  await Promise.all(shops.map(shop=>renderStoreList(target.querySelector(`[data-store="${shop.id}"]`),day,shop)));
+}
+
+async function renderStoreList(panel,day,shop,previous={}) {
+  const endpoint="/api/dispatch/routes";
+  const read=()=>jget(endpoint+"?date="+encodeURIComponent(day)+"&location="+shop.id);
+  const target=document.createElement("div");
+  panel.replaceChildren(target);
+  target.textContent="Loading "+shop.name+"…";
+  let data;
+  try {data=await read();}
+  catch(error){target.textContent=shop.name+" · "+error.message;return;}
+  if(!target.isConnected) return;
   const find = selector => target.querySelector(selector);
   const all = selector => [...target.querySelectorAll(selector)];
   const rows = new Map(data.rows.map(row => [row.id,row]));
   const routes = new Map(data.routes.map(route => [route.id,route]));
   const drafts = data.routes.filter(r => r.state === "draft" && r.day === day);
-  const request = body => jpost(endpoint,{day,revision:data.revision,...body});
-  const ready = row => !row.done && !row.blocked && row.day === day && row.address &&
+  const request = body => jpost(endpoint,{day,location:shop.id,revision:data.revision,...body});
+  const plannable = row => !row.done && !row.blocked && row.day === day && row.address &&
     row.status !== "out for delivery" && (!row.route || routes.get(row.route)?.state === "draft");
   const button = (label,action,id="",style="secondary") =>
     `<button type="button" class="${style}" data-do="${action}" data-id="${id}">${esc(label)}</button>`;
@@ -26,7 +47,15 @@ async function renderDispatch(target, day) {
     row.route ? names[routes.get(row.route)?.state] || "Check original route date" :
     row.status === "out for delivery" ? "Out for delivery" : row.legacy_driver ? "Individually assigned" : "Unassigned";
   const timing = row => [row.earliest && "After "+row.earliest,row.time && "By "+row.time].filter(Boolean).join(" · ");
-  const ticket = row => `<b>#${esc(row.ticket)}</b> ${esc(row.recipient)}
+  const readiness = row => {
+    if(row.done) return '<span class="dispatch-mark">Delivered</span>';
+    if(row.status==="out for delivery") return '<span class="dispatch-mark">Out for delivery</span>';
+    if(row.ready==null) return '<span class="dispatch-mark">Check ticket</span>';
+    return row.ready ? '<span class="dispatch-mark is-ready">● Ready to go</span>' :
+      '<span class="dispatch-mark is-waiting">● Not ready</span>';
+  };
+  const ticket = (row,link=false) => `${readiness(row)} ${link && mayOpen("orders") ?
+    button("#"+row.ticket,"open",row.id,"text-button") : `<b>#${esc(row.ticket)}</b>`} ${esc(row.recipient)}
     <div>${esc(row.address)}</div><div class="sub">${esc(row.notes)}</div>`;
   const manifest = (r,controls) => `<ol class="route-manifest">${r.items.map((id,i)=>{
     const row=rows.get(id);
@@ -39,70 +68,97 @@ async function renderDispatch(target, day) {
   const routeCard = r => {
     const count = r.items.filter(id=>!rows.get(id).done).length;
     const addresses = new Set(r.items.map(id=>rows.get(id)).filter(x=>!x.done && x.address).map(x=>x.address.trim().toLowerCase()));
+    const waiting=r.items.filter(id=>!rows.get(id).done && (!rows.get(id).ready || rows.get(id).blocked)).length;
+    const held=r.state!=="started" && r.state!=="closed" && waiting>0;
     return `<section class="panel dispatch-route" data-route="${r.id}">
       <h3>${esc(r.name)} · ${names[r.state]}</h3>
       <p>${esc(r.driver_name || "No driver")} · ${esc(r.day)} · ${count} remaining · ${addresses.size} destinations</p>
+      ${held?`<p class="notice">${waiting} need attention. Finish or move these tickets before releasing this list.</p>`:""}
       <div data-driver-position></div>
       <div class="bar">${button("Print list","print")}${button("Map route","map")}
-      ${r.state==="draft" ? button("Make available","publish","","primary") : ""}
+      ${r.state==="draft" && !held ? button("Make available","publish","","primary") : ""}
       ${r.state==="available" ? button("Withdraw for editing","withdraw") : ""}
       ${r.state==="claimed" ? button("Release driver","release") : ""}
-      ${["draft","available","claimed"].includes(r.state) ? `<select aria-label="Choose driver for ${esc(r.name)}"><option value="">Choose driver</option>
-        ${drivers.rows.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join("")}</select>${button("Assign","assign")}` : ""}
+      ${!held && ["draft","available","claimed"].includes(r.state) ? `<select aria-label="Choose driver for ${esc(r.name)}"><option value="">Choose driver</option>
+        ${data.drivers.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join("")}</select>${button("Assign","assign")}` : ""}
       </div>${manifest(r,true)}</section>`;
   };
   const active=data.routes.filter(r=>r.state!=="closed");
-  const pending=data.rows.filter(x=>!x.done);
-  target.innerHTML=`<div class="bar">${button("Refresh","refresh")}
+  const due=data.rows.filter(x=>x.ready!=null && x.day===day && !x.done && x.status!=="out for delivery");
+  const readyCount=due.filter(x=>x.ready).length;
+  const readyButton=row=>permissions("production") && row.ready===false && !row.done && !row.blocked &&
+    row.day===day && row.status!=="out for delivery" ? button("Mark ready","ready",row.id) : "";
+  target.innerHTML=`<div class="bar"><h2>${esc(shop.name)}</h2>${button("Refresh","refresh")}
+    ${button("Print master list","master-print")}
     ${activeStaff.admin ? button("Driver locations","locations") : ""}
     <span role="status" data-update></span></div>
-    <div class="metric-grid">${metric("Unassigned",pending.filter(x=>label(x)==="Unassigned").length)}
-      ${metric("Available routes",active.filter(r=>r.state==="available").length)}
-      ${metric("Out for delivery",pending.filter(x=>x.status==="out for delivery").length)}
-      ${metric("Delivered on list",data.rows.length-pending.length)}</div>
+    <div class="bar dispatch-counts">
+      <span class="dispatch-mark is-waiting">● ${due.length-readyCount} not ready</span>
+      <span class="dispatch-mark is-ready">● ${readyCount} ready to go</span>
+      <span>${data.rows.filter(x=>x.day===day && !x.done && x.status==="out for delivery").length} out for delivery</span>
+      <span>${data.rows.filter(x=>x.day===day && x.done).length} delivered</span>
+    </div>
     ${data.notices.length ? `<section class="panel"><h3>Driver updates</h3>${data.notices.map(n=>`<p><strong>${esc(n.driver_name)} · ${n.acknowledged?"Acknowledged":"Waiting for acknowledgment"}</strong> · ${esc(n.message)}</p>`).join("")}</section>`:""}
     ${data.attempts.length ? `<section class="panel"><h3>Returned deliveries</h3>${data.attempts.map(a=>`<p>${esc(a.name)} · #${esc(rows.get(a.entity_id)?.ticket || a.entity_id)} · ${esc(a.reason)}</p>`).join("")}</section>`:""}
-    <section class="panel"><h2>Master Delivery List</h2>
-    <p>Choose ready tickets for this date. Select part of a draft to split it, or move tickets into another draft to merge lists. Withdraw available routes before editing.</p>
+    <section class="panel">
+    <div class="bar dispatch-plan">
+      <label>Number of lists <input data-number type="number" min="1" max="30" value="1"></label>
+      <label>Departure <input data-depart type="time" value="09:00"></label>
+      <label>Routing <select data-method><option value="roads">Driving time</option><option value="area">ZIP and street</option></select></label>
+      <label><input type="checkbox" data-only-ready> Ready only</label>
+      ${drafts.length?'<label><input type="checkbox" data-drafts> Re-sort drafts</label>':""}
+      ${button("Auto-sort deliveries","sort","","primary")}
+    </div>
+    <p class="sub">Sort selected tickets or leave unchecked for all unassigned stops with addresses. Driving time uses Google Routes and may incur charges.</p>
+    <details><summary>Routing details and limits</summary>
+      <p>Driving estimates start and finish at this store and support up to 24 destinations. Without road estimates, lists use ZIP and street. Matching addresses stay together.</p>
+      <div class="bar"><label>Warn above tickets per vehicle <input data-cap type="number" min="1" placeholder="Optional"></label>
+      <label>Warn above minutes per run <input data-limit type="number" min="1" placeholder="Optional"></label></div>
+    </details>
     <div class="bar"><label>Find <input type="search" data-filter placeholder="Ticket, area, route or driver"></label>
       ${button("Select visible unassigned","select")}${button("Clear","clear")}<strong data-count></strong></div>
+    ${due.some(x=>!x.address)?'<p class="notice">Tickets missing an address stay on the master list until an address is added.</p>':""}
     <div class="table-scroll"><table class="grid"><thead><tr><th>Include</th><th>Ticket and destination</th><th>Due</th><th>Route and driver</th><th>Status</th></tr></thead>
     <tbody>${data.rows.map(x=>{
       const r=routes.get(x.route);
-      return `<tr data-ticket="${x.id}"><td>${ready(x)?`<input type="checkbox" aria-label="Include ticket ${esc(x.ticket)}" value="${x.id}">`:""}</td>
-      <td>${ticket(x)} ${mayOpen("orders")?button("Open ticket","open",x.id):""}</td>
+      return `<tr data-ticket="${x.id}"><td>${plannable(x)?`<input type="checkbox" aria-label="Include ticket ${esc(x.ticket)}" value="${x.id}">`:""}</td>
+      <td>${ticket(x,true)}</td>
       <td>${x.day && x.day<day && !x.done?"Overdue · ":""}${x.day && x.day!==day ? button(x.day,"day",x.day) : esc(x.day)} ${esc(timing(x))}
         ${!x.route && !x.done && x.day===day ? button("Set timing","window",x.id) : ""}</td>
-      <td>${esc(r?.name || (x.route_day ? "Route on "+x.route_day : "—"))} ${esc(r?.driver_name || drivers.rows.find(d=>d.id===x.legacy_driver)?.name)}</td>
-      <td>${esc(label(x))}</td></tr>`;
+      <td>${esc(r?.name || (x.route_day ? "Route on "+x.route_day : "—"))} ${esc(r?.driver_name || data.drivers.find(d=>d.id===x.legacy_driver)?.name)}</td>
+      <td>${esc(label(x))} ${readyButton(x)}</td></tr>`;
     }).join("")}</tbody></table></div>
-    ${data.rows.length?"":"<p>No ready deliveries for this date.</p>"}
-    <div class="bar"><label>Move selected to <select data-target><option value="">New draft route</option>
+    ${data.rows.length?"":"<p>No deliveries for this date.</p>"}
+    <details data-manual><summary>Build, split or combine lists manually</summary><div class="bar"><label>Move selected to <select data-target><option value="">New draft route</option>
       ${drafts.map(r=>`<option value="${r.id}">${esc(r.name)}</option>`).join("")}</select></label>
       <label>Route name <input maxlength="70" data-name value="Route ${data.routes.length+1}"></label>
       ${button("Save route","save","","primary")}</div>
-    <details open><summary>Smart routing</summary>
-      <p>Keeps matching addresses together and considers delivery times. With no selection, all eligible unassigned tickets are included. Check ticket notes before releasing routes.</p>
-      <div class="bar"><label>Routes <input data-number type="number" min="1" max="30" value="1"></label>
-      <label>Departure <input data-depart type="time" value="09:00"></label>
-      <label>Warn above tickets per vehicle <input data-cap type="number" min="1" placeholder="Optional"></label>
-      <label>Warn above minutes per run <input data-limit type="number" min="1" placeholder="Optional"></label>
-      ${button("Group by area","area")}${button("Suggest driving routes","roads","","primary")}</div>
-      <p class="sub">Driving suggestions send addresses to Google Routes using your shop key. Usage charges may apply. Select up to 24 destinations at a time. Area grouping works without a key.</p>
     </details></section>
-    <h2 id="dispatch-lists">Delivery routes</h2><div class="dispatch-routes">${active.map(routeCard).join("") || "<p>No active routes.</p>"}</div>
-    <details><summary>Closed routes</summary>${data.routes.filter(r=>r.state==="closed").map(routeCard).join("")}</details>
-    ${activeStaff.admin ? `<section class="panel"><h3>Driver access at this location</h3>
+    <h2 data-lists>Delivery lists</h2><div class="dispatch-routes">${active.map(routeCard).join("") || "<p>No active routes.</p>"}</div>
+    <details><summary>Closed routes</summary>${data.routes.filter(r=>r.state==="closed" && r.items.length).map(routeCard).join("")}</details>
+    ${activeStaff.admin ? `<details><summary>Driver access at this location</summary>
       <p>${data.strict?"Drivers see their routes and existing individual assignments.":"Drivers can also complete unlisted tickets through the original shared log."} Tickets on a route always require its driver.</p>
-      ${button(data.strict?"Allow shared unlisted deliveries":"Require routes for unassigned deliveries","strict")}</section>`:""}
+      ${button(data.strict?"Allow shared unlisted deliveries":"Require routes for unassigned deliveries","strict")}</details>`:""}
     <dialog class="proposal-email-dialog" data-preview aria-label="Delivery planning"></dialog>`;
+  const fields=["number","depart","cap","limit","method","filter"];
+  for(const key of fields) if(previous[key]!=null) find("[data-"+key+"]").value=previous[key];
+  find("[data-only-ready]").checked=Boolean(previous.onlyReady);
+  find("[data-manual]").open=Boolean(previous.manual);
   const boxes=()=>all("[data-ticket] input");
   const selected=()=>boxes().filter(b=>b.checked).map(b=>Number(b.value));
   const count=()=>{find("[data-count]").textContent=selected().length+" selected";};
-  count();
   target.onchange=count;
   find("[data-filter]").oninput=e=>{
     for(const tr of all("[data-ticket]")) tr.hidden=!tr.textContent.toLowerCase().includes(e.target.value.toLowerCase().trim());
+  };
+  find("[data-filter]").dispatchEvent(new Event("input"));
+  for(const box of boxes()) box.checked=previous.ids?.includes(Number(box.value)) || false;
+  count();
+  const refresh = async (keep=false,scroll=false) => {
+    const settings=Object.fromEntries(fields.map(key=>[key,find("[data-"+key+"]").value]));
+    await renderStoreList(panel,day,shop,{...settings,onlyReady:find("[data-only-ready]").checked,
+      manual:find("[data-manual]").open,ids:keep?selected():[]});
+    if(scroll) panel.querySelector("[data-lists]")?.scrollIntoView({block:"start"});
   };
   find("[data-target]").onchange=e=>{
     find("[data-name]").value=routes.get(Number(e.target.value))?.name || "Route "+(data.routes.length+1);
@@ -132,10 +188,15 @@ async function renderDispatch(target, day) {
       }
       if(action==="locations") return show("delivery-log-admin");
       if(action==="open") return openOrder(id,renderDeliveries);
-      if(action==="day") delState.date=b.dataset.id;
+      if(action==="day"){delState.date=b.dataset.id;return renderDeliveries();}
+      if(action==="master-print"){
+        const sheet=document.createElement("section");
+        sheet.innerHTML=data.rows.map(x=>`<section>${ticket(x)} ${esc(x.day)} ${esc(timing(x))} · ${esc(routes.get(x.route)?.name || label(x))}</section>`).join("");
+        return terminalPrint.report(sheet,shop.name+" · Master Delivery List · "+day);
+      }
       if(action==="print"){
         const sheet=document.createElement("section");
-        sheet.dataset.printContext=[r.day,r.driver_name,names[r.state]].filter(Boolean).join(" · ");
+        sheet.dataset.printContext=[shop.name,r.day,r.driver_name,names[r.state]].filter(Boolean).join(" · ");
         sheet.innerHTML=manifest(r,false);
         return terminalPrint.report(sheet,r.name);
       }
@@ -144,6 +205,7 @@ async function renderDispatch(target, day) {
         if(!addresses.length) throw Error("No pending addresses.");
         if(addresses.length>10) throw Error("Open individual stops in the driver app for routes over ten destinations.");
         const params=new URLSearchParams({api:"1",travelmode:"driving",destination:addresses.pop()});
+        if(data.origin) params.set("origin",data.origin);
         if(addresses.length) params.set("waypoints",addresses.join("|"));
         window.open("https://www.google.com/maps/dir/?"+params,"_blank","noopener,noreferrer");
         return;
@@ -160,14 +222,19 @@ async function renderDispatch(target, day) {
         preview.showModal();
         return;
       }
-      if(action==="roads" || action==="area"){
-        const choices=ids.length ? ids : data.rows.filter(x=>ready(x) && !x.route && !x.legacy_driver).map(x=>x.id);
-        if(!choices.length) throw Error("Select ready tickets with addresses for this date.");
+      if(action==="sort"){
+        const onlyReady=find("[data-only-ready]").checked;
+        const includeDrafts=find("[data-drafts]")?.checked;
+        const choices=data.rows.filter(x=>plannable(x) && (!onlyReady || x.ready) &&
+          (ids.length ? ids.includes(x.id) : (!x.route || includeDrafts) && !x.legacy_driver)).map(x=>x.id);
+        if(!choices.length) throw Error("No matching deliveries to sort. Check the date, addresses and Ready only setting.");
         find("[data-update]").textContent="Preparing routes…";
-        const result=await request({action:"suggest",ids:choices,count:Number(find("[data-number]").value),depart:find("[data-depart]").value,roads:action==="roads"});
+        const result=await request({action:"suggest",ids:choices,count:Number(find("[data-number]").value),depart:find("[data-depart]").value,roads:find("[data-method]").value==="roads"});
         find("[data-update]").textContent="";
         plans=result.plans;
-        preview.innerHTML=`<h2>Suggested routes</h2><p>${esc(result.note)}</p>`+plans.map((p,i)=>`
+        preview.innerHTML=`<h2>${esc(shop.name)} · Suggested lists</h2><p>${esc(result.note)}</p>
+          ${choices.some(id=>rows.get(id).route)?"<p>Saving moves the listed tickets out of their current drafts.</p>":""}
+          ${choices.some(id=>!rows.get(id).ready)?"<p>Red tickets can stay in drafts. Mark them ready or move them before release.</p>":""}`+plans.map((p,i)=>`
           <label>Route name <input maxlength="70" data-plan value="Route ${data.routes.length+i+1}"></label>
           <p>${p.stops} stops · ${p.ids.length} tickets ${p.minutes==null?"":"· "+p.minutes+" min · "+p.miles+" mi"}</p>
           ${Number(find("[data-cap]").value)>0 && p.ids.length>Number(find("[data-cap]").value)?'<p class="err">Over vehicle ticket limit. Split this route before release.</p>':""}
@@ -178,7 +245,8 @@ async function renderDispatch(target, day) {
         if(target.isConnected) preview.showModal();
         return;
       }
-      if(action==="save-window"){
+      if(action==="ready"){await request({action,id});}
+      else if(action==="save-window"){
         await request({action:"window",id,earliest:find("[data-early]").value,deadline:find("[data-late]").value,
           service:find("[data-service]").valueAsNumber});
         preview.close();
@@ -197,11 +265,8 @@ async function renderDispatch(target, day) {
         if(action==="return" && r.state==="started" && !confirm("Confirm the driver has handed this ticket back to dispatch.")) return;
         await request({action,id,route:r.id,driver:Number(card.querySelector("select")?.value)});
       }
-      if(target.isConnected) {
-        await renderDeliveries();
-        if(["accept","save","publish","assign","withdraw","release","up","down"].includes(action))
-          document.querySelector("#dispatch-lists")?.scrollIntoView({block:"start"});
-      }
+      if(target.isConnected) await refresh(["ready","refresh","save-window"].includes(action),
+        ["accept","save","publish","assign","withdraw","release","up","down"].includes(action));
     } catch(error){
       if(preview.open) preview.querySelector('[role="alert"]').textContent=error.message;
       else {find("[data-update]").textContent=error.message;toast(error.message,false);}
@@ -232,10 +297,10 @@ async function renderDispatch(target, day) {
   async function poll(){
     if(!target.isConnected) return;
     try {
-      if(!document.hidden && !busy && !preview.open && (await read()).revision!==data.revision && target.isConnected){
+      if(!panel.hidden && !document.hidden && !busy && !preview.open && (await read()).revision!==data.revision && target.isConnected){
         find("[data-update]").textContent="Deliveries changed. Refresh for the latest list.";
-        if(!selected().length && !target.matches(":focus-within") && !busy && !preview.open && !find("[data-filter]").value)
-          return renderDeliveries();
+        if(!target.matches(":focus-within") && !busy && !preview.open && !find("[data-manual]").open)
+          return refresh(true);
       }
     } catch {if(target.isConnected) find("[data-update]").textContent="Updates paused. Refresh to reconnect.";}
     if(target.isConnected) setTimeout(poll,20000);

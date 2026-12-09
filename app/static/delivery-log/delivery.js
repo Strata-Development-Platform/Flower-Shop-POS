@@ -124,6 +124,10 @@ function stopCard(stop) {
     node("h3", stop.recipient || "Recipient unavailable"),
     node("address", stop.address || "Address unavailable"),
     node("p", status, "status"));
+  if (!delivered && typeof stop.ready === "boolean") {
+    card.append(node("p", stop.out_for_delivery ? "Out for delivery" : stop.ready ? "● Ready to go" : "● Not ready",
+      stop.out_for_delivery ? "muted" : stop.ready ? "status" : "stop-waiting"));
+  }
   if (stop.route) {
     const timing = [stop.earliest && "After " + stop.earliest, stop.deadline && "Arrive by " + stop.deadline,
       stop.service + " min at stop"].filter(Boolean);

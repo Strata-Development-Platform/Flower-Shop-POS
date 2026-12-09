@@ -957,10 +957,10 @@ async function renderDeliveries() {
   const day = delState.date;
   const [year, month] = delMonth().split("-").map(Number);
   const modes = [["master", "Master Delivery List"], ["board", "Day board"], ["calendar", "Calendar"], ["sheet", "Route sheets"]];
-  $("#view").innerHTML = `${pageHeading("Delivery board", dateLabel(day), actionButton("Print route sheet", 'id="print-route" disabled'))}
-    <div class="dispatch-view-tabs" aria-label="Delivery views">${modes.map(([id, label]) =>
-      `<button type="button" class="secondary" data-delivery-view="${id}" aria-pressed="${id === delState.view}">${label}</button>`).join("")}</div>
+  $("#view").innerHTML = `${pageHeading(delState.view === "master" ? "Master Delivery List" : "Delivery board", dateLabel(day), actionButton("Print route sheet", 'id="print-route" disabled'))}
     <div class="dispatch-toolbar">
+      <label>View <select id="delivery-view">${modes.map(([id,label]) =>
+        `<option value="${id}" ${id===delState.view?"selected":""}>${label}</option>`).join("")}</select></label>
       ${delState.view === "calendar" ? `<button id="d-prev-month" class="secondary" aria-label="Previous month">‹</button>
         <strong>${new Date(year, month - 1, 1).toLocaleString("en-US", {month: "long", year: "numeric"})}</strong>
         <button id="d-next-month" class="secondary" aria-label="Next month">›</button>` : ""}
@@ -971,10 +971,10 @@ async function renderDeliveries() {
     <div id="d-cal" ${delState.view !== "calendar" ? "hidden" : ""}></div>
     <div id="d-board" ${delState.view !== "board" ? "hidden" : ""}></div>
     <div id="d-sheet" ${delState.view !== "sheet" ? "hidden" : ""}></div>`;
-  $$("[data-delivery-view]").forEach(button => button.onclick = () => {
-    delState.view = button.dataset.deliveryView;
+  $("#delivery-view").onchange = event => {
+    delState.view = event.target.value;
     renderDeliveries();
-  });
+  };
   if (delState.view === "calendar") {
     $("#d-prev-month").onclick = () => shiftMonth(-1);
     $("#d-next-month").onclick = () => shiftMonth(1);

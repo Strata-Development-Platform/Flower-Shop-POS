@@ -67,17 +67,22 @@ def tickets(db, pos, loc, day=None, eid=None):
     log = pos.delivery_log
     zone = pos.staff.location_time_zone(db, loc)
     db.create_function("route_day", 1, lambda raw: log.scheduled_delivery(raw, zone)[0])
-    schedule = "coalesce(route_day(delivery_date),route_day(delivery_date_disp))"
+    # Most archived dates are plain local ISO dates. Avoid parsing the entire
+    # order archive in Python on every board refresh. Offset timestamps still
+    # go through the fulfillment shop's time zone.
+    schedule = """CASE WHEN delivery_date GLOB '????-??-??'
+        OR delivery_date GLOB '????-??-?? 00:00:00' THEN substr(delivery_date,1,10)
+        ELSE coalesce(route_day(delivery_date),route_day(delivery_date_disp)) END"""
     status = "lower(trim(" + pos.DELIVERY_STATUS_SQL + "))"
     where = (
         "entity_id=?"
         if eid is not None
-        else f"""({status} IN (?,?,?,?,?)
+        else f"""({schedule}=? OR (({status} IN (?,?,?,?,?)
         OR EXISTS(SELECT 1 FROM dispatch_items i JOIN dispatch_routes r ON r.id=i.route
                   WHERE i.entity_id=orders.entity_id AND (NOT i.done OR r.day=?)))
-        AND ({schedule}<=? OR {schedule} IS NULL)"""
+        AND ({schedule}<=? OR {schedule} IS NULL)))"""
     )
-    args = (eid,) if eid is not None else (*READY, OUT, day, day)
+    args = (eid,) if eid is not None else (day, *READY, OUT, day, day)
     rows = db.execute(
         f"""SELECT entity_id id,increment_id ticket,shipping_name,recipient_text,
         recipient_lines,recipient_email,shipping_addr_raw address,delivery_instructions notes,
@@ -103,7 +108,7 @@ def tickets(db, pos, loc, day=None, eid=None):
         row = dict(raw)
         if row["status"] in ("cancelled", "canceled", "void", "voided"):
             continue
-        done = bool(row.pop("proof")) or row["status"] in ("taken/delivered", "delivered", "completed")
+        done = bool(row.pop("proof")) or row["status"] in ("taken/delivered", "delivered", "complete", "completed")
         if day and done and row["day"] != day:
             continue
         row["recipient"] = (
@@ -125,6 +130,7 @@ def tickets(db, pos, loc, day=None, eid=None):
                 service=window["service"],
             )
         row["done"] = done
+        row["ready"] = not done and row["status"] in READY
         row["fingerprint"] = digest(
             [
                 loc,
@@ -141,14 +147,19 @@ def tickets(db, pos, loc, day=None, eid=None):
     return result
 
 
-def valid(ticket, route, fingerprint):
+def matches_stop(ticket, route, fingerprint):
     return bool(
         ticket
         and not ticket["done"]
         and ticket["day"] == route["day"]
-        and ticket["fingerprint"] == fingerprint
+        and ticket.get("fingerprint") == fingerprint
         and ticket["address"]
-        and (ticket["status"] == OUT if route["state"] == "started" else ticket["status"] in READY)
+    )
+
+
+def valid(ticket, route, fingerprint):
+    return matches_stop(ticket, route, fingerprint) and (
+        ticket["status"] == OUT if route["state"] == "started" else ticket["ready"]
     )
 
 
@@ -223,7 +234,11 @@ def board(db, pos, loc, day):
                 "done": False,
             }
             rows[eid] = row
-        row["blocked"] = not item["done"] and not valid(row, route, item["fingerprint"])
+        # Production can finish a draft stop without invalidating its planned position.
+        row["blocked"] = not item["done"] and (
+            not matches_stop(row, route, item["fingerprint"])
+            or (route["state"] == "started") != (row.get("status") == OUT)
+        )
         route["items"].append(eid)
     attempts = [
         dict(x)
@@ -248,6 +263,11 @@ def board(db, pos, loc, day):
     data = dict(
         day=day,
         location=loc,
+        origin=pos.directions_origin(db, loc),
+        drivers=[dict(r) for r in db.execute(
+            """SELECT a.id,a.name FROM staff_accounts a JOIN staff_locations g ON a.id=g.staff_id
+               WHERE a.active AND g.location_id=? AND g.grant_name='driver' ORDER BY a.name""", (loc,)
+        )],
         strict=enabled(db, loc),
         rows=ordered,
         routes=list(routes.values()),
@@ -293,8 +313,11 @@ def transition(db, pos, route, action, driver, actor):
     if action not in ("release", "withdraw"):
         for item in items:
             eid = item["entity_id"]
+            ticket = tickets(db, pos, loc, eid=eid).get(eid)
+            if ticket and not ticket["done"] and not ticket["ready"]:
+                raise ValueError(f"Ticket {ticket['ticket']} is not ready. Finish it or move it to another draft.")
             check(
-                valid(tickets(db, pos, loc, eid=eid).get(eid), route, item["fingerprint"]),
+                valid(ticket, route, item["fingerprint"]),
                 "A ticket changed. Return it to the master list and check it before dispatch.",
             )
     new = dict(
@@ -414,12 +437,52 @@ def area(address):
         postal.group()[:5] if postal else "",
         tuple(reversed(parts[1:])),
         re.sub(r"^\s*\d+\s*", "", parts[0]),
-        parts[0],
+        re.sub(r"^\d+", lambda m: m[0].zfill(12), parts[0]),
     )
 
 
 def minutes(clock):
     return int(clock[:2]) * 60 + int(clock[3:])
+
+
+def improve_runs(runs, evaluate):
+    """Refine the initial routes using the same road matrix, including asymmetric trips."""
+    costs = {}
+
+    def score(candidate):
+        for run in candidate:
+            if run not in costs:
+                costs[run] = evaluate(run)[:3]
+        values = [costs[run] for run in candidate]
+        durations = [v[1] for v in values]
+        return (sum(v[0] for v in values), sum(durations) + 0.55 * max(durations), sum(v[2] for v in values))
+
+    def alternatives(current):
+        for i, run in enumerate(current):
+            for a, stop in enumerate(run):
+                for b in range(a + 2, len(run) + 1):
+                    trial = current.copy()
+                    trial[i] = run[:a] + run[a:b][::-1] + run[b:]
+                    yield trial
+                shorter = run[:a] + run[a+1:]
+                for j, other in enumerate(current):
+                    if i == j:
+                        other = shorter
+                    elif not shorter:
+                        continue
+                    for b in range(len(other) + 1):
+                        trial = current.copy()
+                        trial[i] = shorter
+                        trial[j] = other[:b] + (stop,) + other[b:]
+                        yield trial
+
+    current = list(map(tuple, runs))
+    for _ in range(24):
+        best = min(alternatives(current), key=score, default=current)
+        if score(best) >= score(current):
+            break
+        current = best
+    return current
 
 
 def suggest(pos, rows, count, origin, depart, use_roads):
@@ -443,6 +506,8 @@ def suggest(pos, rows, count, origin, depart, use_roads):
     note = (
         "Estimates include the return to the shop and time at each stop. Check deadlines and traffic."
         if roads
+        else "Grouped by area without driving times. Check deadlines manually."
+        if not use_roads
         else "Area grouping only. Check travel times manually. Road estimates need a shop address, Routes key and at most 24 distinct stops."
     )
 
@@ -497,6 +562,7 @@ def suggest(pos, rows, count, origin, depart, use_roads):
                     options.append((missed - costs[j][0], added + longest * 0.55, distance, j, candidate))
             *_, j, order = min(options)
             runs[j] = order
+        runs = improve_runs(runs, evaluate)
     else:
         ordered = sorted(remaining, key=lambda i: (area(addresses[i]), i))
         for j in range(len(runs)):
@@ -530,13 +596,13 @@ def selected(data, ids):
         all(
             r
             and r.get("day") == data["day"]
-            and r.get("status") in READY
+            and r.get("status") != OUT
             and r.get("address")
             and not r.get("blocked")
             and not r.get("done")
             for r in rows
         ),
-        "Select ready deliveries for this date with a complete address.",
+        "Select pending deliveries for this date with an address.",
     )
     return rows
 
@@ -547,6 +613,17 @@ def manage(db, pos, data, body):
     actor = pos.staff.actor()
     routes = {r["id"]: r for r in data["routes"]}
     rid = body.get("route")
+    if action == "ready":
+        check(pos.staff.CURRENT.get().allows("production", loc), "Production access is required.")
+        eid = body.get("id")
+        row = next((r for r in data["rows"] if r["id"] == eid), None)
+        check(type(eid) is int and row and row.get("day") == day and not row["done"]
+              and not row.get("blocked") and not row["ready"] and row["status"] != OUT,
+              "This order cannot be marked ready.")
+        check(not db.execute("SELECT 1 FROM wire_out_orders WHERE entity_id=?", (eid,)).fetchone(),
+              "Outgoing wires cannot be marked ready.")
+        change_status(db, pos, eid, "Ready for Delivery", actor)
+        return
     if action == "window":
         eid = body.get("id")
         row = next((x for x in data["rows"] if x["id"] == eid), None)
@@ -793,22 +870,29 @@ def driver_action(pos, token, body):
         return log.error(str(exc), 409)
 
 
-def office(pos, day, body=None):
+def office(pos, day, body=None, location=None):
     log = pos.delivery_log
     loc = pos.branch_id()
+    requested = body.get("location") if body is not None else location
+    if requested is not None:
+        if type(requested) is not int or (requested != loc and not (loc is None and pos.staff.CURRENT.get().admin)):
+            return log.error("Select an authorized fulfillment location.", 403)
+        loc = requested
     if loc is None:
-        return log.error("Select a single fulfillment location to manage routes.", 400)
+        return log.error("Select a fulfillment location to manage routes.", 400)
     try:
         day = log.parse_day(day)
         planning = body is not None and body.get("action") == "suggest"
         with closing(pos.get_rw() if body is not None and not planning else pos.get_db()) as db, db:
             db.execute("BEGIN IMMEDIATE" if body is not None and not planning else "BEGIN")
+            check(db.execute("SELECT 1 FROM locations WHERE id=? AND active=1", (loc,)).fetchone(),
+                  "Choose an active fulfillment location.")
             data = board(db, pos, loc, day)
             if body is not None:
                 check(body.get("revision") == data["revision"])
                 if planning:
                     rows = selected(data, body.get("ids"))
-                    origin = pos.directions_origin(db, loc)
+                    origin = data["origin"]
                 else:
                     manage(db, pos, data, body)
                     return {"ok": True}
@@ -823,10 +907,10 @@ def install(pos):
     log = pos.delivery_log
 
     @pos.app.get("/api/dispatch/routes")
-    async def dispatch_board(request: Request, date: str):
+    async def dispatch_board(request: Request, date: str, location: int | None = None):
         if denied := await pos.guard(request):
             return denied
-        return await run_in_threadpool(office, pos, date)
+        return await run_in_threadpool(office, pos, date, None, location)
 
     @pos.app.post("/api/dispatch/routes")
     async def dispatch_manage(request: Request):
