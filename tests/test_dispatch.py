@@ -261,6 +261,48 @@ class DispatchTest(unittest.TestCase):
             self.assertEqual(types, {2: "Imported / Delivery", 3: None, 4: "Phone / Taken",
                                      5: None, 6: None, 7: None, 8: None})
 
+    def test_map_optimizes_open_trip_without_changing_manifest(self):
+        self.change("save", plans=[dict(name="Town", ids=[2, 3, 4])])
+        rid = self.board()["routes"][0]["id"]
+        # Pine first is faster when ending at the final stop. Returning to the shop
+        # would favor Rose first because the trip back from Rose is much longer.
+        matrix = {(0,1):(15,100), (0,2):(2,100), (1,2):(5,100), (2,1):(5,100),
+                  (1,0):(45,100), (2,0):(2,100)}
+        with patch.object(self.pos, "google_api_key", return_value="fixture"), patch.object(
+            dispatch, "road_matrix", return_value=matrix
+        ) as roads:
+            result = self.change("map", route=rid)
+            self.assertEqual(len(roads.call_args.args[1]), 3)
+            self.assertIn("Pine", result["stops"][0])
+            self.assertIn("Rose", result["stops"][1])
+            self.assertEqual(result["saved"], result["stops"][::-1])
+            self.assertEqual(self.board()["routes"][0]["items"], [2,3,4])
+        with patch.object(self.pos, "google_api_key", return_value=None):
+            fallback = self.change("map", route=rid)
+            self.assertEqual(set(fallback["stops"]),set(result["stops"]))
+            self.assertIn("area",fallback["note"])
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET shipping_addr_raw='Changed' WHERE entity_id=4")
+        self.change("map",409,route=rid)
+
+    def test_driver_map_requires_claim_and_omits_finished_stops(self):
+        self.change("save", plans=[dict(name="Town", ids=[2,4])])
+        rid = self.board()["routes"][0]["id"]
+        self.change("publish",route=rid)
+        self.act(self.b,"map",409)
+        self.act(self.a,"claim")
+        route = self.stops(self.a)["routes"][0]
+        self.post(self.b,self.phone+"/routes",dict(action="map",route=rid,revision=route["revision"]),409)
+        with patch.object(self.pos,"google_api_key",return_value=None):
+            self.assertEqual(len(self.act(self.a,"map")["stops"]),2)
+        self.act(self.a,"start")
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE dispatch_items SET done=1 WHERE entity_id=2")
+        result = self.act(self.a,"map")
+        self.assertIsNone(result["origin"])
+        self.assertEqual(len(result["stops"]),1)
+        self.assertIn("Pine",result["stops"][0])
+
     def test_suggestions_and_exclusions(self):
         with self.pos.get_rw() as db:
             db.execute("UPDATE orders SET channel_suffix='PU' WHERE entity_id=4")
