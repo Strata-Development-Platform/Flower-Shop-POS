@@ -1,5 +1,6 @@
 """Package the reviewed deployable source without shop records or Git history."""
 import argparse
+import ast
 from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 import re
@@ -32,6 +33,35 @@ class StaticScriptReferences(HTMLParser):
                 self.paths.add("app" + urlsplit(src).path)
 
 
+def missing_local_imports(root, included):
+    """Check the flat app and src packages without importing or auto-shipping files."""
+    missing = set()
+    for name in sorted(included):
+        if not name.endswith(".py"):
+            continue
+        package = PurePosixPath(name).parent.as_posix()
+        tree = ast.parse((root / name).read_bytes(), filename=name)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if node.level == 1:
+                    module = package + ("." + module if module else "")
+                imports = ([module + "." + item.name for item in node.names]
+                           if module in {"app", "src"} else [module])
+            elif isinstance(node, ast.Import):
+                imports = [item.name for item in node.names]
+            else:
+                continue
+            for module in imports:
+                parts = module.split(".")
+                if len(parts) < 2 or parts[0] not in {"app", "src"}:
+                    continue
+                dependency = f"{parts[0]}/{parts[1]}.py"
+                if dependency not in included:
+                    missing.add(f"{name} imports {dependency}")
+    return sorted(missing)
+
+
 def release_paths(root):
     paths = (root / MANIFEST).read_text().splitlines()
     included = set(paths)
@@ -53,13 +83,16 @@ def release_paths(root):
         if not migration_template and not theme_metadata and path.suffix.lower() not in {".py", ".js", ".css", ".txt", ".sql", ".html", ".cs",
                                        ".csproj", ".cmd", ".sh", ".webmanifest", ".md", ".png", ".webp"}:
             raise ValueError(f"File format is outside the source package: {name}")
+    problems = missing_local_imports(root, included)
     for name in paths:
         if name.endswith(".html"):
             parser = StaticScriptReferences()
             parser.feed((root / name).read_text(encoding="utf-8"))
             missing = parser.paths - included
             if missing:
-                raise ValueError(f"Package HTML {name} references missing scripts: {', '.join(sorted(missing))}")
+                problems.append(f"Package HTML {name} references missing scripts: {', '.join(sorted(missing))}")
+    if problems:
+        raise ValueError(f"Missing dependencies in {MANIFEST}: " + " | ".join(problems))
     return sorted(paths)
 
 

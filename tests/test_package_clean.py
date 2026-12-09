@@ -1,4 +1,5 @@
 from html.parser import HTMLParser
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -37,6 +38,44 @@ class CleanPackageTest(unittest.TestCase):
             result = subprocess.run([sys.executable, '-m', 'src.init_clean', str(Path(temp) / 'pos.sqlite')],
                                     cwd=unpacked, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+            # Start the extracted application with isolated settings. Do not let
+            # the checkout satisfy missing modules through PYTHONPATH.
+            env = {k: v for k, v in os.environ.items() if not k.startswith("POS_") and k != "PYTHONPATH"}
+            env["POS_DB"] = str(Path(temp) / "pos.sqlite")
+            smoke = """
+from pathlib import Path
+from fastapi.testclient import TestClient
+from app import main
+assert Path(main.__file__).resolve().is_relative_to(Path.cwd())
+with TestClient(main.app, base_url="https://testserver") as client:
+    assert any(getattr(route, 'path', None) == '/api/web-orders' for route in main.app.routes)
+    for script in ('web-orders.js', 'standing.js', 'route-map.js'):
+        response = client.get('/static/' + script, follow_redirects=False)
+        assert response.status_code == 200 and response.content, (script, response.status_code)
+"""
+            result = subprocess.run([sys.executable, "-c", smoke], cwd=unpacked, env=env,
+                                    capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_missing_local_import_stops_packaging_and_install_before_writes(self):
+        import install
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in REQUIRED:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("fixture")
+            (root / MANIFEST).write_text("\n".join(sorted(REQUIRED)))
+            (root / "app/main.py").write_text("from . import omitted as feature")
+            (root / "app/omitted.py").write_text("# Present in the checkout only")
+            with self.assertRaisesRegex(ValueError, "app/main.py imports app/omitted.py"):
+                build(root, root / "release.zip")
+            with patch.object(install, "ROOT", root), self.assertRaisesRegex(ValueError, "app/omitted.py"):
+                install.install(root / "target", "clean")
+            self.assertFalse((root / "target").exists())
+            self.assertFalse((root / "release.zip").exists())
 
     def test_actual_release_ships_and_serves_shared_script_before_every_consumer(self):
         # Use the real deployment manifest and real pages. Synthetic manifests
@@ -80,7 +119,7 @@ class CleanPackageTest(unittest.TestCase):
             for name in REQUIRED | extras | {'migration-tools/floranext/raw/customers.csv'}:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('fictional fixture')
+                path.write_text('# fictional fixture')
             (root / MANIFEST).write_text('\n'.join(sorted(REQUIRED | extras)))
             target = Path(temp) / 'migration-release.zip'
             build(root, target)

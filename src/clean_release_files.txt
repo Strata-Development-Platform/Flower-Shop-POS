@@ -91,6 +91,7 @@ app/retail_register.py
 app/shop_branding.py
 app/site_search.py
 app/smtp_relay.py
+app/standing.py
 app/staff.py
 app/stage_print_connector.py
 app/statement_email.py
@@ -149,7 +150,9 @@ app/static/retail-register.html
 app/static/retail-register.js
 app/static/retail-workflow.css
 app/static/retail-workflow.js
+app/static/route-map.js
 app/static/staff.js
+app/static/standing.js
 app/static/storefront-cart.js
 app/static/storefront-editor.js
 app/static/storefront-payment.js
@@ -160,6 +163,7 @@ app/static/vendor-billing.js
 app/static/vendor/zxing-browser.min.js
 app/static/vendor/zxing-notices.txt
 app/static/warm-florist-workshop.webp
+app/static/web-orders.js
 app/static/wire-out.js
 app/static/workspaces.js
 app/store_credit.py
@@ -183,6 +187,7 @@ app/timeclock_grid.py
 app/timeclock_review.py
 app/timeclock_sheet.py
 app/vendor_billing.py
+app/web_orders.py
 app/wire_ledger.py
 app/wire_out.py
 docs/cardpointe-integration.md

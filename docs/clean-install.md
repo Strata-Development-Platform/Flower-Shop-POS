@@ -55,6 +55,14 @@ The installer refuses to overwrite an existing directory. Keep each independent 
 
 After the upgrade, open **Administration → Settings** and compare **Running build** with the intended Git commit. GitHub Actions packages carry the commit automatically. For a direct checkout or container build without packaged metadata, set `POS_BUILD_REVISION` to the full commit SHA when starting the service for that release.
 
+### Prevent repeat deployment warnings
+
+1. Before touching the running shop, run `python3 -m unittest discover -s tests -p test_package_clean.py` in the source checkout with the test dependencies installed. This starts the extracted application against a disposable database. Fix missing files in `src/clean_release_files.txt` in the repository and rebuild. Keep private records and credentials out of the manifest.
+2. Identify the production supervisor, service, listener and current release before switching. On Linux, use `ss -ltnp` to identify listeners and `readlink -f /proc/PID/cwd` to check a process directory. Changing a symlink leaves already loaded Python code running.
+3. During the upgrade window, stop the identified service through its supervisor. Verify its old listener is gone before starting the replacement. If another process owns the port, identify its supervisor first. Avoid blanket process kills. Start the intended release once and check the new process directory, **Running build**, sign-in and the Web Orders screen through the production URL.
+4. Prefer in-process tests. For a temporary HTTP server, use a disposable database and isolated secrets, bind to loopback, record its PID and arrange teardown on success, failure and interruption. Verify the test listener is gone. Never identify a disposable instance by port alone.
+5. Report previously reviewed reconciliation differences separately from new deployment failures. Record source, date, amount, evidence and owner. Reopen an exception when the evidence changes. Check credentials for the selected processor and environment only.
+
 ## Clean package and printing
 
 From a reviewed checkout, run `python3 -m src.package_clean . /tmp/flower-shop-pos.zip`. The explicit source list omits private archives, runtime databases and credentials. After a successful test run and sample install on `main`, GitHub Actions publishes both ZIPs in a build prerelease tagged with the full commit SHA. Run the **Tests** workflow on `main` to retry publishing a build. See [Windows terminal printing](terminal-printing.md) to build and stage the optional Windows installer.
