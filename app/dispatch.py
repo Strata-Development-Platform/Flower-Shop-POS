@@ -1,6 +1,8 @@
 """Location-scoped delivery lists. Orders remain authoritative for readiness and proof."""
 
 from contextlib import closing
+from datetime import datetime
+from zoneinfo import ZoneInfo
 from hashlib import sha256
 from http.client import HTTPSConnection, HTTPException
 import json
@@ -485,7 +487,7 @@ def improve_runs(runs, evaluate):
     return current
 
 
-def suggest(pos, rows, count, origin, depart, use_roads):
+def suggest(pos, rows, count, origin, depart, use_roads, *, return_to_shop=True):
     check(type(count) is int and 1 <= count <= 30, "Choose 1 to 30 routes.")
     check(
         isinstance(depart, str) and re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", depart),
@@ -531,7 +533,7 @@ def suggest(pos, rows, count, origin, depart, use_roads):
             late.extend(r["ticket"] for r in stops[i] if r["time"] and clock > minutes(r["time"]))
             clock += max(r["service"] for r in stops[i])
             last = i
-        duration, distance = matrix[last, 0] if last else (0, 0)
+        duration, distance = matrix[last, 0] if last and return_to_shop else (0, 0)
         return (len(late), clock + duration - minutes(depart), meters + distance, late, arrivals)
 
     runs = [[] for _ in range(min(count, len(groups)))]
@@ -827,6 +829,54 @@ def driver_view(db, pos, driver, day, rows, locations):
     return cards, visible, notices, other[0] if other else None
 
 
+def map_inputs(db, pos, route):
+    """Read only the authorized route. Never accept destination addresses from the client."""
+    loc = route["location"]
+    scheduled = tickets(db, pos, loc, day=route["day"])
+    rows = []
+    for item in db.execute("SELECT * FROM dispatch_items WHERE route=? AND NOT done ORDER BY position,entity_id",
+                           (route["id"],)):
+        ticket = scheduled.get(item["entity_id"])
+        check(matches_stop(ticket, route, item["fingerprint"]),
+              "A stop changed or has no address. Check the list before mapping.")
+        address = ", ".join(pos.print_contacts.postal_lines(ticket["address"]))
+        check(address, "A stop needs a delivery address.")
+        rows.append(dict(ticket, address=" ".join(address.split())))
+    check(rows, "No remaining stops to map.")
+    origin = pos.directions_origin(db, loc)
+    # Estimate the next leg from the last completed stop without collecting driver GPS.
+    last = db.execute("""SELECT o.shipping_addr_raw FROM dispatch_items i
+        JOIN delivery_log_proof p ON p.entity_id=i.entity_id JOIN orders o ON o.entity_id=i.entity_id
+        WHERE i.route=? AND i.done ORDER BY p.delivered_at DESC LIMIT 1""", (route["id"],)).fetchone()
+    start = ", ".join(pos.print_contacts.postal_lines(last[0])) if last else origin
+    now = datetime.now(ZoneInfo(pos.staff.location_time_zone(db, loc)))
+    depart = now.strftime("%H:%M") if route["day"] == now.date().isoformat() else "09:00"
+    return rows, start, None if route["state"] == "started" else origin, depart
+
+
+def map_plan(pos, rows, start, origin, depart):
+    # Google Maps follows URL order. Optimize the open trip before building links.
+    addresses = {row["id"]: row["address"] for row in rows}
+    def unique(ids):
+        seen, result = set(), []
+        for eid in ids:
+            address = addresses[eid]
+            if address.casefold() not in seen:
+                seen.add(address.casefold())
+                result.append(address)
+        return result
+
+    saved = unique(addresses)
+    if len(saved) == 1:
+        return dict(origin=origin, stops=saved, saved=saved, note="One destination.")
+    plan = suggest(pos, rows, 1, start, depart, True, return_to_shop=False)["plans"][0]
+    note = ("Ordered by delivery windows and estimated driving time."
+            if plan["minutes"] is not None else "Road estimates unavailable. Grouped by area and deadline.")
+    if plan["late"]:
+        note += " Check deadlines for tickets " + ", ".join(map(str, plan["late"])) + "."
+    return dict(origin=origin, stops=unique(plan["ids"]), saved=saved, note=note)
+
+
 def driver_action(pos, token, body):
     log = pos.delivery_log
     try:
@@ -854,9 +904,12 @@ def driver_action(pos, token, body):
                 and r["revision"] == body.get("revision")
             )
             action = body.get("action")
-            check(action in ("claim", "release", "start", "attempt"))
+            check(action in ("claim", "release", "start", "attempt", "map"))
             check(action == "claim" or r["driver"] == driver)
-            if action == "attempt":
+            if action == "map":
+                check(r["state"] in ("claimed", "started"))
+                inputs = map_inputs(db, pos, r)
+            elif action == "attempt":
                 note = body.get("reason")
                 check(
                     type(body.get("id")) is int and isinstance(note, str) and 0 < len(note.strip()) <= 500,
@@ -865,6 +918,8 @@ def driver_action(pos, token, body):
                 remove_item(db, pos, r, body["id"], actor, note.strip())
             else:
                 transition(db, pos, r, action, driver, actor)
+        if action == "map":
+            return map_plan(pos, *inputs)
         return {"ok": True}
     except ValueError as exc:
         return log.error(str(exc), 409)
@@ -882,7 +937,8 @@ def office(pos, day, body=None, location=None):
         return log.error("Select a fulfillment location to manage routes.", 400)
     try:
         day = log.parse_day(day)
-        planning = body is not None and body.get("action") == "suggest"
+        mapping = body is not None and body.get("action") == "map"
+        planning = mapping or (body is not None and body.get("action") == "suggest")
         with closing(pos.get_rw() if body is not None and not planning else pos.get_db()) as db, db:
             db.execute("BEGIN IMMEDIATE" if body is not None and not planning else "BEGIN")
             check(db.execute("SELECT 1 FROM locations WHERE id=? AND active=1", (loc,)).fetchone(),
@@ -890,7 +946,11 @@ def office(pos, day, body=None, location=None):
             data = board(db, pos, loc, day)
             if body is not None:
                 check(body.get("revision") == data["revision"])
-                if planning:
+                if mapping:
+                    route = next((r for r in data["routes"] if r["id"] == body.get("route")), None)
+                    check(route)
+                    inputs = map_inputs(db, pos, route)
+                elif planning:
                     rows = selected(data, body.get("ids"))
                     origin = data["origin"]
                 else:
@@ -898,6 +958,8 @@ def office(pos, day, body=None, location=None):
                     return {"ok": True}
             else:
                 return data
+        if mapping:
+            return map_plan(pos, *inputs)
         return suggest(pos, rows, body.get("count"), origin, body.get("depart"), body.get("roads") is True)
     except ValueError as exc:
         return log.error(str(exc), 409)
