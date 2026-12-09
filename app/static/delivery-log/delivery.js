@@ -63,6 +63,7 @@ function routeButton(label, route, action, id) {
     if (action === "start" && !confirm("Are all listed orders loaded? Starting marks them Out for Delivery.")) return;
     button.disabled = true;
     try {
+      if (action === "map") return await openRouteMap(() => api("routes", body), route.name);
       await api("routes", body);
       message({claim:"Route reserved. Check the load before starting.", start:"Route started.",
         release:"Route released.", attempt:"Returned to dispatch.", ack:"Dispatch notified."}[action]);
@@ -103,6 +104,8 @@ function renderRoutes(routes, rows, notices, otherDay) {
         if (!route.blocked) actions.append(routeButton("Start route", route, "start"));
         actions.append(routeButton("Release route", route, "release"));
       }
+      if (route.state !== "available" && !route.blocked)
+        actions.append(routeButton("Map route", route, "map"));
       if (route.state === "started") card.append(node("p", "Out for delivery", "status"));
       card.append(actions);
       root.append(card);
@@ -167,6 +170,7 @@ function stopCard(stop) {
 }
 
 function loggedOut() {
+  document.querySelector("dialog[data-route-map]")?.close();
   stopRequest++;
   locationEnabled = false;
   pauseLocation("Location sharing is off.");
