@@ -438,7 +438,7 @@ def install(pos):
         with closing(pos.get_db()) as con:
             rows = [dict(row) for row in con.execute(f"""SELECT entity_id,increment_id,delivery_date,detail_status,
                 shipping_name,card_message,design_notes,{pos.order_ticket.PRINTED_SQL} AS ticket_is_printed
-                FROM orders WHERE NOT {pos.fsn_orders.rejected_order()} AND (? IS NULL OR coalesce(fulfillment_location_id,1)=?)
+                FROM orders WHERE NOT {pos.fsn_orders.rejected_order()} AND (? IS NULL OR coalesce(fulfillment_location_id,selling_location_id,1)=?)
                 AND NOT is_draft AND lower(coalesce(detail_status,status,'')) NOT IN ('cancelled','canceled','voided','taken/delivered')
                 AND NOT EXISTS (SELECT 1 FROM wire_out_orders WHERE entity_id=orders.entity_id)
                 ORDER BY delivery_date IS NULL,delivery_date,entity_id DESC LIMIT 100""", (pos.branch_id(), pos.branch_id()))]
@@ -485,7 +485,7 @@ def install(pos):
             return error("Choose a driver.")
         with closing(pos.get_rw()) as con, con:
             con.execute("BEGIN IMMEDIATE")
-            order = con.execute(f"""SELECT coalesce(fulfillment_location_id,1) location FROM orders
+            order = con.execute(f"""SELECT coalesce(fulfillment_location_id,selling_location_id,1) location FROM orders
                 WHERE entity_id=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft AND shipping_addr_raw IS NOT NULL
                 AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided','taken/delivered')""", (eid,)).fetchone()
             if not order or not user().allows("dispatch", order["location"]):
@@ -517,7 +517,7 @@ def install(pos):
         with closing(pos.get_rw()) as con, con:
             con.execute("BEGIN IMMEDIATE")
             row = con.execute(f"""SELECT delivery_instructions FROM orders WHERE entity_id=? AND NOT {pos.delivery_log.PAPER_LINK}
-                AND coalesce(fulfillment_location_id,1)=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft
+                AND coalesce(fulfillment_location_id,selling_location_id,1)=? AND {pos.DELIVERY_TYPES_SQL} AND NOT is_draft
                 AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided','taken/delivered')""",
                 (eid, user().location)).fetchone()
             if not row:
@@ -534,8 +534,8 @@ def install(pos):
         with closing(pos.get_db()) as con:
             rows = [dict(row) for row in con.execute(f"""SELECT o.entity_id, o.increment_id,o.delivery_date,
                 o.shipping_name,o.shipping_addr_raw,o.delivery_instructions,o.recipient_text,o.recipient_lines,d.outcome,d.note,d.actual_miles,
-                coalesce(o.fulfillment_location_id,1) location FROM delivery_assignments d JOIN orders o USING(entity_id)
-                WHERE d.driver_id=? AND coalesce(o.fulfillment_location_id,1)=? AND NOT o.is_draft
+                coalesce(o.fulfillment_location_id,o.selling_location_id,1) location FROM delivery_assignments d JOIN orders o USING(entity_id)
+                WHERE d.driver_id=? AND coalesce(o.fulfillment_location_id,o.selling_location_id,1)=? AND NOT o.is_draft
                 AND NOT EXISTS (SELECT 1 FROM delivery_log_paper p WHERE p.entity_id=o.entity_id)
                 AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided')
                 AND (d.outcome<>'delivered' OR date(d.updated_at)=date('now')) ORDER BY o.delivery_date,o.entity_id""",
@@ -567,7 +567,7 @@ def install(pos):
                 return error("Complete this ticket in the driver route.", 409)
             row = con.execute(f"""SELECT d.outcome,EXISTS (SELECT 1 FROM delivery_log_paper p WHERE p.entity_id=o.entity_id) AS linked
                 FROM delivery_assignments d JOIN orders o USING(entity_id)
-                WHERE o.entity_id=? AND d.driver_id=? AND coalesce(o.fulfillment_location_id,1)=?
+                WHERE o.entity_id=? AND d.driver_id=? AND coalesce(o.fulfillment_location_id,o.selling_location_id,1)=?
                 AND NOT o.is_draft AND lower({pos.DELIVERY_STATUS_SQL}) NOT IN ('cancelled','canceled','voided')""",
                 (eid, user().id, pos.branch_id())).fetchone()
             if not row:
@@ -596,7 +596,7 @@ def register_transfer(app, pos, data, user, audit):
             raise ValueError("Choose a different location you can manage.")
         if not con.execute("SELECT 1 FROM locations WHERE id=? AND active=1", (target,)).fetchone():
             raise ValueError("Choose an active fulfillment location.")
-        order = con.execute(f"""SELECT coalesce(fulfillment_location_id,1) fulfillment, shipping_addr_raw,
+        order = con.execute(f"""SELECT coalesce(fulfillment_location_id,selling_location_id,1) fulfillment, shipping_addr_raw,
             delivery_charge,order_type,channel_suffix,detail_status,status,{pos.delivery_log.PAPER_LINK} AS linked
             FROM orders WHERE entity_id=?""", (eid,)).fetchone()
         if not order or u.location is None or order["fulfillment"] != u.location or not u.allows("approvals", order["fulfillment"]):
