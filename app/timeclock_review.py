@@ -133,4 +133,4 @@ def printable(data):
     {timeclock_grid.STYLE}@media print{{button{{display:none}}body{{margin:0}}}}</style></head><body><main>
     <h1>Weekly timesheet comparison</h1><p>{e(data['from'])} – {e(data['through'])} · Monday–Sunday · {e(data['zone'])} · {e(location)}</p>
     <button type="button" onclick="window.print()">Print or save as PDF</button>
-    {data['comparison_html']}{data['weekly_grid']}</main></body></html>'''
+    {timeclock_grid.printable_grid(data['weekly_grid'])}{data['comparison_html']}</main></body></html>'''

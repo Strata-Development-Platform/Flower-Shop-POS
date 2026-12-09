@@ -185,6 +185,14 @@ Outbound fill values and provider charges appear in a separate section of the sa
 
 ## Timeclock
 
+At a shared terminal, open **Timeclock** and enter your own username or email and password. The clock shows your Monday–Sunday sheet before you punch. Closing it, completing a punch or reaching the verification timeout clears the sheet. Open **My Timeclock** for earlier weeks.
+
+**Timeclock Dashboard → Weekly timesheets** lists timeclock workers, including those with no punches. Administrators start with all authorized locations. Use the week arrows or jump to a date. Select a shift to see breaks, or use **Correct** to change it with a reason. Manually entered and corrected shifts appear in red with a **Corrected** label. **History** retains the changes.
+
+Weekly and pay-period columns show paid hours, including paid breaks and excluding unpaid breaks. A week spanning two periods shows both full period totals through the last refresh, with the ending period marked. Filters limit the totals to the selected locations and schedule.
+
+Under **Pay periods → Set up pay schedules**, choose the frequency and starting date. Assign schedules under **Workers**. For custom periods, select the schedule in **Pay periods**, enter the start and end dates and optional payday, then choose **Add period**.
+
 Workers can open **Timeclock** at an eligible POS terminal, verify their credentials, select an approved job as required, and clock in or out. Feature configuration governs paid and unpaid breaks. **My Timeclock** shows time entries and allows correction requests for eligible records.
 
 Use **Timeclock Dashboard** to review missing punches, overlaps, long shifts and corrections. Authorized reviewers can enter a manual adjustment, approve eligible cards, and manage pay periods. Configure employee and contractor profiles, pay schedules, time zones, rates, rate changes, jobs, and workweek rules. Closed periods produce employee and contractor CSV exports. Review the exports and calculation settings before using them with a payroll provider. The POS records and exports time and configured rates. Payroll filing, disbursement and legal classification are outside this workflow.
