@@ -120,6 +120,7 @@ const WORKSPACE_RENDERERS = {
   settings: () => renderSettings(),
   "wire-services": () => renderWireServices(),
   "staff-admin": () => renderStaffAdmin(),
+  "store-locations": () => renderStoreDirectory(),
   "branch-settings": () => renderBranchSettings(),
   production: () => renderProduction(),
   "driver-stops": () => renderDriverStops(),
@@ -6141,7 +6142,9 @@ async function renderSettings() {
     </section>
     <section><details><summary>Imported delivery rates</summary><div id="settings-delivery-rates"><p class="sub">Loading rates…</p></div></details></section></div>
     <div id="settings-shop" data-settings-panel="shop" hidden>
-    <section><h3>Shop branding</h3>${fields(brandingSettingKeys)}
+    <section><h3>Shop branding</h3>
+      <p>These are shared defaults. Manage individual addresses and contact details in
+        <button type="button" class="text-button" data-tab="store-locations">Store locations</button>.</p>${fields(brandingSettingKeys)}
       <div class="bar"><button data-save-settings>Save shop branding</button></div>
       <div class="bar"><img id="shop-logo-preview" class="settings-logo" ${hasLogo ? 'src="/api/settings/shop-logo"' : "hidden"} alt="Shop logo">
         <label>Shop logo <input id="shop-logo-file" type="file" accept="image/png,image/jpeg,image/webp"></label>
