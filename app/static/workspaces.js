@@ -35,6 +35,7 @@ const WORKSPACES = {
   "delivery-history": ["dispatch", "Deliveries", "Delivery History"],
   "delivery-log-admin": ["dispatch", "Administration", "Driver access & locations"],
   "staff-admin": ["people", "Employees", "Identity & access"],
+  "store-locations": ["garden", "Settings", "Store locations"],
   "branch-settings": ["garden", "Settings", "Location settings"],
   profile: ["garden", "Staff", "My account"],
   production: ["dispatch", "Deliveries", "Production"],
@@ -79,7 +80,7 @@ function adminTab(tab) {
 }
 
 function settingsTab(tab) {
-  return ["settings", "branch-settings", "wire-services", "wire-ledger", "fsn-orders", "fsn-florists", "fsn-history"].includes(tab);
+  return ["settings", "store-locations", "branch-settings", "wire-services", "wire-ledger", "fsn-orders", "fsn-florists", "fsn-history"].includes(tab);
 }
 
 function syncSettingsNavigation() {
