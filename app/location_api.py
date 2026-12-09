@@ -180,7 +180,7 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         with closing(pos.get_db()) as con:
-            rows = [dict(row) for row in con.execute("SELECT id,username,name,email,active,company_role FROM staff_accounts ORDER BY name")]
+            rows = [dict(row) for row in con.execute("SELECT id,username,name,email,active,company_role,must_change_password FROM staff_accounts ORDER BY name")]
             for row in rows:
                 row["grants"] = [dict(grant) for grant in con.execute(
                     "SELECT location_id,grant_name FROM staff_locations WHERE staff_id=? ORDER BY location_id,grant_name", (row["id"],))]
@@ -219,9 +219,11 @@ def install(pos):
             if active and not (validated or company):
                 raise ValueError("Assign a location role or a company role.")
             password = body.get("password") or None
-            # Older clients always issued temporary passwords.
-            require_change = body.get("must_change_password", True)
-            if type(require_change) is not bool:
+            # Older forms sent a hidden, checked box even on unrelated profile edits.
+            # Only an explicit current-password edit can change the flag without a reset.
+            require_change = (body.get("must_change_password", False) if password is not None
+                              else body.get("current_password_requires_change"))
+            if type(require_change) is not bool and (password is not None or require_change is not None):
                 raise ValueError("Choose whether to require a password change at next sign-in.")
             if not target and password is None:
                 raise ValueError("Enter an initial password.")
@@ -252,19 +254,21 @@ def install(pos):
                     return error("That username is already in use.", 409)
                 if email and staff.login_identifier_taken(con, email, target):
                     return error("That email address is already used to sign in.", 409)
+                requirement_changed = (require_change is not None and
+                                       (not existing or existing["must_change_password"] != require_change))
                 if target:
                     con.execute("""UPDATE staff_accounts SET username=?,name=?,email=?,active=?,company_role=?,
                         password_hash=coalesce(?,password_hash),
                         must_change_password=coalesce(?,must_change_password)
                         WHERE id=?""", (username, name, email, active, company, encoded,
-                                        require_change if encoded else None, target))
-                    if encoded or not active:
+                                        require_change, target))
+                    if encoded or requirement_changed or not active:
                         con.execute("DELETE FROM staff_sessions WHERE staff_id=?", (target,))
                 else:
                     target = con.execute("""INSERT INTO staff_accounts(username,name,email,active,company_role,password_hash,must_change_password)
                                          VALUES(?,?,?,?,?,?,?)""",
                                          (username, name, email, active, company, encoded, require_change)).lastrowid
-                if encoded:
+                if encoded or requirement_changed:
                     audit(con, "staff_accounts", target, "must_change_password",
                           existing["must_change_password"] if existing else None, int(require_change))
                 if email != (existing["email"] if existing else None):

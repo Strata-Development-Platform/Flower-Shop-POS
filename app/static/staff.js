@@ -209,7 +209,7 @@ async function renderStaffAdmin() {
   $("#view").innerHTML = `${pageHeading("Staff & locations")}
     <section class="panel"><h2>Staff accounts</h2>
       <label>Account <select id="staff-pick"><option value="">New staff account</option>${rows.map(row =>
-        `<option value="${row.id}">${esc(row.name)}${row.active ? "" : " (disabled)"}</option>`).join("")}</select></label>
+        `<option value="${row.id}">${esc(row.name)}${row.active ? "" : " (disabled)"}${row.must_change_password ? " (password change required)" : ""}</option>`).join("")}</select></label>
       <form id="staff-form">
         <div class="bar"><label>Name <input name="name" required maxlength="100"></label>
           <label>Username <input name="username" required maxlength="100"></label>
@@ -217,6 +217,7 @@ async function renderStaffAdmin() {
           <label>Password (6 or more characters) <input name="password" type="password" minlength="6" maxlength="256" autocomplete="new-password"></label></div>
         <label id="staff-change-option"><input type="checkbox" name="must_change_password">
           Require password change at next sign-in</label>
+        <p class="sub">Leave unchecked to keep the assigned password. To remove an existing prompt, leave the password blank, uncheck the box and save. Changing this setting signs the employee out.</p>
         <div class="bar"><label>Company access <select name="company_role"><option value="">Branch roles only</option>
           <option value="bookkeeper">Company bookkeeper</option>${activeStaff.owner ? '<option value="admin">Administrator</option>' : ""}</select></label>
           <label><input type="checkbox" name="active" checked> Active</label></div>
@@ -238,9 +239,14 @@ async function renderStaffAdmin() {
     const password = form.elements.password;
     password.required = !row;
     password.placeholder = row ? "Leave blank to keep current password" : "";
-    form.elements.must_change_password.checked = Boolean(row);
-    password.oninput = () => { $("#staff-change-option").hidden = Boolean(row && !password.value); };
-    password.oninput();
+    const change = form.elements.must_change_password;
+    const saved = Boolean(row?.must_change_password);
+    change.checked = saved;
+    let chosen = false;
+    change.onchange = () => { chosen = true; };
+    password.oninput = () => {
+      if (!chosen) change.checked = password.value ? false : saved;
+    };
     const editable = row?.company_role !== "owner" && (row?.company_role !== "admin" || activeStaff.owner);
     for (const field of form.elements) field.disabled = !editable;
     $("#staff-grants").innerHTML = locations.filter(loc => loc.active).map(loc => `<fieldset><legend>${esc(loc.name)}</legend>
@@ -265,8 +271,12 @@ async function renderStaffAdmin() {
       const values = Object.fromEntries(new FormData(form));
       const grants = [...form.querySelectorAll("[data-role]:checked")].map(input =>
         ({location_id: Number(input.dataset.location), grant_name: input.dataset.role}));
+      const row = rows.find(item => String(item.id) === pick.value);
+      const required = form.elements.must_change_password.checked;
+      delete values.must_change_password;
+      if (values.password) values.must_change_password = required;
+      else if (required !== Boolean(row?.must_change_password)) values.current_password_requires_change = required;
       await jpost("/api/admin/staff", {...values, id: pick.value ? Number(pick.value) : null,
-        must_change_password: form.elements.must_change_password.checked,
         active: form.elements.active.checked, company_role: values.company_role || null, grants});
       toast("Staff account saved");
       await renderStaffAdmin();

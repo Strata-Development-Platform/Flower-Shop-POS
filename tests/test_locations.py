@@ -268,7 +268,7 @@ class LocationTest(unittest.TestCase):
     def add_staff(self, username, grants, company=None):
         profile = {"username":username,"name":username,"password":"staff password long",
                    "grants":[{"location_id":branch,"grant_name":role} for branch,role in grants],"company_role":company}
-        uid = self.post(self.owner, "/api/admin/staff", profile)["id"]
+        uid = self.post(self.owner, "/api/admin/staff", dict(profile, must_change_password=True))["id"]
         client = self.client()
         self.sign_in_temporary(client, username, "staff password long")
         self.change_temporary_password(client, "staff password long", "staff permanent password")
@@ -1753,7 +1753,7 @@ class LocationTest(unittest.TestCase):
     def test_admin_can_issue_permanent_six_character_staff_password(self):
         admin, _, _ = self.add_staff("manager", [], "admin")
         path = "/api/admin/staff"
-        profile = dict(username="counter", name="Counter", must_change_password=False,
+        profile = dict(username="counter", name="Counter",
                        grants=[dict(location_id=1, grant_name="sales")])
         for invalid in ("12345", "x" * 257):
             self.post(admin, path, dict(profile, password=invalid), 400)
@@ -1783,9 +1783,33 @@ class LocationTest(unittest.TestCase):
         self.post(self.owner, path, dict(profile, id=uid, password="", must_change_password=True))
         self.get(client, "/api/orders")
 
-    def test_staff_password_reset_requires_rotation(self):
+    def test_admin_can_clear_existing_prompt_without_replacing_password(self):
+        path = "/api/admin/staff"
+        admin, _, _ = self.add_staff("supervisor", [], "admin")
+        profile = dict(username="pending", name="Pending", grants=[dict(location_id=1, grant_name="sales")])
+        uid = self.post(admin, path, dict(profile, password="abc123", must_change_password=True))["id"]
+        def required():
+            return next(r["must_change_password"] for r in self.get(admin,path)["rows"] if r["id"] == uid)
+        self.assertTrue(required())
+        client = self.client()
+        self.sign_in_temporary(client, "pending", "abc123")
+        edit = dict(profile, id=uid, password="", current_password_requires_change=False)
+        self.post(admin,path,dict(edit,current_password_requires_change="false"),400)
+        self.post(admin,path,edit)
+        self.assertFalse(required())
+        self.assertEqual(client.get("/").headers["location"], "/login")
+        self.assertEqual(client.post("/login",data=dict(username="pending",password="abc123")).headers["location"], "/")
+        self.get(client,"/api/orders")
+        self.post(admin,path,dict(edit,current_password_requires_change=True))
+        self.assertTrue(required())
+        self.assertEqual(client.get("/").headers["location"], "/login")
+        self.post(admin,path,dict(profile,id=uid,password="xyz123"))
+        self.assertFalse(required())
+        self.assertEqual(client.post("/login",data=dict(username="pending",password="xyz123")).headers["location"], "/")
+
+    def test_staff_password_reset_requires_rotation_when_requested(self):
         sales, uid, profile = self.add_staff("resetcase", [(self.branch, "sales")])
-        self.post(self.owner, "/api/admin/staff", {**profile, "id": uid, "password": "reset password only"})
+        self.post(self.owner, "/api/admin/staff", {**profile, "id": uid, "password": "reset password only", "must_change_password": True})
         self.assertEqual(sales.get("/").headers["location"], "/login")
         self.sign_in_temporary(sales, "resetcase", "reset password only")
         self.get(sales, "/api/orders", 403)
@@ -1807,7 +1831,7 @@ class LocationTest(unittest.TestCase):
         self.assertTrue(self.get(login, "/api/staff/session")["owner"])
 
         admin_profile = {"username": "local-admin", "name": "Local Administrator",
-                         "password": "initial admin password", "company_role": "admin", "email": "admin@example.test"}
+                         "password": "initial admin password", "must_change_password": True, "company_role": "admin", "email": "admin@example.test"}
         admin_id = self.post(self.owner, staff_admin, admin_profile)["id"]
         admin = self.client()
         self.sign_in_temporary(admin, "ADMIN@example.test", "initial admin password")
