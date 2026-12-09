@@ -1385,6 +1385,21 @@ class LocationTest(unittest.TestCase):
         self.assertIn("@media print { .site-credits { display: none !important; } }", stylesheet.text)
         self.assertNotIn("site-credits", self.owner.get("/print/1/invoice").text)
 
+    def test_driver_code_length_and_sign_in(self):
+        _, driver_id, _ = self.add_staff("short-code-driver", [(1, "driver")])
+        route = f"/api/admin/delivery-log/codes/{driver_id}"
+        login = "/delivery-log/api/session"
+        phone = self.client()
+        for code in ("123", "ab-c", "x" * 33):
+            self.assertEqual(self.owner.put(route, json={"code": code}).status_code, 400)
+        for code in ("0042", "Rose", "A2b3", "x" * 32):
+            with self.subTest(code=code):
+                self.assertEqual(self.owner.put(route, json={"code": code}).status_code, 200)
+                self.assertEqual(phone.post(login, json={"code": code.lower()}).status_code, 200)
+                self.get(phone, "/delivery-log/api/stops")
+                if code == "0042":
+                    self.assertEqual(self.client().post(login, json={"code": "42"}).status_code, 401)
+
     def test_mobile_delivery_log_separates_driver_sessions_and_saves_proof(self):
         import base64
         from io import BytesIO

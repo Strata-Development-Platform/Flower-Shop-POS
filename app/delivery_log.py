@@ -29,7 +29,7 @@ ROOT = "/delivery-log"
 COOKIE = "pos_delivery_log"
 SESSION_TTL = 12 * 60 * 60
 LOCATION_FRESHNESS = 90
-CODE_PATTERN = re.compile(r"[A-Za-z0-9]{8,32}")
+CODE_PATTERN = re.compile(r"[A-Za-z0-9]{4,32}")
 MAX_BODY = 7 * 1024 * 1024
 MAX_IMAGE = 4 * 1024 * 1024
 
@@ -821,7 +821,7 @@ def admin_summary(pos):
 
 def set_code(pos, driver_id, code):
     if code is not None and (not isinstance(code, str) or not CODE_PATTERN.fullmatch(code)):
-        return error("Use 8 to 32 letters or numbers for the delivery code.")
+        return error("Use 4 to 32 letters or numbers for the delivery code.")
     with closing(pos.get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
         if not con.execute(f"SELECT 1 FROM staff_accounts a WHERE a.id=? AND {ACTIVE_DRIVER}", (driver_id,)).fetchone():
