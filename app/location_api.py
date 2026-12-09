@@ -284,6 +284,54 @@ def install(pos):
             return error(str(exc))
         return {"ok": True, "id": target}
 
+    contact_keys = ("shop_addr1", "shop_addr2", "shop_phone", "shop_email", "shop_website", "hours")
+
+    def directory_entry(con, row, defaults):
+        custom = staff.location_settings(con, row["id"])
+        base = defaults.copy()
+        if row["id"] != 1:
+            base.update(shop_addr1="", shop_addr2="", shop_phone="")
+        return dict(row, defaults=base, contacts={k: custom[k] for k in contact_keys if k in custom})
+
+    @app.get("/api/admin/locations")
+    async def store_directory(request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        with closing(pos.get_db()) as con:
+            settings = pos.read_settings(con)
+            defaults = {k: settings.get(k, "") for k in contact_keys}
+            rows = [directory_entry(con, row, defaults) for row in con.execute(
+                "SELECT id,code,name,active FROM locations ORDER BY active DESC,name COLLATE NOCASE")]
+        return {"rows": rows, "defaults": dict(defaults, shop_addr1="", shop_addr2="", shop_phone="")}
+
+    def save_contacts(con, target, changes):
+        if not isinstance(changes, dict) or changes.keys() - set(contact_keys):
+            raise ValueError("Choose valid store contact fields.")
+        settings = staff.location_settings(con, target)
+        for key, value in changes.items():
+            before = settings.get(key)
+            if value is None:
+                settings.pop(key, None)
+            else:
+                if not isinstance(value, str) or len(value) > 500:
+                    raise ValueError("Store contact fields accept up to 500 characters each.")
+                value = value.strip()
+                if key != "hours" and re.search(r"[\x00-\x1f\x7f]", value):
+                    raise ValueError("Use one line per contact field.")
+                if key == "shop_email" and value and not re.fullmatch(r"[^@\s]+@[^@\s]+", value):
+                    raise ValueError("Enter a valid store email address.")
+                if key == "shop_website" and value and not re.fullmatch(
+                        r"(?:https?://)?[a-z0-9.-]+(?::[0-9]+)?(?:[/?#][^\s]*)?", value, re.I):
+                    raise ValueError("Enter a website such as example.com or https://example.com.")
+                settings[key] = value
+            if before != settings.get(key):
+                audit(con, "locations", target, key, before, settings.get(key))
+        con.execute("UPDATE locations SET settings=? WHERE id=?", (json.dumps(settings), target))
+        if changes.keys() & {"shop_addr1", "shop_addr2"}:
+            effective = pos.read_settings(con, location=target)
+            if delivery_routing.enabled(effective):
+                delivery_routing.shop_address(effective)
+
     @app.post("/api/admin/locations")
     async def save_location(request: Request):
         if denied := await pos.guard(request):
@@ -309,6 +357,8 @@ def install(pos):
                 elif not con.execute("UPDATE locations SET code=?,name=?,active=? WHERE id=?",
                                      (code.upper(), name.strip(), active, target)).rowcount:
                     return error("Location not found.", 404)
+                if "contacts" in body:
+                    save_contacts(con, target, body["contacts"])
                 audit(con, "locations", target, "profile", None, json.dumps({"code": code.upper(), "name": name.strip(), "active": active}))
         except sqlite3.IntegrityError:
             return error("That location code is already in use.", 409)
