@@ -1,4 +1,6 @@
 """Staff review of web requests and captured, unposted CardPointe payments."""
+import asyncio
+from dataclasses import replace
 import hashlib
 import json
 import re
@@ -46,7 +48,7 @@ def inbox(pos, alerts):
     rows = []
     with closing(pos.get_db()) as db:
         stores = dict(db.execute("SELECT id,name FROM locations").fetchall())
-        def add(source,key,loc,state,created,details,amount=None,mode=None,kind=None):
+        def add(source,key,loc,state,created,details,amount=None,mode=None,kind=None,approver=None):
             if not visible(user,loc):
                 return
             if alerts and state not in ("pending","refund_review","payment_review"):
@@ -55,11 +57,11 @@ def inbox(pos, alerts):
             if not alerts:
                 record = decision(db,source,key)
                 item.update(location=stores.get(loc,"Unassigned"),created=created,details=details,
-                            cents=amount,sandbox=mode=="uat",reversal=kind,
+                            cents=amount,sandbox=mode=="uat",reversal=kind,approver=approver,
                             decision=dict(record) if record else None)
             rows.append(item)
         for r in db.execute("""SELECT s.*,a.status AS payment_state,a.id AS attempt_id,
-                a.created_at AS received,d.status AS decision_state,v.kind,v.status AS reversal_state
+                a.created_at AS received,d.status AS decision_state,v.kind,v.actor AS approver,v.status AS reversal_state
                 FROM storefront_payment_sessions s JOIN gateway_payment_attempts a ON a.checkout_key=s.request_key
                 LEFT JOIN web_order_decisions d ON d.source='card' AND d.request_key=s.request_key
                 LEFT JOIN gateway_reversals v ON v.attempt_id=a.id
@@ -72,7 +74,7 @@ def inbox(pos, alerts):
                        "recipient_phone","shipping_address","delivery_date","pickup_time","order_type",
                        "delivery_instructions","card_message","items","delivery_charge")}
             add("card",r["request_key"],r["location_id"],state,r["received"],details,
-                r["amount_cents"],r["environment"],r["kind"])
+                r["amount_cents"],r["environment"],r["kind"],r["approver"])
         for r in db.execute("""SELECT s.*,d.status AS decision_state,d.location_id FROM storefront_requests s
                 LEFT JOIN web_order_decisions d ON d.source='request' AND d.request_key=s.request_key
                 WHERE s.status='new' OR (?=0 AND d.status IS NOT NULL) ORDER BY created_at DESC""",(int(alerts),)):
@@ -82,10 +84,18 @@ def inbox(pos, alerts):
     return {"rows":rows,"can_refund":order_refunds.can_approve(user)}
 
 
-def reject(pos, payments, key, reason, reviewer):
+def reject(pos, payments, key, reason, reviewer, session_token, approved):
     # Caller holds the same process-wide credential lock as checkout and acceptance.
     with closing(pos.get_rw()) as db:
         row=db.execute("SELECT * FROM storefront_payment_sessions WHERE request_key=?", (key,)).fetchone()
+        operator=staff.session(db,session_token)
+        if (not operator or operator.must_change_password or operator.id!=staff.CURRENT.get().id
+                or not visible(operator,row["location_id"])):
+            return payments.fail("Your session changed. Reopen Web Orders.",403)
+        authorizer=pos.refund_authorizer(db,replace(operator,location=row["location_id"]),approved)
+        if not authorizer:
+            return payments.fail("Approval requires an administrator or refund approver at this store.",403)
+        approver=f"staff:{authorizer.id}:{authorizer.username}"
         attempt=payments.existing(db,row)
         if not attempt or attempt["status"]!="approved" or not attempt["retrieval_ref"]:
             raise ValueError("Verify the original payment before rejecting.")
@@ -96,13 +106,15 @@ def reject(pos, payments, key, reason, reviewer):
         if gateway.merchant_id!=attempt["merchant"]:
             raise ValueError("The original payment merchant is required.")
         with db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR IGNORE INTO web_order_decisions VALUES('card',?,'refund_review',?,?,?,NULL,?)",
                        (key,reviewer,reason,pos.now_iso(),row["location_id"]))
             if decision(db,"card",key)["status"]!="refund_review":
                 raise ValueError("Already reviewed.")
+            pos.audit(db,"storefront_payment_sessions",key,"web_return_approval",reviewer,approver,actor=reviewer)
         reversal=reversals.get(db,attempt["id"])
         if not reversal:
-            reversal=reversals.reverse_verified_original(db,gateway,attempt,reviewer)
+            reversal=reversals.reverse_verified_original(db,gateway,attempt,approver)
         elif reversal["status"]!="verified":
             ref=reversals.verify(gateway,attempt,reversal)
             if ref:
@@ -138,11 +150,25 @@ def check_payment(pos,payments,key):
         return {"status":attempt["status"]}
 
 
-async def review_card(pos,payments,request,key,action,reason):
+async def review_card(pos,payments,request,key,action,reason,credentials=None):
     user=staff.CURRENT.get()
     reviewer=staff.actor()
-    if action=="reject" and not order_refunds.can_approve(user):
-        return payments.fail("Refund approval permission required.",403)
+    approved=None
+    if action=="reject" and (credentials is not None or not order_refunds.can_approve(user)):
+        if not isinstance(credentials,dict):
+            return payments.fail("Ask an authorized user to approve this return.",403)
+        try:
+            if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/"):
+                return payments.fail("Approval requires a secure connection to this POS.",403)
+            if not await run_in_threadpool(pos.reserve_auth_attempt,request.client.host if request.client else None):
+                return payments.fail("Too many sign-in attempts. Try again later.",429)
+            approved=await run_in_threadpool(pos.verify_staff_credentials,
+                                             credentials.get("username"),credentials.get("password"))
+        finally:
+            credentials.clear()
+        if approved is None:
+            await asyncio.sleep(1.5)
+            return payments.fail("Enter credentials for a refund approver at this store.",403)
     with pos.cardpointe_settings.lock(pos.CARDPOINTE_CONFIG):
         with closing(pos.get_rw()) as db,db:
             row=db.execute("SELECT * FROM storefront_payment_sessions WHERE request_key=?", (key,)).fetchone()
@@ -172,7 +198,7 @@ async def review_card(pos,payments,request,key,action,reason):
                 if (seller.id,seller.register)!=(row["actor"],row["register_id"]):
                     return payments.fail("The original selling identity and register are required.")
         if action=="reject":
-            return await run_in_threadpool(reject,pos,payments,key,reason,reviewer)
+            return await run_in_threadpool(reject,pos,payments,key,reason,reviewer,request.cookies.get(pos.COOKIE),approved)
         marker=staff.CURRENT.set(seller)
         try:
             result=await pos.create_order_body(request,json.loads(row["checkout"]),
@@ -205,7 +231,7 @@ def install(pos,payments):
         try:
             if source=="request":
                 return await run_in_threadpool(payments.storefront_orders.review,pos,key,action,reason.strip())
-            return await review_card(pos,payments,request,key,action,reason.strip())
+            return await review_card(pos,payments,request,key,action,reason.strip(),body.pop("approval",None))
         except ValueError as exc:
             return payments.fail(str(exc))
         except (LookupError,sqlite3.Error,OSError,GatewayUncertain):

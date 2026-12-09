@@ -247,7 +247,7 @@ class StorefrontTest(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from pathlib import Path
         self.insert_products()
-        other, _, _ = self.fixture.add_staff('other-store', [(self.fixture.branch,'sales')])
+        other, _, _ = self.fixture.add_staff('other-store', [(self.fixture.branch,'sales'),(self.fixture.branch,'approve_refunds')])
         approver, _, _ = self.fixture.add_staff("refund-seller", [(1,"sales"),(1,"approve_refunds")])
         cashier, worker, _ = self.fixture.add_staff('web-test', [(1, 'sales')])
         with closing(self.main.get_rw()) as db, db:
@@ -343,7 +343,23 @@ class StorefrontTest(unittest.TestCase):
             gateway.refund.return_value={}
             gateway.inquire_order.return_value=[]
             reject={"action":"reject","reason":"Cannot deliver"}
-            self.assertEqual(self.admin.post(url,json=reject).status_code,409)
+            def request_return(username,password="staff permanent password"):
+                return cashier.post(url,headers={"Origin":"https://pos.example.test"},
+                    json={**reject,"approval":{"username":username,"password":password}})
+            self.assertEqual(request_return("refund-seller","incorrect").status_code,403)
+            self.assertEqual(request_return("other-store").status_code,403)
+            self.assertEqual(request_return("web-test").status_code,403)
+            gateway.refund.assert_not_called()
+            result=request_return("refund-seller")
+            self.assertEqual(result.status_code,409,result.text)
+            gateway.refund.assert_called_once()
+            self.assertFalse(cashier.get("/api/web-orders").json()["can_refund"])
+            self.assertEqual(cashier.post(url,json=reject).status_code,403)
+            with closing(self.main.get_db()) as db:
+                audit=db.execute("SELECT old,new FROM audit_log WHERE field='web_return_approval' AND row_id=?",
+                                 (q["request_key"],)).fetchone()
+                self.assertTrue(audit["old"].endswith(":web-test"))
+                self.assertTrue(audit["new"].endswith(":refund-seller"))
             self.assertEqual(self.admin.post(url,json={"action":"accept"}).status_code,409)
             self.assertEqual(post("status",identity).json()["status"],"refund_review")
             gateway.inquire_order.return_value=[dict(merchid="123",retref="123456789014",
@@ -359,6 +375,8 @@ class StorefrontTest(unittest.TestCase):
             rejected=next(r for r in history if r["key"]==q["request_key"])
             self.assertEqual(rejected["decision"]["reason"],"Cannot deliver")
             self.assertIsNone(rejected["decision"]["order_id"])
+            self.assertTrue(rejected["decision"]["reviewer"].endswith(":web-test"))
+            self.assertTrue(rejected["approver"].endswith(":refund-seller"))
             self.assertFalse(self.admin.get("/api/web-orders?alerts=true").json()["rows"])
 
             # Staff may review after the public route token has expired. The
