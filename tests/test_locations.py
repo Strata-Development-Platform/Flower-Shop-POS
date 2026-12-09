@@ -3105,8 +3105,13 @@ class LocationTest(unittest.TestCase):
         adjust = f"/api/collections/{eid}/adjustments"
         refund = {"kind":"refund","request_key":"fixture-refund-0001","amount":"2.00",
                   "collection_id":first["collection_id"],"reason":"Tender refund confirmed."}
-        recorded = self.post(manager,adjust,refund)
-        self.assertEqual(self.post(manager,adjust,refund)["id"],recorded["id"])
+        self.post(manager,adjust,refund,403)
+        self.get(manager,adjust,403)
+        self.assertNotIn("refund_collection",self.get(manager,"/api/staff/session")["permissions"])
+        account_user, _, _ = self.add_staff("account-refunder",[(self.branch,"refund_collection")])
+        self.post(account_user,"/api/staff/register",{"register_id":register})
+        recorded = self.post(account_user,adjust,refund)
+        self.assertEqual(self.post(account_user,adjust,refund)["id"],recorded["id"])
         self.assertEqual(self.get(manager,"/api/collections")["total_amount"],13)
         self.assertEqual(self.get(manager,f"/api/collections/{eid}")["open_balance"],19.1)
         self.post(manager,adjust,{"kind":"write_off","request_key":"fixture-writeoff-01","amount":1,"reason":"Test"},403)

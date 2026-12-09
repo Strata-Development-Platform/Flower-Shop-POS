@@ -431,7 +431,7 @@ def install(pos):
                 inherited["display_time_zone"] = overrides.get("timeclock_zone") or local_time.DEFAULT_ZONE
             defaults = {**pos.SETTING_DEFAULTS, "display_time_zone": ("", "Local time zone (IANA)", "text"), "hours": ("", "Business hours", "text"),
                         "manager_discount_limit": ("", "Manager discount limit per order ($)", "money"),
-                        "manager_refund_limit": ("", "Manager refund limit per collection ($)", "money")}
+                        "manager_refund_limit": ("", "Non-admin refund limit per collection ($)", "money")}
             return {key: {"value": values.get(key, defaults.get(key, ("",))[0]),
                           "label": defaults.get(key, ("", key, ""))[1],
                           "source": "location" if key in overrides else "inherited",
@@ -1249,6 +1249,12 @@ def register_collections(app, pos, data, user, audit):
                 return error("This role cannot post that adjustment.", 403)
             with closing(pos.get_rw()) as con, con:
                 con.execute("BEGIN IMMEDIATE")
+                if kind == "refund":
+                    current = staff.session(con, request.cookies.get(pos.COOKIE))
+                    if (not current or current.must_change_password or not current.allows("refund_collection")
+                            or (current.id,current.location,current.register) != (u.id,u.location,u.register)):
+                        return error("Refund permission or register changed. Reload the POS.", 403)
+                    u = current
                 previous = con.execute("SELECT * FROM invoice_adjustments WHERE request_key=?", (key,)).fetchone()
                 if previous:
                     fields = ("entity_id","collection_id","location_id","register_id","staff_id","kind","cents","reason")
@@ -1287,9 +1293,8 @@ def register_collections(app, pos, data, user, audit):
                         return error(str(exc), 409)
                     if payment["account_request_key"] and payment["fee_cents"] and body.get("expected_refund_cents") != amount + fee_refund + tax_refund:
                         return error("Review the refund amount, including its card fee and tax.", 409)
-                    limit = pos.read_settings(con, location=u.location).get("manager_refund_limit")
-                    if limit and not u.admin and refunded + amount > financials.cents(order_pricing.amount(limit,"Manager refund limit")):
-                        return error("This refund exceeds the manager limit.", 403)
+                    if pos.collection_limit_exceeded(con, u, collection_id, amount):
+                        return error("This refund exceeds the store limit. Ask an administrator.", 403)
                 adjustment = con.execute("""INSERT INTO invoice_adjustments
                     (request_key,entity_id,collection_id,location_id,register_id,staff_id,kind,cents,reason,posted_at,fee_cents,fee_tax_cents)
                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",

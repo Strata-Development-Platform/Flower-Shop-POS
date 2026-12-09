@@ -18,6 +18,10 @@ if __package__:
 else:
     import gateway_checkout
 
+def can_approve(user):
+    return user.admin or (user.location is not None and user.allows("approve_refunds"))
+
+
 def migrate(db):
     db.execute("""CREATE TABLE IF NOT EXISTS checkout_refunds (
         id INTEGER PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,

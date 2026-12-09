@@ -1478,9 +1478,10 @@ function issueOrderRefund(order, onRecorded) {
       <label>Refund amount <input name="amount" type="number" min="0.01" step="0.01" required></label>
       <p data-refund-total></p>
       <label>Reason <textarea name="reason" maxlength="500" required></textarea></label>
-      ${activeStaff.admin ? "" : `<fieldset><legend>Administrator approval</legend>
-        <label>Administrator username or email <input name="admin_username" autocomplete="off" autocapitalize="none" maxlength="254" required></label>
-        <label>Administrator password <input name="admin_password" type="password" autocomplete="off" maxlength="256" required></label>
+      ${activeStaff.admin || activeStaff.permissions?.includes("approve_refunds") ? "" : `<fieldset><legend>Refund approval</legend>
+        <p>Ask an administrator or someone authorized to approve refunds at this store to sign in.</p>
+        <label>Approver username or email <input name="admin_username" autocomplete="off" autocapitalize="none" maxlength="254" required></label>
+        <label>Approver password <input name="admin_password" type="password" autocomplete="off" maxlength="256" required></label>
       </fieldset>`}
       <label><input name="returned" type="checkbox" required> <span data-refund-confirm>Confirm the refund has been returned to the customer.</span></label>
       <p class="sub" data-refund-guidance>For card payments, issue the refund through your card processor before confirming.</p>

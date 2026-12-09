@@ -48,6 +48,18 @@ class ProductionRefundTests(unittest.TestCase):
             return {"merchid":"123","retref":"123456789013"}
         self.gateway.refund.side_effect=refund
 
+    def test_refund_requires_permission_at_the_collecting_location(self):
+        from app.staff import Staff
+        self.user=Staff(1,"lead","Lead",None,2,3,False,{1:{"approve_refunds"},2:{"refund_collection"}})
+        with self.assertRaises(ValueError):
+            self.send()
+        self.gateway.refund.assert_not_called()
+        self.user.grants[2].add("approve_refunds")
+        self.approve()
+        self.assertEqual(self.send()["status"],"verified")
+        self.assertEqual(refunds.post(self.pos,self.db,self.request["key"],self.user)["status"],"posted")
+        self.gateway.refund.assert_called_once()
+
     def test_partial_refund_posts_exactly_once(self):
         self.approve()
         result=self.send()

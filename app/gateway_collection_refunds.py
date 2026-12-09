@@ -64,9 +64,9 @@ def original(db,gateway,collection_id,*,environment='production'):
     return attempts.get(db,row[0])
 
 def allocation(db,user,eid,collection_id,principal):
-    if not user.admin or not db.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active",
+    if not order_refunds.can_approve(user) or not db.execute("SELECT 1 FROM registers WHERE id=? AND location_id=? AND active",
                                        (user.register,user.location)).fetchone():
-        raise ValueError("Administrator and active collecting register required.")
+        raise ValueError("Refund permission and active collecting register required.")
     payment=next((r for r in order_refunds.refundable_collections(db,eid,user.location)
                   if r["id"]==collection_id and r["method"]=="credit_card"),None)
     if not payment:
@@ -239,8 +239,8 @@ def post_batch(pos,db,key,user):
 
 def reserve(db,gateway,user,*,key,eid,collection_id,principal,expected,reason,environment='production'):
     order_refunds.validate_request(key,collection_id,principal,reason)
-    if not user.admin or type(expected) is not int:
-        raise ValueError("Administrator approval and reviewed total required.")
+    if not order_refunds.can_approve(user) or type(expected) is not int:
+        raise ValueError("Refund approval and reviewed total required.")
     row=original(db,gateway,collection_id,environment=environment)
     identity=(row["id"],collection_id,eid,user.id,user.location,user.register,principal,expected,reason.strip())
     def existing():
@@ -308,7 +308,7 @@ def send(db,gateway,user,*,environment='production',**request):
 
 def reconcile(db,gateway,key,user,*,environment='production'):
     intent=get(db,key)
-    if not intent or not user.admin or (intent["actor"],intent["location_id"],intent["register_id"])!=(user.id,user.location,user.register):
+    if not intent or not order_refunds.can_approve(user) or (intent["actor"],intent["location_id"],intent["register_id"])!=(user.id,user.location,user.register):
         raise ValueError("Refund belongs to another operator or register.")
     if intent["status"]=="sending":
         intent=outcome(db,intent,"uncertain")
@@ -327,7 +327,7 @@ def post(pos,db,key,user,*,environment='production'):
         raise ValueError('Refunds for this environment are disabled.')
     with attempts.transaction(db):
         intent=get(db,key)
-        if not intent or not user.admin or (intent["actor"],intent["location_id"],intent["register_id"])!=(user.id,user.location,user.register):
+        if not intent or not order_refunds.can_approve(user) or (intent["actor"],intent["location_id"],intent["register_id"])!=(user.id,user.location,user.register):
             raise ValueError("Refund belongs to another operator or register.")
         if intent["status"]=="posted":
             return intent
