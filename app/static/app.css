@@ -758,3 +758,14 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .dispatch-store summary { cursor:pointer;font-weight:600 }
 .dispatch-store [data-ticket] td { vertical-align:top }
 @media print { .dispatch-mark { print-color-adjust:exact } }
+
+.store-directory,.store-fields{display:grid;gap:1rem;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr))}
+.store-directory{margin-top:1rem;align-items:start}
+.store-directory .panel{margin:0;overflow-wrap:anywhere}
+.store-directory dl{display:grid;grid-template-columns:minmax(6rem,1fr) minmax(0,1.5fr);gap:.7rem}
+.store-directory dt{font-weight:600}
+.store-directory dd{margin:0;white-space:pre-line}
+.store-editor{width:min(46rem,94vw);max-height:92vh;overflow:auto;padding:1.25rem;border:1px solid var(--line);border-radius:12px}
+.store-editor::backdrop{background:#14282177}
+.store-editor label{display:block;margin:.45rem 0;overflow-wrap:anywhere}
+.store-editor input:not([type=checkbox]),.store-editor textarea{display:block;width:100%;min-width:0}
