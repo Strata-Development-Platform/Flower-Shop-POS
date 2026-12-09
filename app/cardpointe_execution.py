@@ -1,4 +1,5 @@
 """Internal gateway execution; not exposed to checkout until ledger integration."""
+import logging
 import re
 from decimal import Decimal, InvalidOperation
 if __package__:
@@ -20,23 +21,47 @@ def reference(response):
     value = response.get("retref")
     return value if isinstance(value,str) and re.fullmatch(r"[0-9]{12}",value) else None
 
-def classify_inquiry(response, attempt):
-    if not isinstance(response,dict):
-        return "review", None
+def response_summary(response):
+    # Only bounded protocol codes may leave the gateway boundary.
+    if not isinstance(response, dict):
+        return "Unexpected response format."
+    parts = ["Gateway replied."]
+    for key, pattern in (("respstat", "[ABC]"), ("respcode", "[A-Za-z0-9]{1,4}")):
+        value = response.get(key)
+        if isinstance(value, str) and re.fullmatch(pattern, value):
+            parts.append(f"{key}={value}.")
+    return " ".join(parts)
+
+
+def classify_inquiry(response, attempt, diagnostics=None):
+    def result(status, ref, reason):
+        if diagnostics is not None:
+            diagnostics.append(response_summary(response) + " " + reason)
+        return status, ref
+
+    if not isinstance(response, dict):
+        return result("review", None, "Expected one transaction.")
     ref = reference(response)
-    order = response.get("orderid",response.get("orderId"))
-    if (not ref or response.get("merchid") != attempt["merchant"] or order != attempt["id"]
-            or (attempt["retrieval_ref"] and ref != attempt["retrieval_ref"])):
-        return "review", None
+    order = response.get("orderid", response.get("orderId"))
+    if not ref:
+        return result("review", None, "Missing or invalid retrieval reference.")
+    if response.get("merchid") != attempt["merchant"]:
+        return result("review", None, "Merchant ID missing or mismatched.")
+    if order != attempt["id"]:
+        return result("review", None, "Order ID missing or mismatched.")
+    if attempt["retrieval_ref"] and ref != attempt["retrieval_ref"]:
+        return result("review", None, "Retrieval reference mismatch.")
     if response.get("respcode") == "62" or response.get("timeoutresp"):
-        return "review", ref
-    if (response.get("respstat") == "C" and response.get("setlstat") == "Declined"
-            and amount_matches(response.get("amount"), attempt["amount_cents"])):
-        return "declined", ref
-    if (response.get("respstat") == "A" and amount_matches(response.get("amount"),attempt["amount_cents"])
-            and response.get("setlstat") in ("Queued for Capture","Accepted")):
-        return "approved", ref
-    return "review", ref
+        return result("review", ref, "Gateway reported a timeout indicator.")
+    if not amount_matches(response.get("amount"), attempt["amount_cents"]):
+        return result("review", ref, "Amount missing, malformed or mismatched.")
+    settlement = response.get("setlstat")
+    if response.get("respstat") == "C" and settlement == "Declined":
+        return result("declined", ref, "Decline verified.")
+    if response.get("respstat") == "A" and settlement in ("Queued for Capture", "Accepted"):
+        return result("approved", ref, "Approval verified.")
+    return result("review", ref, "Response and settlement statuses do not confirm approval or decline.")
+
 
 def execute(db, gateway, attempt_id, *, token, environment, expiry=None, receipt_preview=False, ecommerce=False):
     row = attempts.get(db,attempt_id)
@@ -56,6 +81,8 @@ def execute(db, gateway, attempt_id, *, token, environment, expiry=None, receipt
     if not attempts.claim(db,attempt_id):
         return attempts.get(db,attempt_id)
     ref = None
+    stage = "authorization"
+    log = logging.getLogger(__name__)
     try:
         extra={"receipt":True} if receipt_preview else {}
         if ecommerce:
@@ -63,14 +90,22 @@ def execute(db, gateway, attempt_id, *, token, environment, expiry=None, receipt
         response = gateway.authorize(token=token,cents=row["amount_cents"],order_id=attempt_id,capture=True,expiry=expiry,**extra)
         ref = reference(response) if isinstance(response,dict) else None
         if not ref or response.get("merchid") != row["merchant"]:
+            reason = "Missing or invalid retrieval reference." if not ref else "Merchant ID missing or mismatched."
+            log.warning("CardPointe attempt=%s authorization %s %s", attempt_id, response_summary(response), reason)
             return attempts.record(db,attempt_id,status="review")
+        stage = "verification"
         evidence = gateway.inquire(ref)
-        status, verified_ref = classify_inquiry(evidence,{**row,"retrieval_ref":ref})
+        details = []
+        status, verified_ref = classify_inquiry(evidence,{**row,"retrieval_ref":ref},details)
+        if status == "review":
+            log.warning("CardPointe attempt=%s authorization %s verification %s", attempt_id, response_summary(response), details[0])
         return attempts.record(db,attempt_id,status=status,retrieval_ref=verified_ref or ref)
-    except GatewayUncertain:
+    except GatewayUncertain as exc:
+        log.warning("CardPointe attempt=%s %s %s", attempt_id, stage,
+                    getattr(exc, "diagnostic", "Gateway result unavailable."))
         return attempts.record(db,attempt_id,status="uncertain",retrieval_ref=ref)
 
-def inquiry_evidence(gateway, row, *, environment):
+def inquiry_evidence(gateway, row, *, environment, diagnostics=None):
     """Read-only inquiry; never authorize, capture, or update a local attempt.
     A missing or ambiguous response is not proof of a decline.
     """
@@ -86,16 +121,23 @@ def inquiry_evidence(gateway, row, *, environment):
             response = gateway.inquire_order(row["id"])
             if isinstance(response, list):
                 if len(response) != 1:
+                    if diagnostics is not None:
+                        diagnostics.append(f"Gateway returned {len(response)} matching transactions. Expected one.")
                     return "review", None
                 response = response[0]
-        status, ref = classify_inquiry(response, row)
-        return status, ref
-    except GatewayUncertain:
+        return classify_inquiry(response, row, diagnostics)
+    except GatewayUncertain as exc:
+        if diagnostics is not None:
+            diagnostics.append(getattr(exc, "diagnostic", "Gateway result unavailable."))
         return "uncertain", None
 
 def inspect_attempt(gateway, row, *, environment):
-    status, ref = inquiry_evidence(gateway,row,environment=environment)
-    return {"observed_status":status,"retrieval_reference_verified":bool(ref)}
+    details = []
+    status, ref = inquiry_evidence(gateway,row,environment=environment,diagnostics=details)
+    result = {"observed_status":status,"retrieval_reference_verified":bool(ref)}
+    if status in ("review", "uncertain") and details:
+        result["diagnostic"] = details[0]
+    return result
 
 def inspect_test_receipt(gateway,row,*,environment):
     """Read-only UAT evidence preview; never return or retain raw receipt data."""
