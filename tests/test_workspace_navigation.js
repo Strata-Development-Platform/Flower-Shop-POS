@@ -2363,7 +2363,7 @@ test("proposal customer suggestions reject stale lookups and select the clicked 
   buttons[0].onclick();assert.equal(picked[0].customer_id,2);assert.equal(nameEdits,1);
 });
 
-test("order invoice email requires review and retains the request when a response is lost", async () => {
+test("order invoice email prepares automatically and retains the request when a response is lost", async () => {
   const {context}=loadApp(), nodes=new Map(), calls=[];
   const dialog={open:false,events:{},showModal(){this.open=true;},close(){this.open=false;this.events.close?.();},addEventListener(name,fn){this.events[name]=fn;}};
   function node(selector){if(!nodes.has(selector))nodes.set(selector,{value:"",textContent:"",disabled:false,validity:{valid:true}});return nodes.get(selector);}
@@ -2372,15 +2372,93 @@ test("order invoice email requires review and retains the request when a respons
   let sends=0;
   context.jpost=async(url,body)=>{calls.push({url,body});if(url.endsWith("/preview"))return {rows:[{email:body.recipient_email}],digest:"verified"};
     if(++sends===1)throw Error("Network interrupted");return {sent:["order-invoice:8"],uncertain:[],failed:[],not_attempted:[],skipped:[]};};
-  context.bindReviewedDocumentEmail("invoice-email","/api/order/8/email-invoice","invoice");
-  node("#invoice-email").onclick();assert.equal(node("#invoice-email-send").disabled,true);
+  context.bindDocumentEmail("invoice-email","/api/order/8/email-invoice","invoice");
+  assert.doesNotMatch(source,/id="invoice-email-review"/);
   node("#invoice-email-address").value="client@example.test";
-  await node("#invoice-email-review").onclick();
+  const preparing=node("#invoice-email").onclick();
+  assert.equal(node("#invoice-email-send").disabled,true);
+  await preparing;
   assert.equal(node("#invoice-email-send").disabled,false);
   await node("#invoice-email-send").onclick();await node("#invoice-email-send").onclick();
   assert.deepEqual(calls[1],calls[2]);assert.equal(calls[2].url,"/api/order/8/email-invoice/send");
   assert.match(node("#invoice-email-status").textContent,/Invoice accepted/);
   assert.equal(node("#invoice-email-send").disabled,true);
+});
+
+test("invoice address changes invalidate old previews and never send automatically", async () => {
+  const {context}=loadApp(), nodes=new Map(), requests=[];
+  const node=key=>{
+    if (!nodes.has(key)) nodes.set(key,{value:"",validity:{valid:true},addEventListener(){},showModal(){this.open=true;}});
+    return nodes.get(key);
+  };
+  context.document.querySelector=node;
+  let timer;
+  context.setTimeout=fn=>{timer=fn;};
+  context.clearTimeout=()=>{};
+  context.uniquePaymentKey=()=>"key";
+  context.jpost=(url,body)=>new Promise(resolve=>requests.push({url,body,resolve}));
+  context.bindDocumentEmail("invoice-email","/invoice","invoice");
+  const address=node("#invoice-email-address"), send=node("#invoice-email-send");
+  address.value="first@example.test";
+  const first=node("#invoice-email").onclick();
+  address.value="second@example.test";
+  address.oninput();
+  const second=timer();
+  requests[0].resolve({rows:[{email:"first@example.test"}],digest:"old"});
+  await first;
+  assert.equal(send.disabled,true);
+  requests[1].resolve({rows:[{email:address.value}],digest:"new"});
+  await second;
+  assert.equal(send.disabled,false);
+  assert.deepEqual(requests.map(r=>r.url),["/invoice/preview","/invoice/preview"]);
+  const sent=send.onclick();
+  assert.equal(requests[2].body.recipient_email,address.value);
+  assert.equal(requests[2].body.digest,"new");
+  requests[2].resolve({sent:["invoice"]});
+  await sent;
+});
+
+test("statement selection prepares inline and only Send submits the latest batch", async () => {
+  const {context}=loadApp(), fields=new Map(), calls=[], panel={};
+  const node=key=>{
+    if (!fields.has(key)) fields.set(key,{hidden:true,isConnected:true,options:[{}],replaceChildren(){},
+      addEventListener(){},querySelector:node,closest:()=>panel});
+    return fields.get(key);
+  };
+  const boxes=["a","b"].map(emailSelect=>({dataset:{emailSelect}}));
+  const target={querySelector:node,querySelectorAll:key=>key==="[data-email-select]"?boxes:[]};
+  let timer;
+  context.setTimeout=fn=>{timer=fn;};
+  context.clearTimeout=()=>{};
+  context.uniquePaymentKey=()=>"batch-key";
+  context.jpost=(url,body)=>new Promise(resolve=>calls.push({url,body,resolve}));
+  context.bindStatementEmail(target,{rows:[{account_key:"a"},{account_key:"b"}]},"selected");
+  const batch=node("#batch-email-dialog"), send=node("#batch-email-send");
+  assert.equal(batch.hidden,true);
+  boxes[0].checked=true;
+  boxes[0].onchange();
+  const first=timer();
+  boxes[1].checked=true;
+  boxes[1].onchange();
+  const second=timer();
+  calls[0].resolve({rows:[{account_key:"a"}],digest:"old"});
+  await first;
+  assert.equal(send.disabled,true);
+  calls[1].resolve({rows:[{account_key:"a"},{account_key:"b"}],digest:"new"});
+  await second;
+  assert.equal(batch.hidden,false);
+  assert.equal(send.disabled,false);
+  assert.equal(calls.length,2);
+  const sent=send.onclick();
+  assert.equal(calls[2].url,"/api/receivables/email/send");
+  assert.deepEqual([...calls[2].body.account_keys],["a","b"]);
+  assert.equal(calls[2].body.digest,"new");
+  calls[2].resolve({sent:["a","b"],failed:[],skipped:[],uncertain:[],not_attempted:[]});
+  await sent;
+  assert.equal(send.disabled,true);
+  assert.equal(panel.inert,false);
+  node("#batch-email-close").onclick();
+  assert.equal(batch.hidden,true);
 });
 
 test("Today is the default even when wire service is available, with permission and deep link fallbacks", async () => {
