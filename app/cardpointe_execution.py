@@ -33,7 +33,7 @@ def response_summary(response):
     return " ".join(parts)
 
 
-def classify_inquiry(response, attempt, diagnostics=None):
+def classify_inquiry(response, attempt, diagnostics=None, *, inspect_void=False):
     def result(status, ref, reason):
         if diagnostics is not None:
             diagnostics.append(response_summary(response) + " " + reason)
@@ -53,6 +53,18 @@ def classify_inquiry(response, attempt, diagnostics=None):
         return result("review", None, "Retrieval reference mismatch.")
     if response.get("respcode") == "62" or response.get("timeoutresp"):
         return result("review", ref, "Gateway reported a timeout indicator.")
+    # A void may zero or omit the amount. Only read-only inspection may
+    # recognize it, after identity checks and before the sale amount check.
+    if inspect_void and response.get("setlstat") == "Voided":
+        amount = response.get("amount")
+        if type(amount) in (int, float) and amount == 0:
+            amount = "0"
+        if (attempt["retrieval_ref"] == ref and response.get("respstat") == "A"
+                and response.get("respcode") in (None, "000")
+                and (amount in (None, "") or amount_matches(amount, 0)
+                     or amount_matches(amount, attempt["amount_cents"]))):
+            return result("voided", ref, "Void verified.")
+        return result("review", ref, "Conflicting void evidence.")
     if not amount_matches(response.get("amount"), attempt["amount_cents"]):
         return result("review", ref, "Amount missing, malformed or mismatched.")
     settlement = response.get("setlstat")
@@ -105,7 +117,7 @@ def execute(db, gateway, attempt_id, *, token, environment, expiry=None, receipt
                     getattr(exc, "diagnostic", "Gateway result unavailable."))
         return attempts.record(db,attempt_id,status="uncertain",retrieval_ref=ref)
 
-def inquiry_evidence(gateway, row, *, environment, diagnostics=None):
+def inquiry_evidence(gateway, row, *, environment, diagnostics=None, inspect_void=False):
     """Read-only inquiry; never authorize, capture, or update a local attempt.
     A missing or ambiguous response is not proof of a decline.
     """
@@ -125,7 +137,7 @@ def inquiry_evidence(gateway, row, *, environment, diagnostics=None):
                         diagnostics.append(f"Gateway returned {len(response)} matching transactions. Expected one.")
                     return "review", None
                 response = response[0]
-        return classify_inquiry(response, row, diagnostics)
+        return classify_inquiry(response, row, diagnostics, inspect_void=inspect_void)
     except GatewayUncertain as exc:
         if diagnostics is not None:
             diagnostics.append(getattr(exc, "diagnostic", "Gateway result unavailable."))
@@ -133,7 +145,7 @@ def inquiry_evidence(gateway, row, *, environment, diagnostics=None):
 
 def inspect_attempt(gateway, row, *, environment):
     details = []
-    status, ref = inquiry_evidence(gateway,row,environment=environment,diagnostics=details)
+    status, ref = inquiry_evidence(gateway,row,environment=environment,diagnostics=details,inspect_void=True)
     result = {"observed_status":status,"retrieval_reference_verified":bool(ref)}
     if status in ("review", "uncertain") and details:
         result["diagnostic"] = details[0]

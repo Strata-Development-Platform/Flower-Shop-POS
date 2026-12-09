@@ -2106,9 +2106,11 @@ function editOrderText(button, eid, field, value, refresh) {
   };
 }
 
-function paymentOptions(types, includeHouse = false) {
+function paymentOptions(types, includeHouse = false, orderMode = "") {
   return types.rows.filter(row => includeHouse || row.code !== "house_account").map(({code, name}) => {
-    const label = code === "credit_card" && types.credit_mode === "offline" ? "Credit (offline)"
+    const label = code === "credit_card" && orderMode
+      ? (orderMode === "sandbox" ? "Credit (CardPointe sandbox)" : "Credit (CardPointe)")
+      : code === "credit_card" && types.credit_mode === "offline" ? "Credit (offline)"
       : code === "house_account" ? "House Account (Net 30)" : name;
     return `<option value="${esc(code)}">${esc(label)}</option>`;
   }).join("");
@@ -2387,7 +2389,7 @@ async function renderNewOrder() {
         <h3>Payment</h3>
         <div id="checkout-required-fields" class="checkout-requirements" role="status" hidden></div>
         <p id="wire-auto-send-help" class="notice" hidden>After full payment, or confirmation of a House Account charge and send, this order queues for FSN automatically. Complete all highlighted routing fields first. This does not charge a card.</p>
-        <label>Payment type <select id="p-method" required><option value="" selected disabled>Select payment type</option>${paymentOptions(types, true)}</select></label>
+        <label>Payment type <select id="p-method" data-card-mode="${esc(types.order_card_mode || "")}" required><option value="" selected disabled>Select payment type</option>${paymentOptions(types, true, types.order_card_mode)}</select></label>
         ${checkNumberField("p-check-number")}
         <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
@@ -2567,12 +2569,14 @@ async function renderNewOrder() {
     $("#p-amount-field").hidden = charge;
     $("#use-full-balance").hidden = charge;
     $("#house-charge-help").hidden = !charge;
-    $("#credit-offline-help").hidden = types.credit_mode !== "offline" || $("#p-method").value !== "credit_card";
+    const integrated = $("#p-method").value === "credit_card" && types.order_card_mode;
+    $("#credit-offline-help").hidden = !!integrated || types.credit_mode !== "offline" || $("#p-method").value !== "credit_card";
+    $("#p-amount").placeholder = integrated ? "Full balance" : "0.00";
     $("#save-order").textContent = charge ? "Charge to house account" : "Complete order";
     const printReceipt = $("#save-print-receipt");
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
     $("#p-amount-label").textContent = $("#p-method").value === "credit_card"
-      ? "Credit payment before fee" : "Payment amount (optional)";
+      ? (integrated ? "Credit payment before fee (blank pays full balance)" : "Credit payment before fee") : "Payment amount (optional)";
     taxPreview();
   });
   $("#use-full-balance").onclick = () => {
@@ -3426,6 +3430,19 @@ function showCounterTotal(total) {
   $("#counter-mobile-total").textContent = total;
 }
 
+async function quoteOrderPayment(inputs, cardMode, post) {
+  const quote = await post("/api/orders/quote", inputs);
+  if (!cardMode || inputs.payment_method !== "credit_card" || inputs.payment ||
+      inputs.charge_to_house_account || !(quote.before_credit_fee > 0)) return quote;
+  // Resolve the same pre-fee amount as Use full balance on every edit.
+  // Keep the input empty so changes to items, tax or delivery follow the total.
+  const payment = {method: "credit_card", amount: quote.before_credit_fee.toFixed(2)};
+  const full = await post("/api/orders/quote", {...inputs, payment});
+  if (full.before_credit_fee !== quote.before_credit_fee || full.payment_total !== full.grand_total)
+    throw new Error("The order total changed. Review the amount before paying.");
+  return {...full, defaultCardPayment: payment};
+}
+
 function taxPreview() {
   const el = $("#tax-preview");
   if (!el) return;
@@ -3450,7 +3467,8 @@ function taxPreview() {
     if (!el.isConnected || revision !== quoteRevision) return;
     const inputs = orderPriceInputs();
     try {
-      const q = await jpost("/api/orders/quote", inputs);
+      const cardMode = $("#p-method").dataset.cardMode;
+      const q = await quoteOrderPayment(inputs, cardMode, jpost);
       if (!el.isConnected || revision !== quoteRevision) return;
       if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
       orderQuote = q;
@@ -3468,7 +3486,10 @@ function taxPreview() {
       if (inputs.charge_to_house_account) {
         if (!houseChargeNeedsBuyer()) parts.push(`House account charge ${money(q.house_account_charge)}`);
       }
-      if (inputs.payment?.method === "credit_card") parts.push(`Collect on terminal ${money(q.payment_total)}`);
+      if (inputs.payment?.method === "credit_card" || q.defaultCardPayment) {
+        const action = cardMode === "sandbox" ? "Test card only" : cardMode ? "Pay by card" : "Collect on terminal";
+        parts.push(`${action} ${money(q.payment_total)}`);
+      }
       el.textContent = parts.join(" · ");
       $("#item-rows").querySelectorAll("[data-line-total]").forEach(cell => {
         cell.textContent = money(q.line_totals[cell.dataset.lineTotal]) || "—";
@@ -3532,6 +3553,7 @@ async function saveOrder(printReceipt, sandbox = false) {
     ...cashData,
     ...customerUpdate,
     ...orderPriceInputs(),
+    ...(orderQuote.defaultCardPayment ? {payment: orderQuote.defaultCardPayment} : {}),
     expected_total: orderQuote.grand_total,
     expected_payment_total: orderQuote.payment_total ?? 0,
     amount_paid: orderQuote.payment_total,
@@ -3585,9 +3607,15 @@ async function saveOrder(printReceipt, sandbox = false) {
   setOrderSaveDisabled(true);
   $("#use-full-balance").disabled = true;
   try {
-    if (!sandbox && body.payment?.method === 'credit_card' && window.POSCardPointeSandbox) {
-      const config=await jget('/api/settings/cardpointe/sandbox').catch(()=>null);
-      if (config?.ledger_enabled) sandbox=true;
+    const expectedMode = $("#p-method").dataset.cardMode;
+    if (!sandbox && body.payment?.method === "credit_card") {
+      const config = window.POSCardPointeSandbox
+        ? await jget("/api/settings/cardpointe/sandbox").catch(() => null) : null;
+      if (expectedMode === "sandbox" && !config?.ledger_enabled)
+        throw new Error("Sandbox checkout unavailable. Reload before paying.");
+      if (config?.ledger_enabled) sandbox = true;
+      if (expectedMode === "production" && (sandbox || !window.POSCardPointeProduction))
+        throw new Error("Card processing changed. Reload before paying.");
     }
     if (sandbox === 'stripe') {
       await POSStripeSandbox.checkout(body);
@@ -3609,6 +3637,7 @@ async function saveOrder(printReceipt, sandbox = false) {
       const payment=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
         preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit"});
       if(payment.cancelled){status.textContent="Card payment cancelled. No charge submitted.";return;}
+      if (expectedMode === "production" && payment.offline) throw new Error("Card processing changed. Reload before paying.");
       r=payment.offline||payment.external?await jpost("/api/orders",payment.external?{...body,external_card_confirmed:true}:body):payment.result;
     }else r=await jpost("/api/orders",body);
     if (!r.ok) throw new Error("Sign in again to save orders.");

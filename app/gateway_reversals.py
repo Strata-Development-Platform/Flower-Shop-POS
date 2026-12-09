@@ -130,3 +130,64 @@ def reconcile(db,gateway,attempt_id,actor,*,administrator=False):
     except GatewayUncertain:
         return reversal
     return write_outcome(db,reversal,"verified",ref) if ref else reversal
+
+
+def history(db, attempt_ids):
+    """Read the returns for rejected orders, tickets and account collections."""
+    if not attempt_ids:
+        return {}
+    marks = ",".join("?" for _ in attempt_ids)
+    rows = {}
+    for table in ("gateway_reversals", "gateway_refund_intents", "gateway_collection_refund_intents"):
+        cursor = db.execute(f"""SELECT attempt_id,id,kind,status,amount_cents,retrieval_ref
+                              FROM {table} WHERE attempt_id IN ({marks})""", tuple(attempt_ids))
+        for key, identifier, kind, status, cents, ref in cursor:
+            rows.setdefault(key, []).append(dict(id=identifier, kind=kind, status=status,
+                                                amount_cents=cents, retrieval_ref=ref))
+    return rows
+
+
+def recorded_return(returns, cents):
+    if not returns:
+        return None
+    if any(r["status"] not in ("verified", "posted") for r in returns):
+        return "review"
+    total = sum(r["amount_cents"] for r in returns)
+    if any(r["kind"] == "void" for r in returns):
+        return "voided" if len(returns) == 1 and total == cents else "review"
+    if total > cents or len({r["retrieval_ref"] for r in returns}) != len(returns):
+        return "review"
+    return "refunded" if total == cents else "partially_refunded"
+
+
+def inspect_payment(gateway, original, returns, *, environment):
+    """Compare processor evidence with recorded returns without changing the sale."""
+    sale = execution.inspect_attempt(gateway, original, environment=environment)
+    recorded = recorded_return(returns, original["amount_cents"])
+
+    def review(reason):
+        return {**sale, "observed_status": "review", "diagnostic": reason}
+
+    if not recorded:
+        if sale["observed_status"] == "voided":
+            return review("Gateway reports a void but no matching POS reversal was found.")
+        return sale
+    if sale["observed_status"] in ("review", "uncertain"):
+        return sale
+    if recorded == "voided":
+        if (sale["observed_status"] == "voided" and original["retrieval_ref"]
+                and returns[0]["retrieval_ref"] == original["retrieval_ref"]):
+            return sale
+        return review("Recorded void does not match the gateway inquiry.")
+    if recorded == "review" or sale["observed_status"] != "approved":
+        return review("Check the original sale and its reversal records.")
+    # A settled refund has its own reference and negative amount. The original
+    # approved sale alone cannot establish whether money was returned.
+    try:
+        for item in returns:
+            ref = item["retrieval_ref"]
+            if not ref or verify(gateway, original, item) != ref:
+                return review("A recorded refund could not be matched at the gateway.")
+    except GatewayUncertain:
+        return review("Refund inquiry unavailable. Check again before taking action.")
+    return {**sale, "observed_status": recorded}

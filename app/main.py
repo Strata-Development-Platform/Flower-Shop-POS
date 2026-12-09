@@ -2245,7 +2245,11 @@ async def cardpointe_sandbox_context(request: Request):
             WHERE a.environment='uat' AND a.provider='cardpointe'
             AND (?=1 OR a.actor=?) ORDER BY a.created_at DESC LIMIT 100""",
             (int(staff.CURRENT.get().admin),str(staff.CURRENT.get().id)))]
+        returns = gateway_reversals.history(db, [row["id"] for row in rows])
         for row in rows:
+            items = returns.get(row["id"], [])
+            if items:
+                row["recorded_return"] = gateway_reversals.recorded_return(items, row["amount_cents"])
             raw=row.pop('checkout_response',None)
             if raw:
                 try:
@@ -2273,12 +2277,13 @@ def sandbox_inspect(attempt_id, actor, *, administrator=False):
     try:
         with closing(get_db()) as db:
             row = gateway_attempts.get(db, attempt_id)
-        if (row["actor"] != actor and not administrator) or row["environment"] != "uat":
-            raise LookupError
+            if (row["actor"] != actor and not administrator) or row["environment"] != "uat":
+                raise LookupError
+            returns = gateway_reversals.history(db, [attempt_id]).get(attempt_id, [])
         credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, "uat")
         if not credentials or not credentials["site"].lower().endswith("-uat"):
             raise ValueError
-        observed = cardpointe_execution.inspect_attempt(cardpointe.CardPointe(**credentials), row, environment="uat")
+        observed = gateway_reversals.inspect_payment(cardpointe.CardPointe(**credentials), row, returns, environment="uat")
     except LookupError:
         return JSONResponse({"error": "Sandbox attempt not found."}, 404)
     except (ValueError, OSError):
@@ -5420,7 +5425,13 @@ async def payment_type_choices(request: Request):
     if denied := await guard(request):
         return denied
     with closing(get_db()) as db:
-        return payment_types.choices(db)
+        choices = payment_types.choices(db)
+    # Other screens can still record external payments. Scope this to Take Order.
+    if cardpointe_sandbox_ledger_enabled():
+        choices["order_card_mode"] = "sandbox"
+    elif cardpointe_production_enabled():
+        choices["order_card_mode"] = "production"
+    return choices
 
 
 def admin_payment_types(db):
