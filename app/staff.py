@@ -22,7 +22,7 @@ else:
 
 
 ROLE_PERMISSIONS = {
-    "manager": {"orders", "sell", "approvals", "dispatch", "production", "reports", "events", "standing", "branch_settings", "collect", "refund_collection"},
+    "manager": {"orders", "sell", "approvals", "dispatch", "production", "reports", "events", "standing", "branch_settings", "collect"},
     "sales": {"orders", "sell"},
     "designer": {"production"},
     "dispatcher": {"dispatch"},
@@ -31,7 +31,7 @@ ROLE_PERMISSIONS = {
     "timeclock_only": {"time_self"},
 }
 PAYROLL_PERMISSIONS = {"payroll_view", "payroll_prepare", "payroll_approve", "payroll_export", "payroll_reconcile"}
-EXTRA_PERMISSIONS = {"events", "account_history", "collect", "balance_review", "refund_collection", "write_off",
+EXTRA_PERMISSIONS = {"events", "account_history", "collect", "balance_review", "approve_refunds", "refund_collection", "write_off",
                      "time_self", "time_approve"} | PAYROLL_PERMISSIONS
 CURRENT = ContextVar("pos_staff", default=None)
 PASSWORDS = PasswordHasher()
@@ -181,7 +181,9 @@ class Staff:
             return True
         if self.company_role == "bookkeeper" and permission in {"reports", "account_history"}:
             return True
-        return permission in self.grants.get(self.location if location is None else location, set())
+        grants = self.grants.get(self.location if location is None else location, set())
+        # A legacy account-only grant must never authorize a card or ticket refund.
+        return permission in grants or (permission == "refund_collection" and "approve_refunds" in grants)
 
 
 def initial_password_hash(path, existing_hash):

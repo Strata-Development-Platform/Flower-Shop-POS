@@ -3336,6 +3336,32 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     return {"ok": True, "entity_id": eid, "increment_id": inc, "grand_total": grand, **cash}
 
 
+def refund_authorizer(con, operator, approved):
+    """Recheck the actual approver at the collecting store without inheriting cashier privileges."""
+    identity = approved["id"] if approved is not None else operator.id
+    current = con.execute("""SELECT id,username,name,password_hash,company_role,must_change_password
+                             FROM staff_accounts WHERE id=? AND active=1""", (identity,)).fetchone()
+    if (not current or current["must_change_password"] or
+            approved is not None and current["password_hash"] != approved["password_hash"]):
+        return None
+    granted = con.execute("""SELECT 1 FROM staff_locations WHERE staff_id=? AND location_id=?
+                             AND grant_name='approve_refunds'""", (identity, operator.location)).fetchone()
+    authorizer = replace(operator, id=identity, username=current["username"], name=current["name"],
+                         company_role=current["company_role"], grants={operator.location: {"approve_refunds"} if granted else set()})
+    return authorizer if order_refunds.can_approve(authorizer) else None
+
+
+def collection_limit_exceeded(con, user, collection_id, amount):
+    if user.admin:
+        return False
+    limit = read_settings(con, location=user.location).get("manager_refund_limit")
+    if not limit:
+        return False
+    refunded = con.execute("SELECT coalesce(sum(cents),0) FROM invoice_adjustments WHERE collection_id=?",
+                           (collection_id,)).fetchone()[0]
+    return refunded + amount > financials.cents(order_pricing.amount(limit, "Collection refund limit"))
+
+
 @app.post("/api/order/{eid}/refund")
 async def record_checkout_refund(eid: int, request: Request):
     if denied := await guard(request):
@@ -3346,17 +3372,19 @@ async def record_checkout_refund(eid: int, request: Request):
         return JSONResponse({"error": "Select the collecting location and an active register."}, 403)
     credentials = body.pop("admin", None)
     approved = None
-    if not operator.admin:
+    if not order_refunds.can_approve(operator) or credentials is not None:
         if not isinstance(credentials, dict):
-            return JSONResponse({"error": "An administrator must sign in to approve this refund."}, 403)
+            return JSONResponse({"error": "An authorized refund approver must sign in."}, 403)
         if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
             return JSONResponse({"error": "Too many sign-in attempts. Try again later."}, 429)
         approved = await run_in_threadpool(verify_staff_credentials, credentials.get("username"),
                                             credentials.get("password"))
         credentials.clear()
-        if not approved or approved["company_role"] not in {"owner", "admin"} or approved["must_change_password"]:
+        with closing(get_db()) as con:
+            valid = approved is not None and refund_authorizer(con, operator, approved) is not None
+        if not valid:
             await asyncio.sleep(1.5)
-            return JSONResponse({"error": "Enter valid administrator credentials."}, 401)
+            return JSONResponse({"error": "Enter credentials for a refund approver at this store."}, 401)
     if body.get("gateway_refund") is True:
         if request.url.scheme!="https" or request.headers.get("origin")!=str(request.base_url).rstrip("/"):
             return JSONResponse({"error":"Same-origin HTTPS request required."},403)
@@ -3381,14 +3409,9 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
                 if (not session or session.must_change_password or not session.allows("orders")
                         or (session.id,session.location,session.register)!=(operator.id,operator.location,operator.register)):
                     return JSONResponse({"error":"Your POS session changed. Open the order again."},409)
-                identity=approved["id"] if approved else operator.id
-                current=con.execute("""SELECT id,username,name,password_hash,company_role,must_change_password
-                    FROM staff_accounts WHERE id=? AND active=1""",(identity,)).fetchone()
-                if (not current or current["company_role"] not in ("owner","admin") or current["must_change_password"]
-                        or approved and current["password_hash"]!=approved["password_hash"]):
-                    return JSONResponse({"error":"Administrator approval expired."},403)
-                authorizer=replace(operator,id=current["id"],username=current["username"],name=current["name"],
-                    company_role=current["company_role"])
+                authorizer = refund_authorizer(con, session, approved)
+                if authorizer is None:
+                    return JSONResponse({"error": "Refund approval expired. Sign in again."}, 403)
                 order=con.execute("SELECT * FROM orders WHERE entity_id=?",(eid,)).fetchone()
                 if not order or (order["selling_location_id"] or 1)!=operator.location:
                     return JSONResponse({"error":"Open the order at its selling location."},403)
@@ -3412,6 +3435,8 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
                         gateway=production_gateway()
                     else:
                         return JSONResponse({'error':'Collection refund environment unavailable.'},403)
+                    if not prior and collection_limit_exceeded(con,authorizer,payment_id,amount):
+                        return JSONResponse({"error":"This refund exceeds the store limit. Ask an administrator."},403)
                     if not prior:
                         invoice=receivables.Receivables(con,financials.OrderLedger(con,entity_id=eid)).invoice(eid)
                         if not invoice or invoice["open_balance"] is None:
@@ -3477,14 +3502,9 @@ def save_order_refund(eid, operator, token, body, approved):
             return JSONResponse({"error": "Order not found."}, 404)
         if (order["selling_location_id"] or 1) != operator.location:
             return JSONResponse({"error": "Switch to the order’s selling location."}, 403)
-        identity = approved["id"] if approved else operator.id
-        current = con.execute("""SELECT id,username,name,password_hash,company_role,must_change_password
-                                 FROM staff_accounts WHERE id=? AND active=1""", (identity,)).fetchone()
-        if (not current or current["company_role"] not in {"owner", "admin"} or current["must_change_password"]
-                or approved and current["password_hash"] != approved["password_hash"]):
-            return JSONResponse({"error": "Administrator approval expired. Sign in again."}, 403)
-        authorizer = replace(operator, id=current["id"], username=current["username"], name=current["name"],
-                             company_role=current["company_role"])
+        authorizer = refund_authorizer(con, session, approved)
+        if authorizer is None:
+            return JSONResponse({"error": "Refund approval expired. Sign in again."}, 403)
         actor = f"staff:{authorizer.id}:{authorizer.username}"
         key, amount = body.get("request_key"), body.get("cents")
         table = "invoice_adjustments" if kind == "collection" else "checkout_refunds"
@@ -3496,6 +3516,8 @@ def save_order_refund(eid, operator, token, body, approved):
             return JSONResponse({"error": "Refunds require an active posted order."}, 409)
         try:
             if kind == "collection":
+                if not retry and type(amount) is int and type(body.get("payment_id")) is int and collection_limit_exceeded(con,authorizer,body["payment_id"],amount):
+                    return JSONResponse({"error":"This refund exceeds the store limit. Ask an administrator."},403)
                 if not retry:
                     invoice = receivables.Receivables(con, financials.OrderLedger(con, entity_id=eid)).invoice(eid)
                     if not invoice or invoice["open_balance"] is None:

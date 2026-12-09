@@ -364,3 +364,28 @@ test('full account void requires review and retries the same reference after a l
   assert.equal(requests[1].body.request_key,requests[2].body.request_key);
   assert.equal(requests[1].body.expected,10320);
 });
+
+test('refund dialog requests an approver unless the current user has store refund authority', () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync('app/static/app.js', 'utf8');
+  const start = source.indexOf('function issueOrderRefund(');
+  const end = source.indexOf('\nasync function openOrder(', start);
+  assert.ok(start >= 0 && end > start);
+  for (const [activeStaff, needsApproval] of [
+    [{admin:true}, false],
+    [{admin:false, permissions:['approve_refunds']}, false],
+    [{admin:false, permissions:['approvals','refund_collection']}, true],
+    [{admin:false, permissions:[]}, true],
+  ]) {
+    let markup;
+    const dialog = {setAttribute(){}, addEventListener(){}, showModal(){},
+      set innerHTML(html){markup=html;},
+      querySelector(selector){return selector==='form' ? null : {};}};
+    const context = {activeStaff, esc:String, money:String,
+      document:{createElement:()=>dialog, body:{append(){}}}};
+    vm.runInNewContext(source.slice(start,end),context);
+    context.issueOrderRefund({increment_id:'test',checkout_refundable:[{label:'Cash',remaining_cents:1000}]},()=>{});
+    assert.equal(markup.includes('name="admin_password"'),needsApproval);
+    assert.equal(markup.includes('name="admin_username"'),needsApproval);
+  }
+});

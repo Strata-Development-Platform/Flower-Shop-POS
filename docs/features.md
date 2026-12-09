@@ -108,7 +108,9 @@ Administrators can open **Settings → Payment repairs** to preview and apply a 
 
 ### Refunds and adjustments
 
-Open the order and choose **Issue refund**. Select a checkout payment or house-account collection, review the amount including any fees and tax, and return the funds through the original tender. Enter a reason and record the refund. When a staff member opens this action, an owner or administrator signs in to approve that refund. Staff continue using their own POS session. Write-offs and adjustments in Accounting have their own permissions.
+Open the order and choose **Issue refund**. Select a checkout payment or house-account collection, review the amount including any fees and tax, and return the funds through the original tender. Enter a reason and record the refund. Owners and administrators can approve refunds at every store. To delegate, open **Administration → Staff & locations**, select the employee, check **Approve and issue refunds (including cards)** under the appropriate store and save. Repeat for each store where needed. Refresh the POS after changing access.
+
+An authorized employee with order access can issue refunds directly. On another employee’s ticket, the approver can sign in for that refund without changing the cashier’s session. The POS checks the collecting store and records who approved the refund. The separate **Record house-account refunds only** permission covers recording returned account payments in Branch Collections. Existing individual grants keep that limited scope. Managers need an explicit grant. The location’s non-admin collection refund limit applies across both paths. Order removal and full multi-invoice card voids still require administrator approval. Write-offs have separate permissions.
 
 An administrator can remove an eligible order after all of its recorded payments are refunded. Branch closeout and payment-type reports keep positive and negative tender on the dates they were posted. Archived payments that lack reliable links or supporting records need accounting review before changes. A credit memo or email-receipt follow-up note is an internal record. It does not issue a refund or send email by itself.
 
@@ -165,7 +167,7 @@ Thermal receipts support 58 mm or 80 mm ESC/POS, network or configured CUPS dest
 | Access | Typical work |
 | --- | --- |
 | Owner and administrators | Shop configuration, staff grants, locations, registers, payment types, print profiles and protected administration |
-| Manager | Order approvals and corrections, local settings, dispatch and production, reports, account collection and authorized refunds |
+| Manager | Order approvals and corrections, local settings, dispatch and production, reports and account collection |
 | Sales | Order intake, customer lookup and allowed order work |
 | Designer, dispatcher, driver | Production, assignment and route management, or assigned delivery outcomes respectively |
 | Bookkeeper | Company reporting and account history. Posting actions depend on separate grants. |
