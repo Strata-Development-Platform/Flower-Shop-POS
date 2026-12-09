@@ -40,9 +40,10 @@ function node(tag, text, cls) {
   return element;
 }
 
-function mapLink(address) {
+function mapLink(address, origin) {
   const link = node("a", "Directions", "link secondary");
   link.href = "https://www.google.com/maps/dir/?api=1&destination=" + encodeURIComponent(address.replace(/\n/g, ", "));
+  if (origin) link.href += "&origin=" + encodeURIComponent(origin);
   link.target = "_blank";
   link.rel = "noopener noreferrer";
   return link;
@@ -63,7 +64,7 @@ function routeButton(label, route, action, id) {
     if (action === "start" && !confirm("Are all listed orders loaded? Starting marks them Out for Delivery.")) return;
     button.disabled = true;
     try {
-      if (action === "map") return await openRouteMap(() => api("routes", body), route.name);
+      if (action === "map") return await openRouteMap(() => api("routes", body), route.location+" · "+route.name);
       await api("routes", body);
       message({claim:"Route reserved. Check the load before starting.", start:"Route started.",
         release:"Route released.", attempt:"Returned to dispatch.", ack:"Dispatch notified."}[action]);
@@ -140,7 +141,7 @@ function stopCard(stop) {
   if (delivered && stop.note) card.append(node("p", stop.note, "instructions"));
   if (delivered && stop.actual_miles != null) card.append(node("p", `${stop.actual_miles} mi reported`));
   const actions = node("div", "", "toolbar");
-  if (stop.address) actions.append(mapLink(stop.address));
+  if (stop.address) actions.append(mapLink(stop.address, stop.started || stop.out_for_delivery || delivered ? null : stop.directions_origin));
   if (delivered) {
     const source = stop.paper_id ? "paper/" + stop.paper_id : "order/" + stop.entity_id;
     for (const kind of ["photo", "signature"]) {
