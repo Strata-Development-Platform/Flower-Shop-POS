@@ -219,6 +219,10 @@ def install(pos):
             if active and not (validated or company):
                 raise ValueError("Assign a location role or a company role.")
             password = body.get("password") or None
+            # Older clients always issued temporary passwords.
+            require_change = body.get("must_change_password", True)
+            if type(require_change) is not bool:
+                raise ValueError("Choose whether to require a password change at next sign-in.")
             if not target and password is None:
                 raise ValueError("Enter an initial password.")
             username, name = staff.validate_identity(body.get("username"), body.get("name"), password)
@@ -251,14 +255,18 @@ def install(pos):
                 if target:
                     con.execute("""UPDATE staff_accounts SET username=?,name=?,email=?,active=?,company_role=?,
                         password_hash=coalesce(?,password_hash),
-                        must_change_password=CASE WHEN ? IS NOT NULL THEN 1 ELSE must_change_password END
-                        WHERE id=?""", (username, name, email, active, company, encoded, encoded, target))
+                        must_change_password=coalesce(?,must_change_password)
+                        WHERE id=?""", (username, name, email, active, company, encoded,
+                                        require_change if encoded else None, target))
                     if encoded or not active:
                         con.execute("DELETE FROM staff_sessions WHERE staff_id=?", (target,))
                 else:
                     target = con.execute("""INSERT INTO staff_accounts(username,name,email,active,company_role,password_hash,must_change_password)
-                                         VALUES(?,?,?,?,?,?,1)""",
-                                         (username, name, email, active, company, encoded)).lastrowid
+                                         VALUES(?,?,?,?,?,?,?)""",
+                                         (username, name, email, active, company, encoded, require_change)).lastrowid
+                if encoded:
+                    audit(con, "staff_accounts", target, "must_change_password",
+                          existing["must_change_password"] if existing else None, int(require_change))
                 if email != (existing["email"] if existing else None):
                     audit(con, "staff_accounts", target, "login_email_changed", None, True)
                 con.execute("DELETE FROM staff_locations WHERE staff_id=?", (target,))

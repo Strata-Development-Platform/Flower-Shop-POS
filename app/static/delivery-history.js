@@ -26,7 +26,7 @@ function historyProofLinks(row) {
 async function renderDeliveryHistory(restore = {}) {
   const admin = activeStaff.admin;
   $("#view").innerHTML = `
-    ${pageHeading("Delivery Log", "", admin ? '<button type="button" id="history-create">Log paper-ticket delivery</button>' :
+    ${pageHeading("Delivery History", "", admin ? '<button type="button" id="history-create">Log paper-ticket delivery</button>' :
       permissions("drive") ? '<a class="btn primary" href="/delivery-log">Open driver screen</a>' : "")}
     <section class="panel">
       <p class="sub">Combined delivery log for all drivers and shop locations. Open a delivery report for the collected details, delivery location, photo, signature, and linked ticket.</p>

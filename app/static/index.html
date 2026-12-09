@@ -35,9 +35,9 @@
         </div>
         <div class="nav-group">
           <span>Deliveries</span>
-          <button class="tab" data-tab="deliveries"><span aria-hidden="true">➝</span> Deliveries</button>
-          <button class="tab" data-tab="delivery-history">Delivery Log</button>
-          <a class="tab nav-child" id="driver-delivery-log" href="/delivery-log" hidden>Shared Delivery Log</a>
+          <button class="tab" data-tab="deliveries"><span aria-hidden="true">➝</span> Master Delivery List</button>
+          <button class="tab" data-tab="delivery-history">Delivery History</button>
+          <a class="tab nav-child" id="driver-delivery-log" href="/delivery-log" hidden>Driver App</a>
           <button class="tab" data-tab="driver-stops">My delivery stops</button>
         </div>
         <div class="nav-group">
@@ -133,6 +133,7 @@
           <button type="button" id="fsn-acknowledge" class="secondary">Acknowledge</button>
           <button type="button" id="fsn-enable-sound" class="secondary">Enable alert sound</button></div>
       </section>
+      <section id="standing-alerts" aria-label="Standing order reminders" aria-live="polite" hidden></section>
       <nav id="workspace-tabs" class="workspace-tabs" aria-label="Workspace sections" hidden></nav>
       <main id="view" tabindex="-1"></main>
       <!-- site-credits -->
@@ -156,6 +157,7 @@
   <script src="/static/delivery-proof.js"></script>
   <script src="/static/dispatch.js"></script>
   <script src="/static/delivery-history.js"></script>
+  <script src="/static/standing.js"></script>
   <script src="/static/timeclock.js"></script>
   <script src="/static/payroll.js"></script>
   <script src="/static/terminal-print.js"></script>

@@ -16,7 +16,8 @@ RATE_LABELS = {"hour": "per hour", "period": "per pay period", "annual": "per ye
 
 
 def timecards(db, worker, start, end, schedule=None):
-    return tc.rows(db, """SELECT c.*,l.name AS location_name FROM time_cards c JOIN locations l ON l.id=c.location
+    return tc.rows(db, """SELECT c.*, c.id IN (SELECT card FROM time_history WHERE action='corrected' AND card IS NOT NULL) AS corrected,
+        l.name AS location_name FROM time_cards c JOIN locations l ON l.id=c.location
         WHERE c.worker=? AND c.started<? AND (c.ended IS NULL OR c.ended>?) AND (? IS NULL OR c.schedule=?)
         ORDER BY c.started,c.id""", (worker, end, start, schedule, schedule))
 
@@ -99,8 +100,8 @@ def print_sheet(data, period_cards=None):
     start, end = ((period["start_day"], period["end_day"]) if period_cards is not None
                   else (weekly["start_day"], weekly["end_day"]))
     cards = data["cards"] if period_cards is None else period_cards
-    rows = "".join("<tr>" + "".join(f"<td>{escape(str(value))}</td>" for value in (
-        card["location_name"], fmt(card["visible_start"], card["display_zone"]), fmt(card["visible_end"], card["display_zone"]),
+    rows = "".join(('<tr class="sheet-corrected">' if card.get("corrected") else "<tr>") + "".join(f"<td>{escape(str(value))}</td>" for value in (
+        card["location_name"] + (" · Corrected" if card.get("corrected") else ""), fmt(card["visible_start"], card["display_zone"]), fmt(card["visible_end"], card["display_zone"]),
         hours(card["worked"]), hours(card["paid_break"]), hours(card["unpaid_break"]), hours(card["paid"]),
     )) + "</tr>" for card in cards) or '<tr><td colspan="7">No shifts recorded for this range.</td></tr>'
     rates = ", ".join(f'{rate["currency"]} {rate["amount"]} {RATE_LABELS[rate["unit"]]}'
@@ -126,6 +127,6 @@ def print_sheet(data, period_cards=None):
     <dt>Pay rate</dt><dd>{escape(rates)}</dd><dt>Estimated gross earnings for the pay period</dt>
     <dd>{escape(earnings)}</dd></dl>
     {data.get('comparison_html', '') if period_cards is None else ''}
-    {data.get('weekly_grid', '') if period_cards is None else ''}
+    {timeclock_grid.printable_grid(data.get('weekly_grid', '')) if period_cards is None else ''}
     <table><thead><tr><th>Location</th><th>Start</th><th>End</th><th>Worked</th><th>Paid break</th>
     <th>Unpaid break</th><th>Paid hours</th></tr></thead><tbody>{rows}</tbody></table></main></html>"""

@@ -14,7 +14,7 @@ const WORKSPACES = {
   settings: ["garden", "Settings", "Settings"],
   "wire-services": ["garden", "Settings", "Wire Service settings"],
   new: ["counter", "Counter", "Take Order"],
-  deliveries: ["dispatch", "Deliveries", "Delivery board"],
+  deliveries: ["dispatch", "Deliveries", "Master Delivery List"],
   pipeline: ["events", "Events", "Pipeline"],
   proposals: ["events", "Events", "Proposals"],
   "event-galleries": ["events", "Events", "Galleries"],
@@ -32,7 +32,7 @@ const WORKSPACES = {
   "ledger-gifts": ["ledger", "Accounting", "Gift cards"],
   billing: ["ledger", "Accounting", "Vendor invoices"],
   search: ["garden", "Shop", "Search results"],
-  "delivery-history": ["dispatch", "Deliveries", "Delivery Log"],
+  "delivery-history": ["dispatch", "Deliveries", "Delivery History"],
   "delivery-log-admin": ["dispatch", "Administration", "Driver access & locations"],
   "staff-admin": ["people", "Employees", "Identity & access"],
   "branch-settings": ["garden", "Settings", "Location settings"],
@@ -47,7 +47,7 @@ const WORKSPACES = {
 };
 const WORKSPACE_MENUS = {
   people: [["staff-admin","Employees & locations"],["timeclock-dashboard","Time review"],["payroll","Payroll"]],
-  dispatch: [["deliveries","Board"],["production","Production"],["delivery-history","History"],["driver-stops","My stops"],["delivery-log-admin","Driver access"]],
+  dispatch: [["deliveries","Master list"],["production","Production"],["delivery-history","History"],["driver-stops","My stops"],["delivery-log-admin","Driver access"]],
   house: [["ledger-receivables","House accounts due"],["collections","House accounts due"],["ledger-house","Activity"],["ledger-house-invoices","Invoices"],["ledger-aging","Aging"],["late-fees","Late fees"],["ledger-review","Review"]],
   wire: [["fsn-orders", "Inbox"], ["fsn-florists", "Find florists"], ["fsn-history", "Order history"]],
   counter: [["new", "Take Order"], ["orders", "Orders"], ["customers", "Customers"]],
@@ -218,10 +218,13 @@ function dateTimeLabel(value, utc = false, location) {
 }
 
 function fulfillmentMode(order) {
-  const type = order.order_type || "";
-  if (/pickup|pick\s+up/i.test(type) || /^PU(?:-|$)/i.test(order.channel_suffix || "")) return "Pickup";
+  const type = String(order.order_type || "").trim();
+  const suffix = String(order.channel_suffix || "").trim().replace(/-HA$/i, "");
+  if (/^PU(?:-|$)/i.test(suffix) || /\bpick[\s-]*up\b/i.test(type)) return "Pickup";
+  if (/^wire out$/i.test(suffix) || /\bwire out$/i.test(type)) return "Wire Out";
+  if (/^taken$/i.test(suffix) || /\btaken$/i.test(type)) return "Taken";
   if (/delivery|standing order/i.test(type)) return "Delivery";
-  return type || "Unspecified";
+  return type || "Method not recorded";
 }
 
 function statusTone(status) {
@@ -347,10 +350,11 @@ async function renderToday(initial = "orders", returnTo = null) {
       }
       list.innerHTML = rows.length ? `<div class="table-scroll" tabindex="0" role="region" aria-labelledby="today-queue-title"><table class="grid">
         <thead><tr><th scope="col">Order</th><th scope="col">Recipient / pickup name</th>
-          <th scope="col">Fulfillment</th><th scope="col">Time</th><th scope="col">Status</th></tr></thead>
+          <th scope="col">Method</th><th scope="col">Fulfillment date / time</th><th scope="col">Status</th></tr></thead>
         <tbody>${rows.map(row => `<tr><td>${actionButton(esc(row.increment_id), `data-today-order="${esc(row.entity_id)}"`, "text-button")}</td>
           <td>${esc(fulfillmentMode(row) === "Delivery" ? row.recipient_name || row.shipping_name || "—" : row.customer_name || "—")}</td>
-          <td>${esc(fulfillmentMode(row))}</td><td class="today-time">${esc(fulfillmentTimeLabel(row.scheduledTime))}</td>
+          <td>${esc(fulfillmentMode(row))}</td><td class="today-time">${esc(dateLabel(row.delivery_date, "short", "Date not recorded"))}
+            <div class="sub">${esc(fulfillmentTimeLabel(row.scheduledTime))}</div></td>
           <td>${statusBadge(row.detail_status)} ${ticketPrintBadge(row)}</td></tr>`).join("")}</tbody></table></div>`
         : '<p class="empty-state">No orders in this group today.</p>';
       for (const button of list.querySelectorAll("[data-today-order]")) {

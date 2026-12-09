@@ -41,6 +41,11 @@ def ensure_standing_orders(cur):
     if not any(row[1] == "anchor_day" for row in cur.execute("PRAGMA table_info(standing_orders)")):
         cur.execute("ALTER TABLE standing_orders ADD COLUMN anchor_day INTEGER CHECK(anchor_day BETWEEN 1 AND 31)")
 
+    columns = {row[1] for row in cur.execute("PRAGMA table_info(standing_orders)")}
+    for field in ("schedule_config", "schedule_activity"):
+        if field not in columns:
+            cur.execute(f"ALTER TABLE standing_orders ADD COLUMN {field} TEXT")
+
 
 def proposal_payments_table(con):
     con.execute("""CREATE TABLE IF NOT EXISTS proposal_payments (

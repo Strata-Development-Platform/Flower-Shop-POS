@@ -231,8 +231,8 @@ def validate_identity(username, name, password=None):
         raise ValueError("Use a username of 2–100 letters, numbers or ._@+- characters.")
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
         raise ValueError("Enter a staff name of up to 100 characters.")
-    if password is not None and (not isinstance(password, str) or not 12 <= len(password) <= 256):
-        raise ValueError("Use a password of 12–256 characters.")
+    if password is not None and (not isinstance(password, str) or not 6 <= len(password) <= 256):
+        raise ValueError("Use a password of 6–256 characters.")
     return username.lower(), name.strip()
 
 

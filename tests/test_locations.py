@@ -14,6 +14,117 @@ from fastapi.testclient import TestClient
 
 
 class LocationTest(unittest.TestCase):
+    def test_standing_two_terminals_process_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from app import standing
+        manager, _, _ = self.add_staff("second-terminal", [(1, "manager")])
+        url = "/api/standing-orders"
+        with patch.object(standing, "today", return_value=date(2027, 1, 12)):
+            sid = self.post(self.owner, url, dict(customer_name="Sender", description="Roses",
+                            price=35, next_date="2027-01-12", frequency="weekday"))["id"]
+            target = f"{url}/{sid}"
+            old = self.get(self.owner, url)["rows"][0]
+            self.post(manager, target, dict(notes="Use pink roses"))
+            self.post(self.owner, target+"/generate", dict(next_date=old["next_date"], revision=old["revision"]), 409)
+            barrier = Barrier(2)
+            def process(client):
+                barrier.wait(timeout=10)
+                return client.post(target+"/generate", json={"next_date": old["next_date"]}).status_code
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                self.assertEqual(sorted(pool.map(process, [self.owner, manager])), [200, 409])
+            saved = self.get(manager, url)["rows"][0]
+            self.assertEqual(saved["next_date"], "2027-02-09")
+            self.assertEqual(len(saved["activity"]), 1)
+            with self.main.get_db() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM orders WHERE is_draft=1").fetchone()[0], 1)
+
+    def test_standing_calendar_rules(self):
+        from app import standing as so
+        advance = so.advance
+        self.assertEqual(advance(date(2027,1,12), "weekday", 12), date(2027,2,9))
+        self.assertEqual(advance(date(2027,1,29), "last", 29), date(2027,2,26))
+        self.assertEqual(advance(date(2028,2,29), "yearly", 29), date(2029,2,28))
+        self.assertEqual(advance(date(2027,2,28), "monthly", 31), date(2027,3,31))
+        self.assertEqual(advance(date(2027,1,11), "weekly", 11, 2, [0,4]), date(2027,1,15))
+        self.assertEqual(advance(date(2027,1,15), "weekly", 11, 2, [0,4]), date(2027,1,25))
+        with self.assertRaises(ValueError):
+            so.clean(dict(customer_name="Test",description="Flowers",frequency="weekday",next_date="2027-01-29"))
+        old = dict(frequency="monthly", description="Second Tuesday of each month.", next_date="2027-01-12")
+        self.assertEqual(so.unpack(old)["frequency"], "weekday")
+        self.assertEqual(so.unpack(dict(old,next_date="2027-01-13"))["frequency"], "monthly")
+
+    def test_standing_reminders_and_final_draft(self):
+        from app import standing
+        url = "/api/standing-orders"
+        owner = self.owner
+        manager, _, _ = self.add_staff("clockless", [(1,"manager")])
+        payload = dict(customer_name="Sender", recipient_name="Recipient", shipping_address="12 Main St",
+                       recipient_phone="8045550145",card_message="Thank you",delivery_instructions="Side door",
+                       items=[dict(name="Roses",qty=2,price="15"),dict(name="Vase",price="5")],
+                       frequency="weekday",next_date="2027-01-12",end_date="2027-01-12",delivery_charge="4")
+        sid = self.post(owner,url,payload)["id"]
+        target = f"{url}/{sid}"
+        alerts = lambda client:self.get(client,url+"/due")["alerts"]
+        ack = dict(action="acknowledge",date="2027-01-12",phase="tomorrow")
+        with patch.object(standing,"today",return_value=date(2027,1,10)) as clock:
+            self.assertEqual(alerts(owner),[])
+            clock.return_value += timedelta(days=1)
+            self.assertEqual(alerts(owner)[0]["phase"],"tomorrow")
+            self.post(manager,target,ack)
+            self.assertEqual(alerts(owner),[])
+            self.assertEqual(self.get(owner,url)["rows"][0]["next_date"],ack["date"])
+            process = dict(next_date=ack["date"])
+            process["details"] = dict(card_message="This ticket only",payment={"amount":99},
+                                      charge_to_house_account=True,next_date="2030-01-01")
+            result = self.post(owner,target+"/generate",process)
+            self.post(manager,target+"/generate",process,409)
+            self.assertEqual(result["next_date"],"2027-02-09")
+            eid = result["order"]["entity_id"]
+            ticket = self.get(owner,f"/api/order/{eid}")
+            self.assertEqual(ticket["is_draft"],1)
+            self.assertEqual(ticket["shipping_name"],"Recipient")
+            self.assertEqual(ticket["card_message"],"This ticket only")
+            self.assertEqual(self.get(owner,url)["rows"][0]["card_message"],"Thank you")
+            self.assertEqual(ticket["delivery_instructions"],"Side door")
+            self.assertEqual(len(ticket["items"]),2)
+            self.assertEqual(ticket["payments"],[])
+            self.assertEqual(alerts(manager),[])
+            clock.return_value += timedelta(days=1)
+            self.assertEqual(alerts(manager)[0]["order"],eid)
+            self.assertEqual(alerts(owner)[0]["phase"],"today")
+            self.post(owner,target,ack,409)
+            self.post(owner,target,dict(ack,phase="today"))
+            self.assertEqual(alerts(manager),[])
+            self.assertEqual(self.get(owner,url)["rows"][0]["display_status"],"ended")
+            self.post(owner,target+"/generate",dict(next_date=result["next_date"]),409)
+            clock.return_value += timedelta(days=1)
+            self.assertEqual(self.get(owner,url)["upcoming"],[])
+
+    def test_standing_retention_skip_pickup_and_location_scope(self):
+        from app import standing
+        url = "/api/standing-orders"
+        owner = self.owner
+        self.post(owner,"/api/order/1/note",dict(text="Standing order ended 2026-01-01. Historical bouquet"))
+        self.post(owner,"/api/order/1/note",dict(text="Private ordinary note"))
+        with patch.object(standing,"today",return_value=date(2027,1,1)):
+            sid = self.post(owner,url,dict(customer_name="Sender",description="Vase",price=15,
+                frequency="weekly",next_date="2027-01-01",fulfillment="pickup",pickup_time="11:30"))["id"]
+            target = f"{url}/{sid}"
+            self.assertEqual(len(self.get(owner,url)["references"]),1)
+            self.post(owner,target+"/generate",dict(next_date="2027-01-01",skip=True))
+            self.assertFalse(self.get(owner,url)["alerts"])
+            result=self.post(owner,target+"/generate",dict(next_date="2027-01-08"))
+            ticket=self.get(owner,"/api/order/"+str(result["order"]["entity_id"]))
+            self.assertEqual(ticket["pickup_time"],"11:30")
+            self.post(owner,target,dict(status="ended"))
+            self.assertEqual(self.get(owner,url)["rows"][0]["display_status"],"ended")
+            self.assertFalse(self.get(owner,url)["upcoming"])
+            self.post(owner,"/api/staff/location",{"location_id":self.branch})
+            self.assertEqual(self.get(owner,url)["references"],[])
+            self.assertEqual(self.get(owner,url)["rows"],[])
+            self.post(owner,target,dict(status="active"),403)
+
     def test_payment_provider_settings_view_is_validated_and_persisted(self):
         rows=self.get(self.owner, '/api/settings')
         self.assertEqual(next(row['value'] for row in rows if row['key']=='payment_settings_provider'), 'cardpointe')
@@ -325,6 +436,9 @@ class LocationTest(unittest.TestCase):
         with patch.object(timeclock_api, "time", return_value=1794652200) as clock:
             auth = self.post(cashier, base + "verify", verification)
             self.assertEqual(auth["actions"], ["in"])
+            self.assertIn("clock-worker", auth["weekly_grid"])
+            self.assertNotIn("clock-cashier", auth["weekly_grid"])
+            self.assertNotIn("data-time-edit", auth["weekly_grid"])
             request = {"nonce": auth["nonce"], "request_key": "one", "action": "in"}
             self.post(owner, base + "punch", request, 403)
             saved = self.post(cashier, base + "punch", request)
@@ -385,6 +499,14 @@ class LocationTest(unittest.TestCase):
         p = self.post(owner, base + "period", {
             "schedule": schedule, "start_day": "2026-01-01", "end_day": "2026-01-10",
         })["id"]
+        self.post(owner, base + "period", {
+            "schedule": schedule, "start_day": "2026-01-11", "end_day": "2026-01-20",
+        })
+        grid = self.get(owner, base + "weekly?week=2026-01-07")["weekly_grid"]
+        self.assertIn("Period ends 2026-01-10", grid)
+        self.assertIn("Through 2026-01-20", grid)
+        self.assertIn("2:00 (2.00 h)", grid)
+        self.assertIn("salary-worker", grid)
         self.post(owner, base + "close", {"id": p}, 409)
         self.assertEqual(len(self.post(owner, base + "approve", {"cards": [{"id": cid, "revision": 1} for cid in ids]})["approved"]), 3)
         change = {"card": ids[0], "revision": 1, "started": "2026-01-03T23:00:00-05:00",
@@ -471,6 +593,23 @@ class LocationTest(unittest.TestCase):
             punch("out", auth())
             current = self.get(worker, base + "mine")
             self.assertEqual(current["week"]["paid"], 6000)
+            for grid in (current["weekly_grid"], auth()["weekly_grid"]):
+                self.assertIn("Mon Nov 09", grid)
+                self.assertIn("Sun Nov 15", grid)
+                self.assertIn("1:40 (1.67 h)", grid)
+                self.assertIn("5:40 (5.67 h)", grid)
+                self.assertIn("Period ends 2026-11-15", grid)
+                self.assertNotIn("sheet-shift sheet-corrected", grid)
+                self.assertNotIn("113.33", grid)
+            report = self.get(admin, base + "weekly?week=2026-11-05")
+            self.assertIn('data-time-edit="' + str(historical) + '"', report["weekly_grid"])
+            self.assertIn("sheet-shift sheet-corrected", report["weekly_grid"])
+            printed = admin.get(base + "weekly-print?week=2026-11-05")
+            self.assertEqual(printed.status_code, 200)
+            self.assertIn("sheet-shift sheet-corrected", printed.text)
+            self.assertIn("<details open>", printed.text)
+            self.assertNotIn("data-time-edit", current["weekly_grid"])
+            self.assertIn("sheet-shift sheet-corrected", self.get(worker, base + "mine?week=2026-11-05")["weekly_grid"])
             self.assertEqual(current["week"]["worked"], 5400)
             self.assertEqual(current["pay_period"]["paid"], 20400)
             self.assertEqual(current["pay_period"]["earnings"], "113.33")
@@ -1551,6 +1690,39 @@ class LocationTest(unittest.TestCase):
             self.assertNotIn("build_revision", {row["key"] for row in self.get(sales, route)})
             self.assertNotIn("build_revision", {row["key"] for row in self.get(self.owner, route + "?view=location")})
         self.assertEqual(self.client().get(route).status_code, 303)
+
+    def test_admin_can_issue_permanent_six_character_staff_password(self):
+        admin, _, _ = self.add_staff("manager", [], "admin")
+        path = "/api/admin/staff"
+        profile = dict(username="counter", name="Counter", must_change_password=False,
+                       grants=[dict(location_id=1, grant_name="sales")])
+        for invalid in ("12345", "x" * 257):
+            self.post(admin, path, dict(profile, password=invalid), 400)
+        self.post(admin, path, dict(profile, password="123456", must_change_password="false"), 400)
+        uid = self.post(admin, path, dict(profile, password="123456"))["id"]
+        client = self.client()
+        response = client.post("/login", data=dict(username="counter", password="123456"))
+        self.assertEqual(response.headers["location"], "/")
+        self.get(client, "/api/orders")
+        self.post(client, "/api/staff/password", dict(current_password="123456", password="short"), 400)
+        self.post(client, "/api/staff/password", dict(current_password="123456", password="abcdef"))
+        self.post(admin, path, dict(profile, id=uid, password="654321"))
+        self.assertEqual(client.get("/").headers["location"], "/login")
+        self.assertEqual(client.post("/login", data=dict(username="counter", password="654321")).headers["location"], "/")
+        self.get(client, "/api/orders")
+
+    def test_optional_temporary_password_survives_unrelated_staff_edits(self):
+        path = "/api/admin/staff"
+        profile = dict(username="newhire", name="New Hire", grants=[dict(location_id=1, grant_name="sales")])
+        uid = self.post(self.owner, path, dict(profile, password="abcdef", must_change_password=True))["id"]
+        self.post(self.owner, path, dict(profile, id=uid, password="", must_change_password=False))
+        client = self.client()
+        self.sign_in_temporary(client, "newhire", "abcdef")
+        self.get(client, "/api/orders", 403)
+        self.assertIn('minlength="6"', client.get("/password/change").text)
+        self.change_temporary_password(client, "abcdef", "abcdeZ")
+        self.post(self.owner, path, dict(profile, id=uid, password="", must_change_password=True))
+        self.get(client, "/api/orders")
 
     def test_staff_password_reset_requires_rotation(self):
         sales, uid, profile = self.add_staff("resetcase", [(self.branch, "sales")])

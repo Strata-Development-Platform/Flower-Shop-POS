@@ -71,10 +71,15 @@ function bindTimeclockTerminal() {
           ${auth.jobs.length ? `<label>Job or project <select data-time-job>${timeOption("", "No job selected")}
             ${timeOptions(auth.jobs, "", "name")}</select></label>` : ""}
           ${auth.relationship === "contractor" ? '<label>Invoice reference <input maxlength="120" data-time-invoice></label>' : ""}</div>` : ""}
-        <div class="bar">${auth.actions.map(action => `<button type="button" data-time-action="${action}">${timeActions[action]}</button>`).join("")}</div>`;
+        <div class="bar">${auth.actions.map(action => `<button type="button" data-time-action="${action}">${timeActions[action]}</button>`).join("")}</div>
+        <section data-terminal-sheet><h3>My hours this week</h3>${auth.weekly_grid}</section>`;
       if (!auth.actions.length) feedback.textContent = "This worker has an open shift at another location. Open My Timeclock to review it.";
       timer = setTimeout(() => {
-        if (!submitting && dialog.open) {
+        if (submitting) {
+          pane.querySelector("[data-terminal-sheet]")?.remove();
+          return;
+        }
+        if (dialog.open) {
           reset(true);
           feedback.textContent = "Verification expired. Enter your credentials again.";
         }
@@ -101,7 +106,7 @@ function bindTimeclockTerminal() {
           if (state.tab === "timeclock-mine") renderMyTimeclock().catch(error => toast(error.message, false));
         } catch (error) {
           feedback.textContent = error instanceof TypeError ? "No confirmation received. Retry the same action to check whether the punch was saved." : error.message;
-          if (/verify|authorization expired/i.test(error.message)) {
+          if (!pane.querySelector("[data-terminal-sheet]") || /verify|authorization expired/i.test(error.message)) {
             const message = feedback.textContent;
             reset(true);
             feedback.textContent = message;
@@ -127,6 +132,11 @@ function timeTable(headings, rows, empty) {
     <thead><tr>${headings.map(label => `<th scope="col">${esc(label)}</th>`).join("")}</tr></thead>
     <tbody>${rows.map(row => `<tr>${row.map(cell => `<td>${cell}</td>`).join("")}</tr>`).join("")}</tbody>
     </table></div>` : `<p class="sub">${esc(empty)}</p>`;
+}
+
+function timeCardLabel(card) {
+  const label = esc(timeCardState(card));
+  return card.corrected ? `<strong class="sheet-corrected">Corrected</strong> · ${label}` : label;
 }
 
 function timeCardState(card) {
@@ -314,11 +324,11 @@ async function renderMyTimeclock() {
       ${byPeriod && !period ? '<p class="sub">No pay period covers the selected date.</p>' : ""}
       <div class="metric-grid">${metric("Paid hours", timeHours(shown.paid))}
         ${metric("Hours worked", timeHours(shown.worked))}</div>` +
-      (byPeriod ? "" : data.comparison_html) +
       data.weekly_grid +
+      (byPeriod ? "" : `<details><summary>Worked hours and break totals</summary>${data.comparison_html}</details>`) +
       timeTable(["Location", "Start", "End", "Paid breaks", "Unpaid breaks", "Paid hours", "Status", "Actions"], data.cards.map(card => [
         esc(card.location_name), esc(timeLocal(card.visible_start, card.display_zone)), esc(timeLocal(card.visible_end, card.display_zone)),
-        timeHours(card.paid_break), timeHours(card.unpaid_break), timeHours(card.paid), esc(timeCardState(card)),
+        timeHours(card.paid_break), timeHours(card.unpaid_break), timeHours(card.paid), timeCardLabel(card),
         `<button data-my-correction="${card.id}">${card.locked ? "Flag for payroll review" : "Request correction"}</button> <button data-time-history="${card.id}">History</button>`
       ]), "No timecards yet.")) +
     timePanel("Selected pay period estimate", period ? `<div class="bar">
@@ -427,14 +437,14 @@ function timeManagementCards(data) {
     <button class="secondary" data-time-week="${esc(data.next_week || '')}" ${data.next_week ? '' : 'disabled'}>Next week</button>
     <button class="secondary" data-time-week="${esc(data.current_week)}">Current week</button>
     <a class="btn secondary" href="${esc(print)}" target="_blank" rel="noopener">Print week</a></div>` +
-    data.comparison_html + data.weekly_grid +
+    data.weekly_grid + `<details><summary>Worked hours and break totals</summary>${data.comparison_html}</details>` +
     `<div class="bar"><button id="time-add-entry">Add missing time</button>
     <button id="time-approve-all" class="secondary">Approve selected</button></div>
     <p id="time-approval-result" role="status"></p>` + timeTotals(data.cards) +
     timeTable(["Select","Worker","Location","Start","End","Paid time","Status","Actions"], data.cards.map(card => [
       card.ended && !card.is_approved ? `<input type="checkbox" data-time-select="${card.id}" aria-label="Select timecard for ${esc(card.name)}">` : "",
       esc(card.name), esc(card.location_name),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),
-      timeHours(card.paid),esc(timeCardState(card)),
+      timeHours(card.paid),timeCardLabel(card),
       `<button data-time-edit="${card.id}">Correct</button> <button data-time-history="${card.id}">History</button>
       ${card.ended && !card.is_approved ? `<button data-time-approve="${card.id}">Approve</button>` : ""}`
     ]),"No timecards match these filters.");
@@ -707,6 +717,14 @@ async function renderTimeSettings(root, refresh) {
 async function renderTimePeriods(root, data, refresh) {
   const panel = root.querySelector("section.panel");
   if (!panel) return;
+  if (data.can_manage) {
+    panel.innerHTML += `<p>Set the pay frequency and first period start under Pay schedules. Assign the schedule under Workers.
+      ${data.schedule ? "Use Add a pay period below to save exact dates." : "Select a pay schedule in Filters to enter period dates."}</p>
+      <button class="secondary" type="button" data-schedule-setup>Set up pay schedules</button>`;
+    panel.onclick = event => {
+      if (event.target.closest("[data-schedule-setup]")) document.querySelector('[data-time-section="settings"]').click();
+    };
+  }
   panel.innerHTML += timeTable(["Start","Through","Pay date","Status","Action"], data.periods.map(period => [
     esc(period.start_day),esc(period.end_day),esc(period.pay_day || "—"),period.closed ? "Closed · Export available" : "Open",
     `<button data-time-period="${period.id}">View period</button>`

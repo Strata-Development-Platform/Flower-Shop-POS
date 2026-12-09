@@ -144,6 +144,7 @@ async function show(tab) {
   if (!mayOpen(tab)) return;
   orderDetailRequest++;
   state.tab = tab;
+  if (typeof refreshStandingAlerts === "function") refreshStandingAlerts();
   setWorkspace(tab);
   setMenu(false);
   const view = $("#view");
@@ -162,95 +163,6 @@ function showLedgerReport(type) {
   Object.assign(reportState, {type, page: 1});
   if (type === "accounts-receivable") reportState.receivableView = "open";
   return renderReports();
-}
-
-/* ---------- standing orders ---------- */
-const SO_FREQS = [["weekly", "Weekly"], ["biweekly", "Biweekly"], ["monthly", "Monthly"],
-                  ["quarterly", "Quarterly"], ["yearly", "Yearly"]];
-async function renderStandingOrders() {
-  const d = await jget("/api/standing-orders");
-  if (state.tab !== "standing") return;
-  window.__so_rows = d.rows;
-  $("#view").innerHTML = `
-    <h2 style="padding:0 1rem">Standing Orders</h2>
-    <section id="so-due"><h3>Due now</h3><div class="sub">loading…</div></section>
-    <section><h3>Schedules (${d.total})</h3>
-      <table class="grid"><thead><tr><th>customer</th><th>product</th><th>frequency</th>
-        <th>next date</th><th>price</th><th>status</th><th>notes</th><th></th></tr></thead>
-      <tbody>${d.rows.map(r => `<tr data-sid="${r.id}">
-        <td>${esc(r.customer_name)}</td><td>${esc(r.description)}</td>
-        <td>${esc(r.frequency)}</td><td>${esc(dateLabel(r.next_date, "short"))}</td>
-        <td class="num">${money(r.price)}</td><td>${esc(r.status)}</td>
-        <td class="sub">${esc(r.notes || "")}${r.store_credit_issued ? `<p><strong>Store credit issued ${money(r.store_credit_issued)}</strong></p>` : ""}</td>
-        <td class="act">
-          <button class="mini so-gen" data-sid="${r.id}" data-date="${esc(r.next_date)}">generate</button>
-          <button class="mini so-edit" data-sid="${r.id}">edit</button>
-          <button class="mini so-del" data-sid="${r.id}">✕</button></td></tr>`).join("")}
-      </tbody></table>
-      ${d.total ? "" : '<p class="sub">no schedules yet — add one below.</p>'}</section>
-    <section id="so-form">
-      <h3>Add schedule</h3>
-      <div class="bar"><input id="so-name" placeholder="customer name *" style="flex:1">
-        <input id="so-desc" placeholder="product description *" style="flex:1"></div>
-      <div class="bar"><label>frequency <select id="so-freq">
-        ${SO_FREQS.map(([k, l]) => `<option value="${k}">${l}</option>`).join("")}</select></label>
-        <label>next date <input id="so-date" type="date"></label>
-        <label>price <input id="so-price" type="number" step="0.01"></label></div>
-      <div class="bar"><input id="so-notes" placeholder="notes" style="flex:1">
-        <button id="so-add">add schedule</button></div></section>`;
-  $("#view").querySelectorAll(".so-gen").forEach(b => b.onclick = () => generateStanding(b));
-  $("#view").querySelectorAll(".so-edit").forEach(b => b.onclick = () => editStanding(b.dataset.sid));
-  $("#view").querySelectorAll(".so-del").forEach(b => b.onclick = () => deleteStanding(b.dataset.sid));
-  $("#so-add").onclick = async () => {
-    const body = {customer_name: $("#so-name").value.trim(), description: $("#so-desc").value.trim(),
-                  frequency: $("#so-freq").value, next_date: $("#so-date").value, price: $("#so-price").value};
-    try { await jpost("/api/standing-orders", body); toast("schedule added"); renderStandingOrders(); }
-    catch (err) { toast(err.message, false); }
-  };
-  await renderSoDue();
-}
-async function renderSoDue() {
-  const target = $("#so-due");
-  const d = await jget("/api/standing-orders/due");
-  if (!target.isConnected) return;
-  target.innerHTML = d.total
-    ? `<table class="grid"><thead><tr><th>customer</th><th>product</th><th>due date</th><th>price</th><th></th></tr></thead>
-       <tbody>${d.rows.map(r => `<tr data-sid="${r.id}"><td>${esc(r.customer_name)}</td><td>${esc(r.description)}</td>
-         <td>${esc(dateLabel(r.next_date, "short"))}</td><td class="num">${money(r.price)}</td>
-         <td><button class="mini so-gen-now" data-sid="${r.id}" data-date="${esc(r.next_date)}">create draft order</button></td></tr>`).join("")}</tbody></table>`
-    : '<p class="sub">nothing due.</p>';
-  target.querySelectorAll(".so-gen-now").forEach(b => b.onclick = () => generateStanding(b));
-}
-async function generateStanding(button) {
-  button.disabled = true;
-  try {
-    const r = await jpost(`/api/standing-orders/${button.dataset.sid}/generate`, {next_date: button.dataset.date});
-    toast(`draft order ${r.order.increment_id} created — next: ${r.next_date}`);
-    renderStandingOrders();
-  } catch (err) { toast(err.message, false); }
-  finally { button.disabled = false; }
-}
-function editStanding(sid) {
-  const row = (window.__so_rows || []).find(r => String(r.id) === String(sid));
-  if (!row) return;
-  const name = prompt("customer name:", row.customer_name || "");
-  if (name === null) return;
-  const desc = prompt("product description:", row.description || "");
-  if (desc === null) return;
-  const freq = prompt("frequency (weekly/biweekly/monthly/quarterly/yearly):", row.frequency || "monthly");
-  if (freq === null) return;
-  const ndate = prompt("next date (YYYY-MM-DD):", (row.next_date || "").slice(0, 10));
-  if (ndate === null) return;
-  const price = prompt("price:", row.price || "");
-  if (price === null) return;
-  jpost(`/api/standing-orders/${sid}`, {customer_name: name, description: desc, frequency: freq,
-    next_date: ndate, price: price}).then(() => { toast("schedule saved"); renderStandingOrders(); })
-    .catch(err => toast(err.message, false));
-}
-async function deleteStanding(sid) {
-  if (!confirm("Delete this schedule?")) return;
-  try { await jpost(`/api/standing-orders/${sid}/delete`, {}); toast("schedule deleted"); renderStandingOrders(); }
-  catch (err) { toast(err.message, false); }
 }
 
 /* ---------- proposals ---------- */
@@ -448,25 +360,25 @@ function trackEmailBatch(result, key, isOpen, display) {
   }, 3000);
 }
 
-function bindReviewedDocumentEmail(prefix, endpoint, label) {
+function bindDocumentEmail(prefix, endpoint, label) {
   const dialog = $("#" + prefix + "-dialog"), address = $("#" + prefix + "-address"), status = $("#" + prefix + "-status");
-  const review = $("#" + prefix + "-review"), send = $("#" + prefix + "-send"), close = $("#" + prefix + "-close");
+  const send = $("#" + prefix + "-send"), close = $("#" + prefix + "-close");
   let revision = 0, sending = false;
   let pending;
   $("#" + prefix).onclick = () => {
     status.textContent = "";
     send.disabled = true;
     dialog.showModal();
-    if (!review) return prepare(++revision);
+    return prepare(++revision);
   };
   address.oninput = () => {
     const current = ++revision;
     if (pending) clearTimeout(pending);
     send.disabled = true;
-    status.textContent = review ? "Review the changed recipient before sending." : "";
-    if (!review) pending = setTimeout(() => prepare(current), 300);
+    send.onclick = null;
+    status.textContent = "Checking recipient…";
+    pending = setTimeout(() => prepare(current), 300);
   };
-  if (review) review.onclick = () => prepare(++revision);
   async function prepare(current) {
     if (!dialog.open || current !== revision) return;
     send.disabled = true;
@@ -484,7 +396,6 @@ function bindReviewedDocumentEmail(prefix, endpoint, label) {
       send.onclick = async () => {
         if (sending || current !== revision || !dialog.open) return;
         sending = true;
-        if (review) review.disabled = true;
         address.disabled = send.disabled = close.disabled = true;
         status.textContent = `Sending ${label}…`;
         try {
@@ -505,11 +416,11 @@ function bindReviewedDocumentEmail(prefix, endpoint, label) {
   }
   close.onclick = () => dialog.close();
   dialog.addEventListener("cancel", event => {if (sending) event.preventDefault();});
-  dialog.addEventListener("close", () => {revision++; if (pending) clearTimeout(pending); if (review) review.disabled = false; address.disabled = false; send.disabled = true; send.textContent = `Send ${label}`; close.textContent = "Cancel";});
+  dialog.addEventListener("close", () => {revision++; if (pending) clearTimeout(pending); address.disabled = false; send.disabled = true; send.textContent = `Send ${label}`; close.textContent = "Cancel";});
 }
 
 function bindProposalEmail(pid) {
-  bindReviewedDocumentEmail("p-email", `/api/proposal/${pid}/email`, "proposal");
+  bindDocumentEmail("p-email", `/api/proposal/${pid}/email`, "proposal");
 }
 
 function bindProposalStatus(pid, p) {
@@ -957,10 +868,10 @@ async function renderDeliveries() {
   const day = delState.date;
   const [year, month] = delMonth().split("-").map(Number);
   const modes = [["master", "Master Delivery List"], ["board", "Day board"], ["calendar", "Calendar"], ["sheet", "Route sheets"]];
-  $("#view").innerHTML = `${pageHeading("Delivery board", dateLabel(day), actionButton("Print route sheet", 'id="print-route" disabled'))}
-    <div class="dispatch-view-tabs" aria-label="Delivery views">${modes.map(([id, label]) =>
-      `<button type="button" class="secondary" data-delivery-view="${id}" aria-pressed="${id === delState.view}">${label}</button>`).join("")}</div>
+  $("#view").innerHTML = `${pageHeading(delState.view === "master" ? "Master Delivery List" : "Delivery board", dateLabel(day), actionButton("Print route sheet", 'id="print-route" disabled'))}
     <div class="dispatch-toolbar">
+      <label>View <select id="delivery-view">${modes.map(([id,label]) =>
+        `<option value="${id}" ${id===delState.view?"selected":""}>${label}</option>`).join("")}</select></label>
       ${delState.view === "calendar" ? `<button id="d-prev-month" class="secondary" aria-label="Previous month">‹</button>
         <strong>${new Date(year, month - 1, 1).toLocaleString("en-US", {month: "long", year: "numeric"})}</strong>
         <button id="d-next-month" class="secondary" aria-label="Next month">›</button>` : ""}
@@ -971,10 +882,10 @@ async function renderDeliveries() {
     <div id="d-cal" ${delState.view !== "calendar" ? "hidden" : ""}></div>
     <div id="d-board" ${delState.view !== "board" ? "hidden" : ""}></div>
     <div id="d-sheet" ${delState.view !== "sheet" ? "hidden" : ""}></div>`;
-  $$("[data-delivery-view]").forEach(button => button.onclick = () => {
-    delState.view = button.dataset.deliveryView;
+  $("#delivery-view").onchange = event => {
+    delState.view = event.target.value;
     renderDeliveries();
-  });
+  };
   if (delState.view === "calendar") {
     $("#d-prev-month").onclick = () => shiftMonth(-1);
     $("#d-next-month").onclick = () => shiftMonth(1);
@@ -1777,6 +1688,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
           ${!o.removed ? `<details class="order-action-menu" name="order-actions">
             <summary>More actions</summary>
             <div class="order-menu-panel">
+              ${mayOpen("standing") && activeStaff.location!=null && !cancelled ? '<button id="make-standing" class="secondary">Create standing order</button>' : ""}
               <button id="btn-validate" class="secondary" title="Check the order’s postal address fields">Validate address${o.address_validated ? " ✓" : ""}</button>
               <button id="btn-draft" class="secondary">${o.is_draft ? "Publish draft" : "Mark as draft"}</button>
               ${o.can_request_removal ? `<button id="btn-delete-order" type="button" class="secondary">${o.removal_pending ? 'Resume removal…' : 'Delete order…'}</button>` : ""}
@@ -1881,11 +1793,11 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     <section class="sub">Created ${esc(dateTimeLabel(o.created_at, o.source === "clone", o.selling_location_id ?? 1))}</section>
     <dialog class="invoice-email-dialog" id="invoice-email-dialog" aria-labelledby="invoice-email-title">
       <h2 id="invoice-email-title">Email invoice</h2>
-      <p>Review the customer’s email and invoice before sending the matching PDF.</p>
+      <p>The invoice will be attached as a PDF.</p>
       <label class="proposal-field">To <input id="invoice-email-address" type="email" maxlength="254" value="${esc(o.receipt_email || "")}" required></label>
       <p><a target="_blank" rel="noopener" href="/print/${eid}/invoice">Preview invoice</a></p>
       <p id="invoice-email-status" role="status"></p>
-      <div class="proposal-actions"><button type="button" id="invoice-email-review">Review email</button>
+      <div class="proposal-actions">
         <button type="button" id="invoice-email-send" disabled>Send invoice</button>
         <button type="button" id="invoice-email-close" class="secondary">Cancel</button></div>
     </dialog>
@@ -1978,6 +1890,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       await openOrder(eid, goBack);
     } catch (err) { toast(err.message, false); }
   });
+  if ($("#make-standing")) $("#make-standing").onclick=()=>standingEditor(standingFromTicket(o));
   const editItems = $("#edit-order-items");
   if (editItems) editItems.onclick = () => editOrderItems(eid, () => openOrder(eid, goBack));
   for (const button of $$("[data-edit-item]")) button.onclick = () => editOrderItems(eid, () => openOrder(eid, goBack), Number(button.dataset.editItem));
@@ -2017,7 +1930,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     try { await jpost(`/api/order/${eid}/note`, {text: t}); toast("note saved"); openOrder(eid, goBack); }
     catch (err) { toast(err.message, false); }
   };
-  if ($("#invoice-email")) bindReviewedDocumentEmail("invoice-email", `/api/order/${eid}/email-invoice`, "invoice");
+  if ($("#invoice-email")) bindDocumentEmail("invoice-email", `/api/order/${eid}/email-invoice`, "invoice");
   const receiptEmail = $("#receipt-email-dialog"), receiptEmailForm = $("#receipt-email-form");
   const receiptEmailClose = receiptEmail.querySelector("[data-receipt-email-close]");
   const receiptEmailSubmit = receiptEmailForm.querySelector("button[type=submit]");
@@ -4776,43 +4689,61 @@ async function renderReports() {
 }
 
 function statementReviewDialog() {
-  return `<dialog id="statement-email-dialog" aria-labelledby="statement-email-title">
-  <h2 id="statement-email-title" tabindex="-1" autofocus>Review statement emails</h2>
-  <p id="statement-email-reviewed-scope"></p>
-  <p class="sub">Each email includes the formatted document and its matching PDF attachment.</p>
-  <div id="statement-email-invoice-option" hidden>
-    <label><input id="statement-email-include-unpaid" type="checkbox"> Include unpaid invoices</label>
-    <p class="sub">Attach invoice PDFs for the verified unpaid and partially paid invoices on each customer's statement.</p>
-  </div>
-  <div id="statement-email-recipient" hidden>
-    <label>To <input id="statement-email-address" type="email" maxlength="254" required aria-describedby="statement-email-account-address"></label>
-    <p id="statement-email-account-address" class="sub"></p>
-  </div>
-  <div id="statement-email-preview"></div>
-  <p id="statement-email-status" role="status"></p>
-  <div class="bar"><button id="statement-email-send" type="button" disabled>Send statements</button>
-    <button id="statement-email-close" type="button" class="secondary">Cancel</button></div>
-</dialog>`;
+  return statementEmailPanel(false);
 }
 
-function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email") {
-  const title = dialog.querySelector("#statement-email-title");
-  const preview = dialog.querySelector("#statement-email-preview");
-  const scopeLabel = dialog.querySelector("#statement-email-reviewed-scope");
-  const status = dialog.querySelector("#statement-email-status");
-  const send = dialog.querySelector("#statement-email-send");
-  const close = dialog.querySelector("#statement-email-close");
-  const recipient = dialog.querySelector("#statement-email-recipient");
-  const address = dialog.querySelector("#statement-email-address");
-  const accountAddress = dialog.querySelector("#statement-email-account-address");
-  const invoiceOption = dialog.querySelector("#statement-email-invoice-option");
-  const includeUnpaid = dialog.querySelector("#statement-email-include-unpaid");
+function statementEmailPanel(inline) {
+  const prefix = inline ? "batch-email" : "statement-email";
+  const tag = inline ? "section" : "dialog";
+  return `<${tag} id="${prefix}-dialog" aria-labelledby="${prefix}-title"${inline ? " hidden" : ""}>
+  <h2 id="${prefix}-title" tabindex="-1"${inline ? " hidden" : " autofocus"}>Email statements</h2>
+  <p id="${prefix}-reviewed-scope"></p>
+  <p class="sub">Each email includes the formatted document and its matching PDF attachment.</p>
+  <div id="${prefix}-invoice-option" hidden>
+    <label><input id="${prefix}-include-unpaid" type="checkbox"> Include unpaid invoices</label>
+    <p class="sub">Attach invoice PDFs for the verified unpaid and partially paid invoices on each customer's statement.</p>
+  </div>
+  <div id="${prefix}-recipient" hidden>
+    <label>To <input id="${prefix}-address" type="email" maxlength="254" required aria-describedby="${prefix}-account-address"></label>
+    <p id="${prefix}-account-address" class="sub"></p>
+  </div>
+  <div id="${prefix}-preview"></div>
+  <p id="${prefix}-status" role="status"></p>
+  <div class="bar"><button id="${prefix}-send" type="button" disabled>Send statements</button>
+    <button id="${prefix}-close" type="button" class="secondary">Cancel</button></div>
+</${tag}>`;
+}
+
+function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email", inline = false) {
+  const prefix = inline ? "batch-email" : "statement-email";
+  const field = name => dialog.querySelector("#" + prefix + "-" + name);
+  const isOpen = () => inline ? !dialog.hidden && dialog.isConnected : dialog.open;
+  const title = field("title");
+  const preview = field("preview");
+  const scopeLabel = field("reviewed-scope");
+  const status = field("status");
+  const send = field("send");
+  const close = field("close");
+  const recipient = field("recipient");
+  const address = field("address");
+  const accountAddress = field("account-address");
+  const invoiceOption = field("invoice-option");
+  const includeUnpaid = field("include-unpaid");
   let sending = false, revision = 0, previewTimer;
 
   async function review(label, scope) {
+    if (sending) return;
+    if (inline && !scope) {
+      revision++;
+      clearTimeout(previewTimer);
+      dialog.hidden = true;
+      send.disabled = true;
+      return;
+    }
+    if (inline) clearTimeout(previewTimer);
     const documentLabel = scope.notice === "late_fee" ? "late-fee notice" : {ledger: "account ledger", paid_invoice: "paid invoice", paid_invoices: "paid invoices"}[scope.document];
     const single = Boolean(scope.document) || scope.account_keys?.length === 1;
-    const heading = documentLabel ? "Review " + documentLabel + " email" : "Review statement emails";
+    const heading = documentLabel ? "Email " + documentLabel : "Email statements";
     const columns = [["name", "Account"], ["email", "Email"]];
     if (scope.notice === "late_fee") columns.push(["late_fees", "Late fees", "money"]);
     if (["paid_invoice", "paid_invoices"].includes(scope.document)) {
@@ -4829,12 +4760,13 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
     status.textContent = documentLabel ? "Preparing email…" : "Preparing statement emails…";
     send.disabled = true;
     send.textContent = documentLabel ? "Send " + documentLabel : "Send statements";
-    close.textContent = "Cancel";
+    close.textContent = inline ? "Clear batch" : "Cancel";
     send.onclick = null;
     invoiceOption.hidden = Boolean(scope.document);
     includeUnpaid.checked = scope.include_unpaid_invoices === true;
     includeUnpaid.disabled = false;
-    if (!dialog.open) dialog.showModal();
+    if (inline) dialog.hidden = false;
+    else if (!dialog.open) dialog.showModal();
     includeUnpaid.onchange = () => {
       const current = ++revision;
       clearTimeout(previewTimer);
@@ -4859,9 +4791,15 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
       status.textContent = "Checking recipient…";
       previewTimer = setTimeout(() => refresh(current, address.value.trim()), 300);
     };
-    return refresh(++revision);
+    const current = ++revision;
+    if (inline) {
+      previewTimer = setTimeout(() => refresh(current), 250);
+      return;
+    }
+    return refresh(current);
 
     async function refresh(current, override) {
+      if (!isOpen() || current !== revision) return;
       const reviewedScope = {...scope, ...(override === undefined ? {} : {recipient_email: override})};
       delete reviewedScope.include_unpaid_invoices;
       if (!scope.document && includeUnpaid.checked) reviewedScope.include_unpaid_invoices = true;
@@ -4869,7 +4807,7 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
         ? [["unpaid_invoice_count", "Unpaid invoices attached", "num"]] : [])];
       try {
         const {rows, digest} = await jpost(endpoint + "/preview", reviewedScope);
-        if (!dialog.open || current !== revision) return;
+        if (!isOpen() || current !== revision) return;
         if (single && rows[0]) {
           const row = rows[0];
           recipient.hidden = !row.recipient_editable;
@@ -4888,7 +4826,9 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
         if (ready && !documentLabel) send.textContent = `Send ${formatCount(ready)} ${ready === 1 ? "statement" : "statements"}`;
         const request_key = uniquePaymentKey();
         send.onclick = async () => {
+          if (sending || send.disabled || !isOpen() || current !== revision) return;
           sending = true;
+          if (inline) dialog.closest(".panel").inert = true;
           includeUnpaid.disabled = true;
           address.disabled = true;
           send.disabled = close.disabled = true;
@@ -4897,8 +4837,8 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
             const result = await jpost(endpoint + "/send", {...reviewedScope, digest, request_key});
             if (!documentLabel) for (const key of [...result.sent, ...(result.queued || []), ...(result.held || [])]) selectedStatements.delete(key);
             onSent?.();
-            close.textContent = "Done";
-            trackEmailBatch(result, request_key, () => dialog.open && current === revision, batch => {
+            close.textContent = inline ? "Clear batch" : "Done";
+            trackEmailBatch(result, request_key, () => isOpen() && current === revision, batch => {
               const queued = batch.queued || [];
               const held = batch.held || [];
               send.textContent = queued.length ? "Sending automatically" : held.length ? "Review needed" : documentLabel ? "Email processed" : "Batch complete";
@@ -4922,17 +4862,18 @@ function bindStatementReview(dialog, onSent, endpoint = "/api/receivables/email"
             send.textContent = documentLabel ? "Retry this email" : "Retry this batch";
             send.disabled = false;
           } finally {
+            if (inline) dialog.closest(".panel").inert = false;
             sending = false;
             close.disabled = false;
           }
         };
       } catch (error) {
-        if (dialog.open && current === revision) status.textContent = error.message;
+        if (isOpen() && current === revision) status.textContent = error.message;
       }
     }
   }
 
-  close.onclick = () => dialog.close();
+  if (!inline) close.onclick = () => dialog.close();
   dialog.addEventListener("close", () => { clearTimeout(previewTimer); revision++; });
   dialog.addEventListener("cancel", event => { if (sending) event.preventDefault(); });
   return review;
@@ -4944,13 +4885,14 @@ function bindStatementEmail(target, data, initialScope) {
   const scopePicker = target.querySelector("#email-scope");
   if (initialScope) scopePicker.value = initialScope;
   const scopeHint = target.querySelector("#email-scope-hint");
-  const reviewButton = target.querySelector("#email-review");
+  const batch = target.querySelector("#batch-email-dialog");
   const page = target.querySelector("#email-select-page");
   const clear = target.querySelector("#email-clear");
   const boxes = [...target.querySelectorAll("[data-email-select]")];
   const visibleSelected = () => boxes.filter(box => selectedStatements.has(box.dataset.emailSelect)).length;
   const pageKeys = data.rows.map(row => row.account_key);
-  const review = bindStatementReview(dialog, updateSelection);
+  const prepareBatch = bindStatementReview(batch, updateSelection, "/api/receivables/email", true);
+  const review = bindStatementReview(dialog, () => { updateSelection(); refreshBatch(); });
 
   function updateSelection() {
     for (const box of boxes) box.checked = selectedStatements.has(box.dataset.emailSelect);
@@ -4963,37 +4905,48 @@ function bindStatementEmail(target, data, initialScope) {
       selected: selectedStatements.size
         ? `${formatCount(visibleSelected())} of ${formatCount(selectedStatements.size)} selected in this list.`
         : "Select account rows to build a batch.",
-      page: `Review the ${formatCount(pageKeys.length)} displayed accounts.`,
+      page: `Includes the ${formatCount(pageKeys.length)} displayed accounts.`,
       all: "Includes every open house account, across all searches.",
     };
     scopeHint.textContent = hints[scopePicker.value];
-    reviewButton.disabled = scopePicker.value === "selected" ? selectedStatements.size === 0 :
-      scopePicker.value === "page" ? pageKeys.length === 0 : data.open_accounts === 0;
   }
 
+  function refreshBatch() {
+    const include_unpaid_invoices = !batch.hidden && batch.querySelector("#batch-email-include-unpaid").checked;
+    if (scopePicker.value === "all") return prepareBatch("All open house accounts", {all_open: true, include_unpaid_invoices});
+    const pageOnly = scopePicker.value === "page";
+    const keys = pageOnly ? pageKeys : [...selectedStatements];
+    if (!keys.length) return prepareBatch();
+    return prepareBatch(pageOnly ? "Displayed accounts" : "Selected accounts", {account_keys: keys, include_unpaid_invoices});
+  }
+
+  function selectionChanged() {
+    updateSelection();
+    return refreshBatch();
+  }
   for (const box of boxes) box.onchange = () => {
     if (box.checked) selectedStatements.add(box.dataset.emailSelect);
     else selectedStatements.delete(box.dataset.emailSelect);
-    updateSelection();
+    return selectionChanged();
   };
   page.onchange = () => {
     for (const box of boxes) {
       if (page.checked) selectedStatements.add(box.dataset.emailSelect);
       else selectedStatements.delete(box.dataset.emailSelect);
     }
-    updateSelection();
+    return selectionChanged();
   };
-  clear.onclick = () => { selectedStatements.clear(); updateSelection(); };
-  scopePicker.onchange = updateSelection;
-  reviewButton.onclick = () => {
-    if (scopePicker.value === "all") return review("All open house accounts", {all_open: true});
-    if (scopePicker.value === "page") return review("Displayed accounts", {account_keys: pageKeys});
-    return review("Selected accounts", {account_keys: [...selectedStatements]});
+  clear.onclick = () => { selectedStatements.clear(); return selectionChanged(); };
+  scopePicker.onchange = selectionChanged;
+  batch.querySelector("#batch-email-close").onclick = () => {
+    scopePicker.value = "selected";
+    selectedStatements.clear();
+    selectionChanged();
   };
   for (const button of target.querySelectorAll("[data-email-account]")) {
     button.onclick = () => review(button.getAttribute("aria-label"), {account_keys: [button.dataset.emailAccount]});
   }
-  updateSelection();
+  selectionChanged();
 }
 
 async function renderPaymentTypeReport(target) {
@@ -5104,13 +5057,13 @@ function reportBody(type, data) {
             <option value="page">Displayed accounts (${formatCount(data.rows.length)})</option>
             <option value="all">All open accounts (${formatCount(data.open_accounts)})</option>
           </select></label>
-          <button type="button" id="email-review">Review email batch</button>
         </div>
         <p class="sub" id="email-scope-hint" role="status"></p>
         <div class="bar statement-selection-actions">
           <label><input id="email-select-page" type="checkbox"> Select all eligible accounts in this list</label>
           <button type="button" id="email-clear" class="text-button">Clear selected accounts</button>
         </div>
+        ${statementEmailPanel(true)}
       </div>
       ${statementReviewDialog()}` : !review && data.open_accounts && !data.statement_email_available
         ? '<p class="sub">To email statements, configure SMTP in Settings → Network &amp; email.</p>' : ""}
