@@ -247,7 +247,9 @@ class StorefrontTest(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from pathlib import Path
         self.insert_products()
-        _, worker, _ = self.fixture.add_staff('web-test', [(1, 'sales')])
+        other, _, _ = self.fixture.add_staff('other-store', [(self.fixture.branch,'sales'),(self.fixture.branch,'approve_refunds')])
+        approver, _, _ = self.fixture.add_staff("refund-seller", [(1,"sales"),(1,"approve_refunds")])
+        cashier, worker, _ = self.fixture.add_staff('web-test', [(1, 'sales')])
         with closing(self.main.get_rw()) as db, db:
             db.execute("UPDATE catalog SET stock_quantity=2,stock_status='in-stock' WHERE sku='VASE'")
             db.execute("UPDATE cardpointe_environment SET mode='uat'")
@@ -256,8 +258,7 @@ class StorefrontTest(unittest.TestCase):
         gateway.inquire.side_effect=lambda ref:{'merchid':'123','retref':ref,'respstat':'A',
             'orderid':gateway.authorize.call_args.kwargs['order_id'],
             'amount':f"{gateway.authorize.call_args.kwargs['cents']/100:.2f}",'setlstat':'Queued for Capture'}
-        env={'POS_STOREFRONT_PUBLIC':'1','POS_CARDPOINTE_STOREFRONT_STAFF':str(worker),
-             'POS_CARDPOINTE_STOREFRONT_REGISTER':'1','POS_CARDPOINTE_STOREFRONT_ALLOWED':'1'}
+        env={'POS_STOREFRONT_PUBLIC':'1'}
         with TemporaryDirectory() as tmp, patch.dict(os.environ,env), \
              patch.object(self.main,'CARDPOINTE_CONFIG',Path(tmp)/'gateway'), \
              patch.object(self.main.cardpointe,'CardPointe',return_value=gateway) as factory, \
@@ -271,7 +272,7 @@ class StorefrontTest(unittest.TestCase):
             credentials=dict(site='example-uat',merchant_id='123',username='fixture',password='fixture-only')
             self.main.cardpointe_settings.save(self.main.CARDPOINTE_CONFIG,'uat',credentials)
             context=self.guest.get(path+'context').json()
-            self.assertEqual(context,dict(enabled=True,site='example-uat',pickup_only=True,sandbox=True))
+            self.assertTrue(context['enabled'] and context['sandbox'] and context['locations'])
             self.assertIn('frame-src https://example-uat.cardconnect.com',
                           self.guest.get('/checkout/').headers['content-security-policy'])
             tomorrow=(datetime.now(ZoneInfo('America/New_York')).date()+timedelta(days=1)).isoformat()
@@ -280,6 +281,7 @@ class StorefrontTest(unittest.TestCase):
                 'billing_address':'19 Garden Lane, Sample VA 23181','fulfillment':'pickup','date':tomorrow,'time':'12:00'}
             def post(action,body):
                 return self.guest.post(path+action,json=body,headers={'Origin':'https://pos.example.test'})
+            cart['location_id']='1'
             quote=post('quote',cart).json()
             self.assertTrue(quote['sandbox'],quote)
             identity={k:quote[k] for k in ('request_key','secret')}
@@ -292,6 +294,19 @@ class StorefrontTest(unittest.TestCase):
             self.assertEqual(result.status_code,200,result.text)
             data=result.json()
             self.assertTrue(data['sandbox'])
+            self.assertEqual(data['status'],'awaiting_acceptance')
+            self.assertEqual(post('submit',payload).json(),data)
+            url='/api/web-orders/card/'+quote['request_key']
+            self.assertEqual(self.admin.get('/api/web-orders?alerts=true').json()['rows'][0]['status'],'pending')
+            with closing(self.main.get_db()) as db:
+                self.assertFalse(db.execute("SELECT 1 FROM checkout_requests WHERE request_key=?",(quote['request_key'],)).fetchone())
+            self.assertFalse(other.get('/api/web-orders?alerts=true').json()['rows'])
+            self.assertEqual(other.post(url,json={'action':'accept'}).status_code,404)
+            self.assertEqual(cashier.post(url,json={'action':'reject','reason':'No stock'}).status_code,403)
+            accepted=self.admin.post(url,json={'action':'accept'})
+            self.assertEqual(accepted.status_code,200,accepted.text)
+            self.assertEqual(self.admin.post(url,json={'action':'accept'}).json(),accepted.json())
+            data=post('status',identity).json()
             self.assertEqual(data['status'],'posted')
             self.assertEqual(data['confirmation']['amount_cents'],quote['amount_cents'])
             self.assertTrue(data['confirmation']['order_number'])
@@ -306,6 +321,78 @@ class StorefrontTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM inventory_reservations WHERE request_key=?",('card:'+quote['request_key'],)).fetchone()[0],0)
                 self.assertEqual(tuple(db.execute("SELECT environment,status FROM gateway_payment_attempts WHERE checkout_key=?",(quote['request_key'],)).fetchone()),('uat','posted'))
                 self.assertTrue(self.main.cardpointe_sandbox_cleanup.blockers(db))
+
+            # A settled delivery can be rejected without a ticket. A lost return
+            # response must be recovered by inquiry, never a second refund.
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("UPDATE locations SET settings=? WHERE id=1",(json.dumps(dict(
+                    shop_addr1="10 Garden Lane",shop_addr2="Town VA 23181",delivery_distance_enabled="1",
+                    delivery_default="10",credit_card_fee_enabled="1",credit_card_fee_rate="3")),))
+            delivery=dict(cart,fulfillment="delivery",recipient="Recipient",recipient_phone="8045550102",
+                          address="20 Garden Lane, Town VA 23181")
+            with patch.object(self.main.delivery_routing,"driving_distances",return_value=(1000,1000)):
+                q=post("quote",delivery).json()
+            self.assertEqual(q.get("delivery_cents"),1000,q)
+            self.assertGreater(q["fee_cents"],0)
+            identity={k:q[k] for k in ("request_key","secret")}
+            gateway.authorize.return_value={"merchid":"123","retref":"123456789013"}
+            self.assertEqual(post("submit",dict(payload,**identity)).json()["status"],"awaiting_acceptance")
+            url="/api/web-orders/card/"+q["request_key"]
+            original=gateway.inquire.side_effect
+            gateway.inquire.side_effect=lambda ref:{**original(ref),"setlstat":"Accepted","refundable":"Y"}
+            gateway.refund.return_value={}
+            gateway.inquire_order.return_value=[]
+            reject={"action":"reject","reason":"Cannot deliver"}
+            def request_return(username,password="staff permanent password"):
+                return cashier.post(url,headers={"Origin":"https://pos.example.test"},
+                    json={**reject,"approval":{"username":username,"password":password}})
+            self.assertEqual(request_return("refund-seller","incorrect").status_code,403)
+            self.assertEqual(request_return("other-store").status_code,403)
+            self.assertEqual(request_return("web-test").status_code,403)
+            gateway.refund.assert_not_called()
+            result=request_return("refund-seller")
+            self.assertEqual(result.status_code,409,result.text)
+            gateway.refund.assert_called_once()
+            self.assertFalse(cashier.get("/api/web-orders").json()["can_refund"])
+            self.assertEqual(cashier.post(url,json=reject).status_code,403)
+            with closing(self.main.get_db()) as db:
+                audit=db.execute("SELECT old,new FROM audit_log WHERE field='web_return_approval' AND row_id=?",
+                                 (q["request_key"],)).fetchone()
+                self.assertTrue(audit["old"].endswith(":web-test"))
+                self.assertTrue(audit["new"].endswith(":refund-seller"))
+            self.assertEqual(self.admin.post(url,json={"action":"accept"}).status_code,409)
+            self.assertEqual(post("status",identity).json()["status"],"refund_review")
+            gateway.inquire_order.return_value=[dict(merchid="123",retref="123456789014",
+                orderid=gateway.refund.call_args.kwargs["order_id"],respstat="A",setlstat="Accepted",
+                amount=f"-{q['amount_cents']/100:.2f}")]
+            result=approver.post(url,json=reject)
+            self.assertEqual(result.status_code,200,result.text)
+            self.assertEqual(result.json()["reversal"],"refund")
+            self.assertEqual(self.admin.post(url,json=reject).json()["status"],"rejected")
+            gateway.refund.assert_called_once()
+            self.assertEqual(post("status",identity).json()["status"],"rejected")
+            history=self.admin.get("/api/web-orders").json()["rows"]
+            rejected=next(r for r in history if r["key"]==q["request_key"])
+            self.assertEqual(rejected["decision"]["reason"],"Cannot deliver")
+            self.assertIsNone(rejected["decision"]["order_id"])
+            self.assertTrue(rejected["decision"]["reviewer"].endswith(":web-test"))
+            self.assertTrue(rejected["approver"].endswith(":refund-seller"))
+            self.assertFalse(self.admin.get("/api/web-orders?alerts=true").json()["rows"])
+
+            # Staff may review after the public route token has expired. The
+            # original signed delivery fee and payment must still match.
+            with patch.object(self.main.delivery_routing,"driving_distances",return_value=(1000,1000)):
+                next_quote=post("quote",delivery).json()
+            gateway.inquire.side_effect=original
+            gateway.authorize.return_value={"merchid":"123","retref":"123456789015"}
+            paid=post("submit",dict(payload,request_key=next_quote["request_key"],secret=next_quote["secret"]))
+            self.assertEqual(paid.json()["status"],"awaiting_acceptance")
+            with patch.object(self.main.delivery_routing,"time",Mock(time=lambda:next_quote["expires"]+3600)):
+                accepted=self.admin.post("/api/web-orders/card/"+next_quote["request_key"],json={"action":"accept"})
+            self.assertEqual(accepted.status_code,200,accepted.text)
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?",
+                    (accepted.json()["order_id"],)).fetchone()[0],1)
 
     def test_paid_website_checkout_posts_stock_once_with_simulated_gateway(self):
         from contextlib import nullcontext
@@ -341,6 +428,10 @@ class StorefrontTest(unittest.TestCase):
                                    'token':'9000000000000000','expiry':'1230'}
             result=self.guest.post('/checkout/payment/submit',json=payload,headers=headers)
             self.assertEqual(result.status_code,200,result.text)
+            self.assertEqual(result.json()['status'],'awaiting_acceptance')
+            accepted=self.admin.post('/api/web-orders/card/'+q['request_key'],json={'action':'accept'})
+            self.assertEqual(accepted.status_code,200,accepted.text)
+            result=self.guest.post('/checkout/payment/status',json={k:q[k] for k in ('request_key','secret')},headers=headers)
             self.assertEqual(result.json()['status'],'posted')
             self.assertEqual(self.guest.post('/checkout/payment/submit',json=payload,headers=headers).status_code,200)
             gateway.authorize.assert_called_once()
@@ -363,7 +454,19 @@ class StorefrontTest(unittest.TestCase):
             q2=second.json()
             result2=self.guest.post('/checkout/payment/submit',json={**payload,'request_key':q2['request_key'],'secret':q2['secret']},headers=headers)
             self.assertEqual(result2.status_code,200,result2.text)
-            self.assertEqual(result2.json()['status'],'posted')
+            self.assertEqual(result2.json()['status'],'awaiting_acceptance')
+            url='/api/web-orders/card/'+q2['request_key']
+            original=gateway.inquire.side_effect
+            gateway.inquire.side_effect=lambda ref:{**original(ref),'voidable':'Y',
+                'setlstat':'Voided' if gateway.void.called else 'Queued for Capture'}
+            rejected=self.admin.post(url,json={'action':'reject','reason':'Sold out'})
+            self.assertEqual(rejected.status_code,200,rejected.text)
+            self.assertEqual(rejected.json()['reversal'],'void')
+            self.assertEqual(self.admin.post(url,json={'action':'accept'}).json()['status'],'rejected')
+            gateway.void.assert_called_once()
+            with closing(self.main.get_db()) as db:
+                self.assertFalse(db.execute('SELECT 1 FROM checkout_requests WHERE request_key=?',(q2['request_key'],)).fetchone())
+                self.assertEqual(db.execute('SELECT state FROM inventory_reservations WHERE request_key=?',('card:'+q2['request_key'],)).fetchone()[0],'released')
             self.assertEqual(gateway.authorize.call_count,2)
             with closing(self.main.get_db()) as db:
                 self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='VASE'").fetchone()[0],-1)
@@ -835,6 +938,33 @@ class StorefrontTest(unittest.TestCase):
             with closing(self.main.get_db()) as db:
                 self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='VASE'").fetchone()[0], 0)
 
+    def test_unpaid_web_rejection_releases_stock_and_acceptance_creates_unpaid_ticket(self):
+        self.insert_products()
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=1 WHERE sku='VASE'")
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC":"1"}):
+            self.api("PUT", body={"revision":0,"draft":{"shop":{"name":"Shop","phone":"8045550101","website_url":"https://shop.example.test"},
+                "products":[{"sku":"VASE","fn_id":"public-internal-reference","availability":"available"}]}})
+            self.api("POST", "/publish", {"revision":1})
+            self.api("POST", "/activation", {"revision":2,"enabled":True})
+            tomorrow=(datetime.now(ZoneInfo("America/New_York")).date()+timedelta(days=1)).isoformat()
+            payload={"request_key":"c"*32,"items":[{"product":"garden-vase","size":-1,"variant":"","quantity":1,"unit_cents":5525}],
+                     "name":"Buyer","email":"buyer@example.test","phone":"8045550101","billing_address":"1 Main St, Town VA 23181",
+                     "fulfillment":"pickup","date":tomorrow,"time":"10:00"}
+            self.assertEqual(self.guest.post("/checkout/", json=payload).status_code,200)
+            self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,409)
+            rejected=self.admin.post("/api/web-orders/request/"+payload["request_key"],
+                                     json={"action":"reject","reason":"Unavailable"})
+            self.assertEqual(rejected.status_code,200,rejected.text)
+            self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,200)
+            accepted=self.admin.post("/api/web-orders/request/"+"d"*32,json={"action":"accept"})
+            self.assertEqual(accepted.status_code,200,accepted.text)
+            with closing(self.main.get_db()) as db:
+                eid=accepted.json()["order_id"]
+                self.assertFalse(db.execute("SELECT is_draft FROM orders WHERE entity_id=?",(eid,)).fetchone()[0])
+                self.assertFalse(db.execute("SELECT 1 FROM payments WHERE entity_id=?",(eid,)).fetchone())
+                self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='VASE'").fetchone()[0],0)
+
     def test_closing_website_request_releases_stock(self):
         self.insert_products()
         with closing(self.main.get_rw()) as db, db:
@@ -852,6 +982,3 @@ class StorefrontTest(unittest.TestCase):
             self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,409)
             self.api("POST", "/requests/"+payload["request_key"], {"action":"close"})
             self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,200)
-
-
-

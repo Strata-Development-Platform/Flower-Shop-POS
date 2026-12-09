@@ -682,7 +682,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
 
   function showOrders() {
     return `<h4>Website orders</h4>
-      <p class="sub">Review the requested delivery or pickup details before creating a POS draft.</p>
+      <p class="sub">Accept or reject paid orders and unpaid requests in Web Orders.</p>
       <div class="bar"><label>Show <select data-website-order-status>
       ${[["new","New"], ["draft","Draft created"], ["closed","Closed"]].map(([key,label]) =>
         `<option value="${key}"${key === orderStatus ? " selected" : ""}>${label}</option>`).join("")}
@@ -729,38 +729,16 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
         ${details.address ? `<p>Recipient: ${esc(details.recipient)} · ${esc(details.recipient_phone)} · ${esc(details.address)}</p>` : ""}
         <ul>${details.items.map(item => `<li>${item.quantity} × ${esc(item.name)} ${esc(item.variant)} · ${currency.format(item.unit_cents / 100)}</li>`).join("")}</ul>
         <p>Product subtotal ${currency.format(details.subtotal_cents / 100)}</p>
-        ${row.stock_held ? `<p>Counted stock is reserved for this request${row.status === "draft" ? " until the POS draft is completed or deleted" : " until it is closed or the POS draft is completed"}.</p>` : ""}
+        ${row.stock_held ? `<p>Counted stock is reserved for this request${row.status === "draft" ? " until the POS draft is completed or deleted" : " until it is accepted or rejected"}.</p>` : ""}
         ${details.message ? `<p>Card message: ${esc(details.message)}</p>` : ""}
         ${details.instructions ? `<p>Instructions: ${esc(details.instructions)}</p>` : ""}
         ${row.status === "new" ? `<div class="bar">
-          <button type="button" data-website-review="draft" data-request-key="${esc(row.request_key)}">Create POS draft</button>
-          <button type="button" class="secondary" data-website-review="close" data-request-key="${esc(row.request_key)}">Close request</button>
+          <button type="button" data-tab="web-orders">Review in Web Orders</button>
         </div>` : ""}
-        ${row.order_id ? `<p><a href="/pos?register-ticket=${encodeURIComponent(row.order_id)}">Open POS draft</a></p>` : ""}</article>`;
+        ${row.order_id ? `<p><a href="/pos?register-ticket=${encodeURIComponent(row.order_id)}">Open POS order</a></p>` : ""}</article>`;
       }).join("") || "<p>No website orders in this view.</p>";
     } catch (error) {
       if (target.isConnected) target.textContent = error.message;
-    }
-  }
-
-  async function reviewRequest(button) {
-    if (button.dataset.websiteReview === "close" && !confirm("Close this website order request?")) return;
-    button.disabled = true;
-    try {
-      const reviewed = await jpost(`${endpoint}/requests/${encodeURIComponent(button.dataset.requestKey)}`,
-        {action:button.dataset.websiteReview});
-      if (reviewed.order_id) {
-        orderStatus = "draft";
-        draw();
-        status.textContent = "POS draft created. Open it to confirm totals and payment.";
-      } else {
-        await loadOrders();
-        status.textContent = "Order request closed.";
-      }
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      button.disabled = false;
     }
   }
 
@@ -1067,7 +1045,6 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     }
     if (button.matches("[data-refresh-website-orders]")) { loadOrders(); return; }
     if (button.matches("[data-refresh-stock-holds]")) { loadStockHolds(); return; }
-    if (button.dataset.websiteReview) { reviewRequest(button); return; }
     const {webAdd, webDelete, clearWebPhoto, webPage} = button.dataset;
     if (webPage !== undefined) { catalogPage = Number(webPage); lookupCatalog(); return; }
     if (webAdd) {

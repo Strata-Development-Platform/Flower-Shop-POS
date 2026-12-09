@@ -48,7 +48,7 @@ def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,te
     return row
 
 async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None,
-                         retail_checkout=False,retail_pickup=False,retail_taken=False,terminal=None,hsn=None,staff_guard=True,on_reserve=None,ecommerce=False):
+                         retail_checkout=False,retail_pickup=False,retail_taken=False,terminal=None,hsn=None,staff_guard=True,on_reserve=None,ecommerce=False,defer_post=False):
     """Internal orchestration only. The caller must hold the credential lock.
 
     Authenticated routes must explicitly allow production processing before
@@ -90,6 +90,8 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
             return JSONResponse({"error":"Payment is not verified for order posting.",
                 "attempt_id":row["id"],"payment_status":row["status"],"order_saved":False},
                 409,headers={"Cache-Control":"no-store"})
+        if defer_post:
+            return {"payment_status":row["status"],"order_saved":False}
         result=await pos.create_order_body(request,deepcopy(body),approved_gateway_attempt=row["id"],**options)
         if isinstance(result,Response):
             return JSONResponse({"error":"Payment exists but order posting could not be verified. Recover the existing checkout; do not charge again.",

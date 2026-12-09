@@ -91,6 +91,7 @@ $("#menu-scrim").onclick = () => { setMenu(false); $("#menu-toggle").focus(); };
 const WORKSPACE_RENDERERS = {
   today: () => renderToday(),
   orders: () => renderOrders(),
+  "web-orders": () => renderWebOrders(),
   "fsn-orders": () => renderFsnOrders(),
   "fsn-florists": () => renderFsnFlorists(),
   "fsn-history": () => renderFsnHistory(),
@@ -6828,6 +6829,7 @@ document.addEventListener("keydown", e => {
   if (e.key === "Escape" && $("#sidebar").classList.contains("is-open")) { setMenu(false); $("#menu-toggle").focus(); }
 });
 startStaffWorkspace().then(() => {
+  if (typeof startWebOrderAlerts === "function") startWebOrderAlerts();
   if (typeof startFsnOrderAlerts === "function") startFsnOrderAlerts();
   if (typeof startWireOutUpdates === "function") startWireOutUpdates();
   if (typeof phoneApp !== "undefined") void phoneApp.start();

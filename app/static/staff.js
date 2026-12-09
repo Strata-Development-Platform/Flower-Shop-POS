@@ -15,7 +15,7 @@ const staffRoles = {
   timeclock_only: "Timeclock Only", time_self: "Use Timeclock", time_approve: "Review branch timecards",
 };
 const tabPermissions = {
-  "fsn-orders": "sell", "fsn-florists": "sell", "fsn-history": "sell", "wire-ledger": "companyReports",
+  "web-orders": "sell", "fsn-orders": "sell", "fsn-florists": "sell", "fsn-history": "sell", "wire-ledger": "companyReports",
   today: "orders", orders: "orders", standing: "standing", customers: "account_history",
   catalog: "catalog", new: "sell", deliveries: "dispatch", pipeline: "events",
   proposals: "events", "event-calendar": "events", ledger: "reports", reports: "reports",

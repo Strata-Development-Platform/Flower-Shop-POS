@@ -15,7 +15,7 @@ else:
 
 
 async def complete_order(pos, request, body, *, gateway, actor, token=None, expiry=None,
-                         retail_checkout=False, retail_pickup=False, retail_taken=False, ecommerce=False):
+                         retail_checkout=False, retail_pickup=False, retail_taken=False, ecommerce=False,defer_post=False):
     if not getattr(pos, 'cardpointe_sandbox_ledger_enabled', lambda: False)():
         return JSONResponse({'error': 'Sandbox order posting is disabled.'}, 403)
     if not re.fullmatch(r'https://[A-Za-z0-9-]+-uat\.cardconnect\.com/cardconnect/rest/', gateway.base, re.I):
@@ -57,6 +57,8 @@ async def complete_order(pos, request, body, *, gateway, actor, token=None, expi
         if row['status'] not in ('approved', 'posted'):
             return JSONResponse({'error': 'Test payment requires review; do not resend.',
                 'attempt_id': row['id'], 'payment_status': row['status'], 'order_saved': False}, 409)
+        if defer_post:
+            return {"payment_status":row["status"],"order_saved":False}
         result = await pos.create_order_body(request, deepcopy(body), approved_gateway_attempt=row['id'],
                                              gateway_environment='uat', **options)
         if isinstance(result, Response):
