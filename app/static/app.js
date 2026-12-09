@@ -1850,7 +1850,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     () => openOrder(eid, goBack), "Back to ticket");
   if (o.wire_out) bindWireOutOrder(o, () => openOrder(eid, goBack));
   if (o.fsn_reference) bindFsnReference(o);
-  if (o.fulfillment_location_id === activeStaff.location) bindFulfillmentTransfer($("#order-controls"), o, goBack);
+  bindFulfillmentTransfer($("#order-controls"), o, () => openOrder(eid, goBack));
   const receivable = $("#receivable-review");
   if (receivable) receivable.ontoggle = () => {
     if (receivable.open && !receivable.dataset.loaded) loadReceivableReview(eid, receivable);
@@ -3241,7 +3241,7 @@ function isLocalDelivery() {
   return $("#f-fulfillment").value === "Delivery";
 }
 function routeRequired() {
-  return shopSettings.delivery_distance_enabled === "1" && isLocalDelivery();
+  return (shopSettings.delivery_distance_enabled === "1" || shopSettings.delivery_zip_enabled === "1") && isLocalDelivery();
 }
 function deliveryApproved() {
   return !deliveryPending && (!routeRequired() || (deliveryRoute && (!deliveryRoute.requires_override || $("#delivery-route-override").checked)));
@@ -3313,9 +3313,9 @@ async function refreshDeliveryRoute() {
     deliveryRoute = route.token ? route : null;
     wireOutSuggestion(route, route.one_way_miles == null);
     const fee = route.charge == null ? "" :
-      ` · ${money(route.charge)} delivery (${route.mileage_basis === "round_trip" ? "round trip" : "one way"})`;
+      ` · ${money(route.charge)} delivery (${route.price_zip ? "ZIP " + route.price_zip : route.mileage_basis === "round_trip" ? "round trip" : "one way"})`;
     output.textContent = route.round_trip_miles == null
-      ? (routeRequired() ? "Driving mileage unavailable. Enter a delivery charge." : "Driving mileage unavailable.")
+      ? route.price_zip ? "Driving mileage unavailable" + fee : (routeRequired() ? "Driving mileage unavailable. Enter a delivery charge." : "Driving mileage unavailable.")
       : `Estimated mileage · ${route.one_way_miles} mi one way · ${route.round_trip_miles} mi round trip${fee}`;
     const map = $("#delivery-route-map");
     if (route.directions_url) {
@@ -5365,7 +5365,7 @@ const ticketMessageSettingKeys = ["ticket_message_font", "ticket_message_size", 
 const brandingSettingKeys = ["shop_name", "shop_addr1", "shop_addr2", "shop_phone", "shop_email", "shop_website"];
 const smtpSettingKeys = ["smtp_enabled", "smtp_host", "smtp_port", "smtp_security", "smtp_username", "smtp_from_address",
   "smtp_from_name", "smtp_reply_to", "smtp_limit_per_minute", "smtp_limit_per_day"];
-const deliverySettingKeys = ["delivery_distance_enabled", "delivery_mileage_basis", "delivery_default", "delivery_local_miles",
+const deliverySettingKeys = ["delivery_zip_enabled", "delivery_zip_prices", "delivery_distance_enabled", "delivery_mileage_basis", "delivery_default", "delivery_local_miles",
   "delivery_extra_mile_fee", "delivery_cutoff_miles"];
 const settingChoices = {
   delivery_mileage_basis: [["one_way", "One way (outbound)"], ["round_trip", "Round trip (outbound and return)"]],
@@ -5376,7 +5376,47 @@ const settingChoices = {
 function settingOptions(choices, current) {
   return choices.map(([value, label]) => `<option value="${esc(value)}" ${current === value ? "selected" : ""}>${esc(label)}</option>`).join("");
 }
+function zipPriceEditor(value, branch = false) {
+  return `<fieldset data-zip-editor><legend>ZIP delivery prices</legend>
+    <p class="sub">With ZIP pricing on, listed ZIP codes use a flat fee. Enter 0 for free delivery.
+    ZIP+4 uses the first five digits. All other addresses use the mileage settings, even if distance pricing is off.
+    The delivery area limit still applies.</p>
+    <textarea hidden style="display:none" ${branch ? "name" : "data-key"}="delivery_zip_prices">${esc(value)}</textarea>
+    <div data-rates></div><button type="button" data-add-rate>Add ZIP code</button></fieldset>`;
+}
+
+function bindZipPrices(root) {
+  for (const editor of root.querySelectorAll("[data-zip-editor]")) {
+    const value = editor.querySelector("textarea"), rows = editor.querySelector("[data-rates]");
+    function sync() {
+      value.value = Array.from(rows.children, row => {
+        const [zip, price] = row.querySelectorAll("input");
+        const code = zip.value.trim(), amount = price.value.trim();
+        if (!code && !amount) return "";
+        return /^[0-9]{5}$/.test(code) && amount ? code + " " + amount : "Incomplete row";
+      }).join("\n");
+    }
+    function add(zip = "", price = "") {
+      const row = document.createElement("div");
+      row.className = "bar";
+      row.innerHTML = '<label>ZIP code <input inputmode="numeric" size="8" placeholder="23181"></label>' +
+        '<label>Delivery price ($) <input inputmode="decimal" size="10" placeholder="12.50"></label>' +
+        '<button type="button" class="secondary">Remove</button>';
+      const inputs = row.querySelectorAll("input");
+      inputs[0].value = zip;
+      inputs[1].value = price;
+      row.oninput = sync;
+      row.querySelector("button").onclick = () => { row.remove(); sync(); };
+      rows.append(row);
+      return inputs[0];
+    }
+    for (const line of value.value.split("\n").filter(Boolean)) add(...line.split(" "));
+    editor.querySelector("[data-add-rate]").onclick = () => add().focus();
+  }
+}
+
 function settingField(s) {
+  if (s.key === "delivery_zip_prices") return zipPriceEditor(s.value);
   if (s.kind === "bool") {
     const checked = ["1", "on", "true", "yes"].includes(s.value.trim().toLowerCase()) ? "checked" : "";
     return `<div class="bar"><label><input type="checkbox" data-key="${esc(s.key)}" data-kind="bool" ${checked}> ${esc(s.label)}</label></div>`;
@@ -6222,6 +6262,7 @@ async function renderSettings() {
     }
   }
   for (const button of tabs) button.onclick = () => selectPanel(button.dataset.settingsTab);
+  bindZipPrices($("#view"));
   selectPanel(settingsPanel);
   panels.forEach(panel => {
     panel.onclick = async event => {

@@ -370,15 +370,26 @@ async function renderBranchSettings() {
   if (state.tab !== "branch-settings") return;
   $("#view").innerHTML = `${pageHeading("Location settings")}${activeStaff.admin ?
     '<p><button type="button" data-tab="store-locations">Manage addresses and contacts for all stores</button></p>' : ""}<form id="branch-settings" class="panel">
-    ${Object.entries(settings).map(([key, field]) => `<div class="setting-scope"><div class="bar"><label>${esc(field.label)}
-      ${key === "hours" ? `<textarea name="hours" maxlength="500">${esc(field.value)}</textarea>` : key === "delivery_mileage_basis"
-        ? `<select name="${esc(key)}">${settingOptions(settingChoices[key], field.value)}</select>`
-        : `<input name="${esc(key)}" value="${esc(field.value)}" maxlength="500">`}</label></div><p class="sub">Effective source: ${field.source === "location" ? "Location override" : "Inherited default"} · Default: ${esc(field.inherited_value || "Empty / not configured")}</p>${field.source === "location" ? `<label><input type="checkbox" data-inherit-setting="${esc(key)}"> Use inherited default after saving</label>` : ""}</div>`).join("")}
+    ${Object.entries(settings).map(([key, field]) => {
+      const zipList = key === "delivery_zip_prices";
+      const choices = key === "delivery_mileage_basis" ? settingChoices[key] :
+        ["delivery_zip_enabled", "delivery_distance_enabled"].includes(key) ? [["0","Off"],["1","On"]] : null;
+      const control = choices ? `<select name="${esc(key)}">${settingOptions(choices, field.value)}</select>`
+        : key === "hours" ? `<textarea name="hours" maxlength="500">${esc(field.value)}</textarea>`
+        : `<input name="${esc(key)}" value="${esc(field.value)}" maxlength="500">`;
+      return `<div class="setting-scope">${zipList ? zipPriceEditor(field.value, true) :
+        `<div class="bar"><label>${esc(field.label)} ${control}</label></div>`}
+        <p class="sub">Effective source: ${field.source === "location" ? "Location override" : "Inherited default"} ·
+        ${zipList ? "A location list replaces the entire default ZIP list." : "Default: " + esc(field.inherited_value || "Empty / not configured")}</p>
+        ${field.source === "location" ? `<label><input type="checkbox" data-inherit-setting="${esc(key)}"> Use inherited default after saving</label>` : ""}</div>`;
+    }).join("")}
     <button type="submit">Save location settings</button></form><div id="register-settings"></div>`;
   if (activeStaff.admin) await renderRegisterSettings($("#register-settings"));
   if (state.tab !== "branch-settings") return;
+  bindZipPrices($("#branch-settings"));
   for (const toggle of $("#branch-settings").querySelectorAll("[data-inherit-setting]")) toggle.onchange = () => {
-    $("#branch-settings").elements[toggle.dataset.inheritSetting].disabled = toggle.checked;
+    const control = $("#branch-settings").elements[toggle.dataset.inheritSetting];
+    (control.closest("[data-zip-editor]") || control).disabled = toggle.checked;
   };
   $("#branch-settings").onsubmit = async event => {
     event.preventDefault();
@@ -517,23 +528,28 @@ async function renderDriverStops() {
 }
 
 function bindFulfillmentTransfer(panel, row, onSaved) {
-  if (!permissions("approvals") || !activeStaff.location) return;
-  const choices = activeStaff.locations.filter(location => location.id !== activeStaff.location);
-  if (!choices.length) return;
-  panel.insertAdjacentHTML("beforeend", `<details><summary>Transfer fulfillment</summary><form class="bar" data-transfer>
-    <label>Destination <select required>${choices.map(location =>
+  if (activeStaff.locations.length < 2) return;
+  const source_location_id = row.fulfillment_location_id;
+  const source = activeStaff.locations.find(location => location.id === source_location_id);
+  if (!source) return;
+  panel.insertAdjacentHTML("beforeend", `<strong>Origin store · ${esc(source.name)}</strong>`);
+  const choices = activeStaff.locations.filter(location => location.id !== source_location_id && location.can_transfer);
+  if (!source.can_transfer || !choices.length) return;
+  panel.insertAdjacentHTML("beforeend", `<details><summary>Change origin store</summary>
+    <p>Moves fulfillment and delivery routing. The sale and invoice stay with the original selling store.</p>
+    <form class="bar" data-transfer><label>New origin store <select required><option value="">Choose store</option>${choices.map(location =>
       `<option value="${location.id}">${esc(location.name)}</option>`).join("")}</select></label>
-    <label>Reason <input required maxlength="500"></label><button>Review transfer</button></form></details>`);
+    <label>Reason <input required maxlength="500"></label><button>Review change</button></form></details>`);
   panel.querySelector("[data-transfer]").onsubmit = async event => {
     event.preventDefault();
     const form = event.currentTarget;
     const location_id = Number(form.querySelector("select").value), reason = form.querySelector("input").value;
     try {
-      const quote = await jpost(`/api/fulfillment/${row.entity_id}/quote`, {location_id});
-      const detail = [quote.warning, quote.charge == null ? "" : `New route quote ${money(quote.charge)}.`].filter(Boolean).join(" ");
-      if (!window.confirm(`Transfer fulfillment? ${detail} The posted invoice amount stays as billed.`)) return;
-      await jpost(`/api/fulfillment/${row.entity_id}/transfer`, {location_id,reason,token:quote.token,confirmed:true});
-      toast("Fulfillment transferred");
+      const quote = await jpost(`/api/fulfillment/${row.entity_id}/quote`, {location_id,source_location_id});
+      const detail = [quote.warning, quote.charge == null ? "" : `New delivery estimate ${money(quote.charge)}${quote.price_zip ? " for ZIP " + quote.price_zip : ""}.`].filter(Boolean).join(" ");
+      if (!window.confirm(`Change origin from ${source.name} to ${choices.find(loc => loc.id === location_id).name}? ${detail} The posted invoice amount stays as billed.`)) return;
+      await jpost(`/api/fulfillment/${row.entity_id}/transfer`, {location_id,source_location_id,reason,token:quote.token,confirmed:true});
+      toast("Origin store changed");
       await onSaved();
     } catch (error) { toast(error.message, false); }
   };

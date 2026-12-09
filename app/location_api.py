@@ -43,7 +43,7 @@ def install(pos):
             return denied
         u = user()
         with closing(pos.get_db()) as con:
-            locations = [{**loc, "time_zone": staff.location_time_zone(con, loc["id"])}
+            locations = [{**loc, "can_transfer": u.allows("approvals", loc["id"]), "time_zone": staff.location_time_zone(con, loc["id"])}
                          for loc in staff.available_locations(con, u.id, u.company_role)]
             time_zone = staff.location_time_zone(con, u.location)
             display = staff.display_preferences(con, u.id)
@@ -446,10 +446,13 @@ def install(pos):
                 return error("This role cannot change those settings.", 403)
             values = {}
             for key, value in body.items():
+                if key == "delivery_zip_prices":
+                    values[key] = delivery_routing.normalize_zip_prices(value)
+                    continue
                 if not isinstance(value, str) or len(value) > 500:
                     raise ValueError("Location settings must be text of up to 500 characters.")
                 values[key] = value.strip()
-            for key in values.keys() & {"tax_delivery", "credit_card_fee_enabled", "tax_credit_card_fee", "delivery_distance_enabled", "receipt_cut"}:
+            for key in values.keys() & {"tax_delivery", "credit_card_fee_enabled", "tax_credit_card_fee", "delivery_distance_enabled", "delivery_zip_enabled", "receipt_cut"}:
                 values[key] = order_pricing.checkbox(values[key])
             if "display_time_zone" in values:
                 values["display_time_zone"] = local_time.zone_name(values["display_time_zone"])
@@ -641,16 +644,20 @@ def install(pos):
 
 
 def register_transfer(app, pos, data, user, audit):
-    def transfer_inputs(con, eid, target, u):
-        if type(target) is not int or target == u.location or not u.allows("approvals", target):
+    def transfer_inputs(con, eid, target, u, source):
+        if type(target) is not int or not u.allows("approvals", target):
             raise ValueError("Choose a different location you can manage.")
         if not con.execute("SELECT 1 FROM locations WHERE id=? AND active=1", (target,)).fetchone():
             raise ValueError("Choose an active fulfillment location.")
         order = con.execute(f"""SELECT coalesce(fulfillment_location_id,selling_location_id,1) fulfillment, shipping_addr_raw,
             delivery_charge,order_type,channel_suffix,detail_status,status,{pos.delivery_log.PAPER_LINK} AS linked
             FROM orders WHERE entity_id=?""", (eid,)).fetchone()
-        if not order or u.location is None or order["fulfillment"] != u.location or not u.allows("approvals", order["fulfillment"]):
-            raise ValueError("Select the current fulfillment location first.")
+        if not order or not u.allows("approvals", order["fulfillment"]):
+            raise ValueError("You need approval access at the current origin store.")
+        if order["fulfillment"] != source:
+            raise ValueError("The origin store changed. Reopen the ticket and review the transfer.")
+        if target == source:
+            raise ValueError("Choose a different origin store.")
         if order["linked"] or any((order[key] or "").lower() in financials.CANCELLED | {"taken/delivered", "out for delivery"}
                for key in ("detail_status", "status")):
             raise ValueError("An order in transit or closed cannot be transferred.")
@@ -664,15 +671,15 @@ def register_transfer(app, pos, data, user, audit):
             body = await data(request)
             target = body.get("location_id")
             with closing(pos.get_db()) as con:
-                order, settings = transfer_inputs(con, eid, target, user())
+                order, settings = transfer_inputs(con, eid, target, user(), body.get("source_location_id", user().location))
             destination = order["shipping_addr_raw"]
             if not delivery_routing.is_delivery({**dict(order), "shipping_address": destination}):
                 return {"route_required": False}
             if not destination or not delivery_routing.enabled(settings):
                 return {"route_required": False, "warning": "Review delivery pricing at the new location."}
-            prices = delivery_routing.preferences(settings)
             origin = delivery_routing.shop_address(settings)
             address = delivery_routing.address(destination)
+            prices = delivery_routing.prices_for(settings, address)
             warning = None
             try:
                 distances = await run_in_threadpool(delivery_routing.driving_distances,
@@ -700,7 +707,7 @@ def register_transfer(app, pos, data, user, audit):
             target = body.get("location_id")
             with closing(pos.get_rw()) as con, con:
                 con.execute("BEGIN IMMEDIATE")
-                order, settings = transfer_inputs(con, eid, target, user())
+                order, settings = transfer_inputs(con, eid, target, user(), body.get("source_location_id", user().location))
                 if pos.delivery_log.dispatch.membership(con, eid):
                     raise ValueError("Return this ticket to the master list before transferring it.")
                 if body.get("confirmed") is not True and delivery_routing.is_delivery({**dict(order), "shipping_address": order["shipping_addr_raw"]}):

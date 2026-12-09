@@ -17,6 +17,8 @@ else:
 
 
 SETTINGS = {
+    "delivery_zip_enabled": ("0", "Set delivery prices by ZIP code", "bool"),
+    "delivery_zip_prices": ("", "ZIP delivery prices", "text"),
     "delivery_distance_enabled": ("0", "Use driving distance for delivery charges", "bool"),
     "delivery_default": ("10.00", "Standard delivery charge ($)", "money"),
     "delivery_mileage_basis": ("one_way", "Delivery mileage to charge for", "text"),
@@ -41,8 +43,50 @@ def reported_miles(value):
     raise ValueError("Enter actual miles as a non-negative number with up to two decimal places.")
 
 
+def zip_enabled(settings):
+    return str(settings.get("delivery_zip_enabled", "0")).strip().lower() in order_pricing.TRUE_VALUES
+
+
+def zip_prices(value):
+    if not isinstance(value, str) or len(value) > 16000:
+        raise ValueError("Enter a ZIP price list of up to 16,000 characters.")
+    rates = {}
+    for line in value.splitlines():
+        if not line.strip():
+            continue
+        match = re.fullmatch(r"([0-9]{5})\s+([0-9]{1,6}(?:\.[0-9]{1,2})?|\.[0-9]{1,2})", line.strip())
+        if not match:
+            raise ValueError("Each row needs a five-digit ZIP code and a nonnegative price, such as 12.50.")
+        postal, price = match.groups()
+        if postal in rates:
+            raise ValueError(f"ZIP {postal} appears twice. Keep one price per ZIP code.")
+        rates[postal] = order_pricing.amount(price, "ZIP delivery price")
+    return rates
+
+
+def normalize_zip_prices(value):
+    result = "\n".join(f"{postal} {price:.2f}" for postal, price in zip_prices(value).items())
+    if len(result) > 16000:
+        raise ValueError("The ZIP price list is too long.")
+    return result
+
+
+def prices_for(settings, destination):
+    prices = preferences(settings)
+    if zip_enabled(settings):
+        match = re.search(r"(?:^|[\s,])([0-9]{5})(?:-[0-9]{4})?(?:[\s,]+(?:U\.?S\.?(?:A\.?)?|United States(?: of America)?))?[\s,.]*$",
+                          destination, re.I)
+        if match:
+            postal = match.group(1)
+            rate = zip_prices(settings.get("delivery_zip_prices", "")).get(postal)
+            if rate is not None:
+                # Bind only the applicable rate to the signed quote.
+                prices.update(price_zip=postal, zip_charge=rate)
+    return prices
+
+
 def enabled(settings):
-    return str(settings.get("delivery_distance_enabled", "0")).strip().lower() in order_pricing.TRUE_VALUES
+    return zip_enabled(settings) or str(settings.get("delivery_distance_enabled", "0")).strip().lower() in order_pricing.TRUE_VALUES
 
 
 def preferences(settings):
@@ -158,6 +202,9 @@ def estimate(prices, outbound, inbound):
     cutoff = prices["delivery_cutoff_miles"]
     basis = prices["delivery_mileage_basis"]
     quote = {**mileage_estimate(outbound, inbound), "mileage_basis": basis, "cutoff_miles": float(cutoff)}
+    if "zip_charge" in prices:
+        return {**quote, "price_zip": prices["price_zip"], "charge": float(prices["zip_charge"]),
+                "requires_override": (outbound, inbound) == NO_ROUTE or miles(outbound) > cutoff}
     if (outbound, inbound) == NO_ROUTE:
         return {**quote, "requires_override": True}
     billable_miles = miles(outbound + inbound if basis == "round_trip" else outbound)
@@ -181,11 +228,10 @@ def make_quote(secret, prices, origin, destination, distances, *, location=None)
 
 
 def checkout_quote(body, settings, secret, *, location=None, allow_estimate=False, paid_review=False):
-    pricing_enabled = enabled(settings)
     token = body.get("delivery_route_quote")
+    pricing_enabled = enabled(settings) or bool(paid_review and token)
     if not is_delivery(body) or (not pricing_enabled and not (allow_estimate and token)):
         return None
-    prices = preferences(settings) if pricing_enabled else {}
     try:
         origin, destination = shop_address(settings), address(body.get("shipping_address"))
     except ValueError:
@@ -193,6 +239,15 @@ def checkout_quote(body, settings, secret, *, location=None, allow_estimate=Fals
             raise
         return None
     try:
+        if paid_review:
+            # Rebuild the signed terms from the paid checkout. Later ZIP edits
+            # must not reprice a payment waiting for staff acceptance.
+            prices = preferences(settings)
+            if body.get("paid_delivery_zip"):
+                prices.update(price_zip=body["paid_delivery_zip"],
+                              zip_charge=order_pricing.amount(body["delivery_charge"], "Paid delivery"))
+        else:
+            prices = prices_for(settings, destination) if pricing_enabled else {}
         expires, outbound, inbound, digest = token.split(":", 3)
         if len(token) > 120 or (not paid_review and int(expires) <= int(time.time())):
             raise ValueError

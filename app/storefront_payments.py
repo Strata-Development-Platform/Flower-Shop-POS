@@ -170,6 +170,8 @@ def server_checkout(pos,db,raw,u,key,route_token=None):
         if not route or route["requires_override"] or route["charge"] is None:
             raise ValueError("Send an order request so the shop can confirm delivery.")
         body["delivery_charge"]=route["charge"]
+        if route.get("price_zip"):
+            body["paid_delivery_zip"]=route["price_zip"]
     priced=pos.checkout_price(body,settings,db)
     body["payment"]={"method":"credit_card","amount":str(priced.before_credit_fee)}
     priced=pos.checkout_price(body,settings,db,require_payment_type=True)
@@ -237,7 +239,7 @@ def create_quote(pos,raw,client):
             origin=routing.shop_address(settings)
             destination=routing.address(details["address"])
             distances=routing.driving_distances(pos.google_api_key("routes"),origin,destination)
-            prices=routing.preferences(settings)
+            prices=routing.prices_for(settings,destination)
             if routing.estimate(prices,*distances)["requires_override"]:
                 raise ValueError
             route_token=routing.make_quote(pos.SECRET,prices,origin,destination,distances,location=u.location)

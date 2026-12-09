@@ -366,6 +366,12 @@ def authorize_request(request, user):
             location = record_location(con, "orders", field, "entity_id", eid)
             if location is None:
                 return user.admin
+            if action in {"preview_transfer", "transfer_fulfillment"}:
+                # The selling store retains ticket access after fulfillment moves.
+                selling = record_location(con, "orders", "selling_location_id", "entity_id", eid)
+                return (user.location == location or
+                        (user.location == selling and user.allows("orders", selling)) or
+                        (user.admin and user.location is None)) and user.allows("approvals", location)
             if permission == "reconcile":
                 return user.location in (None, location) and staff.authorized(user, permission)
             if action in {"print_view", "confirm_ticket_printed"} and field == "fulfillment_location_id":
@@ -2056,9 +2062,9 @@ async def quote_delivery(request: Request):
     if not pricing_enabled and not api_key:
         return JSONResponse({"error": "Driving mileage needs a Google Routes API key on the POS host."}, 409)
     try:
-        prices = delivery_routing.preferences(settings) if pricing_enabled else {}
         origin = delivery_routing.shop_address(settings)
         destination, route_destination = delivery_routing.quote_addresses(body.get("address"), body.get("address_fields"))
+        prices = delivery_routing.prices_for(settings, destination) if pricing_enabled else {}
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
     warning = None
@@ -3864,7 +3870,7 @@ async def api_settings_get(request: Request):
         rows = {r["key"]: dict(r) for r in con.execute("SELECT key,value,label,kind FROM settings ORDER BY key")}
         user = staff.CURRENT.get()
         if user and (not user.admin or request.query_params.get("view") == "location"):
-            visible = {"shop_name", "shop_addr1", "shop_addr2", "delivery_default", "delivery_distance_enabled",
+            visible = {"shop_name", "shop_addr1", "shop_addr2", "delivery_default", "delivery_distance_enabled", "delivery_zip_enabled",
                        "receipt_mode", "tax_rate", "tax_delivery",
                        "live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount"}
             effective = read_settings(con, location=branch_id(), register=user.register)
@@ -3913,10 +3919,12 @@ async def api_settings_set(request: Request):
     try:
         if "payment_settings_provider" in body and body["payment_settings_provider"] not in ("cardpointe", "stripe", "external"):
             raise ValueError("Choose an available payment provider settings view.")
-        for key in ("tax_delivery", "credit_card_fee_enabled", "tax_credit_card_fee", "receipt_cut", "smtp_enabled", "delivery_distance_enabled",
+        for key in ("tax_delivery", "credit_card_fee_enabled", "tax_credit_card_fee", "receipt_cut", "smtp_enabled", "delivery_distance_enabled", "delivery_zip_enabled",
                     fsn.SETTING, fsn.ALERT_ENABLED_SETTING, wire_out.LIVE_SETTING):
             if key in body:
                 body[key] = order_pricing.checkbox(body[key])
+        if "delivery_zip_prices" in body:
+            body["delivery_zip_prices"] = delivery_routing.normalize_zip_prices(body["delivery_zip_prices"])
         if fsn.ENVIRONMENT_SETTING in body:
             body[fsn.ENVIRONMENT_SETTING] = fsn.validate_environment(body[fsn.ENVIRONMENT_SETTING])
         for key, choices, label in ((fsn.ALERT_SOUND_SETTING, fsn.ALERT_SOUNDS, "sound"),):
