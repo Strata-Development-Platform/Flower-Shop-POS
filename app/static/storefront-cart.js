@@ -218,7 +218,7 @@
     try{sessionStorage.removeItem(storageKey);}catch(_){}
     const confirmation=result.confirmation;
     status.textContent=confirmation && Number.isSafeInteger(confirmation.amount_cents) && typeof confirmation.order_number==="string"
-      ? "Payment recorded: "+dollars(confirmation.amount_cents)+". Order "+confirmation.order_number+". Payment reference "+result.reference+"."
+      ? (result.sandbox?"Sandbox order saved. No money collected. Test amount: ":"Payment recorded: ")+dollars(confirmation.amount_cents)+". Order "+confirmation.order_number+". Payment reference "+result.reference+"."
       : "Payment confirmed. Your order reference is "+result.reference+".";
   }
 
@@ -252,7 +252,7 @@
     if(payButton){
       payButton.hidden=!hasPayment()&&!(online?.enabled&&checkout.elements.fulfillment.value==="pickup");
       payButton.disabled=sending||finished||(!hasPayment()&&(!cart.length||Boolean(pending)));
-      payButton.textContent=hasPayment()?"Check original payment":"Pay online for pickup";
+      payButton.textContent=hasPayment()?"Check original payment":online?.sandbox?"Test pickup payment (sandbox only)":"Pay online for pickup";
     }
     submit.textContent = sending ? "Sending…" : pending ? "Retry order request" : "Send order request";
   }

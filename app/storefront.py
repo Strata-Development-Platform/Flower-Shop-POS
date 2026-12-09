@@ -794,9 +794,13 @@ def file_response(pos, route, *, draft=False, query=""):
                                                        "script-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
         if route.startswith(("/locations/", "/delivery/")) and b' data-store-map>' in response.body:
             response.headers["Content-Security-Policy"] += "; frame-src https://www.google.com/maps"
-        if not draft and route=="/checkout/" and getattr(pos,"cardpointe_production_enabled",lambda:False)():
+        if not draft and route=="/checkout/":
+            if __package__:
+                from . import storefront_payments
+            else:
+                import storefront_payments
             try:
-                site=pos.cardpointe_activation_status()["site"]
+                site=storefront_payments.payment_site(pos) if storefront_payments.enabled(pos) else ""
                 if re.fullmatch(r"[A-Za-z0-9-]{1,63}",site):
                     response.headers["Content-Security-Policy"]+="; frame-src https://"+site+".cardconnect.com"
             except (ValueError,OSError,KeyError):

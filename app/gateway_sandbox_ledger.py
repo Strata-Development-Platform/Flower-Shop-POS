@@ -15,7 +15,7 @@ else:
 
 
 async def complete_order(pos, request, body, *, gateway, actor, token=None, expiry=None,
-                         retail_checkout=False, retail_pickup=False, retail_taken=False):
+                         retail_checkout=False, retail_pickup=False, retail_taken=False, ecommerce=False):
     if not getattr(pos, 'cardpointe_sandbox_ledger_enabled', lambda: False)():
         return JSONResponse({'error': 'Sandbox order posting is disabled.'}, 403)
     if not re.fullmatch(r'https://[A-Za-z0-9-]+-uat\.cardconnect\.com/cardconnect/rest/', gateway.base, re.I):
@@ -51,7 +51,7 @@ async def complete_order(pos, request, body, *, gateway, actor, token=None, expi
                         actor=actor, context_hash=preflight['context_hash'])
                     if attempt['status'] == 'pending' and token is not None:
                         return cardpointe_execution.execute(db, gateway, attempt['id'], token=token,
-                            expiry=expiry, environment='uat')
+                            expiry=expiry, environment='uat', ecommerce=ecommerce)
                     return attempt
             row = await run_in_threadpool(authorize)
         if row['status'] not in ('approved', 'posted'):
