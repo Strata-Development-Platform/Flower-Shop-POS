@@ -86,14 +86,14 @@ def tickets(db, pos, loc, day=None, eid=None):
     )
     args = (eid,) if eid is not None else (day, *READY, OUT, day, day)
     rows = db.execute(
-        f"""SELECT entity_id id,increment_id ticket,shipping_name,recipient_text,
+        f"""SELECT entity_id id,increment_id ticket,coalesce(selling_location_id,1) selling_store,shipping_name,recipient_text,
         recipient_lines,recipient_email,shipping_addr_raw address,delivery_instructions notes,
         delivery_date,delivery_date_disp,{schedule} day,{status} status,
         EXISTS(SELECT 1 FROM delivery_log_proof p WHERE p.entity_id=orders.entity_id)
           OR {log.PAPER_LINK} OR EXISTS(SELECT 1 FROM delivery_assignments a
             WHERE a.entity_id=orders.entity_id AND outcome='delivered') AS proof,
         (SELECT driver_id FROM delivery_assignments a WHERE a.entity_id=orders.entity_id) legacy_driver
-        FROM orders WHERE coalesce(fulfillment_location_id,1)=? AND NOT is_draft
+        FROM orders WHERE coalesce(fulfillment_location_id,selling_location_id,1)=? AND NOT is_draft
         AND {pos.DELIVERY_TYPES_SQL} AND NOT {pos.fsn_orders.rejected_order()}
         AND NOT EXISTS(SELECT 1 FROM refunded_order_removals x WHERE x.entity_id=orders.entity_id)
         AND NOT EXISTS(SELECT 1 FROM order_removal_requests x WHERE x.entity_id=orders.entity_id AND x.state='pending')
@@ -174,7 +174,7 @@ def can_complete(db, pos, eid, driver):
             and valid(tickets(db, pos, route["location"], eid=eid).get(eid), route, route["fingerprint"])
         )
     row = db.execute(
-        """SELECT coalesce(fulfillment_location_id,1),a.driver_id FROM orders
+        """SELECT coalesce(fulfillment_location_id,selling_location_id,1),a.driver_id FROM orders
         LEFT JOIN delivery_assignments a USING(entity_id) WHERE entity_id=?""",
         (eid,),
     ).fetchone()
@@ -930,7 +930,7 @@ def office(pos, day, body=None, location=None):
     loc = pos.branch_id()
     requested = body.get("location") if body is not None else location
     if requested is not None:
-        if type(requested) is not int or (requested != loc and not (loc is None and pos.staff.CURRENT.get().admin)):
+        if type(requested) is not int or (requested != loc and not pos.staff.CURRENT.get().admin):
             return log.error("Select an authorized fulfillment location.", 403)
         loc = requested
     if loc is None:
