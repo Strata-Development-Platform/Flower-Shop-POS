@@ -70,7 +70,11 @@ Choose the first unprocessed date and an optional inclusive end date. Weekly sch
 
 Staff with standing order access see shared in-POS reminders the day before and on the scheduled date in the store’s time zone. The POS checks every minute while open. **Acknowledge** clears that reminder for the store, records who acknowledged it, and leaves the schedule unchanged. Each day has its own acknowledgment. A ticket prepared early still gets a day-of reminder with a link to the existing ticket.
 
-**Process order** lets staff change a single occurrence and create an unpaid draft. Review and publish the ticket separately. **Skip date** advances without a ticket. **Pause** temporarily suspends a series. **End** retains the schedule and stops reminders. A completed final occurrence stays in history. Historical imports saved as an internal note beginning with `Standing order ended YYYY-MM-DD. ` also appear as read-only references linked to the original ticket. They never generate orders.
+**Process order** lets staff change a single occurrence and create an unpaid draft. Review and publish the ticket separately. **Skip date** advances without a ticket. **Pause** temporarily suspends a series. **End** retains the schedule and stops reminders. A completed final occurrence stays in history. Historical imports saved as an internal note beginning with `Standing order ended YYYY-MM-DD. ` also appear as read-only references linked to the original ticket. The original references never generate orders.
+
+**Restart an ended order.** An owner or administrator selects the store, opens **Standing orders**, filters to **Ended**, and chooses **Restart**. Choose today or a future date, confirm the repeat pattern and optional end date, and review the recipient and card message. Adjust products, quantities, unit prices and delivery fees before saving. For a historical import, use the original notes to select the repeat pattern. Restart creates one linked active schedule with fresh reminders. It leaves past tickets, payments and acknowledgments intact. If the new schedule later ends, restart that latest entry.
+
+Use **Edit / prices** to change future occurrences on a running schedule. Use **Process order** for a one-time adjustment.
 
 ## Events and proposals
 
