@@ -982,8 +982,8 @@ async function renderDeliveryLogAdmin() {
       <p class="sub">Assign a unique code to each driver. Replacing or revoking a code signs the driver out.</p>
       <form id="delivery-code-form" class="bar">
         <label>Driver <select name="driver" required><option value="">Choose a driver</option></select></label>
-        <label>New code <input name="code" type="password" required minlength="8" maxlength="32"
-          pattern="[A-Za-z0-9]{8,32}" autocomplete="new-password" placeholder="8–32 letters or numbers"></label>
+        <label>New code <input name="code" type="password" required minlength="4" maxlength="32"
+          pattern="[A-Za-z0-9]{4,32}" autocomplete="new-password" placeholder="4–32 letters or numbers"></label>
         <button type="submit">Save code</button><button type="button" id="delivery-code-revoke" class="secondary">Revoke code</button>
       </form>
     </section>
