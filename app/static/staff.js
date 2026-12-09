@@ -22,7 +22,7 @@ const tabPermissions = {
   "ledger-review": "companyReports", "late-fees": "companyReports", "ledger-gifts": "admin", billing: "admin",
   "event-galleries": "admin", search: "orders", settings: "admin", "wire-services": "admin",
   "customer-duplicates": "admin", "staff-admin": "admin", "delivery-log-admin": "admin",
-  "branch-settings": "branch_settings", production: "production", "driver-stops": "drive", "delivery-history": "any",
+  "store-locations": "admin", "branch-settings": "branch_settings", production: "production", "driver-stops": "drive", "delivery-history": "any",
   collections: "accountActions", "branch-closeout": "reports", "timeclock-dashboard": "time_approve",
   "timeclock-mine": "time_self", payroll: "payroll_view", profile: "any",
 };
@@ -224,11 +224,7 @@ async function renderStaffAdmin() {
         <div id="staff-grants"></div><button type="submit">Save account</button>
       </form>
     </section><section class="panel"><h2>Locations</h2>
-      <label>Location <select id="location-pick"><option value="">New location</option>${locations.map(loc =>
-        `<option value="${loc.id}">${esc(loc.name)}${loc.active ? "" : " (inactive)"}</option>`).join("")}</select></label>
-      <form id="location-form" class="bar"><label>Code <input name="code" required maxlength="12"></label>
-        <label>Name <input name="name" required maxlength="100"></label>
-        <label><input type="checkbox" name="active" checked> Active</label><button type="submit">Save location</button></form>
+      <button type="button" data-tab="store-locations">Manage store locations and contacts</button>
     </section>`;
   const pick = $("#staff-pick"), form = $("#staff-form");
   const showGrants = () => {
@@ -282,29 +278,99 @@ async function renderStaffAdmin() {
       await renderStaffAdmin();
     } catch (error) { toast(error.message, false); }
   };
-  const locPick = $("#location-pick"), locForm = $("#location-form");
-  locPick.onchange = () => {
-    const loc = locations.find(item => String(item.id) === locPick.value);
-    locForm.elements.code.value = loc?.code || "";
-    locForm.elements.name.value = loc?.name || "";
-    locForm.elements.active.checked = loc ? Boolean(loc.active) : true;
-  };
-  locForm.onsubmit = async event => {
+}
+
+const storeContactLabels = {
+  shop_addr1:"Street address", shop_addr2:"City, state and ZIP", shop_phone:"Phone",
+  shop_email:"Email", shop_website:"Website", hours:"Business hours"
+};
+
+async function renderStoreDirectory() {
+  const directory = await jget("/api/admin/locations");
+  if (state.tab !== "store-locations") return;
+  const root = $("#view");
+  root.innerHTML = `${pageHeading("Store locations")}
+    <p>Manage every store without switching registers. Delivery routes start at the address of the store fulfilling the ticket.</p>
+    <button type="button" data-store-edit="">Add store</button>
+    <div class="store-directory">${directory.rows.map(row=>{
+      const info={...row.defaults,...row.contacts};
+      return `<section class="panel">
+        <div class="sub">${esc(row.code)} · ${row.active?"Active":"Inactive"}</div>
+        <h2>${esc(row.name)}</h2>
+        ${info.shop_addr1 && info.shop_addr2 ? "" : '<p class="notice">Delivery starting address incomplete</p>'}
+        <dl>${Object.entries(storeContactLabels).map(([key,label])=>
+          `<dt>${label}</dt><dd>${esc(info[key] || "—")}</dd>`).join("")}</dl>
+        <button type="button" data-store-edit="${row.id}">Edit store</button>
+      </section>`;
+    }).join("")}</div>`;
+  for (const button of root.querySelectorAll("[data-store-edit]")) {
+    button.onclick=()=>editStore(directory.rows.find(r=>r.id===Number(button.dataset.storeEdit)) ||
+      {id:null,name:"",code:"",active:true,contacts:{},defaults:directory.defaults});
+  }
+}
+
+function editStore(row) {
+  const dialog=document.createElement("dialog");
+  dialog.className="store-editor";
+  const info={...row.defaults,...row.contacts};
+  dialog.innerHTML=`<form>
+    <h2>${row.id?"Edit store":"Add store"}</h2>
+    <div class="store-fields">
+      <label>Store name<input name="name" required maxlength="100" value="${esc(row.name)}"></label>
+      <label>Store code<input name="code" required maxlength="12" pattern="[A-Za-z0-9\\-]+" value="${esc(row.code)}"></label>
+    </div>
+    <label><input type="checkbox" name="active" ${row.active?"checked":""} ${row.id===1?"disabled":""}> Active store</label>
+    <h3>Delivery address and contact information</h3>
+    <div class="store-fields">${Object.entries(storeContactLabels).map(([key,label])=>{
+      const custom=Object.hasOwn(row.contacts,key);
+      const type={shop_phone:"tel",shop_email:"email",shop_website:"url"}[key]||"text";
+      return `<div><label>${label}${key==="hours"?
+        `<textarea name="hours" maxlength="500" rows="3">${esc(info[key])}</textarea>`:
+        `<input name="${key}" inputmode="${type}" maxlength="500" value="${esc(info[key])}">`}</label>
+        ${custom?`<label class="sub"><input type="checkbox" data-reset="${key}"> Use default (${esc(row.defaults[key]||"blank")})</label>`:
+          row.defaults[key]?'<small>Using the shared default</small>':""}</div>`;
+    }).join("")}</div>
+    <p role="alert" class="err"></p>
+    <div class="bar"><button type="submit">Save store</button>
+      <button type="button" class="secondary" data-cancel>Cancel</button></div>
+  </form>`;
+  document.body.append(dialog);
+  dialog.onclose=()=>dialog.remove();
+  const form=dialog.querySelector("form"), fields=form.elements;
+  form.querySelector("[data-cancel]").onclick=()=>dialog.close();
+  for(const reset of form.querySelectorAll("[data-reset]")){
+    reset.onchange=()=>{fields.namedItem(reset.dataset.reset).disabled=reset.checked;};
+  }
+  form.onsubmit=async event=>{
     event.preventDefault();
+    const contacts={};
+    for(const key of Object.keys(storeContactLabels)){
+      const input=fields.namedItem(key);
+      if(input.disabled) contacts[key]=null;
+      else if(input.value!==info[key]) contacts[key]=input.value;
+    }
+    const save=form.querySelector('[type="submit"]');
+    save.disabled=true;
     try {
-      await jpost("/api/admin/locations", {...Object.fromEntries(new FormData(locForm)),
-        id: locPick.value ? Number(locPick.value) : null, active: locForm.elements.active.checked});
+      await jpost("/api/admin/locations",{id:row.id,name:fields.namedItem("name").value,
+        code:fields.code.value,active:fields.active.checked,contacts});
+      // Reload the store selector, branding and register permissions on this same settings tab.
       window.location.reload();
-    } catch (error) { toast(error.message, false); }
+    } catch(error) {
+      form.querySelector('[role="alert"]').textContent=error.message;
+      save.disabled=false;
+    }
   };
+  dialog.showModal();
 }
 
 async function renderBranchSettings() {
   const settings = await jget("/api/location/settings");
   if (state.tab !== "branch-settings") return;
-  $("#view").innerHTML = `${pageHeading("Location settings")}<form id="branch-settings" class="panel">
+  $("#view").innerHTML = `${pageHeading("Location settings")}${activeStaff.admin ?
+    '<p><button type="button" data-tab="store-locations">Manage addresses and contacts for all stores</button></p>' : ""}<form id="branch-settings" class="panel">
     ${Object.entries(settings).map(([key, field]) => `<div class="setting-scope"><div class="bar"><label>${esc(field.label)}
-      ${key === "delivery_mileage_basis"
+      ${key === "hours" ? `<textarea name="hours" maxlength="500">${esc(field.value)}</textarea>` : key === "delivery_mileage_basis"
         ? `<select name="${esc(key)}">${settingOptions(settingChoices[key], field.value)}</select>`
         : `<input name="${esc(key)}" value="${esc(field.value)}" maxlength="500">`}</label></div><p class="sub">Effective source: ${field.source === "location" ? "Location override" : "Inherited default"} · Default: ${esc(field.inherited_value || "Empty / not configured")}</p>${field.source === "location" ? `<label><input type="checkbox" data-inherit-setting="${esc(key)}"> Use inherited default after saving</label>` : ""}</div>`).join("")}
     <button type="submit">Save location settings</button></form><div id="register-settings"></div>`;
