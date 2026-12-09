@@ -3326,6 +3326,51 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(rows[saved["entity_id"]]["estimated_round_trip_miles"], 2.98)
         self.assertIsNone(rows[other["entity_id"]]["estimated_round_trip_miles"])
 
+    def test_zip_delivery_and_ticket_origin(self):
+        for invalid in ("1234 5", "12345 -1", "12345 1.234", "12345 5\n12345 6", "12345"):
+            self.post(self.owner, "/api/settings", {"delivery_zip_prices": invalid}, 400)
+        self.post(self.owner, "/api/settings", {"delivery_zip_enabled": "1", "delivery_zip_prices": "01234 0\n29115 7.25",
+                  "delivery_local_miles": "1", "delivery_extra_mile_fee": "2", "delivery_default": "10"})
+        manager, _, _ = self.add_staff("originmgr", [(1,"manager"), (self.branch,"manager")])
+        limited, _, _ = self.add_staff("localmgr", [(1,"manager"), (self.branch,"designer")])
+        destination = "20 Columbia Rd, Example, SC 29115-1234, USA"
+        def quote(address):
+            return self.post(manager, "/api/delivery/quote", {"address": address})
+        with patch.object(self.main.delivery_routing, "driving_distances", return_value=(3420,3420)):
+            self.assertEqual(quote("1 Main St, Town MA 01234")["charge"], 0)
+            self.assertEqual(quote("1 Main St, Town SC 29118")["charge"], 14)
+            first = quote(destination)
+            self.assertEqual((first["price_zip"], first["charge"]), ("29115", 7.25))
+            payload = {"payment_method":"cash", "items":[{"name":"Flowers","price":20}],
+                       "order_type":"Phone / Delivery", "shipping_address":destination,
+                       "delivery_charge":999, "delivery_route_quote":first["token"]}
+            self.post(manager, "/api/location/settings", {"delivery_zip_prices":"29115 8"})
+            self.post(manager, "/api/orders", payload, 400)
+            payload["delivery_route_quote"] = quote(destination)["token"]
+            eid = self.post(manager, "/api/orders", payload)["entity_id"]
+            self.post(manager, "/api/staff/location", {"location_id":self.branch})
+            self.post(manager, "/api/location/settings", {"shop_addr1":"24 West Main St","shop_addr2":"Example SC 29115",
+                      "delivery_zip_prices":"29115 15"})
+            self.post(manager, "/api/staff/location", {"location_id":1})
+            url = f"/api/fulfillment/{eid}"
+            change = {"source_location_id":1, "location_id":self.branch, "confirmed":True, "reason":"Closer store"}
+            self.post(limited, url+"/quote", change, 400)
+            preview = self.post(manager, url+"/quote", change)
+            self.assertEqual(preview["charge"], 15)
+            change["token"] = preview["token"]
+            self.post(manager, url+"/transfer", change)
+            self.post(manager, url+"/transfer", change, 400)
+            detail = self.get(manager, f"/api/order/{eid}")
+            self.assertEqual((detail["selling_location_id"], detail["fulfillment_location_id"], detail["delivery_charge"]),
+                             (1, self.branch, 8))
+            change.update(source_location_id=self.branch, location_id=1)
+            self.post(limited, url+"/quote", change, 403)
+            change["token"] = self.post(manager, url+"/quote", change)["token"]
+            self.post(manager, url+"/transfer", change)
+            self.assertEqual(self.get(manager, f"/api/order/{eid}")["fulfillment_location_id"], 1)
+        with patch.object(self.main.delivery_routing, "driving_distances", return_value=(500000,500000)):
+            self.assertTrue(quote(destination)["requires_override"])
+
     def test_structured_delivery_quote_binds_full_address_and_rejects_mismatched_fields(self):
         self.post(self.owner, "/api/location/settings", {"delivery_distance_enabled": "1"})
         destination = "Simmons Funeral Home\n20 Columbia Road\nRoom 4\nExample, SC 29115"

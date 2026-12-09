@@ -327,12 +327,13 @@ class StorefrontTest(unittest.TestCase):
             with closing(self.main.get_rw()) as db, db:
                 db.execute("UPDATE locations SET settings=? WHERE id=1",(json.dumps(dict(
                     shop_addr1="10 Garden Lane",shop_addr2="Town VA 23181",delivery_distance_enabled="1",
-                    delivery_default="10",credit_card_fee_enabled="1",credit_card_fee_rate="3")),))
+                    delivery_default="10",delivery_zip_enabled="1",delivery_zip_prices="23181 12.50",
+                    credit_card_fee_enabled="1",credit_card_fee_rate="3")),))
             delivery=dict(cart,fulfillment="delivery",recipient="Recipient",recipient_phone="8045550102",
                           address="20 Garden Lane, Town VA 23181")
             with patch.object(self.main.delivery_routing,"driving_distances",return_value=(1000,1000)):
                 q=post("quote",delivery).json()
-            self.assertEqual(q.get("delivery_cents"),1000,q)
+            self.assertEqual(q.get("delivery_cents"),1250,q)
             self.assertGreater(q["fee_cents"],0)
             identity={k:q[k] for k in ("request_key","secret")}
             gateway.authorize.return_value={"merchid":"123","retref":"123456789013"}
@@ -387,10 +388,17 @@ class StorefrontTest(unittest.TestCase):
             gateway.authorize.return_value={"merchid":"123","retref":"123456789015"}
             paid=post("submit",dict(payload,request_key=next_quote["request_key"],secret=next_quote["secret"]))
             self.assertEqual(paid.json()["status"],"awaiting_acceptance")
+            # Changing the ZIP rate after payment must preserve the approved total.
+            with closing(self.main.get_rw()) as db, db:
+                settings=json.loads(db.execute("SELECT settings FROM locations WHERE id=1").fetchone()[0])
+                settings["delivery_zip_prices"]="23181 20.00"
+                db.execute("UPDATE locations SET settings=? WHERE id=1",(json.dumps(settings),))
             with patch.object(self.main.delivery_routing,"time",Mock(time=lambda:next_quote["expires"]+3600)):
                 accepted=self.admin.post("/api/web-orders/card/"+next_quote["request_key"],json={"action":"accept"})
             self.assertEqual(accepted.status_code,200,accepted.text)
             with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT delivery_charge FROM orders WHERE entity_id=?",
+                    (accepted.json()["order_id"],)).fetchone()[0],12.50)
                 self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?",
                     (accepted.json()["order_id"],)).fetchone()[0],1)
 
