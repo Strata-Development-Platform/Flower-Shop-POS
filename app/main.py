@@ -5731,7 +5731,12 @@ def standing_board(db, *, alerts_only=False):
     if alerts_only:
         return {"rows": [e for e in upcoming if e["actionable"]], "alerts": alerts}
     refs = standing.references(db, loc) if staff.authorized(staff.CURRENT.get(), "orders") else []
+    successors = {(src["kind"], src["id"]): r["id"] for r in rows if (src := r.get("restart_source"))}
+    for r in rows:
+        r["restarted_as"] = successors.get(("schedule", r["id"]))
     for ref in refs:
+        ref["restarted_as"] = successors.get(("ticket", ref["entity_id"]))
+        ref["today"] = str(standing.today(db, ref["location_id"]))
         ref["store"] = shops.get(ref["location_id"], "")
     return dict(rows=rows, total=len(rows), upcoming=upcoming, alerts=alerts, references=refs)
 
@@ -5762,6 +5767,51 @@ def standing_values(db, body, old=None):
     return values
 
 
+def standing_restart_values(db, body):
+    # The caller holds the write lock through insertion so two terminals cannot
+    # restart the same historical record independently.
+    if not staff.CURRENT.get().admin:
+        return JSONResponse({"error": "Only administrators can restart standing orders."}, 403)
+    source = body["restart"]
+    if not isinstance(source, dict) or type(source.get("id")) is not int:
+        raise ValueError("Choose an ended standing order.")
+    kind, sid = source.get("kind"), source["id"]
+    loc = branch_id()
+    today = standing.today(db, loc)
+    start = standing.day(body.get("next_date"))
+    if start < today:
+        raise ValueError("Choose today or a later restart date.")
+    old = None
+    if kind == "schedule":
+        old = standing_record(db, sid)
+        if not old:
+            return JSONResponse({"error": "Standing order not found."}, 404)
+        if standing.state(old, today) != "ended" or source.get("revision") != old["revision"]:
+            return JSONResponse({"error": "Refresh and choose an ended schedule."}, 409)
+        if any(key >= str(start) and event.get("result") for key, event in old["activity"].items()):
+            raise ValueError("Start after the last processed or skipped occurrence.")
+        old = dict(old, anchor_day=None)
+    elif kind == "ticket":
+        if not staff.authorized(staff.CURRENT.get(), "orders"):
+            return JSONResponse({"error": "Order access required."}, 403)
+        ref = next((r for r in standing.references(db, loc) if r["entity_id"] == sid), None)
+        if not ref:
+            return JSONResponse({"error": "Historical standing order not found."}, 404)
+        body = dict(body, original=ref["increment_id"], frequency=body.get("frequency"))
+    else:
+        raise ValueError("Choose an ended standing order.")
+    link = dict(kind=kind, id=sid)
+    for row in db.execute("""SELECT schedule_config FROM standing_orders
+            WHERE status!='deleted' AND coalesce(location_id,1)=?""", (loc,)):
+        if json.loads(row[0] or "{}").get("restart_source") == link:
+            return JSONResponse({"error": "Already restarted. Refresh and use the newer schedule."}, 409)
+    values = standing_values(db, dict(body, status="active", end_date=body.get("end_date")), old)
+    config = json.loads(values["schedule_config"])
+    config["restart_source"] = link
+    values["schedule_config"] = json.dumps(config)
+    return values
+
+
 @app.post("/api/standing-orders")
 async def standing_orders_create(request: Request):
     if denied := await guard(request):
@@ -5771,14 +5821,20 @@ async def standing_orders_create(request: Request):
     body = await json_object(request, STANDARD_JSON_LIMIT)
     with closing(get_rw()) as db, db:
         try:
-            values = standing_values(db, body)
+            if "restart" in body:
+                db.execute("BEGIN IMMEDIATE")
+                values = standing_restart_values(db, body)
+                if isinstance(values, JSONResponse):
+                    return values
+            else:
+                values = standing_values(db, body)
         except (ValueError, DecimalException, OverflowError) as exc:
             return JSONResponse({"error": str(exc)}, 400)
         values.update(source="clone", created_at=now_iso(), location_id=branch_id())
         columns = ",".join(values)
         params = ",".join("?" for _ in values)
         sid = db.execute(f"INSERT INTO standing_orders({columns}) VALUES ({params})", tuple(values.values())).lastrowid
-        audit(db, "standing_orders", sid, "schedule", None, json.dumps(values))
+        audit(db, "standing_orders", sid, "restart" if "restart" in body else "schedule", None, json.dumps(values))
         return {"ok": True, "id": sid}
 
 
@@ -5819,6 +5875,9 @@ async def standing_orders_update(sid: int, request: Request):
         try:
             if body.get("action") == "acknowledge":
                 return acknowledge_standing(db, r, body)
+            if standing.state(r, standing.today(db, r.get("location_id") or 1)) == "ended":
+                return JSONResponse({"error": "An administrator can use Restart to create a new schedule."},
+                                    409 if staff.CURRENT.get().admin else 403)
             values = standing_values(db, body, r)
         except (ValueError, DecimalException, OverflowError) as exc:
             return JSONResponse({"error": str(exc)}, 400)
