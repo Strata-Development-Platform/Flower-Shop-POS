@@ -4,7 +4,7 @@ import json
 import re
 from decimal import Decimal
 from urllib.request import Request, build_opener, HTTPRedirectHandler
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 
 class GatewayUncertain(RuntimeError):
@@ -59,7 +59,16 @@ class CardPointe:
                 raise ValueError("Invalid response")
             return result
         except (URLError, OSError, ValueError) as exc:
-            raise GatewayUncertain("Gateway outcome unverified; inquire before retrying.") from None
+            reason = "Gateway connection failed."
+            if isinstance(exc, HTTPError):
+                reason = f"Gateway returned HTTP {exc.code}."
+            elif isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError):
+                reason = "Gateway request timed out."
+            elif isinstance(exc, ValueError):
+                reason = "Gateway returned unreadable or oversized data."
+            failure = GatewayUncertain("Gateway outcome unverified; inquire before retrying.")
+            failure.diagnostic = reason
+            raise failure from None
 
     def test_connection(self):
         req = Request(self.base, data=json.dumps({'merchid': self.merchant_id}).encode(),
