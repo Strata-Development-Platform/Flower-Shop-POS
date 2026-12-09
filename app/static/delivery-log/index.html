@@ -19,8 +19,8 @@
     <p id="message" role="status" aria-live="polite">Loading…</p>
     <form id="sign-in" class="panel" hidden>
       <h2>Driver sign-in</h2>
-      <label for="code">Your delivery code</label>
-      <input id="code" name="code" type="password" maxlength="32" required autocomplete="off" autocapitalize="none" spellcheck="false">
+      <label for="code">Your delivery code (4–32 letters or numbers)</label>
+      <input id="code" name="code" type="password" minlength="4" maxlength="32" required autocomplete="off" autocapitalize="none" spellcheck="false">
       <button type="submit">Open Delivery Log</button>
     </form>
     <div id="driver-view" hidden>
