@@ -180,7 +180,7 @@ def make_quote(secret, prices, origin, destination, distances, *, location=None)
     return f"{data}:{quote_signature(secret, data, origin, destination, prices, location)}"
 
 
-def checkout_quote(body, settings, secret, *, location=None, allow_estimate=False):
+def checkout_quote(body, settings, secret, *, location=None, allow_estimate=False, paid_review=False):
     pricing_enabled = enabled(settings)
     token = body.get("delivery_route_quote")
     if not is_delivery(body) or (not pricing_enabled and not (allow_estimate and token)):
@@ -194,7 +194,7 @@ def checkout_quote(body, settings, secret, *, location=None, allow_estimate=Fals
         return None
     try:
         expires, outbound, inbound, digest = token.split(":", 3)
-        if len(token) > 120 or int(expires) <= int(time.time()):
+        if len(token) > 120 or (not paid_review and int(expires) <= int(time.time())):
             raise ValueError
         data = f"{expires}:{outbound}:{inbound}"
         if not hmac.compare_digest(digest, quote_signature(secret, data, origin, destination, prices, location)):

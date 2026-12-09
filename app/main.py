@@ -2426,6 +2426,9 @@ def _sandbox_reverse(attempt_id,actor,operation,*,administrator=False):
             raise ValueError("Configure UAT merchant first.")
         gateway=cardpointe.CardPointe(**credentials)
         with closing(get_rw()) as db:
+            if db.execute("""SELECT 1 FROM storefront_payment_sessions s JOIN gateway_payment_attempts a
+                    ON a.checkout_key=s.request_key WHERE a.id=?""",(attempt_id,)).fetchone():
+                return JSONResponse({"error":"Use Web Orders to reject or check this website payment."},409)
             action=gateway_reversals.reverse if operation=="reverse" else gateway_reversals.reconcile
             result=action(db,gateway,attempt_id,actor,administrator=administrator)
         return JSONResponse({"id":result["id"],"kind":result["kind"],"status":result["status"],
@@ -2903,7 +2906,7 @@ async def create_order(request: Request):
     return await create_order_body(request, body)
 
 
-async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None, approved_gateway_attempt=None, gateway_preflight=False, gateway_environment='production'):
+async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None, approved_gateway_attempt=None, gateway_preflight=False, gateway_environment='production', web_reviewer=None):
     if not isinstance(body, dict) or type(body.get("print_receipt", False)) is not bool:
         return JSONResponse({"error": "Send a valid order with an on or off receipt option."}, 400)
     if body.get("new_customer") is not None and not isinstance(body.get("new_customer"), dict):
@@ -2976,7 +2979,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 quick_ticket.check_contacts(sys.modules[__name__], con, paper_entry)
             # Paper intake records the delivery fee already written on the ticket.
             # Only the private Quick Ticket adapter selects this path.
-            route = None if paper_entry is not None else delivery_routing.checkout_quote(body, settings, SECRET, location=branch_id(), allow_estimate=True)
+            route = None if paper_entry is not None else delivery_routing.checkout_quote(body, settings, SECRET, location=branch_id(), allow_estimate=True, paid_review=web_reviewer is not None)
             draft = None
             if body.get("wire_out") is not None:
                 if (DEMO_MODE or not str(body.get("order_type") or "").endswith(" / Wire Out")
@@ -3030,6 +3033,9 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 if body.get('wire_out') is not None:
                     raise ValueError('Integrated wire-out checkout is not supported yet.')
                 if not gateway_preflight:
+                    web = con.execute("SELECT 1 FROM storefront_payment_sessions WHERE request_key=?", (request_key,)).fetchone()
+                    if web and (web_reviewer is None or gateway_reversals.get(con,approved_gateway_attempt)):
+                        raise ValueError("Review this payment in Web Orders.")
                     gateway_context = gateway_checkout.validate_approved(con, approved_gateway_attempt,
                         checkout_key=request_key, actor=str(user.id), context_hash=digest, amount_cents=amount_cents,
                         environment=gateway_environment)
@@ -3097,6 +3103,10 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             if route and route["requires_override"]:
                 audit(con, "orders", result["entity_id"], "delivery_area_override", None, route["override_reason"])
             if request_key:
+                if web_reviewer is not None:
+                    con.execute("INSERT INTO web_order_decisions VALUES(?,?,?,?,?,?,?,?)",
+                                ("card",request_key,"accepted",web_reviewer,"",now_iso(),result["entity_id"],branch_id()))
+                    audit(con,"storefront_payment_sessions",request_key,"accepted",None,result["entity_id"],actor=web_reviewer)
                 con.execute("INSERT INTO checkout_requests VALUES(?,?,?,?,?,?)",
                             (request_key,user.id,branch_id(),user.register,payload_hash,json.dumps(result)))
             con.commit()

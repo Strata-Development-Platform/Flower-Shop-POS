@@ -191,3 +191,12 @@ test("a stale sandbox page cannot open card entry for a live quote or vice versa
     assert.equal(app.payment.getPending(),null);
   }
 });
+
+test("website review states recover without a second authorization or a ticket number",async()=>{
+  for(const status of ["awaiting_acceptance","refund_review","rejected"]){
+    const app=fixture({status,reference:"AAAAAAAAAAAA",amount_cents:527});
+    assert.equal((await app.payment.recover()).status,status);
+    assert.equal(app.calls.length,1);
+    assert.equal(app.storage.has(key),false);
+  }
+});

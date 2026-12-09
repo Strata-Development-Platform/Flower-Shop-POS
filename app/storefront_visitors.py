@@ -124,16 +124,23 @@ def history(db, email):
     rows = [dict(r) for r in db.execute(
         "SELECT reference,ordered,summary FROM storefront_history WHERE email=? ORDER BY ordered DESC LIMIT 100",
         (email,))]
-    for r in db.execute("""SELECT request_key,created_at,status FROM storefront_requests
+    for r in db.execute("""SELECT s.request_key,s.created_at,s.status,d.status AS decision FROM storefront_requests s
+            LEFT JOIN web_order_decisions d ON d.source='request' AND d.request_key=s.request_key
             WHERE lower(trim(json_extract(details,'$.email')))=? ORDER BY created_at DESC LIMIT 100""", (email,)):
-        status = {"new":"Received", "draft":"Under review", "closed":"Closed"}[r["status"]]
+        status = (r["decision"] or "").capitalize() or {"new":"Received", "draft":"Under review", "closed":"Closed"}[r["status"]]
         rows.append(dict(reference=r["request_key"][:12].upper(), ordered=r["created_at"][:10],
                          summary="Website request · " + status))
-    for r in db.execute("""SELECT s.*,g.status,g.ledger_key,date(s.created,'unixepoch') AS ordered
+    for r in db.execute("""SELECT s.*,g.id AS attempt_id,g.status,g.ledger_key,date(s.created,'unixepoch') AS ordered
             FROM storefront_payment_sessions s JOIN gateway_payment_attempts g ON g.checkout_key=s.request_key
-            WHERE g.status='posted' AND g.environment='production'
+            WHERE g.status IN ('approved','posted') AND g.environment='production'
             AND lower(trim(json_extract(s.checkout,'$.customer_email')))=?
             ORDER BY s.created DESC LIMIT 100""", (email,)):
+        if r["status"]=="approved":
+            state=storefront_payments.web_orders.public_state(db,{"checkout_key":r["request_key"],"id":r["attempt_id"]})
+            summary={"awaiting_acceptance":"Payment received, awaiting shop acceptance",
+                     "refund_review":"Payment return under review","rejected":"Declined by shop, payment reversed"}[state]
+            rows.append(dict(reference=r["request_key"][:12].upper(),ordered=r["ordered"],summary=summary))
+            continue
         try:
             confirmation = storefront_payments.posted_confirmation(db, r, dict(r))
         except ValueError:

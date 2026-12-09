@@ -29,6 +29,7 @@
           <button class="tab active" data-tab="today" aria-current="page"><span aria-hidden="true">▦</span> Today</button>
           <a class="tab" id="retail-register-link" href="/register" hidden>Retail register</a>
           <button class="tab" id="quick-ticket-entry" type="button" hidden>Quick Ticket Entry</button>
+          <button class="tab" data-tab="web-orders">Web Orders</button>
           <button class="tab" data-tab="orders"><span aria-hidden="true">▤</span> Orders</button>
           <button class="tab nav-child" data-tab="production">Production</button>
           <button class="tab" data-tab="standing"><span aria-hidden="true">▣</span> Standing orders</button>
@@ -128,6 +129,12 @@
           <button id="phone-test-notification" type="button" class="secondary" hidden>Send test notification</button>
           <button id="phone-disable-notifications" type="button" class="secondary" hidden>Disable notifications</button></div>
       </details>
+      <section id="web-order-alert" class="fsn-order-alert" aria-label="Incoming website orders" hidden>
+        <strong role="alert"></strong>
+        <div class="bar"><button type="button" data-tab="web-orders">Review Web Orders</button>
+          <button type="button" id="web-ack" class="secondary">Acknowledge</button>
+          <button type="button" id="web-sound" class="secondary">Enable sound</button></div>
+      </section>
       <section id="fsn-order-alert" class="fsn-order-alert" aria-label="Incoming FSN orders" hidden>
         <strong id="fsn-order-alert-message" role="alert"></strong>
         <div class="bar"><button type="button" data-tab="fsn-orders">Review orders</button>
@@ -168,6 +175,7 @@
   <script src="/static/payment-repairs.js"></script>
   <script src="/static/vendor-billing.js"></script>
   <script src="/static/fsn-orders.js"></script>
+  <script src="/static/web-orders.js"></script>
   <script src="/static/fsn-reference.js"></script>
   <script src="/static/wire-out.js"></script>
   <script src="/static/order-removal.js"></script>

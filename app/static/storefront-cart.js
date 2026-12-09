@@ -208,7 +208,8 @@
   let online=null,payButton=null;
   if(payment){
     payButton=document.createElement("button");
-    payButton.type="button";payButton.hidden=true;payButton.textContent="Pay online for pickup";
+    payButton.type="button";payButton.hidden=true;payButton.textContent="Review and pay online";
+    payButton.className="button";
     submit.after(payButton);
   }
   function hasPayment(){try{return Boolean(payment?.getPending());}catch(_){return true;}}
@@ -216,6 +217,16 @@
     finished=true;pending=null;cart=[];
     showCount([]);
     try{sessionStorage.removeItem(storageKey);}catch(_){}
+    if(["awaiting_acceptance","refund_review","rejected"].includes(result.status)){
+      const message={
+        awaiting_acceptance:"Payment approved. Your order is waiting for shop acceptance.",
+        refund_review:"The shop is checking your payment return. Please contact the shop.",
+        rejected:"The shop declined this order and verified the payment reversal."
+      }[result.status];
+      status.textContent=(result.sandbox?"Sandbox test only. No money collected. ":"")+message+
+        " "+dollars(result.amount_cents)+" · Reference "+result.reference;
+      return;
+    }
     const confirmation=result.confirmation;
     status.textContent=confirmation && Number.isSafeInteger(confirmation.amount_cents) && typeof confirmation.order_number==="string"
       ? (result.sandbox?"Sandbox order saved. No money collected. Test amount: ":"Payment recorded: ")+dollars(confirmation.amount_cents)+". Order "+confirmation.order_number+". Payment reference "+result.reference+"."
@@ -250,9 +261,9 @@
     for (const field of fields) field.disabled = Boolean(pending) || finished || sending || hasPayment();
     submit.disabled = !cart.length || sending || finished || hasPayment();
     if(payButton){
-      payButton.hidden=!hasPayment()&&!(online?.enabled&&checkout.elements.fulfillment.value==="pickup");
+      payButton.hidden=!hasPayment()&&!(online?.enabled);
       payButton.disabled=sending||finished||(!hasPayment()&&(!cart.length||Boolean(pending)));
-      payButton.textContent=hasPayment()?"Check original payment":online?.sandbox?"Test pickup payment (sandbox only)":"Pay online for pickup";
+      payButton.textContent=hasPayment()?"Check original payment":online?.sandbox?"Test payment (sandbox only)":"Review and pay online";
     }
     submit.textContent = sending ? "Sending…" : pending ? "Retry order request" : "Send order request";
   }
@@ -305,7 +316,7 @@
   if(payButton)payButton.onclick=async()=>{
     if(sending||finished)return;
     const recovering=hasPayment();
-    if(!recovering&&(!online?.enabled||checkout.elements.fulfillment.value!=="pickup"||!checkout.reportValidity()))return;
+    if(!recovering&&(!online?.enabled||!checkout.reportValidity()))return;
     const raw=recovering?null:{...Object.fromEntries(new FormData(checkout)),
       items:cart.map(({product,size,variant,unit_cents,quantity})=>({product,size,variant,unit_cents,quantity}))};
     sending=true;render();
@@ -324,6 +335,15 @@
   };
   fulfillment();
   render();
-  if(payment)payment.context().then(value=>{online=value;render();}).catch(()=>render());
+  if(payment)payment.context().then(value=>{
+    online=value;
+    const label=checkout.querySelector("[data-web-location]");
+    if(label && value.locations?.length){
+      const select=label.querySelector("select");
+      if(value.locations.length>1)select.add(new Option("Choose a store",""));
+      for(const shop of value.locations)select.add(new Option(shop.name,String(shop.id)));
+      select.required=true;select.disabled=false;label.hidden=false;
+    }
+    render();
+  }).catch(()=>render());
 })();
-

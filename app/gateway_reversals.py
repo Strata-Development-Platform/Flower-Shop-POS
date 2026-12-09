@@ -1,4 +1,4 @@
-"""Conservative full reversals of UAT charges; never update the sales ledger."""
+"""Conservative full reversals of unposted charges; never update the sales ledger."""
 import uuid
 from decimal import Decimal, InvalidOperation
 if __package__:
@@ -86,11 +86,18 @@ def identity(db,gateway,attempt_id,actor,*,administrator=False):
 
 def reverse(db,gateway,attempt_id,actor,*,administrator=False):
     original=identity(db,gateway,attempt_id,actor,administrator=administrator)
+    return reverse_verified_original(db,gateway,original,actor)
+
+def reverse_verified_original(db,gateway,original,actor):
+    """Caller verifies environment, merchant, scope and refund permission under the gateway lock."""
+    attempt_id=original["id"]
     existing=get(db,attempt_id)
     if existing:
         return existing
     kind=select_operation(gateway.inquire(original["retrieval_ref"]),original)
     with attempts.transaction(db):
+        if attempts.get(db,attempt_id)!=original:
+            raise ValueError("Payment changed before reversal.")
         existing=get(db,attempt_id)
         if existing:
             return existing

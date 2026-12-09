@@ -41,6 +41,7 @@ OPTIONAL = {
     "storefront": storefront.STATE_SCHEMA,
     "storefront_photos": storefront.PHOTO_SCHEMA,
     "storefront_requests": storefront.storefront_orders.SCHEMA,
+    "web_order_decisions": storefront_payments.web_orders.SCHEMA,
     "storefront_payment_sessions": storefront_payments.SCHEMA,
     "stripe_test_storefront_sessions": stripe_storefront_test.SCHEMA,
     "quick_ticket_entries": QUICK_TICKET_SCHEMA,

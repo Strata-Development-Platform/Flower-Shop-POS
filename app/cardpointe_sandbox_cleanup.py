@@ -36,7 +36,10 @@ def switch(db, target):
         raise ValueError('Resolve sandbox payments and test-account credit, refund test sales and remove test orders before switching.')
     if current == 'production':
         pending = db.execute("""SELECT 1 FROM gateway_payment_attempts WHERE provider='cardpointe'
-            AND environment='production' AND status IN ('pending','sending','uncertain','review','approved') LIMIT 1""").fetchone()
+            AND environment='production' AND status IN ('pending','sending','uncertain','review','approved')
+            AND NOT (status='approved' AND EXISTS (
+                SELECT 1 FROM gateway_reversals v WHERE v.attempt_id=gateway_payment_attempts.id
+                AND v.status='verified' AND v.amount_cents=gateway_payment_attempts.amount_cents)) LIMIT 1""").fetchone()
         pending_refund = db.execute("""SELECT 1 FROM gateway_refund_intents r
             JOIN gateway_payment_attempts a ON a.id=r.attempt_id WHERE a.provider='cardpointe'
             AND a.environment='production' AND r.status!='posted' LIMIT 1""").fetchone()

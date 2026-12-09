@@ -1,4 +1,4 @@
-/* Public storefront: server-priced pickup checkout. No card data stored. */
+/* Public storefront: server-priced checkout. No card data stored. */
 (function(root){
   "use strict";
   const storageKey="flower-shop-payment-reference";
@@ -37,6 +37,11 @@
   function clear(){sessionStorage.removeItem(storageKey);localStorage.removeItem(storageKey);}
   async function context(){return call("context");}
   function money(cents){return (cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});}
+  function confirmed(result){
+    return Boolean(result.reference && ((result.status==="posted" && result.confirmation) ||
+      (["awaiting_acceptance","refund_review","rejected"].includes(result.status) &&
+       Number.isSafeInteger(result.amount_cents) && result.amount_cents>0)));
+  }
   async function recover(){
     if(paymentInProgress)throw new Error("A payment is already in progress.");
     paymentInProgress=true;
@@ -47,14 +52,12 @@
     // Preserve legacy tab-only references before starting an asynchronous inquiry.
     save(saved);
     const evidence=await call("status",{request_key:saved.request_key,secret:saved.secret});
-    if(evidence.status==="posted"){
-      if(!evidence.confirmation || !evidence.reference)throw new Error("Payment confirmation is unavailable. Keep the original reference and contact the shop.");
-      clear();return evidence;
-    }
+    if(confirmed(evidence)){clear();return evidence;}
+    if(evidence.status==="posted")throw new Error("Payment confirmation is unavailable. Keep the original reference and contact the shop.");
     if(evidence.status==="declined"||evidence.status==="expired"&&!saved.submitted){clear();return {released:true};}
     if(saved.submitted){
       const result=await call("submit",{request_key:saved.request_key,secret:saved.secret,token:null,expiry:null});
-      if(result.status!=="posted"||!result.confirmation||!result.reference)throw new Error("Payment is not yet verified.");
+      if(!confirmed(result))throw new Error("Payment is not yet verified.");
       clear();return result;
     }
     if(evidence.status==="ready"){clear();return {released:true};}
@@ -76,13 +79,15 @@
     save(saved);
     return await new Promise((resolve,reject)=>{
       const dialog=document.createElement("dialog");
-      dialog.innerHTML='<h2>Review pickup payment</h2><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><button type="button" data-pay disabled>Pay now</button> <button type="button" data-close>Cancel</button>';
+      dialog.innerHTML='<h2>Review payment</h2><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><button type="button" data-pay disabled>Pay now</button> <button type="button" data-close>Cancel</button>';
       if(quote.sandbox){
         dialog.querySelector("h2").textContent="Sandbox test order";
         dialog.querySelector("[data-pay]").textContent="Submit test payment";
       }
       document.body.append(dialog);
-      dialog.querySelector("[data-total]").textContent="Subtotal "+money(quote.subtotal_cents)+" + tax "+money(quote.tax_cents)+" = "+money(quote.amount_cents);
+      dialog.querySelector("[data-total]").textContent="Subtotal "+money(quote.subtotal_cents)+
+        (quote.delivery_cents?" + delivery "+money(quote.delivery_cents):"")+
+        (quote.fee_cents?" + card fee "+money(quote.fee_cents):"")+" + tax "+money(quote.tax_cents)+" = "+money(quote.amount_cents);
       dialog.querySelector("[data-reference]").textContent=(quote.sandbox?"Use a test card only. No money will be collected. The shop will not fulfill this order. ":"")+"Payment reference: "+saved.request_key;
       const status=dialog.querySelector('[role="status"]'),button=dialog.querySelector("[data-pay]"),close=dialog.querySelector("[data-close]");
       let token=null,destroy=null,busy=false,done=false;
@@ -108,7 +113,7 @@
         if(destroy){destroy();destroy=null;}
         try{
           const result=await call("submit",{request_key:saved.request_key,secret:saved.secret,token:data.token,expiry:data.expiry});
-          if(result.status!=="posted"||!result.confirmation||!result.reference)throw new Error("Payment not confirmed.");
+          if(!confirmed(result))throw new Error("Payment not confirmed.");
           clear();finish(null,result);
         }catch(_){
           status.textContent="The outcome needs verification. Close and check the original payment; do not send another order or charge.";

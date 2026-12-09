@@ -432,7 +432,7 @@ def search_description(text):
 def checkout_view():
     return """<div class="checkout-grid">
 <section><h2>Your cart</h2><div data-cart-lines></div><p><strong data-cart-total></strong></p>
-<p>Prices shown are the product subtotal. The shop will confirm availability, delivery fees, tax, and payment with you.</p>
+<p>Prices shown are the product subtotal. Online checkout shows the full total before payment. The shop must accept your order. If declined, your payment will be reversed. You can also send an unpaid request.</p>
 <noscript><p>Enable JavaScript or call the shop to place your order.</p></noscript></section>
 <form data-storefront-checkout>
 <h2>Order details</h2>
@@ -443,6 +443,7 @@ def checkout_view():
 <label>Address <textarea name="billing_address" autocomplete="street-address" maxlength="500" required></textarea></label>
 </fieldset>
 <fieldset><legend>Pickup or delivery</legend>
+<label data-web-location hidden>Store <select name="location_id" disabled></select></label>
 <label>Method <select name="fulfillment"><option value="pickup">Pickup</option><option value="delivery">Delivery</option></select></label>
 <label>Requested date <input name="date" type="date" required></label>
 <label data-pickup>Requested pickup time <input name="time" type="time" required></label>

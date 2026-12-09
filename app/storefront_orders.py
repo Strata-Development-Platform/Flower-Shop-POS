@@ -155,6 +155,10 @@ def submit(pos, body, client):
     if not isinstance(key, str) or not KEY.fullmatch(key):
         raise ValueError("Refresh checkout before sending this request.")
     details = contacts(body)
+    if body.get("location_id"):
+        if not re.fullmatch("[1-9][0-9]{0,8}",str(body["location_id"])):
+            raise ValueError("Choose a shop location.")
+        details["location_id"]=int(body["location_id"])
     items = requested_items(body)
     digest = hashlib.sha256(json.dumps([details, items], sort_keys=True).encode()).hexdigest()
     with closing(pos.get_rw()) as db, db:
@@ -167,7 +171,9 @@ def submit(pos, body, client):
         row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
         if not row or not row["published"] or not pos.storefront.live_enabled(db):
             return fail("This website is currently closed for requests.", 404)
-        zone = ZoneInfo(staff.location_time_zone(db, 1))
+        if details.get("location_id") and not db.execute("SELECT 1 FROM locations WHERE active=1 AND id=?", (details["location_id"],)).fetchone():
+            raise ValueError("Choose an active shop location.")
+        zone = ZoneInfo(staff.location_time_zone(db, details.get("location_id",1)))
         today = datetime.now(zone).date()
         when = date.fromisoformat(details["date"])
         if not today <= when <= today + timedelta(days=365):
@@ -229,25 +235,31 @@ def release_card_hold(pos, key):
             return {"ok": True}
 
 
-def review(pos, key, action):
+def review(pos, key, action, reason=""):
     user = staff.CURRENT.get()
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         row = db.execute("SELECT * FROM storefront_requests WHERE request_key=?", (key,)).fetchone()
         if not row:
             return fail("Order request was not found.", 404)
+        info=json.loads(row["details"])
+        if info.get("location_id") and info["location_id"]!=user.location and not (user.admin and action in ("close","reject")):
+            return fail("Select the requested store before reviewing this order.",403)
         if row["status"] != "new":
             if action == "draft" and row["status"] == "draft":
                 return {"order_id":row["order_id"]}
             if action == "close" and row["status"] == "closed":
                 return {"ok":True}
             return fail("This request has already been reviewed.", 409)
-        if action == "close":
+        if action in ("close","reject"):
             hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?", ("web:" + key,)).fetchone()
             if hold and hold["state"] == "reserved":
                 inventory_reservations.settle(db, "web:" + key, "release")
             db.execute("UPDATE storefront_requests SET status='closed' WHERE request_key=?", (key,))
             pos.audit(db, "storefront_requests", key, "closed", "new", "closed")
+            if action=="reject":
+                db.execute("INSERT INTO web_order_decisions VALUES('request',?,'rejected',?,?,?,NULL,?)",
+                           (key,staff.actor(),reason,pos.now_iso(),info.get("location_id") or user.location))
             return {"ok":True}
         if user.location is None:
             return fail("Select the selling location before creating the POS draft.", 409)
@@ -268,6 +280,17 @@ def review(pos, key, action):
             db.rollback()
             return result
         order_id = result["entity_id"]
+        if action=="accept":
+            inventory_reservations.settle(db,"web:"+key,"consume")
+            for item in info["items"]:
+                product=db.execute(f"SELECT {pos.CATALOG_FIELDS} FROM catalog WHERE sku=?",(item["sku"],)).fetchone()
+                if product:
+                    pos.storefront.catalog_changed(db,product,dict(product))
+            db.execute("UPDATE storefront_requests SET status='closed',order_id=? WHERE request_key=?",(order_id,key))
+            db.execute("INSERT INTO web_order_decisions VALUES('request',?,'accepted',?,'',?,?,?)",
+                       (key,staff.actor(),pos.now_iso(),order_id,user.location))
+            pos.audit(db,"storefront_requests",key,"accepted",None,order_id)
+            return {"status":"accepted","order_id":order_id}
         db.execute("UPDATE orders SET is_draft=1 WHERE entity_id=?", (order_id,))
         pos.save_version(db, order_id, staff.actor(), "website request draft")
         db.execute("UPDATE storefront_requests SET status='draft',order_id=? WHERE request_key=?", (order_id, key))
@@ -340,4 +363,3 @@ def install(pos, storefront):
         if denied := await pos.guard(request):
             return denied
         return await run_in_threadpool(review, pos, key, action)
-
