@@ -2431,3 +2431,28 @@ test("editing an event item opens a populated dialog and saves to the existing i
   assert.equal(calls[0].url,"/api/proposal/7/items/9");
   assert.equal(calls[0].body.qty,"4");
 });
+
+test("Today shows the scheduled date even when method and time are missing", async () => {
+  const list = {querySelectorAll:()=>[]};
+  const target = {isConnected:true, querySelectorAll:()=>[],
+    querySelector:key=>key===".today-order-list" ? list : {}};
+  const context = vm.createContext({
+    activeStaff:{location:1}, esc:String, mayOpen:()=>false,
+    $:key=>key==="#today-content" ? target : {},
+    jget:async()=>({rows:[{entity_id:1,increment_id:"101",delivery_date:"2026-12-07",
+      scheduled_delivery:"2026-12-07 00:00:00",order_type:null,channel_suffix:null}]})
+  });
+  vm.runInContext(readFileSync(path.join(__dirname,"../app/static/workspaces.js"),"utf8"),context);
+  await context.renderToday();
+  assert.match(list.innerHTML,/Dec 7, 2026/);
+  assert.match(list.innerHTML,/Method not recorded/);
+  assert.match(list.innerHTML,/Time not set/);
+  assert.doesNotMatch(list.innerHTML,/12:00 AM/);
+  const mode = context.fulfillmentMode;
+  assert.equal(mode({channel_suffix:" PU-HA "}),"Pickup");
+  assert.equal(mode({order_type:"Phone / Pick-up"}),"Pickup");
+  assert.equal(mode({order_type:"Phone / Delivery",channel_suffix:"Wire Out-HA"}),"Wire Out");
+  assert.equal(mode({channel_suffix:"Taken"}),"Taken");
+  assert.equal(mode({order_type:"Subscription / Standing Order"}),"Delivery");
+  assert.equal(mode({shipping_addr_raw:"123 Main St"}),"Method not recorded");
+});
