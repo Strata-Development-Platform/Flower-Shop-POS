@@ -148,10 +148,17 @@ class DispatchTest(unittest.TestCase):
     def test_all_locations_plan_independently_by_fulfillment_shop(self):
         west = self.f.branch
         with self.pos.get_rw() as db:
-            db.execute("UPDATE orders SET fulfillment_location_id=? WHERE entity_id=4", (west,))
+            db.execute("UPDATE orders SET selling_location_id=1,fulfillment_location_id=? WHERE entity_id=4", (west,))
+            db.execute("UPDATE orders SET selling_location_id=?,fulfillment_location_id=1 WHERE entity_id=3", (west,))
+            db.execute("""UPDATE locations SET settings='{"shop_addr1":"55 West St","shop_addr2":"West Point, VA 23181"}'
+                          WHERE id=?""", (west,))
         url = self.api + "?date=" + self.day + "&location="
-        self.get(self.owner, url + str(west), 403)
-        self.post(self.owner, "/api/staff/location", {"location_id": None})
+        dispatcher, _, _ = self.f.add_staff("eastdispatch", [(1,"dispatcher")])
+        self.get(dispatcher, url + str(west), 403)
+        admin, _, _ = self.f.add_staff("bothshops", [], "admin")
+        self.post(admin, "/api/staff/location", {"location_id": 1})
+        self.assertEqual(self.get(admin,url+str(west))["origin"],"55 West St, West Point, VA 23181")
+        self.assertEqual(self.get(admin,"/api/staff/session")["location"],1)
         east_list = self.get(self.owner, url + "1")
         west_list = self.get(self.owner, url + str(west))
         self.assertEqual({r["id"] for r in east_list["rows"]}, {2, 3})
@@ -162,7 +169,35 @@ class DispatchTest(unittest.TestCase):
         self.post(self.owner, self.api, dict(body, plans=[dict(name="Mixed", ids=[2, 4])]), 409)
         self.post(self.owner, self.api, dict(body, plans=[dict(name="West", ids=[4])]))
         self.assertFalse(self.get(self.owner, url + "1")["routes"])
-        self.assertEqual(self.get(self.owner, url + str(west))["routes"][0]["items"], [4])
+        west_list = self.get(self.owner, url + str(west))
+        route = west_list["routes"][0]
+        self.assertEqual(route["items"], [4])
+        request = dict(day=self.day,revision=west_list["revision"],location=west,action="map",route=route["id"])
+        self.post(dispatcher,self.api,request,403)
+        self.assertEqual(self.post(admin,self.api,request)["origin"],"55 West St, West Point, VA 23181")
+        self.assertIn("10 Shop Lane",east_list["origin"])
+        self.post(self.owner,"/api/staff/location",{"location_id":None})
+        self.assertEqual(self.get(self.owner,url+str(west))["routes"][0]["items"],[4])
+
+    def test_missing_fulfillment_uses_selling_store_without_borrowing_main_address(self):
+        west = self.f.branch
+        phone, _ = self.driver("WestDriver",west)
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET selling_location_id=?,fulfillment_location_id=NULL WHERE entity_id=4",(west,))
+        url = self.api+"?date="+self.day+"&location="+str(west)
+        west_list = self.get(self.owner,url)
+        self.assertEqual([row["id"] for row in west_list["rows"]],[4])
+        self.assertIsNone(west_list["origin"])
+        self.assertNotIn(4,[row["id"] for row in self.board()["rows"]])
+        with self.pos.get_rw() as db:
+            db.execute("""UPDATE locations SET settings='{"shop_addr1":"55 West St","shop_addr2":"West Point, VA 23181"}'
+                          WHERE id=?""",(west,))
+        stop = next(row for row in self.stops(phone)["rows"] if row["entity_id"]==4)
+        self.assertEqual(stop["directions_origin"],"55 West St, West Point, VA 23181")
+        self.post(self.owner,"/api/staff/location",{"location_id":west})
+        ticket = self.get(self.owner,"/api/order/4")
+        self.assertEqual(ticket["fulfillment_location_id"],west)
+        self.assertEqual(ticket["directions_origin"],stop["directions_origin"])
 
     def test_refinement_moves_stops_between_runs_and_preserves_deadlines(self):
         def evaluate(run):
