@@ -133,6 +133,8 @@ def clean(body, old=None):
             raise ValueError("Enter a positive quantity.")
         total += order_pricing.cents(qty * price)
         lines.append(dict(name=text(item["name"]), price=str(price), qty=str(qty)))
+    if old.get("restart_source"):
+        config["restart_source"] = old["restart_source"]
     config["items"] = lines
     desc = " / ".join(i["name"] for i in lines)
     anchor = old.get("anchor_day") if str(d) == old.get("next_date") and freq == old.get("frequency") else None
@@ -192,7 +194,7 @@ def draft(r):
 
 
 def references(db, location):
-    # A tagged internal note is historical evidence only. It cannot create a schedule.
+    # A tagged internal note is historical evidence only. Restart requires a separate, explicitly reviewed schedule.
     rows = db.execute("""SELECT o.entity_id,o.increment_id,o.customer_name,o.shipping_name,o.grand_total,n.text,
         coalesce(o.selling_location_id,1) AS location_id FROM notes n JOIN orders o ON o.entity_id=n.entity_id
         WHERE n.source='clone' AND n.kind='Note' AND n.text LIKE 'Standing order ended %'

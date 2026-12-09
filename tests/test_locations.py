@@ -14,6 +14,65 @@ from fastapi.testclient import TestClient
 
 
 class LocationTest(unittest.TestCase):
+    def test_standing_restart_preserves_history_and_reprices_future_drafts(self):
+        from app import standing
+        url = "/api/standing-orders"
+        owner = self.owner
+        manager, _, _ = self.add_staff("scheduler", [(1,"manager")])
+        with patch.object(standing, "today", return_value=date(2027,1,12)):
+            sid = self.post(owner,url,dict(customer_name="Sender",recipient_name="Recipient",
+                shipping_address="12 Main St",items=[dict(name="Roses",price="15")],
+                frequency="weekly",next_date="2027-01-12",end_date="2027-01-12"))["id"]
+            target = f"{url}/{sid}"
+            self.post(owner,target+"/generate",dict(next_date="2027-01-12"))
+            old = self.get(owner,url)["rows"][0]
+            self.assertEqual(old["display_status"],"ended")
+            link = dict(kind="schedule",id=sid,revision=old["revision"])
+            change = dict(restart=link,next_date="2027-01-13",delivery_charge="6",
+                          items=[dict(name="Roses",qty=2,price="22.50")])
+            self.post(manager,url,change,403)
+            self.post(manager,target,dict(status="active",end_date=None),403)
+            self.post(owner,url,dict(change,restart=dict(link,revision="stale")),409)
+            for invalid in ("2027-01-11","2027-01-12"):
+                self.post(owner,url,dict(change,next_date=invalid),400)
+            new = self.post(owner,url,change)["id"]
+            new_target = f"{url}/{new}"
+            self.post(owner,new_target,dict(notes="Updated"))
+            self.post(owner,url,change,409)
+            rows = {r["id"]:r for r in self.get(owner,url)["rows"]}
+            self.assertEqual(rows[sid],dict(old,restarted_as=new))
+            self.assertEqual(rows[new]["activity"],{})
+            self.assertEqual(rows[new]["display_status"],"active")
+            self.assertIsNone(rows[new]["end_date"])
+            self.assertEqual(rows[new]["frequency"],"weekly")
+            result = self.post(owner,new_target+"/generate",dict(next_date=change["next_date"]))
+            ticket = self.get(owner,"/api/order/"+str(result["order"]["entity_id"]))
+            self.assertEqual(float(ticket["items"][0]["price"]),22.5)
+            self.assertEqual(float(ticket["items"][0]["qty"]),2)
+            self.assertEqual(float(ticket["delivery_charge"]),6)
+            self.assertEqual(ticket["payments"],[])
+            self.assertEqual(result["next_date"],"2027-01-20")
+
+    def test_standing_restart_historical_reference_requires_store_and_rule(self):
+        from app import standing
+        url = "/api/standing-orders"
+        owner = self.owner
+        with patch.object(standing,"today",return_value=date(2027,1,12)):
+            body = dict(restart=dict(kind="ticket",id=1),customer_name="Sender",description="Vase",
+                        price=35,next_date="2027-01-12",frequency="monthly")
+            self.post(owner,url,body,404)
+            self.post(owner,"/api/order/1/note",dict(text="Standing order ended 2026-01-01. Monthly vase"))
+            before = self.get(owner,url)["references"][0]
+            self.post(owner,url,dict(body,frequency=None),400)
+            new = self.post(owner,url,body)["id"]
+            self.post(owner,url,body,409)
+            board = self.get(owner,url)
+            self.assertEqual(board["references"],[dict(before,restarted_as=new)])
+            self.assertEqual(board["rows"][0]["original"],before["increment_id"])
+            self.assertEqual(board["alerts"][0]["phase"],"today")
+            self.post(owner,"/api/staff/location",{"location_id":self.branch})
+            self.post(owner,url,body,404)
+
     def test_standing_two_terminals_process_once(self):
         from concurrent.futures import ThreadPoolExecutor
         from threading import Barrier
