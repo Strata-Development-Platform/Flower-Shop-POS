@@ -322,7 +322,10 @@ def branch_id():
 
 
 def record_location(con, table, field, pk, value):
-    row = con.execute(f"SELECT coalesce({field},1) FROM {table} WHERE {pk}=?", (value,)).fetchone()
+    # Keep ticket access aligned with dispatch for older orders without a fulfillment store.
+    location_sql = ("coalesce(fulfillment_location_id,selling_location_id,1)"
+                    if table == "orders" and field == "fulfillment_location_id" else f"coalesce({field},1)")
+    row = con.execute(f"SELECT {location_sql} FROM {table} WHERE {pk}=?", (value,)).fetchone()
     return row[0] if row else None
 
 
@@ -998,6 +1001,7 @@ def order_detail(eid):
         if o is None or removed and not (user and user.admin):
             return JSONResponse({"error": "Order not found."}, 404)
         out = dict(o)
+        out["fulfillment_location_id"] = out["fulfillment_location_id"] or out["selling_location_id"] or 1
         out["order_type"] = out.pop("effective_type")
         out["fulfillment_date"] = financials.date_text(out["delivery_date"]) or financials.date_text(out["delivery_date_disp"])
         checks = con.execute("SELECT DISTINCT check_number FROM payments WHERE entity_id=? AND source='clone' AND amount>0 AND check_number IS NOT NULL ORDER BY id", (eid,)).fetchall()
@@ -1731,16 +1735,17 @@ async def print_view(eid: int, view: str, request: Request):
     if archived:
         with closing(get_db()) as con:
             order = con.execute(f"SELECT * FROM orders WHERE entity_id=? AND NOT {fsn_orders.rejected_order()}", (eid,)).fetchone()
+            fulfillment = (order["fulfillment_location_id"] or order["selling_location_id"] or 1) if order else None
             print_id = order_numbers.archived_print_id(con, eid)
             path = original_print(con, print_id, view) if order is not None else None
             if view == "ticket" and order is not None and not order_intake.is_pickup(dict(order)):
                 archived_directions = order_ticket.directions_control({
-                    "directions_origin": directions_origin(con, order["fulfillment_location_id"] or 1),
+                    "directions_origin": directions_origin(con, fulfillment),
                     "directions_destination": order["shipping_addr_raw"],
                 })
     if (path is not None
-            and (view == "invoice" or order["fulfillment_location_id"] in (None, 1))
-            and (view == "invoice" or staff.CURRENT.get().allows("orders", order["fulfillment_location_id"] or 1))):
+            and (view == "invoice" or fulfillment == 1)
+            and (view == "invoice" or staff.CURRENT.get().allows("orders", fulfillment))):
         with gzip.open(path, "rt", encoding="utf-8", errors="replace") as stream:
             html = stream.read(8 * 1024 * 1024 + 1)
         if len(html) > 8 * 1024 * 1024:
@@ -4922,7 +4927,7 @@ def mileage_report(params):
             WHERE {DELIVERY_TYPES_SQL} AND NOT o.is_draft
             AND NOT {fsn_orders.rejected_order('o')}
             AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN ('canceled','cancelled','void','voided')
-            AND (? IS NULL OR coalesce(o.fulfillment_location_id,1)=?)
+            AND (? IS NULL OR coalesce(o.fulfillment_location_id,o.selling_location_id,1)=?)
             AND (? IS NULL OR {DELIVERY_DAY_SQL}>=?) AND (? IS NULL OR {DELIVERY_DAY_SQL}<=?)
             ORDER BY delivery_date DESC, o.entity_id DESC""", (location, location, start, start, end, end))]
     return financials.page_rows(rows, params)
@@ -4949,8 +4954,8 @@ def delivery_schedule(p):
     counter_view = p.get("all") == "1" and (p.get("scope") == "sales" or not user.allows("dispatch"))
     fulfill = "" if p.get("all") == "1" else f" AND {DELIVERY_TYPES_SQL}"
     location = branch_id()
-    field = "selling_location_id" if counter_view else "fulfillment_location_id"
-    scope = f" AND coalesce({field},1)=?" if location is not None else ""
+    location_sql = "coalesce(selling_location_id,1)" if counter_view else "coalesce(fulfillment_location_id,selling_location_id,1)"
+    scope = f" AND {location_sql}=?" if location is not None else ""
     con = get_db()
     try:
         con.create_function("pos_date", 1, financials.date_text, deterministic=True)
@@ -4959,7 +4964,7 @@ def delivery_schedule(p):
             f"""SELECT entity_id, increment_id, channel_suffix, {DELIVERY_DAY_SQL} AS delivery_date,
                       pickup_time, orders.delivery_date AS scheduled_delivery,
                       customer_name, customer_email, shipping_name, recipient_text, recipient_lines, recipient_email,
-                      shipping_addr_raw, shipping_information, coalesce(fulfillment_location_id,1) AS fulfillment_location_id,
+                      shipping_addr_raw, shipping_information, coalesce(fulfillment_location_id,selling_location_id,1) AS fulfillment_location_id,
                       coalesce(selling_location_id,1) AS selling_location_id, delivery_instructions,
                       coalesce((SELECT driver_id FROM delivery_log_paper p WHERE p.entity_id=orders.entity_id),
                           (SELECT driver_id FROM delivery_assignments d WHERE d.entity_id=orders.entity_id),
@@ -5023,7 +5028,7 @@ def delivery_month_summary(p):
     if not re.match(r"^\d{4}$", year or "") or not re.match(r"^\d{1,2}$", month or ""):
         return JSONResponse({"error": "year and month required"}, 400)
     location = branch_id()
-    scope = " AND coalesce(fulfillment_location_id,1)=?" if location is not None else ""
+    scope = " AND coalesce(fulfillment_location_id,selling_location_id,1)=?" if location is not None else ""
     period = f"{year}-{int(month):02d}"
     show_amounts = staff.CURRENT.get().admin
     con = get_db()
