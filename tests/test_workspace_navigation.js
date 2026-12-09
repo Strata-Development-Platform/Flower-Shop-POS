@@ -2534,3 +2534,49 @@ test("Today shows the scheduled date even when method and time are missing", asy
   assert.equal(mode({order_type:"Subscription / Standing Order"}),"Delivery");
   assert.equal(mode({shipping_addr_raw:"123 Main St"}),"Method not recorded");
 });
+
+test("FSN confirmation opens the printable ticket once even when focus pauses inbox repainting", async () => {
+  const inbox = {isConnected: true, dataset: {}, contains: () => true};
+  const opened = [], paths = [];
+  const row = {order_id: "765", revision: 2, state: "accepting", entity_id: null};
+  const context = vm.createContext({
+    state: {tab: "fsn-orders"}, activeStaff: {location: 1}, document: {activeElement: {}},
+    $: () => inbox, inbox, URLSearchParams, clearTimeout() {}, setTimeout() {},
+    jget: async path => {
+      paths.push(path);
+      return {enabled: true, environment: "production", rows: [], review_order: {...row}};
+    },
+    openOrder: (...args) => opened.push(args),
+  });
+  vm.runInContext(wireSource, context);
+  vm.runInContext(`
+    displayFsnAlerts = () => {};
+    fsnReviewAfterAccept = {target: inbox, orderId: "765", revision: 2, environment: "production", location: 1};
+  `, context);
+  await context.pollFsnAlerts();
+  assert.equal(opened.length, 0);
+  Object.assign(row, {state: "accepted", entity_id: 42});
+  await context.pollFsnAlerts();
+  await context.pollFsnAlerts();
+  assert.equal(paths[1], "/api/fsn/inbox?alerts=1&review_order=765");
+  assert.equal(paths[2], "/api/fsn/inbox?alerts=1");
+  assert.equal(opened.length, 1);
+  assert.equal(opened[0][0], 42);
+  assert.equal(opened[0][3].previewTicket, true);
+});
+
+test("FSN never opens a ticket for a rejected, revised or out-of-location decision", async () => {
+  const inbox = {isConnected: true};
+  const opened = [];
+  const context = vm.createContext({inbox, state: {tab: "fsn-orders"}, activeStaff: {location: 1},
+    openOrder: id => opened.push(id)});
+  vm.runInContext(wireSource, context);
+  for (const [location, state, revision] of [[1, "rejected", 2], [1, "accepted", 3], [2, "accepted", 2]]) {
+    context.activeStaff.location = location;
+    vm.runInContext('fsnReviewAfterAccept = {target: inbox, orderId: "765", revision: 2, environment: "production", location: 1}', context);
+    await context.reviewAcceptedFsnOrder(inbox, {enabled: true, environment: "production",
+      review_order: {order_id: "765", revision, state, entity_id: 42}});
+    assert.equal(vm.runInContext("fsnReviewAfterAccept", context), null);
+  }
+  assert.deepEqual(opened, []);
+});

@@ -6,6 +6,12 @@ let fsnAudio = null;
 let fsnPollRunning = false;
 let fsnReviewAfterAccept = null;
 let fsnInboxRequest = 0;
+let fsnConfirmationTimer;
+
+function scheduleFsnConfirmation() {
+  if (fsnConfirmationTimer) clearTimeout(fsnConfirmationTimer);
+  fsnConfirmationTimer = fsnReviewAfterAccept ? setTimeout(() => pollFsnAlerts(true), 1000) : null;
+}
 const FSN_TONES = {chime: [660, 880], bell: [784, 523], urgent: [880, 1047, 880],
   "shop-bell": [1568, 2093, 1568, 2093, 1568, 2093],
   "shop-alarm": [740, 1480, 740, 1480, 740, 1480], silent: []};
@@ -207,27 +213,32 @@ async function reviewAcceptedFsnOrder(target, data) {
   if (row.state !== "accepted" || !Number.isSafeInteger(row.entity_id) || row.entity_id <= 0) return;
   // Only this browser's explicit acceptance opens the saved order, once FSN confirms it.
   fsnReviewAfterAccept = null;
-  try { await openOrder(row.entity_id, () => show("fsn-orders")); }
+  try { await openOrder(row.entity_id, () => show("fsn-orders"), null, {previewTicket: true}); }
   catch (error) { toast("FSN accepted the order, but its ticket could not be opened. Use Open POS order in the inbox. " + error.message, false); }
 }
 
-async function pollFsnAlerts() {
+async function pollFsnAlerts(confirmationOnly = false) {
   if (fsnPollRunning) return;
   fsnPollRunning = true;
   try {
     const inbox = state.tab === "fsn-orders" ? $("#fsn-inbox-body") : null;
-    const updateDetails = inbox && !inbox.contains(document.activeElement) && !inbox.dataset.busy;
+    const updateDetails = !confirmationOnly && inbox && !inbox.contains(document.activeElement) && !inbox.dataset.busy;
+    const pending = fsnReviewAfterAccept;
     const data = await jget(fsnInboxPath(!updateDetails));
     displayFsnAlerts(data);
     if (updateDetails && state.tab === "fsn-orders" && inbox.isConnected
         && !inbox.contains(document.activeElement) && !inbox.dataset.busy) {
       showFsnRows(inbox, data);
+    }
+    // A focused inbox skips repainting, but the alerts response still includes review_order.
+    if (pending && pending === fsnReviewAfterAccept && pending.target === inbox && !inbox.dataset.busy) {
       await reviewAcceptedFsnOrder(inbox, data);
     }
   } catch {
     // Keep an outstanding alert visible until the server confirms acknowledgment.
   } finally {
     fsnPollRunning = false;
+    scheduleFsnConfirmation();
   }
 }
 
@@ -341,6 +352,7 @@ function showFsnRows(target, data) {
         toast(error.message, false);
       } finally {
         delete target.dataset.busy;
+        scheduleFsnConfirmation();
         accept.disabled = Boolean(row.accept_blocked || !location);
         reveal.disabled = submit.disabled = false;
       }
