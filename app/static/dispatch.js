@@ -99,10 +99,10 @@ async function renderStoreList(panel,day,shop,previous={}) {
     row.day===day && row.status!=="out for delivery" ? button("Mark ready","ready",row.id) : "";
   target.innerHTML=`<div class="bar"><h2>${esc(shop.name)} · Master Delivery List</h2>${button("Refresh","refresh")}
     ${button("Print master list","master-print")}
-    ${activeStaff.admin ? button("Driver locations","locations") : ""}
+    ${activeStaff.admin ? '<button type="button" class="secondary" data-tab="store-locations">Store addresses</button>' + button("Driver locations","locations") : ""}
     <span role="status" data-update></span></div>
     ${data.origin ? `<p><strong>Routes start at</strong> ${esc(data.origin)}</p>` :
-      '<p class="notice">Set this store’s street and city under Shop branding. Until then, maps start at the device location and lists use area grouping.</p>'}
+      '<p class="notice">Set this store’s street and city under Settings → Store locations. Until then, maps start at the device location and lists use area grouping.</p>'}
     <div class="bar dispatch-counts">
       <span class="dispatch-mark is-waiting">● ${due.length-readyCount} not ready</span>
       <span class="dispatch-mark is-ready">● ${readyCount} ready to go</span>
