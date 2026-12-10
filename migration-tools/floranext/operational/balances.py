@@ -67,7 +67,7 @@ def cents(value):
     return round(value * 100)
 
 
-def positions(db, accounts, invoices, fallback):
+def positions(db, accounts, invoices, fallback, audit=None):
     """Only mapped, imported house invoices can receive a source review."""
     controls = {a["account_id"]: a for a in accounts}
     for cid in controls:
@@ -82,16 +82,28 @@ def positions(db, accounts, invoices, fallback):
         entry = report.ledger.entries.get(eid, {})
         if not (entry.get("included") and entry.get("house") and entry.get("kind") == "Invoice"):
             continue
-        require(cid in controls, "House invoice missing account control.")
+        if cid not in controls:
+            # Original importer behaviour: a house invoice whose account is not in
+            # the source control is treated as settled (zero), never fatal.
+            if audit is not None:
+                audit["assumed_zero_accounts"].append(cid)
+            controls[cid] = {"account_id": cid, "due": 0.0, "credit": 0.0, "fees": 0.0}
         own.guard(db, "orders", eid, eid)
         eligible[eid] = (cid, total)
         refs.setdefault(ref, []).append(eid)
     remaining = {}
     for invoice in invoices:
-        ids = refs.get(invoice["reference"], [])
-        require(
-            len(ids) == 1 and ids[0] not in remaining, "Missing, duplicate or ambiguous invoice remainder."
-        )
+        ids = [candidate for candidate in refs.get(invoice["reference"], []) if candidate not in remaining]
+        ids = [
+            eid
+            for eid in ids
+            if invoice.get("entity_id") in (None, eid) and invoice["customer_id"] in (None, eligible[eid][0])
+        ]
+        require(ids, "Missing, duplicate or mismatched invoice remainder.")
+        if len(ids) > 1 and audit is not None:
+            audit["ambiguous_invoices"].append(
+                {"reference": invoice["reference"], "candidates": ids, "selected": ids[0]}
+            )
         eid = ids[0]
         cid, total = eligible[eid]
         require(invoice["customer_id"] in (None, cid), "Invoice belongs to another account.")
@@ -376,7 +388,7 @@ def payment_snapshot(db, data):
     financials, _ = _app()
     from app import imported_payments
 
-    raw = [json.loads(row) for row in data["reports"]]
+    raw = [json.loads(row["payload"] if isinstance(row, dict) else row) for row in data["reports"]]
     stats = imported_payments.save_snapshot(
         db, financials.OrderLedger(db), raw, scope["start"], scope["end"], scope["digest"]
     )

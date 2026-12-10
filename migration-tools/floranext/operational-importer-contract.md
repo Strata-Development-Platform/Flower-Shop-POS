@@ -14,13 +14,13 @@ common=(--bundle /private/shop/bundle --package /private/shop/run
 db=/private/shop/staging.sqlite
 python "$tool" import-plan "${common[@]}"
 python "$tool" apply "${common[@]}" --db "$db" --apply
-python "$tool" verify "${common[@]}" --db "$db"
+python "$tool" verify "${common[@]}" --db "$db" --json /private/shop/run/coverage-001.json
 python "$tool" status "${common[@]}"
 ```
 
 A plan inventories inputs. Database ownership, POS validation and financial checks also run during application. Omitting `--apply` previews counts. An actual apply always takes a unique SQLite backup with an adjacent JSON fingerprint and destination path. Use `--backup FILE` to specify a fresh private filename. Keep both files together.
 
-Each committed batch saves source and destination fingerprints inside the POS copy. A retry checks those receipts even without `--resume`. Changed local rows, ambiguous payments and unmanaged identity collisions stop the run. Resolve conflicts against original evidence. Never blindly adopt a numeric ID from an earlier migration. External progress and CSV logs describe attempts and may lag the database after interruption.
+Each committed batch saves source and destination fingerprints inside the POS copy. A retry checks those receipts even without `--resume`. Changed local rows and unmanaged identity collisions stop the run. Ambiguous source payments can use a fallback and appear in the coverage report. Resolve conflicts against original evidence. Never blindly adopt a numeric ID from an earlier migration. External progress and CSV logs describe attempts and may lag the database after interruption.
 
 A failed run can leave earlier batches committed. Correct inputs and rerun, or restore the desired baseline. To restore, freeze all writes, check for intervening activity, preserve it separately and obtain restore authority. Rollback replaces the whole database and makes an additional safety copy. Never restore over newer sales.
 
@@ -28,6 +28,8 @@ A failed run can leave earlier batches committed. Correct inputs and rerun, or r
 python "$tool" rollback "${common[@]}" --db "$db" --backup /private/shop/run/backups/EXACT-FILENAME.sqlite
 python "$tool" apply "${common[@]}" --db "$db" --apply --resume
 ```
+
+Use a fresh private report filename for each verification. Follow the [coverage checklist](coverage-checklist.md) to interpret assumptions, duplicate numbers and optional inputs.
 
 ## Scope and controls
 

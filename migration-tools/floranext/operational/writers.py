@@ -13,6 +13,7 @@ shop-added rows survive.
 
 from __future__ import annotations
 
+from . import ownership as own
 from .core import require, table_columns, table_exists, upsert
 
 
@@ -119,6 +120,7 @@ def write_orders(db, records, cfg, progress=None):
     source_value = cfg["source_value"]
     for record in records:
         values = dict(record)
+        notes = values.pop("notes", [])
         items = values.pop("items", [])
         addresses = values.pop("addresses", [])
         values.pop("report", None)
@@ -126,6 +128,14 @@ def write_orders(db, records, cfg, progress=None):
         values["source"] = source_value
         action = _record_change(db, "orders", ["entity_id"], values)
         counts[action] += 1
+        if table_exists(db, "imported_order_numbers") and record.get("increment_id"):
+            # Historical reference: the original Floranext order number is kept
+            # verbatim, even when two orders legitimately share it.
+            db.execute(
+                "INSERT INTO imported_order_numbers(entity_id,source_order_number,source_entity_id)"
+                " VALUES (?,?,?) ON CONFLICT(entity_id) DO NOTHING",
+                (record["entity_id"], str(record["increment_id"]), record["entity_id"]),
+            )
         for address in addresses:
             db.execute(
                 "DELETE FROM addresses WHERE owner_kind='order' AND owner_id=? AND kind=?",
@@ -144,6 +154,33 @@ def write_orders(db, records, cfg, progress=None):
                     address.get("zip"),
                 ),
             )
+        if notes:
+            eid = record["entity_id"]
+            own.guard(db, "order_notes", eid, eid)
+            existing = [
+                tuple(r)
+                for r in db.execute(
+                    "SELECT ts,kind,text FROM notes WHERE entity_id=? AND source='floranext-import' ORDER BY id",
+                    (eid,),
+                )
+            ]
+            incoming = [(n["ts"], n["kind"], n["text"]) for n in notes]
+            from collections import Counter
+
+            counts_before = Counter(existing)
+            require(
+                not (counts_before - Counter(incoming)),
+                "Previously imported order notes changed. Reconcile first.",
+            )
+            for ts, kind, body in incoming:
+                if counts_before[ts, kind, body]:
+                    counts_before[ts, kind, body] -= 1
+                    continue
+                db.execute(
+                    "INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES(?,?,?,?, 'import','floranext-import')",
+                    (eid, ts, kind, body),
+                )
+            own.save(db, "order_notes", eid, notes, eid)
         if items:
             existing = {
                 row[0]
@@ -239,20 +276,13 @@ def write_payments(db, records, cfg, progress=None):
     return counts
 
 
-def write_reports(db, records, cfg, progress=None):
-    """Append report rows once each (dedupe by JSON payload), never twice."""
-    inserted = 0
-    unchanged = 0
-    seen = set()
-    for payload in records:
-        if payload in seen or db.execute("SELECT 1 FROM report_sales WHERE data=?", (payload,)).fetchone():
-            unchanged += 1
-            continue
-        db.execute("INSERT INTO report_sales(data) VALUES (?)", (payload,))
-        db.execute("INSERT INTO report_sales_tax(data) VALUES (?)", (payload,))
-        seen.add(payload)
-        inserted += 1
-    return {"inserted": inserted, "updated": 0, "unchanged": unchanged}
+def write_report(db, record):
+    """The engine owns occurrence identity and calls this only for new rows."""
+    payload = record["payload"] if isinstance(record, dict) else record
+    return [
+        db.execute(f"INSERT INTO {table}(data) VALUES (?)", (payload,)).lastrowid
+        for table in ("report_sales", "report_sales_tax")
+    ]
 
 
 def write_delivery_zip(db, records, cfg, progress=None):

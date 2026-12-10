@@ -211,12 +211,18 @@ def catalog_records(bundle, cfg):
     products = bundle.get("products")
     catalog = bundle.get("catalog")
     if products:
-        for row in rows(products):
+        for index, row in enumerate(rows(products), 1):
             name = text(row.get("Name") or row.get("name"))
             require(name, "Missing product name.")
             source_id = text(row.get("ID") or row.get("id") or row.get("entity_id"))
-            sku = text(row.get("SKU") or row.get("sku")) or source_id
-            require(sku, "Product needs a stable SKU or source ID.")
+            # Original importer behaviour: a stable ordinal SKU when the grid exposes no ID.
+            sku = (
+                text(row.get("SKU") or row.get("sku"))
+                or source_id
+                or f"{cfg.get('sku_prefix') or 'FSN'}-{index:04d}"
+            )
+            if not (text(row.get("SKU") or row.get("sku")) or source_id):
+                cfg.setdefault("_ordinal", []).append(sku)
             yield {
                 "fn_id": source_id or sku,
                 "sku": sku,
@@ -310,6 +316,19 @@ def order_records(bundle, cfg, sale_index):
         if detail:
             _apply_detail(record, detail)
             record["has_detail"] = True
+        for key in (
+            "card_message",
+            "delivery_instructions",
+            "occasion",
+            "employee",
+            "designer",
+            "pickup_time",
+            "fsn_number",
+            "fsn_status",
+        ):
+            if grid.get(key) and not record.get(key):
+                record[key] = text(grid[key])
+        _captured_fields(record, detail or {})
         yield record
 
 
@@ -363,7 +382,6 @@ def _grid_order(grid, eid, increment, base, suffix, cfg):
         "event_reminder_email_sent": as_int(grid.get("event_reminder_email_sent")),
         "event_reminder_sms_status": as_int(grid.get("event_reminder_sms_status")),
         "event_reminder_sms_send_date": text(grid.get("event_reminder_sms_send_date")),
-        "actions_view_href": ((grid.get("actions") or {}).get("view") or {}).get("href"),
         "is_draft": 0,
         "report_tax_rate": None,
         "tax_reported": None,
@@ -388,6 +406,86 @@ def _match_sale(record, candidates):
     if len(candidates) == 1:
         return candidates[0]
     return None
+
+
+def _captured_fields(record, detail):
+    """Read the structured output of reference/parse_details.py alongside table captures."""
+    for key in (
+        "order_date_disp",
+        "order_type",
+        "cash_amount",
+        "fsn_number",
+        "fsn_status",
+        "payment_method_print",
+        "pickup_time",
+        "house_account_due_date",
+        "sender_phone_home",
+        "sender_phone_cell",
+    ):
+        if detail.get(key):
+            record[key] = text(detail[key])
+    for key in ("has_ticket", "has_invoice", "has_workorder"):
+        if isinstance(detail.get(key), bool):
+            record[key] = int(detail[key])
+    if detail.get("order_status"):
+        record["detail_status"] = text(detail["order_status"])
+    if detail.get("card_message_detail") and not record.get("card_message"):
+        record["card_message"] = text(detail["card_message_detail"])
+    if detail.get("delivery_date"):
+        record["delivery_date_disp"] = text(detail["delivery_date"])
+        record["delivery_date"] = record.get("delivery_date") or canonical_day(detail["delivery_date"])
+    for role in ("sender", "recipient"):
+        contact = detail.get(role)
+        contact = contact if isinstance(contact, dict) else {}
+        for field in ("lines", "email", "text"):
+            key = role + "_" + field
+            value = contact.get(field) or detail.get(key)
+            if value:
+                record[key] = text(value)
+    totals = detail.get("totals")
+    if isinstance(totals, dict):
+        for label, value in totals.items():
+            field = {
+                "tax": "tax",
+                "sales tax": "tax",
+                "credit card fee": "cc_fee",
+                "wire out fee": "wire_out_fee",
+                "discount": "pos_discount",
+                "delivery charge": "delivery_charge",
+                "subtotal": "subtotal",
+                "grand total": "grand_total",
+            }.get(label.strip().rstrip(":").lower())
+            if field and record.get(field) is None:
+                record[field] = money2(value)
+    if not record["items"] and isinstance(detail.get("items"), list):
+        for number, item in enumerate(detail["items"], 1):
+            require(isinstance(item, dict), "Expected a structured order item.")
+            line = {"line_no": as_int(item.get("line_no")) or number}
+            for key in ("name", "variant", "category", "sku", "product_id"):
+                line[key] = text(item.get(key))
+            for key in ("qty", "price", "subtotal", "tax", "discount", "row_total", "catalog_price"):
+                line[key] = money2(item.get(key))
+            if item.get("voided") in (1, "1", True):
+                line["voided"] = 1
+            record["items"].append(line)
+    notes = detail.get("notes") or []
+    if not isinstance(notes, list):
+        notes = [notes]
+    record["notes"] = []
+    for note in notes:
+        note = note if isinstance(note, dict) else {"text": note}
+        if text(note.get("text")):
+            record["notes"].append(
+                {
+                    "ts": text(note.get("ts")),
+                    "kind": text(note.get("kind")) or "Store Note",
+                    "text": text(note["text"]),
+                }
+            )
+    for kind in ("billing", "shipping"):
+        raw = record.get(kind + "_addr_raw")
+        if raw and not any(a["kind"] == kind for a in record["addresses"]):
+            record["addresses"].append({"kind": kind, "raw": raw, **parse_address(raw)})
 
 
 def _apply_detail(record, detail):
@@ -468,7 +566,7 @@ def _item_rows(rows_, headers):
 
 def _label_values(record, rows_):
     labels = {
-        "order type": "order_type_text",
+        "order type": "order_type",
         "payment method": "payment_method_print",
         "delivery date": "delivery_date_disp",
         "occasion": "occasion",
@@ -485,19 +583,61 @@ def _label_values(record, rows_):
             record[key] = value
 
 
+def _unique_payment_key(seen, reference, kind, identity):
+    """One stable identity per report row; repeats get a deterministic suffix.
+
+    Mirrors the original importer, which wrote every report line once. The
+    revised engine additionally demands unique keys, so identical source rows
+    are disambiguated by their occurrence number (never by a guessed value).
+    """
+    base = json.dumps([reference, kind, identity])
+    count = seen.get(base, 0) + 1
+    seen[base] = count
+    return base if count == 1 else json.dumps([reference, kind, identity, count])
+
+
 def payment_records(bundle, orders_by_base, cfg, selected=None):
     sales = list(sale_records(bundle))
-    for sale in sales:
+    seen = {}
+    audit = cfg.setdefault("_payment_audit", [])
+    for index, sale in enumerate(sales, 1):
         base = order_reference_base(sale["reference"])
         candidates = orders_by_base.get(base, [])
+        event = {
+            "transaction_row": index,
+            "reference": sale["reference"],
+            "kind": sale["kind"],
+            "amount": sale["amount"],
+            "day": sale["business_date"],
+        }
+        if not candidates:
+            audit.append(dict(event, reason="unmatched"))
+            continue
+        explicit = as_int(sale["raw"].get("Source Order ID"))
+        require(not sale["raw"].get("Source Order ID") or explicit is not None, "Invalid Source Order ID.")
         exact = [o for o in candidates if o["increment_id"] == sale["reference"]]
-        matches = exact
-        if sale["reference"] == base or (not exact and "(" in (sale["reference"] or "")):
-            matches = candidates
-        require(len(matches) == 1, "Unmatched or ambiguous payment reference. Supply the exact order number.")
-        order = matches[0]
+        pool = exact or candidates
+        if explicit is not None:
+            matches = [o for o in candidates if o["entity_id"] == explicit]
+            require(len(matches) == 1, "Invalid Source Order ID on payment.")
+            order = matches[0]
+        elif len(pool) > 1:
+            by_amount = [o for o in pool if o.get("grand_total") == sale["amount"]]
+            order = by_amount[0] if len(by_amount) == 1 else pool[0]
+            audit.append(
+                dict(
+                    event,
+                    reason="amount_match" if len(by_amount) == 1 else "first_candidate",
+                    candidates=[o["entity_id"] for o in pool],
+                    selected=order["entity_id"],
+                )
+            )
+        else:
+            order = pool[0]
         if selected is not None and order["entity_id"] not in selected:
             continue
+        if not sale["business_date"]:
+            audit.append(dict(event, reason="missing_date"))
         raw_amount = str(sale["raw"].get("Grand Total") or "").strip().replace("$", "")
         if raw_amount.startswith("(") and raw_amount.endswith(")"):
             raw_amount = "-" + raw_amount[1:-1]
@@ -508,6 +648,7 @@ def payment_records(bundle, orders_by_base, cfg, selected=None):
         if kind == "refund" or kind == "house account credit":
             amount = -abs(amount or 0.0)
         if kind == "sale" and not amount:
+            cfg["_zero_sales"] = cfg.get("_zero_sales", 0) + 1
             continue
         method = _payment_method(sale, cfg)
         yield {
@@ -518,12 +659,11 @@ def payment_records(bundle, orders_by_base, cfg, selected=None):
             "business_date": sale["business_date"],
             "reference": sale["reference"],
             "raw": f"{sale['kind']}: {sale.get('payment_method') or ''} {sale.get('order_date') or ''}".strip(),
-            "source_key": json.dumps(
-                [
-                    sale["reference"],
-                    sale["kind"],
-                    receipt_id or [sale["order_date"], sale["business_date"], method, amount],
-                ]
+            "source_key": _unique_payment_key(
+                seen,
+                sale["reference"],
+                sale["kind"],
+                receipt_id or [sale["order_date"], sale["business_date"], method, amount],
             ),
         }
 
@@ -577,6 +717,7 @@ def invoice_balance_records(bundle):
             require(reference, "Missing invoice reference.")
             yield {
                 "reference": reference,
+                **({"entity_id": as_int(row["Source Order ID"])} if row.get("Source Order ID") else {}),
                 "remaining": control(row, "Remaining", "remaining"),
                 "customer_id": as_int(row.get("Customer ID") or row.get("customer_id")),
             }

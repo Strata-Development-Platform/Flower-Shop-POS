@@ -7,3 +7,7 @@
 - Without exact invoice detail the explicit opening option preserves current totals but loses invoice aging. A retired opening row can remain at zero for traceability. Inspect statements and historical sales reports before release.
 - Supply a complete private website draft to transfer pages, sizes, categories, images and redirects. Remote URLs alone do not import photos. Verify navigation, redirects and preview on the actual assigned theme. Never publish automatically.
 - Confirm open commitments, subscriptions, gifts, unsupported contract fields, attachments, tax corrections and external integrations separately. The operational verifier cannot prove that the supplied export included everything.
+
+## Evidence and fallbacks
+
+The original one-year rehearsal demonstrated parity for the supplied account totals and preservation of duplicated historical numbers. It did not establish the historical invoice distribution or completeness of optional modules. See the [coverage checklist](coverage-checklist.md). Keep the private exception report with the run. Verify any first-candidate payment, omitted account, repeated report row or generated SKU that could change an operational result. Document harmless historical differences once the source confirms them.
