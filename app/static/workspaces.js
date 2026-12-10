@@ -191,7 +191,8 @@ function dateLabel(value, style = "full", fallback = "—") {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return raw || fallback;
   const date = new Date(day + "T12:00:00Z");
   if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day) return raw;
-  return displayDates[style].format(date);
+  const formatter = Object.hasOwn(displayDates, style) ? displayDates[style] : displayDates.full;
+  return formatter.format(date);
 }
 
 function appTimeZone(location) {

@@ -13,7 +13,7 @@ function removalAmounts(view) {
 function removalReceiptMarkup(view) {
   if (!view || view.state !== "complete") return "";
   return `<section class="panel"><h3>Order removed · retained in Accounting</h3>
-    <p>${esc(dateLabel(view.removed_at, "long"))} · ${esc(view.reason)} · Reference ${esc(view.workflow_key || "")}</p>
+    <p>${esc(dateTimeLabel(view.removed_at, true))} · ${esc(view.reason)} · Reference ${esc(view.workflow_key || "")}</p>
     <p>Charge reversed: ${removalMoney(view.charge_cents)}. Amount due: ${removalMoney(0)}. Money returned: ${removalMoney(view.refund_cents)}.</p>
     <ul>${view.returns.map(row=>`<li>${row.restore_credit ? "Store credit restored" : "Refund · " + esc(row.label)}: ${removalMoney(row.cents)}${row.reference ? " · " + esc(row.reference) : ""}</li>`).join("")}</ul>
     <p>Account balance after: ${removalMoney(view.account_after_cents)} · Store credit after: ${removalMoney(view.credit_after_cents)}</p>

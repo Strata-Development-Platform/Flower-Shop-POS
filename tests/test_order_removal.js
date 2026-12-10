@@ -4,6 +4,7 @@ const path=require('node:path');
 const test=require('node:test');
 const vm=require('node:vm');
 const source=readFileSync(path.join(__dirname,'../app/static/order-removal.js'),'utf8');
+const workspaces=readFileSync(path.join(__dirname,'../app/static/workspaces.js'),'utf8');
 const wire=readFileSync(path.join(__dirname,'../app/static/wire-out.js'),'utf8');
 const tick=()=>new Promise(setImmediate);
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -33,11 +34,12 @@ function app(handler,admin=true,wirePanel=null) {
     querySelector(selector){return nodes.get(selector)||null;},
     querySelectorAll(selector){return selector==='[data-removal-return]'?forms:selector==='button'?[...nodes.values()].filter(n=>'disabled'in n):[];}};
   const calls=[];
-  const context=vm.createContext({money:n=>'$'+Number(n).toFixed(2),esc:escape,dateLabel:x=>x,activeStaff:{admin},
+  const context=vm.createContext({money:n=>'$'+Number(n).toFixed(2),esc:escape,activeStaff:{admin,time_zone:"America/New_York"},
     uniquePaymentKey:()=> 'removal-ui-stable-key',toast(){},document:{activeElement:{focus(){focused++;}},getElementById:id=>id==="order-wire-out"?wirePanel:null,
       createElement:()=>dialog,body:{append(){}}},jpost:async(url,body)=>{
         calls.push({url,body:JSON.parse(JSON.stringify(body))});return handler(url,body);
       }});
+  vm.runInContext(workspaces,context);
   vm.runInContext(source,context);
   return {context,dialog,calls,get html(){return html;},get forms(){return forms;},get closed(){return closed;},get focused(){return focused;},
     onSaved:async()=>{saved++;},get saved(){return saved;}};
@@ -112,6 +114,26 @@ test('retained removal receipts distinguish restored credit and escape all refer
     returns:[{label:'Credit',cents:7000,reference:'<img>',restore_credit:false},{cents:3000,restore_credit:true}],removed_at:'2026-11-24'});
   assert.match(result,/Store credit restored: \$30\.00/);assert.match(result,/Refund · Credit: \$70\.00/);
   assert.match(result,/&lt;img&gt;/);assert.doesNotMatch(result,/<script>/);assert.match(result,/\/print\/7\/ticket/);
+});
+
+test('archived tickets show the local removal time, reversal and retained ticket link',()=>{
+  const {context}=app(()=>preview());
+  const receipt={...preview(),state:'complete',reason:'Sandbox cleanup',workflow_key:'test-ref',
+    removed_at:'2026-12-10T03:15:00+00:00',remaining_refund_cents:0};
+  const html=context.removalReceiptMarkup(receipt);
+  assert.match(html,/Dec 9, 2026.*10:15 PM/);
+  assert.match(html,/Sandbox cleanup · Reference test-ref/);
+  assert.ok(html.includes('Charge reversed: $100.00. Amount due: $0.00. Money returned: $100.00.'));
+  assert.ok(html.includes('/print/7/ticket?format=current'));
+  assert.ok(context.removalReceiptMarkup({...receipt,removed_at:null}).includes('— · Sandbox cleanup'));
+});
+
+test('unknown date styles safely use the full date',()=>{
+  const {context}=app(()=>preview());
+  for(const style of ['long','unsupported','constructor']){
+    assert.equal(context.dateLabel('2026-12-09',style),'Wednesday, December 9, 2026');
+  }
+  assert.equal(context.dateLabel('2026-12-09','short'),'Dec 9, 2026');
 });
 
 test('House Account Wire-Out confirmation includes the exact account and amount and cancellation authorizes nothing',()=>{
