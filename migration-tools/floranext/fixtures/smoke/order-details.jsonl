@@ -1,0 +1,1 @@
+{"entity_id": 1002, "detail_status": "Complete", "tables": [{"headers": ["Product", "Category", "Price", "Qty", "Subtotal", "Tax", "Discount", "Row Total"], "rows": [["Sample Bouquet\nID: FSN-0001", "Bouquets", "$30.00", "1", "$30.00", "$0.00", "$0.00", "$30.00"]]}, {"headers": ["Label", "Value"], "rows": [["Order Type", "Phone / Delivery"], ["Payment Method", "Cash"]]}]}

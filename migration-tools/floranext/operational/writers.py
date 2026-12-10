@@ -1,0 +1,224 @@
+"""Idempotent writers into the operational POS tables (stdlib only).
+
+Every writer:
+  * filters its rows to columns the live schema actually has (`table_columns`),
+  * upserts by the POS primary identity (never by name or amount),
+  * records a durable crosswalk so a re-run updates the same rows,
+  * returns (inserted, updated, unchanged) counts for batch receipts.
+
+Source rows are authoritative (``source`` column), so archive-owned child rows
+(``order_items``/``payments``) are replaced only for the order being written;
+shop-added rows survive.
+"""
+from __future__ import annotations
+
+from .core import OpError, require, table_columns, table_exists, upsert
+
+
+def _filtered(db, table, values):
+    """Keep only values whose column exists on the live schema."""
+    cols = table_columns(db, table)
+    row = {key: value for key, value in values.items() if key in cols}
+    require(bool(row), f"The {table} table has none of the mapped columns.")
+    return row
+
+
+def _was_present(db, table, key_cols, values):
+    clauses = " AND ".join(f'"{col}"=?' for col in key_cols)
+    params = [values[col] for col in key_cols]
+    return db.execute(f'SELECT 1 FROM "{table}" WHERE {clauses} LIMIT 1', params).fetchone() is not None
+
+
+def _record_change(db, table, key_cols, values):
+    present = _was_present(db, table, key_cols, values)
+    upsert(db, table, _filtered(db, table, values), key_cols)
+    return "updated" if present else "inserted"
+
+
+def write_customers(db, records, cfg, progress=None):
+    counts = {"inserted": 0, "updated": 0, "unchanged": 0}
+    source_value = cfg["source_value"]
+    for record in records:
+        values = {**record, "source": source_value}
+        values.pop("addresses", None)
+        action = _record_change(db, "customers", ["customer_id"], values)
+        counts[action] += 1
+        if tables_have(db, "imported_customer_ids"):
+            _record_change(db, "imported_customer_ids", ["source_id"],
+                           {"source_id": record["customer_id"], "customer_id": record["customer_id"]})
+        for address in record.get("addresses", ()):
+            db.execute("DELETE FROM addresses WHERE owner_kind='customer' AND owner_id=? AND kind=?",
+                       (str(record["customer_id"]), address["kind"]))
+            db.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw,street,city,state,zip)"
+                       " VALUES ('customer',?,?,?,?,?,?,?)",
+                       (str(record["customer_id"]), address["kind"], address.get("raw"),
+                        address.get("street"), address.get("city"), address.get("state"),
+                        address.get("zip")))
+        if progress:
+            progress.put("customers", record["customer_id"], target_id=str(record["customer_id"]),
+                         state="inserted" if action == "inserted" else "updated")
+    return counts
+
+
+def write_catalog(db, records, cfg, progress=None):
+    counts = {"inserted": 0, "updated": 0, "unchanged": 0}
+    for record in records:
+        values = dict(record)
+        require(values.get("sku"), "A catalog row needs a stable SKU.")
+        action = _record_change(db, "catalog", ["sku"], values)
+        counts[action] += 1
+        if progress:
+            progress.put("catalog", values["sku"], target_id=values["sku"],
+                         state="inserted" if action == "inserted" else "updated")
+    return counts
+
+
+def tables_have(db, table):
+    return table_exists(db, table)
+
+
+def write_orders(db, records, cfg, progress=None):
+    counts = {"inserted": 0, "updated": 0, "unchanged": 0, "items": 0}
+    source_value = cfg["source_value"]
+    for record in records:
+        values = dict(record)
+        items = values.pop("items", [])
+        addresses = values.pop("addresses", [])
+        values.pop("report", None)
+        values.pop("base", None)
+        values["source"] = source_value
+        action = _record_change(db, "orders", ["entity_id"], values)
+        counts[action] += 1
+        for address in addresses:
+            db.execute("DELETE FROM addresses WHERE owner_kind='order' AND owner_id=? AND kind=?",
+                       (str(record["entity_id"]), address["kind"]))
+            db.execute("INSERT INTO addresses(owner_kind,owner_id,kind,raw,street,city,state,zip)"
+                       " VALUES ('order',?,?,?,?,?,?,?)",
+                       (str(record["entity_id"]), address["kind"], address.get("raw"),
+                        address.get("street"), address.get("city"), address.get("state"), address.get("zip")))
+        if items:
+            db.execute("DELETE FROM order_items WHERE entity_id=? AND source=?",
+                       (record["entity_id"], source_value))
+            for item in items:
+                item_values = {**item, "entity_id": record["entity_id"], "source": source_value}
+                filtered = _filtered(db, "order_items", item_values)
+                cols = list(filtered)
+                db.execute("INSERT INTO order_items (" + ", ".join(cols) + ") VALUES ("
+                           + ", ".join("?" for _ in cols) + ")", [filtered[c] for c in cols])
+                counts["items"] += 1
+        if tables_have(db, "imported_order_ids"):
+            _record_change(db, "imported_order_ids", ["entity_id"],
+                           {"entity_id": record["entity_id"], "source_id": record["entity_id"]})
+        if record.get("customer_id") and tables_have(db, "customer_order_links"):
+            _record_change(db, "customer_order_links", ["entity_id"],
+                           {"entity_id": record["entity_id"], "customer_id": record["customer_id"]})
+        if progress:
+            progress.put("orders", record["entity_id"], parent_source_id=record.get("customer_id"),
+                         target_id=str(record["entity_id"]),
+                         state="inserted" if action == "inserted" else "updated",
+                         evidence=record.get("channel_suffix"))
+    return counts
+
+
+def write_payments(db, records, cfg, progress=None):
+    counts = {"inserted": 0, "updated": 0, "unchanged": 0}
+    source_value = cfg["source_value"]
+    touched = set()
+    for record in records:
+        eid = record["entity_id"]
+        if eid not in touched:
+            db.execute("DELETE FROM payments WHERE entity_id=? AND source=?", (eid, source_value))
+            touched.add(eid)
+        values = {"entity_id": eid, "method": record["method"], "amount": record["amount"],
+                  "raw": record["raw"], "source": source_value}
+        filtered = _filtered(db, "payments", values)
+        cols = list(filtered)
+        db.execute("INSERT INTO payments (" + ", ".join(cols) + ") VALUES ("
+                   + ", ".join("?" for _ in cols) + ")", [filtered[c] for c in cols])
+        counts["inserted"] += 1
+        if progress:
+            progress.put("payments", record["source_key"], parent_source_id=eid,
+                         target_id=str(eid), state="inserted")
+    return counts
+
+
+def write_reports(db, records, cfg, progress=None):
+    """Append report rows once each (dedupe by JSON payload), never twice."""
+    inserted = 0
+    unchanged = 0
+    seen = {row[0] for row in db.execute("SELECT data FROM report_sales")}
+    for payload in records:
+        if payload in seen:
+            unchanged += 1
+            continue
+        db.execute("INSERT INTO report_sales(data) VALUES (?)", (payload,))
+        db.execute("INSERT INTO report_sales_tax(data) VALUES (?)", (payload,))
+        seen.add(payload)
+        inserted += 1
+    return {"inserted": inserted, "updated": 0, "unchanged": unchanged}
+
+
+def write_delivery_zip(db, records, cfg, progress=None):
+    counts = {"inserted": 0, "updated": 0, "unchanged": 0}
+    for record in records:
+        values = {**record, "source": "floranext"}
+        action = _record_change(db, "delivery_charge_zip", ["pk"], values)
+        counts[action] += 1
+    return counts
+
+
+def write_feedback(db, records, cfg, progress=None):
+    inserted = 0
+    unchanged = 0
+    for record in records:
+        values = {**record, "source": "floranext"}
+        exists = db.execute(
+            "SELECT 1 FROM feedback_messages WHERE source='floranext' AND message IS ? "
+            "AND coalesce(created_at,'')=coalesce(?,'') AND coalesce(customer_name,'')=coalesce(?,'') LIMIT 1",
+            (values.get("message"), values.get("created_at"), values.get("customer_name"))).fetchone()
+        if exists:
+            unchanged += 1
+            continue
+        db.execute("INSERT INTO feedback_messages(customer_name,customer_email,message,status,source,created_at)"
+                   " VALUES (?,?,?,?,?,?)",
+                   (values.get("customer_name"), None, values.get("message"),
+                    values.get("status"), values["source"], values.get("created_at")))
+        inserted += 1
+    return {"inserted": inserted, "updated": 0, "unchanged": unchanged}
+
+
+def write_galleries(db, records, cfg, progress=None):
+    counts = 0
+    for record in records:
+        db.execute("INSERT OR IGNORE INTO galleries(name,description,status,source,created_at)"
+                   " VALUES (?,?,?,?,?)",
+                   (record["name"], record.get("description"), "active", "floranext",
+                    record.get("created_at")))
+        counts += 1
+    return {"inserted": counts, "updated": 0, "unchanged": 0}
+
+
+def write_proposals(db, records, cfg, progress=None):
+    counts = {"inserted": 0, "updated": 0, "unchanged": 0}
+    for record in records:
+        if record.get("entity_id") is None:
+            continue
+        values = {key: value for key, value in record.items() if key != "raw"}
+        values["source"] = "floranext"
+        action = _record_change(db, "proposals", ["entity_id"], values)
+        counts[action] += 1
+    return counts
+
+
+def write_billing(db, records, cfg, progress=None):
+    inserted = 0
+    for record in records:
+        db.execute("INSERT INTO billing_invoices(number,date,description,status,currency,subtotal,tax,total,"
+                   "amount_paid,amount_refunded,amount_due,closed,customer_account,lines,raw)"
+                   " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (record["number"], record["date"], record["description"], record["status"],
+                    record["currency"], record["subtotal"], record["tax"], record["total"],
+                    record["amount_paid"], record["amount_refunded"], record["amount_due"],
+                    record["closed"], record["customer_account"], None, record["raw"]))
+        inserted += 1
+    return {"inserted": inserted, "updated": 0, "unchanged": 0}
