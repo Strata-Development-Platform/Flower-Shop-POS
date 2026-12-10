@@ -520,6 +520,10 @@ def export_pos(package, database, confirmed_currency=None):
 
 
 def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] in ('import-plan', 'apply', 'verify', 'status', 'rollback', 'acquire'):
+        from operational import main as operational_main
+        return operational_main(argv)
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     init = sub.add_parser('init', help='Create a private run package outside the repository')

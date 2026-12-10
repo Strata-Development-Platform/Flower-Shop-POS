@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "source_value": "archive",
+  "currency": "USD",
+  "minor_unit_digits": 2,
+  "sku_prefix": "FSN",
+  "house_account_suffixes": ["HA", "PU-HA", "Web-HA", "Wire Out-HA", "Wire Out(-HA)"],
+  "channel_suffix_map": {
+    "HA": "HA", "PU": "PU", "PU-HA": "PU-HA", "FSN-Web": "FSN-Web", "FSN-In": "FSN-In",
+    "FSN-Test": "FSN-Test", "Web-HA": "Web-HA", "Wire Out": "Wire Out",
+    "Wire Out-HA": "Wire Out-HA", "Wire Out(-HA)": "Wire Out-HA", "": null
+  },
+  "order_type_text_map": {
+    "phone / pickup": "Phone / Pickup", "phone / delivery": "Phone / Delivery",
+    "website / pickup": "Website / Pickup", "website / delivery": "Website / Delivery",
+    "house account / pickup": "House Account / Pickup", "house account / delivery": "House Account / Delivery"
+  },
+  "payment_method_map": {
+    "cash": "cash", "check": "check", "house account": "house_account",
+    "houseaccount": "house_account", "credit card": "credit_card", "card": "credit_card",
+    "stripe": "credit_card", "fsn": "fsn", "wire out": "wire_out", "recorded": "recorded",
+    "store credit": "store_credit"
+  },
+  "status_map": {
+    "processing": "processing", "pending": "processing", "complete": "closed",
+    "completed": "closed", "closed": "closed", "cancelled": "closed", "canceled": "closed",
+    "refunded": "closed", "paid": "closed"
+  },
+  "store_name_map": {},
+  "location_map": {},
+  "order_type_code_map": {"phone / pickup": "PhonePickup", "website / pickup": "WebPickup"},
+  "airdate_regex": ""
+}

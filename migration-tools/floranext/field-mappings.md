@@ -1,0 +1,36 @@
+# Bundle preparation
+
+Use UTF-8. Keep source IDs stable, use explicit zeros, and provide exact two-decimal amounts. See [sources.py](operational/sources.py) for recognized filenames and aliases. Mapping overrides use the keys in [the default mapping](mappings/floranext-pos-defaults.json). These files are prepared inputs. Check coverage against the original exports.
+
+| File | Destination and requirements |
+| --- | --- |
+| customers-grid-rows.jsonl | Customer ID, profile, attention or attn, home and cell numbers, billing and shipping addresses. Supply complete profiles. |
+| products-from-grid.csv | ID, SKU, Name, Price, Cost, Categories, Disabled and stock fields. A stable ID substitutes for a missing SKU. Provide website details in the draft. |
+| orders-grid-rows.jsonl and order-details.jsonl | Join by entity_id. Preserve original increment_id, customer link, status, fulfillment, addresses, amounts and captured line tables. |
+| report-sales-full-history.csv | Payment-basis rows. Supply exact Order #, Transaction Type, Grand Total, Payment Method and Order Date. Include Receipt ID, Transaction ID or Payment ID where available. No checkout or gateway action runs. |
+| houseaccount-normalized.csv | One row per mapped Customer ID with Due including fees, Credit as a separate positive amount and optional Late Fees. Never substitute a house-account ID without a proven mapping. |
+| invoice-remaining.csv | Order Number including suffix, Remaining and optional Customer ID. Include every eligible imported house invoice, including paid invoices. Totals plus separate fees must equal Due for every account. |
+| late-fees.json | Complete array of customer_id, charge_date and remaining. Combine by customer and date. Provide explicit zero controls when clearing fees. |
+| proposals.jsonl | Proposal summary fields, extension_attributes for event details and optional nested sections, images and payments as shown below. |
+| storefront-draft.json | Optional complete private draft using the installed POS editor format. Include one entry per selected SKU. Preserve stable collection IDs and parent_id links. |
+
+## Example proposal record
+
+```json
+{"entity_id":77,"title":"Wedding","extension_attributes":{"event_date":"2027-06-12"},"sections":[{"name":"Ceremony","items":[{"name":"Roses","qty":2,"price":"25.00","row_total":"50.00"}]}],"images":[{"file":"photos/roses.jpg","title":"Roses"}],"payments":[{"amount":"10.00","method":"cash","paid_on":"2026-12-01"}]}
+```
+
+## Example draft
+
+```json
+{
+  "shop":{"name":"Example Florist","logo_file":"photos/logo.png"},
+  "collections":[{"id":"gifts","name":"Gifts"},{"id":"spring","name":"Spring","parent_id":"gifts"}],
+  "products":[{"sku":"R1","description":"Seasonal roses","category_ids":["gifts","spring"],
+    "sizes":[{"name":"Large","price":"65.00"}],"photo_file":"photos/roses.jpg","availability":"available"}],
+  "pages":[{"title":"About","slug":"about","description":"Our shop"}],
+  "redirects":[{"old":"/old.html","new":"/about"}]
+}
+```
+
+Use bundle-relative JPEG, PNG or WebP files. The POS validates and cleans images. Gallery entries can also use photo_file. Supply add-on SKUs as newline-separated strings in addon_skus, and use the native locations, areas and addon_groups sections where applicable. Supply a complete draft on refresh. The importer leaves activation, publication and theme selection alone.

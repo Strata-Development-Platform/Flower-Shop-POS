@@ -17,7 +17,9 @@ Start here when moving a florist away from Floranext. **Minimize manual verifica
 
 The toolkit assembles and validates private migration packages, preserves all fields in CSV/JSON/JSONL exports and original document bytes, builds an isolated history archive, exports current POS balances read-only and generates exact per-account comparisons with an exception queue.
 
-**Operational import limitation:** the generic customer/order/receipt/opening-balance importer proposed in the specification is not implemented here. `stage` creates a portable preservation archive, not an operational POS database. A `passed` comparison proves parity of the supplied snapshots; it does not mean the toolkit changed the live POS. Use a tested operational adapter for production writes and hold unsupported areas explicitly. Never replay historical payments through ordinary checkout.
+## Operational importer
+
+Use the matching POS environment for operational imports. Start with the [agent assignment](master-prompt.md), [input mappings](field-mappings.md), [commands and recovery procedure](operational-importer-contract.md) and [limitations](limitations.md). The operational commands write to an isolated POS copy and keep transactional ownership receipts there. Use the separate preservation and reconciliation commands below for source evidence and the final independent account check.
 
 ## Prepare the private package
 
@@ -96,7 +98,7 @@ python src/import_receivable_balances.py /private/staging-pos.sqlite \
   /private/invoice-remaining.csv --as-of 2026-11-20
 ```
 
-Actual apply needs a tested target adapter, appropriate authority, fresh backup and exact reconciliation. General account opening positions require product support; an archive table does not implement that support.
+Actual apply needs a tested target adapter, appropriate authority, fresh backup and exact reconciliation. Use the operational procedure for invoice positions and explicit opening balances.
 
 ## Development checks
 

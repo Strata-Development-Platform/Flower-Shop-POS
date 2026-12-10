@@ -1,0 +1,4 @@
+Transaction Type,Order #,Grand Total,Tax,Tax Rate,Payment Method,Order Date,Wire Out Fee,Discount,Tips,Gift Cards,Product Markup,Product Total,Nontaxable Delivery
+Sale,1002,30.00,0.00,,Cash,2025-03-01 10:00:00,,,,,30.00,0.00
+Sale,1003,20.00,0.00,,Cash,2025-03-02 10:00:00,,,,,20.00,0.00
+House Account Payment,1001,10.00,0.00,,House Account,2025-03-05 10:00:00,,,,,0.00,0.00
