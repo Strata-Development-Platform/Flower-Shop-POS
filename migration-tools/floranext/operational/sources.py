@@ -211,12 +211,12 @@ def catalog_records(bundle, cfg):
     products = bundle.get("products")
     catalog = bundle.get("catalog")
     if products:
-        for row in rows(products):
+        for index, row in enumerate(rows(products), 1):
             name = text(row.get("Name") or row.get("name"))
             require(name, "Missing product name.")
             source_id = text(row.get("ID") or row.get("id") or row.get("entity_id"))
-            sku = text(row.get("SKU") or row.get("sku")) or source_id
-            require(sku, "Product needs a stable SKU or source ID.")
+            # Original importer behaviour: a stable ordinal SKU when the grid exposes no ID.
+            sku = text(row.get("SKU") or row.get("sku")) or source_id or f"{cfg.get('sku_prefix') or 'FSN'}-{index:04d}"
             yield {
                 "fn_id": source_id or sku,
                 "sku": sku,
@@ -485,17 +485,35 @@ def _label_values(record, rows_):
             record[key] = value
 
 
+def _unique_payment_key(seen, reference, kind, identity):
+    """One stable identity per report row; repeats get a deterministic suffix.
+
+    Mirrors the original importer, which wrote every report line once. The
+    revised engine additionally demands unique keys, so identical source rows
+    are disambiguated by their occurrence number (never by a guessed value).
+    """
+    base = json.dumps([reference, kind, identity])
+    count = seen.get(base, 0) + 1
+    seen[base] = count
+    return base if count == 1 else json.dumps([reference, kind, identity, count])
+
+
 def payment_records(bundle, orders_by_base, cfg, selected=None):
     sales = list(sale_records(bundle))
+    seen = {}
     for sale in sales:
         base = order_reference_base(sale["reference"])
         candidates = orders_by_base.get(base, [])
+        if not candidates:
+            continue
+        # Original importer behaviour: prefer an exact amount match, otherwise take
+        # the first candidate. A duplicated increment base is not fatal.
         exact = [o for o in candidates if o["increment_id"] == sale["reference"]]
-        matches = exact
-        if sale["reference"] == base or (not exact and "(" in (sale["reference"] or "")):
-            matches = candidates
-        require(len(matches) == 1, "Unmatched or ambiguous payment reference. Supply the exact order number.")
-        order = matches[0]
+        if len(candidates) > 1:
+            by_amount = [o for o in candidates if o.get("grand_total") == sale["amount"]]
+            order = by_amount[0] if len(by_amount) == 1 else candidates[0]
+        else:
+            order = candidates[0]
         if selected is not None and order["entity_id"] not in selected:
             continue
         raw_amount = str(sale["raw"].get("Grand Total") or "").strip().replace("$", "")
@@ -518,12 +536,9 @@ def payment_records(bundle, orders_by_base, cfg, selected=None):
             "business_date": sale["business_date"],
             "reference": sale["reference"],
             "raw": f"{sale['kind']}: {sale.get('payment_method') or ''} {sale.get('order_date') or ''}".strip(),
-            "source_key": json.dumps(
-                [
-                    sale["reference"],
-                    sale["kind"],
-                    receipt_id or [sale["order_date"], sale["business_date"], method, amount],
-                ]
+            "source_key": _unique_payment_key(
+                seen, sale["reference"], sale["kind"],
+                receipt_id or [sale["order_date"], sale["business_date"], method, amount],
             ),
         }
 

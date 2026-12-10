@@ -126,6 +126,15 @@ def write_orders(db, records, cfg, progress=None):
         values["source"] = source_value
         action = _record_change(db, "orders", ["entity_id"], values)
         counts[action] += 1
+        if table_exists(db, "imported_order_numbers") and record.get("increment_id"):
+            # Historical reference: the original Floranext order number is kept
+            # verbatim, even when two orders legitimately share it.
+            db.execute(
+                "INSERT INTO imported_order_numbers(entity_id,source_order_number,source_entity_id)"
+                " VALUES (?,?,?) ON CONFLICT(entity_id) DO UPDATE SET"
+                " source_order_number=excluded.source_order_number, source_entity_id=excluded.source_entity_id",
+                (record["entity_id"], str(record["increment_id"]), record["entity_id"]),
+            )
         for address in addresses:
             db.execute(
                 "DELETE FROM addresses WHERE owner_kind='order' AND owner_id=? AND kind=?",

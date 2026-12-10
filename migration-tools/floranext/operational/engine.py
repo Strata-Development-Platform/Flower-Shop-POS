@@ -64,6 +64,10 @@ CREATE TABLE IF NOT EXISTS imported_customer_ids (
   source_id INTEGER PRIMARY KEY, customer_id INTEGER UNIQUE NOT NULL REFERENCES customers(customer_id));
 CREATE TABLE IF NOT EXISTS imported_order_ids (
   entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id), source_id INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS imported_order_numbers (
+  entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id),
+  source_order_number TEXT NOT NULL, source_entity_id INTEGER);
+CREATE TABLE IF NOT EXISTS seq (name TEXT PRIMARY KEY, next INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS customer_order_links (
   entity_id INTEGER PRIMARY KEY REFERENCES orders(entity_id),
   customer_id INTEGER NOT NULL REFERENCES customers(customer_id));
@@ -289,9 +293,13 @@ def _write_series(db, area, records, cfg, progress, *, batch_size):
                 if area == "orders":
                     cid = record.get("customer_id")
                     require(not cid or own.receipt(db, "customers", cid), "Unmapped order customer.")
+                    # Original importer behaviour: source orders may legitimately share an
+                    # order number (duplicated Floranext increments). Only a local, non-source
+                    # row with the same number is a real collision worth stopping for.
                     collision = db.execute(
-                        "SELECT 1 FROM orders WHERE increment_id=? AND entity_id<>?",
-                        (record["increment_id"], sid),
+                        "SELECT 1 FROM orders WHERE increment_id=? AND entity_id<>?"
+                        " AND coalesce(source,'archive')<>?",
+                        (record["increment_id"], sid, cfg.get("source_value") or "archive"),
                     ).fetchone()
                     require(not collision, "Order number collision.")
                 if area == "storefront":
@@ -449,6 +457,20 @@ def _batches(n, size):
     return (n + size - 1) // size if size else n
 
 
+def _advance_order_numbers(db):
+    """Keep local allocation above every imported historical order number.
+
+    Old order numbers stay on ``orders.increment_id`` (and an immutable copy in
+    ``imported_order_numbers``); advancing ``seq`` means a new local order never
+    reuses a historical number.
+    """
+    root = Path(__file__).resolve().parents[3]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from app import order_numbers
+    return order_numbers.advance_sequences(db)
+
+
 def cmd_apply(args):
     bundle = sources.discover(args.bundle)
     require(bundle, "No recognised source files in the bundle.")
@@ -516,6 +538,7 @@ def cmd_apply(args):
                 )
                 result["credits"] = balances.store_credit(db, data["accounts"], args.cutoff[:10])
                 own.save(db, "controls", 1, control_hash(data, args), args.cutoff)
+            result["next_order_numbers"] = _advance_order_numbers(db)
             result["verification"] = _check(db, data, args)
             if not result["verification"]["passed"]:
                 _print(result["verification"])

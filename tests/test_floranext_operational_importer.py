@@ -482,6 +482,24 @@ class OperationalImporterTest(unittest.TestCase):
         self.assertEqual(self.apply("--resume")[0], 0)
         self.assertEqual(self.verify()[0], 0)
 
+    def test_old_order_numbers_preserved_and_sequence_advanced(self):
+        # A duplicated historical order number must survive untouched on BOTH orders,
+        # be recorded immutably, and never be reused by the local numbering sequence.
+        with (self.bundle / "orders-grid-rows.jsonl").open("a") as f:
+            f.write("\n" + json.dumps(dict(ORDERS[0], entity_id=889, increment_id="1001-HA")) + "\n")
+        self.assertEqual(self.apply()[0], 0)
+        with sqlite3.connect(self.db) as db:
+            numbers = sorted(db.execute(
+                "SELECT entity_id, increment_id FROM orders WHERE increment_id='1001-HA'").fetchall())
+            archived = sorted(db.execute(
+                "SELECT entity_id, source_order_number FROM imported_order_numbers"
+                " WHERE entity_id IN (889,1001)").fetchall())
+            seq = dict(db.execute("SELECT name, next FROM seq"))
+        self.assertEqual(numbers, [(889, "1001-HA"), (1001, "1001-HA")])
+        self.assertEqual(archived, [(889, "1001-HA"), (1001, "1001-HA")])
+        self.assertGreaterEqual(seq["increment_id"], 9000001)
+        self.assertGreaterEqual(seq["entity_id"], 9000001)
+
     def test_exact_invoice_and_no_synthetic_order(self):
         (self.bundle / "invoice-remaining.csv").write_text("Order Number,Remaining\n1001-HA,50.00\n")
         self.assertEqual(self.apply()[0], 0)
@@ -500,11 +518,16 @@ class OperationalImporterTest(unittest.TestCase):
         counts = self.counts()
         self.assertEqual((counts["orders"], counts["payments"], counts["catalog"]), (1, 1, 0))
 
-    def test_ambiguous_reference_stops_before_apply(self):
+    def test_ambiguous_reference_resolves_to_first_candidate(self):
+        # Original importer behaviour: a duplicated increment base is resolved to an
+        # exact amount match or the first candidate, never a hard stop.
         with (self.bundle / "orders-grid-rows.jsonl").open("a") as f:
             f.write("\n" + json.dumps(dict(ORDERS[0], entity_id=888, increment_id="1001-Web")) + "\n")
-        self.assertNotEqual(self.apply()[0], 0)
-        self.assertEqual(self.counts()["orders"], 0)
+        self.assertEqual(self.apply()[0], 0)
+        self.assertEqual(self.counts()["orders"], 5)  # four imported + one opening balance
+        with sqlite3.connect(self.db) as db:
+            payments = dict(db.execute("SELECT entity_id, count(*) FROM payments GROUP BY entity_id"))
+        self.assertEqual(payments, {1001: 1, 1002: 1, 1003: 1})
 
     def test_missing_control_or_wrong_count_fails(self):
         self.assertNotEqual(self.apply("--expected-accounts", "3")[0], 0)

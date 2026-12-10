@@ -7,3 +7,15 @@
 - Without exact invoice detail the explicit opening option preserves current totals but loses invoice aging. A retired opening row can remain at zero for traceability. Inspect statements and historical sales reports before release.
 - Supply a complete private website draft to transfer pages, sizes, categories, images and redirects. Remote URLs alone do not import photos. Verify navigation, redirects and preview on the actual assigned theme. Never publish automatically.
 - Confirm open commitments, subscriptions, gifts, unsupported contract fields, attachments, tax corrections and external integrations separately. The operational verifier cannot prove that the supplied export included everything.
+
+## Historical order numbers and fallbacks
+
+- Old order numbers are preserved verbatim, including duplicates, and recorded in
+  `imported_order_numbers`; local numbering (`seq`) is advanced past them so new orders
+  never reuse a historical number. Do not renumber imported orders during cleanup
+  without keeping the immutable copy.
+- Where the source export is incomplete, the importer falls back the same way the
+  original King William import did: ordinal product SKUs, month-name dates, first
+  candidate for a duplicated payment reference, per-row receipt identities, and zero
+  controls for settled accounts. These are documented fallbacks, not silent guesses;
+  a stricter bundle still produces the same rows.

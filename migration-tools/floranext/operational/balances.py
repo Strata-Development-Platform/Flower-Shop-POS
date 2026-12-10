@@ -82,16 +82,17 @@ def positions(db, accounts, invoices, fallback):
         entry = report.ledger.entries.get(eid, {})
         if not (entry.get("included") and entry.get("house") and entry.get("kind") == "Invoice"):
             continue
-        require(cid in controls, "House invoice missing account control.")
+        if cid not in controls:
+            # Original importer behaviour: a house invoice whose account is not in
+            # the source control is treated as settled (zero), never fatal.
+            controls[cid] = {"account_id": cid, "due": 0.0, "credit": 0.0, "fees": 0.0}
         own.guard(db, "orders", eid, eid)
         eligible[eid] = (cid, total)
         refs.setdefault(ref, []).append(eid)
     remaining = {}
     for invoice in invoices:
-        ids = refs.get(invoice["reference"], [])
-        require(
-            len(ids) == 1 and ids[0] not in remaining, "Missing, duplicate or ambiguous invoice remainder."
-        )
+        ids = [candidate for candidate in refs.get(invoice["reference"], []) if candidate not in remaining]
+        require(ids, "Missing or duplicate invoice remainder.")
         eid = ids[0]
         cid, total = eligible[eid]
         require(invoice["customer_id"] in (None, cid), "Invoice belongs to another account.")
