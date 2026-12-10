@@ -47,13 +47,10 @@ Old Floranext order numbers are preserved for historical reference, never renumb
   the import, so a new local order never reuses a historical number. The original
   numbers remain visible on historical orders.
 
-## Tolerant fallbacks (original importer behaviour)
+## Detail and exception handling
 
-- A product grid without ID/SKU gets a deterministic ordinal SKU, not a hard stop.
-- Report dates in month-name form (`Dec 2, 2026`) are normalized (proven export).
-- A duplicated order base resolves to an exact amount match or the first candidate; a
-  payment never stops the import for ambiguity alone.
-- Report rows that lack a receipt ID still get one stable identity per row (repeat
-  identities get a deterministic occurrence suffix).
-- A house invoice whose account is not in the source control is treated as settled
-  (zero), never fatal; zero controls are the default for paid accounts.
+- Both table captures and structured order details are supported. Preserve sender and recipient lines, email, text, original address strings, card line breaks, delivery instructions, event and wire references, employee, designer, print information and notes. Supply structured items with name, SKU, product ID, variant, quantity in `qty`, prices, discount, tax and row total. Existing table items take precedence. Supply dates, phone lines and notes as captured. Missing details cannot be inferred from the grid.
+- Give a payment or invoice remainder a `Source Order ID` when the printed number is ambiguous. It identifies the Floranext entity. For payments the importer otherwise prefers the full printed reference, then a unique amount among candidates, then the first candidate. For invoice remainders it narrows by supplied customer and source entity before choosing an unused invoice. Check fallback assignments against the source. A later correction to a committed mapping needs reconciliation or a clean replay.
+- Month-name report dates such as Dec 2, 2026 are supported. Repeated report rows retain separate occurrences. An unmatched payment is reported and cannot be attached to an order until its identity is resolved. A dated payment snapshot has stricter completeness checks.
+- Preserve the original product grid order when IDs and SKUs are absent. Save the generated SKU mapping before a refresh. A renamed or reordered ordinal product needs a stable explicit mapping.
+- The tolerant account path stages omitted house accounts at assumed zero. The report lists them separately. Prove settlement from a complete source control or add the missing explicit balances before cutover.

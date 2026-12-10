@@ -8,14 +8,6 @@
 - Supply a complete private website draft to transfer pages, sizes, categories, images and redirects. Remote URLs alone do not import photos. Verify navigation, redirects and preview on the actual assigned theme. Never publish automatically.
 - Confirm open commitments, subscriptions, gifts, unsupported contract fields, attachments, tax corrections and external integrations separately. The operational verifier cannot prove that the supplied export included everything.
 
-## Historical order numbers and fallbacks
+## Evidence and fallbacks
 
-- Old order numbers are preserved verbatim, including duplicates, and recorded in
-  `imported_order_numbers`; local numbering (`seq`) is advanced past them so new orders
-  never reuse a historical number. Do not renumber imported orders during cleanup
-  without keeping the immutable copy.
-- Where the source export is incomplete, the importer falls back the same way the
-  original King William import did: ordinal product SKUs, month-name dates, first
-  candidate for a duplicated payment reference, per-row receipt identities, and zero
-  controls for settled accounts. These are documented fallbacks, not silent guesses;
-  a stricter bundle still produces the same rows.
+The original one-year rehearsal demonstrated parity for the supplied account totals and preservation of duplicated historical numbers. It did not establish the historical invoice distribution or completeness of optional modules. See the [coverage checklist](coverage-checklist.md). Keep the private exception report with the run. Verify any first-candidate payment, omitted account, repeated report row or generated SKU that could change an operational result. Document harmless historical differences once the source confirms them.

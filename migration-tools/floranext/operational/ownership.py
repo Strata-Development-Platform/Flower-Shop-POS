@@ -44,6 +44,8 @@ def snapshot(db, area, target):
         from . import content
 
         return content.draft_snapshot(db) if area == "storefront" else content.proposal_snapshot(db, target)
+    if area == "order_notes":
+        return rows(db, "notes", "entity_id=? AND source='floranext-import'", target)
     if area == "controls":
         return [target]
     if area == "activity":
@@ -94,6 +96,8 @@ def guard(db, area, identity, target):
             prior["target_hash"] == digest(snapshot(db, area, prior["target"])),
             f"{area} changed locally or disappeared. Resolve the conflict before importing.",
         )
+    elif area == "reports" and isinstance(target, dict):
+        require(receipt(db, "reports", digest(target["payload"])), "Missing original report occurrence.")
     elif area == "reports":
         for table in ("report_sales", "report_sales_tax"):
             require(

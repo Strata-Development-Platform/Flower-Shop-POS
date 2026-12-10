@@ -489,11 +489,17 @@ class OperationalImporterTest(unittest.TestCase):
             f.write("\n" + json.dumps(dict(ORDERS[0], entity_id=889, increment_id="1001-HA")) + "\n")
         self.assertEqual(self.apply()[0], 0)
         with sqlite3.connect(self.db) as db:
-            numbers = sorted(db.execute(
-                "SELECT entity_id, increment_id FROM orders WHERE increment_id='1001-HA'").fetchall())
-            archived = sorted(db.execute(
-                "SELECT entity_id, source_order_number FROM imported_order_numbers"
-                " WHERE entity_id IN (889,1001)").fetchall())
+            numbers = sorted(
+                db.execute(
+                    "SELECT entity_id, increment_id FROM orders WHERE increment_id='1001-HA'"
+                ).fetchall()
+            )
+            archived = sorted(
+                db.execute(
+                    "SELECT entity_id, source_order_number FROM imported_order_numbers"
+                    " WHERE entity_id IN (889,1001)"
+                ).fetchall()
+            )
             seq = dict(db.execute("SELECT name, next FROM seq"))
         self.assertEqual(numbers, [(889, "1001-HA"), (1001, "1001-HA")])
         self.assertEqual(archived, [(889, "1001-HA"), (1001, "1001-HA")])
@@ -703,6 +709,123 @@ class OperationalImporterTest(unittest.TestCase):
             ),
             0,
         )
+
+    def test_structured_capture_preserves_ticket_and_private_notes(self):
+        detail = {
+            "entity_id": 1002,
+            "sender": {"lines": ["Buyer", "555-0101"], "email": "buyer@example.test"},
+            "recipient": {"lines": ["Recipient", "Room 12", "555-0102"]},
+            "card_message_detail": "With love\nFrom everyone",
+            "delivery_instructions": "Call first",
+            "order_type": "Delivery",
+            "fsn_number": "W-42",
+            "notes": [{"ts": "Dec 2, 2026", "kind": "Store Note", "text": "Keep cool"}],
+            "items": [
+                {
+                    "name": "Roses",
+                    "variant": "Large",
+                    "sku": "R",
+                    "qty": "1",
+                    "price": "$30.00",
+                    "row_total": "30.00",
+                }
+            ],
+        }
+        (self.bundle / "order-details.jsonl").write_text(json.dumps(detail))
+        self.assertEqual(self.apply()[0], 0)
+        self.assertEqual(self.apply("--resume")[0], 0)
+        with sqlite3.connect(self.db) as db:
+            row = db.execute(
+                "SELECT recipient_lines,sender_email,card_message,fsn_number FROM orders WHERE entity_id=1002"
+            ).fetchone()
+            self.assertEqual(json.loads(row[0]), detail["recipient"]["lines"])
+            self.assertEqual(row[1:], ("buyer@example.test", detail["card_message_detail"], "W-42"))
+            self.assertEqual(
+                db.execute("SELECT variant,price FROM order_items WHERE entity_id=1002").fetchall(),
+                [("Large", 30)],
+            )
+            self.assertEqual(
+                db.execute("SELECT text FROM notes WHERE entity_id=1002").fetchall(), [("Keep cool",)]
+            )
+            db.execute("DELETE FROM notes WHERE entity_id=1002")
+        self.assertNotEqual(self.verify()[0], 0)
+
+    def test_archive_and_allocator_verified(self):
+        self.assertEqual(self.apply()[0], 0)
+        with sqlite3.connect(self.db) as db:
+            db.execute("UPDATE imported_order_numbers SET source_order_number='wrong' WHERE entity_id=1002")
+            db.execute("UPDATE seq SET next=1 WHERE name='increment_id'")
+        code, out = self.verify()
+        self.assertNotEqual(code, 0)
+        self.assertIn("historical_number", json.loads(out)["mismatches"])
+        self.assertIn("number_sequence", json.loads(out)["mismatches"])
+
+    def test_repeated_reports_survive_resume_and_unmatched_is_visible(self):
+        path = self.bundle / "report-sales-full-history.csv"
+        row = SALES_CSV.splitlines()[1]
+        path.write_text(SALES_CSV.rstrip() + "\n" + row + "\n" + row.replace("1002", "88888") + "\n")
+        self.assertEqual(self.apply()[0], 0)
+        self.assertEqual(self.apply("--resume")[0], 0)
+        code, out = self.verify()
+        self.assertEqual(code, 0, out)
+        coverage = json.loads(out)["coverage"]
+        self.assertEqual(coverage["repeated_report_rows"], 1)
+        self.assertIn("unmatched", [e["reason"] for e in coverage["payment_exceptions"]])
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM report_sales").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT count(*) FROM payments").fetchone()[0], 4)
+
+    def test_explicit_suffix_beats_same_base_and_amount(self):
+        orders = [
+            {"entity_id": 1, "increment_id": "1002-Web", "grand_total": 30},
+            {"entity_id": 2, "increment_id": "1002-HA", "grand_total": 45},
+        ]
+        path = self.bundle / "report-sales-full-history.csv"
+        path.write_text(SALES_CSV.replace(",1002,", ",1002-HA,"))
+        payments = list(
+            sources.payment_records({"sales": path}, {"1002": orders}, {"payment_method_map": {}})
+        )
+        self.assertEqual(payments[0]["entity_id"], 2)
+
+    def test_assumed_settled_is_distinguished_from_verified_control(self):
+        (self.bundle / "houseaccount-normalized.csv").write_text("Customer ID,Due,Credit\n9002,0,10\n")
+        code, out = self.apply("--expected-accounts", "1")
+        self.assertEqual(code, 0, out)
+        report = json.loads(out)["verification"]
+        self.assertEqual(report["coverage"]["assumed_zero_accounts"], [9001])
+        self.assertIn("assumed_zero_accounts", report["review_areas"])
+
+    def test_ordinal_refresh_cannot_swap_products(self):
+        path = self.bundle / "products-from-grid.csv"
+        path.write_text("Name,Price\nRose,30\nLily,45\n")
+        code, out = self.apply()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(json.loads(out)["verification"]["coverage"]["ordinal_skus"]), 2)
+        path.write_text("Name,Price\nLily,45\nRose,30\n")
+        self.assertNotEqual(self.apply("--resume")[0], 0)
+
+    def test_private_coverage_report(self):
+        self.assertEqual(self.apply()[0], 0)
+        report = self.root / "coverage.json"
+        code, _ = self.run_cli(
+            "verify",
+            "--bundle",
+            str(self.bundle),
+            "--db",
+            str(self.db),
+            "--expected-accounts",
+            "2",
+            "--cutoff",
+            "2026-12-09",
+            "--allow-opening-balances",
+            "--json",
+            str(report),
+        )
+        self.assertEqual(code, 0)
+        result = json.loads(report.read_text())
+        self.assertEqual(result["coverage"]["history"]["orders"], 3)
+        self.assertEqual(result["coverage"]["opening_balance_accounts"], [9001])
+        self.assertFalse(result["coverage"]["draft_supplied"])
 
 
 if __name__ == "__main__":

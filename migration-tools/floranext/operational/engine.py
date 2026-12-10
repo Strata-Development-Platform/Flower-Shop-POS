@@ -21,6 +21,7 @@ import json
 import sqlite3
 import sys
 import uuid
+from collections import Counter
 from contextlib import closing
 from datetime import date
 from pathlib import Path
@@ -156,11 +157,14 @@ def _materialize(bundle, cfg, args):
         selected = {o["entity_id"] for o in data["orders"]}
         data["payments"] = list(sources.payment_records(bundle, by_base, cfg, selected))
         refs = {p["reference"] for p in data["payments"]}
+        occurrences = Counter()
         for payload in sources.report_records(bundle):
             row = json.loads(payload)
             ref = sources.text(row.get("Order #") or row.get("Order Number"))
             if not (lo or hi) or ref in refs:
-                data["reports"].append(payload)
+                occurrences[payload] += 1
+                n = occurrences[payload]
+                data["reports"].append(payload if n == 1 else {"payload": payload, "occurrence": n})
     if args.scope == "both":
         for area in ("delivery_zip", "feedback", "proposals", "billing"):
             data[area] = list(getattr(sources, area.removesuffix("s") + "_records")(bundle))
@@ -232,6 +236,7 @@ def _materialize(bundle, cfg, args):
         any(data.values()) or (args.scope == "balances" and args.expected_accounts == 0),
         "No records in requested scope.",
     )
+    data["_coverage"] = coverage(data, bundle, cfg, args)
     return data
 
 
@@ -240,7 +245,7 @@ WRITERS = {
     "catalog": "write_catalog",
     "orders": "write_orders",
     "payments": "write_payments",
-    "reports": "write_reports",
+    "reports": None,
     "delivery_zip": "write_delivery_zip",
     "feedback": "write_feedback",
     "galleries": "write_galleries",
@@ -268,8 +273,121 @@ def _source_id(area, record):
     )
 
 
+def coverage(data, bundle, cfg, args):
+    draft = data["storefront"][0]["draft"] if data["storefront"] else {}
+    proposals = [p["raw"] for p in data["proposals"]]
+    tenders = {}
+    for payment in data["payments"]:
+        key = (payment["business_date"] or "unknown", payment["method"], payment["kind"])
+        totals = tenders.setdefault(key, {"count": 0, "amount_cents": 0})
+        totals["count"] += 1
+        totals["amount_cents"] += balances.cents(payment["amount"])
+    return {
+        "scope": _window(args),
+        "cutoff": args.cutoff,
+        "input_files": {role: path.name for role, path in bundle.items()},
+        "orders_with_detail": sum(bool(o.get("has_detail")) for o in data["orders"]),
+        "order_notes": sum(len(o.get("notes", [])) for o in data["orders"]),
+        "order_fields": {
+            key: sum(bool(o.get(key)) for o in data["orders"])
+            for key in (
+                "billing_name",
+                "shipping_name",
+                "sender_lines",
+                "recipient_lines",
+                "card_message",
+                "delivery_instructions",
+                "delivery_date",
+                "pickup_time",
+                "fsn_number",
+            )
+        },
+        "customer_fields": {
+            key: sum(bool(c.get(key)) for c in data["customers"])
+            for key in (
+                "attention",
+                "phone",
+                "phone_home",
+                "phone_cell",
+                "email",
+                "billing_raw",
+                "shipping_raw",
+            )
+        },
+        "line_items": sum(len(o["items"]) for o in data["orders"]),
+        "orders_without_items": [o["entity_id"] for o in data["orders"] if not o["items"]],
+        "linked_payment_totals": [
+            {"day": day, "method": method, "kind": kind, **totals}
+            for (day, method, kind), totals in sorted(tenders.items())
+        ],
+        "payment_types": dict(Counter(p["kind"] for p in data["payments"])),
+        "zero_sales_without_payment": cfg.get("_zero_sales", 0),
+        "payment_exceptions": cfg.get("_payment_audit", []),
+        "repeated_report_rows": sum(isinstance(r, dict) for r in data["reports"]),
+        "dated_activity_requested": bool(data.get("activity")),
+        "ordinal_skus": cfg.get("_ordinal", []),
+        "disabled_products": sum(bool(r.get("disabled")) for r in data["catalog"]),
+        "draft_supplied": bool(data["storefront"]),
+        "website": {
+            key: len(draft.get(key, []))
+            for key in ("products", "collections", "pages", "locations", "areas", "redirects", "addon_groups")
+        },
+        "size_options": sum(len(r.get("sizes", [])) for r in draft.get("products", [])),
+        "local_website_images": sum(len(r["files"]) for r in data["storefront"]),
+        "proposal_items": sum(len(s.get("items", [])) for p in proposals for s in p.get("sections", [])),
+        "proposal_images": sum(len(p.get("images", [])) for p in proposals),
+        "proposal_payments": sum(len(p.get("payments", [])) for p in proposals),
+        "supplied_accounts": len(data["accounts"]),
+        "orders_by_status": dict(Counter(str(o.get("status") or "unknown") for o in data["orders"])),
+        "future_fulfillment_ids": [
+            o["entity_id"] for o in data["orders"] if (o.get("delivery_date") or "") > args.cutoff
+        ],
+        "missing_fulfillment_date_ids": [
+            o["entity_id"] for o in data["orders"] if not o.get("delivery_date")
+        ],
+        "missing_price_skus": [p["sku"] for p in data["catalog"] if p.get("price") is None],
+        "catalog_without_draft_entry": sorted(
+            {p["sku"] for p in data["catalog"]} - {p["sku"] for p in draft.get("products", [])}
+        ),
+        "invoice_remainders": len(data["invoice_balances"]),
+        "assumed_zero_accounts": [],
+        "ambiguous_invoices": [],
+        "opening_balance_accounts": [],
+    }
+
+
+def check_history(db, failures):
+    root = Path(__file__).resolve().parents[3]
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    from app import order_numbers
+
+    minimum = order_numbers.minimum_next_numbers(db)
+    actual = dict(db.execute("SELECT name,next FROM seq WHERE name IN ('entity_id','increment_id')"))
+    if any(actual.get(k, 0) < v for k, v in minimum.items()):
+        failures["number_sequence"] = 1
+    historical = {}
+    for eid, number, original, source_id in db.execute("""
+        SELECT o.entity_id,o.increment_id,n.source_order_number,n.source_entity_id
+        FROM fn_import_receipts r JOIN orders o ON o.entity_id=r.target
+        LEFT JOIN imported_order_numbers n ON n.entity_id=o.entity_id
+        WHERE r.area='orders' ORDER BY o.entity_id"""):
+        if not number or number != original or eid != source_id:
+            failures["historical_number"] = failures.get("historical_number", 0) + 1
+        historical.setdefault(number, []).append(eid)
+    return {
+        "orders": sum(map(len, historical.values())),
+        "next_numbers": actual,
+        "duplicate_groups": {k: v for k, v in historical.items() if len(v) > 1},
+    }
+
+
 def _plan_counts(data):
-    return {area: (1 if area == "activity" else len(records)) for area, records in data.items()}
+    return {
+        area: (1 if area == "activity" else len(records))
+        for area, records in data.items()
+        if area != "_coverage"
+    }
 
 
 def _write_series(db, area, records, cfg, progress, *, batch_size):
@@ -288,31 +406,39 @@ def _write_series(db, area, records, cfg, progress, *, batch_size):
                 if prior and prior["input_hash"] == own.digest(record):
                     done.append((sid, prior["target"], "unchanged"))
                     continue
+                if prior and area == "catalog" and sid in cfg.get("_ordinal", []):
+                    current = db.execute("SELECT name FROM catalog WHERE sku=?", (sid,)).fetchone()
+                    require(
+                        current and current[0] == record["name"],
+                        "Ordinal product changed identity. Map stable SKUs before refresh.",
+                    )
                 if prior and area in ("payments", "billing"):
                     raise OpError(f"Changed {area} identity needs explicit reconciliation.")
                 if area == "orders":
                     cid = record.get("customer_id")
                     require(not cid or own.receipt(db, "customers", cid), "Unmapped order customer.")
-                    # Original importer behaviour: source orders may legitimately share an
-                    # order number (duplicated Floranext increments). Only a local, non-source
-                    # row with the same number is a real collision worth stopping for.
+                    require(record.get("increment_id"), "Missing historical order number.")
+                    if prior:
+                        archived = db.execute(
+                            "SELECT source_order_number FROM imported_order_numbers WHERE entity_id=?", (sid,)
+                        ).fetchone()
+                        require(
+                            archived and archived[0] == record["increment_id"],
+                            "Historical order number changed. Resolve the mapping.",
+                        )
                     collision = db.execute(
-                        "SELECT 1 FROM orders WHERE increment_id=? AND entity_id<>?"
-                        " AND coalesce(source,'archive')<>?",
-                        (record["increment_id"], sid, cfg.get("source_value") or "archive"),
+                        """SELECT 1 FROM orders o WHERE increment_id=? AND entity_id<>?
+                        AND NOT EXISTS (SELECT 1 FROM fn_import_receipts r
+                        WHERE r.area='orders' AND r.target=CAST(o.entity_id AS TEXT))""",
+                        (record["increment_id"], sid),
                     ).fetchone()
                     require(not collision, "Order number collision.")
-                if area == "storefront":
+                if area == "reports":
+                    target = json.dumps(writers.write_report(db, record))
+                elif area == "storefront":
                     content.write_draft(db, record, cfg["_root"])
                 else:
                     result = getattr(writers, WRITERS[area])(db, [record], cfg)
-                if area == "reports":
-                    target = json.dumps(
-                        [
-                            db.execute(f"SELECT rowid FROM {table} WHERE data=?", (record,)).fetchone()[0]
-                            for table in ("report_sales", "report_sales_tax")
-                        ]
-                    )
                 if area == "proposals":
                     content.proposal_details(db, record, cfg["_root"])
                 if target is None:
@@ -320,6 +446,8 @@ def _write_series(db, area, records, cfg, progress, *, batch_size):
                     target = db.execute("SELECT last_insert_rowid()").fetchone()[0]
                 own.save(db, area, sid, record, target)
                 done.append((sid, target, "updated" if prior else "inserted"))
+            if area == "orders":
+                _advance_order_numbers(db)
         counts = {"inserted": 0, "updated": 0, "unchanged": 0}
         for record, (sid, target, state) in zip(batch, done):
             counts[state] += 1
@@ -364,6 +492,8 @@ def control_hash(data, args):
 def _check(db, data, args):
     own.check_origin(db, args.tenant, args.instance)
     failures = {}
+    audit = data["_coverage"]
+    audit["history"] = check_history(db, failures)
     # Earlier batches may no longer be in the input directory. Verify their committed rows too.
     for area, target, expected in db.execute("SELECT area,target,target_hash FROM fn_import_receipts"):
         if own.digest(own.snapshot(db, area, target)) != expected:
@@ -398,8 +528,9 @@ def _check(db, data, args):
             failures["fees"] = 1
         result["balances"] = balances.verify_balances(db, data["accounts"])
         desired, openings = balances.positions(
-            db, data["accounts"], data["invoice_balances"], args.allow_opening_balances
+            db, data["accounts"], data["invoice_balances"], args.allow_opening_balances, audit=audit
         )
+        audit["opening_balance_accounts"] = [cid for cid, value in openings.items() if value]
         for cid, value in openings.items():
             prior = own.receipt(db, "opening", cid)
             if prior:
@@ -415,6 +546,31 @@ def _check(db, data, args):
             if (row[0] if row else 0) != value:
                 failures["invoice_remaining"] = 1
         result["balances_ok"] = not result["balances"]["exceptions"] and not failures
+    audit["missing_optional_inputs"] = []
+    if args.scope in ("both", "catalog") and not audit["draft_supplied"]:
+        audit["missing_optional_inputs"].append("storefront-draft.json")
+    if args.scope == "both" and not data["proposals"]:
+        audit["missing_optional_inputs"].append("proposal records")
+    if args.scope in ("both", "orders") and not audit["dated_activity_requested"]:
+        audit["missing_optional_inputs"].append("independent dated payment activity")
+    result["coverage"] = audit
+    result["review_areas"] = [
+        key
+        for key in (
+            "payment_exceptions",
+            "repeated_report_rows",
+            "assumed_zero_accounts",
+            "ambiguous_invoices",
+            "ordinal_skus",
+            "opening_balance_accounts",
+            "orders_without_items",
+            "missing_optional_inputs",
+            "missing_price_skus",
+        )
+        if audit[key]
+    ]
+    result["review_required"] = bool(result["review_areas"])
+    result["verification_scope"] = "supplied records and existing import receipts"
     result["counts_ok"] = not failures
     result["passed"] = bool(
         not failures
@@ -435,6 +591,7 @@ def cmd_plan(args):
     counts = _plan_counts(data)
     report = {
         "command": "import-plan",
+        "coverage": data["_coverage"],
         "bundle": str(Path(args.bundle).resolve()),
         "roles": sorted(bundle),
         "counts": counts,
@@ -468,6 +625,7 @@ def _advance_order_numbers(db):
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
     from app import order_numbers
+
     return order_numbers.advance_sequences(db)
 
 
@@ -575,6 +733,9 @@ def cmd_verify(args):
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         result = _check(db, data, args)
+    if args.json:
+        private_output(args.json, Path(__file__).resolve().parents[3])
+        write_json(args.json, result, exclusive=True)
     _print(dict(command="verify", **result))
     return 0 if result["passed"] else 1
 
