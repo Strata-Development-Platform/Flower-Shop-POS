@@ -17,35 +17,9 @@ Start here when moving a florist away from Floranext. **Minimize manual verifica
 
 The toolkit assembles and validates private migration packages, preserves all fields in CSV/JSON/JSONL exports and original document bytes, builds an isolated history archive, exports current POS balances read-only and generates exact per-account comparisons with an exception queue.
 
-**Operational import:** the reusable, customer-agnostic importer is implemented as the `operational/` package and folded into this `migrate.py` CLI (`import-plan`, `apply`, `verify`, `status`, `rollback`, `acquire`). `stage` still creates a portable preservation archive, not an operational POS database. A `passed` comparison proves parity of the supplied snapshots; it does not mean the preservation commands changed the live POS. The operational importer writes ordinary POS rows through the recorded crosswalk, is idempotent and resumable, and reconciles house-account balances to zero tolerance. Never replay historical payments through ordinary checkout. Read [operational-importer-contract.md](operational-importer-contract.md), [field-mappings.md](field-mappings.md) and [limitations.md](limitations.md) before a production run; [master-prompt.md](master-prompt.md) is the reusable agent assignment.
-
 ## Operational importer
 
-The operational commands share the preservation package as source evidence and write only operational POS tables. They default to a dry run; `--apply` writes. All runs keep their durable checkpoint ledger outside the repository.
-
-```sh
-python migration-tools/floranext/migrate.py import-plan --bundle /private/customer-bundle \
-  --cutoff 2026-12-09 --package /private/customer-run
-
-python migration-tools/floranext/migrate.py apply --bundle /private/customer-bundle \
-  --db /private/staging-pos.sqlite --apply --backup /private/staging-pos.bak.sqlite \
-  --cutoff 2026-12-09 --package /private/customer-run
-
-python migration-tools/floranext/migrate.py verify --bundle /private/customer-bundle \
-  --db /private/staging-pos.sqlite --cutoff 2026-12-09 --package /private/customer-run
-```
-
-`apply` is transactional per batch, records a durable receipt and re-runs idempotently; `--resume` skips unchanged records with a matching content hash. `verify` checks integrity, foreign keys, counts and exact per-account due/credit parity. `rollback --backup FILE` restores a pre-apply backup (writing a safety copy first). A reusable mapping override can be passed with `--mapping FILE`; the defaults are in `mappings/floranext-pos-defaults.json`.
-
-Optional, read-only acquisition (default off; exports are tried first, detail pages are paced and resumable):
-
-```sh
-python migration-tools/floranext/migrate.py acquire --bundle /private/customer-bundle \
-  --base-url https://pos.floranext.com/CUSTOMER_com/admin/ --session /private/session.json \
-  --from-day 2025-12-09 --through-day 2026-12-09 --mode exports
-```
-
-A read-only one-year King William slice reconciled to exact parity (35 accounts, $13,875.54, zero exceptions, zero replayed receipts) on a disposable database built from the current schema. Synthetic fictional fixtures live in `fixtures/`; customer data is never required in git.
+Use the matching POS environment for operational imports. Start with the [agent assignment](master-prompt.md), [input mappings](field-mappings.md), [commands and recovery procedure](operational-importer-contract.md) and [limitations](limitations.md). The operational commands write to an isolated POS copy and keep transactional ownership receipts there. Use the separate preservation and reconciliation commands below for source evidence and the final independent account check.
 
 ## Prepare the private package
 
@@ -124,7 +98,7 @@ python src/import_receivable_balances.py /private/staging-pos.sqlite \
   /private/invoice-remaining.csv --as-of 2026-11-20
 ```
 
-Actual apply needs a tested target adapter, appropriate authority, fresh backup and exact reconciliation. General account opening positions require product support; an archive table does not implement that support.
+Actual apply needs a tested target adapter, appropriate authority, fresh backup and exact reconciliation. Use the operational procedure for invoice positions and explicit opening balances.
 
 ## Development checks
 

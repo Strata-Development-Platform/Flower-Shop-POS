@@ -1,8 +1,9 @@
-"""Reusable operational Floranext -> FlowerShop POS importer (stdlib only).
+"""Reusable operational Floranext -> FlowerShop POS importer.
 
-Reuses the migrate.py run package (manifest + captures) as source evidence and
+Reads prepared source bundles and
 writes only operational POS tables in an isolated destination database. The
 preservation/reconciliation CLI in migrate.py is unchanged; import commands are
 dispatched here.
 """
-from .engine import main  # noqa: F401
+
+from .engine import main as main

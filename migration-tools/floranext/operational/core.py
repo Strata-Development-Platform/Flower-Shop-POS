@@ -1,4 +1,5 @@
 """Shared helpers: errors, exact money/dates, schema introspection, atomic upserts."""
+
 from __future__ import annotations
 
 import hashlib
@@ -7,8 +8,8 @@ import os
 import re
 import sqlite3
 import tempfile
-from contextlib import contextmanager
-from datetime import datetime, timezone
+from contextlib import closing, contextmanager
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -23,7 +24,7 @@ def require(condition, message):
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -46,18 +47,26 @@ def money_minor(value, scale: int) -> int:
     """Exact decimal text/integer -> minor units. Blank is not zero; caller decides."""
     require(type(value) in (str, int), "Money must be exact text/integer, never a float.")
     raw = str(value).strip()
-    require(bool(re.fullmatch(r"-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?", raw)),
-            f"Invalid exact money value: {raw[:24]!r}")
+    require(
+        bool(re.fullmatch(r"-?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?", raw)),
+        f"Invalid exact money value: {raw[:24]!r}",
+    )
     try:
-        units = Decimal(raw.replace(",", "")) * (10 ** scale)
+        units = Decimal(raw.replace(",", "")) * (10**scale)
     except InvalidOperation as exc:  # pragma: no cover - defensive
         raise OpError("Invalid decimal money value.") from exc
     require(units == units.to_integral_value(), "Money has excess fractional precision.")
     return int(units)
 
 
-_DATE_FORMATS = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d", "%m/%d/%Y", "%m/%d/%Y %H:%M:%S",
-                 "%Y-%m-%dT%H:%M:%S", "%d/%m/%Y")
+_DATE_FORMATS = (
+    "%Y-%m-%d %H:%M:%S",
+    "%Y-%m-%d",
+    "%m/%d/%Y",
+    "%m/%d/%Y %H:%M:%S",
+    "%Y-%m-%dT%H:%M:%S",
+    "%d/%m/%Y",
+)
 
 
 def canonical_day(value, tz=None):
@@ -95,8 +104,8 @@ def canonical_ts(value):
     try:
         parsed = datetime.fromisoformat(text)
         if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc).isoformat(timespec="seconds")
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC).isoformat(timespec="seconds")
     except ValueError:
         return None
 
@@ -106,8 +115,12 @@ def table_columns(db: sqlite3.Connection, table: str) -> set[str]:
 
 
 def table_exists(db: sqlite3.Connection, table: str) -> bool:
-    return db.execute("SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?",
-                      (table,)).fetchone() is not None
+    return (
+        db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type IN ('table','view') AND name=?", (table,)
+        ).fetchone()
+        is not None
+    )
 
 
 def upsert(db: sqlite3.Connection, table: str, values: dict, key_cols) -> int:
@@ -117,7 +130,7 @@ def upsert(db: sqlite3.Connection, table: str, values: dict, key_cols) -> int:
     keys = list(key_cols)
     set_cols = [c for c in cols if c not in keys]
     sql = f'INSERT INTO "{table}" ({", ".join(cols)}) VALUES ({", ".join("?" for _ in cols)})'
-    sql += f' ON CONFLICT ({", ".join(keys)})'
+    sql += f" ON CONFLICT ({', '.join(keys)})"
     if set_cols:
         sql += " DO UPDATE SET " + ", ".join(f'"{c}"=excluded."{c}"' for c in set_cols)
     else:
@@ -165,11 +178,15 @@ def backup_database(src, dest, *, verify=True) -> dict:
     dest = Path(dest)
     require(not dest.exists(), f"Backup target exists: {dest.name}")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(Path(src)) as source, sqlite3.connect(dest) as target:
+    os.close(os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    with closing(sqlite3.connect(Path(src))) as source, closing(sqlite3.connect(dest)) as target:
         source.backup(target)
+        require(
+            target.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete",
+            "Cannot make a standalone rollback copy.",
+        )
+        state = target.execute("PRAGMA integrity_check").fetchone()[0]
     digest = sha256_file(dest)
-    with sqlite3.connect(dest) as check:
-        state = check.execute("PRAGMA integrity_check").fetchone()[0]
     require((not verify) or state == "ok", "Backup integrity check failed.")
     return {"backup": str(dest), "sha256": digest, "integrity": state}
 
@@ -179,8 +196,10 @@ def outside_repo(path, repo_root) -> bool:
 
 
 def private_output(path, repo_root):
-    require(outside_repo(path, repo_root),
-            "Operational run/output files must live outside the repository to avoid committing PII.")
+    require(
+        outside_repo(path, repo_root),
+        "Operational run/output files must live outside the repository to avoid committing PII.",
+    )
 
 
 def write_json(path, value, *, exclusive=False):

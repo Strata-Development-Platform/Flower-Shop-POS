@@ -1,87 +1,36 @@
-# Field mappings (Floranext -> Flower Shop POS)
+# Bundle preparation
 
-Mappings are data, not code. Tenant-specific differences belong in a `--mapping`
-override merged over `mappings/floranext-pos-defaults.json`. The defaults carry
-no tenant name, store ID, tax rate or SKU pattern.
+Use UTF-8. Keep source IDs stable, use explicit zeros, and provide exact two-decimal amounts. See [sources.py](operational/sources.py) for recognized filenames and aliases. Mapping overrides use the keys in [the default mapping](mappings/floranext-pos-defaults.json). These files are prepared inputs. Check coverage against the original exports.
 
-## Money and dates
+| File | Destination and requirements |
+| --- | --- |
+| customers-grid-rows.jsonl | Customer ID, profile, attention or attn, home and cell numbers, billing and shipping addresses. Supply complete profiles. |
+| products-from-grid.csv | ID, SKU, Name, Price, Cost, Categories, Disabled and stock fields. A stable ID substitutes for a missing SKU. Provide website details in the draft. |
+| orders-grid-rows.jsonl and order-details.jsonl | Join by entity_id. Preserve original increment_id, customer link, status, fulfillment, addresses, amounts and captured line tables. |
+| report-sales-full-history.csv | Payment-basis rows. Supply exact Order #, Transaction Type, Grand Total, Payment Method and Order Date. Include Receipt ID, Transaction ID or Payment ID where available. No checkout or gateway action runs. |
+| houseaccount-normalized.csv | One row per mapped Customer ID with Due including fees, Credit as a separate positive amount and optional Late Fees. Never substitute a house-account ID without a proven mapping. |
+| invoice-remaining.csv | Order Number including suffix, Remaining and optional Customer ID. Include every eligible imported house invoice, including paid invoices. Totals plus separate fees must equal Due for every account. |
+| late-fees.json | Complete array of customer_id, charge_date and remaining. Combine by customer and date. Provide explicit zero controls when clearing fees. |
+| proposals.jsonl | Proposal summary fields, extension_attributes for event details and optional nested sections, images and payments as shown below. |
+| storefront-draft.json | Optional complete private draft using the installed POS editor format. Include one entry per selected SKU. Preserve stable collection IDs and parent_id links. |
 
-- Money is parsed exactly from decimal text and stored as the POS `REAL` columns;
-  cents-based comparison (`receivable_reviews`, `store_credit_entries`,
-  `imported_payment_activity`) uses two-decimal minor units. Floats are never
-  trusted for control totals.
-- Business dates are stored `YYYY-MM-DD`; timestamps become ISO-8601 UTC where a
-  parseable source exists. A missing date is not invented.
-- Report references strip the `(House Account)` and `(Late Fee)` audit suffixes
-  before matching the numeric order base. Channel suffixes are normalized with
-  `channel_suffix_map`; unknown suffixes are preserved verbatim.
+## Example proposal record
 
-## Identities and relationships
+```json
+{"entity_id":77,"title":"Wedding","extension_attributes":{"event_date":"2027-06-12"},"sections":[{"name":"Ceremony","items":[{"name":"Roses","qty":2,"price":"25.00","row_total":"50.00"}]}],"images":[{"file":"photos/roses.jpg","title":"Roses"}],"payments":[{"amount":"10.00","method":"cash","paid_on":"2026-12-01"}]}
+```
 
-| Source | POS table / column | Rule |
-| --- | --- | --- |
-| Floranext customer `entity_id` | `customers.customer_id` | Preserved verbatim |
-| Floranext order `entity_id` | `orders.entity_id` | Preserved verbatim |
-| Floranext order `increment_id` | `orders.increment_id`, `channel_suffix` | Suffix split at the first `-` |
-| Order `customer_id` | `orders.customer_id`, `customer_order_links` | Guest orders (`0`/empty) are not linked |
-| Customer source ID | `imported_customer_ids(source_id -> customer_id)` | Drives automatic balance matching |
-| Order source ID | `imported_order_ids(entity_id -> source_id)` | Delta rescan/identity |
-| Billing/shipping text | `addresses` + `orders.billing_addr_raw` | Best-effort street/city/state/zip split; raw kept |
+## Example draft
 
-## Orders
+```json
+{
+  "shop":{"name":"Example Florist","logo_file":"photos/logo.png"},
+  "collections":[{"id":"gifts","name":"Gifts"},{"id":"spring","name":"Spring","parent_id":"gifts"}],
+  "products":[{"sku":"R1","description":"Seasonal roses","category_ids":["gifts","spring"],
+    "sizes":[{"name":"Large","price":"65.00"}],"photo_file":"photos/roses.jpg","availability":"available"}],
+  "pages":[{"title":"About","slug":"about","description":"Our shop"}],
+  "redirects":[{"old":"/old.html","new":"/about"}]
+}
+```
 
-| Floranext field | POS column | Note |
-| --- | --- | --- |
-| `increment_id`, suffix | `increment_id`, `channel_suffix` | House suffixes (HA/PU-HA/Web-HA/Wire Out-HA) are declared in `house_account_suffixes` |
-| `status` | `status` | `status_map` normalizes case; unknown text preserved |
-| `created_at`/`updated_at` | `created_at`/`updated_at` | ISO UTC when parseable |
-| `delivery_date` | `delivery_date` | `YYYY-MM-DD` |
-| `delivery_status`,`delivery_type`,`order_type` | same integer columns | Numeric codes preserved |
-| `customer_name/email/group` | same | Guest email becomes `guest_email_key` |
-| `billing_address`/`shipping_address` | `billing_addr_raw`/`shipping_addr_raw` + `addresses` | Raw text kept |
-| `shipping_information` | `shipping_information` | Kept |
-| `store_name` | `store_name` | Newlines become ` / ` |
-| `order_currency_code` | `currency` | Mapping currency wins when blank |
-| `payment_method` | `payment_method` | `payment_method_map`; unknown text preserved |
-| `fsn_type`/`fsn_id`/event fields | same | Kept as captured |
-| `subtotal`,`shipping_and_handling`,`base_grand_total`,`grand_total`,`total_paid`,`total_refunded` | `subtotal`,`delivery_charge`,`base_grand_total`,`grand_total`,`total_paid`,`total_refunded` | Exact decimal parse |
-| Report tax/wire/discount/tips/gift/markup/delivery | `tax_reported`,`report_tax_rate`,`wire_out_fee`,`pos_discount`,`tips`,`gift_card`,`product_markup`,`nontaxable_delivery`,`product_total_reported`,`grand_total_reported` | Joined by order base from the sales report |
-
-## Items and payments
-
-| Source | POS | Note |
-| --- | --- | --- |
-| Detail item table rows | `order_items` (`line_no`,`name`,`variant`,`category`,`sku`,`qty`,`price`,`subtotal`,`tax`,`discount`,`row_total`) | Header-driven, so column order does not matter; `ID:` in the product text becomes the SKU |
-| Sales report `Sale` | `payments(method,amount,raw)` | Positive |
-| Sales report `Refund` | `payments` | Negative |
-| Sales report `House Account Credit` | `payments` | Negative |
-| Sales report `House Account Payment`/`Adjustment` | `payments` | Positive; informational, never replayed through checkout |
-
-Payments are grouped by order and replaced per order (`source = mapping source`),
-so a re-run never doubles a receipt and shop-added payments survive.
-
-## Catalog, people and reference data
-
-| Source | POS | Note |
-| --- | --- | --- |
-| Customer grid | `customers` + `addresses` | Full contact/billing profile |
-| Product grid | `catalog(fn_id,sku,name,price,cost,category,disabled,stock_status,stock_quantity)` | Source SKU kept; otherwise prefix + ordinal; `disabled` flag preserved |
-| Delivery ZIP charges | `delivery_charge_zip` | Copy of the reference table |
-| Sales report rows | `report_sales`/`report_sales_tax` | Appended once (dedupe by payload) |
-| Customer reviews | `feedback_messages` | Dedupe by message/date/name |
-| Galleries | `galleries` | Name-unique, idempotent |
-| Proposals | `proposals` | Summary rows keyed by `entity_id` |
-| Billing invoices | `billing_invoices` | Number keyed; raw JSON kept |
-
-## House-account balance policy (`source_balance_snapshot`)
-
-| Source | POS mechanism | Rule |
-| --- | --- | --- |
-| `houseaccount-normalized.csv` `Due` | one synthetic opening-balance `orders` row per account, carrying gross due | `channel_suffix=HA`, `payment_method=house_account`, item `Opening balance`; range starts at `--balance-entity-base` |
-| Imported house invoice | `receivable_reviews` balance `0` | Reviewed at its own paid state so it never inflates the account balance |
-| Synthetic opening invoice | `receivable_reviews` balance = gross due | The account's open balance equals the source control |
-| `Credit` | `store_credit_entries` | Positive cents reduce net; source-key unique |
-| Late-fee controls | `imported_late_fees`/`imported_late_fee_snapshot` | Written only when the source exposes fees separately |
-
-Evidence hashes are produced by the application's own `financials.OrderLedger`
-and `receivables.Receivables`, so the first login does not queue a review.
+Use bundle-relative JPEG, PNG or WebP files. The POS validates and cleans images. Gallery entries can also use photo_file. Supply add-on SKUs as newline-separated strings in addon_skus, and use the native locations, areas and addon_groups sections where applicable. Supply a complete draft on refresh. The importer leaves activation, publication and theme selection alone.

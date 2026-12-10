@@ -9,6 +9,7 @@ declared there.
 
 Only stdlib is used.  Inputs are read-only; nothing here writes.
 """
+
 from __future__ import annotations
 
 import csv
@@ -19,11 +20,16 @@ from pathlib import Path
 from .core import OpError, canonical_day, canonical_ts, money_minor, require, text
 
 ROLES = {
+    "remainders": ("invoice-remaining.csv", "invoice-balances.csv"),
     "customers": ("customers-grid-rows.jsonl", "customers.jsonl", "customers.json"),
     "orders": ("orders-grid-rows.jsonl", "orders-grid-rows.json", "orders.jsonl"),
     "details": ("order-details.jsonl", "order-details.json"),
-    "sales": ("report-sales-full-history.csv", "report-sales-latest.csv",
-              "report-sales.csv", "sales-report.csv"),
+    "sales": (
+        "report-sales-full-history.csv",
+        "report-sales-latest.csv",
+        "report-sales.csv",
+        "sales-report.csv",
+    ),
     "products": ("products-from-grid.csv", "products.csv"),
     "catalog": ("catalog.json",),
     "accounts": ("houseaccount-normalized.csv", "account-balances.csv", "accounts.csv"),
@@ -69,8 +75,7 @@ def _rows(path):
         value = json.loads(path.read_text(encoding="utf-8-sig"))
         if isinstance(value, dict):
             value = value.get("rows") or value.get("items") or value.get("data") or [value]
-        for row in value:
-            yield row
+        yield from value
     else:
         raise OpError(f"Unsupported row source: {path.name}")
 
@@ -141,8 +146,8 @@ def split_suffix(increment_id):
 def order_reference_base(value):
     """Strip house-account / late-fee audit suffixes from a report reference."""
     text_value = str(value or "").strip()
-    text_value = re.sub(r"\s*\(house account\)\s*", "", text_value, flags=re.I)
-    text_value = re.sub(r"\s*\(late fee\)\s*", "", text_value, flags=re.I)
+    text_value = re.sub(r"\s*\(house account\)\s*", "", text_value, flags=re.IGNORECASE)
+    text_value = re.sub(r"\s*\(late fee\)\s*", "", text_value, flags=re.IGNORECASE)
     text_value = text_value.strip()
     match = re.match(r"^(\d+)(?:-(\S.*))?$", text_value)
     return text_value if not match else match.group(1)
@@ -164,8 +169,7 @@ def customer_records(bundle, cfg):
         return
     for row in rows(path):
         customer_id = as_int(row.get("entity_id") or row.get("customer_id") or row.get("id"))
-        if customer_id is None:
-            continue
+        require(customer_id is not None, "Missing customer ID.")
         billing = (row.get("billing_full") or row.get("billing_address") or "").strip() or None
         country = _scalar(row.get("billing_country_id") or row.get("country"))
         group = _scalar(row.get("group_id") or row.get("grp"))
@@ -180,6 +184,9 @@ def customer_records(bundle, cfg):
             "country": text(country),
             "street": text(row.get("billing_street") or row.get("street")),
             "city": text(row.get("billing_city") or row.get("city")),
+            "attention": text(row.get("attention") or row.get("attn") or row.get("billing_attention")),
+            "phone_home": text(row.get("phone_home")),
+            "phone_cell": text(row.get("phone_cell") or row.get("mobile")),
             "company": text(row.get("billing_company") or row.get("company")),
             "since": text(row.get("created_at") or row.get("since")),
             "confirmed": text(row.get("confirmation") or row.get("confirmed")),
@@ -194,24 +201,24 @@ def customer_records(bundle, cfg):
         if billing:
             part = parse_address(billing)
             record["addresses"].append({"kind": "billing", "raw": billing, **part})
+        if record["shipping_raw"]:
+            raw = record["shipping_raw"]
+            record["addresses"].append({"kind": "shipping", "raw": raw, **parse_address(raw)})
         yield record
 
 
 def catalog_records(bundle, cfg):
     products = bundle.get("products")
     catalog = bundle.get("catalog")
-    prefix = cfg.get("sku_prefix") or "FSN"
     if products:
-        index = 0
         for row in rows(products):
             name = text(row.get("Name") or row.get("name"))
-            if not name:
-                continue
-            index += 1
+            require(name, "Missing product name.")
             source_id = text(row.get("ID") or row.get("id") or row.get("entity_id"))
-            sku = text(row.get("SKU") or row.get("sku")) or f"{prefix}-{index:04d}"
+            sku = text(row.get("SKU") or row.get("sku")) or source_id
+            require(sku, "Product needs a stable SKU or source ID.")
             yield {
-                "fn_id": source_id or f"{prefix.casefold()}-{index:04d}",
+                "fn_id": source_id or sku,
                 "sku": sku,
                 "name": name,
                 "price": money2(row.get("Price") or row.get("price")),
@@ -221,13 +228,12 @@ def catalog_records(bundle, cfg):
                 "stock_status": text(row.get("stock_status")) or "untracked",
                 "stock_quantity": as_int(row.get("qty") or row.get("quantity")),
                 "image_url": text(row.get("image_url") or row.get("image")),
-                "description": text(row.get("description")),
+                "description": text(row.get("description") or row.get("Description")),
             }
     elif catalog:
         for row in rows(catalog):
             name = text(row.get("name"))
-            if not name:
-                continue
+            require(name, "Missing product name.")
             yield {
                 "fn_id": text(row.get("fn_id") or row.get("id")),
                 "sku": text(row.get("sku")),
@@ -239,7 +245,7 @@ def catalog_records(bundle, cfg):
                 "stock_status": text(row.get("stock_status")) or "untracked",
                 "stock_quantity": as_int(row.get("stock_quantity")),
                 "image_url": text(row.get("image_url")),
-                "description": text(row.get("description")),
+                "description": text(row.get("description") or row.get("Description")),
             }
 
 
@@ -293,8 +299,7 @@ def order_records(bundle, cfg, sale_index):
         return
     for grid in rows(path):
         eid = as_int(grid.get("entity_id") or grid.get("order_id"))
-        if eid is None:
-            continue
+        require(eid is not None, "Missing order ID.")
         increment = text(grid.get("increment_id") or grid.get("order_number"))
         base, raw_suffix = split_suffix(increment)
         suffix = cfg["channel_suffix_map"].get(raw_suffix, raw_suffix) if raw_suffix else None
@@ -324,8 +329,9 @@ def _grid_order(grid, eid, increment, base, suffix, cfg):
         "increment_id": increment,
         "base": base,
         "channel_suffix": suffix,
-        "status": cfg["status_map"].get(str(grid.get("status") or "").strip().casefold(),
-                                        text(grid.get("status"))),
+        "status": cfg["status_map"].get(
+            str(grid.get("status") or "").strip().casefold(), text(grid.get("status"))
+        ),
         "created_at": canonical_ts(grid.get("created_at")),
         "updated_at": canonical_ts(grid.get("updated_at")),
         "delivery_date": canonical_day(grid.get("delivery_date")),
@@ -333,7 +339,9 @@ def _grid_order(grid, eid, increment, base, suffix, cfg):
         "delivery_type": as_int(grid.get("delivery_type")),
         "order_type_code": as_int(grid.get("order_type")),
         "customer_id": customer_id,
-        "customer_group": text(grid.get("customer_group")) if grid.get("customer_group") not in (None, "", "0") else None,
+        "customer_group": text(grid.get("customer_group"))
+        if grid.get("customer_group") not in (None, "", "0")
+        else None,
         "customer_name": text(grid.get("customer_name")),
         "customer_email": email,
         "guest_email_key": None if customer_id else email,
@@ -345,7 +353,8 @@ def _grid_order(grid, eid, increment, base, suffix, cfg):
         "store_name": (text(grid.get("store_name")) or "").replace("\n", " / ") or None,
         "currency": text(grid.get("order_currency_code")) or cfg["currency"],
         "payment_method": cfg["payment_method_map"].get(
-            str(grid.get("payment_method") or "").strip().casefold(), text(grid.get("payment_method"))),
+            str(grid.get("payment_method") or "").strip().casefold(), text(grid.get("payment_method"))
+        ),
         "print_status": as_int(grid.get("print_status")),
         "fsn_type": text(grid.get("fsn_type")),
         "fsn_id": text(grid.get("fsn_id")),
@@ -390,8 +399,16 @@ def _apply_detail(record, detail):
         if "label" in headers and "value" in headers:
             _label_values(record, rows_)
     record["detail_status"] = text(detail.get("detail_status")) or record.get("detail_status")
-    for key in ("delivery_instructions", "card_message", "occasion", "designer", "employee",
-                "notes", "ticket_printed", "printed_on"):
+    for key in (
+        "delivery_instructions",
+        "card_message",
+        "occasion",
+        "designer",
+        "employee",
+        "notes",
+        "ticket_printed",
+        "printed_on",
+    ):
         if detail.get(key) not in (None, ""):
             record[key] = text(detail.get(key))
     for kind in ("billing", "shipping"):
@@ -419,29 +436,33 @@ def _item_rows(rows_, headers):
     }
     items = []
     for line_no, row in enumerate(rows_, 1):
-        def get(key):
+
+        def get(key, row=row):
             index = indexes[key]
             if index is None or index >= len(row):
                 return None
             return row[index]
+
         product = str(get("product") or "")
         name = product.split("\n")[0].strip() or None
         match = re.search(r"ID:\s*([A-Za-z0-9_-]+)", product)
         sku = match.group(1) if match else None
         variant = "Standard" if "Standard" in product else None
-        items.append({
-            "line_no": line_no,
-            "name": name,
-            "variant": variant,
-            "category": text(get("category")),
-            "sku": sku,
-            "qty": money2(get("qty")),
-            "price": money2(get("price")),
-            "subtotal": money2(get("subtotal")),
-            "tax": money2(get("tax")),
-            "discount": money2(get("discount")),
-            "row_total": money2(get("row_total")),
-        })
+        items.append(
+            {
+                "line_no": line_no,
+                "name": name,
+                "variant": variant,
+                "category": text(get("category")),
+                "sku": sku,
+                "qty": money2(get("qty")),
+                "price": money2(get("price")),
+                "subtotal": money2(get("subtotal")),
+                "tax": money2(get("tax")),
+                "discount": money2(get("discount")),
+                "row_total": money2(get("row_total")),
+            }
+        )
     return items
 
 
@@ -464,19 +485,25 @@ def _label_values(record, rows_):
             record[key] = value
 
 
-def payment_records(bundle, orders_by_base, cfg):
+def payment_records(bundle, orders_by_base, cfg, selected=None):
     sales = list(sale_records(bundle))
     for sale in sales:
         base = order_reference_base(sale["reference"])
         candidates = orders_by_base.get(base, [])
-        if not candidates:
+        exact = [o for o in candidates if o["increment_id"] == sale["reference"]]
+        matches = exact
+        if sale["reference"] == base or (not exact and "(" in (sale["reference"] or "")):
+            matches = candidates
+        require(len(matches) == 1, "Unmatched or ambiguous payment reference. Supply the exact order number.")
+        order = matches[0]
+        if selected is not None and order["entity_id"] not in selected:
             continue
-        amount = sale["amount"]
-        if len(candidates) > 1:
-            exact = [order for order in candidates if order["grand_total"] == amount]
-            order = exact[0] if len(exact) == 1 else candidates[0]
-        else:
-            order = candidates[0]
+        raw_amount = str(sale["raw"].get("Grand Total") or "").strip().replace("$", "")
+        if raw_amount.startswith("(") and raw_amount.endswith(")"):
+            raw_amount = "-" + raw_amount[1:-1]
+        amount = money_minor(raw_amount, 2) / 100
+        raw = sale["raw"]
+        receipt_id = raw.get("Receipt ID") or raw.get("Transaction ID") or raw.get("Payment ID")
         kind = sale["kind"].casefold()
         if kind == "refund" or kind == "house account credit":
             amount = -abs(amount or 0.0)
@@ -491,7 +518,13 @@ def payment_records(bundle, orders_by_base, cfg):
             "business_date": sale["business_date"],
             "reference": sale["reference"],
             "raw": f"{sale['kind']}: {sale.get('payment_method') or ''} {sale.get('order_date') or ''}".strip(),
-            "source_key": f"{sale['reference']}|{sale['kind']}|{sale['business_date']}|{amount}",
+            "source_key": json.dumps(
+                [
+                    sale["reference"],
+                    sale["kind"],
+                    receipt_id or [sale["order_date"], sale["business_date"], method, amount],
+                ]
+            ),
         }
 
 
@@ -511,34 +544,42 @@ def _payment_method(sale, cfg):
     return "archive"
 
 
+def control(row, *names):
+    raw = next((row[k] for k in names if k in row), None)
+    require(raw is not None and str(raw).strip(), "Missing monetary control. Supply explicit zeros.")
+    cents = money_minor(str(raw).strip().removeprefix("$"), 2)
+    require(cents >= 0, "Expected separate nonnegative amounts due and credit.")
+    return cents / 100
+
+
 def account_records(bundle):
-    path = bundle.get("accounts")
-    if not path:
-        return
-    for row in rows(path):
-        account = as_int(row.get("Customer ID") or row.get("Account ID") or row.get("customer_id"))
-        if account is None:
-            continue
-        due = money2(row.get("Due") or row.get("due")) or 0.0
-        credit = money2(row.get("Credit") or row.get("credit")) or 0.0
+    for row in rows(bundle["accounts"]) if bundle.get("accounts") else ():
+        cid = as_int(row.get("Customer ID") or row.get("customer_id"))
+        require(cid is not None, "Map each house account to a Customer ID first.")
+        due = control(row, "Due", "due")
+        credit = control(row, "Credit", "credit")
+        fees = control(row, "Late Fees", "fees") if "Late Fees" in row or "fees" in row else None
         yield {
-            "account_id": account,
-            "due": round(max(due, 0.0), 2),
-            "credit": round(max(credit, 0.0), 2),
-            "net": round(max(due, 0.0) - max(credit, 0.0), 2),
+            "account_id": cid,
+            "due": due,
+            "credit": credit,
+            "fees": fees,
+            "net": round(due - credit, 2),
             "raw": row,
         }
 
 
 def invoice_balance_records(bundle):
-    path = bundle.get("accounts")
-    if not path:
-        return
-    for row in rows(path):
+    path = bundle.get("remainders") or bundle.get("accounts")
+    for row in rows(path) if path else ():
         reference = text(row.get("Order Number") or row.get("Order #") or row.get("invoice"))
-        remaining = money2(row.get("Remaining") or row.get("remaining"))
-        if reference and remaining is not None:
-            yield {"reference": reference, "remaining": remaining}
+        if reference or bundle.get("remainders"):
+            require(reference, "Missing invoice reference.")
+            yield {
+                "reference": reference,
+                "remaining": control(row, "Remaining", "remaining"),
+                "customer_id": as_int(row.get("Customer ID") or row.get("customer_id")),
+            }
 
 
 def report_records(bundle):
@@ -555,26 +596,38 @@ def delivery_zip_records(bundle):
         pk = as_int(row.get("pk"))
         if pk is None:
             continue
-        yield {"pk": pk, "dest_zip": text(row.get("dest_zip")), "price": text(row.get("price")),
-               "cost": text(row.get("cost")), "tax_rate": text(row.get("tax_rate")),
-               "condition_name": text(row.get("condition_name")),
-               "condition_value": text(row.get("condition_value")), "status": text(row.get("status")),
-               "zone": text(row.get("zone"))}
+        yield {
+            "pk": pk,
+            "dest_zip": text(row.get("dest_zip")),
+            "price": text(row.get("price")),
+            "cost": text(row.get("cost")),
+            "tax_rate": text(row.get("tax_rate")),
+            "condition_name": text(row.get("condition_name")),
+            "condition_value": text(row.get("condition_value")),
+            "status": text(row.get("status")),
+            "zone": text(row.get("zone")),
+        }
 
 
 def feedback_records(bundle):
     path = bundle.get("reviews")
     for row in rows(path) if path else ():
-        yield {"customer_name": text(row.get("sender")), "message": text(row.get("comment")),
-               "status": text(row.get("status")) or "reviewed", "created_at": text(row.get("created_at"))}
+        yield {
+            "customer_name": text(row.get("sender")),
+            "message": text(row.get("comment")),
+            "status": text(row.get("status")) or "reviewed",
+            "created_at": text(row.get("created_at")),
+        }
 
 
 def gallery_records(bundle):
     path = bundle.get("galleries")
     for row in rows(path) if path else ():
-        yield {"name": text(row.get("title")) or f"Gallery {row.get('entity_id')}",
-               "description": text(row.get("text")) or None,
-               "created_at": text(row.get("created_at"))}
+        yield {
+            "name": text(row.get("title")) or f"Gallery {row.get('entity_id')}",
+            "description": text(row.get("text")) or None,
+            "created_at": text(row.get("created_at")),
+        }
 
 
 def proposal_records(bundle):
@@ -613,13 +666,19 @@ def proposal_records(bundle):
 def billing_records(bundle):
     path = bundle.get("billing")
     for row in rows(path) if path else ():
-        yield {"number": text(row.get("number") or row.get("id")), "date": text(row.get("date")),
-               "description": text(row.get("description")),
-               "status": "closed" if row.get("closed") else "open",
-               "currency": text(row.get("currency")) or "USD",
-               "subtotal": money2(row.get("subtotal")), "tax": money2(row.get("tax")),
-               "total": money2(row.get("total")), "amount_paid": money2(row.get("amount_paid")),
-               "amount_refunded": money2(row.get("amount_refunded")),
-               "amount_due": money2(row.get("amount_due") or row.get("amount_remaining")),
-               "closed": 1 if row.get("closed") else 0, "customer_account": text(row.get("customer_account")),
-               "raw": json.dumps(row, ensure_ascii=False)}
+        yield {
+            "number": text(row.get("number") or row.get("id")),
+            "date": text(row.get("date")),
+            "description": text(row.get("description") or row.get("Description")),
+            "status": "closed" if row.get("closed") else "open",
+            "currency": text(row.get("currency")) or "USD",
+            "subtotal": money2(row.get("subtotal")),
+            "tax": money2(row.get("tax")),
+            "total": money2(row.get("total")),
+            "amount_paid": money2(row.get("amount_paid")),
+            "amount_refunded": money2(row.get("amount_refunded")),
+            "amount_due": money2(row.get("amount_due") or row.get("amount_remaining")),
+            "closed": 1 if row.get("closed") else 0,
+            "customer_account": text(row.get("customer_account")),
+            "raw": json.dumps(row, ensure_ascii=False),
+        }

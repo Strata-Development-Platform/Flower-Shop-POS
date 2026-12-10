@@ -1,89 +1,38 @@
-# Operational importer contract
+# Operational importer
 
-The operational importer turns a captured Floranext bundle into operational
-rows in a Flower Shop POS database. It shares the preservation package used by
-`migrate.py` (`init`/`capture`) as source evidence, but writes ordinary POS
-tables only. The preservation and reconciliation commands are unchanged.
+Run against an offline, initialized POS staging copy using its matching application environment. Keep bundles, credentials, backups, logs and databases outside Git. Stop background workers and outbound integrations. Keep only one writer active. Follow [the migration procedure](batch-procedure.md) for acquisition and final release.
 
-## Commands
+## Run from the repository root
 
-All commands dispatch through `migration-tools/floranext/migrate.py`.
+Replace all example values, including the independently counted number of accounts. Use the same source identity and options for planning, applying and verifying. Include every zero and credit account.
 
-| Command | Writes | Purpose |
-| --- | --- | --- |
-| `import-plan` | nothing | Count source records, batches and coverage; never opens the target |
-| `apply` | only with `--apply` | Import operational rows in transactional batches |
-| `verify` | nothing | Integrity, referential, count and exact balance parity gate |
-| `status` | nothing | Show the durable progress ledger for a run |
-| `rollback` | target database | Restore a pre-apply backup (writes a safety copy first) |
-| `acquire` | new bundle | Optional, read-only, WAF-paced Floranext capture |
+```bash
+tool=migration-tools/floranext/migrate.py
+common=(--bundle /private/shop/bundle --package /private/shop/run
+        --tenant example-shop --instance example-source
+        --cutoff 2026-12-09 --expected-accounts 2)
+db=/private/shop/staging.sqlite
+python "$tool" import-plan "${common[@]}"
+python "$tool" apply "${common[@]}" --db "$db" --apply
+python "$tool" verify "${common[@]}" --db "$db"
+python "$tool" status "${common[@]}"
+```
 
-`apply` defaults to a preview. `--apply` performs writes. `--backup FILE` takes a
-WAL-safe SQLite online backup before the first write. `--resume` skips records
-whose ledger state is terminal and whose content hash still matches. `--mapping
-FILE` merges a tenant mapping over `mappings/floranext-pos-defaults.json`.
+A plan inventories inputs. Database ownership, POS validation and financial checks also run during application. Omitting `--apply` previews counts. An actual apply always takes a unique SQLite backup with an adjacent JSON fingerprint and destination path. Use `--backup FILE` to specify a fresh private filename. Keep both files together.
 
-## Guarantees
+Each committed batch saves source and destination fingerprints inside the POS copy. A retry checks those receipts even without `--resume`. Changed local rows, ambiguous payments and unmanaged identity collisions stop the run. Resolve conflicts against original evidence. Never blindly adopt a numeric ID from an earlier migration. External progress and CSV logs describe attempts and may lag the database after interruption.
 
-1. **Identity preservation.** Customers keep the source customer ID; orders keep
-   the source order entity ID. The crosswalk tables (`imported_customer_ids`,
-   `imported_order_ids`, `customer_order_links`) record the mapping so
-   `export-pos-balances`/`reconcile` auto-match without name or amount guessing.
-2. **Idempotency.** Every writer upserts by POS identity. Archive-owned child
-   rows (`order_items`, `payments`) are replaced only for the order being written,
-   so a re-run does not duplicate and shop-added rows survive.
-3. **Batch atomicity.** Orders, payments and other areas are written in
-   configurable batches (`--batch-size`, default 200). One batch is one SQLite
-   transaction; a crash rolls back the in-flight batch and leaves committed
-   receipts intact.
-4. **Durable receipts.** Each committed batch records expected/inserted/updated/
-   unchanged counts, first/last source IDs and a receipt SHA in a per-run SQLite
-   ledger plus CSV mirrors. The ledger lives outside the repository.
-5. **Interrupt and resume.** A re-run with `--resume` skips terminal records with
-   an unchanged content hash and re-writes pending records. Because writes are
-   idempotent, an interruption between a POS commit and its ledger write is safe.
-6. **Exact balances.** See `field-mappings.md`. The default policy is
-   `source_balance_snapshot`: each source account's outstanding control is
-   carried on a synthetic opening-balance invoice, and every imported house
-   invoice is reviewed so the running POS renders the same per-account due and
-   credit. `verify` fails on any one-cent difference.
-7. **Read-only source.** Nothing here writes to Floranext. Historical receipts are
-   informational; ordinary checkout is never replayed.
+A failed run can leave earlier batches committed. Correct inputs and rerun, or restore the desired baseline. To restore, freeze all writes, check for intervening activity, preserve it separately and obtain restore authority. Rollback replaces the whole database and makes an additional safety copy. Never restore over newer sales.
 
-## Verification gate
+```bash
+python "$tool" rollback "${common[@]}" --db "$db" --backup /private/shop/run/backups/EXACT-FILENAME.sqlite
+python "$tool" apply "${common[@]}" --db "$db" --apply --resume
+```
 
-`verify` passes only when all of the following hold:
+## Scope and controls
 
-- `PRAGMA integrity_check` is `ok` and `PRAGMA foreign_key_check` is empty;
-- observed customer, catalog, order and payment counts are at least the source
-  unique counts (opening-balance invoices add to the order count);
-- when account controls are present, every source account's due and credit match
-  the live POS ledger (`Receivables.open_accounts` and `store_credit_entries`),
-  no invoice sits unresolved, and no review-reason invoice remains.
-
-A pass means the supplied snapshots agree; it does not by itself cut traffic
-over. Cutover still needs a fresh backup, a frozen ledger check and the
-operator's acceptance.
-
-## Exit codes
-
-`0` pass/complete, `1` verification failure (integrity/FK/parity), `2` import
-error, `3` database error. `acquire` raises `2` on a source/transport fault that
-needs a human (expired session, missing export link).
-
-## Progress ledger
-
-Each run is identified by a hash of bundle path, scope, window, tenant and
-revision. The ledger stores run metadata, per-record state (`pending`,
-`inserted`, `updated`, `unchanged`, `verified`, `held`, `skipped`, `error`) and
-per-batch receipts. `status` prints the run row and per-area counts. The ledger
-is authoritative for restart; CSV mirrors are for human audit.
-
-## Safety rules
-
-- Never point `apply` at the live store database without a tested staging copy,
-  `--backup`, and a maintenance window.
-- Never import secrets or customer data into the repository except synthetic
-  fixtures in `fixtures/`.
-- Keep run packages and ledgers outside the repository; `private_output` already
-  rejects in-repo output for the preservation commands.
+- `both` includes operational records, optional content and financial reconciliation. `orders` imports customers, orders, payments and reports. `catalog` includes the optional storefront draft. `balances` requires already imported customers and invoices. Partial scopes cannot certify a complete migration.
+- Inclusive `--from-day` and `--through-day` select orders by normalized creation day and include their linked history. Customer masters, catalog, other reference data and account controls remain complete. Prepare older outstanding orders and future commitments separately before final reconciliation. Never infer a historical snapshot by changing the cutoff label.
+- Supply a complete payment report for selected orders on each refresh. Resolve indistinguishable receipts with stable source IDs. For the separate dated account activity report, use `--payment-coverage START END` only with an independently complete unfiltered payment-basis export. This uses the POS snapshot writer and rejects lost, ambiguous or unlinked activity.
+- Default to original invoice positions. Include zero remainders. Where only authoritative account totals exist, explicitly choose `--allow-opening-balances` and omit invoice detail. This substitutes one opening invoice per positive account after separate fees and loses historical aging. Record this limitation. A later complete invoice import retires the outstanding opening amount.
+- Check every exit code. Verification covers supplied records, their mapped destination contents, database integrity and applicable financial controls. Independently compare source exports, unsupported fields and actual POS screens. Run the separate frozen-copy balance export and reconciliation in the README before release. Never waive an unmatched balance.
