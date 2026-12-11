@@ -75,7 +75,8 @@ def read_history(get_db, environment, location, query, page):
     with closing(get_db()) as db:
         db.create_function("wire_search_fold", 1, str.casefold, deterministic=True)
         rows = db.execute(f"""WITH history AS (
-            SELECT f.order_id, f.entity_id, o.increment_id AS reference, f.state, o.detail_status AS pos_status,
+            SELECT f.order_id, f.entity_id, o.increment_id AS reference,
+                CASE WHEN f.phone_cancelled_at IS NOT NULL THEN 'phone_cancelled' ELSE f.state END AS state, o.detail_status AS pos_status,
                 json_extract(f.details,'$.sender.name') AS sender, json_extract(f.details,'$.recipient.name') AS recipient,
                 json_extract(f.details,'$.delivery_date') AS delivery_date, f.received_at AS received_at,
                 f.confirmed_at, 'integration' AS source
