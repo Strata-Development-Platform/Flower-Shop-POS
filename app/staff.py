@@ -411,7 +411,7 @@ ROUTES = {
     "customer_duplicate_candidates": "admin", "customer_duplicate_action": "admin", "customer_duplicate_history": "admin",
     "retail_register_page": "sell", "retail_register_context": "sell", "retail_register_sku": "sell",
     "retail_register_open_accounts": "collect",
-    "retail_register_quote": "sell", "retail_register_checkout": "sell",
+    "retail_clover_sale": "sell", "retail_register_quote": "sell", "retail_register_checkout": "sell",
     "retail_cardpointe_preflight": "sell", "retail_cardpointe_submit": "sell",
     "collection_cardpointe_preflight": "collect", "collection_cardpointe_submit": "collect",
     "cardpointe_sandbox_context": "authenticated", "cardpointe_order_uat_submit": "sell",

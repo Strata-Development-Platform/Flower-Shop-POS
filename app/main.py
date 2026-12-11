@@ -39,6 +39,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from . import clover_cloud
     from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
@@ -87,6 +88,7 @@ else:
     import order_ticket
     import payment_type_report
     import payment_types
+    import clover_cloud
     import gateway_checkout, gateway_attempts, cardpointe_execution
     import cardpointe_settings, cardpointe_sandbox_cleanup, cardpointe_test_accounts
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
@@ -2919,7 +2921,7 @@ async def create_order(request: Request):
     return await create_order_body(request, body)
 
 
-async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None, approved_gateway_attempt=None, gateway_preflight=False, gateway_environment='production', web_reviewer=None):
+async def create_order_body(request, body, *, retail_checkout=False, retail_pickup=False, retail_taken=False, paper_entry=None, approved_gateway_attempt=None, gateway_preflight=False, gateway_environment='production', web_reviewer=None, clover_sale=False, clover_preview=False):
     if not isinstance(body, dict) or type(body.get("print_receipt", False)) is not bool:
         return JSONResponse({"error": "Send a valid order with an on or off receipt option."}, 400)
     if body.get("new_customer") is not None and not isinstance(body.get("new_customer"), dict):
@@ -2983,6 +2985,10 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                         or order_refunds.removed(con, result["entity_id"])):
                     return JSONResponse({"error": "This checkout belongs to a deleted order. Start a new order."}, 409)
                 return result
+            if clover_cloud.installed(con) and con.execute(
+                    "SELECT 1 FROM clover_sales WHERE checkout_key=? AND state<>'declined'",(request_key,)).fetchone():
+                if not (clover_sale or clover_preview):
+                    return JSONResponse({'error':'Recover the existing Clover payment.'},409)
             active = con.execute("SELECT id FROM gateway_payment_attempts WHERE checkout_key=? AND status <> 'declined'", (request_key,)).fetchone()
             if active and not gateway_preflight and approved_gateway_attempt != active[0]:
                 return JSONResponse({'error': 'Resolve the existing electronic payment before completing checkout.'}, 409)
@@ -3019,13 +3025,13 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             if review['total'] and body.get('customer_match_review') != review['review_token']:
                 return JSONResponse({'error': 'Possible customer matches found. Review the sender matches and select an account or continue creating a new account.'}, 409)
         gateway_context = None
-        if not gateway_preflight and approved_gateway_attempt is None:
+        if not clover_sale and not gateway_preflight and approved_gateway_attempt is None:
             try:
                 if cardpointe_sandbox_cleanup.mode(con)=='uat' and payment_types.checkout_method(con,body)=='credit_card':
                     return JSONResponse({'error':'Sandbox mode requires a verified sandbox card payment. Use the test card payment action.'},409)
             except (ValueError,sqlite3.Error):
                 return JSONResponse({'error':'Card payment environment is unavailable.'},409)
-        if not gateway_preflight and approved_gateway_attempt is None and cardpointe_production_enabled():
+        if not clover_sale and not gateway_preflight and approved_gateway_attempt is None and cardpointe_production_enabled():
             try:
                 method=payment_types.checkout_method(con,body,required=True)
                 if method=="credit_card" and (not cardpointe_activation_status()["allow_external"]
@@ -3033,7 +3039,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                     return JSONResponse({"error":"Use integrated card processing, or an explicitly permitted completed external card payment."},409)
             except (ValueError,OSError) as exc:
                 return JSONResponse({"error":str(exc)},409)
-        if gateway_preflight or approved_gateway_attempt is not None:
+        if clover_sale or gateway_preflight or approved_gateway_attempt is not None:
             try:
                 priced = checkout_price(body, settings, con, require_payment_type=True)
                 amount_cents = financials.cents(priced.payment_total)
@@ -3045,7 +3051,10 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                     raise ValueError('Integrated checkout currently requires full payment, without overpayment.')
                 if body.get('wire_out') is not None:
                     raise ValueError('Integrated wire-out checkout is not supported yet.')
-                if not gateway_preflight:
+                if clover_sale:
+                    if not clover_cloud.validate(con, {"checkout_key":request_key,"context_hash":digest,"amount_cents":amount_cents}, user):
+                        raise ValueError("Clover approval does not match this checkout.")
+                elif not gateway_preflight:
                     web = con.execute("SELECT 1 FROM storefront_payment_sessions WHERE request_key=?", (request_key,)).fetchone()
                     if web and (web_reviewer is None or gateway_reversals.get(con,approved_gateway_attempt)):
                         raise ValueError("Review this payment in Web Orders.")
@@ -3096,6 +3105,11 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                     quick_ticket.finish(sys.modules[__name__], con, body, result, paper_entry)
                 except ValueError as exc:
                     return JSONResponse({'error': str(exc)}, 409)
+            if clover_sale:
+                try:
+                    clover_cloud.link(con,request_key,result["entity_id"])
+                except ValueError as exc:
+                    return JSONResponse({"error":str(exc)},409)
             if retail_taken:
                 previous = con.execute('SELECT detail_status FROM orders WHERE entity_id=?', (result['entity_id'],)).fetchone()[0]
                 con.execute("UPDATE orders SET detail_status='Taken/Delivered' WHERE entity_id=?", (result['entity_id'],))
