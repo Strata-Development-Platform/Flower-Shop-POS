@@ -986,6 +986,11 @@ class StorefrontTest(unittest.TestCase):
                              "sizes":[{"name":"Deluxe", "price":"65.00"}]}]}})
             self.api("POST", "/publish", {"revision":1})
             self.api("POST", "/activation", {"revision":2,"enabled":True})
+            branch = {"id": self.fixture.branch, "code": "WEST", "name": "West Shop"}
+            self.fixture.post(self.admin, "/api/admin/locations", {**branch, "storefront_selectable": False})
+            self.fixture.post(self.admin, "/api/admin/locations", branch)
+            choices = self.guest.get("/checkout/payment/context").json()["locations"]
+            self.assertEqual([row["id"] for row in choices], [1])
             product = self.guest.get("/products/garden-vase/")
             self.assertIn("Add to cart", product.text)
             checkout = self.guest.get("/checkout/")
@@ -994,11 +999,20 @@ class StorefrontTest(unittest.TestCase):
             self.assertNotIn("/checkout/", self.guest.get("/sitemap.xml").text)
             tomorrow = datetime.now(ZoneInfo("America/New_York")).date() + timedelta(days=1)
             item = {"product":"garden-vase", "size":0, "variant":"Deluxe", "quantity":2, "unit_cents":6500}
-            payload = {"request_key":"a" * 32, "items":[item], "name":"Sample Buyer", "email":"sample@flowers.test",
+            payload = {"request_key":"a" * 32, "location_id":1, "items":[item], "name":"Sample Buyer", "email":"sample@flowers.test",
                        "phone":"8045550182", "billing_address":"19 Garden Lane, Sample VA 23181",
                        "fulfillment":"delivery","date":tomorrow.isoformat(), "recipient":"Sample Recipient",
                        "recipient_phone":"8045550183","address":"3 Flower Lane, Sample VA 23181",
                        "instructions":"Leave at reception", "message":"A note for you"}
+            hidden = {**payload, "location_id": self.fixture.branch}
+            for endpoint in ("/checkout/", "/checkout/estimate"):
+                result = self.guest.post(endpoint, json=hidden, headers={"Origin":"https://pos.example.test"})
+                self.assertIn("Choose the store", result.text)
+            from app import storefront_payments
+            with patch.object(storefront_payments, "enabled", return_value=True):
+                rejected_quote = self.guest.post("/checkout/payment/quote", json=hidden,
+                                                 headers={"Origin":"https://pos.example.test"})
+                self.assertIn("Choose the store", rejected_quote.text)
             for invalid in ({**item,"unit_cents":1}, {**item,"variant":"Another size"}, {**item,"product":"private"}):
                 rejected = self.guest.post("/checkout/", json={**payload,"items":[invalid]})
                 self.assertEqual(rejected.status_code, 409, rejected.text)
@@ -1017,6 +1031,14 @@ class StorefrontTest(unittest.TestCase):
             self.assertNotIn(payload["email"], self.guest.get("/storefront.json").text)
             with closing(self.main.get_db()) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], 1)
+            primary = next(row for row in self.admin.get("/api/admin/locations").json()["rows"] if row["id"] == 1)
+            self.fixture.post(self.admin, "/api/admin/locations", {
+                "id": 1, "name": primary["name"], "code": primary["code"], "storefront_selectable": False,
+            })
+            self.assertEqual(self.guest.get("/checkout/payment/context").json()["locations"], [])
+            unavailable = self.guest.post("/checkout/", json={**payload, "request_key": "b" * 32})
+            self.assertIn("No store is currently accepting website orders", unavailable.text)
+            self.assertEqual(self.guest.post("/checkout/", json=payload).json(), received.json())
             endpoint = "/requests/" + payload["request_key"]
             order = self.api("POST", endpoint, {"action":"draft"}).json()
             order_id = order["order_id"]
@@ -1054,7 +1076,7 @@ class StorefrontTest(unittest.TestCase):
             self.api("POST", "/publish", {"revision":1})
             self.api("POST", "/activation", {"revision":2,"enabled":True})
             tomorrow=(datetime.now(ZoneInfo("America/New_York")).date()+timedelta(days=1)).isoformat()
-            payload={"request_key":"c"*32,"items":[{"product":"garden-vase","size":-1,"variant":"","quantity":1,"unit_cents":5525}],
+            payload={"request_key":"c"*32,"location_id":1,"items":[{"product":"garden-vase","size":-1,"variant":"","quantity":1,"unit_cents":5525}],
                      "name":"Buyer","email":"buyer@example.test","phone":"8045550101","billing_address":"1 Main St, Town VA 23181",
                      "fulfillment":"pickup","date":tomorrow,"time":"10:00"}
             self.assertEqual(self.guest.post("/checkout/", json=payload).status_code,200)
@@ -1081,7 +1103,7 @@ class StorefrontTest(unittest.TestCase):
             self.api("POST", "/publish", {"revision":1})
             self.api("POST", "/activation", {"revision":2,"enabled":True})
             tomorrow=(datetime.now(ZoneInfo("America/New_York")).date()+timedelta(days=1)).isoformat()
-            payload={"request_key":"c"*32,"items":[{"product":"garden-vase","size":-1,"variant":"","quantity":1,"unit_cents":5525}],
+            payload={"request_key":"c"*32,"location_id":1,"items":[{"product":"garden-vase","size":-1,"variant":"","quantity":1,"unit_cents":5525}],
                      "name":"Buyer","email":"buyer@example.test","phone":"8045550101","billing_address":"1 Main St, Town VA 23181",
                      "fulfillment":"pickup","date":tomorrow,"time":"10:00"}
             self.assertEqual(self.guest.post("/checkout/", json=payload).status_code,200)
