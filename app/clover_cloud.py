@@ -121,7 +121,9 @@ def exchange(config, sale, new):
     with closing(connection) as conn:
         conn.request("POST" if new else "GET", path, body, headers)
         response = conn.getresponse()
-        if new and response.status in (209,400,401,415,501):
+        if new and response.status in (400,401,415,501):
+            return "rejected", None
+        if new and response.status == 209:
             return "declined", None
         if response.status != 200:
             return "pending", None
@@ -156,14 +158,14 @@ def transact(get_rw, user, config, quote, raw):
     if sale["state"] == "pending":
         state, reference = exchange(config, sale, new)
         with closing(get_rw()) as db, db:
-            db.execute("UPDATE clover_sales SET state=?, provider_id=? WHERE checkout_key=? AND state='pending'",
+            update = db.execute("UPDATE clover_sales SET state=?, provider_id=? WHERE checkout_key=? AND state='pending'",
                        (state, reference, sale["checkout_key"]))
-            if state == "declined":
+            if update.rowcount and state in ("declined","rejected"):
                 key = sale["checkout_key"]
                 hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?",("card:"+key,)).fetchone()
                 if hold and hold[0] == "reserved":
                     inventory_reservations.settle(db,"card:"+key,"release")
-                db.execute("UPDATE clover_sales SET draft='{}' WHERE checkout_key=? AND state='declined'",(key,))
+                db.execute("UPDATE clover_sales SET draft='{}' WHERE checkout_key=?",(key,))
             return db.execute("SELECT state FROM clover_sales WHERE checkout_key=?", (sale["checkout_key"],)).fetchone()[0]
     return sale["state"]
 

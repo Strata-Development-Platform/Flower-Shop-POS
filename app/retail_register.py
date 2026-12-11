@@ -239,6 +239,8 @@ def install(pos):
                 return fail('Check the Clover configuration and existing sale reference before retrying.',503)
             except (OSError,http.client.HTTPException):
                 return fail('Clover is unreachable. Recover the original sale.',503)
+            if state=='rejected':
+                return fail('Clover rejected the terminal request. Check merchant authorization and device setup.',409)
             if state=='declined':
                 return fail('Clover declined or cancelled the payment.',402)
             if state=='pending':
