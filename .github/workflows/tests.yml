@@ -107,6 +107,8 @@ jobs:
           New-Item -ItemType Directory -Path $stage | Out-Null
           Move-Item "$env:RUNNER_TEMP/print-connector" "$stage/app"
           if (!(Test-Path "$stage/app/CloverUsb/FlowerShopCloverUsb.exe")) { throw "Clover USB worker missing from publish output" }
+          & "$stage/app/CloverUsb/FlowerShopCloverUsb.exe" --self-test
+          if ($LASTEXITCODE -ne 0) { throw "Clover payment callback smoke test failed" }
           Copy-Item print-connector/Install.cmd $stage
           Compress-Archive -Path "$stage/*" -DestinationPath "$env:RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip"
       - uses: actions/upload-artifact@v4

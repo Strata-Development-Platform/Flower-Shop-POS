@@ -76,8 +76,26 @@ internal sealed class UsbListener : DefaultCloverConnectorListener
         if (request.Challenges?.Count > 0) device.RejectPayment(request.Payment, request.Challenges[0]);
     }
 
+    // Exercise the shipped SDK assemblies and the exact callback used after a card is presented.
+    private static int CheckPaymentCallback()
+    {
+        const string reference = "0123456789abcdef0123456789abcdef";
+        var command = new[] {"sale",reference,"1250","app","shop","mini","1"};
+        var payment = new Payment { externalPaymentId=reference,id="ABCD123456789",amount=1250,
+            result=com.clover.sdk.v3.payments.Result.SUCCESS };
+        var response = new SaleResponse { Success=true,Payment=payment };
+        var listener = new UsbListener(null,command,1250);
+        listener.OnSaleResponse(response);
+        if (listener.result != "approved ABCD123456789 1250") return 1;
+        payment.amount = 1200;
+        listener = new UsbListener(null,command,1250);
+        listener.OnSaleResponse(response);
+        return listener.result == "pending" ? 0 : 1;
+    }
+
     private static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--self-test") return CheckPaymentCallback();
         if (args.Length != 7 || (args[0] != "lookup" && args[0] != "sale") ||
             !Regex.IsMatch(args[1], "^[a-f0-9]{32}$") || !long.TryParse(args[2], out var amount) || amount <= 0)
             return 2;
