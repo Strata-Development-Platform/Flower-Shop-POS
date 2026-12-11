@@ -268,6 +268,7 @@ function startFsnOrderAlerts() {
 }
 
 const FSN_ORDER_STATES = {
+  phone_cancelled: "Cancelled by phone with FSN",
   pending: "Waiting for approval", accepting: "Accepting in FSN", rejecting: "Rejecting in FSN",
   accepted: "Accepted", rejected: "Rejected", unavailable: "Removed from FSN inbox", review: "Check in FSN",
 };
@@ -322,6 +323,8 @@ function showFsnRows(target, data) {
           <form class="fsn-rejection" hidden><label>Reason for rejection
             <textarea name="reason" maxlength="500" required></textarea></label>
             <button type="submit" class="danger">Send rejection to FSN</button></form>` : ""}
+        ${activeStaff.admin && ["pending", "accepted", "review", "unavailable"].includes(row.state) ?
+          '<button type="button" class="secondary" data-fsn-phone-cancel>Remove order cancelled with FSN</button>' : ""}
         ${row.reference ? `<button type="button" class="secondary" data-fsn-local="${row.entity_id}">Open POS order ${esc(row.reference)}</button>` : ""}
       </details>`;
     }).join("")}`;
@@ -330,6 +333,23 @@ function showFsnRows(target, data) {
     const row = rows.find(item => item.order_id === section.dataset.fsnOrder);
     const link = section.querySelector("[data-fsn-local]");
     if (link) link.onclick = () => openOrder(row.entity_id);
+    const remove = section.querySelector("[data-fsn-phone-cancel]");
+    if (remove) remove.onclick = async () => {
+      if (target.dataset.busy || !confirm("Confirm FSN already cancelled order #" + row.order_id +
+        " by phone. Remove it from the inbox and mark any linked POS ticket cancelled?")) return;
+      target.dataset.busy = "1";
+      remove.disabled = true;
+      try {
+        await jpost("/api/fsn/inbox/" + encodeURIComponent(row.order_id) + "/phone-cancel",
+          {environment, revision: row.revision, confirmed: true});
+        if (target.isConnected && state.tab === "fsn-orders") await renderFsnOrders();
+      } catch (error) {
+        toast(error.message, false);
+      } finally {
+        delete target.dataset.busy;
+        remove.disabled = false;
+      }
+    };
     if (row.state !== "pending") continue;
     const accept = section.querySelector("[data-fsn-accept]");
     const reveal = section.querySelector("[data-fsn-show-reject]");
