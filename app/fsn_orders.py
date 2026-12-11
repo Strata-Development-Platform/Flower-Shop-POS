@@ -52,6 +52,8 @@ RECEIPT_SCHEMA = """CREATE TABLE IF NOT EXISTS fsn_settlements (
 
 def migrate(db):
     db.execute(ORDER_SCHEMA)
+    if "phone_cancelled_at" not in {row[1] for row in db.execute("PRAGMA table_info(fsn_orders)")}:
+        db.execute("ALTER TABLE fsn_orders ADD COLUMN phone_cancelled_at TEXT")
     db.execute(RECEIPT_SCHEMA)
     db.execute("""CREATE TABLE IF NOT EXISTS fsn_worker (
         environment TEXT PRIMARY KEY, lease TEXT, expires INTEGER NOT NULL DEFAULT 0,
@@ -231,12 +233,14 @@ def sync_inbox(pos, client, lease):
         if not owns(db, client.environment, lease):
             return
         for key, details in incoming.items():
-            saved = db.execute("SELECT state,details,attempts,in_inbox FROM fsn_orders WHERE environment=? AND order_id=?",
+            saved = db.execute("SELECT state,details,attempts,in_inbox,phone_cancelled_at FROM fsn_orders WHERE environment=? AND order_id=?",
                                (client.environment, key)).fetchone()
             if not saved:
                 db.execute("INSERT INTO fsn_orders(environment,order_id,details,received_at) VALUES (?,?,?,?)",
                            (client.environment, key, details, pos.now_iso()))
                 pos.phone_notifications.new_fsn(db, client.environment, key)
+            elif saved["phone_cancelled_at"]:
+                continue
             elif (saved["state"] == "unavailable" or saved["state"] == "review"
                   and (not saved["in_inbox"] or saved["details"] != details)
                   or saved["state"] in ("pending", "accepting", "rejecting") and not saved["attempts"]
@@ -542,7 +546,7 @@ def install(pos):
             if not alerts:
                 rows = db.execute("""SELECT f.*,o.increment_id AS reference FROM fsn_orders f
                     LEFT JOIN orders o USING(entity_id) WHERE environment=?
-                    AND f.state<>'rejected'
+                    AND f.state<>'rejected' AND f.phone_cancelled_at IS NULL
                     AND (location_id IS NULL OR ? IS NULL OR location_id=?)
                     ORDER BY state NOT IN ('pending','accepting','rejecting','review'), received_at DESC LIMIT 150""",
                                   (environment, user.location, user.location))
@@ -572,6 +576,48 @@ def install(pos):
             db.executemany("""UPDATE fsn_orders SET acknowledged_at=? WHERE environment=? AND order_id=?
                 AND revision=? AND state='pending' AND acknowledged_at IS NULL""",
                            ((pos.now_iso(), environment, item["order_id"], item["revision"]) for item in alerts))
+        return {"ok": True}
+
+    @pos.app.post("/api/fsn/inbox/{order_id}/phone-cancel")
+    async def phone_cancel(order_id: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        user = staff.CURRENT.get()
+        if not user.admin:
+            return error("Only administrators can remove cancelled FSN orders.", 403)
+        body = await json_object(request)
+        environment, enabled = connection(pos)
+        if not enabled or body.get("environment") != environment:
+            return error("The FSN connection changed. Reload the inbox.", 409)
+        if not api_id(order_id) or type(body.get("revision")) is not int or body.get("confirmed") is not True:
+            return error("Confirm that FSN has already cancelled this order.")
+        with closing(pos.get_rw()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            key = (environment, order_id)
+            row = db.execute("SELECT * FROM fsn_orders WHERE environment=? AND order_id=?", key).fetchone()
+            if not row or (row["location_id"] is not None and user.location != row["location_id"]):
+                return error("Order unavailable at this location.", 404)
+            if row["phone_cancelled_at"]:
+                return {"ok": True}
+            if row["revision"] != body["revision"] or row["state"] not in ("pending", "review", "accepted", "unavailable"):
+                return error("The order changed or has a decision in progress. Refresh the inbox.", 409)
+            if row["delivered_day"] and not row["confirmed_at"]:
+                return error("Resolve the pending FSN delivery confirmation first.", 409)
+            if db.execute("SELECT 1 FROM fsn_settlements WHERE environment=? AND order_id=?", key).fetchone():
+                return error("Review the recorded FSN settlement in Accounting first.", 409)
+            now = pos.now_iso()
+            if row["entity_id"]:
+                eid = row["entity_id"]
+                order = db.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
+                if not pos.order_refunds.can_cancel(db, order):
+                    return error("Resolve recorded payments on the ticket first.", 409)
+                pos.inventory_reservations.release_for_order(db, eid)
+                db.execute("UPDATE orders SET status='canceled',detail_status='Cancelled',fsn_status='Cancelled',updated_at=? WHERE entity_id=?", (now, eid))
+                pos.save_version(db, eid, staff.actor(), "fsn-phone-cancel")
+            db.execute("""UPDATE fsn_orders SET state='unavailable', phone_cancelled_at=?, revision=revision+1,
+                acknowledged_at=coalesce(acknowledged_at,?), in_inbox=0, error=NULL
+                WHERE environment=? AND order_id=?""", (now, now, *key))
+            pos.audit(db, "fsn_orders", order_id, "phone_cancellation", row["state"], environment)
         return {"ok": True}
 
     @pos.app.post("/api/fsn/inbox/{order_id}/decision")
