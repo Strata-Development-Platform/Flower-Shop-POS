@@ -66,3 +66,23 @@ class CloverRegisterTests(unittest.TestCase):
                     connect.assert_called_with("terminal.local",12346,context=tls.return_value,timeout=150)
                 else:
                     connect.assert_called_with("apisandbox.dev.clover.com",timeout=150)
+
+    def test_usb_command_bound_to_pairing_and_recovery_never_reissues_sale(self):
+        from app import clover_usb
+        usb = dict(terminal_id="desk",device_hash="paired")
+        external = self.sale["external_id"]
+        clover_usb.enqueue(self.db,self.sale,"desk","remote.app","paired")
+        self.assertIsNone(clover_usb.claim(self.db,dict(usb,device_hash="other")))
+        self.assertEqual(clover_usb.claim(self.db,usb)["action"],"sale")
+        self.assertIsNone(clover_usb.claim(self.db,usb))
+        self.db.execute("UPDATE clover_usb_jobs SET next_check=0")
+        self.assertEqual(clover_usb.claim(self.db,usb)["action"],"lookup")
+        reply = dict(id=external,state="approved",amount=1250,payment="ABCD123456789")
+        with self.assertRaises(ValueError):
+            clover_usb.complete(self.db,dict(usb,terminal_id="other"),reply)
+        with self.assertRaises(ValueError):
+            clover_usb.complete(self.db,usb,dict(reply,amount=1))
+        clover_usb.complete(self.db,usb,reply)
+        clover_usb.complete(self.db,usb,reply)
+        self.assertTrue(clover.validate(self.db,self.quote,self.user))
+        self.assertIsNone(clover_usb.claim(self.db,usb))

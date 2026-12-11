@@ -6,7 +6,15 @@ Use Cloud Pay Display for hosted shops. A cashier selects **Credit card · Clove
 
 For an on-premises POS server, local HTTPS uses the same register workflow with REST Pay Display. The server must reach the device on the shop network and trust the matching Clover device CA. A cashier using a hosted POS in a browser does not give the hosted server access to that cashier's LAN.
 
-For a fixed Windows checkout with a US Clover Mini, plan a workstation bridge using Clover's Windows Remote Pay SDK, Clover USB driver, and USB Pay Display. The bridge should enroll to one register, poll outbound for scoped payment commands, persist the original external ID, and return authenticated results. Use the existing Windows connector installer experience. Validate unplug/replug, Windows restart, two-register isolation, and recovery while a card is on the terminal. Confirm the exact model and generation against Clover's regional matrix before committing to USB hardware. USB is a future implementation.
+For a fixed Windows checkout, connect the Clover Mini by USB to the cashier's PC. The paired Flower Shop POS Windows connector retrieves payment requests over HTTPS and checks the Mini's merchant ID and serial before sending the sale. The same cashier workflow works with a hosted or on-site POS server.
+
+## Windows USB setup
+
+1. Install .NET Framework 4.8.1 and Clover's Windows USB drivers for the PC. Connect the Mini with its supported USB data cable and start **USB Pay Display** on the device. [Clover Windows SDK and drivers](https://github.com/clover/remote-pay-windows/releases)
+2. Download this build's Windows connector from POS Settings → Printing, extract the ZIP and run **Install.cmd**. Pair the computer from the browser that will run the register. An existing pairing survives the connector upgrade. Copy the displayed **Connector ID** for the hosting operator.
+3. Configure the register, merchant ID, database and environment as shown below. Add `"usb":{"YOUR_SERIAL":{"connector_id":"YOUR-PAIRED-CONNECTOR-UUID","remote_app_id":"YOUR-CLOVER-REMOTE-APP-ID"}}`. USB uses the Clover remote app ID. A USB-only installation can omit the OAuth token file. Use a Clover development Mini and test merchant with the sandbox installation.
+4. In the touch register choose **Credit card · Clover terminal**, then **Complete sale**. The customer presents their card on the Mini. Leave the receipt screen open while the connector returns the outcome.
+5. If the cable is disconnected during payment, reconnect the same Mini and choose **Retry same sale**. The connector looks up the existing payment reference. Keep the original pairing while a payment is unresolved. A signature or duplicate challenge is rejected for cashier review. Reconcile unresolved outcomes before collecting payment again.
 
 ## Operator setup
 
@@ -24,13 +32,13 @@ For a fixed Windows checkout with a US Clover Mini, plan a workstation bridge us
 }
 ```
 
-4. For a LAN terminal add `"local_network":{"YOUR_SERIAL":{"host":"device-hostname","ca_file":"/etc/flowershop/clover-sandbox-ca.pem"}}` to that configuration. Use the hostname shown on the device that matches its TLS certificate and the default port 12346. Cloud is selected when there is no LAN entry for a serial. The server never selects another transport after a failure.
+4. For a LAN terminal add `"local_network":{"YOUR_SERIAL":{"host":"device-hostname","ca_file":"/etc/flowershop/clover-sandbox-ca.pem"}}` to that configuration. Use the hostname shown on the device that matches its TLS certificate and the default port 12346. Cloud is selected for serials without a USB or LAN assignment. The server never selects another transport after a failure.
 5. Restart the POS service after setting the environment variable. Unmapped registers retain their existing checkout options. For production use a separate installation, production credentials, environment `production`, and the merchant's actual database path. Sandbox sales create regular orders and receipts in the configured database.
 
 ## Payment recovery and rollout
 
 The register runs a full checkout preflight before sending a final sale. It saves the original cashier, register, terminal, external ID, reviewed cart and amount before contacting Clover. After a timeout, **Retry same sale** checks the original terminal by external payment ID. The original cashier can reopen the register after a refresh. A pending or approved attempt holds the register and terminal against another Clover sale. Successful posting links the Clover transaction and POS payment in the order transaction. An unresolved payment requires reconciliation against the terminal and merchant dashboard. Retain the checkout key and external ID for support.
 
-Before enabling a shop, verify approval, confirmed decline, customer cancellation, wrong device, expired token, timeout after card approval, browser restart, receipt total including card fee/tax, and a second simultaneous cashier. Repeat on each supported hardware/transport combination. Reconcile Clover's payment ID and cents with exactly one POS payment and receipt. Test refunds and operational recovery before live rollout. The register currently handles final full-amount sales. In-POS Clover refunds, automated merchant OAuth onboarding, USB, and manual administrative reconciliation are follow-up work.
+Before enabling a shop, verify approval, confirmed decline, customer cancellation, wrong device, expired token, timeout after card approval, browser restart, receipt total including card fee/tax, and a second simultaneous cashier. Repeat on each supported hardware/transport combination. Reconcile Clover's payment ID and cents with exactly one POS payment and receipt. Test refunds and operational recovery before live rollout. The register currently handles final full-amount sales. In-POS Clover refunds, automated merchant OAuth onboarding, and manual administrative reconciliation are follow-up work.
 
 [Clover cloud setup](https://docs.clover.com/dev/docs/configuring-a-cloud-connection) · [Local setup](https://docs.clover.com/dev/docs/configuring-a-local-connection) · [USB and device support](https://docs.clover.com/dev/docs/pay-display-apps-support-matrix-by-devices-and-regions) · [Recovery](https://docs.clover.com/dev/docs/payment-reconciliation-and-recovery)

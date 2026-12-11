@@ -10,9 +10,9 @@ from contextlib import closing
 from pathlib import Path
 
 if __package__:
-    from . import inventory_reservations
+    from . import inventory_reservations, clover_usb
 else:
-    import inventory_reservations
+    import inventory_reservations, clover_usb
 
 
 class StockUnavailable(ValueError):
@@ -29,6 +29,8 @@ class Terminal(NamedTuple):
     token_file: str
     host: str
     ca_file: str
+    usb_terminal: str = ""
+    raid: str = ""
 
 
 def terminal(location, register, database):
@@ -48,6 +50,12 @@ def terminal(location, register, database):
         raise ValueError("Invalid Clover configuration.")
     if lan and (not re.fullmatch(r"[A-Za-z0-9.-]{1,253}",lan["host"]) or not lan["ca_file"]):
         raise ValueError("Invalid local Clover host or certificate.")
+    usb = config.get("usb", {}).get(device)
+    if usb is not None:
+        if lan or not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", usb["remote_app_id"]):
+            raise ValueError("Invalid Clover USB assignment.")
+        profile = str(uuid.UUID(usb["connector_id"]))
+        return Terminal(environment,config["merchant_id"],device,"","usb:"+profile,"",profile,usb["remote_app_id"])
     return Terminal(environment, config["merchant_id"], device, config["token_file"],
                     lan.get("host",""), lan.get("ca_file",""))
 
@@ -146,7 +154,7 @@ def outcome(data, sale):
     return "pending", None
 
 
-def transact(get_rw, user, config, quote, raw):
+def transact(get_rw, user, config, quote, raw, device_hash=None):
     with closing(get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         sale, new = reserve(db, user, config, quote, raw)
@@ -155,6 +163,14 @@ def transact(get_rw, user, config, quote, raw):
                 inventory_reservations.reserve_pos_checkout(db, sale["checkout_key"], raw["items"])
             except ValueError as exc:
                 raise StockUnavailable(str(exc)) from exc
+        if config.usb_terminal:
+            if new:
+                if not device_hash:
+                    raise ValueError("Pair the register connector before taking USB payments.")
+                clover_usb.enqueue(db,sale,config.usb_terminal,config.raid,device_hash)
+            if sale["state"] == "pending" and clover_usb.expire(db,sale):
+                return "rejected"
+            return sale["state"]
     if sale["state"] == "pending":
         state, reference = exchange(config, sale, new)
         with closing(get_rw()) as db, db:

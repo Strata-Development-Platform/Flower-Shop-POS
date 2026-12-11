@@ -13,10 +13,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import clover_cloud, delivery_routing, financials, order_pricing, payment_types, receivables, staff
+    from . import terminal_print_queue, clover_cloud, delivery_routing, financials, order_pricing, payment_types, receivables, staff
     from .request_payloads import json_object
 else:
-    import clover_cloud, delivery_routing, financials, order_pricing, payment_types, receivables, staff
+    import terminal_print_queue, clover_cloud, delivery_routing, financials, order_pricing, payment_types, receivables, staff
     from request_payloads import json_object
 
 
@@ -226,11 +226,18 @@ def install(pos):
         with closing(pos.get_db()) as db:
             posted=clover_cloud.installed(db) and db.execute(
                 "SELECT 1 FROM clover_sales WHERE checkout_key=? AND state='posted'",(key,)).fetchone()
+        device_hash=None
+        if config.usb_terminal:
+            with closing(pos.get_db()) as db:
+                paired=terminal_print_queue.browser(db,request.cookies.get(terminal_print_queue.COOKIE))
+                if not paired or paired["terminal_id"] != config.usb_terminal or not paired["device_hash"]:
+                    return fail('Open the register in the browser paired to its USB connector.',403)
+                device_hash=paired["device_hash"]
         if not posted:
             quote=await pos.create_order_body(request,deepcopy(body),gateway_preflight=True,clover_preview=True,**flags)
             if isinstance(quote,Response): return quote
             try:
-                state=await run_in_threadpool(clover_cloud.transact,pos.get_rw,user,config,quote,raw)
+                state=await run_in_threadpool(clover_cloud.transact,pos.get_rw,user,config,quote,raw,device_hash)
             except clover_cloud.StockUnavailable as exc:
                 return fail(str(exc),409)
             except sqlite3.IntegrityError:
@@ -243,6 +250,8 @@ def install(pos):
                 return fail('Clover rejected the terminal request. Check merchant authorization and device setup.',409)
             if state=='declined':
                 return fail('Clover declined or cancelled the payment.',402)
+            if state=='pending' and config.usb_terminal:
+                return JSONResponse({'waiting_for_usb':True},202)
             if state=='pending':
                 return fail('Clover has not confirmed the payment. Retry to check its status.',503)
         result=await pos.create_order_body(request,body,clover_sale=True,**flags)

@@ -258,6 +258,7 @@ const terminalPrint = (() => {
         <button type="submit">Add terminal</button></form>
       <div data-terminal-controls hidden>
         <p data-terminal-connection class="sub"></p>
+        <small data-connector-id></small>
         <div class="bar">
           <button type="button" data-terminal-pair>Pair this computer</button>
           <button type="button" class="secondary" data-terminal-disconnect>Disconnect</button>
@@ -300,6 +301,7 @@ const terminalPrint = (() => {
         : "This browser is paired. Open the Windows connector to reconnect.")
         : value.paired ? "Paired to a different browser. Pair this computer to move the connection."
         : "Ready to pair a Windows connector.";
+      panel.querySelector("[data-connector-id]").textContent = "Connector ID: " + value.terminal_id;
       panel.querySelector("[data-terminal-disconnect]").disabled = !value.paired;
       submitButton.disabled = !value.online && !value.paired;
       if (value.this_browser) {

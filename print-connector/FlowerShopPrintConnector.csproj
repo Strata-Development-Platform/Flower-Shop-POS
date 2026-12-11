@@ -10,6 +10,8 @@
     <Version>0.1.0</Version>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Remove="CloverUsb/**" />
+    <None Remove="CloverUsb/**" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.3967.48" />
     <EmbeddedResource Include="../app/static/order-ticket.js" LogicalName="OrderTicket.js" />
   </ItemGroup>
@@ -17,5 +19,8 @@
     <ItemGroup>
       <Reference Remove="@(Reference)" Condition="'%(Reference.Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
     </ItemGroup>
+  </Target>
+  <Target Name="PublishCloverUsb" AfterTargets="Publish">
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)" Command="dotnet build CloverUsb/CloverUsb.csproj -c $(Configuration) -o &quot;$(PublishDir)/CloverUsb&quot;" />
   </Target>
 </Project>

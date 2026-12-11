@@ -13,10 +13,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Match
 
 if __package__:
-    from . import order_prints, terminal_print_profiles as profiles, terminal_print_queue as queue
+    from . import clover_usb, order_prints, terminal_print_profiles as profiles, terminal_print_queue as queue
     from .request_payloads import json_object
 else:
-    import order_prints
+    import clover_usb, order_prints
     import terminal_print_profiles as profiles
     import terminal_print_queue as queue
     from request_payloads import json_object
@@ -236,12 +236,23 @@ def install(pos):
                 queue.inventory(db, terminal, data.get("printers"))
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
-            return {"job": queue.claim(db, terminal) if profiles.get(db, terminal)["mode"] == "configured" else None}
+            usb = {"clover":clover_usb.claim(db,device)} if data.get("clover_usb") is True else {}
+            return {**usb,"job": queue.claim(db, terminal) if not usb.get("clover") and profiles.get(db, terminal)["mode"] == "configured" else None}
 
     @app.post(ROOT + "/device/result")
     async def terminal_print_device_result(request: Request):
         tls(request)
         data = await json_object(request, 512)
+        if data.get("type") == "clover_usb":
+            with write_db() as db, db:
+                device=queue.device(db, request.headers.get("authorization","").removeprefix("Bearer "))
+                if not device:
+                    raise HTTPException(401,"Pair the connector again.")
+                try:
+                    clover_usb.complete(db,device,data)
+                except ValueError as exc:
+                    raise HTTPException(400,str(exc)) from exc
+                return {"ok":True}
         state = data.get("state")
         if state not in ("sent", "failed", "uncertain"):
             raise HTTPException(400, "Invalid print result.")
