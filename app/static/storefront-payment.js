@@ -86,8 +86,8 @@
       }
       document.body.append(dialog);
       dialog.querySelector("[data-total]").textContent="Subtotal "+money(quote.subtotal_cents)+
-        (quote.delivery_cents?" + delivery "+money(quote.delivery_cents):"")+
-        (quote.fee_cents?" + card fee "+money(quote.fee_cents):"")+" + tax "+money(quote.tax_cents)+" = "+money(quote.amount_cents);
+        " + delivery fee "+money(quote.delivery_cents)+
+        (quote.fee_cents?" + card fee "+money(quote.fee_cents):"")+" + taxes "+money(quote.tax_cents)+" = "+money(quote.amount_cents);
       dialog.querySelector("[data-reference]").textContent=(quote.sandbox?"Use a test card only. No money will be collected. The shop will not fulfill this order. ":"")+"Payment reference: "+saved.request_key;
       const status=dialog.querySelector('[role="status"]'),button=dialog.querySelector("[data-pay]"),close=dialog.querySelector("[data-close]");
       let token=null,destroy=null,busy=false,done=false;

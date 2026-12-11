@@ -172,3 +172,43 @@ test("contact and newsletter forms submit independently on the same page", async
   await contact.onsubmit({preventDefault(){}});
   assert.equal(sent[1][0],"/website-visitor/contact");
 });
+
+test("checkout displays delivery, tax and the card fee and clears them after an address edit", async () => {
+  const cart = [{product: "rose", name: "Rose", size: -1, variant: "", unit_cents: 1000, quantity: 2}];
+  const sessionStorage = {getItem: () => JSON.stringify(cart)};
+  const total = new Element(), lines = new Element(), button = new Element();
+  const estimateFields = Object.fromEntries(["calculate-total", "estimate-delivery", "estimate-tax",
+    "estimate-total", "estimate-status", "estimate-card-fee", "estimate-fee"]
+    .map(name => ["[data-" + name + "]", new Element()]));
+  const estimate = {querySelector: selector => estimateFields[selector]};
+  estimateFields["[data-estimate-card-fee]"].querySelector = estimate.querySelector;
+  const addressEvents = {};
+  const form = {
+    elements: {fulfillment: {value: "delivery"}, recipient: {}, recipient_phone: {}, time: {},
+      location_id: {value: "2", addEventListener() {}},
+      address: {value: "3 Flower Lane", addEventListener: (name, fn) => { addressEvents[name] = fn; }}},
+    querySelector: selector => ({"[data-checkout-status]": new Element(), 'button[type="submit"]': button,
+      "[data-pickup]": new Element(), "[data-delivery]": new Element()})[selector],
+    querySelectorAll: () => [new Element()],
+  };
+  const calls = [];
+  vm.runInNewContext(source, {sessionStorage, Intl, document: {
+    querySelector: selector => ({"[data-storefront-checkout]": form, "[data-cart-lines]": lines,
+      "[data-cart-total]": total, "[data-checkout-estimate]": estimate})[selector],
+    querySelectorAll: () => [], createElement: () => new Element(),
+  }, fetch: async (path, options) => {
+    calls.push([path, JSON.parse(options.body)]);
+    return {ok: true, json: async () => ({delivery_cents: 800, tax_cents: 175, fee_cents: 75, amount_cents: 3050})};
+  }});
+  await estimateFields["[data-calculate-total]"].onclick();
+  assert.deepEqual(calls[0], ["/checkout/estimate", {fulfillment: "delivery", address: "3 Flower Lane",
+    location_id: "2", items: [{product: "rose", size: -1, variant: "", unit_cents: 1000, quantity: 2}]}]);
+  assert.equal(estimateFields["[data-estimate-delivery]"].textContent, "$8.00");
+  assert.equal(estimateFields["[data-estimate-tax]"].textContent, "$1.75");
+  assert.equal(estimateFields["[data-estimate-card-fee]"].hidden, false);
+  assert.equal(estimateFields["[data-estimate-fee]"].textContent, "$0.75");
+  assert.equal(estimateFields["[data-estimate-total]"].textContent, "$30.50");
+  addressEvents.input();
+  assert.equal(estimateFields["[data-estimate-card-fee]"].hidden, true);
+  assert.equal(estimateFields["[data-estimate-total]"].textContent, "—");
+});

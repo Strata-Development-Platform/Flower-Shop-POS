@@ -402,6 +402,104 @@ class StorefrontTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?",
                     (accepted.json()["order_id"],)).fetchone()[0],1)
 
+    def test_checkout_estimates_delivery_and_tax_with_optional_address_lookup(self):
+        self.insert_products()
+        settings = {"tax_rate": "6.25", "tax_delivery": "1", "delivery_distance_enabled": "1",
+                    "delivery_default": "10.00", "shop_addr1": "1 Shop St", "shop_addr2": "Sample, VA 23181"}
+        with closing(self.main.get_rw()) as db, db:
+            db.executemany("""INSERT INTO settings(key,value,label,kind) VALUES(?,?,?,'text')
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value""",
+                [(key, value, key) for key, value in settings.items()])
+        headers = {"Origin": "https://pos.example.test"}
+        item = {"product": "garden-vase", "size": -1, "variant": "", "quantity": 1, "unit_cents": 5525}
+        pickup = {"fulfillment": "pickup", "location_id": 1, "items": [item]}
+        delivery = {**pickup, "fulfillment": "delivery", "address": "3 Flower Lane, Sample VA 23181"}
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
+            self.api("PUT", body={"revision": 0, "draft": {
+                "shop": {"name": "Shop", "phone": "8045550101", "website_url": "https://shop.example.test"},
+                "products": [{"sku": "VASE", "fn_id": "public-internal-reference", "availability": "available"}],
+            }})
+            self.api("POST", "/publish", {"revision": 1})
+            self.assertEqual(self.guest.post("/checkout/estimate", json=pickup, headers=headers).status_code, 403)
+            self.api("POST", "/activation", {"revision": 2, "enabled": True})
+            response = self.guest.post("/checkout/estimate", json=pickup, headers=headers)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json(), {"subtotal_cents": 5525, "delivery_cents": 0, "fee_cents": 0,
+                                               "tax_cents": 345, "amount_cents": 5870})
+            with patch.object(self.main.delivery_routing, "driving_distances", return_value=(3000, 3000)) as routes:
+                response = self.guest.post("/checkout/estimate", json=delivery, headers=headers)
+                self.assertEqual(response.status_code, 200, response.text)
+                totals = response.json()
+                route_token = totals.pop("delivery_route_quote")
+                self.assertEqual(totals, {"subtotal_cents": 5525, "delivery_cents": 1000, "fee_cents": 0,
+                                          "tax_cents": 408, "amount_cents": 6933})
+                from app import storefront_payments
+                tomorrow = (datetime.now(ZoneInfo("America/New_York")).date() + timedelta(days=1)).isoformat()
+                order = {**delivery, "name": "Test Buyer", "email": "buyer@example.test", "phone": "8045550182",
+                         "billing_address": "1 Billing Street", "recipient": "Test Recipient",
+                         "recipient_phone": "8045550183", "date": tomorrow, "delivery_route_quote": route_token}
+                with patch.object(storefront_payments, "enabled", return_value=True):
+                    quote = self.guest.post("/checkout/payment/quote", json=order, headers=headers)
+                self.assertEqual(quote.status_code, 200, quote.text)
+                self.assertEqual({key: quote.json()[key] for key in totals}, totals)
+                routes.assert_called_once()
+            self.assertEqual(self.guest.post("/checkout/estimate", json=delivery).status_code, 403)
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM storefront_payment_sessions").fetchone()[0], 1)
+                self.assertEqual(db.execute("SELECT count(*) FROM storefront_requests").fetchone()[0], 0)
+
+            lookup = {"input": "3 Flower", "session": "12345678-1234-1234-1234-123456789abc"}
+            with patch.object(self.main, "google_api_key", return_value=None):
+                self.assertFalse(self.guest.get("/checkout/payment/context").json()["address_suggestions"])
+                self.assertEqual(self.guest.post("/checkout/address/suggest", json=lookup, headers=headers).status_code, 503)
+            with patch.object(self.main, "google_api_key", return_value="test-key"), \
+                 patch.object(self.main.address_suggestions, "suggest", return_value=[{"id": "flower-lane", "label": "3 Flower Lane"}]):
+                context = self.guest.get("/checkout/payment/context").json()
+                self.assertTrue(context["address_suggestions"])
+                self.assertNotIn("test-key", json.dumps(context))
+                self.assertEqual(self.guest.post("/checkout/address/suggest", json=lookup).status_code, 403)
+                result = self.guest.post("/checkout/address/suggest", json=lookup, headers=headers)
+                self.assertEqual(result.json(), [{"id": "flower-lane", "label": "3 Flower Lane"}])
+
+    def test_flat_delivery_and_card_fee_use_selling_location_settings(self):
+        from app import storefront_payments
+
+        self.insert_products()
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE locations SET settings=? WHERE id=1", (json.dumps({
+                "tax_rate": "6.25", "tax_delivery": "1", "delivery_default": "10.00",
+                "delivery_distance_enabled": "0", "delivery_zip_enabled": "0",
+                "credit_card_fee_enabled": "1", "credit_card_fee_rate": "2.50", "tax_credit_card_fee": "1",
+            }),))
+        headers = {"Origin": "https://pos.example.test"}
+        tomorrow = (datetime.now(ZoneInfo("America/New_York")).date() + timedelta(days=1)).isoformat()
+        order = {"fulfillment": "delivery", "location_id": 1, "address": "3 Flower Lane, Sample VA 23181",
+                 "items": [{"product": "garden-vase", "size": -1, "variant": "", "quantity": 1, "unit_cents": 5525}],
+                 "name": "Test Buyer", "email": "buyer@example.test", "phone": "8045550182",
+                 "billing_address": "1 Billing Street", "recipient": "Test Recipient",
+                 "recipient_phone": "8045550183", "date": tomorrow}
+        with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}), \
+             patch.object(storefront_payments, "enabled", return_value=True), \
+             patch.object(self.main.delivery_routing, "driving_distances") as routes:
+            self.api("PUT", body={"revision": 0, "draft": {
+                "shop": {"name": "Shop", "phone": "8045550101", "website_url": "https://shop.example.test"},
+                "products": [{"sku": "VASE", "fn_id": "public-internal-reference", "availability": "available"}],
+            }})
+            self.api("POST", "/publish", {"revision": 1})
+            self.api("POST", "/activation", {"revision": 2, "enabled": True})
+            estimate = self.guest.post("/checkout/estimate", json=order, headers=headers)
+            self.assertEqual(estimate.status_code, 200, estimate.text)
+            expected = {"subtotal_cents": 5525, "delivery_cents": 1000, "fee_cents": 173,
+                        "tax_cents": 419, "amount_cents": 7117}
+            self.assertEqual(estimate.json(), expected)
+            quote = self.guest.post("/checkout/payment/quote", json=order, headers=headers)
+            self.assertEqual(quote.status_code, 200, quote.text)
+            self.assertEqual({key: quote.json()[key] for key in expected}, expected)
+            pickup = self.guest.post("/checkout/estimate", json={**order, "fulfillment": "pickup"}, headers=headers)
+            self.assertEqual(pickup.json(), {"subtotal_cents": 5525, "delivery_cents": 0, "fee_cents": 146,
+                                             "tax_cents": 354, "amount_cents": 6025})
+            routes.assert_not_called()
+
     def test_paid_website_checkout_posts_stock_once_with_simulated_gateway(self):
         from contextlib import nullcontext
         from app import storefront_payments

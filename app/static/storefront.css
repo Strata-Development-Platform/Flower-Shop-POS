@@ -86,3 +86,13 @@ button:disabled{opacity:.55;cursor:default}
 .shop-prose .align-center {text-align:center}
 .shop-prose .align-right {text-align:right}
 .shop-prose blockquote {margin:1rem 0;padding-left:1rem;border-left:3px solid var(--accent)}
+
+.checkout-totals { margin: 1rem 0; }
+.checkout-totals > div { display: flex; justify-content: space-between; gap: 1rem; }
+.checkout-totals dd { margin-inline-start: 0; }
+.checkout-totals > div:last-child { margin-block-start: .5rem; font-weight: bold; }
+[data-address-options]:not([hidden]) {
+  display: grid; gap: .3rem; padding: .5rem; margin-block: .3rem .8rem; border: 1px solid var(--rule);
+}
+[data-address-options] button { text-align: start; }
+[data-address-options] small { justify-self: end; font: 400 .8rem sans-serif; white-space: nowrap; }

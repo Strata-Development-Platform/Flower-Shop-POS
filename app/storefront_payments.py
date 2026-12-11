@@ -20,11 +20,11 @@ from fastapi.responses import JSONResponse,Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations
+    from . import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions
     from .request_payloads import json_object
     from .cardpointe import GatewayUncertain
 else:
-    import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations
+    import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions
     from request_payloads import json_object
     from cardpointe import GatewayUncertain
 
@@ -96,13 +96,17 @@ def locations(db):
     return [dict(r) for r in rows]
 
 
-def operator(db, location=None):
+def checkout_location(db, location):
     choices = locations(db)
     if location is None and len(choices)==1:
         location = choices[0]["id"]
     if str(location) not in {str(r["id"]) for r in choices}:
         raise ValueError("Choose the store for this order.")
-    loc = int(location)
+    return int(location)
+
+
+def operator(db, location=None):
+    loc = checkout_location(db, location)
     if not os.environ.get("POS_CARDPOINTE_STOREFRONT_STAFF"):
         # An inactive attribution record cannot sign in. Never impersonate a cashier.
         username = "__storefront_system__"
@@ -142,46 +146,70 @@ def operator(db, location=None):
     # Only the minimum selling capability is available to the public adapter.
     return staff.Staff(sid,row["username"],row["name"],None,loc,reg,False,{loc:{"sell"}})
 
-def server_checkout(pos,db,raw,u,key,route_token=None):
-    details=storefront_orders.contacts(raw)
-
-    row=db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
+def published_cart(pos, db, raw):
+    row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
     if not row or not row["published"] or not pos.storefront.live_enabled(db):
         raise ValueError("Online ordering is unavailable.")
+    items = storefront_orders.catalog_lines(storefront_orders.requested_items(raw), json.loads(row["published"]))
+    storefront_orders.validate_stock(db, items)
+    return [{"name": item["name"], "sku": item["sku"], "variant": item["variant"],
+             "qty": item["quantity"], "price": f'{item["unit_cents"] // 100}.{item["unit_cents"] % 100:02d}'}
+            for item in items]
+
+
+def fulfillment_body(address, route_token=None):
+    if not address:
+        return {"order_type": "Website / Pickup", "delivery_charge": "0"}
+    return {"order_type": "Website / Delivery", "shipping_address": address,
+            "delivery_route_quote": route_token}
+
+
+def price_checkout(pos, db, body, settings, location):
+    if body["order_type"] == "Website / Delivery":
+        if pos.delivery_routing.enabled(settings):
+            route = pos.delivery_routing.checkout_quote(body, settings, pos.SECRET, location=location)
+            if not route or route["requires_override"] or route["charge"] is None:
+                raise ValueError("Send an order request so the shop can confirm the delivery fee.")
+            body["delivery_charge"] = route["charge"]
+            if route.get("price_zip"):
+                body["paid_delivery_zip"] = route["price_zip"]
+        else:
+            body["delivery_charge"] = settings.get("delivery_default", "0")
+            body.pop("delivery_route_quote", None)
+    priced = pos.checkout_price(body, settings, db)
+    body["payment"] = {"method": "credit_card", "amount": str(priced.before_credit_fee)}
+    return pos.checkout_price(body, settings, db, require_payment_type=True)
+
+
+def checkout_totals(pos, priced):
+    cents = pos.financials.cents
+    return {"subtotal_cents": cents(priced.subtotal), "delivery_cents": cents(priced.delivery),
+            "fee_cents": cents(priced.credit_fee), "tax_cents": cents(priced.tax),
+            "amount_cents": cents(priced.total)}
+
+
+def server_checkout(pos,db,raw,u,key,route_token=None):
+    details=storefront_orders.contacts(raw)
     today=datetime.now(ZoneInfo(staff.location_time_zone(db,u.location))).date()
     if not today<=date.fromisoformat(details["date"])<=today+timedelta(days=365):
         raise ValueError("Choose a fulfillment date within the next year.")
-    items=storefront_orders.catalog_lines(storefront_orders.requested_items(raw),json.loads(row["published"]))
-    storefront_orders.validate_stock(db,items)
-    settings=pos.read_settings(db,location=u.location)
 
-    body={"request_key":key,"order_type":"Website / Pickup","channel_suffix":"Web",
+    address = details["address"] if details["fulfillment"] == "delivery" else None
+    body={**fulfillment_body(address, route_token), "request_key":key,"channel_suffix":"Web",
         "customer_name":details["name"],"customer_email":details["email"],"sender_name":details["name"],
         "sender_phone":details["phone"],"sender_email":details["email"],"sender_address":details["billing_address"],
         "billing_address":details["billing_address"],"delivery_date":details["date"],"pickup_time":details["time"],
-        "card_message":details["message"],"delivery_instructions":details["instructions"],"delivery_charge":"0",
-        "items":[{"name":i["name"],"sku":i["sku"],"variant":i["variant"],"qty":i["quantity"],
-                  "price":f'{i["unit_cents"]//100}.{i["unit_cents"]%100:02d}'} for i in items]}
-    if details["fulfillment"]=="delivery":
-        body.update(order_type="Website / Delivery",recipient_name=details["recipient"],
-                    recipient_phone=details["recipient_phone"],shipping_address=details["address"],
-                    delivery_route_quote=route_token)
-        route=pos.delivery_routing.checkout_quote(body,settings,pos.SECRET,location=u.location)
-        if not route or route["requires_override"] or route["charge"] is None:
-            raise ValueError("Send an order request so the shop can confirm delivery.")
-        body["delivery_charge"]=route["charge"]
-        if route.get("price_zip"):
-            body["paid_delivery_zip"]=route["price_zip"]
-    priced=pos.checkout_price(body,settings,db)
-    body["payment"]={"method":"credit_card","amount":str(priced.before_credit_fee)}
-    priced=pos.checkout_price(body,settings,db,require_payment_type=True)
+        "card_message":details["message"],"delivery_instructions":details["instructions"],
+        "items":published_cart(pos, db, raw)}
+    if address:
+        body.update(recipient_name=details["recipient"], recipient_phone=details["recipient_phone"])
+    settings=pos.read_settings(db,location=u.location)
+    priced=price_checkout(pos,db,body,settings,u.location)
     total=pos.financials.cents(priced.total)
     if not 0<total<=250000 or priced.payment_total!=priced.total:
         raise ValueError("Contact the shop to arrange payment for this order.")
     body["expected_total"]=body["expected_payment_total"]=str(priced.total)
-    return body,{"subtotal_cents":pos.financials.cents(priced.subtotal),
-        "delivery_cents":pos.financials.cents(priced.delivery),"fee_cents":pos.financials.cents(priced.credit_fee),
-        "tax_cents":pos.financials.cents(priced.tax),"amount_cents":total}
+    return body,checkout_totals(pos, priced)
 
 
 def quote_matches_catalog(pos, db, body, *, exclude_hold=None):
@@ -210,6 +238,54 @@ def quote_matches_catalog(pos, db, body, *, exclude_hold=None):
         return False
     return True
 
+def checkout_client(pos, client):
+    return hashlib.sha256(pos.SECRET + str(client or "unknown").encode()).hexdigest()
+
+
+def limit_checkout_lookup(pos, scope, client_hash, now, *, per_client=6, per_bucket=6):
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        reserve_submit(db, scope + ":" + client_hash, now, limit=per_client)
+        reserve_submit(db, scope + ":global:" + str(int(client_hash[:2], 16) % 8), now, limit=per_bucket)
+
+
+def delivery_route(pos, address, settings, location, client_hash, now):
+    routing = pos.delivery_routing
+    if not routing.enabled(settings):
+        raise ValueError("Send an order request so the shop can confirm the delivery fee.")
+    try:
+        origin = routing.shop_address(settings)
+        destination = routing.address(address)
+        prices = routing.prices_for(settings, destination)
+        limit_checkout_lookup(pos, "route", client_hash, now)
+        distances = routing.driving_distances(pos.google_api_key("routes"), origin, destination)
+        if routing.estimate(prices, *distances)["requires_override"]:
+            raise ValueError
+        return routing.make_quote(pos.SECRET, prices, origin, destination, distances, location=location)
+    except (routing.RouteError, ValueError, OSError):
+        raise ValueError("Delivery needs shop confirmation. Send an order request instead.") from None
+
+
+def estimate_checkout(pos, raw, client):
+    method = raw.get("fulfillment")
+    if method not in ("pickup", "delivery"):
+        raise ValueError("Choose pickup or delivery.")
+    address = (storefront_orders.read_text(raw, "address", 500, "the delivery address", required=True)
+               if method == "delivery" else None)
+    with closing(pos.get_db()) as db:
+        items = published_cart(pos, db, raw)
+        location = checkout_location(db, raw.get("location_id"))
+        settings = pos.read_settings(db, location=location)
+    token = (delivery_route(pos, address, settings, location, checkout_client(pos, client), int(time.time()))
+             if address and pos.delivery_routing.enabled(settings) else None)
+    body = {**fulfillment_body(address, token), "items": items, "channel_suffix": "Web"}
+    with closing(pos.get_db()) as db:
+        totals = checkout_totals(pos, price_checkout(pos, db, body, settings, location))
+    if token:
+        totals["delivery_route_quote"] = token
+    return totals
+
+
 def create_quote(pos,raw,client):
     if not enabled(pos):
         return fail("Online payment is not available.",403)
@@ -218,33 +294,28 @@ def create_quote(pos,raw,client):
     key=secrets.token_hex(16)
     secret=secrets.token_urlsafe(32)
     now=int(time.time())
-    client_hash=hashlib.sha256(pos.SECRET+str(client or "unknown").encode()).hexdigest()
-    route_token=None
-    if raw.get("fulfillment")=="delivery":
-        details=storefront_orders.contacts(raw)
-        routing=pos.delivery_routing
-        with closing(pos.get_rw()) as db,db:
-            db.execute("BEGIN IMMEDIATE")
-            u=operator(db,raw.get("location_id"))
-            settings=pos.read_settings(db,location=u.location)
-            if not routing.enabled(settings):
-                raise ValueError("Send an order request so the shop can confirm the delivery fee.")
-            # Limit paid routing API calls, including failed lookups, before releasing the write lock.
+    client_hash = checkout_client(pos, client)
+    route_token = None
+    if raw.get("fulfillment") == "delivery":
+        details = storefront_orders.contacts(raw)
+        with closing(pos.get_db()) as db:
+            location = checkout_location(db, raw.get("location_id"))
+            settings = pos.read_settings(db, location=location)
+        candidate = raw.get("delivery_route_quote")
+        if isinstance(candidate, str):
             try:
-                reserve_submit(db,"route:"+client_hash,now)
-                reserve_submit(db,"route:global:"+str(int(client_hash[:2],16)%8),now)
+                route = pos.delivery_routing.checkout_quote(
+                    fulfillment_body(details["address"], candidate), settings, pos.SECRET, location=location)
+                if route and route["charge"] is not None and not route["requires_override"]:
+                    route_token = candidate
+            except ValueError:
+                # A stale estimate can be recalculated before payment.
+                pass
+        if route_token is None and pos.delivery_routing.enabled(settings):
+            try:
+                route_token = delivery_route(pos, details["address"], settings, location, client_hash, now)
             except SubmitRateLimited:
-                return fail("Too many delivery estimates. Please contact the shop.",429)
-        try:
-            origin=routing.shop_address(settings)
-            destination=routing.address(details["address"])
-            distances=routing.driving_distances(pos.google_api_key("routes"),origin,destination)
-            prices=routing.prices_for(settings,destination)
-            if routing.estimate(prices,*distances)["requires_override"]:
-                raise ValueError
-            route_token=routing.make_quote(pos.SECRET,prices,origin,destination,distances,location=u.location)
-        except (routing.RouteError,ValueError,OSError):
-            raise ValueError("Delivery needs shop confirmation. Send an order request instead.") from None
+                return fail("Too many delivery estimates. Please contact the shop.", 429)
     with closing(pos.get_rw()) as db,db:
         db.execute("BEGIN IMMEDIATE")
         # Bound quote creation and global authorization exposure. No automatic retry.
@@ -286,7 +357,7 @@ def existing(db,row):
         raise ValueError("Payment evidence does not match this quote.")
     return attempt
 
-def reserve_submit(db,key,now):
+def reserve_submit(db,key,now,*,limit=6):
     """Bound repeated public submission/inquiry calls across application processes."""
     if not db.in_transaction:
         raise ValueError("A transaction is required for the payment limit.")
@@ -294,7 +365,7 @@ def reserve_submit(db,key,now):
     db.execute("DELETE FROM storefront_payment_submit_limits WHERE window<?",(window-1,))
     previous=db.execute("SELECT attempts FROM storefront_payment_submit_limits WHERE request_key=? AND window=?",
                         (key,window)).fetchone()
-    if previous and previous[0]>=6:
+    if previous and previous[0]>=limit:
         raise SubmitRateLimited
     db.execute("""INSERT INTO storefront_payment_submit_limits(request_key,window,attempts) VALUES(?,?,1)
         ON CONFLICT(request_key,window) DO UPDATE SET attempts=attempts+1""",(key,window))
@@ -447,7 +518,51 @@ def install(pos,storefront):
         except (ValueError,OSError,sqlite3.Error,KeyError):
             site=""
         return response({"enabled":bool(site),"site":site,"locations":stores,
+                         "address_suggestions":bool(stores and pos.google_api_key("places")),
                          "pickup_only":False,"sandbox":bool(site and site.lower().endswith("-uat"))})
+
+    @app.post("/checkout/estimate")
+    async def storefront_checkout_estimate(request: Request):
+        if not mutation(request):
+            return fail("Same-origin HTTPS required.", 403)
+        try:
+            raw = await json_object(request, 20 * 1024)
+            client = request.client.host if request.client else None
+            return response(await run_in_threadpool(estimate_checkout, pos, raw, client))
+        except SubmitRateLimited:
+            return fail("Too many delivery estimates. Please contact the shop.", 429)
+        except (ValueError, sqlite3.Error, OSError) as exc:
+            return fail(str(exc) if isinstance(exc, ValueError) else "Checkout estimate unavailable.", 400)
+
+    @app.post("/checkout/address/{operation}")
+    async def storefront_address_lookup(operation: str, request: Request):
+        if not mutation(request):
+            return fail("Same-origin HTTPS required.", 403)
+        handler = {"suggest": address_suggestions.suggest, "resolve": address_suggestions.resolve}.get(operation)
+        if handler is None:
+            return fail("Address lookup unavailable.", 404)
+        key = pos.google_api_key("places")
+        if not key:
+            return fail("Address suggestions are unavailable.", 503)
+        raw = await json_object(request, 2048)
+        client = request.client.host if request.client else None
+
+        def lookup():
+            with closing(pos.get_db()) as db:
+                if not db.execute("SELECT 1 FROM storefront WHERE id=1 AND published IS NOT NULL").fetchone():
+                    raise address_suggestions.PlacesError
+            limit_checkout_lookup(pos, "places", checkout_client(pos, client), int(time.time()),
+                                  per_client=30, per_bucket=90)
+            return handler(raw, key)
+
+        try:
+            return response(await run_in_threadpool(lookup))
+        except ValueError as exc:
+            return fail(str(exc), 400)
+        except SubmitRateLimited:
+            return fail("Address lookup limit reached. Enter the address manually.", 429)
+        except (address_suggestions.PlacesError, sqlite3.Error, OSError):
+            return fail("Address suggestions are unavailable. Enter the address manually.", 503)
 
     @app.post("/checkout/payment/quote")
     async def storefront_payment_quote(request: Request):
