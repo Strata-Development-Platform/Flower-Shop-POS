@@ -410,10 +410,11 @@
     total.textContent = cart.length ? "Product subtotal " + dollars(cart.reduce(
       (sum, item) => sum + item.quantity * item.unit_cents, 0)) : "";
     for (const field of fields) field.disabled = Boolean(pending) || finished || sending || hasPayment();
-    submit.disabled = !cart.length || sending || finished || hasPayment();
+    const unavailable = online?.locations?.length === 0;
+    submit.disabled = !cart.length || sending || finished || hasPayment() || (unavailable && !pending);
     if (estimate) {
       estimate.hidden = !cart.length || finished;
-      estimateButton.disabled = estimating || sending || Boolean(pending) || hasPayment();
+      estimateButton.disabled = unavailable || estimating || sending || Boolean(pending) || hasPayment();
     }
     if(payButton){
       payButton.hidden=!hasPayment()&&!(online?.enabled);
@@ -497,6 +498,7 @@
       for (const group of checkout.querySelectorAll("[data-checkout-address]")) installAddressSuggestions(group);
     }
     const label=checkout.querySelector("[data-web-location]");
+    if(value.locations?.length === 0 && !pending && !hasPayment()) status.textContent="No store is currently accepting website orders.";
     if(label && value.locations?.length){
       const select=label.querySelector("select");
       if(value.locations.length>1)select.add(new Option("Choose a store",""));

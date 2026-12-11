@@ -321,6 +321,7 @@ function editStore(row) {
       <label>Store code<input name="code" required maxlength="12" pattern="[A-Za-z0-9\\-]+" value="${esc(row.code)}"></label>
     </div>
     <label><input type="checkbox" name="active" ${row.active?"checked":""} ${row.id===1?"disabled":""}> Active store</label>
+    <label><input type="checkbox" name="storefront_selectable" ${row.storefront_selectable!==false?"checked":""}> Offer this location at storefront checkout</label>
     <h3>Delivery address and contact information</h3>
     <div class="store-fields">${Object.entries(storeContactLabels).map(([key,label])=>{
       const custom=Object.hasOwn(row.contacts,key);
@@ -354,7 +355,7 @@ function editStore(row) {
     save.disabled=true;
     try {
       await jpost("/api/admin/locations",{id:row.id,name:fields.namedItem("name").value,
-        code:fields.code.value,active:fields.active.checked,contacts});
+        code:fields.code.value,active:fields.active.checked,storefront_selectable:fields.storefront_selectable.checked,contacts});
       // Reload the store selector, branding and register permissions on this same settings tab.
       window.location.reload();
     } catch(error) {

@@ -291,7 +291,7 @@ def install(pos):
         base = defaults.copy()
         if row["id"] != 1:
             base.update(shop_addr1="", shop_addr2="", shop_phone="")
-        return dict(row, defaults=base, contacts={k: custom[k] for k in contact_keys if k in custom})
+        return dict(row, defaults=base, storefront_selectable=custom.get("storefront_selectable", True), contacts={k: custom[k] for k in contact_keys if k in custom})
 
     @app.get("/api/admin/locations")
     async def store_directory(request: Request):
@@ -357,6 +357,16 @@ def install(pos):
                 elif not con.execute("UPDATE locations SET code=?,name=?,active=? WHERE id=?",
                                      (code.upper(), name.strip(), active, target)).rowcount:
                     return error("Location not found.", 404)
+                if "storefront_selectable" in body:
+                    selectable = body["storefront_selectable"]
+                    if type(selectable) is not bool:
+                        raise ValueError("Choose whether to offer this store at website checkout.")
+                    settings = staff.location_settings(con, target)
+                    before = settings.get("storefront_selectable", True)
+                    if selectable != before:
+                        settings["storefront_selectable"] = selectable
+                        con.execute("UPDATE locations SET settings=? WHERE id=?", (json.dumps(settings), target))
+                        audit(con, "locations", target, "storefront_selectable", str(before), str(selectable))
                 if "contacts" in body:
                     save_contacts(con, target, body["contacts"])
                 audit(con, "locations", target, "profile", None, json.dumps({"code": code.upper(), "name": name.strip(), "active": active}))

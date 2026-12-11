@@ -2,6 +2,7 @@
 from contextlib import closing
 from datetime import date, datetime, timedelta
 import hashlib
+import os
 import json
 from pathlib import Path
 import re
@@ -150,6 +151,26 @@ def validate_stock(db, lines, *, exclude_hold=None):
             raise CheckoutConflict("An item in your cart is no longer available in that quantity. Please contact the shop.")
 
 
+def locations(db, *, include_hidden=False):
+    reg = os.environ.get("POS_CARDPOINTE_STOREFRONT_REGISTER")
+    rows = db.execute("""SELECT id,name FROM locations WHERE active=1 AND
+        (? OR coalesce(json_extract(settings, '$.storefront_selectable'), 1)) AND
+        (? IS NULL OR id IN (SELECT location_id FROM registers WHERE id=? AND active=1))
+        ORDER BY id""", (include_hidden, reg or None, reg)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def checkout_location(db, location, *, include_hidden=False):
+    choices = locations(db, include_hidden=include_hidden)
+    if not choices:
+        raise ValueError("No store is currently accepting website orders.")
+    if location is None and len(choices)==1:
+        location = choices[0]["id"]
+    if str(location) not in {str(r["id"]) for r in choices}:
+        raise ValueError("Choose the store for this order.")
+    return int(location)
+
+
 def submit(pos, body, client):
     key = body.get("request_key")
     if not isinstance(key, str) or not KEY.fullmatch(key):
@@ -171,9 +192,8 @@ def submit(pos, body, client):
         row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
         if not row or not row["published"] or not pos.storefront.live_enabled(db):
             return fail("This website is currently closed for requests.", 404)
-        if details.get("location_id") and not db.execute("SELECT 1 FROM locations WHERE active=1 AND id=?", (details["location_id"],)).fetchone():
-            raise ValueError("Choose an active shop location.")
-        zone = ZoneInfo(staff.location_time_zone(db, details.get("location_id",1)))
+        details["location_id"] = checkout_location(db, details.get("location_id"))
+        zone = ZoneInfo(staff.location_time_zone(db, details["location_id"]))
         today = datetime.now(zone).date()
         when = date.fromisoformat(details["date"])
         if not today <= when <= today + timedelta(days=365):

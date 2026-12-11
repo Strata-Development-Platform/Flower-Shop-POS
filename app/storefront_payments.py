@@ -88,25 +88,8 @@ def enabled(pos):
             return False
     return pos.cardpointe_production_enabled()
 
-def locations(db):
-    reg = os.environ.get("POS_CARDPOINTE_STOREFRONT_REGISTER")
-    rows = db.execute("""SELECT id,name FROM locations WHERE active=1 AND
-        (? IS NULL OR id IN (SELECT location_id FROM registers WHERE id=? AND active=1))
-        ORDER BY id""", (reg or None, reg)).fetchall()
-    return [dict(r) for r in rows]
-
-
-def checkout_location(db, location):
-    choices = locations(db)
-    if location is None and len(choices)==1:
-        location = choices[0]["id"]
-    if str(location) not in {str(r["id"]) for r in choices}:
-        raise ValueError("Choose the store for this order.")
-    return int(location)
-
-
-def operator(db, location=None):
-    loc = checkout_location(db, location)
+def operator(db, location=None, *, include_hidden=False):
+    loc = storefront_orders.checkout_location(db, location, include_hidden=include_hidden)
     if not os.environ.get("POS_CARDPOINTE_STOREFRONT_STAFF"):
         # An inactive attribution record cannot sign in. Never impersonate a cashier.
         username = "__storefront_system__"
@@ -274,7 +257,7 @@ def estimate_checkout(pos, raw, client):
                if method == "delivery" else None)
     with closing(pos.get_db()) as db:
         items = published_cart(pos, db, raw)
-        location = checkout_location(db, raw.get("location_id"))
+        location = storefront_orders.checkout_location(db, raw.get("location_id"))
         settings = pos.read_settings(db, location=location)
     token = (delivery_route(pos, address, settings, location, checkout_client(pos, client), int(time.time()))
              if address and pos.delivery_routing.enabled(settings) else None)
@@ -299,7 +282,7 @@ def create_quote(pos,raw,client):
     if raw.get("fulfillment") == "delivery":
         details = storefront_orders.contacts(raw)
         with closing(pos.get_db()) as db:
-            location = checkout_location(db, raw.get("location_id"))
+            location = storefront_orders.checkout_location(db, raw.get("location_id"))
             settings = pos.read_settings(db, location=location)
         candidate = raw.get("delivery_route_quote")
         if isinstance(candidate, str):
@@ -436,11 +419,11 @@ async def submit(pos,request,key,secret,token,expiry):
                 mode=row["environment"]
                 if mode!=environment(pos):
                     return fail("Payment mode changed. Reload checkout before paying.")
-                u=operator(db,row["location_id"])
+                attempt=existing(db,row)
+                u=operator(db,row["location_id"],include_hidden=bool(attempt))
                 if (u.id,u.location,u.register)!=(row["actor"],row["location_id"],row["register_id"]):
                     raise ValueError("Online checkout configuration changed.")
                 reserve_submit(db,key,int(time.time()))
-                attempt=existing(db,row)
                 if not attempt and row["expires"]<int(time.time()):
                     return fail("The quote expired. Review a new order.")
                 if not attempt and token and not quote_matches_catalog(pos, db, json.loads(row["checkout"]), exclude_hold="card:" + key):
@@ -512,7 +495,7 @@ def install(pos,storefront):
         try:
             with closing(pos.get_db()) as db:
                 if db.execute("SELECT 1 FROM storefront WHERE id=1 AND published IS NOT NULL").fetchone():
-                    stores=locations(db)
+                    stores=storefront_orders.locations(db)
             if stores and enabled(pos):
                 site=payment_site(pos)
         except (ValueError,OSError,sqlite3.Error,KeyError):

@@ -194,7 +194,7 @@ async def review_card(pos,payments,request,key,action,reason,credentials=None):
                           else pos.production_gateway().merchant_id)
                 if merchant!=attempt["merchant"]:
                     return payments.fail("The original payment merchant is required.")
-                seller=payments.operator(db,row["location_id"])
+                seller=payments.operator(db,row["location_id"],include_hidden=True)
                 if (seller.id,seller.register)!=(row["actor"],row["register_id"]):
                     return payments.fail("The original selling identity and register are required.")
         if action=="reject":
