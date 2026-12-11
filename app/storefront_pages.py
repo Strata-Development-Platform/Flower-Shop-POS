@@ -432,7 +432,17 @@ def search_description(text):
 def checkout_view():
     return """<div class="checkout-grid">
 <section><h2>Your cart</h2><div data-cart-lines></div><p><strong data-cart-total></strong></p>
-<p>Prices shown are the product subtotal. Online checkout shows the full total before payment. The shop must accept your order. If declined, your payment will be reversed. You can also send an unpaid request.</p>
+<div data-checkout-estimate hidden>
+<dl class="checkout-totals" aria-live="polite">
+<div><dt>Delivery fee</dt><dd data-estimate-delivery>—</dd></div>
+<div data-estimate-card-fee hidden><dt>Card fee</dt><dd data-estimate-fee>—</dd></div>
+<div><dt>Estimated tax</dt><dd data-estimate-tax>—</dd></div>
+<div><dt>Estimated total</dt><dd data-estimate-total>—</dd></div>
+</dl>
+<button type="button" data-calculate-total>Calculate total</button>
+<p role="status" data-estimate-status></p>
+</div>
+<p>The shop must accept your order. If it declines a paid order, your payment will be reversed. You can also send an unpaid request.</p>
 <noscript><p>Enable JavaScript or call the shop to place your order.</p></noscript></section>
 <form data-storefront-checkout>
 <h2>Order details</h2>
@@ -440,7 +450,10 @@ def checkout_view():
 <label>Name <input name="name" autocomplete="name" maxlength="120" required></label>
 <label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
 <label>Phone <input name="phone" type="tel" autocomplete="tel" maxlength="40" required></label>
-<label>Address <textarea name="billing_address" autocomplete="street-address" maxlength="500" required></textarea></label>
+<div data-checkout-address>
+<label>Billing address <textarea name="billing_address" autocomplete="billing street-address" maxlength="500" required></textarea></label>
+<div data-address-options aria-label="Billing address suggestions" role="group" hidden></div>
+</div>
 </fieldset>
 <fieldset><legend>Pickup or delivery</legend>
 <label data-web-location hidden>Store <select name="location_id" disabled></select></label>
@@ -450,7 +463,10 @@ def checkout_view():
 <div data-delivery hidden>
 <label>Recipient name <input name="recipient" maxlength="120"></label>
 <label>Recipient phone <input name="recipient_phone" type="tel" maxlength="40"></label>
-<label>Delivery address <textarea name="address" maxlength="700"></textarea></label>
+<div data-checkout-address>
+<label>Delivery address <textarea name="address" autocomplete="shipping street-address" maxlength="700"></textarea></label>
+<div data-address-options aria-label="Delivery address suggestions" role="group" hidden></div>
+</div>
 </div>
 <label>Card message (optional) <textarea name="message" maxlength="500"></textarea></label>
 <label>Instructions (optional) <textarea name="instructions" maxlength="500"></textarea></label>
