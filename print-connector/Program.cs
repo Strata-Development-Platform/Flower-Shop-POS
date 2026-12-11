@@ -227,9 +227,24 @@ internal sealed class ConnectorForm : Form
                 await Request<JsonElement>(connection.Address, "result", new { id = previous.Id, state = previous.State }, connection.Token);
                 pending = null;
             }
+            var outbox = CloverUsbClient.Outbox(StateDirectory,connection.Token);
+            if (File.Exists(outbox))
+            {
+                await Request<JsonElement>(connection.Address, "result", CloverUsbClient.Load(outbox), connection.Token);
+                File.Delete(outbox);
+            }
             string[] printers = await Task.Run(() => PrinterSettings.InstalledPrinters.Cast<string>().ToArray());
-            var reply = await Request<PollReply>(connection.Address, "poll", new { printers }, connection.Token);
+            var reply = await Request<PollReply>(connection.Address, "poll", new { printers, clover_usb = CloverUsbClient.Installed }, connection.Token);
             status.Text = $"Connected · {printers.Length} Windows printer(s)";
+            if (reply.Clover is { } command)
+            {
+                status.Text = command.Action == "sale" ? "Waiting for payment on the Clover Mini…" : "Checking the previous Clover payment…";
+                var payment = await CloverUsbClient.Execute(command);
+                CloverUsbClient.Save(outbox,payment);
+                await Request<JsonElement>(connection.Address,"result",payment,connection.Token);
+                File.Delete(outbox);
+                status.Text = "Clover payment status returned to the POS.";
+            }
             if (reply.Job is { } job)
             {
                 var result = printers.Contains(job.Printer, StringComparer.Ordinal) ? await Print(job) : "failed";
@@ -358,7 +373,7 @@ internal sealed class ConnectorForm : Form
 
     private sealed record Connection(string Address, string Token);
     private sealed record PairReply(string Token);
-    private sealed record PollReply(PrintJob? Job);
+    private sealed record PollReply(PrintJob? Job, CloverCommand? Clover);
     private sealed record PrintJob(string Id, string Printer, int Copies, string? Paper, string? Html, string? Raw,
         [property: JsonPropertyName("fit_ticket")] bool FitTicket);
 }

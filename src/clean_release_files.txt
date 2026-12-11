@@ -87,6 +87,8 @@ app/receipt_printing.py
 app/receivables.py
 app/reconciliation.py
 app/request_payloads.py
+app/clover_cloud.py
+app/clover_usb.py
 app/retail_register.py
 app/shop_branding.py
 app/site_search.py
@@ -200,6 +202,7 @@ docs/order-removal-refund-plan.md
 docs/payment-detail-repair.md
 docs/payroll.md
 docs/quick-ticket-entry.md
+docs/clover-register.md
 docs/retail-register.md
 docs/sample-data.md
 docs/storefront.md
@@ -223,6 +226,9 @@ migration-tools/floranext/templates/balance-columns.example.json
 print-connector/FlowerShopPrintConnector.csproj
 print-connector/Install.cmd
 print-connector/Program.cs
+print-connector/CloverUsbClient.cs
+print-connector/CloverUsb/CloverUsb.csproj
+print-connector/CloverUsb/Program.cs
 requirements.txt
 src/clean_release_files.txt
 src/import_payment_activity.py

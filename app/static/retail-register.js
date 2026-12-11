@@ -157,7 +157,7 @@
     catch (error) {output.textContent=error.message;}
   }
   $("cash-given").oninput = () => cashChange();
-  function tender() {cashChange();const method=$("payment-method").value;$("cash-given-label").hidden=method!=="cash";$("check-number-label").hidden=method!=="check";$("card-confirmation").hidden=method!=="credit_card";$("house-charge-note").hidden=method!=="house_account";lock();}
+  function tender() {cashChange();const method=$("payment-method").value;$("cash-given-label").hidden=method!=="cash";$("check-number-label").hidden=method!=="check";$("card-confirmation").hidden=method!=="credit_card"||Boolean(context.clover_terminal);$("house-charge-note").hidden=method!=="house_account";lock();}
   function showSale(result) {
     completed=true;frozen=null;$("recovery-sale-notice").hidden=true;const area=$("sale-result");area.replaceChildren();area.hidden=false;const p=document.createElement("p");p.textContent=`Sale ${result.increment_id} saved.${Number(result.change)>0?" Change: "+money(result.change):""}`;const receipt=document.createElement("a");receipt.href=result.receipt_url;receipt.target="_blank";receipt.rel="noopener";receipt.textContent="Print receipt";const ticket=document.createElement("a");ticket.href=`/pos?register-ticket=${result.entity_id}`;ticket.textContent="Open ticket";const next=document.createElement("button");next.type="button";next.textContent="New sale";next.onclick=reset;area.append(p,receipt,ticket,next);status(p.textContent);
   }
@@ -166,11 +166,24 @@
     const method=$("payment-method").value;
     if(!frozen){
       if(method==="house_account"&&!customer){status("Choose a registered customer before charging a house account.",true);return;}
-      if(method==="credit_card"&&!window.POSCardPointeProduction&&!$("card-confirmed").checked){status("Complete the card payment on the terminal, then confirm it here.",true);return;}
-      frozen={...draft(),method,payment_amount:quote.base_total,cash_given:$("cash-given").value || quote.base_total,check_number:$("check-number").value,card_confirmed:$("card-confirmed").checked,expected_total:method==="credit_card"?quote.credit_total:quote.base_total,expected_payment_total:method==="house_account"?"0":method==="credit_card"?quote.credit_total:quote.base_total,request_key:crypto.randomUUID()};
+      if(method==="credit_card"&&!context.clover_terminal&&!window.POSCardPointeProduction&&!$("card-confirmed").checked){status("Complete the card payment on the terminal, then confirm it here.",true);return;}
+      frozen={...draft(),...(context.clover_terminal && method==="credit_card" ? {clover_terminal:true} : {}),method,payment_amount:quote.base_total,cash_given:$("cash-given").value || quote.base_total,check_number:$("check-number").value,card_confirmed:$("card-confirmed").checked,expected_total:method==="credit_card"?quote.credit_total:quote.base_total,expected_payment_total:method==="house_account"?"0":method==="credit_card"?quote.credit_total:quote.base_total,request_key:crypto.randomUUID()};
     }
     window.POSTouchKeyboard?.close();busy=true;lock();status("Saving sale…");
     try {let result;
+      if(frozen.method==="credit_card" && (context.clover_terminal || frozen.clover_terminal)){
+        status("Waiting for the Clover terminal…");
+        const deadline=Date.now()+180000;
+        let result=await api("/api/terminal-print/register/clover/sale",frozen);
+        while(result.waiting_for_usb && Date.now()<deadline){
+          status("Waiting for the USB-connected Clover Mini…");
+          await new Promise(resolve=>setTimeout(resolve,2500));
+          result=await api("/api/terminal-print/register/clover/sale",frozen);
+        }
+        if(result.waiting_for_usb){status("Check the Mini, then select Retry same sale.",true);return;}
+        showSale(result);
+        return;
+      }
       if(frozen.method==='credit_card' && window.POSCardPointeSandbox){
         const config=await api('/api/settings/cardpointe/sandbox').catch(()=>null);
         if(config?.ledger_enabled){
@@ -201,7 +214,7 @@
     try {
       context=await api("/api/register/context");$("register-shop").textContent=context.shop_name;$("register-operator").textContent=`${context.staff} · ${context.register_name}`;
       if(context.has_logo){$("register-logo").src="/api/settings/shop-logo";$("register-logo").hidden=false;}
-      $("payment-method").replaceChildren(...context.payment_types.rows.map(row=>new Option(row.name,row.code)));
+      $("payment-method").replaceChildren(...context.payment_types.rows.map(row=>new Option(context.clover_terminal && row.code==="credit_card" ? "Credit card · Clover terminal" : row.name,row.code)));
       $("manual-item").elements.discount.disabled=!context.can_discount;$("discount-permission").hidden=context.can_discount;
       $("delivery-fee").readOnly=false;
       $("delivery-fee").oninput=()=>{deliveryFeeOverride=true;changed();};
@@ -268,8 +281,17 @@
       $("full-screen").onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}catch{status("This browser uses the full-window register view.");}};
       window.addEventListener("beforeunload",e=>{if(items.length&&!completed){e.preventDefault();e.returnValue="";}});
       reset();
+      if(context.clover_pending?.other_cashier){
+        status("Another cashier has an unresolved Clover sale on this register.",true);
+      }else if(context.clover_pending){
+        frozen=context.clover_pending;
+        $("payment-method").value="credit_card";
+        tender();
+        status("Recover the previous Clover sale for "+money(frozen.expected_total)+". Select Retry same sale.",true);
+      }
     }catch(e){status(e.message+" Return to the POS to sign in and select a register.",true);}
   }
   boot();
 })();
+
 

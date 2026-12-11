@@ -1,0 +1,59 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+
+internal sealed record CloverCommand(string Action, string Id, long Amount, string Serial,
+    string Merchant, string Raid, string Register);
+internal sealed record CloverResult(string Id, string State, string? Payment, long Amount)
+{
+    public string Type => "clover_usb";
+}
+
+internal static class CloverUsbClient
+{
+    private static readonly string Worker = Path.Combine(AppContext.BaseDirectory, "CloverUsb", "FlowerShopCloverUsb.exe");
+    internal static bool Installed => File.Exists(Worker);
+
+    internal static async Task<CloverResult> Execute(CloverCommand job)
+    {
+        var unknown = new CloverResult(job.Id, "pending", null, 0);
+        if (job.Action is not ("sale" or "lookup") || !Regex.IsMatch(job.Id, "^[a-f0-9]{32}$")) return unknown;
+        var start = new ProcessStartInfo(Worker) { CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardOutput = true, WorkingDirectory = Path.GetDirectoryName(Worker)! };
+        foreach (var arg in new[] {job.Action, job.Id, job.Amount.ToString(CultureInfo.InvariantCulture),
+                 job.Raid, job.Merchant, job.Serial, job.Register}) start.ArgumentList.Add(arg);
+        using var process = new Process { StartInfo = start };
+        if (!process.Start()) return unknown;
+        var output = process.StandardOutput.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(135));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException) { process.Kill(true); return unknown; }
+        var reply = (await output).Trim().Split(' ');
+        if (process.ExitCode != 0) return unknown;
+        if (reply.Length == 1 && (reply[0] == "rejected" || reply[0] == "declined"))
+            return new(job.Id, reply[0], null, 0);
+        if (reply.Length == 3 && reply[0] == "approved" && Regex.IsMatch(reply[1],"^[A-Za-z0-9]{13}$") &&
+            long.TryParse(reply[2],out long cents) && cents == job.Amount) return new(job.Id,"approved",reply[1],cents);
+        return unknown;
+    }
+
+    // Scope the durable acknowledgement to this installation's device credential.
+    internal static string Outbox(string directory, string token)
+    {
+        var key = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token));
+        return Path.Combine(directory,"clover-"+Convert.ToHexString(key)+".bin");
+    }
+
+    internal static void Save(string file, CloverResult result)
+    {
+        var encrypted = ProtectedData.Protect(JsonSerializer.SerializeToUtf8Bytes(result),null,DataProtectionScope.CurrentUser);
+        File.WriteAllBytes(file+".new",encrypted);
+        File.Move(file+".new",file,true);
+    }
+
+    internal static CloverResult Load(string file) => JsonSerializer.Deserialize<CloverResult>(
+        ProtectedData.Unprotect(File.ReadAllBytes(file),null,DataProtectionScope.CurrentUser))!;
+}

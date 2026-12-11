@@ -1,5 +1,8 @@
 """Touch register shell and checkout adapter using the existing POS write path."""
 from contextlib import closing
+from copy import deepcopy
+import http.client
+import sqlite3
 from datetime import datetime
 from decimal import Decimal
 import re
@@ -10,10 +13,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import delivery_routing, financials, order_pricing, payment_types, receivables, staff
+    from . import terminal_print_queue, clover_cloud, delivery_routing, financials, order_pricing, payment_types, receivables, staff
     from .request_payloads import json_object
 else:
-    import delivery_routing, financials, order_pricing, payment_types, receivables, staff
+    import terminal_print_queue, clover_cloud, delivery_routing, financials, order_pricing, payment_types, receivables, staff
     from request_payloads import json_object
 
 
@@ -123,6 +126,8 @@ def install(pos):
                 'register_name':register[0] if register else 'Register','shop_name':settings.get('shop_name') or 'Flower Shop POS',
                 'has_logo':settings.get('has_shop_logo',False),'today':now.date().isoformat(),'time':now.strftime('%H:%M'),
                 'time_zone':time_zone,
+                'clover_terminal': bool(clover_cloud.terminal(user.location,user.register,pos.DB)) and not pos.DEMO_MODE,
+                'clover_pending': clover_cloud.pending(db,user),
                 'payment_types':payment_types.choices(db),'delivery_default':settings.get('delivery_default','0'),
                 'delivery_routing':delivery_routing.enabled(settings),'can_discount':user.allows('approvals'),
                 'can_collect':user.allows('collect') or user.admin},headers={'Cache-Control':'private, no-store'})
@@ -193,6 +198,8 @@ def install(pos):
     async def retail_register_checkout(request: Request):
         if denied:=await pos.guard(request): return denied
         raw=await json_object(request,128*1024)
+        if raw.get('method')=='credit_card' and clover_cloud.terminal(staff.CURRENT.get().location,staff.CURRENT.get().register,pos.DB):
+            return fail('Use the assigned Clover terminal to complete this card sale.',409)
         prepared=checkout_input(raw)
         if isinstance(prepared,Response): return prepared
         body, method, pickup, taken=prepared
@@ -201,6 +208,57 @@ def install(pos):
         change=order_pricing.ZERO
         if method=='cash': change=order_pricing.amount(body['retail_cash_given'],'Cash received')-Decimal(str(result['grand_total']))
         return {**result,'change':str(change),'receipt_url':f'/print/{result["entity_id"]}/receipt'}
+
+    @pos.app.post('/api/terminal-print/register/clover/sale')
+    @pos.app.post('/api/register/clover/sale')
+    async def retail_clover_sale(request: Request):
+        if denied:=await pos.guard(request): return denied
+        if pos.DEMO_MODE or request.headers.get('origin') != str(request.base_url).rstrip('/'):
+            return fail('Clover requires an authenticated same-origin register.',403)
+        user=staff.CURRENT.get()
+        config=clover_cloud.terminal(user.location,user.register,pos.DB)
+        if not config: return fail('This register has no Clover terminal.',409)
+        raw=await json_object(request,128*1024)
+        prepared=checkout_input(raw,sandbox=True)
+        if isinstance(prepared,Response): return prepared
+        body,method,pickup,taken=prepared
+        flags=dict(retail_checkout=True,retail_pickup=pickup,retail_taken=taken)
+        key=body['request_key']
+        with closing(pos.get_db()) as db:
+            posted=clover_cloud.installed(db) and db.execute(
+                "SELECT 1 FROM clover_sales WHERE checkout_key=? AND state='posted'",(key,)).fetchone()
+        device_hash=None
+        if config.usb_terminal:
+            with closing(pos.get_db()) as db:
+                paired=terminal_print_queue.browser(db,request.cookies.get(terminal_print_queue.COOKIE))
+                if not paired or paired["terminal_id"] != config.usb_terminal or not paired["device_hash"]:
+                    return fail('Open the register in the browser paired to its USB connector.',403)
+                device_hash=paired["device_hash"]
+        if not posted:
+            quote=await pos.create_order_body(request,deepcopy(body),gateway_preflight=True,clover_preview=True,**flags)
+            if isinstance(quote,Response): return quote
+            try:
+                state=await run_in_threadpool(clover_cloud.transact,pos.get_rw,user,config,quote,raw,device_hash)
+            except clover_cloud.StockUnavailable as exc:
+                return fail(str(exc),409)
+            except sqlite3.IntegrityError:
+                return fail('Resolve the open Clover sale on this register or terminal first.',503)
+            except ValueError:
+                return fail('Check the Clover configuration and existing sale reference before retrying.',503)
+            except (OSError,http.client.HTTPException):
+                return fail('Clover is unreachable. Recover the original sale.',503)
+            if state=='rejected':
+                return fail('Clover rejected the terminal request. Check merchant authorization and device setup.',409)
+            if state=='declined':
+                return fail('Clover declined or cancelled the payment.',402)
+            if state=='pending' and config.usb_terminal:
+                return JSONResponse({'waiting_for_usb':True},202)
+            if state=='pending':
+                return fail('Clover has not confirmed the payment. Retry to check its status.',503)
+        result=await pos.create_order_body(request,body,clover_sale=True,**flags)
+        if isinstance(result,Response):
+            return fail('Clover payment needs reconciliation. Recover this sale before taking another payment.',503)
+        return {**result,'change':'0.00','receipt_url':f'/print/{result["entity_id"]}/receipt'}
 
     @pos.app.post('/api/register/cardpointe/preflight')
     async def retail_cardpointe_preflight(request: Request):
@@ -277,3 +335,4 @@ def install(pos):
             retail_pickup=pickup,retail_taken=taken)
         if isinstance(result,Response): return result
         return {**result,'change':'0.00','receipt_url':f'/print/{result["entity_id"]}/receipt'}
+

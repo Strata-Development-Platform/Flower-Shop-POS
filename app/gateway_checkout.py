@@ -4,9 +4,9 @@ import json
 from decimal import Decimal, InvalidOperation
 
 if __package__:
-    from . import gateway_attempts
+    from . import gateway_attempts, clover_cloud
 else:
-    import gateway_attempts
+    import gateway_attempts, clover_cloud
 
 def context_digest(body, *, staff_id, location_id, register_id, amount_cents):
     # The caller must pass a normalized server-validated checkout, without credentials.
@@ -57,6 +57,9 @@ def bind_payment(db, attempt_id, *, payment_id, entity_id, context_hash,
     return gateway_attempts.post_in_transaction(db, attempt_id, ledger_writer=link)
 
 def linked_payment(db, payment_id):
+    if clover_cloud.installed(db) and db.execute(
+            "SELECT 1 FROM clover_sales WHERE payment_id=?", (payment_id,)).fetchone():
+        return True
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gateway_payment_attempts'").fetchone():
         return False
     if db.execute("SELECT 1 FROM gateway_payment_attempts WHERE ledger_key=?",

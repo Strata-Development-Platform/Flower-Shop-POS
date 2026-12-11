@@ -31,6 +31,57 @@ class RetailRegisterTest(unittest.TestCase):
                 'expected_total':total,'expected_payment_total':'0' if method=='house_account' else total,
                 'request_key':uuid4().hex,'card_confirmed':method=='credit_card',**changes}
 
+    def test_clover_approval_recovery_and_inventory(self):
+        from unittest.mock import patch
+        clover = self.main.clover_cloud
+        self.setup_register()
+        with self.main.get_rw() as db, db:
+            db.execute("INSERT INTO catalog(sku,name,price,stock_status,stock_quantity) VALUES('ROSE','Rose',10,'in-stock',1)")
+        cart = self.cart(items=[{'sku':'ROSE','name':'Rose','qty':1,'price':10}])
+        body = self.payload(cart, method='credit_card', card_confirmed=False)
+        config = clover.Terminal('sandbox','shop','serial','/test-token','','')
+        path = '/api/register/clover/sale'
+        origin = {'origin':str(self.owner.base_url).rstrip('/')}
+        with patch.object(clover,'terminal',return_value=config), patch.object(clover,'exchange',
+                side_effect=[TimeoutError(),('approved','ABCD123456789')]) as exchange:
+            self.assertEqual(self.owner.post(path,json=body,headers=origin).status_code,503)
+            self.assertEqual(self.get(self.owner,'/api/register/context')['clover_pending']['request_key'],body['request_key'])
+            sale = self.owner.post(path,json=body,headers=origin)
+            self.assertEqual(sale.status_code,200,sale.text)
+            replay = self.owner.post(path,json=body,headers=origin)
+            self.assertEqual(replay.json(),sale.json())
+            self.assertEqual([call.args[2] for call in exchange.call_args_list],[True,False])
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='ROSE'").fetchone()[0],0)
+            self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?",(sale.json()['entity_id'],)).fetchone()[0],1)
+            self.assertEqual(db.execute("SELECT state FROM clover_sales").fetchone()[0],'posted')
+
+    def test_paired_usb_connector_register_sale(self):
+        from unittest.mock import patch
+        self.setup_register()
+        body = self.payload(method='credit_card',card_confirmed=False)
+        profile = self.post(self.owner,'/api/settings/terminal-printers',{'name':'USB desk'})['terminal_id']
+        root = '/api/terminal-print'
+        path = root+'/register/clover/sale'
+        code = self.post(self.owner,root+'/setup/'+profile,{'action':'pair'})['code']
+        agent = self.client()
+        token = agent.post(root+'/device/pair',json={'code':code}).json()['token']
+        auth = {'Authorization':'Bearer '+token}
+        origin = {'Origin':str(self.owner.base_url).rstrip('/')}
+        config = self.main.clover_cloud.Terminal('sandbox','shop','serial','','usb:'+profile,'',profile,'remote.app')
+        with patch.object(self.main.clover_cloud,'terminal',return_value=config):
+            waiting = self.owner.post(path,json=body,headers=origin)
+            self.assertEqual(waiting.status_code,202,waiting.text)
+            poll = agent.post(root+'/device/poll',json={'printers':[],'clover_usb':True},headers=auth)
+            self.assertEqual(poll.status_code,200,poll.text)
+            job = poll.json()['clover']
+            self.assertEqual((job['action'],job['serial']),('sale','serial'))
+            result = dict(type='clover_usb',id=job['id'],state='approved',payment='ABCD123456789',amount=job['amount'])
+            self.assertEqual(agent.post(root+'/device/result',json=result,headers=auth).status_code,200)
+            sale = self.owner.post(path,json=body,headers=origin)
+            self.assertEqual(sale.status_code,200,sale.text)
+            self.assertEqual(self.owner.post(path,json=body,headers=origin).json(),sale.json())
+
     def test_counted_stock_deducts_once_and_rejects_overselling(self):
         self.setup_register()
         with self.main.get_rw() as db, db:
@@ -245,4 +296,5 @@ class RetailRegisterTest(unittest.TestCase):
         self.assertEqual(row['payable_cents'],1070)
         self.assertEqual(Decimal(row['balance_cents'])/100,Decimal(str(detail['open_balance'])))
         self.assertEqual(Decimal(row['payable_cents'])/100,Decimal(str(detail['payable_balance'])))
+
 
