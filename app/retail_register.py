@@ -209,6 +209,7 @@ def install(pos):
         if method=='cash': change=order_pricing.amount(body['retail_cash_given'],'Cash received')-Decimal(str(result['grand_total']))
         return {**result,'change':str(change),'receipt_url':f'/print/{result["entity_id"]}/receipt'}
 
+    @pos.app.post('/api/terminal-print/register/clover/sale')
     @pos.app.post('/api/register/clover/sale')
     async def retail_clover_sale(request: Request):
         if denied:=await pos.guard(request): return denied

@@ -174,11 +174,11 @@
       if(frozen.method==="credit_card" && (context.clover_terminal || frozen.clover_terminal)){
         status("Waiting for the Clover terminal…");
         const deadline=Date.now()+180000;
-        let result=await api("/api/register/clover/sale",frozen);
+        let result=await api("/api/terminal-print/register/clover/sale",frozen);
         while(result.waiting_for_usb && Date.now()<deadline){
           status("Waiting for the USB-connected Clover Mini…");
           await new Promise(resolve=>setTimeout(resolve,2500));
-          result=await api("/api/register/clover/sale",frozen);
+          result=await api("/api/terminal-print/register/clover/sale",frozen);
         }
         if(result.waiting_for_usb){status("Check the Mini, then select Retry same sale.",true);return;}
         showSale(result);

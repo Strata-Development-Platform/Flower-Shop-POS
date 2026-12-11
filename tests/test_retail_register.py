@@ -56,6 +56,32 @@ class RetailRegisterTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?",(sale.json()['entity_id'],)).fetchone()[0],1)
             self.assertEqual(db.execute("SELECT state FROM clover_sales").fetchone()[0],'posted')
 
+    def test_paired_usb_connector_register_sale(self):
+        from unittest.mock import patch
+        self.setup_register()
+        body = self.payload(method='credit_card',card_confirmed=False)
+        profile = self.post(self.owner,'/api/settings/terminal-printers',{'name':'USB desk'})['terminal_id']
+        root = '/api/terminal-print'
+        path = root+'/register/clover/sale'
+        code = self.post(self.owner,root+'/setup/'+profile,{'action':'pair'})['code']
+        agent = self.client()
+        token = agent.post(root+'/device/pair',json={'code':code}).json()['token']
+        auth = {'Authorization':'Bearer '+token}
+        origin = {'Origin':str(self.owner.base_url).rstrip('/')}
+        config = self.main.clover_cloud.Terminal('sandbox','shop','serial','','usb:'+profile,'',profile,'remote.app')
+        with patch.object(self.main.clover_cloud,'terminal',return_value=config):
+            waiting = self.owner.post(path,json=body,headers=origin)
+            self.assertEqual(waiting.status_code,202,waiting.text)
+            poll = agent.post(root+'/device/poll',json={'printers':[],'clover_usb':True},headers=auth)
+            self.assertEqual(poll.status_code,200,poll.text)
+            job = poll.json()['clover']
+            self.assertEqual((job['action'],job['serial']),('sale','serial'))
+            result = dict(type='clover_usb',id=job['id'],state='approved',payment='ABCD123456789',amount=job['amount'])
+            self.assertEqual(agent.post(root+'/device/result',json=result,headers=auth).status_code,200)
+            sale = self.owner.post(path,json=body,headers=origin)
+            self.assertEqual(sale.status_code,200,sale.text)
+            self.assertEqual(self.owner.post(path,json=body,headers=origin).json(),sale.json())
+
     def test_counted_stock_deducts_once_and_rejects_overselling(self):
         self.setup_register()
         with self.main.get_rw() as db, db:

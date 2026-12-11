@@ -100,6 +100,19 @@ jobs:
       - name: Verify native Windows connector build
         run: |
           dotnet publish print-connector/FlowerShopPrintConnector.csproj -c Release -r win-x64 --self-contained true -o "$env:RUNNER_TEMP/print-connector"
+      - name: Package Windows connector for register testing
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:RUNNER_TEMP "connector-installer"
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Move-Item "$env:RUNNER_TEMP/print-connector" "$stage/app"
+          if (!(Test-Path "$stage/app/CloverUsb/FlowerShopCloverUsb.exe")) { throw "Clover USB worker missing from publish output" }
+          Copy-Item print-connector/Install.cmd $stage
+          Compress-Archive -Path "$stage/*" -DestinationPath "$env:RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-register-connector
+          path: ${{ runner.temp }}/Flower-Shop-POS-Print-Connector.zip
   stripe-browser:
     runs-on: ubuntu-latest
     steps:
