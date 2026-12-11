@@ -3074,7 +3074,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             return {'ok': True, 'amount_cents': amount_cents, 'context_hash': digest,
                     'checkout_key': request_key, 'charged': False, 'saved': False}
         if not isinstance(result, Response):
-            if approved_gateway_attempt is None and paper_entry is None and not is_marked_test:
+            if not clover_sale and approved_gateway_attempt is None and paper_entry is None and not is_marked_test:
                 try:
                     for sku in inventory_reservations.consume_pos_sale(con, result["entity_id"]):
                         product = con.execute(f"SELECT {CATALOG_FIELDS} FROM catalog WHERE sku=?", (sku,)).fetchone()
@@ -3082,7 +3082,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                             storefront.catalog_changed(con, product, dict(product))
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, 409)
-            if approved_gateway_attempt is not None and gateway_environment == 'production' and request_key and not is_marked_test:
+            if (clover_sale or approved_gateway_attempt is not None) and gateway_environment == 'production' and request_key and not is_marked_test:
                 hold_key = "card:" + request_key
                 hold = con.execute("SELECT state FROM inventory_reservations WHERE request_key=?", (hold_key,)).fetchone()
                 if hold:

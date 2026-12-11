@@ -231,6 +231,8 @@ def install(pos):
             if isinstance(quote,Response): return quote
             try:
                 state=await run_in_threadpool(clover_cloud.transact,pos.get_rw,user,config,quote,raw)
+            except clover_cloud.StockUnavailable as exc:
+                return fail(str(exc),409)
             except sqlite3.IntegrityError:
                 return fail('Resolve the open Clover sale on this register or terminal first.',503)
             except ValueError:
@@ -321,3 +323,4 @@ def install(pos):
             retail_pickup=pickup,retail_taken=taken)
         if isinstance(result,Response): return result
         return {**result,'change':'0.00','receipt_url':f'/print/{result["entity_id"]}/receipt'}
+

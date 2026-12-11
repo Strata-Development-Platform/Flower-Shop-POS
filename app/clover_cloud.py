@@ -9,6 +9,16 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
+if __package__:
+    from . import inventory_reservations
+else:
+    import inventory_reservations
+
+
+class StockUnavailable(ValueError):
+    pass
+
+
 HOSTS = {"sandbox": "apisandbox.dev.clover.com", "production": "api.clover.com"}
 
 
@@ -138,11 +148,22 @@ def transact(get_rw, user, config, quote, raw):
     with closing(get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         sale, new = reserve(db, user, config, quote, raw)
+        if new:
+            try:
+                inventory_reservations.reserve_pos_checkout(db, sale["checkout_key"], raw["items"])
+            except ValueError as exc:
+                raise StockUnavailable(str(exc)) from exc
     if sale["state"] == "pending":
         state, reference = exchange(config, sale, new)
         with closing(get_rw()) as db, db:
             db.execute("UPDATE clover_sales SET state=?, provider_id=? WHERE checkout_key=? AND state='pending'",
                        (state, reference, sale["checkout_key"]))
+            if state == "declined":
+                key = sale["checkout_key"]
+                hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?",("card:"+key,)).fetchone()
+                if hold and hold[0] == "reserved":
+                    inventory_reservations.settle(db,"card:"+key,"release")
+                db.execute("UPDATE clover_sales SET draft='{}' WHERE checkout_key=? AND state='declined'",(key,))
             return db.execute("SELECT state FROM clover_sales WHERE checkout_key=?", (sale["checkout_key"],)).fetchone()[0]
     return sale["state"]
 
