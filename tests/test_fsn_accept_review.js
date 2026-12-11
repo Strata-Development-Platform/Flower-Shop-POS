@@ -139,3 +139,22 @@ test('an older inbox refresh cannot overwrite the ticket opened by confirmation 
   assert.equal(a.opened[0][0],72);finish(a.data);await refresh;
   assert.equal(a.target,previous);
 });
+
+test('wire-in review separates items, optional delivery and the reported relay split',async()=>{
+  const a=app();
+  const details=a.data.rows[0].details;
+  Object.assign(details,{type:'R',items:[{price_cents:3500},{price_cents:1250}],delivery_cents:0,split_percent:'80.00'});
+  await a.context.renderFsnOrders();
+  assert.match(a.target.markup,/Items total<\/strong> \$47\.50/);
+  assert.match(a.target.markup,/Delivery fee<\/strong> \$0\.00/);
+  assert.match(a.target.markup,/F2F split<\/strong> 80\/20/);
+  Object.assign(details,{delivery_cents:null,split_percent:null});
+  details.items[1].price_cents=null;
+  await a.context.renderFsnOrders();
+  assert.match(a.target.markup,/Items total<\/strong> Not supplied/);
+  assert.match(a.target.markup,/F2F split<\/strong> Not supplied/);
+  assert.doesNotMatch(a.target.markup,/Delivery fee/);
+  Object.assign(details,{type:'W',split_percent:'80'});
+  await a.context.renderFsnOrders();
+  assert.doesNotMatch(a.target.markup,/F2F split/);
+});
