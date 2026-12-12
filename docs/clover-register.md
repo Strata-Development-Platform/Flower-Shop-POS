@@ -33,7 +33,8 @@ For a fixed Windows checkout, connect the Clover Mini by USB to the cashier's PC
 ```
 
 4. For a LAN terminal add `"local_network":{"YOUR_SERIAL":{"host":"device-hostname","ca_file":"/etc/flowershop/clover-sandbox-ca.pem"}}` to that configuration. Use the hostname shown on the device that matches its TLS certificate and the default port 12346. Cloud is selected for serials without a USB or LAN assignment. The server never selects another transport after a failure.
-5. Restart the POS service after setting the environment variable. Unmapped registers retain their existing checkout options. For production use a separate installation, production credentials, environment `production`, and the merchant's actual database path. Sandbox sales create regular orders and receipts in the configured database.
+5. In **Settings → Payment processing**, choose **Clover terminal** and reopen the touch register. This routes register card sales to Clover and disables the credit card option at registers without an assigned terminal. Existing installations retain their previous per-register routing until an administrator changes the processor. Selecting another processor stops new Clover sales. Keep the terminal assignment in place to recover an existing payment. Storefront checkout uses its separately configured online gateway.
+6. Restart the POS service after setting the environment variable. For production use a separate installation, production credentials, environment `production`, and the merchant's actual database path. Sandbox sales create regular orders and receipts in the configured database.
 
 ## Payment recovery and rollout
 

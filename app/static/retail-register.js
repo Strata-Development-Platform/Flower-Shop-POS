@@ -226,7 +226,13 @@
         },async()=>{lastFsn=await pollFsn();});
       }
       if(context.has_logo){$("register-logo").src="/api/settings/shop-logo";$("register-logo").hidden=false;}
-      $("payment-method").replaceChildren(...context.payment_types.rows.map(row=>new Option(context.clover_terminal && row.code==="credit_card" ? "Credit card · Clover terminal" : row.name,row.code)));
+      $("payment-method").replaceChildren(...context.payment_types.rows.map(row=>{
+        if (row.code!=="credit_card") return new Option(row.name,row.code);
+        const missing=context.clover_required && !context.clover_terminal;
+        const option=new Option(missing ? "Credit card · assign a Clover terminal" : context.clover_terminal ? "Credit card · Clover terminal" : row.name,row.code);
+        option.disabled=missing;
+        return option;
+      }));
       $("manual-item").elements.discount.disabled=!context.can_discount;$("discount-permission").hidden=context.can_discount;
       $("delivery-fee").readOnly=false;
       $("delivery-fee").oninput=()=>{deliveryFeeOverride=true;changed();};
