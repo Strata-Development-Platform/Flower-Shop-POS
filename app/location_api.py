@@ -745,8 +745,7 @@ def register_transfer(app, pos, data, user, audit):
 
 
 def register_collections(app, pos, data, user, audit):
-    def account_invoices(con, customer_id):
-        report = receivables.Receivables(con, financials.OrderLedger(con))
+    def account_invoices(report, customer_id):
         if isinstance(customer_id, str) and re.fullmatch(r"guest:[a-f0-9]{24}", customer_id):
             key = customer_id
         else:
@@ -765,10 +764,9 @@ def register_collections(app, pos, data, user, audit):
         if denied := await pos.guard(request):
             return denied
         def load():
-            with closing(pos.get_db()) as con, con:
-                con.execute("BEGIN")
+            with pos.CUSTOMER_DIRECTORY.read(pos.DB) as con:
                 actor = user()
-                return receivables.collection_accounts(con, location=actor.location,
+                return receivables.collection_accounts(con, directory=pos.CUSTOMER_DIRECTORY, location=actor.location,
                     company=staff.authorized(actor, "company_receivables"))
         return await run_in_threadpool(load)
 
@@ -786,9 +784,8 @@ def register_collections(app, pos, data, user, audit):
                          for _, profile in matches]}
 
     def account_open_invoices(customer_id):
-        with closing(pos.get_db()) as con, con:
-            con.execute("BEGIN")
-            account = account_invoices(con, customer_id)
+        with pos.CUSTOMER_DIRECTORY.read(pos.DB) as con:
+            account = account_invoices(pos.CUSTOMER_DIRECTORY.due_report(con), customer_id)
             credit_balance = pos.store_credit.balance(con, account[0].accounts.profiles[account[1]].get("customer_id")) if account else 0
         if not account:
             return error("Customer account not found.", 404)
@@ -805,9 +802,8 @@ def register_collections(app, pos, data, user, audit):
         return await run_in_threadpool(account_open_invoices, customer_id)
 
     def account_invoice_details(customer_id, eid):
-        with closing(pos.get_db()) as con, con:
-            con.execute("BEGIN")
-            account = account_invoices(con, customer_id)
+        with pos.CUSTOMER_DIRECTORY.read(pos.DB) as con:
+            account = account_invoices(pos.CUSTOMER_DIRECTORY.due_report(con), customer_id)
             if not account:
                 return error("Customer account not found.", 404)
             report, _, invoices, _ = account
@@ -845,7 +841,7 @@ def register_collections(app, pos, data, user, audit):
 
     def account_quote(con, customer_id, method, amount, location, register, check_number=None):
         payment_types.validate_tender(con, method)
-        account = account_invoices(con, customer_id)
+        account = account_invoices(receivables.Receivables(con, financials.OrderLedger(con)), customer_id)
         if not account:
             return error("Customer account not found.", 404)
         report, key, invoices, totals = account
