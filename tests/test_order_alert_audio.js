@@ -100,3 +100,24 @@ test('settings previews survive normal empty-inbox polls and speech-less devices
   const fallback=audio({speech:false});await fallback.context.previewFsnSound('youve-got-order',60);
   assert.ok(fallback.tones.length>=4);assert.equal(fallback.timers.size,0);
 });
+
+test('default announcement plays the packaged voice buffer while the document is hidden',async()=>{
+  const ui=audio(),starts=[];
+  const bytes=readFileSync(path.join(__dirname,'../app/static/new-order-received.wav'));
+  assert.equal(bytes.toString('ascii',0,4),'RIFF');
+  assert.equal(bytes.toString('ascii',8,12),'WAVE');
+  ui.context.document={hidden:true};
+  ui.context.fetch=async url=>{
+    assert.equal(url,'/static/new-order-received.wav');
+    return {ok:true,arrayBuffer:async()=>bytes};
+  };
+  const buffer={duration:1.52};
+  ui.context.AudioContext.prototype.decodeAudioData=async value=>{assert.equal(value,bytes);return buffer;};
+  ui.context.AudioContext.prototype.createBufferSource=function(){
+    return {connect:n=>n,start(){starts.push(this.buffer);},stop(){}};
+  };
+  await ui.context.enableFsnSound();
+  ui.context.displayFsnAlerts(pending('order-received'));
+  assert.deepEqual(starts,[buffer]);
+  assert.equal(ui.spoken.length,0);
+});
