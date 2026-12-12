@@ -21,6 +21,7 @@ const timeNumber = value => value ? Number(value) : null;
 const timeRequestKey = () => globalThis.crypto?.randomUUID?.() || Date.now() + "-" + Math.random().toString(36);
 const timePanel = (title, content) => `<section class="panel"><h2>${esc(title)}</h2>${content}</section>`;
 
+let openPersonalTimeclock;
 function bindTimeclockTerminal() {
   const dialog = $("#timeclock-dialog"), form = $("#timeclock-credentials"), pane = $("#timeclock-actions");
   if (!dialog || !form || !pane) return;
@@ -47,10 +48,18 @@ function bindTimeclockTerminal() {
   $("#close-timeclock").onclick = () => dialog.close();
   dialog.addEventListener("cancel", event => { if (submitting) event.preventDefault(); });
   dialog.addEventListener("close", () => reset(true));
-  form.onsubmit = async event => {
+  openPersonalTimeclock = () => {
+    reset(true);
+    form.hidden = true;
+    dialog.showModal();
+    verify({self:true});
+  };
+  form.onsubmit = event => {
     event.preventDefault();
+    return verify(Object.fromEntries(new FormData(form)));
+  };
+  async function verify(request) {
     if (submitting) return;
-    const request = Object.fromEntries(new FormData(form));
     form.elements.password.value = "";
     const submit = form.querySelector("button"), currentGeneration = generation;
     submit.disabled = true;
@@ -81,7 +90,8 @@ function bindTimeclockTerminal() {
         }
         if (dialog.open) {
           reset(true);
-          feedback.textContent = "Verification expired. Enter your credentials again.";
+          if (request.self) dialog.close();
+          else feedback.textContent = "Verification expired. Enter your credentials again.";
         }
       }, auth.expires_in * 1000);
       let pending;
@@ -109,7 +119,8 @@ function bindTimeclockTerminal() {
           if (!pane.querySelector("[data-terminal-sheet]") || /verify|authorization expired/i.test(error.message)) {
             const message = feedback.textContent;
             reset(true);
-            feedback.textContent = message;
+            if (request.self) { dialog.close(); toast(message, false); }
+            else feedback.textContent = message;
           }
         } finally {
           submitting = false;
@@ -171,7 +182,7 @@ function timeEntryValue(seconds, zone) {
   return `${fields.year}-${fields.month}-${fields.day}T${fields.hour}:${fields.minute}:${fields.second}`;
 }
 
-function timeEntry({card, locations = [], location, workerOptions = "", jobs = [], management = false, payrollReview = false, onSave}) {
+function timeEntry({card, day = "", locations = [], location, workerOptions = "", jobs = [], management = false, payrollReview = false, onSave}) {
   const dialog = document.createElement("dialog");
   const zone = card?.display_zone || locations.find(row => row.id === location)?.display_zone || appTimeZone();
   const dateField = (label, name, seconds) => `<label>${label}
@@ -179,23 +190,30 @@ function timeEntry({card, locations = [], location, workerOptions = "", jobs = [
       data-original="${seconds ?? ""}" required>
     <select data-occurrence aria-label="${label} occurrence" hidden><option value="">Repeated hour</option>
       <option value="first">First occurrence</option><option value="second">Second occurrence</option></select></label>`;
+  const shiftField = (label, name, seconds) => {
+    const [date, clock = ""] = timeEntryValue(seconds, zone).split("T");
+    return `<label>${label} date <input type="date" name="${name}_day" value="${esc(date || day)}" required></label>
+      <label>${label} time <input type="time" step="1" name="${name}" value="${esc(clock)}" data-original="${seconds ?? ""}" required>
+      <select data-occurrence aria-label="${label} occurrence" hidden><option value="">Repeated hour</option>
+        <option value="first">First occurrence</option><option value="second">Second occurrence</option></select></label>`;
+  };
   const projects = jobs.length && !management ? `<select name="job">${timeOption("", "No job")}
     ${timeOptions(jobs, card?.job, "name")}</select>` : `<input name="job" maxlength="120" value="${esc(card?.job || "")}">`;
   dialog.className = "timeclock-entry";
   dialog.innerHTML = `<h2>${card?.locked ? "Flag for payroll review" : card ? "Correct a shift" : "Add missing time"}</h2><form class="timeclock-fields">
     ${workerOptions ? `<label>Worker <select name="worker" required>${workerOptions}</select></label>` : ""}
-    ${!card ? `<label>Work location <select name="location" required>${timeOptions(locations, location)}</select></label>` : ""}
+    ${!card ? `<label>Work location <select name="location" required>${locations.length > 1 && !locations.some(row => row.id === location) ? timeOption("", "Choose location", "") : ""}${timeOptions(locations, location)}</select></label>` : ""}
     <p class="sub">Work location time · <span data-entry-zone></span></p>
     ${card ? `<p class="sub">Recorded time · ${esc(timeLocal(card.started, zone))} to ${esc(timeLocal(card.ended, zone))}</p>` : ""}
-    ${dateField("Start", "started", card?.started)}
-    ${dateField("End", "ended", card?.ended)}
+    ${shiftField("Start", "started", card?.started)}
+    ${shiftField("End", "ended", card?.ended)}
     <label>Job or project ${projects}</label>
     <label>Invoice reference <input name="invoice" maxlength="120" value="${esc(card?.invoice || "")}"></label>
     <details data-break-editor><summary>Edit break times</summary><p class="sub">Open this section to replace the recorded breaks.</p>
       <div data-time-breaks></div><button type="button" data-add-break>Add break</button></details>
     <label>Reason <textarea name="reason" maxlength="500" required></textarea></label>
     <p role="status" data-time-notice></p>
-    <div class="bar"><button type="submit">${management ? "Save correction" : "Submit for review"}</button>
+    <div class="bar"><button type="submit">${management ? (card ? "Save correction" : "Save shift") : "Submit for review"}</button>
     <button type="button" class="secondary" data-close-entry>Cancel</button></div></form>`;
   document.body.append(dialog);
   dialog.addEventListener("close", () => dialog.remove(), {once:true});
@@ -209,7 +227,8 @@ function timeEntry({card, locations = [], location, workerOptions = "", jobs = [
   const readTime = input => {
     const original = input.dataset.original;
     const occurrence = input.nextElementSibling.value;
-    const value = input.value.length === 16 ? input.value + ":00" : input.value;
+    const local = input.type === "time" ? form.elements[input.name + "_day"].value + "T" + input.value : input.value;
+    const value = local.length === 16 ? local + ":00" : local;
     if (!occurrence && original && value === timeEntryValue(Number(original), currentZone())) {
       return [new Date(Number(original) * 1000).toISOString(), ""];
     }
@@ -233,27 +252,39 @@ function timeEntry({card, locations = [], location, workerOptions = "", jobs = [
   toggleBreakFields();
   editor.addEventListener("toggle", toggleBreakFields);
   editor.querySelector("[data-add-break]").onclick = () => addBreak();
+  form.addEventListener("invalid", event => {
+    const label = event.target.labels?.[0]?.firstChild?.textContent?.trim() || "Field";
+    dialog.querySelector("[data-time-notice]").textContent = label + ": " + event.target.validationMessage;
+  }, true);
   form.onsubmit = async event => {
     event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    delete data.break_started;
-    delete data.break_ended;
-    [data.started, data.started_occurrence] = readTime(form.elements.started);
-    [data.ended, data.ended_occurrence] = readTime(form.elements.ended);
-    if (editor.open) data.breaks = [...breaks.children].map(line => {
-      const [start,end] = line.querySelectorAll("input");
-      const [started, started_occurrence] = readTime(start);
-      const [ended, ended_occurrence] = readTime(end);
-      return {kind:line.querySelector("select").value,started,ended,started_occurrence,ended_occurrence};
-    });
     const button = form.querySelector('[type="submit"]');
+    if (button.disabled) return;
     button.disabled = true;
+    const notice = dialog.querySelector("[data-time-notice]");
+    notice.textContent = "Saving…";
     try {
-      await timeApi(management ? "manual" : "request", {...data, card:card?.id,
+      const data = Object.fromEntries(new FormData(form));
+      delete data.break_started;
+      delete data.break_ended;
+      [data.started, data.started_occurrence] = readTime(form.elements.started);
+      [data.ended, data.ended_occurrence] = readTime(form.elements.ended);
+      if (editor.open) data.breaks = [...breaks.children].map(line => {
+        const [start,end] = line.querySelectorAll("input");
+        const [started, started_occurrence] = readTime(start);
+        const [ended, ended_occurrence] = readTime(end);
+        return {kind:line.querySelector("select").value,started,ended,started_occurrence,ended_occurrence};
+      });
+      const submitted = await timeApi(management ? "manual" : "request", {...data, card:card?.id,
         worker:card?.worker ?? timeNumber(data.worker), location:timeNumber(data.location), revision:card?.revision,
         display_zone:currentZone(), payroll_review:payrollReview});
+      if (!Number.isInteger(management ? submitted?.card : submitted?.id)) {
+        throw new Error("The POS could not confirm the entry. Check the timesheet before trying again.");
+      }
       dialog.close();
-      await onSave();
+      toast(management ? "Shift saved." : "Correction request submitted for review.");
+      try { await onSave(data); }
+      catch (error) { toast("Saved. Could not refresh the timesheet: " + error.message, false); }
     } catch (error) {
       dialog.querySelector("[data-time-notice]").textContent = error.message;
       if (error.message.includes(" occurs twice in ")) {
@@ -295,7 +326,7 @@ async function renderMyTimeclock() {
   const {week, range:shown, view, pay_period:period} = data;
   const byPeriod = view === "period";
   const unit = byPeriod ? "pay period" : "week";
-  const clockAction = data.actions.includes("in") ? "Clock in" : data.actions.includes("out") ? "Clock out" : "Open Timeclock";
+  const clockAction = data.actions.includes("in") ? "Clock in" : "Shift actions";
   const range = selected => `${dateLabel(selected.start_day, "short")} – ${dateLabel(selected.end_day, "short")}`;
   const money = value => financeMoney(Number(value), period.currency);
   const rateUnits = {hour:"per hour",period:"per pay period",annual:"per year",job:"per job"};
@@ -342,7 +373,7 @@ async function renderMyTimeclock() {
       esc(timeLocal(item.started, item.display_zone)), esc(timeLocal(item.ended, item.display_zone)), esc(item.reason), esc(item.status.replaceAll("_"," ")), esc(item.review_note)]), "No correction requests in this range.") +
       `<div class="bar"><button data-corrections-page="${data.corrections_page - 1}" ${data.corrections_page > 1 ? "" : "disabled"}>Newer requests</button>
       <button data-corrections-page="${data.corrections_page + 1}" ${data.more_corrections ? "" : "disabled"}>Older requests</button></div>`);
-  $("#my-clock").onclick = () => $("#open-timeclock").click();
+  $("#my-clock").onclick = openPersonalTimeclock;
   function navigate(next) {
     myTimeRange = next;
     renderMyTimeclock().catch(error => toast(error.message, false));
@@ -367,8 +398,8 @@ async function renderMyTimeclock() {
       if ($("#my-time-transfer")) $("#my-time-transfer").disabled = false;
     }
   });
-  const edit = card => timeEntry({card, jobs:data.jobs, payrollReview:true,
-    locations:data.locations, location:data.active, onSave:renderMyTimeclock});
+  const edit = card => timeEntry({card, day:myTimeRange.date || shown.start_day, jobs:data.jobs, payrollReview:true,
+    locations:data.locations, location:data.active, onSave:values => { myTimeRange = {view,date:values.started_day}; return renderMyTimeclock(); }});
   $("#my-missing-time").onclick = () => edit();
   root.querySelectorAll("[data-my-correction]").forEach(button => {
     button.onclick = () => edit(data.cards.find(card => card.id === Number(button.dataset.myCorrection)));
@@ -531,9 +562,17 @@ async function renderTimeclockDashboard() {
     content.innerHTML = timePanel("Pay periods", "");
     await renderTimePeriods(content, data, refresh);
   }
-  const edit = card => timeEntry({card, management:true, workerOptions:card ? "" : timeOptions(data.workers,null,"worker"),
-    locations:data.locations, location:data.location, onSave:renderTimeclockDashboard});
+  const edit = (card, worker = timeFilters.worker, day = data.today < data.through ? data.today : data.from) =>
+    timeEntry({card, day, management:true, workerOptions:card ? "" : (worker ? "" : timeOption("", "Choose worker", "")) + timeOptions(data.workers,worker,"worker"),
+      locations:data.locations, location:data.location, onSave:values => {
+        timeFilters = timeReviewWeek({...timeFilters}, values.started_day);
+        if (timeFilters.worker) timeFilters.worker = String(card?.worker ?? values.worker);
+        if (timeFilters.location && timeFilters.location !== "all") timeFilters.location = String(card?.location ?? values.location);
+        return renderTimeclockDashboard();
+      }});
   $("#time-add-entry")?.addEventListener("click", () => edit());
+  for (const button of root.querySelectorAll("[data-time-day]")) button.onclick = () =>
+    edit(null, button.dataset.worker, button.dataset.timeDay);
   for (const button of root.querySelectorAll("[data-time-edit]")) button.onclick = () =>
     edit(data.cards.find(card => card.id === Number(button.dataset.timeEdit)));
   bindTimeHistory(root, data.cards);

@@ -836,25 +836,30 @@ def dispatch(pos, operation, method, data, user, token, client):
                 return Response(result["payload"], media_type="text/csv",
                                 headers={"Content-Disposition": f'attachment; filename="{filename}"'})
     elif operation == "verify":
-        with transaction(pos) as db:
-            current = terminal(db, token, user)
-            attempts = credentials_attempt(db, "host:" + host, now)
-            ip_attempts = credentials_attempt(db, "ip:" + client, now)
-        if attempts > MAX_ATTEMPTS or ip_attempts > 80:
-            raise tc.TimeError("Too many attempts. Try again in five minutes.", 429)
-        account = pos.verify_staff_credentials(data.get("username"), data.get("password"))
-        if not account or account["must_change_password"]:
-            raise tc.TimeError("Could not verify worker credentials. Check the username or email and password.", 401)
+        own = data.get("self") is True
+        if not own:
+            with transaction(pos) as db:
+                terminal(db, token, user)
+                attempts = credentials_attempt(db, "host:" + host, now)
+                ip_attempts = credentials_attempt(db, "ip:" + client, now)
+            if attempts > MAX_ATTEMPTS or ip_attempts > 80:
+                raise tc.TimeError("Too many attempts. Try again in five minutes.", 429)
+            verified = pos.verify_staff_credentials(data.get("username"), data.get("password"))
+            if not verified or verified["must_change_password"]:
+                raise tc.TimeError("Could not verify worker credentials. Check the username or email and password.", 401)
         nonce = secrets.token_urlsafe(32)
         with transaction(pos) as db:
-            terminal(db, token, user)
-            fresh = staff.login_account(db, data.get("username"))
-            if (not fresh or fresh["id"] != account["id"] or fresh["must_change_password"]
-                    or fresh["password_hash"] != account["password_hash"]):
-                raise tc.TimeError("Worker credentials changed. Try again.", 401)
+            current = terminal(db, token, user)
+            if own:
+                account = tc.row(db, "SELECT id,password_hash FROM staff_accounts WHERE id=?", (current.id,))
+            else:
+                account = staff.login_account(db, data.get("username"))
+                if (not account or account["id"] != verified["id"] or account["must_change_password"]
+                        or account["password_hash"] != verified["password_hash"]):
+                    raise tc.TimeError("Worker credentials changed. Try again.", 401)
+                db.execute("DELETE FROM time_attempts WHERE scope=?", ("host:" + host,))
+                db.execute("UPDATE time_attempts SET attempts=attempts-1 WHERE scope=? AND attempts>0", ("ip:" + client,))
             p = worker_at(db, account["id"], current.location)
-            db.execute("DELETE FROM time_attempts WHERE scope=?", ("host:" + host,))
-            db.execute("UPDATE time_attempts SET attempts=attempts-1 WHERE scope=? AND attempts>0", ("ip:" + client,))
             db.execute("DELETE FROM time_challenges WHERE (expires+300)<=? OR (host=? AND result IS NULL)", (now, host))
             db.execute("""INSERT INTO time_challenges(digest,host,worker,location,register,credential,expires)
                 VALUES(?,?,?,?,?,?,?)""", (staff.digest(nonce), host, p["worker"], current.location, current.register,
