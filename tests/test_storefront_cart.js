@@ -33,7 +33,7 @@ test("selected add-ons are added with the arrangement and its quantity", () => {
   assert.equal(cart[1].unit_cents, 500);
 });
 
-test("the cart moves from the product page to checkout and retries the same request", async () => {
+test("adding a product saves its quantity and links to checkout", async () => {
   const storage = new Map();
   const sessionStorage = {
     getItem: key => storage.get(key),
@@ -55,65 +55,8 @@ test("the cart moves from the product page to checkout and retries the same requ
   assert.equal(message.textContent, "Added to your cart.");
   assert.equal(JSON.parse(storage.get("flower-shop-cart"))[0].quantity, 2);
 
-  const total = new Element(), lines = new Element(), status = new Element(), button = new Element();
-  const delivery = new Element(), pickup = new Element(), fieldset = new Element();
-  const form = {
-    elements: {fulfillment:{value:"delivery"}, recipient:{}, recipient_phone:{}, address:{}, time:{}},
-    querySelector: selector => ({
-      "[data-checkout-status]":status, 'button[type="submit"]':button, "[data-pickup]":pickup, "[data-delivery]":delivery,
-    })[selector],
-    querySelectorAll: () => [fieldset],
-  };
-  const outgoing = [];
-  vm.runInNewContext(source, {sessionStorage, Intl,
-    document: {
-      querySelector: selector => ({
-        "[data-storefront-checkout]":form, "[data-cart-lines]":lines, "[data-cart-total]":total,
-      })[selector],
-      querySelectorAll: () => [], createElement: () => new Element(),
-    },
-    FormData: class { *[Symbol.iterator]() { yield ["name", "Sample Buyer"]; } },
-    crypto: {randomUUID: () => "00000000-0000-4000-8000-000000000000"},
-    fetch: async (path, options) => {
-      outgoing.push([path, options.body]);
-      if (outgoing.length === 1) throw new Error("Lost connection");
-      return {ok:true,status:200,json:async () => ({reference:"000000000000"})};
-    },
-  });
-  assert.equal(total.textContent, "Product subtotal $130.00");
-  assert.equal(pickup.hidden, true);
-  assert.equal(form.elements.address.required, true);
-  await form.onsubmit(event);
-  assert.equal(fieldset.disabled, true);
-  assert.equal(button.textContent, "Retry order request");
-  await form.onsubmit(event);
-  assert.equal(outgoing[0][0], "/checkout/");
-  assert.deepEqual(outgoing[1], outgoing[0]);
-  assert.deepEqual(JSON.parse(outgoing[0][1]).items, [
-    {product:"garden-vase", size:0, variant:"Deluxe", unit_cents:6500, quantity:2},
-  ]);
-  assert.match(status.textContent, /received request 000000000000/);
-  assert.equal(button.disabled, true);
+  assert.equal(message.children.at(-1).href, "/checkout/");
 });
-
-test("a recovered payment displays the recorded order number and amount",async()=>{
-  const storage=new Map([["flower-shop-cart",JSON.stringify([{product:"rose",name:"Roses",size:0,unit_cents:1000,quantity:1}])]]);
-  const sessionStorage={getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value),removeItem:key=>storage.delete(key)};
-  const total=new Element(),lines=new Element(),status=new Element(),button=new Element(),delivery=new Element(),pickup=new Element();
-  let pending=true;
-  const payment={getPending:()=>pending?{}:null,context:async()=>({enabled:true}),
-    recover:async()=>{pending=false;return {reference:"ABC123",confirmation:{order_number:"100-Web",amount_cents:1000}};}};
-  const form={elements:{fulfillment:{value:"pickup"},recipient:{},recipient_phone:{},address:{},time:{}},
-    querySelector:selector=>({"[data-checkout-status]":status,'button[type="submit"]':button,"[data-pickup]":pickup,"[data-delivery]":delivery})[selector],
-    querySelectorAll:()=>[new Element()]};
-  vm.runInNewContext(source,{window:{POSStorefrontPayment:payment},sessionStorage,Intl,Number,
-    document:{querySelector:selector=>({"[data-storefront-checkout]":form,"[data-cart-lines]":lines,"[data-cart-total]":total})[selector],
-      querySelectorAll:()=>[],createElement:()=>new Element()}});
-  await button.next.onclick();
-  assert.match(status.textContent,/Payment recorded: \$10\.00\. Order 100-Web/);
-  assert.equal(storage.has("flower-shop-cart"),false);
-});
-
 
 test("catalog combines SKU, parent collection, size price and availability, then resets", () => {
   const controls = {
@@ -173,42 +116,92 @@ test("contact and newsletter forms submit independently on the same page", async
   assert.equal(sent[1][0],"/website-visitor/contact");
 });
 
-test("checkout displays delivery, tax and the card fee and clears them after an address edit", async () => {
+function checkoutFixture({enabled = true, pending = false} = {}) {
   const cart = [{product: "rose", name: "Rose", size: -1, variant: "", unit_cents: 1000, quantity: 2}];
-  const sessionStorage = {getItem: () => JSON.stringify(cart)};
-  const total = new Element(), lines = new Element(), button = new Element();
+  const storage = new Map([["flower-shop-cart", JSON.stringify(cart)]]);
+  const sessionStorage = {getItem: key => storage.get(key), removeItem: key => storage.delete(key)};
+  const button = new Element(), status = new Element(), address = new Element();
   const estimateFields = Object.fromEntries(["calculate-total", "estimate-delivery", "estimate-tax",
     "estimate-total", "estimate-status", "estimate-card-fee", "estimate-fee"]
     .map(name => ["[data-" + name + "]", new Element()]));
   const estimate = {querySelector: selector => estimateFields[selector]};
   estimateFields["[data-estimate-card-fee]"].querySelector = estimate.querySelector;
-  const addressEvents = {};
-  const form = {
-    elements: {fulfillment: {value: "delivery"}, recipient: {}, recipient_phone: {}, time: {},
-      location_id: {value: "2", addEventListener() {}},
-      address: {value: "3 Flower Lane", addEventListener: (name, fn) => { addressEvents[name] = fn; }}},
-    querySelector: selector => ({"[data-checkout-status]": new Element(), 'button[type="submit"]': button,
-      "[data-pickup]": new Element(), "[data-delivery]": new Element()})[selector],
-    querySelectorAll: () => [new Element()],
-  };
-  const calls = [];
-  vm.runInNewContext(source, {sessionStorage, Intl, document: {
-    querySelector: selector => ({"[data-storefront-checkout]": form, "[data-cart-lines]": lines,
-      "[data-cart-total]": total, "[data-checkout-estimate]": estimate})[selector],
-    querySelectorAll: () => [], createElement: () => new Element(),
-  }, fetch: async (path, options) => {
-    calls.push([path, JSON.parse(options.body)]);
-    return {ok: true, json: async () => ({delivery_cents: 800, tax_cents: 175, fee_cents: 75, amount_cents: 3050})};
-  }});
-  await estimateFields["[data-calculate-total]"].onclick();
-  assert.deepEqual(calls[0], ["/checkout/estimate", {fulfillment: "delivery", address: "3 Flower Lane",
-    location_id: "2", items: [{product: "rose", size: -1, variant: "", unit_cents: 1000, quantity: 2}]}]);
-  assert.equal(estimateFields["[data-estimate-delivery]"].textContent, "$8.00");
-  assert.equal(estimateFields["[data-estimate-tax]"].textContent, "$1.75");
-  assert.equal(estimateFields["[data-estimate-card-fee]"].hidden, false);
-  assert.equal(estimateFields["[data-estimate-fee]"].textContent, "$0.75");
-  assert.equal(estimateFields["[data-estimate-total]"].textContent, "$30.50");
-  addressEvents.input();
-  assert.equal(estimateFields["[data-estimate-card-fee]"].hidden, true);
-  assert.equal(estimateFields["[data-estimate-total]"].textContent, "—");
+  const elements = {fulfillment: {value: "delivery"}, recipient: {}, recipient_phone: {}, time: {},
+    location_id: {value: "2", addEventListener() {}}};
+  for (const prefix of ["billing", "recipient"]) {
+    for (const [key, value] of Object.entries({street: prefix + " street", unit: "", city: "Town", state: "VA", postal: "23181", country: ""})) {
+      elements[prefix + "_" + key] = {value};
+    }
+  }
+  address.addEventListener = (name, fn) => { address[name] = fn; };
+  const form = {elements, reportValidity: () => true,
+    querySelector: selector => ({"[data-checkout-status]": status, 'button[type="submit"]': button,
+      '[data-checkout-address="recipient"]': address, "[data-pickup]": new Element(), "[data-delivery]": new Element()})[selector],
+    querySelectorAll: () => []};
+  const calls = [], payments = [];
+  let scheduled, answer;
+  const payment = {getPending: () => pending, context: async () => ({enabled, locations: [{id:2}]}),
+    recover: async () => { pending = false; return {reference:"ABC", confirmation:{order_number:"100-Web", amount_cents:1000}}; },
+    pay: async raw => { payments.push(raw); return null; }};
+  vm.runInNewContext(source, {sessionStorage, window: {POSStorefrontPayment: payment}, FormData: class extends Map { constructor() { super(); } },
+    clearTimeout: () => { scheduled = null; }, setTimeout: fn => { scheduled = fn; return 1; }, document: {
+      querySelector: selector => ({"[data-storefront-checkout]": form, "[data-cart-lines]": new Element(),
+        "[data-cart-total]": new Element(), "[data-checkout-estimate]": estimate})[selector],
+      querySelectorAll: () => [], createElement: () => new Element(),
+    }, fetch: (path, options) => {
+      calls.push([path, JSON.parse(options.body)]);
+      return new Promise(resolve => { answer = (data, ok) => resolve({ok, json: async () => data}); });
+    }});
+  return {elements, address, button, status, estimateFields, calls, payments, storage,
+    tick: () => scheduled(), reply: (data, ok = true) => answer(data, ok),
+    submit: () => form.onsubmit({preventDefault() {}})};
+}
+
+test("a recipient address change automatically requotes delivery and checkout uses the latest address", async () => {
+  const f = checkoutFixture();
+  await new Promise(setImmediate);
+  const first = f.tick();
+  assert.equal(f.button.disabled, true);
+  f.elements.recipient_unit.value = "Unit 5";
+  f.address.input();
+  f.reply({delivery_cents: 0, amount_cents: 1});
+  await first;
+  assert.equal(f.estimateFields["[data-estimate-total]"].textContent, "—");
+  const second = f.tick();
+  f.reply({delivery_cents: 800, tax_cents: 175, fee_cents: 75, amount_cents: 3050, delivery_route_quote: "signed"});
+  await second;
+  assert.equal(f.calls[1][0], "/checkout/estimate");
+  assert.equal(f.calls[1][1].address, "recipient street\nUnit 5\nTown, VA 23181");
+  for (const [key, value] of Object.entries({delivery:"$8.00", tax:"$1.75", fee:"$0.75", total:"$30.50"})) {
+    assert.equal(f.estimateFields["[data-estimate-" + key + "]"].textContent, value);
+  }
+  assert.equal(f.button.disabled, false);
+  await f.submit();
+  assert.equal(f.payments[0].address, f.calls[1][1].address);
+  assert.equal(f.payments[0].billing_address, "billing street\nTown, VA 23181");
+  assert.equal(f.payments[0].delivery_route_quote, "signed");
+  f.elements.recipient_postal.value = "90210";
+  f.address.change();
+  const denied = f.tick();
+  f.reply({error:"Please call the shop."}, false);
+  await denied;
+  assert.equal(f.button.disabled, true);
+  assert.match(f.estimateFields["[data-estimate-status]"].textContent, /call the shop/);
+  await f.submit();
+  assert.equal(f.payments.length, 1);
+});
+
+test("unavailable payments show contact guidance and recovering a payment needs no new quote", async () => {
+  const closed = checkoutFixture({enabled: false});
+  await new Promise(setImmediate);
+  await closed.submit();
+  assert.equal(closed.button.disabled, true);
+  assert.match(closed.status.textContent, /call the shop/);
+  assert.deepEqual(closed.calls, []);
+  const original = checkoutFixture({pending: true});
+  await new Promise(setImmediate);
+  assert.equal(original.button.textContent, "Check original payment");
+  await original.submit();
+  assert.match(original.status.textContent, /Payment recorded: \$10\.00\. Order 100-Web/);
+  assert.equal(original.storage.has("flower-shop-cart"), false);
 });

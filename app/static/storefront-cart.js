@@ -137,7 +137,8 @@
   }
 
   function installAddressSuggestions(group) {
-    const input = group.querySelector("textarea");
+    const inputs = group.querySelectorAll("[data-part]");
+    const input = group.querySelector('[data-part="street"]');
     const options = group.querySelector("[data-address-options]");
     let session, timer, request, revision = 0;
     function clear() {
@@ -157,16 +158,19 @@
       try {
         const result = await checkoutLookup("/checkout/address/resolve", {id, session: token}, request.signal);
         if (current !== revision || input.disabled) return;
-        const locality = [[result.city, result.state].filter(Boolean).join(", "), result.postal].filter(Boolean).join(" ");
-        const country = result.country === "US" ? "" : result.country;
-        input.value = [result.street, result.unit, locality, country].filter(Boolean).join("\n");
+        for (const field of inputs) {
+          const part = field.dataset.part;
+          if (part === "unit" && !result.unit) continue;
+          field.value = result[part] || "";
+        }
         input.dispatchEvent(new Event("change", {bubbles: true}));
       } catch {
         // The original text stays editable if the lookup fails.
       }
     }
 
-    input.addEventListener("input", () => {
+    group.addEventListener("input", event => {
+      if (event.target !== input) { clear(); return; }
       clear();
       const value = input.value.trim();
       if (value.length < 3 || value.length > 200 || value.includes("\n") || !globalThis.crypto?.randomUUID) return;
@@ -221,7 +225,7 @@
   } catch {
     cart = [];
   }
-  let pending = null, sending = false, finished = false;
+  let sending = false, finished = false;
   const dollars = cents => new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(cents / 100);
   const lineKey = item => item.product + ":" + item.size;
   const badge = document.querySelector("[data-bloom-count]");
@@ -292,7 +296,33 @@
   const estimate = document.querySelector("[data-checkout-estimate]");
   const estimateButton = estimate?.querySelector("[data-calculate-total]");
   const estimateStatus = estimate?.querySelector("[data-estimate-status]");
-  let estimateRevision = 0, estimating = false, deliveryRouteQuote = null;
+  const payment = window.POSStorefrontPayment;
+  let online = null, estimateRevision = 0, estimateTimer, estimating = false;
+  let lastEstimateInput, quoted = false, deliveryRouteQuote = null;
+
+  function addressFields(prefix) {
+    return Object.fromEntries(["street", "unit", "city", "state", "postal", "country"].map(part =>
+      [part, checkout.elements[prefix + "_" + part].value.trim()]));
+  }
+
+  function formatAddress(fields) {
+    const locality = [[fields.city, fields.state].filter(Boolean).join(", "), fields.postal].filter(Boolean).join(" ");
+    return [fields.street, fields.unit, locality, fields.country].filter(Boolean).join("\n");
+  }
+
+  function estimateInput() {
+    const {fulfillment, location_id: location} = checkout.elements;
+    if (!online?.locations?.length || !cart.length || finished || hasPayment() || !location.value) return null;
+    const input = {fulfillment: fulfillment.value, location_id: location.value, items: cartItems(), address: ""};
+    if (fulfillment.value === "delivery") {
+      const fields = addressFields("recipient");
+      if (!fields.street || !fields.city || !fields.state || !fields.postal) return null;
+      input.address = formatAddress(fields);
+      input.recipient_fields = fields;
+    }
+    return input;
+  }
+
   const cartItems = () => cart.map(({product, size, variant, unit_cents, quantity}) =>
     ({product, size, variant, unit_cents, quantity}));
 
@@ -310,61 +340,56 @@
   }
 
   function resetEstimate() {
+    const ready = estimateInput();
+    const key = JSON.stringify(ready);
+    if (ready && key === lastEstimateInput) { render(); return; }
+    lastEstimateInput = key;
+    clearTimeout(estimateTimer);
     estimateRevision++;
+    quoted = false;
+    estimating = false;
     deliveryRouteQuote = null;
-    showEstimate();
+    let message = "";
+    if (online?.locations?.length && !ready && cart.length && !hasPayment()) {
+      message = checkout.elements.location_id.value ? "Enter the recipient’s street, city, state and ZIP code for delivery pricing."
+        : "Choose a store to calculate your total.";
+    }
+    showEstimate(null, ready ? "Updating total…" : message);
+    render();
+    if (ready) estimateTimer = setTimeout(calculate, 500);
   }
 
-  if (estimateButton) estimateButton.onclick = async () => {
-    const {fulfillment, address, location_id: location} = checkout.elements;
-    const deliveryAddress = fulfillment.value === "delivery" ? address.value.trim() : "";
-    if (fulfillment.value === "delivery" && !deliveryAddress) {
-      showEstimate(null, "Enter the delivery address to calculate the total.");
-      address.focus();
-      return;
-    }
-    if (location.required && !location.value) {
-      showEstimate(null, "Choose a store to calculate the total.");
-      location.focus();
-      return;
-    }
+  async function calculate() {
+    clearTimeout(estimateTimer);
+    const input = estimateInput();
+    if (!input) return;
     const revision = ++estimateRevision;
-    deliveryRouteQuote = null;
+    quoted = false;
     estimating = true;
-    estimateButton.disabled = true;
+    deliveryRouteQuote = null;
+    render();
     showEstimate(null, "Calculating…");
     try {
-      const result = await checkoutLookup("/checkout/estimate", {
-        fulfillment: fulfillment.value, address: deliveryAddress,
-        location_id: location.value || null, items: cartItems(),
-      });
-      if (revision === estimateRevision) {
-        deliveryRouteQuote = result.delivery_route_quote || null;
-        showEstimate(result, result.fee_cents > 0
-          ? "This estimate includes the fee for paying by card. The shop confirms the total for unpaid requests."
-          : "The shop confirms the total for unpaid requests.");
-      }
+      const result = await checkoutLookup("/checkout/estimate", input);
+      if (revision !== estimateRevision) return;
+      deliveryRouteQuote = result.delivery_route_quote || null;
+      quoted = true;
+      showEstimate(result);
     } catch (error) {
       if (revision === estimateRevision) showEstimate(null, error.message);
     } finally {
-      estimating = false;
-      render();
+      if (revision === estimateRevision) { estimating = false; render(); }
     }
-  };
-  checkout.elements.address.addEventListener?.("input", resetEstimate);
-  checkout.elements.address.addEventListener?.("change", resetEstimate);
-  checkout.elements.location_id?.addEventListener("change", resetEstimate);
-  const payment=typeof window!=="undefined"?window.POSStorefrontPayment:null;
-  let online=null,payButton=null;
-  if(payment){
-    payButton=document.createElement("button");
-    payButton.type="button";payButton.hidden=true;payButton.textContent="Review and pay online";
-    payButton.className="button";
-    submit.after(payButton);
   }
+
+  if (estimateButton) estimateButton.onclick = calculate;
+  const recipientAddress = checkout.querySelector('[data-checkout-address="recipient"]');
+  recipientAddress.addEventListener("input", resetEstimate);
+  recipientAddress.addEventListener("change", resetEstimate);
+  checkout.elements.location_id.addEventListener("change", resetEstimate);
   function hasPayment(){try{return Boolean(payment?.getPending());}catch(_){return true;}}
   function completePayment(result){
-    finished=true;pending=null;cart=[];
+    finished=true;cart=[];
     showCount([]);
     try{sessionStorage.removeItem(storageKey);}catch(_){}
     if(["awaiting_acceptance","refund_review","rejected"].includes(result.status)){
@@ -387,7 +412,7 @@
     lines.replaceChildren();
     if (!cart.length) {
       const empty = document.createElement("p");
-      empty.textContent = finished ? "Order request sent." : "Your cart is empty.";
+      empty.textContent = finished ? "Checkout complete." : "Your cart is empty.";
       lines.append(empty);
     }
     for (const item of cart) {
@@ -397,91 +422,53 @@
       const remove = document.createElement("button");
       remove.type = "button";
       remove.textContent = "Remove";
-      remove.disabled = Boolean(pending) || finished || sending || hasPayment();
+      remove.disabled = finished || sending || hasPayment();
       remove.onclick = () => {
         cart = cart.filter(line => lineKey(line) !== lineKey(item));
         save();
         resetEstimate();
-        render();
       };
       row.append(label, remove);
       lines.append(row);
     }
     total.textContent = cart.length ? "Product subtotal " + dollars(cart.reduce(
       (sum, item) => sum + item.quantity * item.unit_cents, 0)) : "";
-    for (const field of fields) field.disabled = Boolean(pending) || finished || sending || hasPayment();
-    const unavailable = online?.locations?.length === 0;
-    submit.disabled = !cart.length || sending || finished || hasPayment() || (unavailable && !pending);
+    for (const field of fields) field.disabled = finished || sending || hasPayment();
+    const recovering = hasPayment();
+    submit.formNoValidate = recovering;
+    submit.disabled = sending || finished || (!recovering && (!cart.length || !online?.enabled || !quoted));
+    submit.textContent = recovering ? "Check original payment" : online?.sandbox ? "Checkout (sandbox test)" : "Checkout";
     if (estimate) {
-      estimate.hidden = !cart.length || finished;
-      estimateButton.disabled = unavailable || estimating || sending || Boolean(pending) || hasPayment();
+      estimate.hidden = !cart.length || finished || recovering;
+      estimateButton.disabled = !estimateInput() || estimating || sending;
     }
-    if(payButton){
-      payButton.hidden=!hasPayment()&&!(online?.enabled);
-      payButton.disabled=sending||finished||(!hasPayment()&&(!cart.length||Boolean(pending)));
-      payButton.textContent=hasPayment()?"Check original payment":online?.sandbox?"Test payment (sandbox only)":"Review and pay online";
-    }
-    submit.textContent = sending ? "Sending…" : pending ? "Retry order request" : "Send order request";
   }
 
   function fulfillment() {
-    resetEstimate();
     const delivery = checkout.elements.fulfillment.value === "delivery";
-    for (const key of ["recipient", "recipient_phone", "address"]) checkout.elements[key].required = delivery;
+    for (const key of ["recipient", "recipient_phone", "recipient_street", "recipient_city", "recipient_state", "recipient_postal"]) checkout.elements[key].required = delivery;
     checkout.elements.time.required = !delivery;
     checkout.querySelector("[data-delivery]").hidden = !delivery;
     checkout.querySelector("[data-pickup]").hidden = delivery;
-    if(payButton)render();
+    resetEstimate();
   }
 
   checkout.elements.fulfillment.onchange = fulfillment;
   checkout.onsubmit = async event => {
     event.preventDefault();
-    if (sending || finished || !cart.length || hasPayment()) return;
-    if (!pending) {
-      const contacts = Object.fromEntries(new FormData(checkout));
-      pending = {...contacts, request_key: crypto.randomUUID().replaceAll("-", ""),
-        items: cartItems()};
-    }
-    sending = true;
-    render();
-    try {
-      const response = await fetch("/checkout/", {
-        method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(pending),
-      });
-      const result = await response.json();
-      if (!response.ok) {
-        if (response.status < 500) pending = null;
-        status.textContent = typeof result.error === "string" ? result.error : "Review your details and try again.";
-      } else if (result.reference) {
-        finished = true;
-        pending = null;
-        cart = [];
-        showCount(cart);
-        try { sessionStorage.removeItem(storageKey); } catch { /* The shop already has the request. */ }
-        status.textContent = `The shop received request ${result.reference}. They’ll contact you to confirm your order and arrange payment.`;
-      } else {
-        throw new Error("Missing order reference");
-      }
-    } catch {
-      status.textContent = "The result could not be confirmed. Retry the same request.";
-    } finally {
-      sending = false;
-      render();
-    }
-  };
-  if(payButton)payButton.onclick=async()=>{
-    if(sending||finished)return;
-    const recovering=hasPayment();
-    if(!recovering&&(!online?.enabled||!checkout.reportValidity()))return;
-    const raw=recovering?null:{...Object.fromEntries(new FormData(checkout)),
-      items:cartItems(), delivery_route_quote:deliveryRouteQuote};
+    if (sending || finished) return;
+    const recovering = hasPayment();
+    if (!recovering && (!online?.enabled || !quoted || !checkout.reportValidity())) return;
+    const input = recovering ? null : estimateInput();
+    if (!recovering && (!input || JSON.stringify(input) !== lastEstimateInput)) { resetEstimate(); return; }
+    const raw = recovering ? null : {...Object.fromEntries(new FormData(checkout)), ...input,
+      billing_address: formatAddress(addressFields("billing")), delivery_route_quote: deliveryRouteQuote};
     sending=true;render();
     try{
       if(recovering){
         const result=await payment.recover();
         if(result?.reference)completePayment(result);
-        else status.textContent="Previous quote released. Review a new payment.";
+        else { status.textContent="Previous quote released. Review a new payment."; resetEstimate(); }
       }else{
         const result=await payment.pay(raw,online);
         if(result?.reference)completePayment(result);
@@ -491,20 +478,22 @@
     finally{sending=false;render();}
   };
   fulfillment();
-  render();
   if(payment)payment.context().then(value=>{
     online=value;
     if (value.address_suggestions) {
       for (const group of checkout.querySelectorAll("[data-checkout-address]")) installAddressSuggestions(group);
     }
     const label=checkout.querySelector("[data-web-location]");
-    if(value.locations?.length === 0 && !pending && !hasPayment()) status.textContent="No store is currently accepting website orders.";
+    if (!hasPayment() && !finished && (!value.enabled || !value.locations?.length)) {
+      status.textContent = "Online checkout is unavailable. Please call the shop.";
+    }
     if(label && value.locations?.length){
       const select=label.querySelector("select");
       if(value.locations.length>1)select.add(new Option("Choose a store",""));
       for(const shop of value.locations)select.add(new Option(shop.name,String(shop.id)));
       select.required=true;select.disabled=false;label.hidden=false;
     }
-    render();
-  }).catch(()=>render());
+    resetEstimate();
+  }).catch(() => { if (!hasPayment()) status.textContent = "Checkout could not load. Refresh the page or call the shop."; });
+  else status.textContent = "Online checkout is unavailable. Please call the shop.";
 })();

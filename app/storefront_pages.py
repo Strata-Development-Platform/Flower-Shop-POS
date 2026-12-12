@@ -429,8 +429,27 @@ def search_description(text):
     return " ".join(text.split())[:160]
 
 
-def checkout_view():
-    return """<div class="checkout-grid">
+def checkout_address(prefix, label, purpose):
+    parts = (("street", "Street address", "address-line1", 160),
+             ("unit", "Unit # (optional)", "address-line2", 50),
+             ("city", "City", "address-level2", 80),
+             ("state", "State", "address-level1", 60),
+             ("postal", "ZIP code", "postal-code", 20),
+             ("country", "Country (optional)", "country-name", 60))
+    fields = []
+    for key, caption, token, limit in parts:
+        required = " required" if purpose == "billing" and key not in ("unit", "country") else ""
+        fields.append(f'<label>{caption} <input name="{prefix}_{key}" data-part="{key}" '
+                      f'autocomplete="section-{prefix} {purpose} {token}" maxlength="{limit}"{required}></label>')
+        if key == "street":
+            fields.append(f'<div data-address-options aria-label="{label} suggestions" role="group" hidden></div>')
+    return f'<fieldset data-checkout-address="{prefix}"><legend>{label}</legend>{"".join(fields)}</fieldset>'
+
+
+def checkout_view(data, path):
+    number = data["shop"].get("phone") or next((row["phone"] for row in data["locations"] if row.get("phone")), "")
+    contact = phone(number) or link(path, "/contact/", "Contact the shop")
+    return f"""<div class="checkout-grid">
 <section><h2>Your cart</h2><div data-cart-lines></div><p><strong data-cart-total></strong></p>
 <div data-checkout-estimate hidden>
 <dl class="checkout-totals" aria-live="polite">
@@ -442,7 +461,7 @@ def checkout_view():
 <button type="button" data-calculate-total>Calculate total</button>
 <p role="status" data-estimate-status></p>
 </div>
-<p>The shop must accept your order. If it declines a paid order, your payment will be reversed. You can also send an unpaid request.</p>
+<p>The shop must accept your order. If it declines your order, your payment will be reversed.</p>
 <noscript><p>Enable JavaScript or call the shop to place your order.</p></noscript></section>
 <form data-storefront-checkout>
 <h2>Order details</h2>
@@ -450,10 +469,7 @@ def checkout_view():
 <label>Name <input name="name" autocomplete="name" maxlength="120" required></label>
 <label>Email <input name="email" type="email" autocomplete="email" maxlength="254" required></label>
 <label>Phone <input name="phone" type="tel" autocomplete="tel" maxlength="40" required></label>
-<div data-checkout-address>
-<label>Billing address <textarea name="billing_address" autocomplete="billing street-address" maxlength="500" required></textarea></label>
-<div data-address-options aria-label="Billing address suggestions" role="group" hidden></div>
-</div>
+{checkout_address("billing", "Billing address", "billing")}
 </fieldset>
 <fieldset><legend>Pickup or delivery</legend>
 <label data-web-location hidden>Store <select name="location_id" disabled></select></label>
@@ -463,15 +479,13 @@ def checkout_view():
 <div data-delivery hidden>
 <label>Recipient name <input name="recipient" maxlength="120"></label>
 <label>Recipient phone <input name="recipient_phone" type="tel" maxlength="40"></label>
-<div data-checkout-address>
-<label>Delivery address <textarea name="address" autocomplete="shipping street-address" maxlength="700"></textarea></label>
-<div data-address-options aria-label="Delivery address suggestions" role="group" hidden></div>
-</div>
+{checkout_address("recipient", "Recipient address", "shipping")}
 </div>
 <label>Card message (optional) <textarea name="message" maxlength="500"></textarea></label>
 <label>Instructions (optional) <textarea name="instructions" maxlength="500"></textarea></label>
 </fieldset>
-<button class="button" type="submit" disabled>Send order request</button>
+<button class="button" type="submit" disabled>Checkout</button>
+<p>Questions about your order? {contact}</p>
 <p role="status" data-checkout-status aria-live="polite"></p>
 </form></div>"""
 
@@ -518,7 +532,7 @@ def content(data, path, section, item, *, preview=False):
         return "My orders", "", (heading("My orders", "Use the email address you ordered with to see up to 100 recent order summaries.")
                                  + visitor_form(path, "code", preview))
     if section == "checkout":
-        return "Your cart", "", heading("Your cart") + checkout_view()
+        return "Your cart", "", heading("Your cart") + checkout_view(data, path)
     if section == "collections":
         memberships = category_memberships(data["collections"])
         rows = [row for row in data["products"] if category_key(item) in memberships(row)]
