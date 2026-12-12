@@ -13,6 +13,10 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
       res.setHeader("Content-Type","text/html");
       return res.end(markup+'<div id="nav-wire-services"><span data-wire-provider="fsn"></span></div>');
     }
+    if(req.url==="/static/new-order-received.wav"){
+      res.setHeader("Content-Type","audio/wav");
+      return res.end(fs.readFileSync("app/static/new-order-received.wav"));
+    }
     if(req.url.startsWith("/api/fsn/inbox"))return res.end(JSON.stringify({environment:"production",enabled:true,alerts:fsn}));
     if(req.url.startsWith("/api/web-orders"))return setTimeout(()=>res.end(JSON.stringify({rows:web})),req.url.includes("wait=true")?1200:0);
     res.writeHead(404).end();
@@ -29,13 +33,13 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
     const state={tab:"today"},activeStaff={staff_id:42,location:1};
     const mayOpen=()=>true,jget=async url=>(await fetch(url)).json();
     const started=[];
-    const start=OscillatorNode.prototype.start;
-    OscillatorNode.prototype.start=function(...args){started.push({background:document.hidden,running:this.context.state});return start.apply(this,args);};
+    const start=AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start=function(...args){started.push({background:document.hidden,running:this.context.state});return start.apply(this,args);};
   `});
   for(const name of ["order-notifications.js","fsn-orders.js","web-orders.js"])await page.addScriptTag({content:read(name)});
   await page.evaluate(()=>{startWebOrderAlerts();startFsnOrderAlerts();});
   await page.locator("summary").click();
-  await page.waitForFunction(()=>fsnAudio?.state==="running");
+  await page.waitForFunction(()=>fsnAudio?.state==="running" && orderVoice?.duration>0);
   const other=await context.newPage();await other.bringToFront();
   await page.waitForFunction(()=>document.hidden,null,{polling:100});
   web=[{source:"request",key:"first",status:"pending"}];

@@ -1,5 +1,17 @@
 "use strict";
 let fsnAudio=null;
+let orderVoice=null, loadingOrderVoice=null;
+
+// A local recording keeps the default announcement available without an installed system voice.
+function loadOrderVoice(){
+  if(!loadingOrderVoice && fsnAudio?.decodeAudioData && typeof fetch==="function"){
+    loadingOrderVoice=fetch("/static/new-order-received.wav").then(response=>{
+      if(!response.ok)throw new Error("Order voice unavailable");
+      return response.arrayBuffer();
+    }).then(bytes=>fsnAudio.decodeAudioData(bytes)).then(buffer=>{orderVoice=buffer;}).catch(()=>{});
+  }
+  return loadingOrderVoice;
+}
 const FSN_TONES = {chime: [660, 880], bell: [784, 523], urgent: [880, 1047, 880],
   "shop-bell": [1568, 2093, 1568, 2093, 1568, 2093],
   "shop-alarm": [740, 1480, 740, 1480, 740, 1480], silent: []};
@@ -91,6 +103,12 @@ function playFsnTone(sound, alertVolume = "loud", purpose = "alert") {
   fsnPlaybackPurpose=purpose;
   const peak = FSN_GAIN[alertVolume] ?? .8*percent/100;
   if(FSN_BELLS[sound]) {playFsnBell(sound,peak);return;}
+  if(sound==="order-received" && orderVoice){
+    const gain=fsnAudio.createGain(),voice=trackFsnSource(fsnAudio.createBufferSource(),gain);
+    gain.gain.value=percent/100;voice.buffer=orderVoice;
+    voice.connect(gain).connect(fsnAudio.destination);voice.start();
+    return;
+  }
   if(FSN_SPOKEN[sound]) {playFsnSpeech(sound,percent,peak);return;}
   const start = fsnAudio.currentTime;
   const shop = sound === "shop-bell" || sound === "shop-alarm";
@@ -218,7 +236,7 @@ function updateFsnSoundButtons(){
   for(const button of buttons)button.hidden=hide;
 }
 async function enableFsnSound(quiet=false){
-  try{fsnAudio ||= new AudioContext();await fsnAudio.resume();updateFsnSoundButtons();}
+  try{fsnAudio ||= new AudioContext();await fsnAudio.resume();updateFsnSoundButtons();await loadOrderVoice();}
   catch{if(!quiet){const note=document.querySelector("#order-audio-status");if(note)note.textContent="Sound is blocked. Allow sound for this POS in your browser.";}}
 }
 function armFsnSound(){
