@@ -23,7 +23,7 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
   t.after(()=>{server.closeAllConnections();server.close();});
-  const browser=await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM,headless:false,
+  const browser=await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM,headless:process.env.POS_TEST_HEADLESS==="1",
     ignoreDefaultArgs:["--disable-background-timer-throttling","--disable-renderer-backgrounding","--disable-backgrounding-occluded-windows"]});
   t.after(()=>browser.close());
   const context=await browser.newContext(),page=await context.newPage();
@@ -40,7 +40,10 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
   await page.evaluate(()=>{startWebOrderAlerts();startFsnOrderAlerts();});
   await page.locator("summary").click();
   await page.waitForFunction(()=>fsnAudio?.state==="running" && orderVoice?.duration>0);
-  const other=await context.newPage();await other.bringToFront();
+  const other=await context.newPage();
+  const devtools=await context.newCDPSession(page);
+  await devtools.send("Emulation.setFocusEmulationEnabled",{enabled:false});
+  await other.bringToFront();
   await page.waitForFunction(()=>document.hidden,null,{polling:100});
   web=[{source:"request",key:"first",status:"pending"}];
   await page.waitForFunction(()=>started.some(s=>s.background && s.running==="running"),null,{polling:100});
