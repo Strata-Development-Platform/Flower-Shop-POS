@@ -170,9 +170,9 @@ class FsnOrdersTest(unittest.TestCase):
 
     def test_saved_notification_sound_is_applied_to_the_inbox(self):
         route = "/api/settings/fsn"
-        self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "urgent")
+        self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "order-received")
         self.assertTrue(self.pos.get(self.owner, route)["alert_enabled"])
-        self.assertEqual((self.inbox()["alert_enabled"], self.inbox()["alert_sound"]), (True, "urgent"))
+        self.assertEqual((self.inbox()["alert_enabled"], self.inbox()["alert_sound"]), (True, "order-received"))
         self.assertEqual(self.pos.get(self.owner, route)["alert_volume"], "loud")
         self.assertEqual(self.inbox()["alert_volume"], "loud")
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_volume": "extreme"}, 400)
@@ -210,7 +210,7 @@ class FsnOrdersTest(unittest.TestCase):
         route = "/api/fsn/inbox?alerts=1"
         for client in (first, second):
             self.assertTrue(self.pos.get(client, route)["alert_enabled"])
-            self.assertEqual(self.pos.get(client, route)["alert_sound"], "urgent")
+            self.assertEqual(self.pos.get(client, route)["alert_sound"], "order-received")
             self.pos.post(client, "/api/settings", {"fsn_alert_enabled": False}, 403)
         self.pos.post(self.owner, "/api/settings", {"fsn_alert_enabled": "invalid"}, 400)
         self.queue["4510"] = incoming("4510")

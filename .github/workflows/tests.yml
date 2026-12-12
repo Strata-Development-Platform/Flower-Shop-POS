@@ -125,13 +125,14 @@ jobs:
         with:
           node-version: '22'
       - name: Install browser test dependency
-        run: npm install --no-save --no-package-lock playwright
+        run: npm install --no-save --no-package-lock playwright puppeteer-core@24
       - name: Run Stripe browser test
         run: |
           export POS_TEST_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
           test -n "$POS_TEST_CHROMIUM"
           node --test tests/test_stripe_browser.js
           node --test tests/test_cardpointe_browser.js
+          xvfb-run -a node --test tests/test_order_notifications_browser.js
           node --test tests/test_unified_product_browser.js
   publish-release:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')

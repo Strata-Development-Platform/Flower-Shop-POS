@@ -122,7 +122,7 @@ def install(pos):
             time_zone=staff.location_time_zone(db,user.location)
             now=datetime.now(ZoneInfo(time_zone))
             register=db.execute('SELECT name FROM registers WHERE id=?',(user.register,)).fetchone()
-            return JSONResponse({'staff':user.name,'location':user.location,'register':user.register,
+            return JSONResponse({'staff':user.name,'staff_id':user.id,'location':user.location,'register':user.register,
                 'register_name':register[0] if register else 'Register','shop_name':settings.get('shop_name') or 'Flower Shop POS',
                 'has_logo':settings.get('has_shop_logo',False),'today':now.date().isoformat(),'time':now.strftime('%H:%M'),
                 'time_zone':time_zone,

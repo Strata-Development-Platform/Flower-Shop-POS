@@ -11,11 +11,11 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import staff, gateway_reversals as reversals, inventory_reservations, order_refunds
+    from . import fsn, staff, gateway_reversals as reversals, inventory_reservations, order_refunds
     from .cardpointe import GatewayUncertain
     from .request_payloads import json_object
 else:
-    import staff, gateway_reversals as reversals, inventory_reservations, order_refunds
+    import fsn, staff, gateway_reversals as reversals, inventory_reservations, order_refunds
     from cardpointe import GatewayUncertain
     from request_payloads import json_object
 
@@ -81,7 +81,9 @@ def inbox(pos, alerts):
             info=json.loads(r["details"])
             add("request",r["request_key"],r["location_id"] or info.get("location_id"),
                 r["decision_state"] or "pending",r["created_at"],info)
-    return {"rows":rows,"can_refund":order_refunds.can_approve(user)}
+        prefs = {"alert_enabled":fsn.alert_enabled(db), "alert_sound":fsn.alert_sound(db),
+                 "alert_volume":fsn.alert_volume(db)} if alerts else {}
+    return {"rows":rows,"can_refund":order_refunds.can_approve(user),**prefs}
 
 
 def reject(pos, payments, key, reason, reviewer, session_token, approved):
@@ -212,9 +214,11 @@ async def review_card(pos,payments,request,key,action,reason,credentials=None):
 
 def install(pos,payments):
     @pos.app.get("/api/web-orders")
-    async def web_order_queue(request: Request, alerts: bool=False):
+    async def web_order_queue(request: Request, alerts: bool=False, wait: bool=False):
         if denied:=await pos.guard(request):
             return denied
+        if alerts and wait:
+            await asyncio.sleep(5)
         return payments.response(await run_in_threadpool(inbox,pos,alerts))
 
     @pos.app.post("/api/web-orders/{source}/{key}")

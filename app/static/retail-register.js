@@ -213,6 +213,18 @@
   async function boot() {
     try {
       context=await api("/api/register/context");$("register-shop").textContent=context.shop_name;$("register-operator").textContent=`${context.staff} · ${context.register_name}`;
+      if(window.self===window.top){
+        const pollFsn=async()=>{const data=await api("/api/fsn/inbox?alerts=1");orderNotifications.fsn(data);return data;};
+        $("fsn-acknowledge").onclick=async()=>{
+          const button=$("fsn-acknowledge");button.disabled=true;
+          try{const {environment,alerts}=lastFsn;await api("/api/fsn/acknowledge",{environment,alerts});lastFsn=await pollFsn();}
+          catch(error){status(error.message,true);}finally{button.disabled=false;}
+        };
+        let lastFsn={alerts:[]};
+        orderNotifications.start(context.staff_id,context.location,async wait=>{
+          orderNotifications.web(await api("/api/web-orders?alerts=true"+(wait?"&wait=true":"")));
+        },async()=>{lastFsn=await pollFsn();});
+      }
       if(context.has_logo){$("register-logo").src="/api/settings/shop-logo";$("register-logo").hidden=false;}
       $("payment-method").replaceChildren(...context.payment_types.rows.map(row=>new Option(context.clover_terminal && row.code==="credit_card" ? "Credit card · Clover terminal" : row.name,row.code)));
       $("manual-item").elements.discount.disabled=!context.can_discount;$("discount-permission").hidden=context.can_discount;
