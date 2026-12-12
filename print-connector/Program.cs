@@ -40,6 +40,9 @@ internal sealed class ConnectorForm : Form
     private readonly WebView2 preview = new() { Size = new Size(1450, 900), Location = new Point(0, 360), TabStop = false };
     private readonly TextBox address = new() { Dock = DockStyle.Top, PlaceholderText = "https://your-pos-address" };
     private readonly TextBox code = new() { Dock = DockStyle.Top, PlaceholderText = "Paste the pairing code", UseSystemPasswordChar = true };
+    private readonly TextBox remoteAppId = new() { Dock = DockStyle.Top, PlaceholderText = "Clover remote application ID" };
+    private readonly Button identify = new() { Text = "Identify USB Mini", AutoSize = true };
+    private readonly Label identity = new() { Dock = DockStyle.Top, Height = 44 };
     private readonly Button pair = new() { Text = "Pair computer", AutoSize = true };
     private readonly Button forget = new() { Text = "Forget connection", AutoSize = true };
     private readonly Label status = new() { Dock = DockStyle.Top, Height = 62, Padding = new Padding(0, 12, 0, 0) };
@@ -71,13 +74,20 @@ internal sealed class ConnectorForm : Form
     {
         this.background = background;
         Text = "Flower Shop POS Print Connector";
-        ClientSize = new Size(490, 285);
+        ClientSize = new Size(530, 425);
         MinimumSize = MaximumSize = Size;
         StartPosition = FormStartPosition.CenterScreen;
         var body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(16) };
         var buttons = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 42, Padding = new Padding(0, 8, 0, 0) };
         buttons.Controls.AddRange([pair, forget]);
+        var usbButtons = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 34 };
+        usbButtons.Controls.Add(identify);
+        body.Controls.Add(identity);
+        body.Controls.Add(usbButtons);
+        body.Controls.Add(remoteAppId);
+        body.Controls.Add(new Label { Text = "Clover Mini USB setup", Dock = DockStyle.Top, Height = 24 });
         body.Controls.Add(autoStart);
+        identify.Click += async (_, _) => await IdentifyMini();
         body.Controls.Add(status);
         body.Controls.Add(buttons);
         body.Controls.Add(code);
@@ -91,7 +101,7 @@ internal sealed class ConnectorForm : Form
         menu.Items.Add("Open Print Connector", null, (_, _) => OpenWindow());
         menu.Items.Add("Exit", null, (_, _) =>
         {
-            if (busy) { status.Text = "Wait for the current print request to finish."; OpenWindow(); return; }
+            if (busy) { status.Text = "Wait for the current connector request to finish."; OpenWindow(); return; }
             exit = true;
             Close();
         });
@@ -214,6 +224,24 @@ internal sealed class ConnectorForm : Form
             status.Text = "Disconnected. You can pair this computer again.";
         }
         catch (Exception) { status.Text = "Windows could not remove the saved POS connection."; }
+    }
+
+    private async Task IdentifyMini()
+    {
+        if (busy) { identity.Text = "The connector is busy. Try again after the current request."; return; }
+        var appId = remoteAppId.Text.Trim();
+        if (appId.Length == 0) { identity.Text = "Enter your Clover remote application ID above."; return; }
+        if (!CloverUsbClient.Installed) { identity.Text = "Install the latest Windows connector to enable Clover USB."; return; }
+        busy = true;
+        identify.Enabled = pair.Enabled = forget.Enabled = false;
+        identity.Text = "Waiting for USB Pay Display on the Mini…";
+        try
+        {
+            identity.Text = await CloverUsbClient.Identify(appId)
+                ?? "Mini did not respond. Check USB Pay Display, the data cable, Clover driver, and remote application ID.";
+        }
+        catch (Exception) { identity.Text = "Could not start the Clover USB worker. Check the installation and .NET Framework 4.8.1."; }
+        finally { busy = false; identify.Enabled = pair.Enabled = true; forget.Enabled = connection is not null; }
     }
 
     private async Task Poll()

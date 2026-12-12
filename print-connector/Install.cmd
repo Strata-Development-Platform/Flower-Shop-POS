@@ -6,6 +6,11 @@ if not exist "%~dp0app\FlowerShopPrintConnector.exe" (
     pause
     exit /b 1
 )
+if not exist "%~dp0app\CloverUsb\FlowerShopCloverUsb.exe" (
+    echo Clover USB support is missing. Download and extract the complete connector ZIP.
+    pause
+    exit /b 1
+)
 tasklist /FI "IMAGENAME eq FlowerShopPrintConnector.exe" /NH | find /I "FlowerShopPrintConnector.exe" >nul
 if not errorlevel 1 (
     echo Right-click the Flower Shop POS Print Connector icon near the clock and choose Exit.

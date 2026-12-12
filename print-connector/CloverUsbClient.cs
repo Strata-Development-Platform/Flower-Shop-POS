@@ -21,23 +21,32 @@ internal static class CloverUsbClient
     {
         var unknown = new CloverResult(job.Id, "pending", null, 0);
         if (job.Action is not ("sale" or "lookup") || !Regex.IsMatch(job.Id, "^[a-f0-9]{32}$")) return unknown;
-        var start = new ProcessStartInfo(Worker) { CreateNoWindow = true, UseShellExecute = false,
-            RedirectStandardOutput = true, WorkingDirectory = Path.GetDirectoryName(Worker)! };
-        foreach (var arg in new[] {job.Action, job.Id, job.Amount.ToString(CultureInfo.InvariantCulture),
-                 job.Raid, job.Merchant, job.Serial, job.Register}) start.ArgumentList.Add(arg);
-        using var process = new Process { StartInfo = start };
-        if (!process.Start()) return unknown;
-        var output = process.StandardOutput.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(135));
-        try { await process.WaitForExitAsync(timeout.Token); }
-        catch (OperationCanceledException) { process.Kill(true); return unknown; }
-        var reply = (await output).Trim().Split(' ');
-        if (process.ExitCode != 0) return unknown;
+        var output = await RunWorker(new[] {job.Action, job.Id, job.Amount.ToString(CultureInfo.InvariantCulture),
+            job.Raid, job.Merchant, job.Serial, job.Register}, 135);
+        if (output is null) return unknown;
+        var reply = output.Split(' ');
         if (reply.Length == 1 && (reply[0] == "rejected" || reply[0] == "declined"))
             return new(job.Id, reply[0], null, 0);
         if (reply.Length == 3 && reply[0] == "approved" && Regex.IsMatch(reply[1],"^[A-Za-z0-9]{13}$") &&
             long.TryParse(reply[2],out long cents) && cents == job.Amount) return new(job.Id,"approved",reply[1],cents);
         return unknown;
+    }
+
+    internal static Task<string?> Identify(string remoteAppId) =>
+        RunWorker(new[] {"--identify", remoteAppId}, 25);
+
+    private static async Task<string?> RunWorker(string[] args, int timeoutSeconds)
+    {
+        var start = new ProcessStartInfo(Worker) { CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardOutput = true, WorkingDirectory = Path.GetDirectoryName(Worker)! };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var process = new Process { StartInfo = start };
+        if (!process.Start()) return null;
+        var output = process.StandardOutput.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException) { if (!process.HasExited) process.Kill(true); return null; }
+        return process.ExitCode == 0 ? (await output).Trim() : null;
     }
 
     // Scope the durable acknowledgement to this installation's device credential.

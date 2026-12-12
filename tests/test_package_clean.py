@@ -35,6 +35,10 @@ class CleanPackageTest(unittest.TestCase):
             build(root, release)
             with ZipFile(release) as archive:
                 archive.extractall(unpacked)
+            bundled = Path("app/downloads") / FILENAME
+            self.assertEqual((unpacked / bundled).read_bytes(), (root / bundled).read_bytes())
+            with ZipFile(unpacked / bundled) as connector:
+                self.assertTrue(CONNECTOR_FILES.issubset(connector.namelist()))
             result = subprocess.run([sys.executable, '-m', 'src.init_clean', str(Path(temp) / 'pos.sqlite')],
                                     cwd=unpacked, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)

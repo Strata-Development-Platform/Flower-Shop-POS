@@ -33,7 +33,7 @@ The POS adds the printing tables automatically on startup. The clean distributio
 python3 -m app.stage_print_connector /absolute/path/Flower-Shop-POS-Print-Connector.zip
 ```
 
-This validates the archive and installs it at `app/downloads/Flower-Shop-POS-Print-Connector.zip`, where the administrator download link finds it automatically. The app service account must be able to read that path. For container deployments, include the staged file in the image or mount durable storage at that path. When deploying from a Git checkout, stage the ZIP in each new release before activation. The download uses the staged file on the next request. An explicitly configured `POS_PRINT_CONNECTOR_INSTALLER` still overrides this default path.
+This validates the archive and installs it at `app/downloads/Flower-Shop-POS-Print-Connector.zip`, where the administrator download link finds it automatically. The app service account must be able to read that path. For container deployments, include the staged file in the image or mount durable storage at that path. Git checkouts include the combined installer at that path. Preserve it when copying the application into a release or container. For Clover Mini setup, follow the [USB connection guide](clover-register.md#connect-a-clover-mini-by-usb). The download uses the staged file on the next request. An explicitly configured `POS_PRINT_CONNECTOR_INSTALLER` still overrides this default path.
 
 From the repository root, build with the .NET 8 SDK:
 
@@ -44,3 +44,7 @@ dotnet publish print-connector -c Release -r win-x64 --self-contained true -o pu
 For a local installer, put the published files into an `app` folder and include `print-connector/Install.cmd` beside that folder in a ZIP, then stage it using the command above. The test build is unsigned. The pairing step requires no custom key or signing certificate.
 
 All three top ticket cards center their content horizontally and vertically within their individual print areas. Text that exceeds a card shrinks to its configured minimum; if it still cannot fit, printing stops with a warning. Print the alignment test at 100% / Actual size on legal landscape paper, with browser headers and footers disabled. Use the existing horizontal and vertical shift controls to align the complete sheet with your printer.
+
+## Refresh the repository installer
+
+When a connector source or dependency changes, use the successful **windows-connector** job for the revised commit. Download the **windows-register-connector** artifact, extract its inner `Flower-Shop-POS-Print-Connector.zip`, and replace the file of that name in `app/downloads/`. Include the ZIP update in the deployment PR. Use the inner installer exactly as produced by the Windows job so the root of the ZIP contains `Install.cmd` and `app/`. Release builds can supply the Windows-tested installer explicitly via `--print-connector`.

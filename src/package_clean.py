@@ -99,6 +99,11 @@ def release_paths(root):
 def build(root, output, print_connector=None, *, revision=None):
     root, output = Path(root).resolve(), Path(output).absolute()
     paths = release_paths(root)
+    bundled_connector = root / "app" / "downloads" / FILENAME
+    if print_connector is None and bundled_connector.is_file():
+        if bundled_connector.resolve() != bundled_connector:
+            raise ValueError("Bundled connector must be a regular file in the checkout.")
+        print_connector = bundled_connector
     if print_connector is not None:
         validate(print_connector)
     if revision is not None:

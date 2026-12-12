@@ -31,6 +31,27 @@ class RetailRegisterTest(unittest.TestCase):
                 'expected_total':total,'expected_payment_total':'0' if method=='house_account' else total,
                 'request_key':uuid4().hex,'card_confirmed':method=='credit_card',**changes}
 
+    def test_selected_clover_gateway_requires_a_terminal_and_honors_switch_away(self):
+        from unittest.mock import patch
+        self.setup_register()
+        self.post(self.owner, '/api/settings', {'payment_settings_provider':'clover'})
+        body = self.payload(method='credit_card')
+        clover = self.main.clover_cloud
+        with patch.object(clover, 'terminal', return_value=None):
+            context = self.get(self.owner, '/api/register/context')
+            self.assertTrue(context['clover_required'])
+            self.assertFalse(context['clover_terminal'])
+            self.post(self.owner, '/api/register/checkout', body, 409)
+        config = clover.Terminal('sandbox','shop','serial','/test-token','','')
+        with patch.object(clover, 'terminal', return_value=config), patch.object(clover, 'exchange') as exchange:
+            self.assertTrue(self.get(self.owner, '/api/register/context')['clover_terminal'])
+            self.post(self.owner, '/api/settings', {'payment_settings_provider':'external'})
+            self.assertFalse(self.get(self.owner, '/api/register/context')['clover_terminal'])
+            response = self.owner.post('/api/register/clover/sale',json=body,
+                                       headers={'origin':str(self.owner.base_url).rstrip('/')})
+            self.assertEqual(response.status_code,409)
+            exchange.assert_not_called()
+
     def test_clover_approval_recovery_and_inventory(self):
         from unittest.mock import patch
         clover = self.main.clover_cloud
