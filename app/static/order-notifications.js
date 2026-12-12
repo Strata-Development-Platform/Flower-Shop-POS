@@ -123,13 +123,16 @@ const orderNotifications=(()=>{
   const audible=()=>prefs.alert_enabled!==false && sound()!=="silent" && fsnVolumePercent(prefs.alert_volume)>0;
   const webCount=()=>webKeys.filter(k=>!acknowledged.has(k)).length;
   const pending=()=>fsnKeys.length>0 || webCount()>0;
+  function message(selector,value){
+    const label=el(selector);
+    if(label && label.textContent!==value)label.textContent=value;
+  }
   function paint(){
     const group=el("#order-alert"), web=el("#web-order-alert"), fsn=el("#fsn-order-alert");
     if(group)group.hidden=!pending();
     if(web)web.hidden=!webCount();
     if(fsn)fsn.hidden=!fsnKeys.length;
-    const label=el("#web-order-message");
-    if(label)label.textContent=webCount()+" storefront order"+(webCount()===1?" needs":"s need")+" attention";
+    message("#web-order-message",webCount()+" storefront order"+(webCount()===1?" needs":"s need")+" attention");
     updateFsnSoundButtons();
   }
   function notify(fresh=false){
@@ -157,9 +160,8 @@ const orderNotifications=(()=>{
   function fsn(data){
     const keys=data.alerts.map(r=>JSON.stringify([data.environment,r.order_id,r.revision]));
     const fresh=keys.some(k=>!fsnKeys.includes(k));fsnKeys=keys;
-    const label=el("#fsn-order-alert-message");
-    if(label)label.textContent=(data.environment==="development"?"Test inbox · ":"")+
-      (keys.length===100?"100+":keys.length)+" FSN order"+(keys.length===1?" is":"s are")+" waiting for approval";
+    message("#fsn-order-alert-message",(data.environment==="development"?"Test inbox · ":"")+
+      (keys.length===100?"100+":keys.length)+" FSN order"+(keys.length===1?" is":"s are")+" waiting for approval");
     update(data,fresh);
   }
   function web(data){
