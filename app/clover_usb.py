@@ -17,6 +17,14 @@ def enqueue(db, sale, terminal, raid, device_hash):
                (sale["external_id"],terminal,raid,device_hash,int(time.time())))
 
 
+def unresolved(db, terminal):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='clover_usb_jobs'").fetchone():
+        return False
+    return db.execute("""SELECT 1 FROM clover_usb_jobs j JOIN clover_sales s USING(external_id)
+                         WHERE j.terminal=? AND s.state IN ('pending','approved') LIMIT 1""",
+                      (terminal,)).fetchone() is not None
+
+
 def reject(db, sale, state):
     db.execute("UPDATE clover_sales SET state=?,draft='{}' WHERE external_id=? AND state='pending'",
                (state,sale["external_id"]))

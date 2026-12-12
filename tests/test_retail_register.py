@@ -93,15 +93,23 @@ class RetailRegisterTest(unittest.TestCase):
         with patch.object(self.main.clover_cloud,'terminal',return_value=config):
             waiting = self.owner.post(path,json=body,headers=origin)
             self.assertEqual(waiting.status_code,202,waiting.text)
+            remove_path = root+'/setup/'+profile
+            self.post(self.owner,remove_path,{'action':'remove'},409)
             poll = agent.post(root+'/device/poll',json={'printers':[],'clover_usb':True},headers=auth)
             self.assertEqual(poll.status_code,200,poll.text)
             job = poll.json()['clover']
             self.assertEqual((job['action'],job['serial']),('sale','serial'))
             result = dict(type='clover_usb',id=job['id'],state='approved',payment='ABCD123456789',amount=job['amount'])
             self.assertEqual(agent.post(root+'/device/result',json=result,headers=auth).status_code,200)
+            self.post(self.owner,remove_path,{'action':'remove'},409)
             sale = self.owner.post(path,json=body,headers=origin)
             self.assertEqual(sale.status_code,200,sale.text)
             self.assertEqual(self.owner.post(path,json=body,headers=origin).json(),sale.json())
+            self.post(self.owner,remove_path,{'action':'remove'})
+            profiles = self.get(self.owner,'/api/settings/terminal-printers')
+            self.assertNotIn(profile,[row['terminal_id'] for row in profiles])
+            self.assertEqual(agent.post(root+'/device/poll',json={'printers':[]},headers=auth).status_code,401)
+            self.assertEqual(self.get(self.owner,root+'/status')['mode'],'standard')
 
     def test_counted_stock_deducts_once_and_rejects_overselling(self):
         self.setup_register()
