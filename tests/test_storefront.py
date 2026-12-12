@@ -413,7 +413,9 @@ class StorefrontTest(unittest.TestCase):
         headers = {"Origin": "https://pos.example.test"}
         item = {"product": "garden-vase", "size": -1, "variant": "", "quantity": 1, "unit_cents": 5525}
         pickup = {"fulfillment": "pickup", "location_id": 1, "items": [item]}
-        delivery = {**pickup, "fulfillment": "delivery", "address": "3 Flower Lane, Sample VA 23181"}
+        delivery = {**pickup, "fulfillment": "delivery", "address": "3 Flower Lane\nUnit 4\nSample, VA 23181",
+                    "recipient_fields": {"street": "3 Flower Lane", "unit": "Unit 4", "city": "Sample",
+                                         "state": "VA", "postal": "23181"}}
         with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}):
             self.api("PUT", body={"revision": 0, "draft": {
                 "shop": {"name": "Shop", "phone": "8045550101", "website_url": "https://shop.example.test"},
@@ -442,7 +444,17 @@ class StorefrontTest(unittest.TestCase):
                     quote = self.guest.post("/checkout/payment/quote", json=order, headers=headers)
                 self.assertEqual(quote.status_code, 200, quote.text)
                 self.assertEqual({key: quote.json()[key] for key in totals}, totals)
-                routes.assert_called_once()
+                routes.assert_called_once_with(self.main.google_api_key("routes"), "1 Shop St, Sample, VA 23181",
+                                               "3 Flower Lane, Sample, VA 23181")
+            with patch.object(self.main.delivery_routing, "driving_distances", return_value=(99000, 99000)):
+                outside = self.guest.post("/checkout/estimate", json=delivery, headers=headers)
+                self.assertEqual(outside.status_code, 400)
+                self.assertIn("outside the online delivery area", outside.text)
+            with patch.object(self.main.delivery_routing, "driving_distances", side_effect=self.main.delivery_routing.RouteError()):
+                failed = self.guest.post("/checkout/estimate", json=delivery, headers=headers)
+                self.assertEqual(failed.status_code, 400)
+                self.assertIn("call the shop", failed.text)
+                self.assertNotIn("order request", failed.text)
             self.assertEqual(self.guest.post("/checkout/estimate", json=delivery).status_code, 403)
             with closing(self.main.get_db()) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM storefront_payment_sessions").fetchone()[0], 1)
@@ -975,7 +987,20 @@ class StorefrontTest(unittest.TestCase):
             self.assertEqual(login.headers["location"], "/pos?register-ticket=1")
             self.assertEqual(self.admin.get("/login?next=%2F%2Fevil.example.test").headers["location"], "/pos")
 
-    def test_customer_cart_request_uses_published_prices_and_creates_a_single_pos_draft(self):
+    def seed_legacy_request(self, payload):
+        from app import inventory_reservations, storefront_orders
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            published = json.loads(db.execute("SELECT published FROM storefront WHERE id=1").fetchone()[0])
+            items = storefront_orders.catalog_lines(storefront_orders.requested_items(payload), published)
+            details = dict(storefront_orders.contacts(payload), items=items, location_id=payload["location_id"],
+                           subtotal_cents=sum(i["unit_cents"] * i["quantity"] for i in items))
+            key = payload["request_key"]
+            inventory_reservations.reserve(db, "web:" + key, {i["sku"]: i["quantity"] for i in items})
+            db.execute("""INSERT INTO storefront_requests(request_key,digest,client_hash,created_at,details)
+                       VALUES(?,'legacy','legacy',?,?)""", (key, self.main.now_iso(), json.dumps(details)))
+
+    def test_checkout_requires_payment_and_legacy_request_can_still_be_reviewed(self):
         self.insert_products()
         with closing(self.main.get_rw()) as db, db:
             db.execute("UPDATE catalog SET stock_quantity=2 WHERE sku='VASE'")
@@ -995,7 +1020,12 @@ class StorefrontTest(unittest.TestCase):
             self.assertIn("Add to cart", product.text)
             checkout = self.guest.get("/checkout/")
             self.assertEqual(checkout.headers["X-Robots-Tag"], "noindex, nofollow")
-            self.assertIn("Send order request", checkout.text)
+            self.assertNotIn("Send order request", checkout.text)
+            self.assertNotIn("unpaid", checkout.text.lower())
+            self.assertIn("disabled>Checkout</button>", checkout.text)
+            self.assertIn('href="tel:8045550101"', checkout.text)
+            for part in ("street", "unit", "city", "state", "postal"):
+                self.assertIn(f'name="recipient_{part}"', checkout.text)
             self.assertNotIn("/checkout/", self.guest.get("/sitemap.xml").text)
             tomorrow = datetime.now(ZoneInfo("America/New_York")).date() + timedelta(days=1)
             item = {"product":"garden-vase", "size":0, "variant":"Deluxe", "quantity":2, "unit_cents":6500}
@@ -1005,25 +1035,24 @@ class StorefrontTest(unittest.TestCase):
                        "recipient_phone":"8045550183","address":"3 Flower Lane, Sample VA 23181",
                        "instructions":"Leave at reception", "message":"A note for you"}
             hidden = {**payload, "location_id": self.fixture.branch}
-            for endpoint in ("/checkout/", "/checkout/estimate"):
-                result = self.guest.post(endpoint, json=hidden, headers={"Origin":"https://pos.example.test"})
-                self.assertIn("Choose the store", result.text)
+            result = self.guest.post("/checkout/estimate", json=hidden, headers={"Origin":"https://pos.example.test"})
+            self.assertIn("Choose the store", result.text)
             from app import storefront_payments
             with patch.object(storefront_payments, "enabled", return_value=True):
                 rejected_quote = self.guest.post("/checkout/payment/quote", json=hidden,
                                                  headers={"Origin":"https://pos.example.test"})
                 self.assertIn("Choose the store", rejected_quote.text)
             for invalid in ({**item,"unit_cents":1}, {**item,"variant":"Another size"}, {**item,"product":"private"}):
-                rejected = self.guest.post("/checkout/", json={**payload,"items":[invalid]})
-                self.assertEqual(rejected.status_code, 409, rejected.text)
-            rejected = self.guest.post("/checkout/", json=payload, headers={"Origin":"https://outside.example.test"})
-            self.assertEqual(rejected.status_code, 403)
-            received = self.guest.post("/checkout/", json=payload)
-            self.assertEqual(received.status_code, 200, received.text)
-            self.assertEqual(received.json(), {"reference":"AAAAAAAAAAAA"})
-            self.assertEqual(self.guest.post("/checkout/", json=payload).json(), received.json())
-            self.assertEqual(self.guest.post("/checkout/", json={**payload, "request_key":"b" * 32}).status_code, 409)
-            self.assertEqual(self.guest.post("/checkout/", json={**payload,"name":"Other buyer"}).status_code, 409)
+                rejected = self.guest.post("/checkout/estimate", json={**payload,"items":[invalid]},
+                                           headers={"Origin":"https://pos.example.test"})
+                self.assertEqual(rejected.status_code, 400, rejected.text)
+            blocked = self.guest.post("/checkout/", json=payload)
+            self.assertEqual(blocked.status_code, 410)
+            self.assertIn("require payment", blocked.text)
+            self.assertEqual(self.api("GET", "/requests").json()["rows"], [])
+            with closing(self.main.get_db()) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM inventory_reservations").fetchone()[0], 0)
+            self.seed_legacy_request(payload)
             self.api("GET", "/requests", client=self.guest, status=403)
             rows = self.api("GET", "/requests").json()["rows"]
             self.assertEqual(len(rows), 1)
@@ -1036,9 +1065,6 @@ class StorefrontTest(unittest.TestCase):
                 "id": 1, "name": primary["name"], "code": primary["code"], "storefront_selectable": False,
             })
             self.assertEqual(self.guest.get("/checkout/payment/context").json()["locations"], [])
-            unavailable = self.guest.post("/checkout/", json={**payload, "request_key": "b" * 32})
-            self.assertIn("No store is currently accepting website orders", unavailable.text)
-            self.assertEqual(self.guest.post("/checkout/", json=payload).json(), received.json())
             endpoint = "/requests/" + payload["request_key"]
             order = self.api("POST", endpoint, {"action":"draft"}).json()
             order_id = order["order_id"]
@@ -1079,12 +1105,11 @@ class StorefrontTest(unittest.TestCase):
             payload={"request_key":"c"*32,"location_id":1,"items":[{"product":"garden-vase","size":-1,"variant":"","quantity":1,"unit_cents":5525}],
                      "name":"Buyer","email":"buyer@example.test","phone":"8045550101","billing_address":"1 Main St, Town VA 23181",
                      "fulfillment":"pickup","date":tomorrow,"time":"10:00"}
-            self.assertEqual(self.guest.post("/checkout/", json=payload).status_code,200)
-            self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,409)
+            self.seed_legacy_request(payload)
             rejected=self.admin.post("/api/web-orders/request/"+payload["request_key"],
                                      json={"action":"reject","reason":"Unavailable"})
             self.assertEqual(rejected.status_code,200,rejected.text)
-            self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,200)
+            self.seed_legacy_request({**payload, "request_key": "d" * 32})
             accepted=self.admin.post("/api/web-orders/request/"+"d"*32,json={"action":"accept"})
             self.assertEqual(accepted.status_code,200,accepted.text)
             with closing(self.main.get_db()) as db:
@@ -1106,7 +1131,6 @@ class StorefrontTest(unittest.TestCase):
             payload={"request_key":"c"*32,"location_id":1,"items":[{"product":"garden-vase","size":-1,"variant":"","quantity":1,"unit_cents":5525}],
                      "name":"Buyer","email":"buyer@example.test","phone":"8045550101","billing_address":"1 Main St, Town VA 23181",
                      "fulfillment":"pickup","date":tomorrow,"time":"10:00"}
-            self.assertEqual(self.guest.post("/checkout/", json=payload).status_code,200)
-            self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,409)
+            self.seed_legacy_request(payload)
             self.api("POST", "/requests/"+payload["request_key"], {"action":"close"})
-            self.assertEqual(self.guest.post("/checkout/", json={**payload,"request_key":"d"*32}).status_code,200)
+            self.seed_legacy_request({**payload, "request_key": "d" * 32})

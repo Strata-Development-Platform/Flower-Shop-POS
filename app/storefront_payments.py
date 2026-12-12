@@ -152,7 +152,7 @@ def price_checkout(pos, db, body, settings, location):
         if pos.delivery_routing.enabled(settings):
             route = pos.delivery_routing.checkout_quote(body, settings, pos.SECRET, location=location)
             if not route or route["requires_override"] or route["charge"] is None:
-                raise ValueError("Send an order request so the shop can confirm the delivery fee.")
+                raise ValueError("Please call the shop to confirm delivery to this address.")
             body["delivery_charge"] = route["charge"]
             if route.get("price_zip"):
                 body["paid_delivery_zip"] = route["price_zip"]
@@ -232,21 +232,21 @@ def limit_checkout_lookup(pos, scope, client_hash, now, *, per_client=6, per_buc
         reserve_submit(db, scope + ":global:" + str(int(client_hash[:2], 16) % 8), now, limit=per_bucket)
 
 
-def delivery_route(pos, address, settings, location, client_hash, now):
+def delivery_route(pos, address, settings, location, client_hash, now, fields=None):
     routing = pos.delivery_routing
     if not routing.enabled(settings):
-        raise ValueError("Send an order request so the shop can confirm the delivery fee.")
+        raise ValueError("Please call the shop to confirm delivery to this address.")
     try:
         origin = routing.shop_address(settings)
-        destination = routing.address(address)
-        prices = routing.prices_for(settings, destination)
+        full, destination = routing.quote_addresses(address, fields)
+        prices = routing.prices_for(settings, full)
         limit_checkout_lookup(pos, "route", client_hash, now)
         distances = routing.driving_distances(pos.google_api_key("routes"), origin, destination)
-        if routing.estimate(prices, *distances)["requires_override"]:
-            raise ValueError
-        return routing.make_quote(pos.SECRET, prices, origin, destination, distances, location=location)
     except (routing.RouteError, ValueError, OSError):
-        raise ValueError("Delivery needs shop confirmation. Send an order request instead.") from None
+        raise ValueError("We couldn’t verify delivery. Check the recipient’s address or call the shop.") from None
+    if routing.estimate(prices, *distances)["requires_override"]:
+        raise ValueError("This address is outside the online delivery area. Choose pickup or call the shop.")
+    return routing.make_quote(pos.SECRET, prices, origin, full, distances, location=location)
 
 
 def estimate_checkout(pos, raw, client):
@@ -259,7 +259,8 @@ def estimate_checkout(pos, raw, client):
         items = published_cart(pos, db, raw)
         location = storefront_orders.checkout_location(db, raw.get("location_id"))
         settings = pos.read_settings(db, location=location)
-    token = (delivery_route(pos, address, settings, location, checkout_client(pos, client), int(time.time()))
+    token = (delivery_route(pos, address, settings, location, checkout_client(pos, client), int(time.time()),
+                            raw.get("recipient_fields"))
              if address and pos.delivery_routing.enabled(settings) else None)
     body = {**fulfillment_body(address, token), "items": items, "channel_suffix": "Web"}
     with closing(pos.get_db()) as db:
@@ -296,7 +297,8 @@ def create_quote(pos,raw,client):
                 pass
         if route_token is None and pos.delivery_routing.enabled(settings):
             try:
-                route_token = delivery_route(pos, details["address"], settings, location, client_hash, now)
+                route_token = delivery_route(pos, details["address"], settings, location, client_hash, now,
+                                             raw.get("recipient_fields"))
             except SubmitRateLimited:
                 return fail("Too many delivery estimates. Please contact the shop.", 429)
     with closing(pos.get_rw()) as db,db:

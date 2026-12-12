@@ -20,9 +20,9 @@ The POS catalog supplies product names, base prices, SKUs and categories. Publis
 
 ## Receive website orders
 
-Customers can add products and sizes to their cart and submit contact, pickup or delivery details, and a card message. POS verifies the product prices against the current publication and gives the customer a request number.
+Customers choose a store and pickup or delivery. The cart estimates delivery from the recipient’s address using that store’s delivery rules and shows tax and any card fee. Address suggestions require Google Places. Customers can also type the street, optional unit, city, state and ZIP. **Checkout** opens payment review. For questions, customers can call the published shop phone number.
 
-Administrators review requests in **Settings → Website → Website orders**. Choose a selling location in POS and create a POS draft to work the order. Confirm the date, delivery fee, tax, and payment with the customer before completing the order. The storefront collects order requests. Payment is arranged by the shop. A product may link to an existing external ordering page.
+Staff accept or decline paid orders under **Web Orders**. See [Web Orders](web-orders.md) for payment setup and the review process.
 
 ## Hosting and design assignment
 

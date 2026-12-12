@@ -1,13 +1,10 @@
 """Capture storefront requests for staff review before they become shop orders."""
 from contextlib import closing
-from datetime import date, datetime, timedelta
-import hashlib
 import os
 import json
 from pathlib import Path
 import re
 import sqlite3
-from zoneinfo import ZoneInfo
 
 from fastapi import Request
 from fastapi.responses import JSONResponse, Response
@@ -47,10 +44,6 @@ def migrate(db):
 
 
 class CheckoutConflict(ValueError):
-    pass
-
-
-class Busy(ValueError):
     pass
 
 
@@ -169,52 +162,6 @@ def checkout_location(db, location, *, include_hidden=False):
     if str(location) not in {str(r["id"]) for r in choices}:
         raise ValueError("Choose the store for this order.")
     return int(location)
-
-
-def submit(pos, body, client):
-    key = body.get("request_key")
-    if not isinstance(key, str) or not KEY.fullmatch(key):
-        raise ValueError("Refresh checkout before sending this request.")
-    details = contacts(body)
-    if body.get("location_id"):
-        if not re.fullmatch("[1-9][0-9]{0,8}",str(body["location_id"])):
-            raise ValueError("Choose a shop location.")
-        details["location_id"]=int(body["location_id"])
-    items = requested_items(body)
-    digest = hashlib.sha256(json.dumps([details, items], sort_keys=True).encode()).hexdigest()
-    with closing(pos.get_rw()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
-        previous = db.execute("SELECT digest FROM storefront_requests WHERE request_key=?", (key,)).fetchone()
-        if previous:
-            if previous["digest"] != digest:
-                raise CheckoutConflict("This request was already sent. Start a new cart to change an order.")
-            return {"reference": key[:12].upper()}
-        row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
-        if not row or not row["published"] or not pos.storefront.live_enabled(db):
-            return fail("This website is currently closed for requests.", 404)
-        details["location_id"] = checkout_location(db, details.get("location_id"))
-        zone = ZoneInfo(staff.location_time_zone(db, details["location_id"]))
-        today = datetime.now(zone).date()
-        when = date.fromisoformat(details["date"])
-        if not today <= when <= today + timedelta(days=365):
-            raise ValueError("Choose a date within the next year.")
-        client_hash = hashlib.sha256(pos.SECRET + str(client or "unknown").encode()).hexdigest()
-        if db.execute("""SELECT count(*) FROM storefront_requests
-            WHERE client_hash=? AND datetime(created_at)>datetime('now','-15 minutes')""", (client_hash,)).fetchone()[0] >= 12:
-            raise Busy("Please wait before sending another order request.")
-        details["items"] = catalog_lines(items, json.loads(row["published"]))
-        validate_stock(db, details["items"])
-        requested = {}
-        for line in details["items"]:
-            requested[line["sku"]] = requested.get(line["sku"], 0) + line["quantity"]
-        try:
-            inventory_reservations.reserve(db, "web:" + key, requested)
-        except ValueError as exc:
-            raise CheckoutConflict(str(exc)) from exc
-        details["subtotal_cents"] = sum(item["unit_cents"] * item["quantity"] for item in details["items"])
-        db.execute("""INSERT INTO storefront_requests(request_key,digest,client_hash,created_at,details)
-            VALUES (?,?,?,?,?)""", (key, digest, client_hash, pos.now_iso(), json.dumps(details)))
-        return {"reference": key[:12].upper()}
 
 
 def queue(pos, status):
@@ -350,19 +297,7 @@ def install(pos, storefront):
     async def submit_website_order(request: Request):
         if not storefront.public_request(request):
             return Response(status_code=404)
-        try:
-            storefront.design_key()
-            body = await json_object(request, 20 * 1024)
-            return await run_in_threadpool(submit, pos, body, request.client.host if request.client else None)
-        except CheckoutConflict as exc:
-            return fail(exc, 409)
-        except Busy as exc:
-            return fail(exc, 429)
-        except ValueError as exc:
-            return fail(exc)
-        except sqlite3.Error:
-            pos.LOGGER.exception("Website order request failed")
-            return fail("The request could not be saved. Please retry.", 503)
+        return fail("Online orders require payment. Refresh checkout to review and pay.", 410)
 
     @pos.app.get(base)
     async def website_requests(status: str = "new"):
