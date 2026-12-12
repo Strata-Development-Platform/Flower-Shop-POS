@@ -16,6 +16,8 @@ From the server itself, open `http://127.0.0.1:8000/setup/network`. Use the temp
 - [Installation, deployment, backup, and recovery](docs/clean-install.md)
 - [Feature and workflow guide](docs/features.md)
 - [Practice scenarios and sample records](docs/sample-data.md)
+- [Clover Mini USB installation, pairing, register assignment and sandbox test](docs/clover-register.md#connect-a-clover-mini-by-usb)
+- [Windows register installer for printing and Clover USB](app/downloads/Flower-Shop-POS-Print-Connector.zip)
 - [Windows printing and supported paper formats](docs/terminal-printing.md)
 - [Agent migration tools and Floranext specifications](migration-tools/README.md)
 

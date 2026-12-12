@@ -8,15 +8,70 @@ For an on-premises POS server, local HTTPS uses the same register workflow with 
 
 For a fixed Windows checkout, connect the Clover Mini by USB to the cashier's PC. The paired Flower Shop POS Windows connector retrieves payment requests over HTTPS and checks the Mini's merchant ID and serial before sending the sale. The same cashier workflow works with a hosted or on-site POS server.
 
-## Windows USB setup
+## Connect a Clover Mini by USB
 
-1. Install .NET Framework 4.8.1 and Clover's Windows USB drivers for the PC. Connect the Mini with its supported USB data cable and start **USB Pay Display** on the device. [Clover Windows SDK and drivers](https://github.com/clover/remote-pay-windows/releases)
-2. Download this build's Windows connector from POS Settings → Printing, extract the ZIP and run **Install.cmd**. Pair the computer from the browser that will run the register. An existing pairing survives the connector upgrade. Copy the displayed **Connector ID** for the hosting operator.
-3. In the Windows connector, enter your Clover remote application ID and select **Identify USB Mini**. With USB Pay Display open, the connector displays the attached Mini’s serial number and merchant ID without starting a payment. Confirm they match the intended shop and device. Configure the register, merchant ID, database and environment as shown below. Add `"usb":{"YOUR_SERIAL":{"connector_id":"YOUR-PAIRED-CONNECTOR-UUID","remote_app_id":"YOUR-CLOVER-REMOTE-APP-ID"}}`. USB uses the Clover remote app ID. A USB-only installation can omit the OAuth token file. Use a Clover development Mini and test merchant with the sandbox installation.
-4. In the touch register choose **Credit card · Clover terminal**, then **Complete sale**. The customer presents their card on the Mini. Leave the receipt screen open while the connector returns the outcome.
-5. If the cable is disconnected during payment, reconnect the same Mini and choose **Retry same sale**. The connector looks up the existing payment reference. Keep the original pairing while a payment is unresolved. A signature or duplicate challenge is rejected for cashier review. Reconcile unresolved outcomes before collecting payment again.
+### 1. Prepare the register and the Mini
 
-## Operator setup
+Use a supported Windows x64 register with access to the shop’s HTTPS POS address. For a sandbox test, use a Clover development Mini, test merchant, test card and separate practice POS database. Obtain the Clover **remote application ID** for your semi-integrated app from your hosting operator. The merchant ID, Mini serial number, remote application ID and POS connector ID serve different purposes.
+
+Power the Mini and connect its POS-facing USB device port to the Windows PC with the Clover-supported **data** cable for its generation. On a Mini 3 hub, use the USB Type B device port for this connection. Keep the Mini connected to its merchant network. Install Clover’s Windows USB driver and .NET Framework 4.8.1 on the register. Install the Edge WebView2 Runtime and any Windows printer drivers needed for direct printing. On the Mini, install and open **USB Pay Display** for the correct merchant and environment. Close other Pay Display apps while using USB. [Clover compatibility matrix](https://docs.clover.com/dev/docs/pay-display-apps-support-matrix-by-devices-and-regions) · [Device ports](https://docs.clover.com/dev/docs/clover-devices-tech-specs) · [Windows driver releases](https://github.com/clover/remote-pay-windows/releases)
+
+### 2. Install and pair the Windows connector
+
+1. On the register PC, use the browser profile staff will use for sales. Sign in to the POS as an administrator, open **Settings → Printing**, and choose **Download Windows connector**. For an offline transfer, copy `app/downloads/Flower-Shop-POS-Print-Connector.zip` from the same deployment to the PC. The one ZIP contains both the print connector and its Clover USB worker.
+2. Extract the whole ZIP. If upgrading, wait for any active print or card request to finish, then exit the connector from its tray icon. Run **Install.cmd** as the Windows user who operates the register. Keep the installed `CloverUsb` folder beside the main application. Enable **Start when I sign in to Windows** if the connector should start automatically.
+3. Under **Settings → Printing**, add or select this terminal’s profile and click **Pair this computer**. Enter the HTTPS POS address and pairing code in the Windows connector and click **Pair computer** within ten minutes. If upgrading an already paired register, retain the existing pairing.
+4. Confirm the POS shows the connector online. Copy the **Connector ID** displayed in the POS. If this register prints directly, assign the Windows printers, save and run **Print test**. [Printer setup](terminal-printing.md)
+5. In the connector window, enter the Clover **remote application ID** and click **Identify USB Mini**. Record the reported **Mini serial** and **merchant ID**. Confirm the merchant is the intended shop. Identification does not take a payment.
+
+### 3. Assign the Mini on the POS server
+
+The hosting operator needs the connector ID, Mini serial, merchant ID, remote application ID, the POS location and register numbers, and the absolute path to the active POS database. While signed in at the register, open `/api/register/context` on the shop’s POS origin to read the numeric `location` and `register` fields. On the server, use the same database path as the POS service’s `POS_DB`.
+
+Save the following as a service-readable configuration file outside the checkout, for example `/etc/flowershop/clover-usb.json`. Replace every example value. The key `"1/3"` means POS location 1, register 3. Use the same Mini serial in both places. A USB-only configuration requires no OAuth token file.
+
+```json
+{
+  "environment": "sandbox",
+  "merchant_id": "YOUR_MERCHANT_ID",
+  "database": "/srv/flowershop-practice/data/pos.sqlite",
+  "registers": {"1/3": "YOUR_MINI_SERIAL"},
+  "usb": {
+    "YOUR_MINI_SERIAL": {
+      "connector_id": "YOUR_POS_CONNECTOR_UUID",
+      "remote_app_id": "YOUR_CLOVER_REMOTE_APP_ID"
+    }
+  }
+}
+```
+
+Set `POS_CLOVER_CONFIG=/etc/flowershop/clover-usb.json` in the **POS server process environment** and restart that service. For a systemd service, put the following in its service override, reload systemd, and restart the shop’s POS unit. For a container, mount the configuration at the specified path, set the variable in the container configuration, and recreate the POS container.
+
+```ini
+[Service]
+Environment="POS_CLOVER_CONFIG=/etc/flowershop/clover-usb.json"
+```
+
+In the POS, select **Settings → Payment processing → Clover terminal**. Reopen the touch register in the paired browser, select the assigned location and register, and confirm **Credit card · Clover terminal** is available. The selector applies to touch-register card sales across the shop, so assign every register that needs to take cards before enabling it. Storefront payments use their online checkout configuration.
+
+### 4. Verify a sandbox sale and recovery
+
+1. Ring up a known amount and check the tax and any card fee. Choose **Credit card · Clover terminal** and **Complete sale**. Confirm the same total appears on the assigned Mini.
+2. Present the sandbox test card and wait for the POS receipt. Match the amount and Clover payment ID to one POS payment and one order. Repeat with a cancellation and a declined test payment and confirm neither produces a paid receipt.
+3. During a separate sandbox transaction, disconnect and reconnect the cable after submitting the payment. Keep the original browser pairing, cashier, register and Mini. Choose **Retry same sale** and reconcile the original reference against Clover before starting another sale. Confirm there is a single charge and receipt.
+4. For live use, configure the production merchant, production Mini, approved remote application ID and production POS database on the production service. Repeat identification and confirm the register assignment there. Keep sandbox sales in their practice database.
+
+### If the connection fails
+
+| Symptom | What to check |
+| --- | --- |
+| The download is missing | Verify the deployed `app/downloads/Flower-Shop-POS-Print-Connector.zip` is readable by the POS service. Check any `POS_PRINT_CONNECTOR_INSTALLER` override. |
+| Identify USB Mini times out | Check power, USB data cable and device port, installed Clover driver, remote application ID, and the open USB Pay Display app. Close other software using the Mini and retry. |
+| The Clover card option is unavailable | Confirm the selected processor, service environment, database path, location/register key and serial. Restart the service after configuration changes and reopen the register. |
+| The register asks for a paired browser or the wrong Mini is reported | Use the same browser profile that was paired. Compare its connector ID, the identified merchant and serial with the USB assignment. |
+| A sale stays pending after a disconnect | Reconnect the original equipment and use **Retry same sale**. If the outcome remains unknown, give the operator the checkout reference and reconcile against the merchant dashboard before collecting payment again. |
+
+## Operator setup for cloud or local HTTPS
 
 1. Create a Clover semi-integrated app, obtain the required remote application ID and permissions, and authorize it for the shop. Supply the merchant's OAuth access token through a service-readable secret file. Provision a token refresh process that replaces that file atomically. Keep separate credentials for each environment.
 2. Start Cloud Pay Display on the merchant terminal. For local HTTPS use REST Pay Display, enable HTTPS, and install the environment-specific Clover CA in PEM format on the POS server.
