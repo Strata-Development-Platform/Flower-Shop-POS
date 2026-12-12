@@ -16,7 +16,8 @@ __pycache__/
 **/smtp-password
 **/google-keys/
 **/.fsn-*-token
-app/downloads/
+app/downloads/*
+!app/downloads/Flower-Shop-POS-Print-Connector.zip
 data/
 galleries/
 publish/

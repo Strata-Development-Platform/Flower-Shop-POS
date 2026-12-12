@@ -31,7 +31,7 @@ ALERT_SOUNDS = {"counter-bell": "Counter bell · bright ring", "double-bell": "C
                 "attention-order": "Voice · Attention, a new order is waiting",
                 "chime": "Classic chime", "bell": "Classic bell tones", "urgent": "Urgent",
                 "shop-bell": "Busy shop bell (long)", "shop-alarm": "Busy shop alarm (long)", "silent": "Silent"}
-DEFAULT_ALERT_SOUND = "urgent"
+DEFAULT_ALERT_SOUND = "order-received"
 ALERT_VOLUME_SETTING = "fsn_alert_volume"
 ALERT_VOLUMES = {"standard": "Standard", "loud": "Loud", "maximum": "Maximum (busy shop)"}
 DEFAULT_ALERT_VOLUME = "loud"

@@ -93,8 +93,52 @@ internal sealed class UsbListener : DefaultCloverConnectorListener
         return listener.result == "pending" ? 0 : 1;
     }
 
+    private sealed class IdentityListener : DefaultCloverConnectorListener
+    {
+        internal readonly ManualResetEventSlim Ready = new ManualResetEventSlim();
+        internal string Identity;
+        // Identification owns no transaction. End the probe if the Mini reports an active payment.
+        public override void OnConfirmPaymentRequest(ConfirmPaymentRequest request) { Ready.Set(); }
+
+        internal IdentityListener(ICloverConnector connector) : base(connector) { }
+
+        public override void OnDeviceReady(MerchantInfo info)
+        {
+            var serialNumber = info?.Device?.Serial;
+            var merchantId = info?.merchantID;
+            if (string.IsNullOrWhiteSpace(serialNumber) || string.IsNullOrWhiteSpace(merchantId)) return;
+            Identity = "Mini serial: " + serialNumber + "   Merchant ID: " + merchantId;
+            Ready.Set();
+        }
+    }
+
+    private static int Identify(string remoteAppId)
+    {
+        var output = Console.Out;
+        Console.SetOut(TextWriter.Null);
+        Console.SetError(TextWriter.Null);
+        int code = 1;
+        try
+        {
+            var connector = CloverConnectorFactory.CreateUsbConnector(remoteAppId, "Flower Shop POS", "USB setup");
+            var listener = new IdentityListener(connector);
+            connector.AddCloverConnectorListener(listener);
+            connector.InitializeConnection();
+            if (listener.Ready.Wait(TimeSpan.FromSeconds(18)) && listener.Identity != null)
+            {
+                output.WriteLine(listener.Identity);
+                output.Flush();
+                code = 0;
+            }
+        }
+        catch (Exception) { }
+        Environment.Exit(code);
+        return code;
+    }
+
     private static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--identify" && !string.IsNullOrWhiteSpace(args[1])) return Identify(args[1]);
         if (args.Length == 1 && args[0] == "--self-test") return CheckPaymentCallback();
         if (args.Length != 7 || (args[0] != "lookup" && args[0] != "sale") ||
             !Regex.IsMatch(args[1], "^[a-f0-9]{32}$") || !long.TryParse(args[2], out var amount) || amount <= 0)

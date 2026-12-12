@@ -1,27 +1,30 @@
 const test=require("node:test"),assert=require("node:assert/strict"),vm=require("node:vm"),fs=require("node:fs");
-test("acknowledge silences the current web alert and a new order alerts again",async()=>{
-  let rows=[{source:"card",key:"first",status:"pending"}],sounds=0,clock=15000;
-  const message={},banner={hidden:true,querySelector:()=>message},ack={},sound={};
-  const context={state:{tab:"today"},Date:{now:()=>clock},mayOpen:()=>true,
-    $:id=>({"#web-order-alert":banner,"#web-ack":ack,"#web-sound":sound})[id],
-    document:{addEventListener(){}},setInterval(){},jget:async()=>({rows}),playFsnTone(){sounds++;}};
-  vm.runInNewContext(fs.readFileSync("app/static/web-orders.js","utf8"),context);
-  context.startWebOrderAlerts();
-  await new Promise(resolve=>setImmediate(resolve));
-  assert.equal(banner.hidden,false);
-  assert.equal(sounds,1);
-  ack.onclick();
-  clock+=15000;
-  await context.pollWebOrders();
-  assert.equal(banner.hidden,true);
-  assert.equal(sounds,1);
-  rows.push({source:"request",key:"second",status:"pending"});
-  await context.pollWebOrders();
-  assert.equal(banner.hidden,false);
-  assert.equal(sounds,2);
-  rows=[];
-  await context.pollWebOrders();
-  assert.equal(banner.hidden,true);
+test("background FSN and storefront orders share sound, banner, reminders and preferences",async()=>{
+  const ids=new Map(),memory=new Map(),sounds=[],listeners={};
+  const $=id=>{if(!ids.has(id))ids.set(id,{});return ids.get(id);};
+  let clock=20000;
+  const context={Date:{now:()=>clock},$, $$:()=>[],document:{hidden:true,addEventListener:(name,fn)=>listeners[name]=fn},
+    window:{addEventListener(){}},localStorage:{getItem:k=>memory.get(k),setItem:(k,v)=>memory.set(k,v)},
+    AudioContext:class{state="running";resume(){}},setTimeout,clearTimeout};
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync("app/static/order-notifications.js","utf8"),context);
+  vm.runInContext("globalThis.alerts=orderNotifications; orderNotifications.start(1,2,()=>new Promise(()=>{}),()=>{})",context);
+  context.playFsnTone=(...args)=>sounds.push(args);
+  await context.enableFsnSound();
+  const row={source:"request",key:"one",status:"pending"};
+  context.alerts.web({rows:[row]});
+  assert.equal($("#order-alert").hidden,false);assert.equal($("#web-order-alert").hidden,false);
+  assert.equal(sounds[0][0],"order-received");
+  context.alerts.fsn({enabled:true,environment:"production",alerts:[{order_id:"2",revision:1}]});
+  assert.equal($("#fsn-order-alert").hidden,false);assert.equal(sounds.length,1);
+  $("#web-ack").onclick();assert.equal($("#web-order-alert").hidden,true);assert.equal($("#order-alert").hidden,false);
+  clock+=15000;context.alerts.fsn({environment:"production",alerts:[]});
+  assert.equal($("#order-alert").hidden,true);
+  $("#order-alert-sound").value="door-chime";$("#order-alert-sound").onchange();
+  await new Promise(r=>setImmediate(r));sounds.length=0;
+  context.alerts.web({rows:[row,{...row,key:"two"}]});assert.equal(sounds[0][0],"door-chime");
+  assert.equal(memory.get("pos.order-sound.1"),"door-chime");
+  $("#web-ack").onclick();clock+=15000;context.alerts.web({rows:[row]});assert.equal(sounds.length,1);
 });
 
 test("one-time approval shows the order and amount, clears credentials and supports cancel",async()=>{

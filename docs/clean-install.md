@@ -23,7 +23,7 @@ Download and extract `flower-shop-pos.zip` from the matching [GitHub Release](ht
 
 If your ZIP extractor drops executable permissions, run `sh ./install.sh /srv/flower-pos/practice --mode sample`.
 
-The installation destination must be new and its parent must exist. The installer creates a virtual environment, installs the pinned dependencies, initializes SQLite, and creates a private session key. For offline installation, pass `--wheelhouse /path/to/wheels` with the matching dependencies for your server. The release ZIP includes the Windows installer for **Settings → Printing**. To add it to a source-only install or supply a specific build, pass `--print-connector /path/to/Flower-Shop-POS-Print-Connector.zip`. For a repeatable restart, run the same `run-pos` command against the same volume.
+The installation destination must be new and its parent must exist. The installer creates a virtual environment, installs the pinned dependencies, initializes SQLite, and creates a private session key. For offline installation, pass `--wheelhouse /path/to/wheels` with the matching dependencies for your server. Both a Git checkout and the release ZIP include the combined Windows print and Clover USB installer for **Settings → Printing**. To add it to a source-only install or supply a specific build, pass `--print-connector /path/to/Flower-Shop-POS-Print-Connector.zip`. For a repeatable restart, run the same `run-pos` command against the same volume.
 
 In clean or sample mode, open `/setup/network`. Use `admin` and the temporary password in `data/initial-password`. Choose the network mode, sign in, and set your permanent password. The app removes the temporary password file after rotation. Use HTTP only on the intended local network during private testing.
 

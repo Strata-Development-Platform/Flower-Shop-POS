@@ -122,11 +122,12 @@ def install(pos):
             time_zone=staff.location_time_zone(db,user.location)
             now=datetime.now(ZoneInfo(time_zone))
             register=db.execute('SELECT name FROM registers WHERE id=?',(user.register,)).fetchone()
-            return JSONResponse({'staff':user.name,'location':user.location,'register':user.register,
+            return JSONResponse({'staff':user.name,'staff_id':user.id,'location':user.location,'register':user.register,
                 'register_name':register[0] if register else 'Register','shop_name':settings.get('shop_name') or 'Flower Shop POS',
                 'has_logo':settings.get('has_shop_logo',False),'today':now.date().isoformat(),'time':now.strftime('%H:%M'),
                 'time_zone':time_zone,
-                'clover_terminal': bool(clover_cloud.terminal(user.location,user.register,pos.DB)) and not pos.DEMO_MODE,
+                'clover_required': settings.get('clover_register_mode') == 'required',
+                'clover_terminal': settings.get('clover_register_mode') != 'off' and bool(clover_cloud.terminal(user.location,user.register,pos.DB)) and not pos.DEMO_MODE,
                 'clover_pending': clover_cloud.pending(db,user),
                 'payment_types':payment_types.choices(db),'delivery_default':settings.get('delivery_default','0'),
                 'delivery_routing':delivery_routing.enabled(settings),'can_discount':user.allows('approvals'),
@@ -162,7 +163,7 @@ def install(pos):
             return await run_in_threadpool(preview,pos,await json_object(request,128*1024))
         except (ValueError,ArithmeticError) as exc: return fail(str(exc))
 
-    def checkout_input(raw, *, sandbox=False):
+    def checkout_input(raw, *, sandbox=False, clover=False):
         user=staff.CURRENT.get()
         if user.location is None or user.register is None: return fail('Select a selling location and register.',409)
         try:
@@ -171,6 +172,15 @@ def install(pos):
             with closing(pos.get_db()) as db:
                 settings=pos.read_settings(db,location=user.location)
                 now=datetime.now(ZoneInfo(staff.location_time_zone(db,user.location)))
+                if raw.get('method') == 'credit_card':
+                    mode = settings.get('clover_register_mode', 'assigned')
+                    if clover and mode == 'off':
+                        existing = clover_cloud.installed(db) and db.execute(
+                            "SELECT 1 FROM clover_sales WHERE checkout_key=? AND actor=? AND location=? AND register=?",
+                            (raw['request_key'],user.id,user.location,user.register)).fetchone()
+                        if not existing: return fail('The Clover processor is no longer selected. Reopen the register.',409)
+                    if not clover and (mode == 'required' or (mode == 'assigned' and clover_cloud.terminal(user.location,user.register,pos.DB))):
+                        return fail('Use the assigned Clover terminal to complete this card sale.',409)
                 body=order_body(raw,settings,now)
                 method=payment_types.tender_code(raw.get('method'))
                 if method==payment_types.HOUSE:
@@ -198,8 +208,6 @@ def install(pos):
     async def retail_register_checkout(request: Request):
         if denied:=await pos.guard(request): return denied
         raw=await json_object(request,128*1024)
-        if raw.get('method')=='credit_card' and clover_cloud.terminal(staff.CURRENT.get().location,staff.CURRENT.get().register,pos.DB):
-            return fail('Use the assigned Clover terminal to complete this card sale.',409)
         prepared=checkout_input(raw)
         if isinstance(prepared,Response): return prepared
         body, method, pickup, taken=prepared
@@ -219,7 +227,7 @@ def install(pos):
         config=clover_cloud.terminal(user.location,user.register,pos.DB)
         if not config: return fail('This register has no Clover terminal.',409)
         raw=await json_object(request,128*1024)
-        prepared=checkout_input(raw,sandbox=True)
+        prepared=checkout_input(raw,sandbox=True,clover=True)
         if isinstance(prepared,Response): return prepared
         body,method,pickup,taken=prepared
         flags=dict(retail_checkout=True,retail_pickup=pickup,retail_taken=taken)

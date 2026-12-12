@@ -25,7 +25,7 @@ function app() {
   }
   nodes.set('#view',{set innerHTML(value){if(target)target.isConnected=false;target=makeTarget();target.markup=value;nodes.set('#fsn-inbox-body',target);}});
   for(const name of ['#fsn-inbox-check','#fsn-inbox-refresh','#fsn-inbox-sound'])nodes.set(name,{});
-  const context=vm.createContext({URLSearchParams,esc,$:s=>nodes.get(s),$$:()=>[],activeStaff:{location:1,locations:[{id:1,name:'Main'}]},
+  const context=vm.createContext({setTimeout:()=>1,clearTimeout(){},URLSearchParams,esc,$:s=>nodes.get(s),$$:()=>[],activeStaff:{location:1,locations:[{id:1,name:'Main'}]},
     state:{tab:'fsn-orders'},document:{activeElement:null},pageHeading:()=>'',bindFsnReferenceImages(){},fsnReferenceProducts:()=>'',
     toast:(...args)=>messages.push(args),show:tab=>navigation.push(tab),openOrder:async(...args)=>opened.push(args),
     jget:async url=>{gets.push(url);const copy=structuredClone(data);const id=new URLSearchParams(url.split('?')[1]).get('review_order');

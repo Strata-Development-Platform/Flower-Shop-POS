@@ -1,0 +1,56 @@
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const fs=require("node:fs");
+const http=require("node:http");
+const chrome=require("puppeteer-core");
+
+test("an inactive POS tab plays the shared sound for each inbox",async t=>{
+  const read=name=>fs.readFileSync("app/static/"+name,"utf8");
+  const markup=read("index.html").match(/<details id="order-audio-options"[\s\S]*?(?=<section id="standing-alerts")/)[0];
+  let web=[],fsn=[];
+  const server=http.createServer((req,res)=>{
+    if(req.url==="/"){
+      res.setHeader("Content-Type","text/html");
+      return res.end(markup+'<div id="nav-wire-services"><span data-wire-provider="fsn"></span></div>');
+    }
+    if(req.url==="/static/new-order-received.wav"){
+      res.setHeader("Content-Type","audio/wav");
+      return res.end(fs.readFileSync("app/static/new-order-received.wav"));
+    }
+    if(req.url.startsWith("/api/fsn/inbox"))return res.end(JSON.stringify({environment:"production",enabled:true,alerts:fsn}));
+    if(req.url.startsWith("/api/web-orders"))return setTimeout(()=>res.end(JSON.stringify({rows:web})),req.url.includes("wait=true")?1200:0);
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>{server.closeAllConnections();server.close();});
+  const browser=await chrome.launch({executablePath:process.env.POS_TEST_CHROMIUM,headless:process.env.POS_TEST_HEADLESS==="1",
+    args:["--no-sandbox"],ignoreDefaultArgs:["--disable-background-timer-throttling","--disable-renderer-backgrounding","--disable-backgrounding-occluded-windows"]});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  await page.goto("http://127.0.0.1:"+server.address().port);
+  await page.addScriptTag({content:`
+    const $=s=>document.querySelector(s), $$=s=>document.querySelectorAll(s);
+    const state={tab:"today"},activeStaff={staff_id:42,location:1};
+    const mayOpen=()=>true,jget=async url=>(await fetch(url)).json();
+    const started=[];
+    const start=AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start=function(...args){started.push({background:document.hidden,running:this.context.state});return start.apply(this,args);};
+  `});
+  for(const name of ["order-notifications.js","fsn-orders.js","web-orders.js"])await page.addScriptTag({content:read(name)});
+  await page.evaluate(()=>{startWebOrderAlerts();startFsnOrderAlerts();});
+  await page.click("summary");
+  await page.waitForFunction(()=>fsnAudio?.state==="running" && orderVoice?.duration>0);
+  // Chromium activates the second tab without emulating focus on the POS tab.
+  const other=await browser.newPage();
+  await other.bringToFront();
+  await page.waitForFunction(()=>document.hidden,{polling:100});
+  web=[{source:"request",key:"first",status:"pending"}];
+  await page.waitForFunction(()=>started.some(s=>s.background && s.running==="running"),{polling:100});
+  assert.equal(await page.$eval("#web-order-alert",el=>el.checkVisibility()),true);
+  web=[];await page.waitForFunction(()=>document.querySelector("#order-alert").hidden,{polling:100});
+  const before=await page.evaluate(()=>started.length);
+  fsn=[{order_id:"123",revision:1}];
+  await page.waitForFunction(n=>started.length>n,{polling:100},before);
+  assert.equal(await page.$eval("#fsn-order-alert",el=>el.checkVisibility()),true);
+  assert.equal(await page.evaluate(()=>document.hidden),true);
+});
