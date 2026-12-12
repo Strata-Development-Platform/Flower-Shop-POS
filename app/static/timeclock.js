@@ -571,6 +571,14 @@ async function renderTimeclockDashboard() {
         return renderTimeclockDashboard();
       }});
   $("#time-add-entry")?.addEventListener("click", () => edit());
+  for (const cell of root.querySelectorAll("[data-time-cell]")) cell.onclick = event => {
+    if (event.target.closest("button,details")) return;
+    const edits = cell.querySelectorAll("[data-time-edit]");
+    if (edits.length > 1) {
+      cell.querySelectorAll("details").forEach(details => { details.open = true; });
+      edits[0].focus();
+    } else (edits[0] || cell.querySelector("[data-time-day]"))?.click();
+  };
   for (const button of root.querySelectorAll("[data-time-day]")) button.onclick = () =>
     edit(null, button.dataset.worker, button.dataset.timeDay);
   for (const button of root.querySelectorAll("[data-time-edit]")) button.onclick = () =>

@@ -161,7 +161,8 @@ def render(weeks, totals=None, *, edit=False):
                     total += (f'<button type="button" class="secondary sheet-edit" data-time-day="{e(day["date"])}" '
                               f'data-worker="{e(row["worker"])}" aria-label="{caption} for {e(row["name"])} '
                               f'on {e(day["label"])}">{caption}</button>')
-                cells += f'<td data-label="{e(day["label"])}">{total}{shifts}</td>'
+                editable_cell = ' data-time-cell' if edit else ''
+                cells += f'<td data-label="{e(day["label"])}"{editable_cell}>{total}{shifts}</td>'
             cells += f'<td class="sheet-total" data-label="Week"><strong>{hours(row["paid"])}</strong></td>'
             if totals is not None:
                 cells += period_cell(summaries.get(row["worker"], dict(pay_periods=[], missing_schedules=[])), week)

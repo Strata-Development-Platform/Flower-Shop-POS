@@ -562,8 +562,9 @@ class LocationTest(unittest.TestCase):
             actions = (("break_unpaid", 150), ("break_end", 1800), ("out", 600))
             for action, elapsed in actions:
                 clock.return_value += elapsed
-                auth = self.post(cashier, base + "verify", verification)
-                self.post(cashier, base + "punch", {"nonce": auth["nonce"], "request_key": action, "action": action})
+                client = worker_client if action == "out" else cashier
+                auth = self.post(client, base + "verify", {"self": True} if action == "out" else verification)
+                self.post(client, base + "punch", {"nonce": auth["nonce"], "request_key": action, "action": action})
             self.assertEqual(self.get(worker_client, base + "mine")["cards"][0]["unpaid_break"], 1800)
         self.assertEqual(cashier.cookies.get(self.main.COOKIE), cookie)
         self.assertEqual(self.get(cashier, "/api/staff/session"), before)
