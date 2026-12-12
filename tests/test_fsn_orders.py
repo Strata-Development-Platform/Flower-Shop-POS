@@ -75,6 +75,27 @@ class FsnOrdersTest(unittest.TestCase):
         return self.pos.post(self.owner, f"/api/fsn/inbox/{key}/decision",
                              {"environment": "production", "revision": row["revision"], "action": action, **fields}, status)
 
+    def test_phone_cancel_removes_offers_and_cancels_accepted_ticket_locally(self):
+        self.queue.update({key: incoming(key) for key in ("5401", "5402")})
+        self.discover()
+        self.decide("5402")
+        fsn_orders.tick(self.main)
+        calls = len(self.calls)
+        for row in self.inbox()["rows"]:
+            path = "/api/fsn/inbox/" + row["order_id"] + "/phone-cancel"
+            body = {"environment": "production", "revision": row["revision"], "confirmed": True}
+            self.pos.post(self.owner, path, body)
+            self.pos.post(self.owner, path, body)
+        self.assertEqual(len(self.calls), calls)
+        self.discover()
+        self.assertEqual(self.inbox()["rows"], [])
+        self.assertEqual(self.inbox()["alerts"], [])
+        with closing(self.main.get_db()) as db:
+            status = db.execute("SELECT detail_status FROM orders WHERE fsn_number='5402'").fetchone()[0]
+            self.assertEqual(status, "Cancelled")
+        history = fsn_workspace.read_history(self.main.get_db, "production", None, "540", 1)
+        self.assertEqual([row["state"] for row in history["rows"]], ["phone_cancelled"] * 2)
+
     def test_selected_acceptance_status_returns_saved_ticket_even_outside_the_inbox_limit(self):
         self.queue['5500']=incoming('5500')
         self.discover()
@@ -369,6 +390,10 @@ class FsnOrdersTest(unittest.TestCase):
         cashier, _, _ = self.pos.add_staff("fsn-cashier", [(1, "sales")])
         self.pos.get(cashier, base, 403)
         self.pos.post(cashier, base + "/settlement", data, 403)
+        cancellation = {"environment": "production", "revision": 1, "confirmed": True}
+        self.pos.post(cashier, "/api/fsn/inbox/4300/phone-cancel", cancellation, 403)
+        self.pos.post(self.owner, "/api/fsn/inbox/4300/phone-cancel", cancellation, 409)
+        self.assertEqual(self.pos.get(self.owner, base)["balances"], ledger["balances"])
         self.assertEqual(self.pos.get(cashier, "/api/fsn/inbox")["rows"][0]["state"], "accepted")
 
     def test_ticket_prints_saved_fsn_prices_delivery_tax_and_fill_value(self):
