@@ -251,7 +251,6 @@ const terminalPrint = (() => {
   function editor() {
     return `<section id="terminal-printer-settings"><h3>This computer</h3>
       <p class="sub">Pair a Windows computer once. Everyone using this POS browser shares its printer settings. Assigned document printers belong to this terminal. ESC/POS connection, cutter and drawer values use register overrides, then location settings, then shop defaults. Choose Standard printing to clear direct routing without deleting the terminal profile.</p>
-      <p><a class="btn secondary" href="${root}/installer">Download Windows connector</a></p>
       <form class="bar" data-terminal-name hidden>
         <label>Terminal <select name="terminal"></select></label>
         <label>Terminal name <input name="terminal_name" maxlength="100" required></label>
@@ -262,6 +261,7 @@ const terminalPrint = (() => {
         <div class="bar">
           <button type="button" data-terminal-pair>Pair this computer</button>
           <button type="button" class="secondary" data-terminal-disconnect>Disconnect</button>
+          <button type="button" class="danger" data-terminal-remove>Remove terminal</button>
         </div>
         <div data-terminal-instructions hidden>
           <p>Open Flower Shop POS Print Connector on this computer. Enter the POS address and paste this code within 10 minutes.</p>
@@ -396,6 +396,14 @@ const terminalPrint = (() => {
       await refresh();
       updateOptions();
       status.textContent = "Connector disconnected.";
+    });
+    panel.querySelector("[data-terminal-remove]").onclick = action(async () => {
+      const name = selector.selectedOptions[0]?.dataset.name;
+      if (!selected || !confirm(`Remove "${name}" from this POS? This revokes its connector pairing and removes its printer assignments.`)) return;
+      await jpost(path(), {action: "remove"});
+      await load();
+      updateOptions();
+      status.textContent = "Terminal removed.";
     });
     panel.querySelector("[data-terminal-refresh]").onclick = action(async () => {
       await refreshEditor();

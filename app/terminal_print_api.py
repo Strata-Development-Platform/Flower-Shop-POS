@@ -189,12 +189,26 @@ def install(pos):
         with write_db() as db, db:
             profile = find_terminal(db, terminal)
             terminal = profile["terminal_id"]
+            if data.get("action") == "remove":
+                if not pos.staff.CURRENT.get().admin:
+                    raise HTTPException(403, "Only an administrator can remove a terminal.")
+                if clover_usb.unresolved(db, terminal):
+                    raise HTTPException(409, "Finish or reconcile this terminal’s Clover payment before removing it.")
+                queue.sweep(db)
+                if db.execute("""SELECT 1 FROM terminal_print_jobs WHERE terminal_id=?
+                                 AND state IN ('queued','claimed') LIMIT 1""", (terminal,)).fetchone():
+                    raise HTTPException(409, "Wait for the terminal’s print job to finish, then try again.")
+                db.execute("DELETE FROM terminal_print_jobs WHERE terminal_id=?", (terminal,))
+                db.execute("DELETE FROM terminal_print_devices WHERE terminal_id=?", (terminal,))
+                db.execute("DELETE FROM terminal_print_profiles WHERE terminal_id=?", (terminal,))
+                pos.audit(db, "terminal_print_profiles", terminal, "remove", profile["name"], None)
+                return {"ok": True}
             if data.get("action") == "disconnect":
                 queue.disconnect(db, terminal)
                 pos.audit(db, "terminal_print_profiles", terminal, "pairing", "connected", "disconnected")
                 return {"ok": True}
             if data.get("action") != "pair":
-                raise HTTPException(400, "Choose pairing or disconnection.")
+                raise HTTPException(400, "Choose pairing, disconnection, or removal.")
             code, cookie = queue.begin_pair(db, terminal)
             pos.audit(db, "terminal_print_profiles", terminal, "pairing", None, "pairing requested")
             response = JSONResponse({"code": code, "expires_in": queue.PAIR_TTL})

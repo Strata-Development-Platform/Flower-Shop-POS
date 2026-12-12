@@ -165,7 +165,9 @@ def transact(get_rw, user, config, quote, raw, device_hash=None):
                 raise StockUnavailable(str(exc)) from exc
         if config.usb_terminal:
             if new:
-                if not device_hash:
+                if not device_hash or not db.execute(
+                        "SELECT 1 FROM terminal_print_devices WHERE terminal_id=? AND device_hash=?",
+                        (config.usb_terminal, device_hash)).fetchone():
                     raise ValueError("Pair the register connector before taking USB payments.")
                 clover_usb.enqueue(db,sale,config.usb_terminal,config.raid,device_hash)
             if sale["state"] == "pending" and clover_usb.expire(db,sale):

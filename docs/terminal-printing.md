@@ -14,6 +14,8 @@ Use **Print options** to choose a different installed printer, select copies, or
 
 To return to the ordinary workflow, open **Settings → Printing** and click **Use standard printing**. Saved assignments remain available if you later switch back. The previous LAN or CUPS receipt settings remain available for standard mode.
 
+To retire a computer, sign in as an administrator, select its profile in **Settings → Printing → This computer**, and choose **Remove terminal**. Confirm the terminal name. Removal revokes its pairing and deletes its saved printer assignments. Finish any active print job or outstanding Clover sale first. If the profile was assigned to a Clover Mini, update the register’s USB connector ID when pairing the replacement computer.
+
 ## Card layout and lettering
 
 The current ticket prints the sender's information on the sympathy acknowledgment. Use **Print ticket** for that layout. **Original ticket** opens the stored historical copy with its original layout and content. In **Settings → Printing → Order tickets**, set the enclosure message's font, maximum point size, and Regular or Bold weight. The message is centered horizontally and vertically inside the card. Long messages shrink to fit. Save the settings before opening the alignment test.
