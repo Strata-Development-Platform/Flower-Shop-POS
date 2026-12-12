@@ -124,7 +124,8 @@ test('confirmation polling waits while the user is typing in another inbox form'
   a.context.jpost=async()=>{a.data.rows=[order('accepting')];return {ok:true};};
   await a.target.sections[0].accept.onclick();
   assert.match(a.target.markup,/saved ticket will open here/);
-  const field={};a.context.document.activeElement=field;a.target.contains=node=>node===field;
+  const field={matches:selector=>selector.split(",").map(part=>part.trim()).includes("textarea")};
+  a.context.document.activeElement=field;a.target.contains=node=>node===field;
   a.data.rows=[order('accepted',{entity_id:42})];
   await a.context.pollFsnAlerts();assert.equal(a.opened.length,0);assert.match(a.gets.at(-1),/alerts=1/);
   a.context.document.activeElement=null;await a.context.pollFsnAlerts();assert.equal(a.opened[0][0],42);
