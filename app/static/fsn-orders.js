@@ -131,6 +131,8 @@ function showFsnRows(target, data) {
     ${enabled && !rows.length ? "<p>No FSN orders in this inbox.</p>" : ""}
     ${rows.map(row => {
       const order = row.details;
+      const itemsTotal = order.items.length && order.items.every(item => Number.isInteger(item.price_cents))
+        ? order.items.reduce((sum, item) => sum + item.price_cents, 0) : null;
       const summary = [FSN_ORDER_STATES[row.state], row.confirmed_at ? "Delivery confirmed in FSN" :
         row.delivered_day ? "Delivery confirmation pending" : null].filter(Boolean).join(" · ");
       const locationName = location?.name || "";
@@ -145,6 +147,10 @@ function showFsnRows(target, data) {
           ${item.name && item.description ? `<div class="fsn-multiline">${esc(item.description)}</div>` : ""}
           ${item.price_cents == null ? "" : `<span class="sub">${esc(wireMoney(item.price_cents, order.currency))}</span>`}</li>`).join("")}</ul>
         ${fsnReferenceProducts(order.items, row.entity_id, order.currency)}
+        <p><strong>Items total</strong> ${itemsTotal == null ? "Not supplied" : esc(wireMoney(itemsTotal, order.currency))}
+          ${order.delivery_cents == null ? "" : ` · <strong>Delivery fee</strong> ${esc(wireMoney(order.delivery_cents, order.currency))}`}</p>
+        ${order.type === "R" ? `<p><strong>F2F split</strong> ${Number(order.split_percent) === 80 ? "80/20" :
+          order.split_percent == null ? "Not supplied" : esc(order.split_percent) + "%"}</p>` : ""}
         <p>Fill value ${esc(wireMoney(order.fill_cents, order.currency))} · Expected payout ${esc(wireMoney(order.payout_cents, order.currency))}</p>
         ${[["Occasion", order.occasion], ["Card message", order.card], ["Instructions", order.instructions],
             ["FSN resend", order.resend], ["FSN contact", order.contact_message]].filter(([, value]) => value)
