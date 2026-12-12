@@ -97,6 +97,9 @@ internal sealed class UsbListener : DefaultCloverConnectorListener
     {
         internal readonly ManualResetEventSlim Ready = new ManualResetEventSlim();
         internal string Identity;
+        // Identification owns no transaction. End the probe if the Mini reports an active payment.
+        public override void OnConfirmPaymentRequest(ConfirmPaymentRequest request) { Ready.Set(); }
+
         internal IdentityListener(ICloverConnector connector) : base(connector) { }
 
         public override void OnDeviceReady(MerchantInfo info)
@@ -121,7 +124,7 @@ internal sealed class UsbListener : DefaultCloverConnectorListener
             var listener = new IdentityListener(connector);
             connector.AddCloverConnectorListener(listener);
             connector.InitializeConnection();
-            if (listener.Ready.Wait(TimeSpan.FromSeconds(18)))
+            if (listener.Ready.Wait(TimeSpan.FromSeconds(18)) && listener.Identity != null)
             {
                 output.WriteLine(listener.Identity);
                 output.Flush();
