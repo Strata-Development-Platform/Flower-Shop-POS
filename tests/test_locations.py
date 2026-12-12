@@ -495,6 +495,10 @@ class LocationTest(unittest.TestCase):
             self.assertEqual((card["zone"], card["display_zone"]), ("UTC", "America/Los_Angeles"))
             self.assertEqual(card["started"], clock.tc.timestamp("2026-11-01T08:10:00Z"))
             self.assertEqual((card["ended"] - card["started"], card["unpaid_break"]), (7200, 600))
+            weekly = self.get(owner, base + "weekly?week=2026-11-01&worker=" + str(worker_id))
+            self.assertIn(f'data-time-day="2026-11-01" data-worker="{worker_id}"', weekly["weekly_grid"])
+            self.assertIn(f'data-time-edit="{card["id"]}"', weekly["weekly_grid"])
+            self.assertNotIn("data-time-day=", view["weekly_grid"])
             printout = worker.get(base + "print?date=2026-11-01")
             self.assertEqual(printout.status_code, 200)
             self.assertIn("01:10 AM PDT", printout.text)
@@ -529,6 +533,9 @@ class LocationTest(unittest.TestCase):
         self.get(manager, base + "dashboard?location=" + str(self.branch), 403)
         self.get(manager, base + "settings", 403)
         with patch.object(timeclock_api, "time", return_value=1794652200) as clock:
+            own = self.post(worker_client, base + "verify", {"self": True, "worker": cashier_id})
+            self.assertEqual(own["worker"], "clock-worker")
+            self.post(worker_client, base + "cancel", {"nonce": own["nonce"]})
             auth = self.post(cashier, base + "verify", verification)
             self.assertEqual(auth["actions"], ["in"])
             self.assertIn("clock-worker", auth["weekly_grid"])
@@ -555,8 +562,9 @@ class LocationTest(unittest.TestCase):
             actions = (("break_unpaid", 150), ("break_end", 1800), ("out", 600))
             for action, elapsed in actions:
                 clock.return_value += elapsed
-                auth = self.post(cashier, base + "verify", verification)
-                self.post(cashier, base + "punch", {"nonce": auth["nonce"], "request_key": action, "action": action})
+                client = worker_client if action == "out" else cashier
+                auth = self.post(client, base + "verify", {"self": True} if action == "out" else verification)
+                self.post(client, base + "punch", {"nonce": auth["nonce"], "request_key": action, "action": action})
             self.assertEqual(self.get(worker_client, base + "mine")["cards"][0]["unpaid_break"], 1800)
         self.assertEqual(cashier.cookies.get(self.main.COOKIE), cookie)
         self.assertEqual(self.get(cashier, "/api/staff/session"), before)

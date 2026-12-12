@@ -141,7 +141,7 @@ def render(weeks, totals=None, *, edit=False):
                     style = "sheet-shift sheet-corrected" if s["corrected"] else "sheet-shift"
                     marker = " · Corrected" if s["corrected"] else ""
                     button = (f'<button type="button" class="secondary sheet-edit" data-time-edit="{s["id"]}">Correct</button>'
-                              if edit else "")
+                              if edit and len(cell["shifts"]) > 1 else "")
                     finish = "Open" if s["open"] else clock(s["end"])
                     shifts += (
                         f'<article class="{style}"><details>'
@@ -152,7 +152,17 @@ def render(weeks, totals=None, *, edit=False):
                         f'<p>{hours(s["paid"])} paid</p></details>{button}</article>'
                     )
                 total = f'<strong>{cell["paid"] / 3600:.2f} h</strong>' if shifts else '<span class="sheet-muted">—</span>'
-                cells += f'<td data-label="{e(day["label"])}">{total}{shifts}</td>'
+                if edit and len(cell["shifts"]) == 1:
+                    shift_id = cell["shifts"][0]["id"]
+                    total = (f'<button type="button" class="secondary sheet-edit" data-time-edit="{shift_id}" '
+                             f'aria-label="Edit {e(row["name"])} on {e(day["label"])}">Edit · {cell["paid"] / 3600:.2f} h</button>')
+                if edit:
+                    caption = "Add shift" if shifts else "Add time"
+                    total += (f'<button type="button" class="secondary sheet-edit" data-time-day="{e(day["date"])}" '
+                              f'data-worker="{e(row["worker"])}" aria-label="{caption} for {e(row["name"])} '
+                              f'on {e(day["label"])}">{caption}</button>')
+                editable_cell = ' data-time-cell' if edit else ''
+                cells += f'<td data-label="{e(day["label"])}"{editable_cell}>{total}{shifts}</td>'
             cells += f'<td class="sheet-total" data-label="Week"><strong>{hours(row["paid"])}</strong></td>'
             if totals is not None:
                 cells += period_cell(summaries.get(row["worker"], dict(pay_periods=[], missing_schedules=[])), week)
