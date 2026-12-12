@@ -3,7 +3,7 @@ const {readFileSync}=require('node:fs');
 const path=require('node:path');
 const test=require('node:test');
 const vm=require('node:vm');
-const source=readFileSync(path.join(__dirname,'../app/static/fsn-orders.js'),'utf8');
+const source=['order-notifications.js','fsn-orders.js'].map(name=>readFileSync(path.join(__dirname,'../app/static',name),'utf8')).join('\n');
 
 function audio({speech=true}={}) {
   const tones=[],envelopes=[],spoken=[],timers=new Map();let nextTimer=0,cancels=0;
@@ -61,7 +61,7 @@ test('bell and chime options have resonant overtones and audible decaying rings'
 
 test('all spoken announcements use the exact phrase and selected 0–100% volume',async()=>{
   const ui=audio();
-  for(const [sound,text] of [['youve-got-order',"You've got a new order!"],['order-received','New order received. Please review your orders.'],
+  for(const [sound,text] of [['youve-got-order',"You've got a new order!"],['order-received','New order received.'],
       ['attention-order','Attention please. A new order is waiting.']]) {
     for(const percent of [1,37,100]) {
       await ui.context.previewFsnSound(sound,String(percent));ui.runTimers();
@@ -80,7 +80,7 @@ test('Stop preview cancels queued speech and ringing, and a newer preview replac
   assert.ok(ui.tones.every(t=>t.stops.includes(undefined)));
   await ui.context.previewFsnSound('youve-got-order',70);
   await ui.context.previewFsnSound('order-received',25);ui.runTimers();
-  assert.equal(ui.spoken.length,1);assert.equal(ui.spoken[0].text,'New order received. Please review your orders.');
+  assert.equal(ui.spoken.length,1);assert.equal(ui.spoken[0].text,'New order received.');
   ui.context.stopFsnSound();assert.equal(ui.cancels,1);
 });
 

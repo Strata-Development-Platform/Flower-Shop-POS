@@ -119,6 +119,8 @@ app/static/delivery-report.js
 app/static/flowers/counter.webp
 app/static/flowers/events.webp
 app/static/fsn-orders.js
+app/static/order-notifications.js
+app/static/order-notifications.css
 app/static/fsn-reference.css
 app/static/fsn-reference.js
 app/static/index.html

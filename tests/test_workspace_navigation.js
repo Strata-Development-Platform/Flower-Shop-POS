@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const source = readFileSync(path.join(__dirname, "../app/static/app.js"), "utf8");
 const shell = readFileSync(path.join(__dirname, "../app/static/index.html"), "utf8");
-const wireSource = readFileSync(path.join(__dirname, "../app/static/fsn-orders.js"), "utf8");
+const wireSource = ["order-notifications.js","fsn-orders.js"].map(name=>readFileSync(path.join(__dirname,"../app/static",name),"utf8")).join("\n");
 
 test("payment provider settings display only the saved selection and recover from save failure", async () => {
   const {context} = loadApp();
@@ -825,7 +825,9 @@ test("wire alerts arm on ordinary interaction and follow shared enable, sound an
   const pending = {enabled:true,environment:"production",alert_enabled:true,alert_sound:"urgent",alert_volume:"loud",
     alerts:[{order_id:"123",revision:1}]};
   context.displayFsnAlerts(pending);
-  context.startFsnOrderAlerts();
+  for(const id of ["#order-alert","#order-alert-sound","#order-audio-options","#order-alert-test","#web-ack"])nodes.set(id,{});
+  context.window={addEventListener(){}};
+  vm.runInContext("orderNotifications.start(1,1,()=>new Promise(()=>{}),()=>{})",context);
   assert.equal(audioCount,0);
   context.displayFsnAlerts({...pending,alert_enabled:false});
   handlers.get("pointerdown")();

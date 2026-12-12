@@ -1,0 +1,11 @@
+#order-alert { position:sticky; top:0; z-index:5; background:#ffb45c; color:#301900; border:2px solid #bd5700; border-radius:.55rem; padding:.55rem .85rem; margin:.4rem var(--workspace-pad, .7rem); flex:none; }
+#order-alert [role=alert] { margin-right:.7rem; }
+#order-alert button,#order-alert a { margin:.15rem .25rem .15rem 0; }
+#order-alert a { color:#352000; text-decoration:underline; font-weight:700; }
+#order-audio-options { flex:none; margin:.25rem var(--workspace-pad,.7rem); font-size:.88rem; }
+#order-audio-options summary { cursor:pointer; width:fit-content; }
+#order-audio-options label,#order-audio-options select { display:inline-block; width:auto; margin:.25rem; }
+@media (prefers-reduced-motion:no-preference) {
+  #order-alert { animation:order-alert-pulse 2s ease-in-out infinite; }
+  @keyframes order-alert-pulse { 50% { box-shadow:0 0 0 3px #e76b2655; } }
+}

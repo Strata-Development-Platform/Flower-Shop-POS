@@ -1,39 +1,21 @@
 "use strict";
-const webInbox = {seen:new Set(), current:[], lastSound:0, busy:false, started:false, filter:"pending"};
-async function pollWebOrders(){
-  const banner=$("#web-order-alert");
-  if(!banner || webInbox.busy)return;
-  if(!mayOpen("web-orders")){banner.hidden=true;return;}
+const webInbox = {current:[],busy:false,filter:"pending"};
+async function pollWebOrders(wait=false){
+  if(webInbox.busy)return;
   webInbox.busy=true;
   try{
-    const {rows}=await jget("/api/web-orders?alerts=true");
-    const keys=rows.map(r=>r.source+r.key+r.status);
-    const changed=keys.join()!==webInbox.current.join();
+    const data=await jget("/api/web-orders?alerts=true"+(wait?"&wait=true":""));
+    const keys=orderNotifications.web(data);
+    const changed=JSON.stringify(keys)!==JSON.stringify(webInbox.current);
     webInbox.current=keys;
-    const count=keys.filter(k=>!webInbox.seen.has(k)).length;
-    banner.hidden=!count;
-    const message=count+" web order"+(count===1?" needs":"s need")+" attention";
-    if(banner.querySelector("strong").textContent!==message)banner.querySelector("strong").textContent=message;
-    if(count && Date.now()-webInbox.lastSound>12000){
-      webInbox.lastSound=Date.now();
-      playFsnTone("shop-bell","loud","web");
-    }
     if(changed && state.tab==="web-orders" && $("#web-inbox") && !$("#web-inbox [data-busy]"))
       await renderWebOrders();
-  }catch{ /* Keep outstanding alerts visible during a network interruption. */ }
-  finally{webInbox.busy=false;}
+  }finally{webInbox.busy=false;}
 }
 function startWebOrderAlerts(){
-  if(webInbox.started || !$("#web-order-alert"))return;
-  webInbox.started=true;
-  $("#web-ack").onclick=()=>{
-    webInbox.current.forEach(k=>webInbox.seen.add(k));
-    $("#web-order-alert").hidden=true;
-  };
-  $("#web-sound").onclick=async()=>{await enableFsnSound();playFsnTone("shop-bell","loud","web");};
-  document.addEventListener("pointerdown",()=>enableFsnSound(true),{once:true});
-  void pollWebOrders();
-  setInterval(pollWebOrders,5000);
+  if(!mayOpen("web-orders") || window.self!==window.top)return;
+  orderNotifications.start(activeStaff.staff_id,activeStaff.location,
+    wait=>pollWebOrders(wait),()=>pollFsnAlerts());
 }
 function requestWebReturnApproval(order,amount){
   const dialog=document.createElement("dialog");
@@ -129,7 +111,7 @@ async function renderWebOrders(){
         if(payload.approval)payload.approval.password="";
         delete card.dataset.busy;
         for(const el of actions.children)el.disabled=false;
-        void pollWebOrders();
+        void pollWebOrders().catch(()=>{});
       }
     }
     if(r.status==="payment_review")button("Check original payment",()=>decide("check"));
