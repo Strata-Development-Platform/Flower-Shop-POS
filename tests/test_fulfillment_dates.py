@@ -75,7 +75,7 @@ class FulfillmentDateTest(unittest.TestCase):
     def test_older_unscheduled_orders_can_be_corrected_and_drafts_need_a_date_to_publish(self):
         sid = self.pos.post(self.owner, '/api/standing-orders', {'customer_name': 'Standing buyer',
             'description': 'Flowers', 'price': '10', 'frequency': 'weekly', 'next_date': '2026-11-25'})['id']
-        eid = self.pos.post(self.owner, f'/api/standing-orders/{sid}/generate', {})['order']['entity_id']
+        eid = self.pos.post(self.owner, f'/api/standing-orders/{sid}/generate', {'next_date': '2026-11-25'})['order']['entity_id']
         with closing(self.main.get_rw()) as db, db:
             db.execute("UPDATE orders SET delivery_date=NULL,delivery_date_disp=NULL,payment_method='cash',sender_text='Buyer\n12 Lane\nPhone: 8035550100',recipient_text='Recipient\n14 Lane\nPhone: 8035550101' WHERE entity_id=?", (eid,))
         self.assertIsNone(self.pos.get(self.owner, f'/api/order/{eid}')['fulfillment_date'])

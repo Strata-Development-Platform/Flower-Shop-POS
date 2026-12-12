@@ -74,7 +74,8 @@ async function pollFsnAlerts(confirmationOnly = false) {
       showFsnRows(inbox, data);
     }
     // A focused inbox skips repainting, but the alerts response still includes review_order.
-    if (pending && pending === fsnReviewAfterAccept && pending.target === inbox && !inbox.dataset.busy && !inbox.contains(document.activeElement)) {
+    const editing = inbox?.contains(document.activeElement) && document.activeElement?.matches?.("input, textarea, select, [contenteditable=true]");
+    if (pending && pending === fsnReviewAfterAccept && pending.target === inbox && !inbox.dataset.busy && !editing) {
       await reviewAcceptedFsnOrder(inbox, data);
     }
   } catch {

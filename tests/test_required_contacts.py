@@ -84,7 +84,7 @@ class RequiredContactsTest(unittest.TestCase):
     def test_standing_draft_can_be_created_but_incomplete_contacts_block_publishing(self):
         sid = self.pos.post(self.owner, "/api/standing-orders", {"customer_name": "Standing buyer", "description": "Weekly roses", "price": 20,
                             "frequency": "weekly", "next_date": "2026-12-01"})["id"]
-        result = self.pos.post(self.owner, f"/api/standing-orders/{sid}/generate", {})
+        result = self.pos.post(self.owner, f"/api/standing-orders/{sid}/generate", {"next_date": "2026-12-01"})
         eid = result["order"]["entity_id"]
         with closing(self.main.get_rw()) as db, db:
             db.execute("UPDATE orders SET payment_method='cash' WHERE entity_id=?", (eid,))

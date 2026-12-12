@@ -419,7 +419,7 @@ test("Wire-Out checkout uses one address snapshot for the ticket and FSN routing
   const context=loadWireAddressControls();
   const nodes=new Map();
   context.document.querySelector=selector=>{
-    if(!nodes.has(selector))nodes.set(selector,{value:"",disabled:false,isConnected:false,classList:{add(){},remove(){}}});
+    if(!nodes.has(selector))nodes.set(selector,{value:"",dataset:{},disabled:false,isConnected:false,classList:{add(){},remove(){}}});
     return nodes.get(selector);
   };
   context.document.querySelector("#f-fulfillment").value="Wire Out";
@@ -447,7 +447,7 @@ test("House Account checkout Cancel preserves the editable ticket and OK submits
     const context = loadWireAddressControls();
     const nodes = new Map();
     context.document.querySelector = selector => {
-      if (!nodes.has(selector)) nodes.set(selector, {value: "", disabled: false, isConnected: false,
+      if (!nodes.has(selector)) nodes.set(selector, {value: "", dataset: {}, disabled: false, isConnected: false,
         classList: {add() {}, remove() {}}});
       return nodes.get(selector);
     };
@@ -561,7 +561,7 @@ test("checkout requires a payment choice and preserves it without a payment amou
   assert.equal(house.charge_to_house_account, true);
   assert.equal(house.payment_method, "house_account");
   assert.equal(house.payment, null);
-  assert.match(source, /id="p-method" required><option value="" selected disabled>Select payment type/);
+  assert.match(source, /id="p-method"[^>]* required><option value="" selected disabled>Select payment type/);
 });
 
 test("Wire-Out delivery and service fees are editable and FSN total includes product delivery and tax", () => {

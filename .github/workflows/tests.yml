@@ -125,7 +125,7 @@ jobs:
         with:
           node-version: '22'
       - name: Install browser test dependency
-        run: npm install --no-save --no-package-lock playwright
+        run: npm install --no-save --no-package-lock playwright puppeteer-core@24
       - name: Run Stripe browser test
         run: |
           export POS_TEST_CHROMIUM="$(command -v google-chrome || command -v chromium || command -v chromium-browser)"
