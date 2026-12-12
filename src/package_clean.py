@@ -80,7 +80,7 @@ def release_paths(root):
                               and path.suffix.lower() in {".csv", ".json"})
         theme_metadata = (len(path.parts) == 3 and path.parts[0] == "themes"
                           and path.name == "theme.json")
-        if not migration_template and not theme_metadata and path.suffix.lower() not in {".py", ".js", ".css", ".txt", ".sql", ".html", ".cs",
+        if name != "app/static/new-order-received.wav" and not migration_template and not theme_metadata and path.suffix.lower() not in {".py", ".js", ".css", ".txt", ".sql", ".html", ".cs",
                                        ".csproj", ".cmd", ".sh", ".webmanifest", ".md", ".png", ".webp"}:
             raise ValueError(f"File format is outside the source package: {name}")
     problems = missing_local_imports(root, included)
@@ -99,6 +99,11 @@ def release_paths(root):
 def build(root, output, print_connector=None, *, revision=None):
     root, output = Path(root).resolve(), Path(output).absolute()
     paths = release_paths(root)
+    bundled_connector = root / "app" / "downloads" / FILENAME
+    if print_connector is None and bundled_connector.is_file():
+        if bundled_connector.resolve() != bundled_connector:
+            raise ValueError("Bundled connector must be a regular file in the checkout.")
+        print_connector = bundled_connector
     if print_connector is not None:
         validate(print_connector)
     if revision is not None:

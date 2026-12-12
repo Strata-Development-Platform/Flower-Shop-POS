@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="/static/fsn-reference.css">
   <link rel="stylesheet" href="/static/pos-touch-keyboard.css">
   <link rel="stylesheet" href="/static/quick-ticket.css">
-</head>
+<link rel="stylesheet" href="/static/order-notifications.css"></head>
 <body data-workspace="garden" data-page="today">
   <a class="skip-link" href="#view">Skip to workspace</a>
   <div class="pos-shell">
@@ -129,24 +129,27 @@
           <button id="phone-test-notification" type="button" class="secondary" hidden>Send test notification</button>
           <button id="phone-disable-notifications" type="button" class="secondary" hidden>Disable notifications</button></div>
       </details>
-      <section id="web-order-alert" class="fsn-order-alert" aria-label="Incoming website orders" hidden>
-        <strong role="alert"></strong>
-        <div class="bar"><button type="button" data-tab="web-orders">Review Web Orders</button>
-          <button type="button" id="web-ack" class="secondary">Acknowledge</button>
-          <button type="button" id="web-sound" class="secondary">Enable sound</button></div>
-      </section>
-      <section id="fsn-order-alert" class="fsn-order-alert" aria-label="Incoming FSN orders" hidden>
-        <strong id="fsn-order-alert-message" role="alert"></strong>
-        <div class="bar"><button type="button" data-tab="fsn-orders">Review orders</button>
-          <button type="button" id="fsn-acknowledge" class="secondary">Acknowledge</button>
-          <button type="button" id="fsn-enable-sound" class="secondary">Enable alert sound</button></div>
-      </section>
+      <details id="order-audio-options" hidden><summary>Order notification sound</summary>
+        <label>Sound on this browser <select id="order-alert-sound">
+          <option value="">Shop default</option><option value="order-received">Voice · New order received</option>
+          <option value="youve-got-order">Voice · You've got a new order</option><option value="attention-order">Voice · Attention please</option>
+          <option value="counter-bell">Counter bell</option><option value="double-bell">Double bell</option>
+          <option value="door-chime">Door chime</option><option value="garden-chimes">Garden chimes</option>
+          <option value="shop-alarm">Shop alarm</option><option value="silent">Silent</option></select></label>
+        <button id="order-alert-test" type="button">Test sound</button><span id="order-audio-status" role="status"></span></details>
+      <section id="order-alert" aria-label="Incoming orders" hidden>
+        <div id="web-order-alert" hidden><strong id="web-order-message" role="alert"></strong>
+          <button type="button" data-tab="web-orders">Review storefront orders</button> <button type="button" id="web-ack" class="secondary">Acknowledge storefront</button></div>
+        <div id="fsn-order-alert" hidden><strong id="fsn-order-alert-message" role="alert"></strong>
+          <button type="button" data-tab="fsn-orders">Review FSN orders</button> <button type="button" id="fsn-acknowledge" class="secondary">Acknowledge FSN</button></div>
+        <button type="button" id="fsn-enable-sound" class="secondary">Enable alert sound</button></section>
       <section id="standing-alerts" aria-label="Standing order reminders" aria-live="polite" hidden></section>
       <nav id="workspace-tabs" class="workspace-tabs" aria-label="Workspace sections" hidden></nav>
       <main id="view" tabindex="-1"></main>
       <!-- site-credits -->
     </div>
   </div>
+  <script src="/static/order-notifications.js"></script>
   <script src="/static/pos-common.js"></script>
   <script src="/static/workspaces.js"></script>
   <dialog id="timeclock-dialog" aria-labelledby="timeclock-title">

@@ -25,7 +25,7 @@ function app() {
   }
   nodes.set('#view',{set innerHTML(value){if(target)target.isConnected=false;target=makeTarget();target.markup=value;nodes.set('#fsn-inbox-body',target);}});
   for(const name of ['#fsn-inbox-check','#fsn-inbox-refresh','#fsn-inbox-sound'])nodes.set(name,{});
-  const context=vm.createContext({URLSearchParams,esc,$:s=>nodes.get(s),$$:()=>[],activeStaff:{location:1,locations:[{id:1,name:'Main'}]},
+  const context=vm.createContext({setTimeout:()=>1,clearTimeout(){},URLSearchParams,esc,$:s=>nodes.get(s),$$:()=>[],activeStaff:{location:1,locations:[{id:1,name:'Main'}]},
     state:{tab:'fsn-orders'},document:{activeElement:null},pageHeading:()=>'',bindFsnReferenceImages(){},fsnReferenceProducts:()=>'',
     toast:(...args)=>messages.push(args),show:tab=>navigation.push(tab),openOrder:async(...args)=>opened.push(args),
     jget:async url=>{gets.push(url);const copy=structuredClone(data);const id=new URLSearchParams(url.split('?')[1]).get('review_order');
@@ -138,4 +138,23 @@ test('an older inbox refresh cannot overwrite the ticket opened by confirmation 
   const refresh=a.context.renderFsnOrders();await a.context.pollFsnAlerts();
   assert.equal(a.opened[0][0],72);finish(a.data);await refresh;
   assert.equal(a.target,previous);
+});
+
+test('wire-in review separates items, optional delivery and the reported relay split',async()=>{
+  const a=app();
+  const details=a.data.rows[0].details;
+  Object.assign(details,{type:'R',items:[{price_cents:3500},{price_cents:1250}],delivery_cents:0,split_percent:'80.00'});
+  await a.context.renderFsnOrders();
+  assert.match(a.target.markup,/Items total<\/strong> \$47\.50/);
+  assert.match(a.target.markup,/Delivery fee<\/strong> \$0\.00/);
+  assert.match(a.target.markup,/F2F split<\/strong> 80\/20/);
+  Object.assign(details,{delivery_cents:null,split_percent:null});
+  details.items[1].price_cents=null;
+  await a.context.renderFsnOrders();
+  assert.match(a.target.markup,/Items total<\/strong> Not supplied/);
+  assert.match(a.target.markup,/F2F split<\/strong> Not supplied/);
+  assert.doesNotMatch(a.target.markup,/Delivery fee/);
+  Object.assign(details,{type:'W',split_percent:'80'});
+  await a.context.renderFsnOrders();
+  assert.doesNotMatch(a.target.markup,/F2F split/);
 });

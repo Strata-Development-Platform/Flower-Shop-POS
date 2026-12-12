@@ -1,7 +1,21 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Retail POS Register</title><meta name="theme-color" content="#173a30"><link rel="stylesheet" href="/static/retail-register.css"><link rel="stylesheet" href="/static/pos-touch-keyboard.css"></head>
+<title>Retail POS Register</title><meta name="theme-color" content="#173a30"><link rel="stylesheet" href="/static/retail-register.css"><link rel="stylesheet" href="/static/pos-touch-keyboard.css"><link rel="stylesheet" href="/static/order-notifications.css"></head>
 <body class="retail-register" data-register-pane="entry"><header class="register-header"><div class="brand"><img id="register-logo" alt="Shop logo" hidden><div><strong id="register-shop">Retail POS</strong><small id="register-operator">Loading register…</small></div></div>
 <nav aria-label="Register actions"><button id="open-catalog" type="button">Products</button><button id="house-payment" type="button">Account payment</button><button id="wire-out" type="button">Wire out</button><button id="show-keyboard" type="button" aria-expanded="false">Keyboard</button><button id="full-screen" type="button">Full screen</button><a href="/pos">Exit</a></nav></header>
+<details id="order-audio-options" hidden><summary>Order notification sound</summary>
+        <label>Sound on this browser <select id="order-alert-sound">
+          <option value="">Shop default</option><option value="order-received">Voice · New order received</option>
+          <option value="youve-got-order">Voice · You've got a new order</option><option value="attention-order">Voice · Attention please</option>
+          <option value="counter-bell">Counter bell</option><option value="double-bell">Double bell</option>
+          <option value="door-chime">Door chime</option><option value="garden-chimes">Garden chimes</option>
+          <option value="shop-alarm">Shop alarm</option><option value="silent">Silent</option></select></label>
+        <button id="order-alert-test" type="button">Test sound</button><span id="order-audio-status" role="status"></span></details>
+      <section id="order-alert" aria-label="Incoming orders" hidden>
+        <div id="web-order-alert" hidden><strong id="web-order-message" role="alert"></strong>
+          <a href="/pos#web-orders" target="_blank" rel="noopener">Review storefront orders</a> <button type="button" id="web-ack" class="secondary">Acknowledge storefront</button></div>
+        <div id="fsn-order-alert" hidden><strong id="fsn-order-alert-message" role="alert"></strong>
+          <a href="/pos#fsn-orders" target="_blank" rel="noopener">Review FSN orders</a> <button type="button" id="fsn-acknowledge" class="secondary">Acknowledge FSN</button></div>
+        <button type="button" id="fsn-enable-sound" class="secondary">Enable alert sound</button></section>
 <p id="register-status" class="status" role="status" aria-live="polite">Loading…</p>
 <nav class="register-panes" aria-label="Register panels"><button type="button" data-register-pane="entry" aria-pressed="true">Sale entry</button><button type="button" data-register-pane="receipt" aria-pressed="false">Receipt and payment</button></nav>
 <main class="register-layout"><section class="entry-area" aria-label="Sale entry"><fieldset id="register-entry">
@@ -22,5 +36,6 @@
 <dialog id="contact-dialog" class="contact-dialog" aria-labelledby="contact-title"><header class="dialog-heading"><h2 id="contact-title">Contact details</h2><button id="close-contact" type="button">Done</button></header><fieldset id="register-contact-fields"><details id="sender-details" open><summary>Customer contact details</summary><div class="contact-fields"><label>Name<input id="sender-name" maxlength="250" autocomplete="off"></label><label>Phone<input id="sender-phone" type="tel" maxlength="100"></label><label class="wide">Address<textarea id="sender-address" rows="2" maxlength="2000"></textarea></label><label class="wide">Email<input id="sender-email" type="email" maxlength="254"></label></div></details><details id="recipient-details" open><summary>Recipient contact details</summary><div class="contact-fields"><label>Name<input id="recipient-name" maxlength="250" autocomplete="off"></label><label>Phone<input id="recipient-phone" type="tel" maxlength="100"></label><label class="wide">Delivery address<textarea id="recipient-address" rows="2" maxlength="2000"></textarea></label><label class="wide">Email<input id="recipient-email" type="email" maxlength="254"></label></div></details><section id="delivery-note-section" hidden><label>Delivery instructions<textarea id="delivery-instructions" rows="4" maxlength="2000"></textarea></label></section></fieldset></dialog>
 <dialog id="catalog-dialog" aria-labelledby="catalog-title"><header class="dialog-heading"><h2 id="catalog-title">Product catalog</h2><button id="close-catalog" type="button">Close</button></header><form id="catalog-search-form" class="catalog-search"><label for="catalog-search" class="visually-hidden">Find products</label><input id="catalog-search" type="search" autocomplete="off" placeholder="Name, SKU or category"><button type="submit">Search</button></form><div id="catalog-products" class="catalog-products" aria-live="polite"></div><button id="catalog-more" type="button" hidden>Load more products</button></dialog>
 <dialog id="workflow-dialog" class="workflow-dialog" aria-labelledby="workflow-title"><header class="dialog-heading"><h2 id="workflow-title"></h2><button id="close-workflow" type="button">Return to register</button></header><iframe id="workflow-frame" title="POS workflow"></iframe></dialog>
-<script src="/static/pos-common.js"></script>
+<script src="/static/order-notifications.js"></script>
+  <script src="/static/pos-common.js"></script>
   <script src="/static/pos-touch-keyboard.js"></script><script src="/static/cardpointe-tokenizer.js"></script><script src="/static/cardpointe-sandbox.js"></script><script src="/static/cardpointe-production.js"></script><script src="/static/retail-register.js"></script></body></html>

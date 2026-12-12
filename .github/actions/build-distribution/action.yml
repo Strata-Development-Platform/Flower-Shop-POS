@@ -3,9 +3,6 @@ description: Build the Windows connector, bundle the Linux POS, and run a sample
 runs:
   using: composite
   steps:
-    - uses: actions/setup-dotnet@v4
-      with:
-        dotnet-version: '8.0.x'
     - uses: actions/setup-python@v5
       with:
         python-version: '3.12'
@@ -14,14 +11,11 @@ runs:
       run: |
         sudo apt-get update
         sudo apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-dejavu-core
-    - name: Build Windows connector ZIP
-      shell: bash
-      run: |
-        staging="$RUNNER_TEMP/print-connector"
-        dotnet publish print-connector/FlowerShopPrintConnector.csproj -c Release -r win-x64 \
-          --self-contained true -o "$staging/app"
-        cp print-connector/Install.cmd "$staging/Install.cmd"
-        (cd "$staging" && python -m zipfile -c "$RUNNER_TEMP/Flower-Shop-POS-Print-Connector.zip" Install.cmd app)
+    - name: Download the connector tested on Windows
+      uses: actions/download-artifact@v4
+      with:
+        name: windows-register-connector
+        path: ${{ runner.temp }}
     - name: Bundle connector and smoke-test the clean Linux install
       shell: bash
       run: |

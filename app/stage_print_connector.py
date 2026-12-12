@@ -7,7 +7,8 @@ import tempfile
 import zipfile
 
 FILENAME = "Flower-Shop-POS-Print-Connector.zip"
-REQUIRED = {"Install.cmd", "app/FlowerShopPrintConnector.exe", "app/FlowerShopPrintConnector.dll"}
+REQUIRED = {"Install.cmd", "app/FlowerShopPrintConnector.exe", "app/FlowerShopPrintConnector.dll",
+            "app/CloverUsb/FlowerShopCloverUsb.exe"}
 
 
 def validate(source):
