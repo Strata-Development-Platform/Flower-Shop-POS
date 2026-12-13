@@ -27,7 +27,37 @@
   <nav class="bloom-wide" aria-label="Main navigation">{{ menu() }}</nav>
   <details class="bloom-mobile"><summary>Menu</summary><nav aria-label="Mobile navigation">{{ menu() }}<a href="{{ urls.catalog }}">Shop all flowers</a><a href="{{ urls.contact }}">Contact &amp; hours</a><a href="{{ urls.delivery }}">Delivery areas</a></nav></details>
 </header>
+{% if section in ('about', 'pages', 'policy', 'locations', 'contact', 'consultation', 'delivery', 'areas', 'sitemap') -%}
+{% set reading = section == 'policy' or (section == 'pages' and not item.photo_url and not item.gallery|default([])) -%}
+{% set flowers = shop.photo_url if shop.bloom_image|default('') == 'shop' and shop.photo_url else theme.asset_base ~ 'bloom.webp' -%}
+<main id="content" class="bloom-page bp-{{ section }}{% if reading %} bp-reading{% endif %}">
+  {% if reading %}
+  <article>
+    {{ content }}
+    {% if section == 'policy' and item == 'delivery' and areas %}
+    <a class="button" href="{{ urls.delivery }}">View delivery areas</a>
+    {% endif %}
+  </article>
+  <aside>
+    <img src="{{ flowers }}" alt="" loading="lazy">
+    <h2>Contact the shop</h2>
+    {% if shop.phone %}<a href="tel:{{ shop.phone|replace(' ', '')|replace('(', '')|replace(')', '') }}">{{ shop.phone }}</a>{% endif %}
+    {% if shop.email %}<a href="mailto:{{ shop.email }}">{{ shop.email }}</a>{% endif %}
+    <a class="bp-more" href="{{ urls.contact }}">Contact &amp; hours <span aria-hidden="true">→</span></a>
+  </aside>
+  {% else %}
+  {{ content }}
+  {% if section == 'consultation' %}<img src="{{ flowers }}" alt="" class="bp-flowers">{% endif %}
+  {% if section == 'about' and locations %}
+  <nav aria-label="Visit our shops" class="bp-shops">
+    {% for place in locations %}<a href="{{ place.url }}">{{ place.name }} <span aria-hidden="true">→</span></a>{% endfor %}
+  </nav>
+  {% endif %}
+  {% endif %}
+</main>
+{% else -%}
 <main id="content">{{ content }}</main>
+{% endif -%}
 <footer class="bloom-footer">
   <div class="bf-grid{% if not bloom.signup %} bf-three{% endif %}">
     <section>

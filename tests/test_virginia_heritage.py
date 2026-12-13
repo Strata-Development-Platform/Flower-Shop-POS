@@ -67,6 +67,57 @@ class VirginiaHeritageTest(unittest.TestCase):
         storefront_pages.collection_covers(rows, products, "hero")
         self.assertEqual([r["cover_photo_url"] for r in rows], ["assigned", "first", "second"])
 
+    def test_bloom_information_pages_keep_editor_content_and_actions(self):
+        data = sample()
+        data["shop"].update(heritage_layout="bloom", consultations=True, contact_form=True,
+                            email="shop@example.test", about_html="<p><em>Our story</em></p>")
+        data["pages"][0].update(
+            photo="a"*32 + ".jpg", link_url="https://example.test/gallery", link_label="Portfolio",
+            consultation_link=True, gallery=[dict(photo="b"*32 + ".jpg", caption="Roses & lilies")])
+
+        def render(path, preview=False):
+            return storefront_pages.render(data, path, design=self.design, preview=preview)[0]
+
+        for preview in (False, True):
+            about = render("/about/", preview)
+            self.assertIn('<div class="shop-prose"><p><em>Our story</em></p>', about)
+            self.assertIn('aria-label="Visit our shops"', about)
+            gallery = render("/pages/weddings/", preview)
+            self.assertIn('class="page-actions"', gallery)
+            self.assertIn('href="../../request-a-consultation/"', gallery)
+            self.assertIn('href="https://example.test/gallery"', gallery)
+            self.assertIn('<figcaption>Roses &amp; lilies</figcaption>', gallery)
+            self.assertNotIn("bp-reading", gallery)
+            for path, form in (("/contact/", "contact"), ("/request-a-consultation/", "consultation")):
+                html = render(path, preview)
+                self.assertEqual(html.count(f'data-visitor="{form}"'), 1)
+                self.assertEqual("<fieldset disabled>" in html, preview)
+        policy = render("/policies/delivery/")
+        self.assertIn('href="../../delivery/">View delivery areas', policy)
+        self.assertIn('href="mailto:shop@example.test"', policy)
+        self.assertIn('id="store-map"', render("/locations/main/"))
+        data["locations"][0]["map_mode"] = "off"
+        self.assertNotIn("<iframe", render("/locations/main/"))
+        for path in ("/", "/catalog/", "/products/roses/", "/checkout/"):
+            self.assertNotIn('class="bloom-page', render(path))
+
+    def test_bloom_delivery_links_are_grouped_without_reordering_saved_areas(self):
+        data = sample()
+        data["shop"]["heritage_layout"] = "bloom"
+        data["areas"].extend([dict(data["areas"][0], name="ashland", slug="ashland"),
+                              dict(data["areas"][0], name="23181", slug="23181", kind="zip")])
+        html = storefront_pages.render(data, "/delivery/", design=self.design)[0]
+        for kind in ("town", "zip"):
+            self.assertIn(f'href="#delivery-{kind}"', html)
+            self.assertIn(f'id="delivery-{kind}"', html)
+        self.assertNotIn("#delivery-facility", html)
+        self.assertLess(html.index('href="ashland/"'), html.index('href="sample/"'))
+        self.assertEqual(data["areas"][0]["name"], "Sample")
+        data["shop"]["heritage_layout"] = ""
+        classic = storefront_pages.render(data, "/delivery/", design=self.design)[0]
+        self.assertNotIn("#delivery-town", classic)
+        self.assertLess(classic.index('href="sample/"'), classic.index('href="ashland/"'))
+
     def test_bloom_editor_round_trip_navigation_and_preview(self):
         from app import storefront
         settings = storefront.normalize(None, {"shop": {

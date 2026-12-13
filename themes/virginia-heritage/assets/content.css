@@ -1,0 +1,205 @@
+/* Public information pages in the Bloom layout. Leave the shopping flow and footer alone. */
+.bloom-page {
+  --space:clamp(2.25rem,4.5vw,4rem);
+  --gutter:clamp(1.25rem,2.5vw,2.25rem);
+  width:min(90%,73rem);
+  padding:var(--space) 0 0;
+  min-height:0;
+  line-height:1.7;
+}
+.bloom-page :is(h1,h2,h3) {color:var(--pine);letter-spacing:-.025em;text-wrap:balance}
+.bloom-page h1 {font-size:clamp(2.3rem,4.4vw,3.75rem);line-height:1.08;margin:0}
+.bloom-page h1::after {content:"";display:block;width:3.5rem;border-top:2px solid var(--gold);margin:1.35rem auto}
+.bloom-page .section-heading {text-align:center;max-width:56rem;margin:0 auto 1.6rem}
+.bloom-page .section-heading p {max-width:67ch;margin:1em auto 0;text-wrap:pretty}
+.bloom-page .shop-prose {margin-inline:auto;text-align:left}
+.bloom-page .shop-prose :is(h2,h3) {margin:1.3em 0 .5em}
+.bloom-page a:not(.button) {text-decoration-color:#ad9364}
+.bloom-page a:not(.button):hover {text-decoration-color:currentColor}
+.bloom-page :focus-visible {outline:3px solid var(--pine);outline-offset:4px}
+.bloom-page .button {
+  max-width:100%;padding:.8rem 1.45rem;border:1px solid var(--pine);
+  text-align:center;font:1.125rem/1.35 var(--serif);
+}
+.bloom-page .button:enabled:hover,.bloom-page a.button:hover {background:var(--ink)}
+.bloom-page .button+.button {background:transparent;color:var(--pine)}
+.bloom-page .button+.button:hover {background:var(--pine);color:var(--paper)}
+
+/* Galleries retain the original photo links, captions and lazy loading. */
+.bp-pages,.bp-about {text-align:center}
+.bp-about h1 {font-size:clamp(1.9rem,3.45vw,2.9rem)}
+.bp-pages .page-actions {display:flex;flex-wrap:wrap;justify-content:center;gap:.8rem}
+.bp-pages:not(.bp-reading) .section-heading p,.bp-consultation .section-heading p {
+  font:clamp(1.2rem,1.7vw,1.4rem)/1.55 var(--serif);max-width:63ch;
+}
+.bloom-page .page-gallery {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));
+  gap:clamp(.65rem,1.4vw,1.25rem);margin:var(--space) 0 0;
+}
+.bloom-page .page-gallery a {display:block}
+.bloom-page .page-gallery img {aspect-ratio:auto;background:none}
+.bp-pages .page-gallery img {aspect-ratio:3/4;object-fit:cover}
+.bp-pages:has(>img) .page-gallery img {aspect-ratio:1;object-position:center 38%}
+.bp-pages>img {width:min(100%,38rem);margin:var(--gutter) auto 0}
+.bloom-page .page-gallery:has(>figure:only-child) {max-width:38rem;margin-inline:auto}
+.bloom-page .page-gallery figure:only-child img {aspect-ratio:auto}
+.bloom-page .page-gallery figcaption {font:.98rem/1.5 var(--serif);text-align:left}
+.bp-shops {justify-content:center;gap:1rem 3rem;padding-top:1.4rem}
+.bp-shops a {font:1.3rem/1.3 var(--serif)}
+.bp-shops span,.bp-more span {padding-left:.3em;color:#846336}
+@media (min-width:56rem) {
+  /* Pair the story with the team portrait, leaving the shop panorama at its natural ratio. */
+  .bp-about:has(figure:nth-child(2):last-child),.bp-pages:has(>img) {
+    display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr);column-gap:var(--space);
+    align-items:center;text-align:left;
+  }
+  .bp-about:has(figure:nth-child(2):last-child) .page-gallery {display:contents}
+  .bp-about:has(figure:nth-child(2):last-child) figure:first-child {grid-column:1/-1;margin-top:var(--space)}
+  .bp-about figure:nth-child(2):last-child,.bp-pages>img {
+    grid-area:1/2;margin:0;width:100%;outline:1px solid var(--gold);outline-offset:6px;
+  }
+  :is(.bp-about:has(figure:nth-child(2):last-child),.bp-pages:has(>img)) .section-heading {
+    text-align:left;margin:0;
+  }
+  :is(.bp-about:has(figure:nth-child(2):last-child),.bp-pages:has(>img)) h1::after {margin-inline:0}
+  .bp-pages:has(>img) .page-actions {justify-content:start;margin-top:1.6rem}
+  .bp-pages>.page-gallery,.bp-shops {grid-column:1/-1}
+  .bp-pages:has(>img) .page-gallery {grid-template-columns:repeat(5,minmax(0,1fr))}
+}
+
+/* Policies and text-only pages share a readable measure and the shop's own contact details. */
+.bp-reading {display:grid;grid-template-columns:minmax(0,1fr) minmax(16rem,31%);gap:var(--space);text-align:left}
+.bp-reading .section-heading {text-align:left;margin:0}
+.bp-reading h1::after {margin-inline:0}
+.bp-reading .section-heading p,.bp-reading .shop-prose {margin:1.2em 0 0;font-size:1.0625rem}
+.bp-reading .page-actions {justify-content:start;margin-top:1.5rem}
+.bp-reading article>.button {margin-top:1.5rem}
+.bp-reading aside {
+  align-self:start;padding:0 0 var(--gutter);background:var(--linen);text-align:center;
+  display:flex;flex-direction:column;align-items:center;gap:.5rem;
+}
+.bp-reading aside img {width:100%;aspect-ratio:2;object-fit:cover;object-position:70% center}
+.bp-reading aside h2 {font-size:1.85rem;margin:1rem 0 .25rem}
+.bp-reading aside a {max-width:90%}
+.bp-reading .bp-more {font:1.2rem/1.4 var(--serif);margin-top:.65rem}
+
+/* Contact and event inquiries keep the original POS forms and preview behavior. */
+.bloom-page .visitor {max-width:46rem;margin:1.5rem auto 0}
+.bloom-page .visitor fieldset {
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:1rem 1.25rem;
+}
+.bloom-page .visitor label:not([hidden]) {margin:0;font-weight:500;font-size:.94rem}
+.bloom-page .visitor label:has(textarea),.bp-contact .visitor label:has([name=name]),
+.bloom-page .visitor .button {grid-column:1/-1}
+.bloom-page .visitor :is(input,textarea) {
+  margin-top:.35rem;padding:.65rem .8rem;border:1px solid #808779;border-radius:0;
+  background:var(--card);font:1rem/1.5 system-ui,sans-serif;min-width:0;
+}
+.bloom-page .visitor .button {justify-self:start}
+.bloom-page .visitor [role=status]:empty {margin:0}
+.bp-consultation {
+  display:grid;grid-template-columns:minmax(0,4fr) minmax(0,5fr);grid-template-rows:auto 1fr;
+  column-gap:var(--space);
+}
+.bp-consultation .section-heading {text-align:left;margin:0 0 var(--gutter)}
+.bp-consultation h1::after {margin-inline:0}
+.bp-flowers {width:100%;aspect-ratio:1.6;object-fit:cover;object-position:75% center}
+.bp-consultation .visitor {grid-area:1/2/3/3;width:100%;margin:0}
+.bp-contact>.section-heading {margin-bottom:0}
+.bp-contact>p {
+  display:flex;flex-wrap:wrap;justify-content:center;text-align:center;gap:.5rem 2rem;
+  margin:0 0 var(--gutter);font:clamp(1.15rem,2vw,1.4rem)/1.5 var(--serif);
+}
+.bp-contact .locations {gap:var(--gutter);grid-template-columns:repeat(auto-fit,minmax(min(100%,21rem),1fr))}
+.bp-contact .locations article {
+  display:flex;flex-direction:column;align-items:flex-start;
+  padding:var(--gutter);background:var(--linen);border:0;border-top:2px solid var(--gold);
+}
+.bp-contact h3 {font-size:clamp(1.55rem,2.3vw,2rem);margin:0 0 1rem}
+.bp-contact h3 a {text-decoration:none}
+.bp-contact h3 a:hover {text-decoration:underline}
+.bp-contact .locations p {margin:.75rem 0 0}
+.bp-contact .locations article>a {margin-top:auto;padding-top:1.1rem;font:1.2rem/1.4 var(--serif)}
+.bp-contact>h2 {margin:var(--space) 0 0;text-align:center}
+
+/* Store pages: the address and hours sit alongside the configured map. */
+.bp-locations {text-align:center}
+.bp-locations address {font:1.45rem/1.5 var(--serif)}
+.bp-locations address a {display:inline-block;margin-top:.5rem}
+.bp-locations .page-intro>p {white-space:pre-line;max-width:50ch;margin:1rem auto}
+.bloom-page [data-store-map] {margin:0;text-align:center}
+.bloom-page [data-store-map] iframe {height:clamp(17rem,32vw,26rem);margin:0 0 1.25rem}
+.bp-locations [data-store-map] :is(h2,p) {
+  /* The adjacent heading and address are the same details. Keep a label for map navigation. */
+  position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);margin:0;
+}
+@media (min-width:56rem) {
+  .bp-locations:has(>[data-store-map]) {
+    display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);column-gap:var(--space);
+  }
+  .bp-locations:has(>[data-store-map]) :is(.page-intro,.section-heading,[data-store-map]) {text-align:left}
+  .bp-locations:has(>[data-store-map]) .page-intro>p {margin-inline:0}
+  .bp-locations:has(>[data-store-map]) h1::after {margin-inline:0}
+}
+
+/* Delivery destinations and the site map are directories, with room for long venue names. */
+.bp-delivery>nav {justify-content:center;gap:.5rem 1.8rem}
+.bp-delivery>nav a {padding:.4rem 0;font:1.18rem/1.4 var(--serif)}
+.bp-delivery>section[id] {scroll-margin-top:2rem}
+.bp-delivery #delivery-town .links {grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))}
+.bp-delivery #delivery-zip .links {grid-template-columns:repeat(auto-fit,minmax(min(100%,7rem),1fr))}
+:is(.bp-sitemap,.bp-delivery,.bp-areas)>section {margin:var(--space) 0 0}
+:is(.bp-sitemap,.bp-delivery,.bp-areas) h2 {margin-bottom:1.4rem;text-align:center}
+:is(.bp-sitemap,.bp-delivery) .links,.bp-sitemap>nav {
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:0 2rem;margin:0;
+}
+:is(.bp-sitemap,.bp-delivery) .links a,.bp-sitemap>nav a {
+  display:flex;align-items:center;justify-content:space-between;gap:.65rem;height:100%;min-height:2.9rem;
+  border:0;border-bottom:1px solid var(--rule);padding:.65rem 0;text-decoration:none;font-size:1rem;line-height:1.4;
+}
+:is(.bp-sitemap,.bp-delivery) .links a::after,.bp-sitemap>nav a::after {
+  content:"";flex:none;width:.39rem;height:.39rem;border:solid #876936;border-width:1px 1px 0 0;
+  margin-right:.3rem;transform:rotate(45deg);
+}
+:is(.bp-sitemap,.bp-delivery) .links a:hover,.bp-sitemap>nav a:hover {text-decoration:underline}
+.bp-areas {text-align:center}
+.bp-areas>[data-store-map] {margin:var(--gutter) auto;max-width:56rem}
+.bp-areas [data-store-map] h2 {font-size:1.7rem;margin-bottom:.4rem}
+.bp-areas [data-store-map] p {margin:0 0 1.25rem}
+.bp-areas [data-store-map] a.button {border:0;color:var(--pine);text-decoration:underline;padding:.5rem;background:none}
+.bp-areas [data-store-map] a.button:hover {background:var(--linen)}
+.bp-areas>p:last-child {margin:2rem 0 0;font:1.25rem/1.5 var(--serif)}
+.bloom-page .product-grid {grid-template-columns:repeat(4,minmax(0,1fr));text-align:center}
+.bloom-page .product-card {background:none;border:0}
+.bloom-page .product-card div {padding:1rem 0 0}
+.bloom-page .product-card h3 {font-size:1.35rem;margin:0}
+
+@media(max-width:55.99rem) {
+  .bp-about .page-gallery:has(figure:nth-child(2):last-child) {grid-template-columns:minmax(0,1fr)}
+  .bp-reading,.bp-consultation {grid-template-columns:minmax(0,1fr);max-width:43rem}
+  .bp-reading aside {width:min(100%,25rem);margin:auto}
+  .bp-consultation .section-heading {text-align:center}
+  .bp-consultation h1::after {margin-inline:auto}
+  .bp-consultation .visitor {grid-area:auto}
+  .bp-flowers {display:none}
+  .bp-locations [data-store-map] {margin-top:var(--gutter)}
+  .bloom-page .product-grid {grid-template-columns:repeat(2,minmax(0,1fr));gap:1.5rem 1rem}
+}
+@media(max-width:43rem) {
+  .bloom-page {padding-top:1.9rem}
+  .bloom-page h1::after {margin:1rem auto}
+  .bp-reading h1::after {margin-inline:0}
+  .bp-about .section-heading p {text-align:left}
+  .bp-shops {flex-direction:column}
+  .bp-pages .page-actions .button {width:min(100%,20rem)}
+  .bp-delivery>nav {gap:0 1.25rem}
+  .bp-delivery>nav a {font-size:1.05rem}
+  .bp-delivery #delivery-town .links {grid-template-columns:repeat(2,minmax(0,1fr));column-gap:1.25rem}
+  .bp-delivery #delivery-zip .links {column-gap:1rem}
+  .bp-pages .page-gallery {grid-template-columns:repeat(2,minmax(0,1fr));margin-top:1.75rem}
+  .bp-pages .page-gallery figure:only-child {grid-column:1/-1}
+  .bp-contact>p {flex-direction:column}
+  .bloom-page .visitor fieldset {grid-template-columns:minmax(0,1fr)}
+  .bloom-page .visitor .button {width:100%}
+  .bloom-page .product-card h3 {font-size:1.15rem}
+}

@@ -278,6 +278,7 @@ themes/timeless-elegance/assets/site.css
 themes/timeless-elegance/templates/home.html
 themes/timeless-elegance/templates/layout.html
 themes/timeless-elegance/theme.json
+themes/virginia-heritage/assets/content.css
 themes/virginia-heritage/assets/site.css
 themes/virginia-heritage/templates/home.html
 themes/virginia-heritage/templates/layout.html
