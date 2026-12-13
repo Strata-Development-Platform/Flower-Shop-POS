@@ -1388,7 +1388,7 @@ def customer_contacts(term):
     with CUSTOMER_CONTACTS.read(DB) as con:
         accounts = CUSTOMER_CONTACTS.profiles(con)
         matches = []
-        for key, profile in accounts.search(term, registered_only=True)[:10]:
+        for key, profile in accounts.search(term, registered_only=True, limit=10):
             profile = customer_updates.mailing_fields(profile)
             billing = customer_updates.mailing_address(profile, include_attention=False)
             shipping = (profile.get("shipping_raw") or "").strip()
@@ -4968,10 +4968,7 @@ DELIVERY_TYPES_SQL = (
 )
 DELIVERY_DAY_SQL = "COALESCE(date(delivery_date), pos_date(delivery_date), pos_date(delivery_date_disp))"
 DELIVERY_TOTAL_SQL = "COALESCE(CASE WHEN source != 'clone' THEN pos_cents(base_grand_total) END, pos_cents(grand_total))"
-DELIVERY_STATUS_SQL = (
-    "CASE WHEN lower(trim(status)) IN ('canceled','cancelled','void','voided') THEN status "
-    "ELSE coalesce(nullif(detail_status, ''), status, '') END"
-)
+DELIVERY_STATUS_SQL = delivery_log.STATUS_SQL
 DISPLAY_ORDER_STATUS_SQL = (
     f"CASE WHEN {delivery_log.PAPER_LINK} AND lower(trim({DELIVERY_STATUS_SQL})) "
     "NOT IN ('cancelled','canceled','void','voided') THEN 'Taken/Delivered' ELSE detail_status END"
@@ -5054,10 +5051,10 @@ def delivery_schedule(p):
                       {order_intake.EFFECTIVE_TYPE_SQL} AS order_type, {DELIVERY_TOTAL_SQL} AS total_cents, payment_method_print, total_paid,
                       card_message, source, {delivery_draft_column(con)} AS is_draft, {order_ticket.PRINTED_SQL} AS ticket_is_printed
                FROM orders
-               WHERE {DELIVERY_DAY_SQL} = ?{fulfill}{scope}
+               WHERE {delivery_log.DAY_KEY_SQL} IN (?, '') AND {DELIVERY_DAY_SQL} = ?{fulfill}{scope}
                  AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
                  AND NOT {fsn_orders.rejected_order()}
-               ORDER BY entity_id""", (date, location) if scope else (date,))]
+               ORDER BY entity_id""", (date, date, location) if scope else (date, date))]
         origins = {loc: directions_origin(con, loc) for loc in {row["fulfillment_location_id"] for row in rows}}
         origin = directions_origin(con, location) if location else None
     finally:
@@ -5115,13 +5112,15 @@ def delivery_month_summary(p):
         days = [dict(r) for r in con.execute(
             f"""SELECT {DELIVERY_DAY_SQL} d, COUNT(*) n, CASE WHEN ? THEN SUM({DELIVERY_TOTAL_SQL}) / 100.0 END total
                FROM orders
-               WHERE {DELIVERY_TYPES_SQL}{scope}
+               WHERE ({delivery_log.DAY_KEY_SQL} BETWEEN ? AND ? OR {delivery_log.DAY_KEY_SQL} = '')
+                 AND {DELIVERY_TYPES_SQL}{scope}
                  AND NOT {delivery_draft_column(con)}
                  AND NOT {fsn_orders.rejected_order()}
                  AND lower({DELIVERY_STATUS_SQL}) NOT LIKE '%cancel%'
                  AND lower({DELIVERY_STATUS_SQL}) NOT LIKE '%void%'
                  AND substr({DELIVERY_DAY_SQL}, 1, 7) = ?
-               GROUP BY 1 ORDER BY 1""", (show_amounts, location, period) if scope else (show_amounts, period))]
+               GROUP BY 1 ORDER BY 1""", (show_amounts, period + "-01", period + "-31",
+                                            *((location,) if scope else ()), period))]
     finally:
         con.close()
     return {"year": year, "month": int(month), "days": days}
@@ -6796,10 +6795,21 @@ def _financial_report(name, params):
                     _, row["statement_email_issue"] = statement_email.recipient(accounts, row["account_key"])
                     row["statement_email_available"] = report["statement_email_available"]
             return report
-        ledger = CUSTOMER_DIRECTORY.company_ledger(db)
+        balances = None
+        if name == "ar-aging":
+            balances = CUSTOMER_DIRECTORY.due_report(db)
+            ledger = balances.ledger
+        elif name == "recorded-activity":
+            ledger = None
+        elif name in {"pos-summary", "refunds-voids", "daily-sales", "sales-tax", "summary",
+                      "invoices", "cancelled-tickets", "by-product", "by-category", "by-item",
+                      "by-employee", "wire-out", "house-account"}:
+            ledger = CUSTOMER_DIRECTORY.period_ledger(db, start, end)
+        else:
+            ledger = CUSTOMER_DIRECTORY.company_ledger(db)
         if name in pos_reports.REPORTS:
             try:
-                return pos_reports.report(db, ledger, name, params, branch_id())
+                return pos_reports.report(db, ledger, name, params, branch_id(), balances=balances)
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, 400)
         if name == "payment-types":

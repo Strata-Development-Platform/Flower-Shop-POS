@@ -36,6 +36,7 @@ class CustomerDirectory:
         self._version = version
         self._profiles = self._directory = self._reference_index = None
         self._company_ledger = self._company_report = None
+        self._period = self._period_ledger = None
         self._due_report = self._receivables_overview = None
         self._reports = OrderedDict()
         self._order_ids = defaultdict(list)
@@ -100,10 +101,22 @@ class CustomerDirectory:
             self._reference_index = references
         return self._reference_index
 
+    def period_ledger(self, db, start, end):
+        """Keep only the latest time window. A loaded company ledger covers every window."""
+        if self._company_ledger is not None or not (start or end):
+            return self.company_ledger(db)
+        if self._period != (start, end):
+            ids = financials.period_order_ids(db, start, end)
+            self._period_ledger = financials.OrderLedger(
+                db, entity_ids=ids, reference_index=self.reference_index(db) if ids else None)
+            self._period = (start, end)
+        return self._period_ledger
+
     def company_ledger(self, db):
         """Read-only report model, scoped to this connection's current SQLite snapshot."""
         if self._company_ledger is None:
             self._company_ledger = financials.OrderLedger(db, reference_index=self.reference_index(db))
+            self._period = self._period_ledger = None
         return self._company_ledger
 
     def company_report(self, db):

@@ -76,15 +76,21 @@ def tickets(db, pos, loc, day=None, eid=None):
         OR delivery_date GLOB '????-??-?? 00:00:00' THEN substr(delivery_date,1,10)
         ELSE coalesce(route_day(delivery_date),route_day(delivery_date_disp)) END"""
     status = "lower(trim(" + pos.DELIVERY_STATUS_SQL + "))"
-    where = (
-        "entity_id=?"
-        if eid is not None
-        else f"""({schedule}=? OR (({status} IN (?,?,?,?,?)
-        OR EXISTS(SELECT 1 FROM dispatch_items i JOIN dispatch_routes r ON r.id=i.route
-                  WHERE i.entity_id=orders.entity_id AND (NOT i.done OR r.day=?)))
-        AND ({schedule}<=? OR {schedule} IS NULL)))"""
-    )
-    args = (eid,) if eid is not None else (day, *READY, OUT, day, day)
+    if eid is not None:
+        where, args = "entity_id=?", (eid,)
+    else:
+        # Today's tickets plus earlier ready and routed stops. Narrow the set
+        # before resolving legacy dates and checking proof and removal state.
+        where = f"""entity_id IN (
+            SELECT entity_id FROM orders WHERE {log.DAY_KEY_SQL} IN (?, '') AND {schedule}=?
+            UNION ALL
+            SELECT entity_id FROM orders WHERE entity_id IN (
+                SELECT entity_id FROM orders WHERE {status} IN (?,?,?,?,?)
+                UNION ALL SELECT i.entity_id FROM dispatch_items i JOIN dispatch_routes r ON r.id=i.route
+                    WHERE NOT i.done OR r.day=?
+            ) AND ({schedule}<=? OR {schedule} IS NULL)
+        )"""
+        args = (day, day, *READY, OUT, day, day)
     rows = db.execute(
         f"""SELECT entity_id id,increment_id ticket,coalesce(selling_location_id,1) selling_store,shipping_name,recipient_text,
         recipient_lines,recipient_email,shipping_addr_raw address,delivery_instructions notes,

@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+import json
 import os
 import sqlite3
 import tempfile
@@ -29,6 +30,31 @@ class FinancialReadCacheTest(unittest.TestCase):
         self.writer.commit()
         self.cache = receivables.CustomerDirectory()
         self.addCleanup(self.cache.close)
+
+    def test_period_ledger_matches_full_history_across_dates_edits_duplicates_and_reversals(self):
+        with self.writer as db:
+            db.execute("UPDATE orders SET created_at='2026-11-21 01:00:00' WHERE entity_id IN (1,3,4)")
+            db.execute("UPDATE orders SET created_at=NULL,order_date_disp='11/19/2026' WHERE entity_id=2")
+            db.execute("CREATE TABLE order_edit_balances(entity_id INTEGER PRIMARY KEY, balance_cents INTEGER)")
+            db.execute("INSERT INTO order_edit_balances VALUES(3,NULL)")
+            snapshot = financials.OrderLedger(db).entries[2]
+            db.execute("CREATE TABLE order_reversals(entity_id INTEGER,posted_at TEXT,snapshot TEXT,cents INTEGER,tax_cents INTEGER)")
+            db.execute("INSERT INTO order_reversals VALUES(2,'2026-11-23T01:00:00Z',?,10000,700)", (json.dumps(snapshot),))
+        with self.cache.read(self.path) as db:
+            full = financials.OrderLedger(db)
+            for start, end in [('2026-11-19', '2026-11-19'), ('2026-11-20', '2026-11-20'),
+                               ('2026-11-21', None), (None, '2026-11-18'), ('2026-11-22', '2026-11-22')]:
+                scoped = self.cache.period_ledger(db, start, end)
+                self.assertIs(scoped, self.cache.period_ledger(db, start, end))
+                self.assertEqual(scoped.selection(start, end), full.selection(start, end))
+            self.assertEqual(set(scoped.entries), {2})
+            self.assertTrue(scoped.selection(start, end)[0]['order_reversal'])
+        with self.writer:
+            self.writer.execute("UPDATE orders SET created_at='2026-11-22' WHERE entity_id=1")
+        with self.cache.read(self.path) as db:
+            self.assertEqual(set(self.cache.period_ledger(db, start, end).entries), {1, 2})
+            self.assertIs(self.cache.period_ledger(db, None, None), self.cache.company_ledger(db))
+            self.assertIs(self.cache.period_ledger(db, start, end), self.cache.company_ledger(db))
 
     def test_reuses_ledger_across_reports_and_invalidates_after_payment_and_merge(self):
         with patch.object(financials,'OrderLedger',wraps=financials.OrderLedger) as build:
@@ -172,6 +198,41 @@ class FinancialReadApiTest(unittest.TestCase):
                 created_at,payment_method,house_account_due_date,selling_location_id)
                 VALUES(?,?,?,100,0,0,'clone','2026-11-20','house_account','2026-12-20',?)""",
                 [(2,'2-HA',1,1),(3,'3-HA',1,self.pos.branch),(4,'4-HA',None,1)])
+
+    def test_search_reuses_contacts_across_screens_and_refreshes_after_edits(self):
+        with closing(self.main.get_rw()) as db, db:
+            db.executemany("INSERT INTO customers(customer_id,name,phone) VALUES(?,?,?)",
+                           [(i, f"Orchid {i:02}", "(803) 555-0111") for i in range(2, 15)])
+        expected = [f"Orchid {i:02}" for i in range(2, 12)]
+        self.main.CUSTOMER_CONTACTS.close()
+        with patch.object(customer_accounts, 'Accounts', wraps=customer_accounts.Accounts) as build:
+            rows = self.pos.get(self.owner, '/api/collections/accounts?q=803555')['rows']
+            self.assertEqual([r['name'] for r in rows], expected)
+            self.assertEqual([r['name'] for r in self.pos.get(self.owner, '/api/customers/search?q=orchid')], expected)
+            self.assertEqual(build.call_count, 1)
+            with closing(self.main.get_rw()) as db, db:
+                db.execute("UPDATE customers SET name='Azalea' WHERE customer_id=2")
+            changed = self.pos.get(self.owner, '/api/collections/accounts?q=azalea')['rows']
+            self.assertEqual([r['customer_id'] for r in changed], [2])
+            self.assertEqual(build.call_count, 2)
+
+    def test_payment_date_independent_of_invoice_and_aging_skips_payment_history(self):
+        self.pos.post(self.owner, '/api/staff/register', {'register_id':1})
+        self.pos.post(self.owner, '/api/collections/2', {'amount':'10','method':'cash','request_key':'older-invoice-payment'})
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE invoice_collections SET collected_at='2026-12-04T01:00:00Z' WHERE entity_id=2")
+        query = '?from=2026-12-03&to=2026-12-03'
+        with patch.object(financials, 'OrderLedger', wraps=financials.OrderLedger) as build:
+            activity = self.pos.get(self.owner, '/api/reports/recorded-activity' + query)
+            self.assertEqual(activity['totals']['payments'], 10)
+            self.assertEqual(build.call_count, 0)
+            summary = self.pos.get(self.owner, '/api/reports/pos-summary' + query)
+            metrics = {row['label']: row['value'] for row in summary['metrics']}
+            self.assertEqual((metrics['Total invoiced'], metrics['POS money received']), (0, 10))
+            self.assertEqual(set(build.call_args.kwargs['entity_ids']), set())
+        with patch.object(self.main.location_api, 'collection_activity', side_effect=AssertionError):
+            aging = self.pos.get(self.owner, '/api/reports/ar-aging?as_of=2026-12-22')
+            self.assertEqual(aging['metrics'][0]['value'], 90)  # Only the selected shop's balance.
 
     def test_due_report_keeps_email_availability_fresh_and_refreshes_after_payment(self):
         self.pos.post(self.owner,'/api/staff/register',{'register_id':1})

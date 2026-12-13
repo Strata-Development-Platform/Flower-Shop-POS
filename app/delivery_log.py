@@ -25,6 +25,15 @@ else:
     from request_payloads import json_object
 
 
+# A blank key keeps legacy formats and offset timestamps in the candidate set.
+# The screen's existing parser still decides the actual day and time zone.
+DAY_KEY_SQL = """CASE
+    WHEN delivery_date GLOB '????-??-??' OR delivery_date GLOB '????-??-?? 00:00:00'
+    THEN CASE WHEN date(delivery_date)=substr(delivery_date,1,10) THEN substr(delivery_date,1,10) ELSE '' END
+    WHEN delivery_date IS NOT NULL OR delivery_date_disp IS NOT NULL THEN '' END"""
+STATUS_SQL = """CASE WHEN lower(trim(status)) IN ('canceled','cancelled','void','voided') THEN status
+    ELSE coalesce(nullif(detail_status, ''), status, '') END"""
+
 ROOT = "/delivery-log"
 COOKIE = "pos_delivery_log"
 SESSION_TTL = 12 * 60 * 60
@@ -164,6 +173,8 @@ def proof_image(value, *, signature=False):
 
 def scheduled_delivery(raw, zone):
     value = str(raw or "").strip()
+    if not value:
+        return None, None
     try:
         stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:

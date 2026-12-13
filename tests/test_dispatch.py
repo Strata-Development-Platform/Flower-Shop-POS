@@ -133,6 +133,20 @@ class DispatchTest(unittest.TestCase):
         self.act(self.a, "start")
         self.assertTrue(all(r["out_for_delivery"] for r in self.stops(self.a)["rows"] if r.get("route")))
 
+    def test_calendar_and_board_keep_legacy_days_and_earlier_ready_stops(self):
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET delivery_date=NULL,delivery_date_disp='12/07/2026' WHERE entity_id=2")
+            db.execute("UPDATE orders SET delivery_date='2026-12-07 00:00:00' WHERE entity_id=3")
+            db.execute("UPDATE orders SET delivery_date='2026-11-30' WHERE entity_id=4")
+            db.execute("""INSERT INTO orders(entity_id,increment_id,detail_status,delivery_date,shipping_addr_raw,order_type)
+                          VALUES(5,'505','Processing','2026-12-08T02:00:00Z','5 Main St','Phone / Delivery')""")
+        daily = self.get(self.owner, "/api/deliveries?date=" + self.day)
+        self.assertEqual([r["entity_id"] for r in daily["rows"]], [2, 3])
+        calendar = self.get(self.owner, "/api/deliveries/summary?year=2026&month=12")
+        self.assertEqual([(r["d"], r["n"]) for r in calendar["days"]], [(self.day, 2), ("2026-12-08", 1)])
+        # The board uses local shop time for offset timestamps, and carries earlier ready stops.
+        self.assertEqual({r["id"] for r in self.board()["rows"]}, {2, 3, 4, 5})
+
     def test_daily_scope_and_production_permission(self):
         with self.pos.get_rw() as db:
             db.execute("UPDATE orders SET detail_status='Processing',shipping_addr_raw=NULL WHERE entity_id=2")

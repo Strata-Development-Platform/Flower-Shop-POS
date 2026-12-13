@@ -108,7 +108,23 @@ def add_order_account_links(db, rows):
         return
     ids = json.dumps([row["entity_id"] for row in rows])
     orders = [dict(row) for row in db.execute(
-        "SELECT * FROM orders WHERE entity_id IN (SELECT value FROM json_each(?))", (ids,))]
+        "SELECT entity_id, customer_id, customer_name, customer_email, guest_email_key "
+        "FROM orders WHERE entity_id IN (SELECT value FROM json_each(?))", (ids,))]
+    # For registered buyers the order list only needs the primary name. Guest
+    # email resolution still needs the complete contact and alias history.
+    assigned = order_links(db)
+    aliases = links(db)
+    buyers = {order["entity_id"]: assigned.get(order["entity_id"], order["customer_id"]) for order in orders}
+    primary = {eid: aliases.get(cid, cid) for eid, cid in buyers.items()}
+    names = dict(db.execute("SELECT customer_id, name FROM customers WHERE customer_id IN "
+                            "(SELECT value FROM json_each(?))", (json.dumps(list(primary.values())),)))
+    if all(primary[order["entity_id"]] in names or
+           not (order["guest_email_key"] or order["customer_email"]) for order in orders):
+        for row in rows:
+            cid = primary.get(row["entity_id"])
+            row["customer_account_key"] = account_key(cid) if cid in names else None
+            row["customer_account_name"] = names.get(cid)
+        return
     accounts = Accounts(db, order_rows=orders)
     for row in rows:
         key = accounts.order_accounts.get(row["entity_id"])
@@ -155,6 +171,7 @@ class Accounts:
         self.members = defaultdict(list)
         self.orders = defaultdict(list)
         self.order_accounts = {}
+        self._search_rows = None
         emails = defaultdict(set)
         for cid, customer in profiles.items():
             primary = self.aliases.get(cid, cid)
@@ -227,22 +244,29 @@ class Accounts:
                     accounts.orders[key].append(ledger.reversals[eid])
         return accounts
 
-    def search(self, term, *, registered_only=False):
+    def search(self, term, *, registered_only=False, limit=None):
         term = term.casefold().strip()
         phone = re.sub(r"\D", "", term) if re.fullmatch(r"[+0-9(). -]+", term) else ""
+        if self._search_rows is None:
+            fields = ("name", "company", "attention", "email", "phone", "phone_home", "phone_cell")
+            rows = []
+            for key, profile in sorted(self.profiles.items(), key=lambda pair: ((pair[1]["name"] or "").casefold(), pair[0])):
+                contacts = self.members.get(key) or [profile]
+                text = tuple(str(c[field]).casefold() for c in contacts for field in fields if c.get(field))
+                phones = tuple(re.sub(r"\D", "", str(c[field])) for c in contacts for field in fields[-3:] if c.get(field))
+                rows.append((key, profile, text, phones))
+            self._search_rows = rows
         matched = []
-        for key, profile in self.profiles.items():
+        for key, profile, text, phones in self._search_rows:
             if registered_only and profile["customer_id"] is None:
                 continue
-            contacts = self.members.get(key) or [profile]
-            if term and not any(
-                any(term in str(contact.get(field) or "").casefold() for field in ("name", "company", "attention", "email", "phone", "phone_home", "phone_cell"))
-                or (len(phone) >= 3 and any(phone in re.sub(r"\D", "", str(contact.get(field) or "")) for field in ("phone", "phone_home", "phone_cell")))
-                for contact in contacts
-            ):
+            if term and not any(term in value for value in text) and not (
+                    len(phone) >= 3 and any(phone in value for value in phones)):
                 continue
             matched.append((key, profile))
-        return sorted(matched, key=lambda pair: ((pair[1]["name"] or "").casefold(), pair[0]))
+            if len(matched) == limit:
+                break
+        return matched
 
     def list_row(self, key, profile):
         entries = self.orders[key]
