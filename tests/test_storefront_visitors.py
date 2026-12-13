@@ -131,6 +131,29 @@ class VisitorTest(unittest.TestCase):
         for method in methods:
             self.assertIn(f'role="img" aria-label="{method}"', page)
         self.assertIn("<span>Cash</span>", page)
+        dialog = page.split('<template id="storefront-payment">')[1].split("</template>")[0]
+        for method in methods[:4]:
+            self.assertIn(f'role="img" aria-label="{method}"', dialog)
+        for method in ("Google Pay", "Apple Pay", "Cash"):
+            self.assertNotIn(method, dialog)
+
+    def test_card_entry_uses_the_published_brand_and_filters_configured_cards(self):
+        from app import storefront_pages
+        shop = {"name": "Rose & Lily <Studio>", "logo": "a" * 32 + ".webp",
+                "footer_payments": "Master Card, Amex, American Express, Cash"}
+        dialog = storefront_pages.checkout_payment(shop, "/checkout/")
+        self.assertIn("Rose &amp; Lily &lt;Studio&gt;", dialog)
+        self.assertIn('../assets/' + shop["logo"], dialog)
+        self.assertEqual(dialog.count('role="img"'), 2)
+        self.assertIn('aria-label="Mastercard"', dialog)
+        self.assertIn('aria-label="American Express"', dialog)
+        self.assertNotIn("Cash", dialog)
+        shop.update(logo="https://example.test/logo.png", footer_payments="")
+        default = storefront_pages.checkout_payment(shop, "/checkout/")
+        self.assertNotIn("<img", default)
+        self.assertEqual(default.count('role="img"'), 4)
+        shop.update(footer_payments="Apple Pay, Cash")
+        self.assertNotIn("payment-cards", storefront_pages.checkout_payment(shop, "/checkout/"))
 
     def test_map_overrides_and_footer_configuration(self):
         self.draft["shop"].update(heritage_layout="bloom", footer_link_1="page:weddings",

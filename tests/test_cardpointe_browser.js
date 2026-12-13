@@ -117,25 +117,88 @@ test('storefront recovery displays only a verified order confirmation without an
   assert.equal(result.pending,null);
 });
 
-test('storefront keeps the payment reference if the order confirmation is missing', options, async t => {
+async function storefrontPage(t) {
   const page=await browserPage(t);
+  const template=fs.readFileSync('app/static/storefront-payment.html','utf8')
+    .replace('{name}', 'Garden Florist').replace('{logo}', '').replace('{logos}', '');
+  await page.setContent('<!doctype html>'+template);
+  await page.addStyleTag({path:'app/static/storefront.css'});
   await page.addScriptTag({path:'app/static/storefront-payment.js'});
+  return page;
+}
+
+test('storefront keeps the payment reference if the order confirmation is missing', options, async t => {
+  const page=await storefrontPage(t);
   await page.evaluate(()=>{
     const key='a'.repeat(32),secret='b'.repeat(43);
     window.fetch=async(url)=>({ok:true,json:async()=>url.endsWith('/quote')?
-      {request_key:key,secret,subtotal_cents:1000,tax_cents:0,amount_cents:1000}:
+      {request_key:key,secret,subtotal_cents:1000,tax_cents:0,delivery_cents:0,fee_cents:0,amount_cents:1000}:
       {status:'posted',reference:'AAAAAAAAAAAA'}});
     window.POSCardPointeTokenizer={mount:(node,site,done)=>{
       setTimeout(()=>done({token:'9000000000000000',expiry:'0129'}),0);return ()=>{};
     }};
-    window.outcome=POSStorefrontPayment.pay({},{}).catch(error=>error.message);
+    window.outcome=POSStorefrontPayment.pay({fulfillment:'pickup'},{site:'example'}).catch(error=>error.message);
   });
+  await page.getByRole('dialog',{name:'Card details'}).waitFor();
+  assert.equal(await page.locator('[data-pay]').textContent(),'Pay $10.00');
+  for(const selector of ['.payment-sandbox','[data-fee-row]','[data-delivery-row]'])
+    assert.equal(await page.locator(selector).isVisible(),false);
   await page.locator('[data-pay]').click();
   await page.waitForFunction(()=>document.querySelector('[data-close]').textContent.includes('keep payment reference'));
+  assert.equal(await page.locator('[data-reference]').isVisible(),true);
   await page.locator('[data-close]').click();
   const result=await page.evaluate(async()=>({outcome:await window.outcome,saved:JSON.parse(localStorage.getItem('flower-shop-payment-reference'))}));
   assert.match(result.outcome,/Payment not confirmed/);
   assert.equal(result.saved.submitted,true);
+});
+
+test('storefront sandbox shows quoted totals, supports changing cards and only submits once', options, async t => {
+  const page=await storefrontPage(t);
+  await page.route('https://example-uat.cardconnect.com/**',route=>route.fulfill({
+    contentType:'text/html',body:'<!doctype html><title>Mock card entry</title><button>Ready</button>'}));
+  await page.addScriptTag({path:'app/static/cardpointe-tokenizer.js'});
+  await page.evaluate(()=>{
+    window.submits=[];
+    window.fetch=async(url,options)=>{
+      if(url.endsWith('/quote'))return {ok:true,json:async()=>({request_key:'a'.repeat(32),secret:'b'.repeat(43),
+        sandbox:true,subtotal_cents:1000,delivery_cents:500,fee_cents:50,tax_cents:100,amount_cents:1650})};
+      submits.push(JSON.parse(options.body));
+      return {ok:true,json:async()=>({status:'awaiting_acceptance',reference:'TESTONLY',amount_cents:1650})};
+    };
+    window.start=()=>{window.outcome=POSStorefrontPayment.pay({fulfillment:'delivery'},{site:'example-uat',sandbox:true});};
+    start();
+  });
+  const dialog=page.getByRole('dialog'), pay=page.locator('[data-pay]');
+  await dialog.waitFor();
+  assert.equal(await dialog.locator('.payment-shop').innerText(),'Garden Florist');
+  assert.equal(await pay.textContent(),'Submit test payment');
+  assert.equal(await pay.isDisabled(),true);
+  assert.equal(await dialog.locator('.payment-sandbox').isVisible(),true);
+  assert.deepEqual(await dialog.locator('dd').allTextContents(),['$10.00','$5.00','$0.50','$1.00','$16.50']);
+  for(const width of [1024,390,320]){
+    await page.setViewportSize({width,height:680});
+    assert.equal(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth),true);
+  }
+  await page.keyboard.press('Escape');
+  assert.deepEqual(await page.evaluate(()=>window.outcome),{cancelled:true});
+  assert.equal(await page.evaluate(()=>POSStorefrontPayment.getPending()),null);
+  await page.evaluate(()=>window.start());
+  async function giveToken(message){
+    await page.frameLocator('dialog iframe').getByText('Ready').waitFor();
+    const frame=page.frames().find(f=>f.url().startsWith('https://example-uat.cardconnect.com/'));
+    assert.equal(new URL(frame.url()).searchParams.get('usecvv'),'true');
+    assert.ok(new URL(frame.url()).searchParams.has('css'));
+    await frame.evaluate(message=>parent.postMessage(JSON.stringify({message,expiry:'203012'}),'*'),message);
+    await page.locator('[data-change]').waitFor();
+  }
+  await giveToken('9000000000000001');
+  await page.getByRole('button',{name:'Use a different card'}).click();
+  assert.equal(await pay.isDisabled(),true);
+  await giveToken('9000000000000002');
+  await pay.evaluate(b=>{b.click();b.click();});
+  assert.equal((await page.evaluate(()=>window.outcome)).reference,'TESTONLY');
+  assert.deepEqual(await page.evaluate(()=>submits.map(s=>s.token)),['9000000000000002']);
+  assert.equal(await page.evaluate(()=>POSStorefrontPayment.getPending()),null);
 });
 
 test('sandbox receipt preview only displays validated test fields', options, async t => {
