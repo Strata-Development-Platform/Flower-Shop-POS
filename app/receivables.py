@@ -35,7 +35,8 @@ class CustomerDirectory:
     def _reset(self, version=None):
         self._version = version
         self._profiles = self._directory = self._reference_index = None
-        self._company_ledger = self._company_report = self._receivables_overview = None
+        self._company_ledger = self._company_report = None
+        self._due_report = self._receivables_overview = None
         self._reports = OrderedDict()
         self._order_ids = defaultdict(list)
         self._list_rows = {}
@@ -108,15 +109,38 @@ class CustomerDirectory:
     def company_report(self, db):
         if self._company_report is None:
             self._company_report = self._make_report(db, self.company_ledger(db))
+            self._due_report = None
             self._reports.clear()
         return self._company_report
 
+    def due_report(self, db):
+        """Keep the due list separate from full sales and customer history."""
+        if self._company_ledger is not None:
+            return self.company_report(db)
+        if self._due_report is None:
+            rows = db.execute("""SELECT entity_id, increment_id, channel_suffix, order_type,
+                                 payment_method, payment_method_print, house_account_due_date FROM orders""")
+            ids = {row["entity_id"] for row in rows if financials.is_house(dict(row))}
+            # Review queues also check cancellations and refunds against recent imports.
+            cutoff = statement_cutoff(db)
+            if cutoff and imported_payments.report_exists(db):
+                ids.update(row[0] for row in db.execute("""SELECT DISTINCT entity_id FROM imported_payment_activity
+                    WHERE payment_date>? AND amount_cents<>0 AND entity_id IS NOT NULL""", (cutoff,)))
+            # OrderLedger expands conflicting references. Resolve guest identities
+            # against all buyers, including those with only non-account orders.
+            ledger = financials.OrderLedger(db, entity_ids=ids,
+                                           reference_index=self.reference_index(db) if ids else None)
+            self._due_report = Receivables(db, ledger, accounts=self.directory(db).with_ledger(ledger))
+        return self._due_report
+
+    def due_overview(self, db):
+        if self._receivables_overview is None:
+            self._receivables_overview = self.due_report(db).report_overview()
+        return self._receivables_overview
+
     def receivables_page(self, db, params):
         """Reuse balance/review classification; project fresh rows for each request."""
-        report = self.company_report(db)
-        if self._receivables_overview is None:
-            self._receivables_overview = report.report_overview()
-        return report.report(params, overview=self._receivables_overview)
+        return self.due_report(db).report(params, overview=self.due_overview(db))
 
     def _make_report(self, db, ledger):
         report = Receivables(db, ledger, accounts=self.directory(db).with_ledger(ledger))
@@ -520,7 +544,7 @@ class Receivables:
                       key=lambda row: (row["business_date"] or "", row["entity_id"] or 0))
 
 
-def collection_accounts(db, *, location=None, company=False):
+def collection_accounts(db, *, location=None, company=False, directory=None):
     """One due-list projection for collection and register entry points.
 
     Collection-only staff see invoices sold at their active location. Account
@@ -529,8 +553,12 @@ def collection_accounts(db, *, location=None, company=False):
     if not company and location is None:
         return {'rows': [], 'total': 0, 'balance_cents': 0, 'review_count': 0,
                 'scope': 'location', 'location_id': None}
-    report = Receivables(db, financials.OrderLedger(db))
-    accounts, review = report.open_accounts()
+    if directory is None:
+        report = Receivables(db, financials.OrderLedger(db))
+        accounts, review = report.open_accounts()
+    else:
+        report = directory.due_report(db)
+        accounts, review = directory.due_overview(db)[:2]
     in_scope = lambda eid: company or (report.raw_orders.get(eid, {}).get('selling_location_id') or 1) == location
     rows = []
     for account in accounts:
@@ -538,16 +566,20 @@ def collection_accounts(db, *, location=None, company=False):
         profile = report.accounts.profiles.get(key, {})
         if not profile:
             continue
-        invoices = [row for row in report.open_invoices(key) if in_scope(row['entity_id'])]
-        fees = sum(row['open_balance'] for row in report.late_fees.get(key, ())) if company else 0
-        payable = sum(row['open_balance'] for row in invoices)
-        balance = payable + fees
+        if company:
+            balance = account['open_balance']
+            invoice_count = account['open_invoices']
+            payable = balance - sum(row['open_balance'] for row in report.late_fees.get(key, ()))
+        else:
+            invoices = [row for row in report.open_invoices(key) if in_scope(row['entity_id'])]
+            invoice_count = len(invoices)
+            balance = payable = sum(row['open_balance'] for row in invoices)
         if balance <= 0:
             continue
         rows.append({'account_key': key, 'customer_id': profile.get('customer_id'),
                      'name': account['name'] or 'Customer account', 'company': profile.get('company') or '',
                      'email': profile.get('email') or '', 'phone': profile.get('phone') or '',
-                     'balance_cents': balance, 'payable_cents': payable, 'open_invoices': len(invoices)})
+                     'balance_cents': balance, 'payable_cents': payable, 'open_invoices': invoice_count})
     rows.sort(key=lambda row: (row['name'].casefold(), row['account_key']))
     return {'rows': rows, 'total': len(rows), 'balance_cents': sum(row['balance_cents'] for row in rows),
             'review_count': sum(in_scope(row['entity_id']) for row in review),

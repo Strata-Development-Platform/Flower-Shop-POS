@@ -137,10 +137,9 @@ def install(pos):
     async def retail_register_open_accounts(request: Request):
         if denied:=await pos.guard(request): return denied
         def collect_accounts():
-            with closing(pos.get_db()) as db:
-                db.execute('BEGIN')
+            with pos.CUSTOMER_DIRECTORY.read(pos.DB) as db:
                 user=staff.CURRENT.get()
-                return receivables.collection_accounts(db, location=user.location,
+                return receivables.collection_accounts(db, directory=pos.CUSTOMER_DIRECTORY, location=user.location,
                     company=staff.authorized(user, 'company_receivables'))
         return await run_in_threadpool(collect_accounts)
 

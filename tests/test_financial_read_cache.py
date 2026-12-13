@@ -74,6 +74,25 @@ class FinancialReadCacheTest(unittest.TestCase):
             self.assertEqual(self.cache.receivables_page(db,{})['open_balance'],165)
             self.assertIsNot(self.cache.company_report(db),model)
 
+    def test_due_report_limits_ledger_and_preserves_guest_names_and_conflicting_references(self):
+        with self.writer:
+            self.writer.execute("UPDATE orders SET payment_method='on-account' WHERE entity_id=3")
+            self.writer.executemany("""INSERT INTO orders(entity_id,increment_id,customer_email,customer_name,
+                grand_total,total_paid,source,created_at,payment_method) VALUES (?,?,?,?,50,?,'clone','2026-11-21',?)""",
+                [(5,'500-HA (copy)','guest@example.test','Earlier',0,''),
+                 (6,'600','guest@example.test','Latest',50,'Cash'),
+                 (7,'700','other@example.test','Other',50,'Cash')])
+        with self.cache.read(self.path) as db:
+            expected = receivables.Receivables(db, financials.OrderLedger(db))
+            scoped = self.cache.due_report(db)
+            self.assertEqual(set(scoped.ledger.entries), {1, 2, 3, 4, 5})
+            for params in ({}, {'q':'Latest'}, {'view':'review'}, {'view':'archive'}, {'view':'current'}):
+                self.assertEqual(self.cache.receivables_page(db, params), expected.report(params))
+            self.assertEqual(self.cache.receivables_page(db, {'q':'Latest'})['total'], 1)
+            self.assertEqual(receivables.collection_accounts(db, company=True, directory=self.cache),
+                             receivables.collection_accounts(db, company=True))
+            self.assertEqual(set(self.cache.company_ledger(db).entries), set(range(1, 8)))
+
     def test_account_reads_keep_conflicting_duplicates_and_multiple_recent_accounts(self):
         with patch.object(financials,'OrderLedger',wraps=financials.OrderLedger) as build:
             with self.cache.read(self.path) as db:
@@ -166,6 +185,25 @@ class FinancialReadApiTest(unittest.TestCase):
         self.pos.post(self.owner,'/api/collections/2',{'amount':'10','method':'cash','request_key':'due-overview-payment'})
         after=self.pos.get(self.owner,'/api/reports/accounts-receivable?view=open')
         self.assertEqual(after['open_balance'],190)
+
+    def test_pos_warms_once_and_reuses_balances_across_register_and_collection_reads(self):
+        collector, _, _ = self.pos.add_staff('due-collector', [(1, 'sales'), (1, 'collect')])
+        self.pos.post(self.owner, '/api/staff/register', {'register_id': 1})
+        self.main.CUSTOMER_DIRECTORY.close()
+        with patch.object(financials, 'OrderLedger', wraps=financials.OrderLedger) as build:
+            self.assertEqual(collector.get('/pos').status_code, 200)
+            self.assertEqual(build.call_count, 0)
+            self.assertEqual(self.owner.get('/pos').status_code, 200)
+            self.assertEqual(build.call_count, 1)
+            self.assertEqual(set(build.call_args.kwargs['entity_ids']), {2, 3, 4})
+            due = self.pos.get(self.owner, '/api/reports/accounts-receivable?view=open')
+            self.assertEqual(due['open_balance'], 200)
+            for endpoint in ('/api/register/open-accounts', '/api/collections/open-accounts'):
+                self.assertEqual(self.pos.get(self.owner, endpoint)['balance_cents'], 20000)
+                self.assertEqual(self.pos.get(collector, endpoint)['balance_cents'], 10000)
+            self.assertEqual(self.pos.get(self.owner, '/api/collections/accounts/1')['open_balance'], 200)
+            self.assertEqual(self.pos.get(self.owner, '/api/collections/accounts/1/invoices/2')['entity_id'], 2)
+            self.assertEqual(build.call_count, 1)
 
     def test_ticket_reads_do_not_build_a_company_ledger_and_keep_unlinked_balance_unknown(self):
         with patch.object(financials,'OrderLedger',wraps=financials.OrderLedger) as build:

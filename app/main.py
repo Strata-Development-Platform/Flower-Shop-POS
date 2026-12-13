@@ -36,6 +36,7 @@ from uuid import uuid4
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
@@ -1940,6 +1941,14 @@ async def print_test_receipt(request: Request):
 app.mount("/static", StaticFiles(directory=str(APP / "static"), html=True), name="static")
 
 
+def warm_house_accounts():
+    try:
+        with CUSTOMER_DIRECTORY.read(DB) as db:
+            CUSTOMER_DIRECTORY.due_overview(db)
+    except Exception:
+        LOGGER.exception("Could not prepare house account balances in the background.")
+
+
 @app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
 @app.api_route("/pos", methods=["GET", "HEAD"], include_in_schema=False)
 @app.api_route("/pos/", methods=["GET", "HEAD"], include_in_schema=False)
@@ -1952,7 +1961,10 @@ async def index(request: Request):
     page = with_credits((APP / "static" / "index.html").read_text(encoding="utf-8"))
     if DEMO_MODE:
         page = page.replace('data-page="today">', 'data-page="today"><p class="bar" role="status">Public demo · Fictional data · Read-only</p>', 1)
-    return HTMLResponse(page)
+    background = None
+    if request.method == "GET" and staff.authorized(staff.CURRENT.get(), "company_receivables"):
+        background = BackgroundTask(warm_house_accounts)
+    return HTMLResponse(page, background=background)
 
 
 # =====================================================================
@@ -6775,6 +6787,15 @@ def _financial_report(name, params):
         if name == "imported-payments":
             return imported_payments.report(db, start, end, params) or {
                 "note": "Import a payment-basis report to see dated payment activity."}
+        if name == "accounts-receivable":
+            accounts = CUSTOMER_DIRECTORY.directory(db)
+            report = CUSTOMER_DIRECTORY.receivables_page(db, params)
+            report["statement_email_available"] = statement_email.available(sys.modules[__name__], read_settings(db))
+            if params.get("view") not in {"review", "current", "archive", "archive_resolved"}:
+                for row in report["rows"]:
+                    _, row["statement_email_issue"] = statement_email.recipient(accounts, row["account_key"])
+                    row["statement_email_available"] = report["statement_email_available"]
+            return report
         ledger = CUSTOMER_DIRECTORY.company_ledger(db)
         if name in pos_reports.REPORTS:
             try:
@@ -6786,15 +6807,6 @@ def _financial_report(name, params):
                 return payment_type_report.report(db, ledger, params, branch_id())
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, 400)
-        if name == "accounts-receivable":
-            balances = CUSTOMER_DIRECTORY.company_report(db)
-            report = CUSTOMER_DIRECTORY.receivables_page(db, params)
-            report["statement_email_available"] = statement_email.available(sys.modules[__name__], read_settings(db))
-            if params.get("view") not in {"review", "current", "archive", "archive_resolved"}:
-                for row in report["rows"]:
-                    _, row["statement_email_issue"] = statement_email.recipient(balances.accounts, row["account_key"])
-                    row["statement_email_available"] = report["statement_email_available"]
-            return report
         rows = ledger.selection(start, end)
         if staff.CURRENT.get() and branch_id() is not None:
             rows = [row for row in rows if row["selling_location_id"] == branch_id()]
