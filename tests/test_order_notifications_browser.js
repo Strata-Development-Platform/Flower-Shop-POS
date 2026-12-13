@@ -94,9 +94,14 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
   await page.evaluate(()=>{startWebOrderAlerts();startFsnOrderAlerts();});
   await page.click("summary");
   await page.waitForFunction(()=>fsnAudio?.state==="running" && orderVoice?.duration>0);
-  // Chromium activates the second tab without emulating focus on the POS tab.
+  // Full Chromium activates the second tab. Headless Shell opens separate windows.
   const other=await browser.newPage();
   await other.bringToFront();
+  if(process.env.POS_TEST_HEADLESS==="1" && !await page.evaluate(()=>document.hidden)){
+    const session=await page.createCDPSession();
+    const {windowId}=await session.send("Browser.getWindowForTarget");
+    await session.send("Browser.setWindowBounds",{windowId,bounds:{windowState:"minimized"}});
+  }
   await page.waitForFunction(()=>document.hidden,{polling:100});
   web=[{source:"request",key:"first",status:"pending"}];
   await page.waitForFunction(()=>started.some(s=>s.background && s.running==="running"),{polling:100});
