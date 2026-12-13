@@ -116,7 +116,7 @@ test("contact and newsletter forms submit independently on the same page", async
   assert.equal(sent[1][0],"/website-visitor/contact");
 });
 
-function checkoutFixture({enabled = true, pending = false} = {}) {
+function checkoutFixture({enabled = true, pending = false, locations = [{id: 2}]} = {}) {
   const cart = [{product: "rose", name: "Rose", size: -1, variant: "", unit_cents: 1000, quantity: 2}];
   const storage = new Map([["flower-shop-cart", JSON.stringify(cart)]]);
   const sessionStorage = {getItem: key => storage.get(key), removeItem: key => storage.delete(key)};
@@ -127,7 +127,9 @@ function checkoutFixture({enabled = true, pending = false} = {}) {
   const estimate = {querySelector: selector => estimateFields[selector]};
   estimateFields["[data-estimate-card-fee]"].querySelector = estimate.querySelector;
   const elements = {fulfillment: {value: "delivery"}, recipient: {}, recipient_phone: {}, time: {},
-    location_id: {value: "2", addEventListener() {}}};
+    location_id: {value: "", disabled: true, options: [], add(option) { this.options.push(option); },
+      addEventListener(name, fn) { this[name] = fn; }}};
+  const locationLabel = {hidden: true, querySelector: () => elements.location_id};
   for (const prefix of ["billing", "recipient"]) {
     for (const [key, value] of Object.entries({street: prefix + " street", unit: "", city: "Town", state: "VA", postal: "23181", country: ""})) {
       elements[prefix + "_" + key] = {value};
@@ -135,15 +137,16 @@ function checkoutFixture({enabled = true, pending = false} = {}) {
   }
   address.addEventListener = (name, fn) => { address[name] = fn; };
   const form = {elements, reportValidity: () => true,
-    querySelector: selector => ({"[data-checkout-status]": status, 'button[type="submit"]': button,
+    querySelector: selector => ({"[data-checkout-status]": status, 'button[type="submit"]': button, "[data-web-location]": locationLabel,
       '[data-checkout-address="recipient"]': address, "[data-pickup]": new Element(), "[data-delivery]": new Element()})[selector],
     querySelectorAll: () => []};
   const calls = [], payments = [];
   let scheduled, answer;
-  const payment = {getPending: () => pending, context: async () => ({enabled, locations: [{id:2}]}),
+  const payment = {getPending: () => pending, context: async () => ({enabled, locations}),
     recover: async () => { pending = false; return {reference:"ABC", confirmation:{order_number:"100-Web", amount_cents:1000}}; },
     pay: async raw => { payments.push(raw); return null; }};
   vm.runInNewContext(source, {sessionStorage, window: {POSStorefrontPayment: payment}, FormData: class extends Map { constructor() { super(); } },
+    Option: class { constructor(name, value) { this.name = name; this.value = value; } },
     clearTimeout: () => { scheduled = null; }, setTimeout: fn => { scheduled = fn; return 1; }, document: {
       querySelector: selector => ({"[data-storefront-checkout]": form, "[data-cart-lines]": new Element(),
         "[data-cart-total]": new Element(), "[data-checkout-estimate]": estimate})[selector],
@@ -152,10 +155,50 @@ function checkoutFixture({enabled = true, pending = false} = {}) {
       calls.push([path, JSON.parse(options.body)]);
       return new Promise(resolve => { answer = (data, ok) => resolve({ok, json: async () => data}); });
     }});
-  return {elements, address, button, status, estimateFields, calls, payments, storage,
+  return {elements, address, button, status, estimateFields, calls, payments, storage, locationLabel,
     tick: () => scheduled(), reply: (data, ok = true) => answer(data, ok),
     submit: () => form.onsubmit({preventDefault() {}})};
 }
+
+test("a sole checkout store stays hidden and supplies the same ID for pricing and payment", async () => {
+  const f = checkoutFixture({locations: [{id: 42, name: "East"}]});
+  await new Promise(setImmediate);
+  assert.equal(f.locationLabel.hidden, true);
+  assert.equal(f.elements.location_id.disabled, true);
+  assert.equal(f.elements.location_id.options.length, 0);
+  const quote = f.tick();
+  assert.equal(f.calls[0][1].location_id, "42");
+  f.reply({amount_cents: 2000, delivery_cents: 0, tax_cents: 0});
+  await quote;
+  await f.submit();
+  assert.equal(f.payments[0].location_id, "42");
+});
+
+test("no store blocks checkout and multiple stores require a choice before quoting", async () => {
+  const closed = checkoutFixture({locations: []});
+  const f = checkoutFixture({locations: [{id: 5, name: "East"}, {id: 9, name: "West"}]});
+  await new Promise(setImmediate);
+  assert.equal(closed.locationLabel.hidden, true);
+  assert.equal(closed.button.disabled, true);
+  assert.match(closed.status.textContent, /call the shop/);
+  const select = f.elements.location_id;
+  assert.equal(f.locationLabel.hidden, false);
+  assert.equal(select.required, true);
+  assert.equal(select.disabled, false);
+  assert.deepEqual(select.options.map(row => row.value), ["", "5", "9"]);
+  assert.match(f.estimateFields["[data-estimate-status]"].textContent, /Choose a store/);
+  assert.equal(f.button.disabled, true);
+  select.value = "9";
+  select.change();
+  const quote = f.tick();
+  assert.equal(f.calls[0][1].location_id, "9");
+  f.reply({amount_cents: 2000, delivery_cents: 0, tax_cents: 0});
+  await quote;
+  assert.equal(f.button.disabled, false);
+  select.value = "5";
+  select.change();
+  assert.equal(f.button.disabled, true);
+});
 
 test("a recipient address change automatically requotes delivery and checkout uses the latest address", async () => {
   const f = checkoutFixture();

@@ -286,6 +286,17 @@ const storeContactLabels = {
   shop_email:"Email", shop_website:"Website", hours:"Business hours"
 };
 
+const storeAvailability = {
+  online: "POS and storefront checkout",
+  pos: "POS only",
+  inactive: "Inactive everywhere"
+};
+
+function storeMode(row) {
+  if (!row.active) return "inactive";
+  return row.storefront_selectable === false ? "pos" : "online";
+}
+
 async function renderStoreDirectory() {
   const directory = await jget("/api/admin/locations");
   if (state.tab !== "store-locations") return;
@@ -296,7 +307,7 @@ async function renderStoreDirectory() {
     <div class="store-directory">${directory.rows.map(row=>{
       const info={...row.defaults,...row.contacts};
       return `<section class="panel">
-        <div class="sub">${esc(row.code)} · ${row.active?"Active":"Inactive"}</div>
+        <div class="sub">${esc(row.code)} · ${storeAvailability[storeMode(row)]}</div>
         <h2>${esc(row.name)}</h2>
         ${info.shop_addr1 && info.shop_addr2 ? "" : '<p class="notice">Delivery starting address incomplete</p>'}
         <dl>${Object.entries(storeContactLabels).map(([key,label])=>
@@ -320,8 +331,13 @@ function editStore(row) {
       <label>Store name<input name="name" required maxlength="100" value="${esc(row.name)}"></label>
       <label>Store code<input name="code" required maxlength="12" pattern="[A-Za-z0-9\\-]+" value="${esc(row.code)}"></label>
     </div>
-    <label><input type="checkbox" name="active" ${row.active?"checked":""} ${row.id===1?"disabled":""}> Active store</label>
-    <label><input type="checkbox" name="storefront_selectable" ${row.storefront_selectable!==false?"checked":""}> Offer this location at storefront checkout</label>
+    <label>Store availability
+      <select name="availability" aria-describedby="store-availability-help">
+        ${Object.entries(storeAvailability).filter(([key])=>row.id!==1 || key!=="inactive")
+          .map(([key,label])=>`<option value="${key}" ${key===storeMode(row)?"selected":""}>${label}</option>`).join("")}
+      </select>
+    </label>
+    <p class="sub" id="store-availability-help">Choose POS only to keep this store available to authorized staff and hide it at website checkout.</p>
     <h3>Delivery address and contact information</h3>
     <div class="store-fields">${Object.entries(storeContactLabels).map(([key,label])=>{
       const custom=Object.hasOwn(row.contacts,key);
@@ -354,8 +370,9 @@ function editStore(row) {
     const save=form.querySelector('[type="submit"]');
     save.disabled=true;
     try {
+      const mode=fields.availability.value;
       await jpost("/api/admin/locations",{id:row.id,name:fields.namedItem("name").value,
-        code:fields.code.value,active:fields.active.checked,storefront_selectable:fields.storefront_selectable.checked,contacts});
+        code:fields.code.value,active:mode!=="inactive",storefront_selectable:mode==="online",contacts});
       // Reload the store selector, branding and register permissions on this same settings tab.
       window.location.reload();
     } catch(error) {

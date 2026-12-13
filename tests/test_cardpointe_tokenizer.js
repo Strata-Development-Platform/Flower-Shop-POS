@@ -22,6 +22,25 @@ test('CVV iframe option is UAT only and is off by default',()=>{
   assert.throws(()=>mount(f.container,'example-uat',()=>{},()=>{},{uatCvv:'true'}),/Invalid tokenizer options/);
 });
 
+test('storefront fields use only the theme color and leave POS mounts unchanged',()=>{
+  const f=fixture(), mount=f.window.POSCardPointeTokenizer.mount;
+  const params=()=>new URL(f.frames.at(-1).src).searchParams;
+  mount(f.container,'example',()=>{},()=>{});
+  assert.equal(params().has('css'),false);
+  assert.equal(params().has('formatinput'),false);
+  f.window.getComputedStyle=()=>({getPropertyValue:()=> ' #774433 '});
+  mount(f.container,'example',()=>{},()=>{},{storefront:true});
+  assert.equal(params().get('formatinput'),'true');
+  assert.match(params().get('css'),/#774433/);
+  assert.equal(params().has('usecvv'),false);
+  f.window.getComputedStyle=()=>({getPropertyValue:()=> 'red;background:url(https://other.test)'});
+  mount(f.container,'example-uat',()=>{},()=>{},{storefront:true,uatCvv:true});
+  assert.doesNotMatch(params().get('css'),/other.test/);
+  assert.equal(params().get('usecvv'),'true');
+  assert.throws(()=>mount(f.container,'example',()=>{},()=>{},{storefront:"true"}),/Invalid tokenizer options/);
+  assert.throws(()=>mount(f.container,'example',()=>{},()=>{},{css:true}),/Invalid tokenizer options/);
+});
+
 test('UAT CVV tokenization does not pass iframe CVV data to the POS callback',()=>{
   const f=fixture(),received=[];
   f.window.POSCardPointeTokenizer.mount(f.container,'example-uat',value=>received.push(value),()=>{},{uatCvv:true});

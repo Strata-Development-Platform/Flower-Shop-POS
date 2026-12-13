@@ -1,13 +1,26 @@
-/* Internal adapter only. Not attached to checkout until the server-side
-   integration and Fiserv UAT are complete. No persistent browser storage. */
+/* Card details stay in CardPointe's hosted fields. No persistent browser storage. */
 (function (root) {
   "use strict";
+  function storefrontStyle(container) {
+    // Only pass a hex color to CardPointe, never arbitrary theme CSS.
+    const color = root.getComputedStyle(container).getPropertyValue("--accent").trim();
+    const accent = /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(color) ? color : "#36543f";
+    return "body{margin:0;padding:2px;font:14px/20px Arial,sans-serif;color:#24372d;}" +
+      "label{font-weight:600;}" +
+      "input,select{box-sizing:border-box;width:100%;height:42px;margin:4px 0 10px;padding:0 12px;" +
+      "font-size:16px;color:#24372d;background-color:#ffffff;border:1px solid #b5beb6;border-radius:6px;}" +
+      // The hosted year selector has a 30px left margin.
+      "select{width:43%;width:calc(50% - 15px);}" +
+      "input:focus,select:focus{outline:2px solid " + accent + ";outline-offset:0;}" +
+      ".error{border-color:#ac2828;color:#ac2828;}";
+  }
+
   function mount(container, site, onToken, onError, options = {}) {
     if (!/^[a-zA-Z0-9-]{1,63}$/.test(site)) throw new Error("Invalid tokenizer site");
     if (typeof onToken !== "function" || typeof onError !== "function") throw new Error("Missing callbacks");
     if (!options || typeof options !== "object" || Array.isArray(options) ||
-        Object.keys(options).some(key => key !== "uatCvv") ||
-        (options.uatCvv !== undefined && typeof options.uatCvv !== "boolean")) throw new Error("Invalid tokenizer options");
+        Object.entries(options).some(([key, value]) => !["uatCvv", "storefront"].includes(key) ||
+          typeof value !== "boolean")) throw new Error("Invalid tokenizer options");
     if (options.uatCvv && !site.toLowerCase().endsWith("-uat")) throw new Error("CVV testing requires a UAT site");
     const origin = "https://" + site + ".cardconnect.com";
     const url = new URL("/itoke/ajax-tokenizer.html", origin);
@@ -15,11 +28,16 @@
     url.searchParams.set("enhancedresponse", "true");
     // UAT only: Fiserv collects CVV inside its iframe and associates it with the token.
     if (options.uatCvv) url.searchParams.set("usecvv", "true");
+    if (options.storefront) {
+      url.searchParams.set("formatinput", "true");
+      url.searchParams.set("css", storefrontStyle(container));
+    }
     const frame = document.createElement("iframe");
     frame.title = "Secure CardPointe card entry";
     frame.src = url.href;
     frame.style.width = "100%";
-    frame.style.minHeight = "180px";
+    if (options.storefront) frame.style.height = options.uatCvv ? "234px" : "158px";
+    else frame.style.minHeight = "180px";
     let active = true;
     function destroy() {
       active = false;

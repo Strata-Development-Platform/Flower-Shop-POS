@@ -1,0 +1,32 @@
+<template id="storefront-payment">
+<dialog class="storefront-payment" aria-labelledby="payment-title">
+  <div class="payment-layout">
+    <div class="payment-review">
+      <div class="payment-shop" tabindex="-1" autofocus>{logo}<span>{name}</span></div>
+      <dl class="payment-totals">
+        <div><dt>Subtotal</dt><dd data-subtotal></dd></div>
+        <div data-delivery-row><dt>Delivery</dt><dd data-delivery-fee></dd></div>
+        <div data-fee-row><dt>Card fee</dt><dd data-fee></dd></div>
+        <div><dt>Tax</dt><dd data-tax></dd></div>
+        <div><dt>Total</dt><dd data-total></dd></div>
+      </dl>
+      <details class="payment-reference"><summary>Payment reference</summary><span data-reference></span></details>
+    </div>
+    <div class="payment-entry">
+      <h2 id="payment-title">Card details</h2>
+      {logos}
+      <p class="payment-sandbox" hidden><strong>Sandbox test</strong> · Use a test card only. No money will be collected. The shop will not fulfill this order.</p>
+      <div data-frame></div>
+      <p role="status"></p>
+      <button type="button" data-change hidden>Use a different card</button>
+      <button type="button" data-pay disabled></button>
+      <button type="button" data-close>Back to checkout</button>
+      <p class="payment-provider">
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <rect x="4" y="10" width="16" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3M12 15v3"/>
+        </svg> Secure card entry by CardPointe
+      </p>
+    </div>
+  </div>
+</dialog>
+</template>

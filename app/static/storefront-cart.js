@@ -310,10 +310,17 @@
     return [fields.street, fields.unit, locality, fields.country].filter(Boolean).join("\n");
   }
 
+  function checkoutLocation() {
+    const shops = online?.locations;
+    if (!shops?.length) return "";
+    return shops.length === 1 ? String(shops[0].id) : checkout.elements.location_id.value;
+  }
+
   function estimateInput() {
-    const {fulfillment, location_id: location} = checkout.elements;
-    if (!online?.locations?.length || !cart.length || finished || hasPayment() || !location.value) return null;
-    const input = {fulfillment: fulfillment.value, location_id: location.value, items: cartItems(), address: ""};
+    const {fulfillment} = checkout.elements;
+    const location = checkoutLocation();
+    if (!location || !cart.length || finished || hasPayment()) return null;
+    const input = {fulfillment: fulfillment.value, location_id: location, items: cartItems(), address: ""};
     if (fulfillment.value === "delivery") {
       const fields = addressFields("recipient");
       if (!fields.street || !fields.city || !fields.state || !fields.postal) return null;
@@ -351,7 +358,7 @@
     deliveryRouteQuote = null;
     let message = "";
     if (online?.locations?.length && !ready && cart.length && !hasPayment()) {
-      message = checkout.elements.location_id.value ? "Enter the recipient’s street, city, state and ZIP code for delivery pricing."
+      message = checkoutLocation() ? "Enter the recipient’s street, city, state and ZIP code for delivery pricing."
         : "Choose a store to calculate your total.";
     }
     showEstimate(null, ready ? "Updating total…" : message);
@@ -487,9 +494,9 @@
     if (!hasPayment() && !finished && (!value.enabled || !value.locations?.length)) {
       status.textContent = "Online checkout is unavailable. Please call the shop.";
     }
-    if(label && value.locations?.length){
+    if(label && value.locations?.length > 1){
       const select=label.querySelector("select");
-      if(value.locations.length>1)select.add(new Option("Choose a store",""));
+      select.add(new Option("Choose a store",""));
       for(const shop of value.locations)select.add(new Option(shop.name,String(shop.id)));
       select.required=true;select.disabled=false;label.hidden=false;
     }

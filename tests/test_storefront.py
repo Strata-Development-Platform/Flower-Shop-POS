@@ -1012,7 +1012,12 @@ class StorefrontTest(unittest.TestCase):
             self.api("POST", "/publish", {"revision":1})
             self.api("POST", "/activation", {"revision":2,"enabled":True})
             branch = {"id": self.fixture.branch, "code": "WEST", "name": "West Shop"}
-            self.fixture.post(self.admin, "/api/admin/locations", {**branch, "storefront_selectable": False})
+            self.fixture.post(self.admin, "/api/admin/locations", {**branch, "active": False})
+            self.assertNotIn(self.fixture.branch, [row["id"] for row in self.admin.get("/api/staff/session").json()["locations"]])
+            self.fixture.post(self.admin, "/api/admin/locations", {**branch, "active": True, "storefront_selectable": False})
+            self.fixture.post(self.admin, "/api/staff/location", {"location_id": self.fixture.branch})
+            self.assertEqual(self.admin.get("/api/staff/session").json()["location"], self.fixture.branch)
+            self.fixture.post(self.admin, "/api/staff/location", {"location_id": 1})
             self.fixture.post(self.admin, "/api/admin/locations", branch)
             choices = self.guest.get("/checkout/payment/context").json()["locations"]
             self.assertEqual([row["id"] for row in choices], [1])

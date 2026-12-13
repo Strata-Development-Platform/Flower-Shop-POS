@@ -2,7 +2,11 @@
 
 A published HTTPS storefront follows the active CardPointe checkout environment. There is no separate storefront enable switch. The old POS_CARDPOINTE_STOREFRONT_ALLOWED flag no longer controls checkout. Review this change before deploying to a public shop. Sandbox checkout is visible to visitors and accepts test payments only.
 
-By default customers choose an active store. The POS uses a Website register at that store and an inactive Website identity for attribution. This identity cannot sign in. Existing explicit POS_CARDPOINTE_STOREFRONT_REGISTER and POS_CARDPOINTE_STOREFRONT_STAFF assignments remain in effect. Remove those assignments to use automatic setup across locations.
+In **Settings → Store locations → Edit store**, set **Store availability** to **POS and storefront checkout**, **POS only**, or **Inactive everywhere**. POS only keeps the store available to staff with existing access. The original shop must stay active in the POS. If a store was previously deactivated just to keep it off the website, choose POS only to restore staff access.
+
+With one eligible store, checkout uses it for pricing and payment and hides the store picker. With several, customers choose a store before pricing. With none, checkout asks them to call the shop. The POS uses a Website register at the selected store and an inactive Website identity for attribution. This identity cannot sign in. Existing explicit POS_CARDPOINTE_STOREFRONT_REGISTER and POS_CARDPOINTE_STOREFRONT_STAFF assignments remain in effect. Remove those assignments to use automatic setup across locations.
+
+Card entry uses the published shop name, logo and theme. CardPointe hosts the card fields. The Bloom footer’s **Accepted payment methods** list also controls which card logos appear at checkout. A blank list defaults to Visa, Mastercard, American Express and Discover. Confirm the list matches the cards your processor accepts. Changing these labels does not enable payment methods.
 
 Website checkout requires online payment. Delivery pricing uses the recipient’s address and the selected store’s POS delivery settings. Customers can type an address or use suggestions when Google Places is configured. ZIP and mileage rules use Google Routes to check the delivery cutoff. The review dialog shows delivery, card fees and taxes before payment. If delivery cannot be verified, customers can correct the address, choose pickup or call the shop. Stripe test utilities and offline tenders do not provide this integrated checkout.
 

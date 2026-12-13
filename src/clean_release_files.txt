@@ -160,6 +160,8 @@ app/static/staff.js
 app/static/standing.js
 app/static/storefront-cart.js
 app/static/storefront-editor.js
+app/static/storefront-payment-marks.html
+app/static/storefront-payment.html
 app/static/storefront-payment.js
 app/static/storefront.css
 app/static/terminal-print.js

@@ -1,11 +1,14 @@
 """Render the same crawlable website for preview, hosting, and static export."""
 from datetime import date
+from functools import cache
 from html import escape
 import json
 from pathlib import Path
 from posixpath import relpath
 import re
 from urllib.parse import quote, urlsplit
+
+from jinja2 import Environment
 
 if __package__:
     from . import storefront_themes, storefront_rich
@@ -446,6 +449,34 @@ def checkout_address(prefix, label, purpose):
     return f'<fieldset data-checkout-address="{prefix}"><legend>{label}</legend>{"".join(fields)}</fieldset>'
 
 
+CARD_BRANDS = ("Visa", "Mastercard", "American Express", "Discover")
+
+
+@cache
+def payment_marks_template():
+    source = STYLE.with_name("storefront-payment-marks.html").read_text(encoding="utf-8")
+    return Environment(autoescape=True).from_string(source)
+
+
+def payment_methods(shop):
+    return list(dict.fromkeys(x.strip() for x in shop.get("footer_payments", "").split(",") if x.strip()))
+
+
+def checkout_payment(shop, path):
+    names = {name.lower().replace(" ", ""): name for name in CARD_BRANDS}
+    names["amex"] = "American Express"
+    cards = []
+    for method in payment_methods(shop) or CARD_BRANDS:
+        card = names.get(re.sub(r"[ -]", "", method.lower()))
+        if card and card not in cards:
+            cards.append(card)
+    marks = payment_marks_template().render(methods=cards, group="checkout")
+    logos = f'<ul class="payment-cards" aria-label="Card brands">{marks}</ul>' if cards else ""
+    logo = image(path, {"photo": shop.get("logo", "")}, lazy=False)
+    template = STYLE.with_name("storefront-payment.html").read_text(encoding="utf-8")
+    return template.format(logo=logo, name=esc(shop["name"]), logos=logos)
+
+
 def checkout_view(data, path):
     number = data["shop"].get("phone") or next((row["phone"] for row in data["locations"] if row.get("phone")), "")
     contact = phone(number) or link(path, "/contact/", "Contact the shop")
@@ -487,7 +518,8 @@ def checkout_view(data, path):
 <button class="button" type="submit" disabled>Checkout</button>
 <p>Questions about your order? {contact}</p>
 <p role="status" data-checkout-status aria-live="polite"></p>
-</form></div>"""
+</form></div>
+{checkout_payment(data["shop"], path)}"""
 
 
 def featured_products(products, order="manual"):
@@ -778,10 +810,13 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
                 collection_covers(context["collections"], public_products, hero)
             if design == "virginia-heritage" and shop.get("heritage_layout") == "bloom":
                 context["bloom"] = bloom_settings(context)
+                methods = payment_methods(shop)
                 context["bloom"].update(
                     year=date.today().year,
                     signup=shop.get("newsletter_mode") != "off",
-                    payments=list(dict.fromkeys(x.strip() for x in shop.get("footer_payments", "").split(",") if x.strip())),
+                    payments=methods,
+                    payment_marks=storefront_themes.safe_fragment(
+                        payment_marks_template().render(methods=methods, group="footer")),
                     policies=[(label, relative(path, f"/policies/{key}/")) for key, label in POLICIES.items() if shop.get(key)],
                     social=[(name, outside(shop.get(name.lower(), ""))) for name in ("Instagram", "Pinterest", "Facebook")
                             if outside(shop.get(name.lower(), ""))],

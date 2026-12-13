@@ -75,25 +75,31 @@
     if(!Number.isSafeInteger(quote.amount_cents)||quote.amount_cents<=0)throw new Error("Invalid payment quote.");
     if(Boolean(quote.sandbox)!==Boolean(config.sandbox)||Boolean(quote.sandbox)!==/-uat$/i.test(config.site))
       throw new Error("Payment mode changed. Reload checkout before paying.");
+    const dialog=document.getElementById("storefront-payment")?.content.querySelector("dialog")?.cloneNode(true);
+    if(!dialog)throw new Error("Card entry is unavailable. Reload checkout before paying.");
     const saved={request_key:quote.request_key,secret:quote.secret,submitted:false};
+    const status=dialog.querySelector('[role="status"]'),button=dialog.querySelector("[data-pay]"),
+      close=dialog.querySelector("[data-close]"),change=dialog.querySelector("[data-change]");
+    dialog.querySelector(".payment-sandbox").hidden=!quote.sandbox;
+    dialog.querySelector("[data-subtotal]").textContent=money(quote.subtotal_cents);
+    dialog.querySelector("[data-delivery-row]").hidden=order.fulfillment==="pickup" && !quote.delivery_cents;
+    dialog.querySelector("[data-delivery-fee]").textContent=money(quote.delivery_cents);
+    dialog.querySelector("[data-fee-row]").hidden=!(quote.fee_cents>0);
+    dialog.querySelector("[data-fee]").textContent=money(quote.fee_cents);
+    dialog.querySelector("[data-tax]").textContent=money(quote.tax_cents);
+    dialog.querySelector("[data-total]").textContent=money(quote.amount_cents);
+    dialog.querySelector("[data-reference]").textContent=saved.request_key;
+    button.textContent=quote.sandbox?"Submit test payment":"Pay "+money(quote.amount_cents);
     save(saved);
     return await new Promise((resolve,reject)=>{
-      const dialog=document.createElement("dialog");
-      dialog.innerHTML='<h2>Review payment</h2><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><button type="button" data-pay disabled>Pay now</button> <button type="button" data-close>Cancel</button>';
-      if(quote.sandbox){
-        dialog.querySelector("h2").textContent="Sandbox test order";
-        dialog.querySelector("[data-pay]").textContent="Submit test payment";
-      }
-      document.body.append(dialog);
-      dialog.querySelector("[data-total]").textContent="Subtotal "+money(quote.subtotal_cents)+
-        " + delivery fee "+money(quote.delivery_cents)+
-        (quote.fee_cents?" + card fee "+money(quote.fee_cents):"")+" + taxes "+money(quote.tax_cents)+" = "+money(quote.amount_cents);
-      dialog.querySelector("[data-reference]").textContent=(quote.sandbox?"Use a test card only. No money will be collected. The shop will not fulfill this order. ":"")+"Payment reference: "+saved.request_key;
-      const status=dialog.querySelector('[role="status"]'),button=dialog.querySelector("[data-pay]"),close=dialog.querySelector("[data-close]");
       let token=null,destroy=null,busy=false,done=false;
-      function finish(error,result){
-        if(done)return;done=true;if(destroy)destroy();
+      function resetCard(){
+        if(destroy){destroy();destroy=null;}
         if(token){token.token="";token.expiry="";token=null;}
+        button.disabled=true;change.hidden=true;
+      }
+      function finish(error,result){
+        if(done)return;done=true;resetCard();
         dialog.close();dialog.remove();if(error)reject(error);else resolve(result);
       }
       function dismiss(){
@@ -107,7 +113,7 @@
         if(!token||busy||saved.submitted)return;
         saved.submitted=true;
         try{save(saved);}catch(_){saved.submitted=false;finish(new Error("Payment reference unavailable; no charge sent."));return;}
-        busy=true;button.disabled=true;close.disabled=true;
+        busy=true;button.disabled=true;close.disabled=true;change.hidden=true;
         status.textContent="Processing. Do not submit again.";
         const data=token;token=null;
         if(destroy){destroy();destroy=null;}
@@ -117,14 +123,28 @@
           clear();finish(null,result);
         }catch(_){
           status.textContent="The outcome needs verification. Close and check the original payment; do not send another order or charge.";
+          dialog.querySelector(".payment-reference").open=true;
           close.textContent="Close and keep payment reference";
         }finally{data.token="";data.expiry="";busy=false;close.disabled=false;}
       };
+      function enterCard(){
+        if(done||busy||saved.submitted)return;
+        resetCard();
+        status.textContent="";
+        try{
+          destroy=root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"),config.site,value=>{
+            if(done||saved.submitted)return;
+            token=value;button.disabled=false;change.hidden=false;
+            status.textContent="Card ready. Review your total before paying.";
+          },()=>{status.textContent="Check your card details and try again.";},
+          {uatCvv:Boolean(quote.sandbox),storefront:true});
+        }catch(error){clear();finish(error);}
+      }
+      change.onclick=enterCard;
       try{
+        document.body.append(dialog);
         dialog.showModal();
-        destroy=root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"),config.site,value=>{
-          if(!done&&!saved.submitted){token=value;button.disabled=false;status.textContent="Confirm the total before paying.";}
-        },()=>{status.textContent="Card entry incomplete.";},{uatCvv:Boolean(quote.sandbox)});
+        enterCard();
       }catch(error){clear();finish(error);}
     });
     });

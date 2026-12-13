@@ -361,7 +361,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       ${field("shop.newsletter_text","Signup invitation",{placeholder:"Get seasonal updates and special offers by email."})}
       ${field("shop.footer_payments","Accepted payment methods, separated by commas",{placeholder:"Enter only methods you accept"})}
       <button type="button" class="secondary" data-add-payment-logos>Add Visa, Mastercard, Amex, Discover, Google Pay and Apple Pay</button>
-      <p>Remove any methods you do not accept. Other methods appear as text. Leave the list blank to show a contact link. These settings only change the footer.</p>
+      <p>List only the methods you accept. Checkout shows the card logos from this list. Other methods appear only in the footer. A blank list shows a contact link in the footer and Visa, Mastercard, Amex and Discover at checkout. These labels do not change your payment processor settings.</p>
       <h5>Homepage collection photos</h5>
       <p>Choose up to four collections. Set their cover photos under Categories.</p>
       ${[1,2,3,4].map(n => select("bloom_tile_"+n,"Collection "+n,[["","Automatic"],["off","Hide"],
