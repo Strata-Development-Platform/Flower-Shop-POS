@@ -172,6 +172,9 @@ class Accounts:
         self.orders = defaultdict(list)
         self.order_accounts = {}
         self._search_rows = None
+        self._search_text = {}
+        self._search_phones = {}
+        resolve_guests = ledger is not None or order_rows is not None
         emails = defaultdict(set)
         for cid, customer in profiles.items():
             primary = self.aliases.get(cid, cid)
@@ -180,7 +183,7 @@ class Accounts:
             key = account_key(primary)
             self.profiles[key] = profiles[primary]
             self.members[key].append(customer)
-            if email := financials.buyer_email(customer["email"]):
+            if resolve_guests and (email := financials.buyer_email(customer["email"])):
                 emails[email].add(key)
         # Retain earlier contact values when an administrator chooses a different
         # primary value during a merge. They remain searchable and keep guest
@@ -196,7 +199,7 @@ class Accounts:
                 if any(all(member.get(field) == contact.get(field) for field in ('name','email','phone','phone_home','phone_cell','street','city','state','zip','company','billing_raw','shipping_raw')) for member in self.members[key]):
                     continue
                 self.members[key].append(contact)
-                if email := financials.buyer_email(contact.get('email')):
+                if resolve_guests and (email := financials.buyer_email(contact.get('email'))):
                     emails[email].add(key)
         if ledger is not None:
             order_rows = reversed(ledger.raw_orders)
@@ -248,25 +251,34 @@ class Accounts:
         term = term.casefold().strip()
         phone = re.sub(r"\D", "", term) if re.fullmatch(r"[+0-9(). -]+", term) else ""
         if self._search_rows is None:
-            fields = ("name", "company", "attention", "email", "phone", "phone_home", "phone_cell")
-            rows = []
-            for key, profile in sorted(self.profiles.items(), key=lambda pair: ((pair[1]["name"] or "").casefold(), pair[0])):
-                contacts = self.members.get(key) or [profile]
-                text = tuple(str(c[field]).casefold() for c in contacts for field in fields if c.get(field))
-                phones = tuple(re.sub(r"\D", "", str(c[field])) for c in contacts for field in fields[-3:] if c.get(field))
-                rows.append((key, profile, text, phones))
-            self._search_rows = rows
+            self._search_rows = sorted(self.profiles.items(), key=lambda pair: ((pair[1]["name"] or "").casefold(), pair[0]))
         matched = []
-        for key, profile, text, phones in self._search_rows:
+        for key, profile in self._search_rows:
             if registered_only and profile["customer_id"] is None:
                 continue
-            if term and not any(term in value for value in text) and not (
-                    len(phone) >= 3 and any(phone in value for value in phones)):
+            if term and not self._matches_contact(key, profile, term, phone):
                 continue
             matched.append((key, profile))
             if len(matched) == limit:
                 break
         return matched
+
+    def _matches_contact(self, key, profile, term, phone):
+        # Browsing an unfiltered list needs no normalization. Autocomplete
+        # stops at ten results, and only phone searches need digit strings.
+        if key not in self._search_text:
+            fields = ("name", "company", "attention", "email", "phone", "phone_home", "phone_cell")
+            contacts = self.members.get(key) or [profile]
+            self._search_text[key] = tuple(str(c[f]).casefold() for c in contacts for f in fields if c.get(f))
+        if any(term in value for value in self._search_text[key]):
+            return True
+        if len(phone) < 3:
+            return False
+        if key not in self._search_phones:
+            contacts = self.members.get(key) or [profile]
+            self._search_phones[key] = tuple(re.sub(r"\D", "", str(c[f])) for c in contacts
+                                             for f in ("phone", "phone_home", "phone_cell") if c.get(f))
+        return any(phone in value for value in self._search_phones[key])
 
     def list_row(self, key, profile):
         entries = self.orders[key]
