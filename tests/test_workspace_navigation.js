@@ -242,8 +242,8 @@ function loadApp() {
   const view = {innerHTML: "", focus() {}, querySelectorAll: () => []};
   const control = {addEventListener() {}};
   const fsnControls = new Map(["settings", "enabled", "environment", "save", "status", "test",
-    "token-form", "username", "password", "get-token", "inbox", "check-inbox", "orders", "sound", "sound-preview",
-    "volume", "volume-value", "sound-stop", "alert-enabled", "live-wire-out"].map(key =>
+    "token-form", "username", "password", "get-token", "inbox", "check-inbox", "orders",
+    "notifications-link", "live-wire-out"].map(key =>
     [`#fsn-${key}`, {isConnected: true, replaceChildren() {}}]));
   const context = vm.createContext({
     document: {
@@ -745,62 +745,55 @@ test("workspace navigation handles synchronous and asynchronous renderer errors"
   assert.equal(view.innerHTML, "Today dashboard");
 });
 
-test("FSN settings offer a sound preview and save the selected sound", async () => {
+test("Shop settings own order sounds and saving an FSN connection cannot overwrite them", async () => {
   const {context, view, fsnControls} = loadApp();
-  context.jget = async url => url === "/api/settings/fsn"
-    ? {enabled: true, configured: true, environment: "development", environment_override: "",
-      alert_enabled: true, alert_sound: "urgent", alert_sounds: {urgent: "Urgent", chime: "Chime", bell: "Bell", silent: "Silent"},
-      alert_volume: "loud", alert_volumes: {loud: "Loud", standard: "Standard"}} : [];
+  const requests = [];
+  context.jget = async url => {
+    requests.push(url);
+    if (url === "/api/settings/fsn") return {enabled:true, configured:true, environment:"development"};
+    return [
+      {key:"fsn_alert_enabled",kind:"bool",label:"Enable order sounds for all users",value:"1"},
+      {key:"order_alert_web",kind:"bool",label:"Website orders",value:"1"},
+      {key:"order_alert_wire",kind:"bool",label:"Wire service orders",value:"0"},
+      {key:"fsn_alert_sound",value:"urgent",options:[["urgent","Urgent"],["silent","Silent"]]},
+      {key:"fsn_alert_volume",value:"loud",percent:55},
+    ];
+  };
   context.pageHeading = title => `<h1>${title}</h1>`;
-  let played, saved;
-  context.previewFsnSound = (sound, volume) => { played = [sound, volume]; };
-  let stopped=0;
-  context.stopFsnSound = () => {stopped++;};
-  context.jpost = async (url, body) => { saved = {url, body}; };
+  let saved;
+  context.jpost = async (url, body) => { saved = {url, body}; return {ok:true}; };
 
-  assert.match(shell, /id="nav-settings"[^>]*>[\s\S]*?data-tab="wire-services">Wire Service settings<\/button>/);
   await context.show("settings");
-  assert.match(view.innerHTML, /<h1>Settings<\/h1>/);
+  assert.deepEqual(requests, ["/api/settings"]);
+  assert.match(view.innerHTML, /data-settings-tab="notifications"[^>]*>Notifications</);
+  assert.match(view.innerHTML, /<option value="urgent" selected>Urgent/);
+  assert.match(view.innerHTML, /id="notification-volume"[^>]*value="55"/);
+  for (const key of ["fsn_alert_enabled","fsn_alert_sound","fsn_alert_volume","order_alert_web","order_alert_wire"]) {
+    assert.equal(view.innerHTML.split('data-key="' + key + '"').length, 2);
+  }
   assert.doesNotMatch(view.innerHTML, /id="fsn-settings"/);
 
   await context.show("wire-services");
-
   assert.match(view.innerHTML, /<h1>Wire Service settings<\/h1>/);
   assert.match(view.innerHTML, /<summary>FSN<\/summary>\s*<form id="fsn-settings">/);
+  assert.doesNotMatch(view.innerHTML, /fsn-alert-enabled|fsn-sound|fsn-volume|notification-preview/);
+  assert.match(view.innerHTML, /id="fsn-notifications-link"/);
   const testButton = fsnControls.get("#fsn-test");
   const environment = fsnControls.get("#fsn-environment");
-  const sound = fsnControls.get("#fsn-sound"), preview = fsnControls.get("#fsn-sound-preview");
   assert.equal(testButton.disabled, false);
   assert.equal(fsnControls.get("#fsn-get-token").disabled, false);
   assert.equal(fsnControls.get("#fsn-check-inbox").disabled, false);
-  assert.equal(sound.value, "urgent");
-  const alertEnabled = fsnControls.get("#fsn-alert-enabled");
-  assert.equal(alertEnabled.checked, true);
-  alertEnabled.checked = false;
-  sound.value = "silent";
-  sound.onchange();
-  assert.equal(preview.disabled, true);
-  sound.value = "bell";
-  sound.onchange();
-  assert.equal(preview.disabled, false);
-  preview.onclick();
-  assert.deepEqual(played, ["bell", "55"]);
-  const volume=fsnControls.get('#fsn-volume');
-  volume.value='37';volume.oninput();
-  assert.equal(fsnControls.get('#fsn-volume-value').textContent,'37%');
-  preview.onclick();assert.deepEqual(played,['bell','37']);
-  fsnControls.get('#fsn-sound-stop').onclick();assert.equal(stopped,2);
   await fsnControls.get("#fsn-settings").onsubmit({preventDefault() {}});
   assert.equal(saved.url, "/api/settings");
-  assert.equal(saved.body.fsn_alert_sound, "bell");
-  assert.equal(saved.body.fsn_alert_enabled, false);
-  assert.equal(saved.body.fsn_alert_volume, "37");
-  assert.equal(saved.body.fsn_environment, "development");
+  assert.deepEqual({...saved.body}, {fsn_enabled:"1", fsn_environment:"development", fsn_live_wire_out:false});
   environment.value = "production";
   environment.onchange();
   assert.equal(testButton.disabled, true);
   assert.equal(fsnControls.get("#fsn-get-token").disabled, true);
   assert.equal(fsnControls.get("#fsn-check-inbox").disabled, true);
+  context.show = tab => assert.equal(tab, "settings");
+  await fsnControls.get("#fsn-notifications-link").onclick();
+  assert.equal(vm.runInContext("settingsPanel", context), "notifications");
 });
 
 test("wire alerts arm on ordinary interaction and follow shared enable, sound and volume changes", async () => {

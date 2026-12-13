@@ -138,9 +138,14 @@ const orderNotifications=(()=>{
   const load=key=>{try{return localStorage.getItem(key);}catch{return null;}};
   const save=(key,value)=>{try{localStorage.setItem(key,value);}catch{}};
   const sound=()=>selected || prefs.alert_sound || "order-received";
-  const audible=()=>prefs.alert_enabled!==false && sound()!=="silent" && fsnVolumePercent(prefs.alert_volume)>0;
+  const webEnabled=()=>prefs.alert_web_enabled!==false;
+  const wireEnabled=()=>prefs.alert_wire_enabled!==false;
+  const audible=()=>prefs.alert_enabled!==false && prefs.alert_sound!=="silent" && sound()!=="silent"
+    && fsnVolumePercent(prefs.alert_volume)>0 && (webEnabled() || wireEnabled());
   const webCount=()=>webKeys.filter(k=>!acknowledged.has(k)).length;
   const pending=()=>fsnKeys.length>0 || webCount()>0;
+  // A muted inbox still needs its banner, review link and acknowledgement.
+  const shouldRing=()=>audible() && ((wireEnabled() && fsnKeys.length>0) || (webEnabled() && webCount()>0));
   function message(selector,value){
     const label=el(selector);
     if(label && label.textContent!==value)label.textContent=value;
@@ -154,9 +159,9 @@ const orderNotifications=(()=>{
     updateFsnSoundButtons();
   }
   function notify(fresh=false){
-    if(!pending() || !audible() || fsnAudio?.state!=="running")return;
+    if(!shouldRing() || fsnAudio?.state!=="running")return;
     const play=()=>{
-      if(!pending() || !audible() || fsnAudio?.state!=="running")return;
+      if(!shouldRing() || fsnAudio?.state!=="running")return;
       const now=Date.now(), previous=Math.max(lastPlayed,Number(load(storageKey+".played"))||0);
       if(previous && now-previous<(fresh?1800:12000))return;
       lastPlayed=now;
@@ -167,12 +172,16 @@ const orderNotifications=(()=>{
       void navigator.locks.request(storageKey+".audio",play).catch(()=>play());
     }else play();
   }
-  function update(data,fresh){
-    const was=audible(), prior=sound(), volume=prefs.alert_volume;
-    if(data.alert_sound) prefs={alert_enabled:data.alert_enabled,alert_sound:data.alert_sound,alert_volume:data.alert_volume};
-    if(fsnPlaybackPurpose==="alert" && (!pending() || !audible() || prior!==sound() || volume!==prefs.alert_volume))stopFsnSound();
+  function update(data,freshSource){
+    const was=shouldRing(), prior=sound(), volume=prefs.alert_volume;
+    if(data.alert_sound){
+      const {alert_enabled,alert_sound,alert_volume,alert_web_enabled,alert_wire_enabled}=data;
+      prefs={alert_enabled,alert_sound,alert_volume,alert_web_enabled,alert_wire_enabled};
+    }
+    if(fsnPlaybackPurpose==="alert" && (!shouldRing() || prior!==sound() || volume!==prefs.alert_volume))stopFsnSound();
     paint();
-    if(!was && audible())lastPlayed=0;
+    if(!was && shouldRing())lastPlayed=0;
+    const fresh=(freshSource==="wire" && wireEnabled()) || (freshSource==="web" && webEnabled());
     notify(fresh || !was);
   }
   function fsn(data){
@@ -180,23 +189,25 @@ const orderNotifications=(()=>{
     const fresh=keys.some(k=>!fsnKeys.includes(k));fsnKeys=keys;
     message("#fsn-order-alert-message",(data.environment==="development"?"Test inbox · ":"")+
       (keys.length===100?"100+":keys.length)+" FSN order"+(keys.length===1?" is":"s are")+" waiting for approval");
-    update(data,fresh);
+    update(data,fresh && "wire");
   }
   function web(data){
     const keys=data.rows.map(r=>JSON.stringify([r.source,r.key,r.status]));
     const fresh=keys.some(k=>!webKeys.includes(k) && !acknowledged.has(k));webKeys=keys;
     acknowledged=new Set(keys.filter(k=>acknowledged.has(k)));
-    update(data,fresh);return keys;
+    update(data,fresh && "web");return keys;
   }
   function readAcknowledged(){
     try{const value=JSON.parse(load(storageKey+".web")||"[]");return new Set(Array.isArray(value)?value:[]);}
     catch{return new Set();}
   }
-  function start(user,location,webPoll,fsnPoll){
+  function start(user,location,webPoll,fsnPoll,sounds){
     if(started || !el("#order-alert"))return;
     started=true;storageKey="pos.order-notifications."+JSON.stringify([user,location]);
     const preference="pos.order-sound."+String(user);
     const selector=el("#order-alert-sound");
+    if(sounds)selector.replaceChildren(new Option("Shop default",""),
+      ...Object.entries(sounds).map(([value,label])=>new Option(label,value)));
     const readSound=()=>{selector.value=load(preference)||"";selected=selector.value;};
     readSound();acknowledged=readAcknowledged();
     el("#order-audio-options").hidden=false;
@@ -225,7 +236,7 @@ const orderNotifications=(()=>{
     }
     void monitor();
   }
-  return {start,fsn,web,notify,audible};
+  return {start,fsn,web,notify,audible,shouldRing,wireEnabled,applySettings:update};
 })();
 
 function playFsnAlert(){orderNotifications.notify(true);}
@@ -233,7 +244,8 @@ function updateFsnSoundButtons(){
   const hide=fsnAudio?.state==="running" || !orderNotifications.audible();
   const buttons=typeof $$==="function" ? $$("#fsn-enable-sound, #fsn-inbox-sound") :
     document.querySelectorAll("#fsn-enable-sound, #fsn-inbox-sound");
-  for(const button of buttons)button.hidden=hide;
+  for(const button of buttons)button.hidden=hide ||
+    (button.id==="fsn-inbox-sound" ? !orderNotifications.wireEnabled() : !orderNotifications.shouldRing());
 }
 async function enableFsnSound(quiet=false){
   try{fsnAudio ||= new AudioContext();await fsnAudio.resume();updateFsnSoundButtons();await loadOrderVoice();}
@@ -242,4 +254,13 @@ async function enableFsnSound(quiet=false){
 function armFsnSound(){
   if(orderNotifications.audible() && fsnAudio?.state!=="running")void enableFsnSound(true).then(()=>orderNotifications.notify(true));
 }
-async function previewFsnSound(sound,volume){await enableFsnSound();playFsnTone(sound,volume,"preview");}
+function stopOrderPreview(){
+  if(fsnPlaybackPurpose==="preview")stopFsnSound();
+}
+async function previewFsnSound(sound,volume){
+  stopFsnSound();
+  fsnPlaybackPurpose="preview";
+  const generation=fsnSoundGeneration;
+  await enableFsnSound();
+  if(generation===fsnSoundGeneration)playFsnTone(sound,volume,"preview");
+}

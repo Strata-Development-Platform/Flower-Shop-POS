@@ -14,10 +14,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_email, financials, fsn, fsn_reference, order_numbers, staff
+    from . import customer_email, financials, fsn, fsn_reference, order_notifications, order_numbers, staff
     from .request_payloads import json_object
 else:
-    import customer_email, financials, fsn, fsn_reference, order_numbers, staff
+    import customer_email, financials, fsn, fsn_reference, order_notifications, order_numbers, staff
     from request_payloads import json_object
 
 POLL_SECONDS = 30
@@ -520,10 +520,7 @@ def install(pos):
         environment, enabled = connection(pos)
         response = {"environment": environment, "enabled": enabled, "alerts": [], "rows": []}
         with closing(pos.get_db()) as db:
-            response["alert_enabled"] = fsn.alert_enabled(db)
-            response["alert_sound"] = fsn.alert_sound(db)
-            response["alert_volume"] = fsn.alert_volume(db)
-            response["alert_volume_percent"] = fsn.alert_volume_percent(db)
+            response.update(order_notifications.preferences(db))
             if not enabled:
                 return response
             summary = db.execute("SELECT last_check,error FROM fsn_worker WHERE environment=?", (environment,)).fetchone()

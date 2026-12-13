@@ -179,9 +179,19 @@ Use **Staff & locations** to create or disable staff, set passwords, grant locat
 
 SMTP is used for account statement email. Configure credentials privately and use the connection test before sending. Places and Routes keys are separate. Flower Shop Network supports incoming orders and delivery confirmation.
 
+### Order notifications
+
+In **Settings → Shop settings → Notifications**, administrators can enable order sounds across the POS and touch registers. Select **Website orders**, **Wire service orders**, or both, then choose one sound and volume. Select **Save notifications** to apply the changes. Website alerts work even when Flower Shop Network is off. Shops keep the sound, volume and enabled setting they previously saved under FSN.
+
+Choose a counter bell, doorbell, garden chimes, classic tones, a longer busy-shop alert or one of three voice announcements. **New order received** is the default at 55%. **Play preview** and **Stop preview** let you try the sound before saving. The volume slider runs from 0% to 100% in 1% steps. Older Standard, Loud and Maximum levels appear as 14%, 55% and 100%.
+
+The orange banner lists incoming website and FSN orders separately. Muting a source, choosing **Silent** or setting volume to 0% keeps the banner visible. Acknowledge each source separately to silence its current orders. The orders stay in their inbox for review.
+
+Click or press a key in each POS tab to allow sound. Under **Order notification sound**, staff can select a different sound for their login on this browser or use **Shop default**. Browser choices respect the shop’s mute and volume settings. Phone push sounds follow the phone’s settings.
+
 ### Flower Shop Network connection
 
-Open **Administration → Wire Service settings → FSN** to enable Flower Shop Network, select an environment, and test the saved connection. Notification options include a resonant **Counter bell**, **Double ring**, **Doorbell (ding-dong)**, **Garden chimes** and three spoken announcements: **You've got a new order**, **New order received** and **Attention, a new order is waiting**. Classic tones, long Busy shop alerts and Silent remain available. Every sound uses the **Notification volume** slider from **0% (muted) to 100%**, adjustable in 1% steps. Use **Play preview** at the selected level, or **Stop preview**, before saving. Spoken options use the device's English speech voice and include a bell; devices without speech support still play that bell. Previous Standard/Loud/Maximum settings remain supported and appear at approximately 14%/55%/100%. The default remains Loud (55%).
+Open **Settings → Wire Services → Wire Service settings → FSN** to enable Flower Shop Network, select an environment and test the saved connection. The **Shop settings → Notifications** shortcut opens the shared sound controls.
 
 Set `POS_FSN_DEVELOPMENT_API_TOKEN` for Development or `POS_FSN_PRODUCTION_API_TOKEN` for Production on the POS server. Existing deployments can continue to use `POS_FSN_API_TOKEN` for the environment set by `POS_FSN_ENVIRONMENT`, which defaults to Development. The server uses that credential only for its configured environment. Select **Use server default** to follow `POS_FSN_ENVIRONMENT`.
 
@@ -189,7 +199,7 @@ Tokens obtained through **Get and save token** and the FSN account name are save
 
 When FSN is enabled, authorized staff can open **Wire Services → Flower Shop Network**. **Find florists** searches the connected FSN directory by city and state or postal code, with an optional order amount. **Order history** searches POS records by FSN number, POS ticket, sender, or recipient. Production history includes older FSN tickets saved in the POS. Development history shows test inbox records.
 
-With a configured FSN token, the server checks its inbox every 30 seconds. Incoming FSN and storefront orders appear in one orange bar in the POS and touch register. The default announcement is **New order received**. Use **Order notification sound** to choose or test a sound for your login on this browser. Existing shop-wide sound choices and volume settings under **Administration → Wire Services → FSN** also apply to storefront alerts. A click or key press enables browser audio. Alerts continue when another window is active while the POS tab is running. Acknowledge each source separately to silence its current orders. They remain in the corresponding inbox for review.
+With a configured FSN token, the server checks its inbox every 30 seconds. Alerts continue while the POS tab is running, including when another window is active.
 
 Review the order and select **Accept at** the location that will fulfill it, or select **Reject** and enter a reason. Confirmed refusals appear in **Wire Services → Order history** with a crossed-out reference, the rejection reason, and the staff member who rejected the order. FSN must confirm acceptance before the order appears in POS production and delivery. After you accept an order, keep the inbox open: once FSN confirms and the POS ticket is saved, that ticket opens automatically for review with **Print ticket** ready. Use **Back** to return to the FSN inbox. Failed, uncertain or revised orders do not open automatically, and incoming orders accepted by another user do not interrupt your screen. Record delivery through the regular POS delivery workflow. The server retries outstanding confirmations and the inbox displays when FSN confirms delivery.
 
@@ -238,8 +248,6 @@ Open a POS ticket and choose **Correct payment type** beside its current type. S
 Refunded tickets, split or imported payments, legacy house-account references, account collections and provider-paid FSN tickets retain their Accounting or Wire Service review paths. A concurrent ticket change requires reloading before a correction can be saved.
 
 Wire-Out checkout shows editable **Wire-Out delivery charge** and **Wire service fee** beside the order total. FSN receives one combined **Product total + Delivery + Tax** amount. The product total reflects discounts. Wire service fees, tips and card fees remain separate customer charges. The order’s Wire-Out details show the components, and the FSN product description preserves the arrangement details and included delivery/tax breakdown. The combined FSN product price equals its total order value.
-
-For stronger in-app alerts, choose **Administration → Wire Services → FSN → Busy shop alarm (long)** or **Counter bell (double ring)** and raise **Notification volume**, then preview it. Busy-shop alarms use six longer pulses. The slider applies to classic tones, resonant bells and spoken alerts. Setting it to 0% silences the audio while keeping the flashing banner visible. Acknowledging, disabling or muting an active alert stops its ringing and speech. Browser previews do not change the saved shop setting until you save. Phone push notification sound remains controlled by the phone’s operating system.
 
 ## Matching printed and emailed customer documents
 

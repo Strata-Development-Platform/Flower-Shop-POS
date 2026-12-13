@@ -15,7 +15,7 @@ async function pollWebOrders(wait=false){
 function startWebOrderAlerts(){
   if(!mayOpen("web-orders") || window.self!==window.top)return;
   orderNotifications.start(activeStaff.staff_id,activeStaff.location,
-    wait=>pollWebOrders(wait),()=>pollFsnAlerts());
+    wait=>pollWebOrders(wait),()=>pollFsnAlerts(),activeStaff.order_sounds);
 }
 function requestWebReturnApproval(order,amount){
   const dialog=document.createElement("dialog");
