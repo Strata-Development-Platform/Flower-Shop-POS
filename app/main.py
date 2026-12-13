@@ -34,7 +34,7 @@ from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
@@ -1939,6 +1939,12 @@ async def print_test_receipt(request: Request):
 
 # --------------------------------------------------------------- static -----
 app.mount("/static", StaticFiles(directory=str(APP / "static"), html=True), name="static")
+
+
+@app.api_route("/favicon.ico", methods=["GET", "HEAD"], include_in_schema=False)
+async def favicon():
+    # Browsers request this fallback for standalone pages such as print views.
+    return FileResponse(APP / "static" / "flower-shop-pos-64.png", media_type="image/png")
 
 
 def warm_house_accounts():

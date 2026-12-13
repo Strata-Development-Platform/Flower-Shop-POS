@@ -54,6 +54,9 @@ from app import main
 assert Path(main.__file__).resolve().is_relative_to(Path.cwd())
 with TestClient(main.app, base_url="https://testserver") as client:
     assert any(getattr(route, 'path', None) == '/api/web-orders' for route in main.app.routes)
+    for size in (64, 192, 512):
+        response = client.get(f'/static/flower-shop-pos-{size}.png')
+        assert response.status_code == 200 and response.headers['content-type'] == 'image/png'
     for script in ('web-orders.js', 'standing.js', 'route-map.js'):
         response = client.get('/static/' + script, follow_redirects=False)
         assert response.status_code == 200 and response.content, (script, response.status_code)

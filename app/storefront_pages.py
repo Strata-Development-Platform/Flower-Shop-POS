@@ -16,6 +16,8 @@ else:
     import storefront_themes, storefront_rich
 
 STYLE = Path(__file__).resolve().parent / "static" / "storefront.css"
+FAVICON = "/assets/flower-shop-pos-64.png"
+TOUCH_ICON = "/assets/flower-shop-pos-192.png"
 DESIGNS = {
     "garden": {"label": "Garden", "style": ""},
     "atelier": {"label": "Atelier", "style": """
@@ -771,6 +773,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
     scripts = "" if preview else f'<script defer src="{esc(relative(path, "/assets/cart.js"))}"></script>'
     if not preview and path=="/checkout/":
         scripts="".join(f'<script defer src="{esc(relative(path, asset))}"></script>' for asset in ("/assets/cardpointe-tokenizer.js","/assets/storefront-payment.js"))+scripts
+    layout = None
     if theme:
         def public_row(row, prefix):
             return {**row, "url": relative(path, url_for(prefix, row)),
@@ -845,27 +848,24 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
                 raise ValueError("The storefront layout must include the core content.")
         except ValueError:
             return render(data, path, preview=preview, design="garden", builtin_only=True)
-        theme_style = f'<link rel="stylesheet" href="{esc(relative(path, "/assets/theme.css"))}">'
-        if layout is not None:
-            return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{esc(title)}</title><meta name="description" content="{esc(description)}">
-{'<meta name="robots" content="noindex, nofollow">' if preview or section in ("checkout", "history") else ''}
-{canonical}<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}">
-{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{theme_style}{data_markup}{scripts}</head>
-<body data-storefront-design="{esc(design)}">{preview_note}{announcement}{layout}</body></html>""", "text/html"
-    theme_style = f'<link rel="stylesheet" href="{esc(relative(path, "/assets/theme.css"))}">' if theme else ""
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{esc(title)}</title><meta name="description" content="{esc(description)}">
-{'<meta name="robots" content="noindex, nofollow">' if preview or section in ("checkout", "history") else ''}
-{canonical}<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}">
-{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{theme_style}{data_markup}{scripts}</head>
-<body data-storefront-design="{esc(design)}"><a class="skip" href="#content">Skip to content</a>{preview_note}{announcement}
+    if layout is None:
+        layout = f"""<a class="skip" href="#content">Skip to content</a>{preview_note}{announcement}
 <header class="top"><div class="top-inner">{link(path, "/", shop["name"], css="brand")}
 <nav aria-label="Main navigation">{nav_html}</nav></div></header>
 <main id="content">{body}</main>
 <footer><div><strong>{esc(shop["name"])}</strong> {phone(shop["phone"])} {email(shop["email"])}</div>
-<nav aria-label="Policies and social links">{" ".join(notices)}</nav></footer></body></html>""", "text/html"
+<nav aria-label="Policies and social links">{" ".join(notices)}</nav></footer>"""
+    else:
+        layout = preview_note + announcement + layout
+    theme_style = f'<link rel="stylesheet" href="{esc(relative(path, "/assets/theme.css"))}">' if theme else ""
+    return f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(title)}</title><meta name="description" content="{esc(description)}">
+<link rel="icon" type="image/png" sizes="64x64" href="{esc(relative(path, FAVICON))}">
+<link rel="apple-touch-icon" sizes="192x192" href="{esc(relative(path, TOUCH_ICON))}">
+{'<meta name="robots" content="noindex, nofollow">' if preview or section in ("checkout", "history") else ''}
+{canonical}<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}">
+{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{theme_style}{data_markup}{scripts}</head>
+<body data-storefront-design="{esc(design)}">{layout}</body></html>""", "text/html"
 
 
