@@ -103,15 +103,25 @@ def search(pos, query, params):
         if pos.branch_id() is not None:
             clause += ' AND coalesce(o.selling_location_id,1)=?'
             args.append(pos.branch_id())
-        total = db.execute('SELECT count(*) FROM orders o WHERE ' + clause, args).fetchone()[0]
-        order_page = min(order_page, max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE))
+        # Evaluate the text/notes/items predicates once. Fetch full details only for this page.
+        matches = db.execute('SELECT o.entity_id FROM orders o WHERE ' + clause +
+                             ' ORDER BY o.created_at DESC,o.entity_id DESC', args)
+        total, page, ids = 0, 0, []
+        while batch := matches.fetchmany(PAGE_SIZE):
+            page += 1
+            total += len(batch)
+            # Keep only the requested page, or the last page for out-of-range requests.
+            if page <= order_page:
+                ids = [row[0] for row in batch]
+        order_page = min(order_page, max(1, page))
         result['order_results'].update(total=total, page=order_page)
         result['orders'] = [dict(row) for row in db.execute('''SELECT o.entity_id,o.increment_id,o.detail_status,o.created_at,
             o.source,o.grand_total,o.selling_location_id,o.customer_name,
             substr((SELECT group_concat(i.name,', ') FROM order_items i WHERE i.entity_id=o.entity_id AND NOT i.voided),1,150) AS items_summary,
             substr(coalesce(o.recipient_text,'') || ' ' || coalesce(o.card_message,''),1,200) AS snippet
-            FROM orders o WHERE ''' + clause + ' ORDER BY o.created_at DESC,o.entity_id DESC LIMIT ? OFFSET ?',
-            (*args, PAGE_SIZE, (order_page - 1) * PAGE_SIZE))]
+            FROM orders o WHERE o.entity_id IN (SELECT value FROM json_each(?))
+            ORDER BY o.created_at DESC,o.entity_id DESC''',
+            (json.dumps(ids),))]
         if user.allows('account_history'):
             customer_accounts.add_order_account_links(db, result['orders'])
     return result

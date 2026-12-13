@@ -1,6 +1,7 @@
 """POS sales, cash movements and current receivables aging with explicit report bases."""
 from collections import Counter, defaultdict
 from datetime import date, datetime
+import json
 
 if __package__:
     from . import financials, location_api, payment_types, payment_type_report, receivables
@@ -10,22 +11,29 @@ else:
 REPORTS = {"pos-summary", "refunds-voids", "ar-aging", "recorded-activity"}
 
 
-def recorded_activity(db, ledger, params, location):
-    start, end = financials.date_bounds(params)
-    raw = {row["entity_id"]: row for row in ledger.raw_orders}
-    rows = []
-    for row in location_api.collection_activity(db, location):
-        if not financials.within(row["business_date"], start, end):
-            continue
-        order = raw.get(row["entity_id"], {})
-        entry = ledger.entries.get(row["entity_id"])
-        if entry and entry["currency"] != "USD":
+def payment_movements(db, location, start, end, *, require_order):
+    """Payment dates are independent of invoice dates. Load just the related ticket fields."""
+    movements = [row for row in location_api.collection_activity(db, location)
+                 if financials.within(row["business_date"], start, end)]
+    ids = {row["entity_id"] for row in movements if row["entity_id"] is not None}
+    orders = {row["entity_id"]: dict(row) for row in db.execute(
+        "SELECT entity_id,currency,order_type,is_draft,payment_method FROM orders "
+        "WHERE entity_id IN (SELECT value FROM json_each(?))", (json.dumps(list(ids)),))}
+    for row in movements:
+        order = orders.get(row["entity_id"], {})
+        if (require_order and not order) or str(order.get("currency") or "USD").upper() != "USD":
             continue
         if row["activity"] == "Checkout payment" and (order.get("is_draft") or order.get("payment_method") == "fsn-provider"
                 or payment_types.tender_code(row["method"]) == payment_types.HOUSE
                 or order.get("order_type") == "Subscription / Standing Order" and row["method"] == "recorded"):
             continue
-        rows.append({**row, "amount_cents": row["cents"] + row["fee_cents"] + row["fee_tax_cents"]})
+        yield row
+
+
+def recorded_activity(db, params, location):
+    start, end = financials.date_bounds(params)
+    rows = [{**row, "amount_cents": row["cents"] + row["fee_cents"] + row["fee_tax_cents"]}
+            for row in payment_movements(db, location, start, end, require_order=False)]
     for day, reference, method, activity, bucket, amount, check in payment_type_report.proposal_activity(db, start, end, location, recorded_only=True):
         if payment_types.identity(method)[0] == payment_types.HOUSE:
             continue
@@ -52,27 +60,10 @@ def recorded_activity(db, ledger, params, location):
                            "net_payments": (values["payments"] - values["refunds"]) / 100} for label, values in sorted(by_method.items())]}
 
 
-def report(db, ledger, name, params, location):
+def report(db, ledger, name, params, location, *, balances=None):
     if name == "recorded-activity":
-        return recorded_activity(db, ledger, params, location)
+        return recorded_activity(db, params, location)
     start, end = financials.date_bounds(params)
-    selected = [entry for entry in ledger.selection(start, end)
-                if location is None or entry["selling_location_id"] == location]
-    raw_orders = {row["entity_id"]: row for row in ledger.raw_orders}
-    movements = []
-    for row in location_api.collection_activity(db, location):
-        entry = ledger.entries.get(row["entity_id"], {})
-        order = raw_orders.get(row["entity_id"], {})
-        if not financials.within(row["business_date"], start, end) or entry.get("currency") != "USD":
-            continue
-        if row["activity"] == "Checkout payment" and (
-                order.get("is_draft") or order.get("payment_method") == "fsn-provider"
-                or payment_types.tender_code(row["method"]) == payment_types.HOUSE
-                or order.get("order_type") == "Subscription / Standing Order" and row["method"] == "recorded"):
-            continue
-        movements.append(row)
-    received = sum(row["cents"] + row["fee_cents"] + row["fee_tax_cents"] for row in movements if row["cents"] > 0 and row['method']!='store_credit')
-    returned = -sum(row["cents"] + row["fee_cents"] + row["fee_tax_cents"] for row in movements if row["cents"] < 0 and row['method']!='store_credit')
     result = {"standard_pos": True, "from": start, "to": end}
 
     def metric(label, cents, *, count=False):
@@ -83,7 +74,8 @@ def report(db, ledger, name, params, location):
             today = date.fromisoformat(params.get("as_of") or end) if params.get("as_of") or end else datetime.now(financials.SHOP_TIME).date()
         except ValueError:
             raise ValueError("Choose a valid aging date.") from None
-        balances = receivables.Receivables(db, ledger)
+        if balances is None:
+            balances = receivables.Receivables(db, ledger)
         grouped = {}
         review = 0
         buckets = ("current", "days_1_30", "days_31_60", "days_61_90", "days_over_90", "undated")
@@ -129,6 +121,11 @@ def report(db, ledger, name, params, location):
                     ["days_61_90", "61-90 days", "money"], ["days_over_90", "Over 90 days", "money"],
                     ["undated", "Undated", "money"], ["balance", "Balance", "money"]]}
 
+    selected = [entry for entry in ledger.selection(start, end)
+                if location is None or entry["selling_location_id"] == location]
+    movements = list(payment_movements(db, location, start, end, require_order=True))
+    received = sum(row["cents"] + row["fee_cents"] + row["fee_tax_cents"] for row in movements if row["cents"] > 0 and row['method']!='store_credit')
+    returned = -sum(row["cents"] + row["fee_cents"] + row["fee_tax_cents"] for row in movements if row["cents"] < 0 and row['method']!='store_credit')
     if name == "refunds-voids":
         rows = []
         for movement in movements:

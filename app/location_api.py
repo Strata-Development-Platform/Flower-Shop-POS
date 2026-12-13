@@ -777,11 +777,13 @@ def register_collections(app, pos, data, user, audit):
         query = (request.query_params.get("q") or "").strip()
         if not 2 <= len(query) <= 120:
             return error("Enter 2 to 120 characters to search for a customer.")
-        with closing(pos.get_db()) as con, con:
-            con.execute("BEGIN")
-            matches = customer_accounts.Accounts(con).search(query, registered_only=True)[:10]
-        return {"rows": [{field: profile.get(field) for field in ("customer_id", "name", "company", "email", "phone")}
-                         for _, profile in matches]}
+
+        def load():
+            with pos.CUSTOMER_CONTACTS.read(pos.DB) as con:
+                matches = pos.CUSTOMER_CONTACTS.profiles(con).search(query, registered_only=True, limit=10)
+                fields = ("customer_id", "name", "company", "email", "phone")
+                return {"rows": [{field: profile.get(field) for field in fields} for _, profile in matches]}
+        return await run_in_threadpool(load)
 
     def account_open_invoices(customer_id):
         with pos.CUSTOMER_DIRECTORY.read(pos.DB) as con:

@@ -180,6 +180,8 @@ def initialize(con):
     con.execute(GIFT_CARD_ISSUES_SCHEMA)
     customer_email.remove_placeholders(con)
     delivery_log.migrate(con)
+    con.execute(f"CREATE INDEX IF NOT EXISTS idx_orders_delivery_day ON orders({delivery_log.DAY_KEY_SQL})")
+    con.execute(f"CREATE INDEX IF NOT EXISTS idx_orders_dispatch_status ON orders(lower(trim({delivery_log.STATUS_SQL})))")
     phone_notifications.migrate(con)
     fsn.migrate(con)
     fsn_orders.migrate(con)

@@ -128,6 +128,10 @@ def date_text(value, *, utc=False):
     return stamp.date().isoformat()
 
 
+def order_business_date(created_at, display, *, created_utc):
+    return date_text(created_at, utc=created_utc) or date_text(display)
+
+
 def date_bounds(params):
     try:
         start, end = (date.fromisoformat(params[key]).isoformat() if params.get(key) else None
@@ -322,6 +326,25 @@ class OrderReferenceIndex:
         return rows
 
 
+def period_order_ids(db, start, end):
+    """Use the same shop-day rules as the ledger before loading items, tenders and tax."""
+    tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    edited = set()
+    if "order_edit_balances" in tables:
+        edited = {row[0] for row in db.execute("SELECT entity_id FROM order_edit_balances")}
+    selected = set()
+    for eid, created, display, source in db.execute(
+            "SELECT entity_id,created_at,order_date_disp,source FROM orders"):
+        day = order_business_date(created, display, created_utc=source == "clone" or eid in edited)
+        if within(day, start, end):
+            selected.add(eid)
+    # Reversals post on their own day, even when the original invoice is older.
+    if "order_reversals" in tables:
+        selected.update(eid for eid, posted in db.execute("SELECT entity_id,posted_at FROM order_reversals")
+                        if within(date_text(posted, utc=True), start, end))
+    return selected
+
+
 class OrderLedger:
     def __init__(self, db, entity_id=None, *, entity_ids=None, capture_pattern=CAPTURE, reference_index=None):
         self.db = db
@@ -459,7 +482,7 @@ class OrderLedger:
                 tax, tax_source = None, "Needs review"
                 flags.append("Archive tax needs a matching invoice")
         kind = "Cancelled" if eid in self.rejected_ids else order_kind(order, lines, gross)
-        day = date_text(order["created_at"], utc=clone) or date_text(order["order_date_disp"])
+        day = order_business_date(order["created_at"], order["order_date_disp"], created_utc=clone)
         if (tax is None and not clone and kind == "Invoice" and tax_review
                 and tax_review["order_reference"] == order_reference(order["increment_id"])
                 and tax_review["business_date"] == day and tax_review["invoice_total_cents"] == gross):
