@@ -107,6 +107,14 @@ def page_heading(title, row, key):
     return heading(title) + '<div class="shop-prose">' + html + '</div>'
 
 
+def page_intro(copy, media, *, bloom, actions=""):
+    """Group the introduction beside a photo or map only in the Bloom layout."""
+    if not bloom:
+        return copy + media + actions
+    buttons = f'<div class="page-actions">{actions}</div>' if actions else ""
+    return f'<div class="page-intro">{copy}{buttons}</div>{media}'
+
+
 def image(path, item, *, lazy=True):
     name = item.get("photo", "")
     if not ASSET.fullmatch(name):
@@ -318,12 +326,21 @@ def product_card(path, row, attrs=""):
             f'<p>{esc(price(row["price_cents"]))}{" · Sold out" if row["availability"] == "sold-out" else ""}</p></div></a></article>')
 
 
-def directory(path, data):
-    blocks = []
-    for kind, label in (("town", "Towns and communities"), ("facility", "Facilities and venues"), ("zip", "ZIP codes")):
+def directory(path, data, *, indexed=False):
+    blocks, jumps = [], []
+    for kind, label, shortcut in (("town", "Towns and communities", "Towns"),
+                                  ("facility", "Facilities and venues", "Facilities"),
+                                  ("zip", "ZIP codes", "ZIP codes")):
         rows = [r for r in data["areas"] if (r.get("kind") or "town") == kind]
         if rows:
-            blocks.append(f'<section><h2>{label}</h2>{chips(path, "areas", rows)}</section>')
+            anchor = ""
+            if indexed:
+                rows.sort(key=lambda row: row["name"].casefold())
+                anchor = f' id="delivery-{kind}"'
+                jumps.append(f'<a href="#delivery-{kind}">{shortcut}</a>')
+            blocks.append(f'<section{anchor}><h2>{label}</h2>{chips(path, "areas", rows)}</section>')
+    if len(jumps) > 1:
+        blocks.insert(0, '<nav aria-label="Delivery directory">' + "".join(jumps) + '</nav>')
     return "".join(blocks)
 
 
@@ -537,7 +554,7 @@ def featured_products(products, order="manual"):
                   int(row['featured_sequence']) if row.get('featured_sequence') else 0))[:12]
 
 
-def content(data, path, section, item, *, preview=False):
+def content(data, path, section, item, *, preview=False, bloom=False):
     shop = data["shop"]
     if section == "home":
         featured = featured_products(data["products"], shop.get("featured_order", "manual"))
@@ -581,7 +598,8 @@ def content(data, path, section, item, *, preview=False):
                 f'{shop_action(shop, item, preview, data["products"])}</div></article>')
         return item["title"], item["description"], body + gallery(path, item)
     if section == "delivery":
-        return "Flower delivery", shop["delivery"], (page_heading("Flower delivery", shop, "delivery") + directory(path, data) + area_selection(path, data))
+        return "Flower delivery", shop["delivery"], (page_heading("Flower delivery", shop, "delivery")
+                + directory(path, data, indexed=bloom) + area_selection(path, data))
     if section == "areas":
         title = "Flower delivery to " + ", ".join(filter(None, (item["name"], item["region"])))
         zips = f'<p>ZIP codes served: {esc(item["zips"])}</p>' if item["zips"] else ""
@@ -594,17 +612,22 @@ def content(data, path, section, item, *, preview=False):
     if section == "locations":
         pin = store_map(item)
         details = location_details(dict(item, directions_url="") if pin else item)
-        return item["name"], item["description"], heading(item["name"], item["description"]) + details + pin
+        intro = heading(item["name"], item["description"]) + details
+        return item["name"], item["description"], page_intro(intro, pin, bloom=bloom)
     if section == "about":
-        return "About " + shop["name"], shop["about"], page_heading("About " + shop["name"], shop, "about") + gallery(path, shop)
+        title = "About " + shop["name"]
+        intro = page_heading(title, shop, "about")
+        return title, shop["about"], page_intro(intro, gallery(path, shop), bloom=bloom)
     if section == "policy":
         title = POLICIES[item]
         return title, shop[item], page_heading(title, shop, item)
-    return item["title"], item["description"], (page_heading(item["title"], item, "description") + image(path, item, lazy=False)
-                                               + external(item["link_url"], item["link_label"] or "Learn more", css="button")
-                                               + (link(path, "/request-a-consultation/", "Request a consultation", css="button")
-                                                  if item.get("consultation_link") and shop.get("consultations") else "")
-                                               + gallery(path, item))
+    intro = page_heading(item["title"], item, "description")
+    photo = image(path, item, lazy=False)
+    actions = external(item["link_url"], item["link_label"] or "Learn more", css="button")
+    if item.get("consultation_link") and shop.get("consultations"):
+        actions += link(path, "/request-a-consultation/", "Request a consultation", css="button")
+    body = page_intro(intro, photo, bloom=bloom, actions=actions)
+    return item["title"], item["description"], body + gallery(path, item)
 
 
 def footer_resources(context, path):
@@ -734,7 +757,8 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
     if path not in pages:
         return None
     section, item = pages[path]
-    title, description, body = content(data, path, section, item, preview=preview)
+    bloom = theme is not None and design == "virginia-heritage" and shop.get("heritage_layout") == "bloom"
+    title, description, body = content(data, path, section, item, preview=preview, bloom=bloom)
     meta = shop if section == "home" else item if isinstance(item, dict) else {}
     location = data["locations"][0]["city"] if data["locations"] else ""
     home_title = shop["name"] + (f" | Flower Delivery in {location}" if location else "")
@@ -811,7 +835,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
                 hero = context["shop"]["photo_url"] or next(
                     (p["photo_url"] for p in context["featured_products"] if p["photo_url"]), "")
                 collection_covers(context["collections"], public_products, hero)
-            if design == "virginia-heritage" and shop.get("heritage_layout") == "bloom":
+            if bloom:
                 context["bloom"] = bloom_settings(context)
                 methods = payment_methods(shop)
                 context["bloom"].update(
