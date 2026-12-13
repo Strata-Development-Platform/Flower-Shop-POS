@@ -757,7 +757,11 @@ def file_response(pos, route, *, draft=False, query=""):
             data = json.loads(published)
         else:
             return Response(status_code=404)
-        if route.startswith("/assets/") and PHOTO.fullmatch(route.rsplit("/", 1)[-1]):
+        if route in (storefront_pages.FAVICON, storefront_pages.TOUCH_ICON):
+            # The public website can be reachable while the POS /static paths are LAN-only.
+            icon = pos.APP / "static" / route.removeprefix("/assets/")
+            response = Response(icon.read_bytes(), media_type="image/png")
+        elif route.startswith("/assets/") and PHOTO.fullmatch(route.rsplit("/", 1)[-1]):
             name = route.removeprefix("/assets/")
             if name not in photo_names(data):
                 return Response(status_code=404)
