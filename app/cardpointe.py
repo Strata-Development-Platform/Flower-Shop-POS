@@ -2,6 +2,8 @@
 import base64
 import json
 import re
+import socket
+import ssl
 from decimal import Decimal
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
@@ -77,11 +79,34 @@ class CardPointe:
         try:
             with self._opener.open(req, timeout=self.timeout) as response:
                 raw = response.read(4097)
-            if raw.strip() not in (b'CardConnect REST Servlet',
-                                  b'<html lang="en"><body><h1>CardConnect REST Servlet</h1></body></html>'):
+            plain = rb'CardConnect REST Servlet\.?'
+            html = rb'<html lang="en">\s*<body>\s*<h1>\s*CardConnect REST Servlet\.?\s*</h1>\s*</body>\s*</html>'
+            if len(raw) > 4096 or not (re.fullmatch(plain, raw.strip()) or re.fullmatch(html, raw.strip())):
                 raise ValueError('Unexpected connection response')
-        except (URLError, OSError, ValueError):
-            raise GatewayUncertain('Unable to validate gateway credentials.') from None
+        except (URLError, OSError, ValueError) as exc:
+            cause = exc.reason if isinstance(exc, URLError) else exc
+            diagnostic = 'Could not connect to CardPointe. Check the API server and network connection.'
+            if isinstance(exc, HTTPError):
+                if exc.code == 401:
+                    diagnostic = ('CardPointe did not accept the API credentials (HTTP 401). '
+                                  'Check the selected environment, API username, password and merchant ID.')
+                elif exc.code in (301, 302, 303, 307, 308):
+                    diagnostic = 'CardPointe returned a redirect. Check the assigned HTTPS API server.'
+                else:
+                    diagnostic = f'CardPointe connection test returned HTTP {exc.code}. Check the API server or try again later.'
+            elif isinstance(cause, ssl.SSLCertVerificationError):
+                diagnostic = 'Could not verify the CardPointe server certificate. Check the API server and trusted certificates.'
+            elif isinstance(cause, TimeoutError):
+                diagnostic = 'CardPointe connection test timed out. Check the network connection and try again.'
+            elif isinstance(cause, socket.gaierror):
+                diagnostic = 'Could not resolve the CardPointe API server. Check the gateway site and server DNS.'
+            elif isinstance(cause, ssl.SSLError):
+                diagnostic = 'Could not establish a secure connection to CardPointe. Check the API server and network connection.'
+            elif isinstance(exc, ValueError):
+                diagnostic = 'CardPointe returned an unexpected or oversized connection response. Check the assigned API server.'
+            failure = GatewayUncertain('Unable to validate gateway credentials.')
+            failure.diagnostic = diagnostic
+            raise failure from None
         return True
 
     def authorize(self, *, token, cents, order_id, capture=True, expiry=None, receipt=False, ecommerce=False):

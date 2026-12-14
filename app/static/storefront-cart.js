@@ -240,8 +240,9 @@
   if (badge) window.addEventListener("pageshow", event => {
     if (event.persisted) window.location.reload();
   });
-  const save = () => {
-    sessionStorage.setItem(storageKey, JSON.stringify(cart));
+  const save = (next = cart) => {
+    sessionStorage.setItem(storageKey, JSON.stringify(next));
+    cart = next;
     showCount(cart);
   };
 
@@ -249,11 +250,17 @@
     form.onsubmit = event => {
       event.preventDefault();
       const message = form.querySelector("[data-cart-message]");
+      if (checkout && (finished || sending || hasPayment())) return;
       const choice = form.elements.size.selectedOptions[0];
+      const quantity = Number(form.elements.quantity.value);
+      if (!choice || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 25) {
+        message.textContent = "Choose a size and a quantity from 1 to 25.";
+        return;
+      }
       const item = {
         product: form.dataset.product, name: form.dataset.name, size: Number(choice.value),
         variant: choice.dataset.variant, unit_cents: Number(choice.dataset.cents),
-        quantity: Number(form.elements.quantity.value),
+        quantity,
       };
       const extras = [...(form.querySelectorAll?.('[data-storefront-addon]:checked') || [])].map(input => ({
         product: input.dataset.product, name: input.dataset.name, size: -1, variant: "",
@@ -273,14 +280,16 @@
         if (same) same.quantity += addition.quantity;
         else next.push(addition);
       }
-      cart = next;
       try {
-        save();
+        save(next);
+        if (checkout) resetEstimate();
         message.textContent = "Added to your cart.";
-        const link = document.createElement("a");
-        link.href = "/checkout/";
-        link.textContent = "View cart";
-        message.append(" ", link);
+        if (!checkout) {
+          const link = document.createElement("a");
+          link.href = "/checkout/";
+          link.textContent = "View cart";
+          message.append(" ", link);
+        }
       } catch {
         message.textContent = "Your browser could not save the cart. Contact the shop to place this order.";
       }
@@ -297,6 +306,23 @@
   const estimateButton = estimate?.querySelector("[data-calculate-total]");
   const estimateStatus = estimate?.querySelector("[data-estimate-status]");
   const payment = window.POSStorefrontPayment;
+  const addonForms = [...document.querySelectorAll("[data-checkout-addon]")];
+  for (const photo of document.querySelectorAll(".checkout-addon-photo img")) {
+    const unavailable = () => {
+      photo.hidden = true;
+      const placeholder = photo.parentElement.querySelector(".checkout-addon-photo-placeholder");
+      if (placeholder) placeholder.hidden = false;
+    };
+    photo.addEventListener("error", unavailable, {once: true});
+    if (photo.complete && !photo.naturalWidth) unavailable();
+  }
+  let productImages = {};
+  try {
+    const saved = JSON.parse(document.querySelector("[data-checkout-product-images]")?.textContent || "{}");
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) productImages = saved;
+  } catch {
+    // Cart details remain usable when a product image is unavailable.
+  }
   let online = null, estimateRevision = 0, estimateTimer, estimating = false;
   let lastEstimateInput, quoted = false, deliveryRouteQuote = null;
 
@@ -424,23 +450,53 @@
     }
     for (const item of cart) {
       const row = document.createElement("div");
+      row.className = "cart-line";
+      const productImage = Object.hasOwn(productImages, item.product) ? productImages[item.product] : null;
+      const validPhoto = typeof productImage?.photo === "string" && /^[a-f0-9]{32}\.(?:jpg|png|webp)$/.test(productImage.photo);
+      const photo = document.createElement(validPhoto ? "img" : "span");
+      photo.className = "cart-line-photo" + (validPhoto ? "" : " cart-line-photo-placeholder");
+      if (validPhoto) {
+        photo.src = "/assets/" + productImage.photo;
+        photo.alt = productImage.photo_alt || item.name;
+        photo.width = photo.height = 80;
+        photo.loading = "lazy";
+        photo.decoding = "async";
+        photo.onerror = () => {
+          const placeholder = document.createElement("span");
+          placeholder.className = "cart-line-photo cart-line-photo-placeholder";
+          placeholder.textContent = "No photo";
+          photo.replaceWith(placeholder);
+        };
+      } else {
+        photo.textContent = "No photo";
+      }
       const label = document.createElement("span");
+      label.className = "cart-line-details";
       label.textContent = `${item.quantity} × ${item.name}${item.variant ? " · " + item.variant : ""} · ${dollars(item.quantity * item.unit_cents)}`;
       const remove = document.createElement("button");
+      remove.className = "cart-line-remove";
       remove.type = "button";
       remove.textContent = "Remove";
+      remove.ariaLabel = "Remove " + item.name + (item.variant ? " · " + item.variant : "");
       remove.disabled = finished || sending || hasPayment();
       remove.onclick = () => {
-        cart = cart.filter(line => lineKey(line) !== lineKey(item));
-        save();
-        resetEstimate();
+        if (finished || sending || hasPayment()) return;
+        try {
+          save(cart.filter(line => lineKey(line) !== lineKey(item)));
+          resetEstimate();
+        } catch {
+          status.textContent = "Your browser could not update the cart. Please try again.";
+        }
       };
-      row.append(label, remove);
+      row.append(photo, label, remove);
       lines.append(row);
     }
     total.textContent = cart.length ? "Product subtotal " + dollars(cart.reduce(
       (sum, item) => sum + item.quantity * item.unit_cents, 0)) : "";
     for (const field of fields) field.disabled = finished || sending || hasPayment();
+    for (const form of addonForms) {
+      for (const control of form.elements) control.disabled = finished || sending || hasPayment();
+    }
     const recovering = hasPayment();
     submit.formNoValidate = recovering;
     submit.disabled = sending || finished || (!recovering && (!cart.length || !online?.enabled || !quoted));

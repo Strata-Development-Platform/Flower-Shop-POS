@@ -9,6 +9,20 @@
 - Durable transaction attempts and reversal evidence, atomic ledger linkage for production checkout and account collections, internal production partial checkout refund service, credential identity preservation, and backup/restore protections.
 - Merchant-bound production activation policy. The build-level `CARDPOINTE_PRODUCTION_INTERFACES_READY` gate remains false. Production staff routes, terminal flows, refunds, and pickup storefront routes exist but cannot process live funds while the build gate is closed.
 
+## Saving and testing gateway credentials
+
+Open **Settings > Payment processing > CardPointe / Fiserv**. The page starts with the active checkout environment and shows only that environment's credentials and tools. Use the **Environment** selector at the top to view the other environment. Its credentials remain stored separately and can be saved or tested before changing checkout, regardless of sandbox cleanup or production activation status.
+
+Enter the assigned site identifier, hostname, HTTPS root URL, or full HTTPS REST URL. For example, `fts`, `fts.cardconnect.com`, `https://fts.cardconnect.com/`, and `https://fts.cardconnect.com/cardconnect/rest/` all select the same production API server. The POS saves the site identifier and always connects to `https://fts.cardconnect.com/cardconnect/rest/`. Use the assigned `-uat` site in the Sandbox form. Explicit HTTP addresses and unrelated hosts or paths are rejected.
+
+Select **Save credentials**, then **Test saved credentials** in the same form. The test uses the saved API username, password, and merchant ID in a `PUT` request to the REST base URL, following [Fiserv's credential validation procedure](https://developer.fiserv.com/product/CardPointe/docs/APIs/CardPointeGatewayAPI.md?branch=main). It does not send a card, authorization, capture, or charge. Authentication, connection, and unexpected-response errors appear beside the controls without exposing the password or raw gateway response.
+
+For an already configured environment, leave the password blank to retain it only when the site, merchant ID, and API username are unchanged. Enter a password when changing any of those fields. Switching between environment views preserves unfinished credential entries for the current settings visit. Passwords are never returned to the browser or stored in browser storage.
+
+The page always identifies the **active checkout environment**. Selecting a different settings view does not change it: use the explicit checkout button after saving the intended environment's credentials. A rejected checkout change leaves the current checkout environment unchanged and keeps the selected settings available. Sandbox payment tools and test accounts appear only in the Sandbox view; production activation and payment review appear only in Production. Terminal settings, settlement, and funding tools use the displayed environment. The other environment's tools load when selected.
+
+The existing sandbox cleanup and production qualification requirements still apply to checkout. When sandbox checkout is unavailable, its credentials can still be viewed, saved, and tested; only applying Sandbox to checkout is disabled. Selecting Production for checkout does not itself activate live payments.
+
 ## Isolated UAT configuration
 
 1. Use a separate test installation over HTTPS with synthetic customers, orders and invoices. Do not enable these tools on the live shop or a public demo.

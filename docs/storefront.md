@@ -11,6 +11,7 @@ Open **Settings → Website** in POS. Edit a draft, choose **Save draft**, and r
 | Shop details | Shop name, public contact details, homepage message and photo, announcements, and social links |
 | Locations & delivery | Locations, regular and special hours, delivery policy, towns, facilities and ZIP codes served |
 | Products & collections | Choose POS products and add online photos, descriptions, size prices, availability and featured placement |
+| Website add-ons | Check which products to offer at checkout; manage suggested-extra groups for product pages |
 | Pages & policies | About, weddings, team pages, substitutions, returns and privacy |
 | Inquiries | Read contact and event requests, check email notice status, close and reopen messages |
 | Website orders | Review customer requests, open a POS draft or close a request |
@@ -21,6 +22,16 @@ The POS catalog supplies product names, base prices, SKUs and categories. Publis
 ## Receive website orders
 
 Customers choose a store and pickup or delivery. The cart estimates delivery from the recipient’s address using that store’s delivery rules and shows tax and any card fee. Address suggestions require Google Places. Customers can also type the street, optional unit, city, state and ZIP. **Checkout** opens payment review. For questions, customers can call the published shop phone number.
+
+On desktop, the cart summary stays on the left as customers scroll through checkout. Each line shows the product's current published photo, name, size, quantity and price. Long carts have a scrollable item list while totals remain visible; on smaller screens the summary flows above the checkout form.
+
+To offer balloons, chocolates, stuffed animals or other extras, check **Offer as a checkout add-on** in **Catalog → Manage** or **Settings → Website → Products**. You can also search and check products together under **Settings → Website → Website add-ons**. These controls update the same product setting. Choose **Save draft**, then **Publish saved draft** to apply the selections to the live website.
+
+The checkbox is the sole control for checkout add-on selection. Existing selections are carried over as checked items when the update first loads. After that, unchecking a product removes it from checkout extras even if it remains in an add-on category, a suggested-extra group, or another product's suggestions. New products start unchecked; changing category or group assignments does not select them for checkout. Suggested-extra groups continue to manage suggestions on individual product pages.
+
+Checked items must also be shown on the website and available to purchase. Unlisted, disabled, sold-out, externally ordered or unpriced products without priced sizes are excluded. The checkbox does not change inventory, visibility or pricing. Saving a draft alone does not change live checkout; publication applies the saved checkbox selections.
+
+Customers choose an extra's size and quantity, then add it to the same order. Adding or removing an item refreshes the subtotal and the server's delivery, tax and card-fee estimate before payment can proceed. Cart changes stay locked while a payment is being submitted or its result needs recovery.
 
 Staff accept or decline paid orders under **Web Orders**. See [Web Orders](web-orders.md) for payment setup and the review process.
 

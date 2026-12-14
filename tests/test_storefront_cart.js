@@ -116,11 +116,18 @@ test("contact and newsletter forms submit independently on the same page", async
   assert.equal(sent[1][0],"/website-visitor/contact");
 });
 
-function checkoutFixture({enabled = true, pending = false, locations = [{id: 2}]} = {}) {
+function checkoutFixture({enabled = true, pending = false, locations = [{id: 2}], addons = false, storageFails = false} = {}) {
   const cart = [{product: "rose", name: "Rose", size: -1, variant: "", unit_cents: 1000, quantity: 2}];
   const storage = new Map([["flower-shop-cart", JSON.stringify(cart)]]);
-  const sessionStorage = {getItem: key => storage.get(key), removeItem: key => storage.delete(key)};
+  const sessionStorage = {getItem: key => storage.get(key), removeItem: key => storage.delete(key),
+    setItem(key, value) { if (storageFails) throw new Error("Storage unavailable"); storage.set(key, value); }};
   const button = new Element(), status = new Element(), address = new Element();
+  const cartLines = new Element(), cartTotal = new Element(), addonMessage = new Element();
+  const addonSize = {selectedOptions: [{value: "1", dataset: {variant: "Trio", cents: "1500"}}]};
+  const addonQuantity = {value: "1"}, addonButton = new Element();
+  const addon = {dataset: {product: "balloon", name: "Balloons", checkoutAddon: ""},
+    elements: Object.assign([addonSize, addonQuantity, addonButton], {size: addonSize, quantity: addonQuantity}),
+    querySelector: () => addonMessage, querySelectorAll: () => []};
   const estimateFields = Object.fromEntries(["calculate-total", "estimate-delivery", "estimate-tax",
     "estimate-total", "estimate-status", "estimate-card-fee", "estimate-fee"]
     .map(name => ["[data-" + name + "]", new Element()]));
@@ -148,17 +155,85 @@ function checkoutFixture({enabled = true, pending = false, locations = [{id: 2}]
   vm.runInNewContext(source, {sessionStorage, window: {POSStorefrontPayment: payment}, FormData: class extends Map { constructor() { super(); } },
     Option: class { constructor(name, value) { this.name = name; this.value = value; } },
     clearTimeout: () => { scheduled = null; }, setTimeout: fn => { scheduled = fn; return 1; }, document: {
-      querySelector: selector => ({"[data-storefront-checkout]": form, "[data-cart-lines]": new Element(),
-        "[data-cart-total]": new Element(), "[data-checkout-estimate]": estimate})[selector],
-      querySelectorAll: () => [], createElement: () => new Element(),
+      querySelector: selector => ({"[data-storefront-checkout]": form, "[data-cart-lines]": cartLines,
+        "[data-cart-total]": cartTotal, "[data-checkout-estimate]": estimate})[selector],
+      querySelectorAll: selector => addons && ["[data-storefront-add]", "[data-checkout-addon]"].includes(selector) ? [addon] : [],
+      createElement: () => new Element(),
     }, fetch: (path, options) => {
       calls.push([path, JSON.parse(options.body)]);
       return new Promise(resolve => { answer = (data, ok) => resolve({ok, json: async () => data}); });
     }});
   return {elements, address, button, status, estimateFields, calls, payments, storage, locationLabel,
+    addon, addonMessage, addonButton, cartLines, cartTotal,
+    add: () => addon.onsubmit({preventDefault() {}}),
     tick: () => scheduled(), reply: (data, ok = true) => answer(data, ok),
     submit: () => form.onsubmit({preventDefault() {}})};
 }
+
+test("checkout add-ons invalidate the quote, merge quantities, and reach payment as normal items", async () => {
+  const f = checkoutFixture({addons: true});
+  await new Promise(setImmediate);
+  const original = f.tick();
+  f.reply({amount_cents: 2000, delivery_cents: 0, tax_cents: 0});
+  await original;
+  assert.equal(f.button.disabled, false);
+  f.addon.elements.quantity.value = "2";
+  f.add();
+  assert.equal(f.button.disabled, true);
+  assert.match(f.cartTotal.textContent, /\$50\.00/);
+  assert.equal(f.estimateFields["[data-estimate-total]"].textContent, "—");
+  f.addon.elements.quantity.value = "1";
+  f.add();
+  const saved = JSON.parse(f.storage.get("flower-shop-cart"));
+  assert.equal(saved.length, 2);
+  assert.equal(saved[0].quantity, 2);
+  assert.deepEqual(saved[1], {product: "balloon", name: "Balloons", size: 1, variant: "Trio", unit_cents: 1500, quantity: 3});
+  const quote = f.tick();
+  assert.equal(f.calls[1][1].items[1].quantity, 3);
+  assert.deepEqual(Object.keys(f.calls[1][1].items[1]), ["product", "size", "variant", "unit_cents", "quantity"]);
+  f.reply({amount_cents: 7150, delivery_cents: 0, tax_cents: 650});
+  await quote;
+  await f.submit();
+  assert.deepEqual(JSON.parse(JSON.stringify(f.payments[0].items)), f.calls[1][1].items);
+  f.cartLines.children[1].children.at(-1).onclick();
+  assert.equal(JSON.parse(f.storage.get("flower-shop-cart")).length, 1);
+  assert.equal(f.button.disabled, true);
+});
+
+test("checkout add-ons stay locked during payment recovery and reject invalid quantities", async () => {
+  const pending = checkoutFixture({addons: true, pending: true});
+  await new Promise(setImmediate);
+  assert.equal(pending.addonButton.disabled, true);
+  pending.add();
+  assert.equal(JSON.parse(pending.storage.get("flower-shop-cart")).length, 1);
+  assert.deepEqual(pending.calls, []);
+  const editable = checkoutFixture({addons: true});
+  await new Promise(setImmediate);
+  for (const quantity of ["0", "26", "1.5", "-1", "NaN"]) {
+    editable.addon.elements.quantity.value = quantity;
+    editable.add();
+    assert.equal(JSON.parse(editable.storage.get("flower-shop-cart")).length, 1);
+    assert.match(editable.addonMessage.textContent, /quantity from 1 to 25/);
+  }
+  editable.addon.elements.quantity.value = "25";
+  editable.add();
+  editable.addon.elements.quantity.value = "1";
+  editable.add();
+  assert.equal(JSON.parse(editable.storage.get("flower-shop-cart"))[1].quantity, 25);
+  assert.match(editable.addonMessage.textContent, /25 of each selection/);
+});
+
+test("an add-on storage failure leaves the displayed and quoted cart unchanged", async () => {
+  const f = checkoutFixture({addons: true, storageFails: true});
+  await new Promise(setImmediate);
+  f.add();
+  assert.match(f.addonMessage.textContent, /could not save the cart/);
+  assert.match(f.cartTotal.textContent, /\$20\.00/);
+  const quote = f.tick();
+  assert.equal(f.calls[0][1].items.length, 1);
+  f.reply({amount_cents: 2000, delivery_cents: 0, tax_cents: 0});
+  await quote;
+});
 
 test("a sole checkout store stays hidden and supplies the same ID for pricing and payment", async () => {
   const f = checkoutFixture({locations: [{id: 42, name: "East"}]});

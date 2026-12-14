@@ -12,18 +12,26 @@ ENVIRONMENTS = ("uat", "production")
 FIELDS = ("site", "merchant_id", "username", "password")
 
 def normalize_site(value):
-    """Accept an assigned site or its canonical CardPointe REST URL."""
-    if not isinstance(value, str):
-        raise ValueError("Enter the assigned gateway site or API URL.")
+    """Normalize an assigned site, hostname or HTTPS API URL to its site ID."""
+    error = "Enter the assigned CardPointe hostname, HTTPS API URL or site identifier."
+    # urlsplit discards some control characters. Reject them before parsing so
+    # a malformed address cannot be silently changed into an accepted host.
+    if not isinstance(value, str) or not value.isprintable():
+        raise ValueError(error)
     value = value.strip()
     if re.fullmatch(r"[a-zA-Z0-9-]{1,63}", value):
-        return value
-    url = urlsplit(value)
-    match = re.fullmatch(r"([a-zA-Z0-9-]{1,63})\.cardconnect\.com", url.netloc, re.I)
+        return value.lower()
+    if "?" in value or "#" in value:
+        raise ValueError(error)
+    try:
+        url = urlsplit(value if "://" in value else "https://" + value)
+    except ValueError:
+        raise ValueError(error) from None
+    match = re.fullmatch(r"([a-zA-Z0-9-]{1,63})\.cardconnect\.com", url.netloc, re.I | re.ASCII)
     if (url.scheme.lower() != "https" or not match or url.path not in
-            ("/cardconnect/rest", "/cardconnect/rest/") or url.query or url.fragment):
-        raise ValueError("Enter the assigned CardPointe HTTPS API URL or site identifier.")
-    return match.group(1)
+            ("", "/", "/cardconnect/rest", "/cardconnect/rest/") or url.query or url.fragment):
+        raise ValueError(error)
+    return match.group(1).lower()
 
 def path_for(base, environment):
     if environment not in ENVIRONMENTS:

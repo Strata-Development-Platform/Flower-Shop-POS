@@ -36,6 +36,7 @@ PATH = re.compile(r"/[a-zA-Z0-9_-]+(?:[./][a-zA-Z0-9_-]+)*/?")
 AVAILABILITY = {"call": "Call for availability", "available": "Available", "sold-out": "Sold out"}
 MAX_DOCUMENT = 8 * 1024 * 1024
 MAX_PHOTOS = 512 * 1024 * 1024
+CHECKOUT_ADDONS_VERSION = 1
 ACTIVATION_KEY = "storefront_live"
 POS_PATHS = {"pos", "api", "static", "register", "login", "logout", "password",
              "setup", "print", "delivery-log", "pos-sw.js", "demo"}
@@ -170,7 +171,12 @@ def formatted_field(source, result, key, limit):
         result[name] = html
 
 
-def normalize(db, data):
+def normalize(db, data, *, previous=None):
+    version = data.get("checkout_addons_version", CHECKOUT_ADDONS_VERSION)
+    if type(version) is not int or version != CHECKOUT_ADDONS_VERSION:
+        raise ValueError("Check the checkout add-on settings.")
+    checkout_defaults = {(item.get("sku", ""), item.get("fn_id", "")): item.get("checkout_addon", False)
+                         for item in (previous or {}).get("products", [])}
     source = data.get("shop", {})
     if not isinstance(source, dict):
         raise ValueError("Enter the shop information.")
@@ -192,7 +198,7 @@ def normalize(db, data):
     shop["gallery"] = gallery_rows(source)
     shop["photo"] = photo(source)
     shop["logo"] = photo(source, "logo")
-    result = {"shop": shop}
+    result = {"shop": shop, "checkout_addons_version": CHECKOUT_ADDONS_VERSION}
     for section, fields in ENTRY_FIELDS.items():
         result[section] = []
         used = set()
@@ -225,6 +231,9 @@ def normalize(db, data):
                     if type(value) is not bool:
                         raise ValueError(f"Check the website display settings for {name}.")
                     entry[flag] = value
+                entry["checkout_addon"] = item.get("checkout_addon", checkout_defaults.get((sku, fn_id), False))
+                if type(entry["checkout_addon"]) is not bool:
+                    raise ValueError(f"Check the checkout add-on setting for {name}.")
                 entry.update(availability=availability, order_url=https_url(item, "order_url"))
                 position = item.get("featured_position", "")
                 if not isinstance(position, str) or (position and (not position.isascii() or not position.isdigit() or len(position) > 6)):
@@ -367,7 +376,7 @@ def catalog_changed(db, old, product):
     if not row or not old["sku"]:
         return
     previous, current = old["sku"], product["sku"]
-    draft = json.loads(row["draft"])
+    draft = initialize_checkout_addons(json.loads(row["draft"]), db=db, catalog_before=[old])
     changed = False
     for item in draft.get("products", []):
         if item.get("sku") == previous and item.get("fn_id", "") == (old["fn_id"] or ""):
@@ -380,7 +389,7 @@ def catalog_changed(db, old, product):
             if updated != skus:
                 item["addon_skus"] = "\n".join(updated)
                 changed = True
-    published = json.loads(row["published"]) if row["published"] else None
+    published = initialize_checkout_addons(json.loads(row["published"])) if row["published"] else None
     if published:
         for item in published.get("products", []):
             if item.get("sku") != previous:
@@ -418,10 +427,60 @@ def catalog_removed(db, products):
         db.execute("UPDATE storefront SET revision=revision+1,published=? WHERE id=1", (serialized(published),))
 
 
+def initialize_checkout_addons(data, *, db=None, catalog_before=()):
+    """Convert saved legacy selections to checkboxes once, without changing storage.
+
+    Public snapshots supply their own data and no database. The version marker
+    prevents later category or suggestion edits from selecting checkout extras.
+    """
+    legacy = "checkout_addons_version" not in data
+    if not legacy and (type(data["checkout_addons_version"]) is not int
+                       or data["checkout_addons_version"] != CHECKOUT_ADDONS_VERSION):
+        raise ValueError("Check the checkout add-on settings.")
+    products = [dict(item) for item in data.get("products", [])]
+    if legacy:
+        previous = {(row["sku"] or "", row["fn_id"] or ""): row for row in catalog_before}
+        collections = list(data.get("collections", []))
+        known = {row["name"].casefold() for row in collections}
+        memberships = []
+        for item in products:
+            member = item
+            if "category_ids" not in item:
+                # Old snapshots filled an empty collection from the POS catalog
+                # and created missing collections before resolving add-ons.
+                if db is not None and not item.get("collection"):
+                    key = (item.get("sku", ""), item.get("fn_id", ""))
+                    row = previous[key] if key in previous else catalog_product(db, item)
+                    if row is not None:
+                        member = {**item, "collection": row["category"] or ""}
+                for name in [member.get("collection", ""), *member.get("additional_collections", "").splitlines()]:
+                    if name and name.casefold() not in known:
+                        known.add(name.casefold())
+                        collections.append({"name": name})
+            memberships.append(member)
+        names = {"addon", "addons", "websiteaddon", "websiteaddons"}
+        categories = {storefront_pages.category_key(row) for row in collections if any(
+            re.sub(r"[^a-z0-9]", "", row.get(key, "").casefold()) in names for key in ("name", "slug"))}
+        category_memberships = storefront_pages.category_memberships(collections)
+        sources = [item for item in products if item.get("listed", True)]
+        assigned = set(data.get("checkout_addon_products", []))
+        assigned.update(slug for item in sources for slug in item.get("addon_products", []))
+        skus = {sku.strip().casefold() for source in [*data.get("addon_groups", []), *sources]
+                for sku in source.get("addon_skus", "").splitlines() if sku.strip()}
+        for item, member in zip(products, memberships):
+            if "checkout_addon" not in item:
+                item["checkout_addon"] = (item.get("slug") in assigned
+                    or item.get("sku", "").casefold() in skus
+                    or bool(categories.intersection(category_memberships(member))))
+    for item in products:
+        item.setdefault("checkout_addon", False)
+    return {**data, "products": products, "checkout_addons_version": CHECKOUT_ADDONS_VERSION}
+
+
 def state(db, pos):
     row = db.execute("SELECT * FROM storefront WHERE id=1").fetchone()
     if row:
-        return row["revision"], json.loads(row["draft"]), row["published"], row["published_at"]
+        return row["revision"], initialize_checkout_addons(json.loads(row["draft"]), db=db), row["published"], row["published_at"]
     return 0, normalize(db, {"shop": {"name": pos.read_settings(db).get("shop_name") or ""}}), None, None
 
 
@@ -430,7 +489,7 @@ def add_catalog_details(db, products):
     row = db.execute("SELECT draft FROM storefront WHERE id=1").fetchone()
     if not row:
         return products
-    draft = json.loads(row["draft"])
+    draft = initialize_checkout_addons(json.loads(row["draft"]), db=db)
     details = {}
     for item in draft.get("products", []):
         key = (item.get("sku") or "", item.get("fn_id") or "")
@@ -444,7 +503,7 @@ def add_catalog_details(db, products):
         if item is None:
             continue
         product["details"] = {key: item.get(key) for key in
-            ("title", "description", "photo", "photo_alt", "sizes", "category_ids", "listed", "featured")}
+            ("title", "description", "photo", "photo_alt", "sizes", "category_ids", "listed", "featured", "checkout_addon")}
         if "category_ids" in item:
             names = [categories[key] for key in item["category_ids"] if key in categories]
         else:
@@ -465,6 +524,7 @@ def catalog_labels(db, draft):
 
 
 def snapshot(db, draft, *, publish=False):
+    draft = initialize_checkout_addons(draft, db=db)
     shop = draft["shop"]
     if publish and (not shop["name"] or not shop["website_url"]):
         raise ValueError("Add the shop name and public website address before publishing.")
@@ -486,7 +546,6 @@ def snapshot(db, draft, *, publish=False):
             seen.add(parent)
             current = categories[parent]
         return True
-    result['collections'] = [row for row in draft['collections'] if visible(row)]
     seen = set()
     for item in draft["products"]:
         if not item["listed"]:
@@ -540,6 +599,11 @@ def snapshot(db, draft, *, publish=False):
                 known.add(name.casefold())
                 result["collections"].append({"name": name, "slug": unique_slug({}, name, used, "collection"),
                                               "description": "", "seo_title": "", "seo_description": ""})
+    # Compatibility metadata is derived solely from the saved checkboxes.
+    result["checkout_addon_products"] = [
+        item["slug"] for item in storefront_pages.checkout_addon_candidates(result)
+    ]
+    result["collections"] = [row for row in result["collections"] if visible(row)]
     if publish:
         issues = publication_issues(result)
         if issues:
@@ -634,7 +698,7 @@ def save(pos, body, *, operation="save draft"):
         else:
             if not isinstance(body.get("draft"), dict):
                 raise ValueError("Send the website draft.")
-            draft = normalize(db, body["draft"])
+            draft = normalize(db, body["draft"], previous=draft)
         db.execute("""INSERT INTO storefront VALUES (1,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,draft=excluded.draft,
             published=excluded.published,published_at=excluded.published_at""",
@@ -745,18 +809,19 @@ def apply_live_inventory(db, data):
 def file_response(pos, route, *, draft=False, query=""):
     with closing(pos.get_db()) as db, db:
         db.execute("BEGIN")
-        _, edited, published, _ = state(db, pos)
         if draft:
+            _, edited, _, _ = state(db, pos)
             data = snapshot(db, edited)
             if route == "/catalog/" and query.strip():
                 terms = query[:200].casefold().split()
                 data["products"] = [row for row in data["products"]
                                     if all(term in storefront_pages.search_words(row).casefold() for term in terms)]
                 data["preview_query"] = query[:200]
-        elif published and live_enabled(db):
-            data = json.loads(published)
         else:
-            return Response(status_code=404)
+            row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
+            if not row or not row["published"] or not live_enabled(db):
+                return Response(status_code=404)
+            data = initialize_checkout_addons(json.loads(row["published"]))
         if route in (storefront_pages.FAVICON, storefront_pages.TOUCH_ICON):
             # The public website can be reachable while the POS /static paths are LAN-only.
             icon = pos.APP / "static" / route.removeprefix("/assets/")
@@ -776,6 +841,9 @@ def file_response(pos, route, *, draft=False, query=""):
         else:
             if not draft:
                 data = apply_live_inventory(db, data)
+                data["checkout_addon_products"] = [
+                    item["slug"] for item in storefront_pages.checkout_addon_candidates(data)
+                ]
             rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db))
             if rendered:
                 content, mime = rendered
