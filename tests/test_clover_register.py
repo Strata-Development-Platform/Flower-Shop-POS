@@ -86,3 +86,35 @@ class CloverRegisterTests(unittest.TestCase):
         clover_usb.complete(self.db,usb,reply)
         self.assertTrue(clover.validate(self.db,self.quote,self.user))
         self.assertIsNone(clover_usb.claim(self.db,usb))
+
+    def test_sale_cannot_cross_merchants_environments_cashiers_or_registers(self):
+        for changes in ({'merchant': 'OTHER'}, {'environment': 'production'}):
+            with self.subTest(**changes), self.assertRaises(ValueError):
+                clover.reserve(self.db, self.user, self.config._replace(**changes),
+                               dict(self.quote, checkout_key='different-sale'), {})
+        for changes in ({'id': 7}, {'location': 2}, {'register': 1}):
+            other = SimpleNamespace(**{**vars(self.user), **changes})
+            with self.subTest(**changes), self.assertRaises(ValueError):
+                clover.reserve(self.db, other, self.config, self.quote, {})
+        self.assertEqual(clover.pending(self.db, SimpleNamespace(id=7, location=1, register=3)),
+                         {'other_cashier': True})
+        self.assertEqual(self.db.execute('SELECT count(*) FROM clover_sales').fetchone()[0], 1)
+
+    def test_configuration_rejects_unrelated_database_or_ambiguous_assignment(self):
+        import json
+        from unittest.mock import patch
+        config = {'environment': 'sandbox', 'merchant_id': 'SHOP', 'database': 'practice.sqlite',
+                  'registers': {'1/3': 'MINI'}, 'usb': {'MINI': {
+                      'connector_id': '00000000-0000-4000-8000-000000000001', 'remote_app_id': 'test.app'}}}
+        with patch.dict(clover.os.environ, POS_CLOVER_CONFIG='test.json'), \
+                patch.object(clover.Path, 'read_text', side_effect=lambda: json.dumps(config)):
+            self.assertIsNone(clover.terminal(1, 1, 'practice.sqlite'))
+            with self.assertRaises(ValueError):
+                clover.terminal(1, 3, 'other.sqlite')
+            config['local_network'] = {'MINI': {'host': 'terminal.local', 'ca_file': 'test-ca'}}
+            with self.assertRaises(ValueError):
+                clover.terminal(1, 3, 'practice.sqlite')
+            del config['local_network']
+            config['usb']['MINI']['connector_id'] = 'invalid'
+            with self.assertRaises(ValueError):
+                clover.terminal(1, 3, 'practice.sqlite')

@@ -5,7 +5,7 @@ import unittest
 import test_locations as fixtures
 
 
-class RetailRegisterTest(unittest.TestCase):
+class RegisterFixture:
     setUp = fixtures.LocationTest.setUp
     client = fixtures.LocationTest.client
     sign_in_temporary = fixtures.LocationTest.sign_in_temporary
@@ -31,6 +31,8 @@ class RetailRegisterTest(unittest.TestCase):
                 'expected_total':total,'expected_payment_total':'0' if method=='house_account' else total,
                 'request_key':uuid4().hex,'card_confirmed':method=='credit_card',**changes}
 
+
+class RetailRegisterTest(RegisterFixture, unittest.TestCase):
     def test_selected_clover_gateway_requires_a_terminal_and_honors_switch_away(self):
         from unittest.mock import patch
         self.setup_register()

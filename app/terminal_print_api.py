@@ -32,6 +32,11 @@ IMAGES = re.compile(r'(\bsrc=")(/api/settings/shop-logo|/api/proposal/-?\d+/imag
 REPORT_CSS = "<style>" + order_prints.STYLE + "</style>"
 
 
+def require_resolved_payment(db, terminal):
+    if clover_usb.unresolved(db, terminal):
+        raise HTTPException(409, "Finish or reconcile this terminal’s Clover payment before changing its pairing.")
+
+
 def browser_settings(db, request):
     paired = queue.browser(db, request.cookies.get(queue.COOKIE))
     profile = profiles.get(db, paired["terminal_id"]) if paired is not None else None
@@ -189,11 +194,13 @@ def install(pos):
         with write_db() as db, db:
             profile = find_terminal(db, terminal)
             terminal = profile["terminal_id"]
-            if data.get("action") == "remove":
-                if not pos.staff.CURRENT.get().admin:
-                    raise HTTPException(403, "Only an administrator can remove a terminal.")
-                if clover_usb.unresolved(db, terminal):
-                    raise HTTPException(409, "Finish or reconcile this terminal’s Clover payment before removing it.")
+            action = data.get("action")
+            if action == "remove" and not pos.staff.CURRENT.get().admin:
+                raise HTTPException(403, "Only an administrator can remove a terminal.")
+            if action not in ("pair", "disconnect", "remove"):
+                raise HTTPException(400, "Choose pairing, disconnection, or removal.")
+            require_resolved_payment(db, terminal)
+            if action == "remove":
                 queue.sweep(db)
                 if db.execute("""SELECT 1 FROM terminal_print_jobs WHERE terminal_id=?
                                  AND state IN ('queued','claimed') LIMIT 1""", (terminal,)).fetchone():
@@ -203,12 +210,10 @@ def install(pos):
                 db.execute("DELETE FROM terminal_print_profiles WHERE terminal_id=?", (terminal,))
                 pos.audit(db, "terminal_print_profiles", terminal, "remove", profile["name"], None)
                 return {"ok": True}
-            if data.get("action") == "disconnect":
+            if action == "disconnect":
                 queue.disconnect(db, terminal)
                 pos.audit(db, "terminal_print_profiles", terminal, "pairing", "connected", "disconnected")
                 return {"ok": True}
-            if data.get("action") != "pair":
-                raise HTTPException(400, "Choose pairing, disconnection, or removal.")
             code, cookie = queue.begin_pair(db, terminal)
             pos.audit(db, "terminal_print_profiles", terminal, "pairing", None, "pairing requested")
             response = JSONResponse({"code": code, "expires_in": queue.PAIR_TTL})
@@ -231,10 +236,12 @@ def install(pos):
         tls(request)
         data = await json_object(request, 512)
         with write_db() as db, db:
-            token = queue.pair(db, data.get("code"))
-            if not token:
+            pending = queue.pairing_request(db, data.get("code"))
+            if pending is None:
                 raise HTTPException(401, "This pairing code is invalid or expired.")
-            return {"token": token}
+            # A sale can start after a second browser has requested a pairing code.
+            require_resolved_payment(db, pending["terminal_id"])
+            return {"token": queue.complete_pair(db, pending)}
 
     @app.post(ROOT + "/device/poll")
     async def terminal_print_device_poll(request: Request):

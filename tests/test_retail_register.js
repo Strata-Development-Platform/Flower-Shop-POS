@@ -10,12 +10,12 @@ class Element {
   setAttribute(){}
   focus(){}
 }
-function harness(fetch, {Clock=Date, timeZone}={}) {
+function harness(fetch, {Clock=Date, timeZone, clover=false}={}) {
   const elements=new Map(); const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   el('payment-method').value='cash'; el('fulfillment-date').value='2026-11-21';el('pickup-time').value='12:00';
   const document={getElementById:el,querySelector:()=>({value:'pickup'}),querySelectorAll:()=>[],createElement:()=>new Element()};
-  const context=vm.createContext({document,window:{addEventListener(){}},location:{origin:'https://pos.example.test'},Intl,Date:Clock,timeZone,crypto:require('node:crypto').webcrypto,fetch,setTimeout:()=>1,clearTimeout(){}});
-  const instrumented=source.replace('  boot();',`  window.testRegister={checkout,refreshQuote,changed,reset,draft,editSchedule,setPendingScans(value){pendingScans=value;lock();},init(){context={location:1,register:1,can_discount:true,can_collect:true,time_zone:timeZone};items=[{name:'Flowers',qty:'1',price:'10',discount:'0'}];quote={base_total:'10.70',credit_total:'11.04',delivery_pending:false};},state(){return {busy,frozen,completed,quote,revision};}};`);
+  const context=vm.createContext({document,window:{addEventListener(){}},location:{origin:'https://pos.example.test'},Intl,Date:Clock,timeZone,clover,crypto:require('node:crypto').webcrypto,fetch,setTimeout:(callback,delay)=>{if(clover && delay===2500)callback();return 1;},clearTimeout(){}});
+  const instrumented=source.replace('  boot();',`  window.testRegister={checkout,refreshQuote,changed,reset,draft,editSchedule,setPendingScans(value){pendingScans=value;lock();},init(){context={location:1,register:1,can_discount:true,can_collect:true,time_zone:timeZone,clover_terminal:clover};items=[{name:'Flowers',qty:'1',price:'10',discount:'0'}];quote={base_total:'10.70',credit_total:'11.04',delivery_pending:false};},state(){return {busy,frozen,completed,quote,revision};}};`);
   vm.runInContext(readFileSync("app/static/pos-common.js","utf8"),context);
   vm.runInContext(instrumented,context);context.window.testRegister.init();
   return {app:context.window.testRegister,el};
@@ -136,4 +136,42 @@ test('Take Order and the full-screen wire-out place Routing after Items and can 
   fields.children=panels.slice();
   context.compactRetailWireOut();
   assert.equal(fields.children[0].children[4].hidden,true);
+});
+
+test('Clover keeps the original total and checkout key across polling and a lost response',async()=>{
+  const calls=[];
+  const {app,el}=harness(async(url,options)=>{
+    calls.push({url,body:options.body});
+    if(calls.length===1)return response({waiting_for_usb:true},202);
+    if(calls.length===2)throw new TypeError('Connection dropped');
+    return response(saved);
+  },{clover:true});
+  el('payment-method').value='credit_card';
+  await app.checkout();
+  assert.equal(app.state().completed,false);
+  assert.equal(el('complete-sale').textContent,'Retry same sale');
+  assert.equal(el('clear-sale').disabled,true);
+  const body=JSON.parse(calls[0].body);
+  assert.equal(body.expected_total,'11.04');
+  assert.equal(body.card_confirmed,false);
+  assert.ok(body.request_key);
+  await app.checkout();
+  assert.equal(app.state().completed,true);
+  assert.equal(calls.length,3);
+  for(const call of calls){
+    assert.equal(call.url,'/api/terminal-print/register/clover/sale');
+    assert.equal(call.body,calls[0].body);
+  }
+});
+
+test('Clover decline releases the screen for a new tender and never shows a paid receipt',async()=>{
+  const {app,el}=harness(async()=>response({error:'Clover declined or cancelled the payment.'},402),{clover:true});
+  el('payment-method').value='credit_card';
+  el('sale-result').hidden=true;
+  await app.checkout();
+  assert.equal(app.state().completed,false);
+  assert.equal(app.state().frozen,null);
+  assert.equal(el('register-tender').disabled,false);
+  assert.equal(el('sale-result').hidden,true);
+  assert.match(el('register-status').textContent,/declined/);
 });
