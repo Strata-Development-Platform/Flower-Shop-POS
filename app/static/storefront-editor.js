@@ -499,9 +499,9 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   }
 
   function showAddons() {
-    return `<h4>Website add-ons</h4><p class="sub">Group optional extras to offer with website products.</p>${rowList("addon_groups", "addon_groups", (root, row) =>
+    return `<h4>Website add-ons</h4><p class="sub">Choose optional extras to offer during checkout. You can also use these groups on individual product pages.</p>${rowList("addon_groups", "addon_groups", (root, row) =>
         field(`${root}.name`, "Group name") + addonChoices(root, row, -1, true),
-        "Create a group once, then assign it to products in Products.")}`;
+        "Create a group and choose its products, then save and publish to offer them at checkout.")}`;
   }
 
   function showCategories() {

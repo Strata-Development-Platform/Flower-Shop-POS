@@ -1,0 +1,313 @@
+/* Optional real checkout tests, with no payment gateway connection.
+ * Set POS_TEST_CHROMIUM and install Playwright and Python with Jinja2.
+ * POS_TEST_PYTHON selects Python; POS_TEST_SCREENSHOTS optionally saves review images.
+ */
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const {execFileSync} = require("node:child_process");
+const {readFileSync, mkdirSync} = require("node:fs");
+const path = require("node:path");
+const executablePath = process.env.POS_TEST_CHROMIUM;
+const options = {skip: !executablePath && "Set POS_TEST_CHROMIUM to run browser tests."};
+
+const root = path.resolve(__dirname, "..");
+const origin = "https://checkout.example.test";
+const rosePhoto = "a".repeat(32) + ".png";
+const balloonPhoto = "b".repeat(32) + ".png";
+const brokenPhoto = "d".repeat(32) + ".png";
+const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jfRoAAAAASUVORK5CYII=", "base64");
+const legacyCart = [{product: "roses", name: "Seasonal roses", size: -1, variant: "", unit_cents: 6500, quantity: 2}];
+let browser, rendered;
+
+function renderCheckout() {
+  const code = `
+import json
+from app import storefront_pages
+from src.validate_storefront_theme import sample
+
+data = sample()
+data["shop"].update(heritage_layout="bloom", newsletter_mode="off")
+data["collections"] = [
+    dict(id="flowers", name="Flowers", slug="flowers", description="", parent_id=""),
+    dict(id="extras", name="Website Add-ons", slug="website-add-ons", description="", parent_id=""),
+    dict(id="balloons", name="Balloons", slug="balloons", description="", parent_id="extras"),
+    dict(id="chocolates", name="Chocolates", slug="chocolates", description="", parent_id="extras"),
+    dict(id="animals", name="Stuffed animals", slug="stuffed-animals", description="", parent_id="extras"),
+]
+rose = data["products"][0]
+rose.update(photo="a" * 32 + ".png", photo_alt="Roses in a glass vase", category_ids=["flowers"])
+data["products"] += [dict(rose, slug="arrangement-" + str(n), title="Seasonal arrangement " + str(n),
+                         sku="FLOWER-" + str(n)) for n in range(2, 16)]
+data["products"] += [
+    dict(rose, slug="balloons", title="Celebration balloons", sku="BALLOONS", category_ids=["balloons"],
+         photo="b" * 32 + ".png", photo_alt="A bunch of colorful balloons", price_cents=500,
+         sizes=[dict(name="Trio", price="12.00")]),
+    dict(rose, slug="chocolates", title="Chocolate box", sku="CHOCOLATES", category_ids=["chocolates"],
+         photo="", photo_alt="", price_cents=1000),
+    dict(rose, slug="teddy", title="Soft teddy bear", sku="TEDDY", category_ids=["animals"],
+         photo="d" * 32 + ".png", photo_alt="A soft teddy bear", price_cents=1500),
+]
+print(json.dumps({
+    "garden": storefront_pages.render(data, "/checkout/", design="garden", builtin_only=True)[0],
+    "virginia-heritage": storefront_pages.render(data, "/checkout/", design="virginia-heritage")[0],
+    "css": storefront_pages.render(data, "/assets/site.css", design="garden", builtin_only=True)[0],
+    "theme_css": storefront_pages.render(data, "/assets/theme.css", design="virginia-heritage")[0],
+}))
+`;
+  return JSON.parse(execFileSync(process.env.POS_TEST_PYTHON || "python3", ["-c", code], {
+    cwd: root, encoding: "utf8", env: {...process.env, POS_STOREFRONT_THEME_DIR: path.join(root, "themes")},
+  }));
+}
+
+test.before(async () => {
+  if (!executablePath) return;
+  const {chromium} = require("playwright");
+  rendered = renderCheckout();
+  browser = await chromium.launch({executablePath, args: ["--no-sandbox"]});
+});
+test.after(async () => { if (browser) await browser.close(); });
+
+function quoteFor(input) {
+  const subtotal_cents = input.items.reduce((sum, item) => sum + item.quantity * item.unit_cents, 0);
+  const delivery_cents = input.fulfillment === "delivery" ? 800 : 0;
+  const tax_cents = Math.round((subtotal_cents + delivery_cents) * .06);
+  const fee_cents = Math.round((subtotal_cents + delivery_cents + tax_cents) * .03);
+  return {subtotal_cents, delivery_cents, tax_cents, fee_cents,
+    amount_cents: subtotal_cents + delivery_cents + tax_cents + fee_cents,
+    ...(delivery_cents ? {delivery_route_quote: "fixture-delivery-route"} : {})};
+}
+
+async function fixture(t, {design = "garden", cart = legacyCart, pending = false,
+  viewport = {width: 1440, height: 900}} = {}) {
+  const context = await browser.newContext({viewport});
+  t.after(() => context.close());
+  const estimates = [], unexpected = [], errors = [];
+  let holdNext;
+  await context.addInitScript(({cart, pending}) => {
+    sessionStorage.setItem("flower-shop-cart", JSON.stringify(cart));
+    const state = window.checkoutTest = {pending, payments: [], recoveries: 0, holdPayment: false};
+    window.POSStorefrontPayment = Object.freeze({
+      context: async () => ({enabled: true, sandbox: true, site: "fixture-uat", locations: [{id: 42, name: "Test shop"}]}),
+      getPending: () => state.pending ? {request_key: "fixture-payment"} : null,
+      recover: async () => { state.recoveries++; state.pending = false; return {released: true}; },
+      pay: async body => {
+        state.payments.push(body);
+        if (state.holdPayment) return new Promise(resolve => { state.releasePayment = () => resolve({cancelled: true}); });
+        return {cancelled: true};
+      },
+    });
+  }, {cart, pending});
+  await context.route("**/*", async route => {
+    const request = route.request(), url = new URL(request.url());
+    if (url.origin !== origin) {
+      unexpected.push(request.url());
+      return route.abort();
+    }
+    const send = (contentType, body, status = 200) => route.fulfill({status, contentType, body});
+    if (url.pathname === "/checkout/") return send("text/html", rendered[design]);
+    if (url.pathname === "/assets/site.css") return send("text/css", rendered.css);
+    if (url.pathname === "/assets/theme.css") return send("text/css", rendered.theme_css);
+    if (url.pathname === "/assets/cart.js") return send("text/javascript", readFileSync(path.join(root, "app/static/storefront-cart.js"), "utf8"));
+    if (["/assets/storefront-payment.js", "/assets/cardpointe-tokenizer.js"].includes(url.pathname)) {
+      return send("text/javascript", "/* Isolated payment double is installed before page scripts. */");
+    }
+    if (url.pathname === "/checkout/estimate") {
+      const input = request.postDataJSON();
+      estimates.push(input);
+      const reply = () => send("application/json", JSON.stringify(quoteFor(input)));
+      if (holdNext) {
+        const resolve = holdNext;
+        holdNext = null;
+        resolve({input, reply});
+        return;
+      }
+      return reply();
+    }
+    if (url.pathname === "/assets/" + brokenPhoto) return send("text/plain", "No image", 404);
+    if (url.pathname === "/assets/" + rosePhoto || url.pathname === "/assets/" + balloonPhoto ||
+        /^\/assets\/flower-shop-pos-\d+\.png$/.test(url.pathname)) return send("image/png", pixel);
+    unexpected.push(request.url());
+    return route.abort();
+  });
+  const page = await context.newPage();
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(origin + "/checkout/");
+  if (pending) {
+    await page.waitForFunction(() => document.querySelector('[data-storefront-checkout] button[type="submit"]')?.textContent === "Check original payment");
+  } else {
+    await page.waitForFunction(() => !document.querySelector('[data-storefront-checkout] button[type="submit"]')?.disabled);
+  }
+  return {page, estimates, pauseNextEstimate: () => new Promise(resolve => { holdNext = resolve; }),
+    assertClean() { assert.deepEqual(errors, []); assert.deepEqual(unexpected, []); }};
+}
+
+async function cartOf(page) {
+  return page.evaluate(() => JSON.parse(sessionStorage.getItem("flower-shop-cart")));
+}
+
+async function waitForTotal(page, cents) {
+  await page.waitForFunction(cents => document.querySelector("[data-estimate-total]")?.textContent ===
+    new Intl.NumberFormat("en-US", {style: "currency", currency: "USD"}).format(cents / 100), cents);
+}
+
+async function screenshot(page, name, {viewport, fullPage = false} = {}) {
+  const directory = process.env.POS_TEST_SCREENSHOTS;
+  if (!directory) return;
+  mkdirSync(directory, {recursive: true});
+  if (viewport) await page.setViewportSize(viewport);
+  await page.screenshot({path: path.resolve(directory, name), fullPage, animations: "disabled"});
+}
+
+test("desktop checkout keeps its left summary and totals visible while the details scroll", options, async t => {
+  for (const design of ["garden", "virginia-heritage"]) {
+    await t.test(design, async t => {
+      const f = await fixture(t, {design}), {page} = f;
+      const summary = page.locator(".checkout-summary"), details = page.locator(".checkout-details");
+      const start = await summary.boundingBox(), right = await details.boundingBox();
+      assert.ok(start.x + start.width <= right.x, "The summary is the left column.");
+      assert.equal(await summary.getAttribute("aria-labelledby"), "checkout-summary-heading");
+      await page.evaluate(y => window.scrollTo(0, y), start.y + 240);
+      const pinned = await summary.boundingBox();
+      const top = await summary.evaluate(el => parseFloat(getComputedStyle(el).top));
+      assert.ok(Math.abs(pinned.y - top) <= 2, "The summary stays at its sticky offset.");
+      assert.ok(pinned.y >= 0 && pinned.y + pinned.height <= 900, "The entire short summary remains visible.");
+      const totals = await page.locator(".checkout-summary-totals").boundingBox();
+      assert.ok(totals.y >= pinned.y && totals.y + totals.height <= 900);
+      assert.ok((await details.boundingBox()).y < right.y - 200, "The order details scroll independently past the summary.");
+      await screenshot(page, "checkout-" + design + "-desktop.png", {viewport: {width: 1280, height: 560}});
+      f.assertClean();
+    });
+  }
+});
+
+test("a long cart on a short desktop screen scrolls its items while keeping totals reachable", options, async t => {
+  const cart = Array.from({length: 15}, (_, i) => ({...legacyCart[0], quantity: 1,
+    product: i ? "arrangement-" + (i + 1) : "roses", name: i ? "Seasonal arrangement " + (i + 1) : "Seasonal roses"}));
+  const f = await fixture(t, {cart, viewport: {width: 1280, height: 560}}), {page} = f;
+  const summary = page.locator(".checkout-summary"), lines = page.locator("[data-cart-lines]");
+  await page.evaluate(y => window.scrollTo(0, y), (await summary.boundingBox()).y + 100);
+  const card = await summary.boundingBox(), totals = await page.locator(".checkout-summary-totals").boundingBox();
+  assert.ok(card.y >= 0 && card.y + card.height <= 560, "The summary fits the short viewport.");
+  assert.ok(totals.y >= card.y && totals.y + totals.height <= 560, "Totals remain visible below the scrollable items.");
+  const metrics = await lines.evaluate(el => ({scroll: el.scrollHeight, visible: el.clientHeight, overflow: getComputedStyle(el).overflowY}));
+  assert.ok(metrics.scroll > metrics.visible);
+  assert.match(metrics.overflow, /auto|scroll/);
+  await lines.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  const last = await page.locator(".cart-line-remove").last().boundingBox(), region = await lines.boundingBox();
+  assert.ok(last.y >= region.y && last.y + last.height <= region.y + region.height + 1, "The last removal control can be brought into view.");
+  await screenshot(page, "checkout-long-cart-desktop.png");
+  f.assertClean();
+});
+
+test("mobile checkout flows normally and uses safe thumbnails for legacy and missing-image cart lines", options, async t => {
+  const cart = [...legacyCart,
+    {product: "chocolates", name: "Chocolate box", size: -1, variant: "", unit_cents: 1000, quantity: 1,
+      photo: "https://untrusted.example.test/tracking.png"},
+    {product: "teddy", name: "Soft teddy bear", size: -1, variant: "", unit_cents: 1500, quantity: 1}];
+  const f = await fixture(t, {design: "virginia-heritage", cart, viewport: {width: 390, height: 844}}), {page} = f;
+  const rose = page.locator(".cart-line").filter({hasText: "Seasonal roses"});
+  const image = rose.locator("img.cart-line-photo");
+  assert.equal(await image.getAttribute("src"), "/assets/" + rosePhoto);
+  assert.equal(await image.getAttribute("alt"), "Roses in a glass vase");
+  await image.evaluate(el => el.decode());
+  assert.ok(await image.evaluate(el => el.naturalWidth > 0), "A saved cart without photo metadata gets its current published thumbnail.");
+  const missing = page.locator(".cart-line").filter({hasText: "Chocolate box"});
+  assert.equal(await missing.locator("img:visible").count(), 0);
+  assert.equal(await missing.getByRole("button", {name: /Remove/}).isVisible(), true);
+  await page.waitForFunction(() => [...document.querySelectorAll(".cart-line")].find(el => el.textContent.includes("Soft teddy bear"))
+    ?.querySelector("img")?.hidden !== false);
+  const broken = page.locator(".cart-line").filter({hasText: "Soft teddy bear"});
+  assert.equal(await broken.locator("img:visible").count(), 0, "A failed image is replaced without obscuring the line.");
+  const brokenAddon = page.locator(".checkout-addon-card").filter({hasText: "Soft teddy bear"});
+  await brokenAddon.scrollIntoViewIfNeeded();
+  await brokenAddon.locator(".checkout-addon-photo-placeholder").waitFor({state: "visible"});
+  assert.equal(await brokenAddon.locator("img:visible").count(), 0, "A failed add-on thumbnail also uses its safe placeholder.");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const summary = page.locator(".checkout-summary"), details = page.locator(".checkout-details");
+  const top = await summary.boundingBox(), lower = await details.boundingBox();
+  assert.notEqual(await summary.evaluate(el => getComputedStyle(el).position), "sticky");
+  assert.ok(lower.y >= top.y + top.height, "The details follow the summary on mobile.");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  await screenshot(page, "checkout-mobile.png");
+  await screenshot(page, "checkout-mobile-full.png", {fullPage: true});
+  await page.evaluate(y => window.scrollTo(0, y), lower.y);
+  assert.ok((await summary.boundingBox()).y + top.height <= 1, "The summary scrolls out of the way on mobile.");
+  f.assertClean();
+});
+
+test("checkout add-ons keep their chosen size and quantity through repricing, payment review and removal", options, async t => {
+  const f = await fixture(t, {design: "virginia-heritage"}), {page} = f;
+  const checkout = page.locator("[data-storefront-checkout]"), submit = checkout.locator('button[type="submit"]');
+  const values = {name: "Test buyer", email: "buyer@example.test", phone: "8045550101", billing_street: "14 Flower Lane",
+    billing_city: "Sample", billing_state: "VA", billing_postal: "23181", time: "12:00",
+    date: new Date(Date.now() + 86400000).toISOString().slice(0, 10)};
+  for (const [name, value] of Object.entries(values)) await checkout.locator('[name="' + name + '"]').fill(value);
+  await checkout.locator('[name="fulfillment"]').selectOption("delivery");
+  for (const [name, value] of Object.entries({recipient: "Test recipient", recipient_phone: "8045550102",
+    recipient_street: "18 Garden Road", recipient_city: "Sample", recipient_state: "VA", recipient_postal: "23181"})) {
+    await checkout.locator('[name="' + name + '"]').fill(value);
+  }
+  await waitForTotal(page, 15067);
+  const addon = page.locator('[data-checkout-addon][data-product="balloons"]');
+  await addon.locator('[name="size"]').selectOption("0");
+  await addon.locator('[name="quantity"]').fill("3");
+  const nextQuote = f.pauseNextEstimate();
+  await addon.locator('button[type="submit"]').click();
+  const held = await nextQuote;
+  const expectedItems = [{product: "roses", size: -1, variant: "", unit_cents: 6500, quantity: 2},
+    {product: "balloons", size: 0, variant: "Trio", unit_cents: 1200, quantity: 3}];
+  assert.deepEqual(held.input.items, expectedItems);
+  assert.equal(held.input.location_id, "42");
+  assert.equal(held.input.fulfillment, "delivery");
+  assert.match(await page.locator("[data-cart-total]").textContent(), /\$166\.00/);
+  assert.equal(await submit.isDisabled(), true, "A changed cart cannot use the previous quote.");
+  const stored = await cartOf(page);
+  assert.deepEqual(stored.map(({product, size, variant, unit_cents, quantity}) => ({product, size, variant, unit_cents, quantity})), expectedItems);
+  await held.reply();
+  await waitForTotal(page, 18997);
+  assert.equal(await page.locator("[data-estimate-tax]").textContent(), "$10.44");
+  assert.equal(await page.locator("[data-estimate-fee]").textContent(), "$5.53");
+  assert.equal(await page.locator("[data-estimate-delivery]").textContent(), "$8.00");
+  assert.equal(await page.locator("[data-bloom-count]").textContent(), "5");
+  await page.evaluate(() => { window.checkoutTest.holdPayment = true; });
+  await submit.click();
+  await page.waitForFunction(() => window.checkoutTest.payments.length === 1);
+  const payment = await page.evaluate(() => window.checkoutTest.payments[0]);
+  assert.deepEqual(payment.items, expectedItems, "Only the normal priced item fields reach payment review.");
+  assert.equal(payment.delivery_route_quote, "fixture-delivery-route");
+  assert.equal(payment.billing_address, "14 Flower Lane\nSample, VA 23181");
+  assert.equal("size" in payment, false, "The separate add-on form does not leak its fields into the order form.");
+  assert.equal(await addon.locator('[name="size"]').isDisabled(), true);
+  assert.equal(await addon.locator('[name="quantity"]').isDisabled(), true);
+  assert.equal(await addon.locator('button[type="submit"]').isDisabled(), true);
+  assert.equal(await page.locator(".cart-line-remove").first().isDisabled(), true);
+  await addon.evaluate(form => form.dispatchEvent(new Event("submit", {bubbles: true, cancelable: true})));
+  assert.deepEqual(await cartOf(page), stored, "Even a dispatched add-on submit cannot mutate a payment in progress.");
+  await page.evaluate(() => window.checkoutTest.releasePayment());
+  await page.waitForFunction(() => !document.querySelector('[data-checkout-addon] button[type="submit"]')?.disabled);
+  await page.locator(".cart-line").filter({hasText: "Celebration balloons"}).getByRole("button", {name: /Remove/}).click();
+  await waitForTotal(page, 15067);
+  assert.deepEqual(f.estimates.at(-1).items, [expectedItems[0]]);
+  assert.match(await page.locator("[data-cart-total]").textContent(), /\$130\.00/);
+  assert.equal(await page.locator("[data-bloom-count]").textContent(), "2");
+  f.assertClean();
+});
+
+test("an unresolved payment locks checkout add-ons until the original reference is released", options, async t => {
+  const f = await fixture(t, {pending: true}), {page} = f;
+  const addon = page.locator('[data-checkout-addon][data-product="balloons"]');
+  for (const selector of ['[name="size"]', '[name="quantity"]', 'button[type="submit"]']) {
+    assert.equal(await addon.locator(selector).isDisabled(), true);
+  }
+  assert.equal(await page.locator(".cart-line-remove").first().isDisabled(), true);
+  const before = await cartOf(page);
+  await addon.evaluate(form => form.dispatchEvent(new Event("submit", {bubbles: true, cancelable: true})));
+  assert.deepEqual(await cartOf(page), before);
+  assert.deepEqual(f.estimates, [], "Recovery does not issue a replacement cart quote.");
+  await page.getByRole("button", {name: "Check original payment"}).click();
+  await waitForTotal(page, 14193);
+  assert.equal(await addon.locator('button[type="submit"]').isDisabled(), false);
+  assert.equal(await page.evaluate(() => window.checkoutTest.recoveries), 1);
+  assert.deepEqual(await page.evaluate(() => window.checkoutTest.payments), []);
+  f.assertClean();
+});

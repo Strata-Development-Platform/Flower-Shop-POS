@@ -1,0 +1,183 @@
+"""Checkout extras must remain purchasable, published products with safe photos."""
+from html.parser import HTMLParser
+import json
+import unittest
+
+from app import storefront_orders, storefront_pages
+
+
+class CheckoutMarkup(HTMLParser):
+    def __init__(self, html):
+        super().__init__()
+        self.forms = []
+        self.tags = []
+        self.images = []
+        self.photo_json = ""
+        self.form = None
+        self.select = None
+        self.in_photos = False
+        self.nested_forms = False
+        self.feed(html)
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        self.tags.append((tag, attrs))
+        if tag == "form":
+            self.nested_forms |= self.form is not None
+            self.form = {"attrs": attrs, "options": [], "inputs": []}
+            self.forms.append(self.form)
+        elif tag == "select":
+            self.select = attrs.get("name")
+        elif tag == "option" and self.form is not None and self.select == "size":
+            self.form["options"].append(attrs)
+        elif tag == "input" and self.form is not None:
+            self.form["inputs"].append(attrs)
+        elif tag == "img":
+            self.images.append(attrs)
+        elif tag == "script":
+            self.in_photos = "data-checkout-product-images" in attrs
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.form = None
+        elif tag == "select":
+            self.select = None
+        elif tag == "script":
+            self.in_photos = False
+
+    def handle_data(self, value):
+        if self.in_photos:
+            self.photo_json += value
+
+    @property
+    def addons(self):
+        return {form["attrs"]["data-product"]: form for form in self.forms
+                if "data-checkout-addon" in form["attrs"]}
+
+
+def product(slug, **changes):
+    return {"slug": slug, "title": slug.replace("-", " ").title(), "sku": slug.upper(),
+            "availability": "available", "order_url": "", "price_cents": 500,
+            "sizes": [], "photo": "", "photo_alt": "", "collection": "",
+            "additional_collections": "", "addon_products": [], **changes}
+
+
+def checkout(products, collections=(), **extra):
+    data = {"shop": {"name": "Flowers", "phone": "8045550101"}, "locations": [],
+            "products": products, "collections": list(collections), **extra}
+    html = storefront_pages.checkout_view(data, "/checkout/")
+    return data, html, CheckoutMarkup(html)
+
+
+class StorefrontCheckoutTest(unittest.TestCase):
+    def test_addon_category_spelling_variants_and_slugs(self):
+        for name in ("Website Addons", "Website Add-ons", "WEBSITE ADD ONS", "Website Add-On",
+                     "Add-ons", "Addons", "Add on"):
+            with self.subTest(name=name):
+                _, _, page = checkout([product("balloon", category_ids=["extras"])],
+                                     [{"id": "extras", "name": name, "slug": "extra-gifts"}])
+                self.assertEqual(list(page.addons), ["balloon"])
+        _, _, page = checkout([product("balloon", category_ids=["extras"])],
+                             [{"id": "extras", "name": "Finishing touches", "slug": "website-add-ons"}])
+        self.assertEqual(list(page.addons), ["balloon"])
+
+    def test_descendants_follow_ids_without_mixing_duplicate_category_names(self):
+        groups = [{"id": "extras", "name": "Website Addons", "slug": "website-addons"},
+                  {"id": "gifts", "name": "Gifts", "slug": "gifts", "parent_id": "extras"},
+                  {"id": "bears", "name": "Stuffed animals", "slug": "stuffed-animals", "parent_id": "gifts"},
+                  {"id": "other-gifts", "name": "Gifts", "slug": "other-gifts"}]
+        _, _, page = checkout([product("bear", category_ids=["bears"]),
+                               product("balloon", category_ids=["gifts"]),
+                               product("vase", category_ids=["other-gifts"]),
+                               product("not-assigned", category_ids=[], collection="Website Addons")], groups)
+        self.assertEqual(list(page.addons), ["bear", "balloon"])
+
+    def test_legacy_primary_and_additional_memberships_include_descendants(self):
+        groups = [{"name": "Website Add-ons", "slug": "website-add-ons"},
+                  {"name": "Balloons", "slug": "balloons", "parent": "Website Add-ons"}]
+        _, _, page = checkout([product("balloon", collection="Balloons"),
+                               product("chocolates", additional_collections="Birthday\nWebsite Add-ons"),
+                               product("unrelated", title="Balloon and chocolate flowers")], groups)
+        self.assertEqual(list(page.addons), ["balloon", "chocolates"])
+
+    def test_explicit_assignments_and_hidden_category_metadata_are_deduplicated(self):
+        products = [product("flowers", addon_products=["bear", "chocolates", "missing"]),
+                    product("bear", category_ids=["extras"]), product("chocolates"), product("balloon")]
+        _, _, page = checkout(products, [{"id": "extras", "name": "Addons", "slug": "addons"}],
+                              checkout_addon_products=["balloon", "bear", "missing"])
+        self.assertEqual(list(page.addons), ["bear", "chocolates", "balloon"])
+        self.assertEqual(len([form for form in page.forms if "data-checkout-addon" in form["attrs"]]), 3)
+
+    def test_unavailable_external_and_unpriced_extras_cannot_be_added(self):
+        products = [product("sold-out", availability="sold-out"),
+                    product("external", order_url="https://example.test/order"),
+                    product("call-for-price", price_cents=None),
+                    product("sized", price_cents=None, sizes=[{"name": "Large", "price": "12.00"}]),
+                    product("free", price_cents=0)]
+        _, _, page = checkout(products, checkout_addon_products=[row["slug"] for row in products])
+        self.assertEqual(list(page.addons), ["sized", "free"])
+        self.assertEqual(page.addons["free"]["options"][0]["data-cents"], "0")
+        self.assertEqual(page.addons["sized"]["options"][0]["value"], "0")
+
+    def test_each_rendered_size_is_accepted_by_the_checkout_catalog_validator(self):
+        products = [product("chocolates", price_cents=1200,
+                            sizes=[{"name": "Small box", "price": "12.00"}, {"name": "Large box", "price": "20.00"}]),
+                    product("bear", price_cents=1500, sizes=[{"name": "Large", "price": "25.00"}]),
+                    product("balloon", price_cents=None, sizes=[{"name": "Trio", "price": "18.00"}])]
+        data, _, page = checkout(products, checkout_addon_products=[row["slug"] for row in products])
+        self.assertEqual([option["value"] for option in page.addons["chocolates"]["options"]], ["0", "1"])
+        self.assertEqual([option["value"] for option in page.addons["bear"]["options"]], ["-1", "0"])
+        for slug, form in page.addons.items():
+            for option in form["options"]:
+                with self.subTest(product=slug, size=option["value"]):
+                    lines = storefront_orders.catalog_lines(
+                        [(slug, int(option["value"]), option["data-variant"], 2, int(option["data-cents"]))], data)
+                    self.assertEqual(lines[0]["quantity"], 2)
+                    self.assertEqual(lines[0]["variant"], option["data-variant"])
+
+    def test_addon_forms_are_independent_and_summary_scroll_regions_are_labelled(self):
+        _, html, page = checkout([product("bear")], checkout_addon_products=["bear"])
+        self.assertFalse(page.nested_forms)
+        self.assertEqual(len([form for form in page.forms if "data-storefront-checkout" in form["attrs"]]), 1)
+        self.assertIn("Add something extra", html)
+        form = page.addons["bear"]
+        self.assertIn("data-storefront-add", form["attrs"])
+        self.assertEqual(form["attrs"]["aria-labelledby"], "checkout-addon-bear")
+        quantity = next(field for field in form["inputs"] if field.get("name") == "quantity")
+        self.assertEqual((quantity["min"], quantity["max"], quantity["value"]), ("1", "25", "1"))
+        summary = next(attrs for tag, attrs in page.tags if attrs.get("class") == "checkout-summary")
+        self.assertEqual(summary["aria-labelledby"], "checkout-summary-heading")
+        self.assertEqual(summary["tabindex"], "0")
+        lines = next(attrs for tag, attrs in page.tags if "data-cart-lines" in attrs)
+        self.assertEqual((lines["role"], lines["aria-label"], lines["tabindex"]),
+                         ("region", "Items in your cart", "0"))
+
+    def test_checkout_has_no_empty_addon_section_or_guessed_products(self):
+        _, html, page = checkout([product("balloons-chocolates-stuffed-animals")])
+        self.assertEqual(page.addons, {})
+        self.assertNotIn("data-checkout-addons", html)
+        self.assertNotIn("Add something extra", html)
+
+    def test_only_safe_published_photo_names_are_exposed_and_json_cannot_break_out(self):
+        photo = "a" * 32 + ".webp"
+        alt = '</script><img src="https://outside.test/pixel"> & flowers'
+        products = [product("flowers", photo=photo, photo_alt=alt),
+                    product("bear", photo="b" * 32 + ".png"),
+                    product("external-photo", photo="https://outside.test/photo.jpg"),
+                    product("traversal", photo="../private.jpg"), product("no-photo")]
+        _, html, page = checkout(products, checkout_addon_products=[row["slug"] for row in products])
+        self.assertEqual(json.loads(page.photo_json), {
+            "flowers": {"photo": photo, "photo_alt": alt},
+            "bear": {"photo": "b" * 32 + ".png", "photo_alt": "Bear"}})
+        self.assertEqual([image["src"] for image in page.images],
+                         ["../assets/" + photo, "../assets/" + "b" * 32 + ".png"])
+        self.assertEqual(page.images[0]["alt"], alt)
+        placeholders = [attrs for tag, attrs in page.tags if attrs.get("class") == "checkout-addon-photo-placeholder"]
+        self.assertEqual(len(placeholders), 5)
+        self.assertEqual(sum("hidden" in attrs for attrs in placeholders), 2)
+        self.assertNotIn('</script><img src="https://outside.test/pixel">', html)
+        self.assertNotIn("../private.jpg", html)
+
+
+if __name__ == "__main__":
+    unittest.main()

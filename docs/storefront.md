@@ -11,6 +11,7 @@ Open **Settings → Website** in POS. Edit a draft, choose **Save draft**, and r
 | Shop details | Shop name, public contact details, homepage message and photo, announcements, and social links |
 | Locations & delivery | Locations, regular and special hours, delivery policy, towns, facilities and ZIP codes served |
 | Products & collections | Choose POS products and add online photos, descriptions, size prices, availability and featured placement |
+| Website add-ons | Choose optional extras for checkout and reusable groups for product pages |
 | Pages & policies | About, weddings, team pages, substitutions, returns and privacy |
 | Inquiries | Read contact and event requests, check email notice status, close and reopen messages |
 | Website orders | Review customer requests, open a POS draft or close a request |
@@ -21,6 +22,12 @@ The POS catalog supplies product names, base prices, SKUs and categories. Publis
 ## Receive website orders
 
 Customers choose a store and pickup or delivery. The cart estimates delivery from the recipient’s address using that store’s delivery rules and shows tax and any card fee. Address suggestions require Google Places. Customers can also type the street, optional unit, city, state and ZIP. **Checkout** opens payment review. For questions, customers can call the published shop phone number.
+
+On desktop, the cart summary stays on the left as customers scroll through checkout. Each line shows the product's current published photo, name, size, quantity and price. Long carts have a scrollable item list while totals remain visible; on smaller screens the summary flows above the checkout form.
+
+To offer balloons, chocolates, stuffed animals or other extras, open **Settings → Website → Website add-ons**, create a group and select its products. **Save draft**, then **Publish saved draft** after deploying this checkout update. A group can be offered at checkout without assigning it to an individual product. Existing product-specific add-ons and products in an **Add-ons** or **Website Add-ons** category (including its subcategories) are offered too. Hiding an add-on category from navigation keeps its listed, purchasable products available as checkout extras; unlisted, disabled, sold-out, externally ordered or unpriced products without priced sizes are excluded. Publishing is required to update checkout choices; saving a draft alone does not change the live website.
+
+Customers choose an extra's size and quantity, then add it to the same order. Adding or removing an item refreshes the subtotal and the server's delivery, tax and card-fee estimate before payment can proceed. Cart changes stay locked while a payment is being submitted or its result needs recovery.
 
 Staff accept or decline paid orders under **Web Orders**. See [Web Orders](web-orders.md) for payment setup and the review process.
 

@@ -486,7 +486,6 @@ def snapshot(db, draft, *, publish=False):
             seen.add(parent)
             current = categories[parent]
         return True
-    result['collections'] = [row for row in draft['collections'] if visible(row)]
     seen = set()
     for item in draft["products"]:
         if not item["listed"]:
@@ -540,6 +539,16 @@ def snapshot(db, draft, *, publish=False):
                 known.add(name.casefold())
                 result["collections"].append({"name": name, "slug": unique_slug({}, name, used, "collection"),
                                               "description": "", "seo_title": "", "seo_description": ""})
+    # Checkout groups also work without an assignment to an individual product.
+    result["checkout_addon_products"] = [
+        addon["slug"] for group in groups.values() for sku in group["addon_skus"].splitlines()
+        if (addon := by_sku.get(sku.casefold())) is not None
+    ]
+    # Resolve category ancestry before hiding collections from public navigation.
+    result["checkout_addon_products"] = [
+        item["slug"] for item in storefront_pages.checkout_addon_candidates(result)
+    ]
+    result["collections"] = [row for row in result["collections"] if visible(row)]
     if publish:
         issues = publication_issues(result)
         if issues:
