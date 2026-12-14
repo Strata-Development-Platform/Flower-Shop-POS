@@ -13,10 +13,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import terminal_print_queue, clover_cloud, delivery_routing, financials, order_pricing, payment_types, receivables, staff
+    from . import terminal_print_queue, clover_cloud, clover_display, delivery_routing, financials, order_pricing, payment_types, receivables, staff
     from .request_payloads import json_object
 else:
-    import terminal_print_queue, clover_cloud, delivery_routing, financials, order_pricing, payment_types, receivables, staff
+    import terminal_print_queue, clover_cloud, clover_display, delivery_routing, financials, order_pricing, payment_types, receivables, staff
     from request_payloads import json_object
 
 
@@ -122,16 +122,28 @@ def install(pos):
             time_zone=staff.location_time_zone(db,user.location)
             now=datetime.now(ZoneInfo(time_zone))
             register=db.execute('SELECT name FROM registers WHERE id=?',(user.register,)).fetchone()
+            terminal = (clover_cloud.terminal(user.location,user.register,pos.DB)
+                        if settings.get('clover_register_mode') != 'off' and not pos.DEMO_MODE else None)
             return JSONResponse({'staff':user.name,'staff_id':user.id,'location':user.location,'register':user.register,
                 'register_name':register[0] if register else 'Register','shop_name':settings.get('shop_name') or 'Flower Shop POS',
                 'has_logo':settings.get('has_shop_logo',False),'today':now.date().isoformat(),'time':now.strftime('%H:%M'),
                 'time_zone':time_zone,'order_sounds':pos.order_notifications.ALERT_SOUNDS,
                 'clover_required': settings.get('clover_register_mode') == 'required',
-                'clover_terminal': settings.get('clover_register_mode') != 'off' and bool(clover_cloud.terminal(user.location,user.register,pos.DB)) and not pos.DEMO_MODE,
+                'clover_terminal': bool(terminal),
+                'clover_idle': bool(terminal and terminal.idle_display),
                 'clover_pending': clover_cloud.pending(db,user),
                 'payment_types':payment_types.choices(db),'delivery_default':settings.get('delivery_default','0'),
                 'delivery_routing':delivery_routing.enabled(settings),'can_discount':user.allows('approvals'),
                 'can_collect':user.allows('collect') or user.admin},headers={'Cache-Control':'private, no-store'})
+
+    @pos.app.post('/api/register/clover/idle')
+    async def retail_clover_idle(request: Request):
+        if denied:=await pos.guard(request): return denied
+        if pos.DEMO_MODE or request.headers.get('origin') != str(request.base_url).rstrip('/'):
+            return fail('Clover requires an authenticated same-origin register.',403)
+        user=staff.CURRENT.get()
+        state = await run_in_threadpool(clover_display.for_register, pos, user.location, user.register)
+        return {'display': state}
 
     @pos.app.get('/api/register/open-accounts')
     async def retail_register_open_accounts(request: Request):

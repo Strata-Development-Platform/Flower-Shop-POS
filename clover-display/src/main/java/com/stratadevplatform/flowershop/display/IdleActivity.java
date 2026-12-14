@@ -8,10 +8,11 @@ import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.util.Base64;
-import android.util.DisplayMetrics;
+import android.text.StaticLayout;
+import android.text.TextPaint;
 import android.util.TypedValue;
 import android.view.Gravity;
-import android.view.ViewGroup.LayoutParams;
+import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -66,36 +67,87 @@ public final class IdleActivity extends Activity {
     }
 
     private void showBrand(String name, Bitmap logo) {
-        DisplayMetrics screen = getResources().getDisplayMetrics();
-        int width = screen.widthPixels, height = screen.heightPixels;
-        LinearLayout layout = new LinearLayout(this);
-        layout.setBackgroundColor(Color.WHITE);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setGravity(Gravity.CENTER);
-        if (logo != null) {
-            ImageView image = new ImageView(this);
-            image.setImageBitmap(logo);
-            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(
-                    (int) (width * .64), (int) (height * .43));
-            bounds.bottomMargin = (int) (height * .05);
-            layout.addView(image, bounds);
+        setContentView(new BrandLayout(name, logo));
+    }
+
+    /** Measure the actual window on each resize, including portrait Flex and landscape Mini. */
+    private final class BrandLayout extends LinearLayout {
+        private final TextView title;
+        private final Bitmap logo;
+        private final ImageView image;
+        private int lastWidth, lastHeight;
+
+        BrandLayout(String name, Bitmap logo) {
+            super(IdleActivity.this);
+            this.logo = logo;
+            setBackgroundColor(Color.WHITE);
+            setOrientation(VERTICAL);
+            setGravity(Gravity.CENTER);
+            image = logo == null ? null : new ImageView(getContext());
+            if (image != null) {
+                image.setImageBitmap(logo);
+                image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                addView(image, new LayoutParams(0, 0));
+            }
+            title = new TextView(getContext());
+            title.setGravity(Gravity.CENTER);
+            title.setTypeface(Typeface.SERIF);
+            title.setTextColor(Color.rgb(29, 54, 45));
+            title.setText(name);
+            title.setMaxLines(5);
+            title.setEllipsize(TextUtils.TruncateAt.END);
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                title.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_BALANCED);
+            }
+            title.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
+            addView(title, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
         }
-        TextView title = new TextView(this);
-        title.setGravity(Gravity.CENTER);
-        title.setTypeface(Typeface.SERIF);
-        title.setTextColor(Color.rgb(29, 54, 45));
-        title.setText(name);
-        title.setMaxLines(3);
-        title.setEllipsize(TextUtils.TruncateAt.END);
-        float size = Math.min(height * .077f, width * .084f);
-        title.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
-        float measured = title.getPaint().measureText(name);
-        if (measured > width * .85f) {
-            title.setTextSize(TypedValue.COMPLEX_UNIT_PX, size * Math.max(.62f, width * .85f / measured));
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            int width = View.MeasureSpec.getSize(widthSpec);
+            int height = View.MeasureSpec.getSize(heightSpec);
+            if (width > 0 && height > 0 && (width != lastWidth || height != lastHeight)) {
+                lastWidth = width;
+                lastHeight = height;
+                boolean portrait = height > width;
+                int shorter = Math.min(width, height);
+                if (image != null) {
+                    float scale = Math.min(width * (portrait ? .74f : .64f) / logo.getWidth(),
+                            height * (portrait ? .36f : .43f) / logo.getHeight());
+                    LayoutParams bounds = (LayoutParams) image.getLayoutParams();
+                    bounds.width = Math.max(1, Math.round(logo.getWidth() * scale));
+                    bounds.height = Math.max(1, Math.round(logo.getHeight() * scale));
+                    bounds.bottomMargin = Math.round(shorter * (portrait ? .072f : .05f));
+                }
+                int available = Math.max(1, Math.round(width * .86f));
+                title.getLayoutParams().width = available;
+                float maximum = shorter * .077f;
+                title.setTextSize(TypedValue.COMPLEX_UNIT_PX,
+                        fitName(available, height * .36f, maximum));
+            }
+            super.onMeasure(widthSpec, heightSpec);
         }
-        layout.addView(title, (int) (width * .86), LayoutParams.WRAP_CONTENT);
-        setContentView(layout);
+
+        private float fitName(int width, float maxHeight, float maximum) {
+            CharSequence name = title.getText();
+            TextPaint paint = new TextPaint(title.getPaint());
+            paint.setTextSize(maximum);
+            float single = maximum * width / Math.max(1f, paint.measureText(name, 0, name.length()));
+            // Keep shorter names on one line. Give longer ones balanced, readable lines.
+            if (single >= maximum * .78f) return Math.min(maximum, single * .99f);
+            float size = maximum;
+            for (int attempt = 0; attempt < 14; attempt++) {
+                paint.setTextSize(size);
+                StaticLayout text = StaticLayout.Builder.obtain(name, 0, name.length(), paint, width)
+                        .setBreakStrategy(title.getBreakStrategy())
+                        .setHyphenationFrequency(title.getHyphenationFrequency()).build();
+                if (text.getHeight() <= maxHeight && text.getLineCount() <= title.getMaxLines()) {
+                    return size;
+                }
+                size *= .88f;
+            }
+            return size;
+        }
     }
 
     @Override protected void onDestroy() {

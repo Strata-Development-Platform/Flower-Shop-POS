@@ -161,6 +161,25 @@
   function showSale(result) {
     completed=true;frozen=null;$("recovery-sale-notice").hidden=true;const area=$("sale-result");area.replaceChildren();area.hidden=false;const p=document.createElement("p");p.textContent=`Sale ${result.increment_id} saved.${Number(result.change)>0?" Change: "+money(result.change):""}`;const receipt=document.createElement("a");receipt.href=result.receipt_url;receipt.target="_blank";receipt.rel="noopener";receipt.textContent="Print receipt";const ticket=document.createElement("a");ticket.href=`/pos?register-ticket=${result.entity_id}`;ticket.textContent="Open ticket";const next=document.createElement("button");next.type="button";next.textContent="New sale";next.onclick=reset;area.append(p,receipt,ticket,next);status(p.textContent);
   }
+  // Only a server-assigned network terminal can opt in. The USB connector handles its own display.
+  let displaySession = 0;
+  function restoreCloverDisplay() {
+    if (!context?.clover_idle) return;
+    const session = ++displaySession;
+    const delays = [3000, 10000, 30000];
+    async function show(attempt) {
+      if (session !== displaySession || busy || frozen || workflow) return;
+      try {
+        const result = await api("/api/register/clover/idle", {});
+        // Allow the customer to finish a native receipt or confirmation prompt.
+        if (result.display === "busy" && session === displaySession && attempt < delays.length)
+          setTimeout(() => show(attempt + 1), delays[attempt]);
+      } catch {
+        // A display failure must not change checkout or its recovery state.
+      }
+    }
+    void show(0);
+  }
   async function checkout() {
     if(busy||completed||pendingScans>0||(!quote&&!frozen))return;
     const method=$("payment-method").value;
@@ -169,9 +188,11 @@
       if(method==="credit_card"&&!context.clover_terminal&&!window.POSCardPointeProduction&&!$("card-confirmed").checked){status("Complete the card payment on the terminal, then confirm it here.",true);return;}
       frozen={...draft(),...(context.clover_terminal && method==="credit_card" ? {clover_terminal:true} : {}),method,payment_amount:quote.base_total,cash_given:$("cash-given").value || quote.base_total,check_number:$("check-number").value,card_confirmed:$("card-confirmed").checked,expected_total:method==="credit_card"?quote.credit_total:quote.base_total,expected_payment_total:method==="house_account"?"0":method==="credit_card"?quote.credit_total:quote.base_total,request_key:crypto.randomUUID()};
     }
+    const cloverSale = frozen.method==="credit_card" && (context.clover_terminal || frozen.clover_terminal);
+    if (cloverSale) ++displaySession;
     window.POSTouchKeyboard?.close();busy=true;lock();status("Saving sale…");
     try {let result;
-      if(frozen.method==="credit_card" && (context.clover_terminal || frozen.clover_terminal)){
+      if(cloverSale){
         status("Waiting for the Clover terminal…");
         const deadline=Date.now()+180000;
         let result=await api("/api/terminal-print/register/clover/sale",frozen);
@@ -203,7 +224,11 @@
       }else result=await api("/api/register/checkout",frozen);
       showSale(result);
     }catch(e){if(!e.uncertain){frozen=null;lastError=e.message;status(e.message,true);}else status("The save result is unknown. Retry the same sale to check it safely. "+e.message,true);}
-    finally{busy=false;lock();if(!frozen&&!completed)changed(true);}
+    finally {
+      busy=false;lock();
+      if(!frozen&&!completed)changed(true);
+      if(cloverSale && !frozen) restoreCloverDisplay();
+    }
   }
   function openWorkflow(type) {if(locked())return;window.POSTouchKeyboard?.close();workflow=type;$("workflow-title").textContent=type==="wire-out"?"Wire out":"House account payment";$("workflow-frame").src="/pos?register-workflow="+type+"&register-location="+context.location+"&register-terminal="+context.register;$("workflow-dialog").showModal();}
   window.addEventListener("message",event=>{if(event.origin!==location.origin||event.source!==$("workflow-frame").contentWindow)return;const msg=event.data;
@@ -306,6 +331,8 @@
         $("payment-method").value="credit_card";
         tender();
         status("Recover the previous Clover sale for "+money(frozen.expected_total)+". Select Retry same sale.",true);
+      }else{
+        restoreCloverDisplay();
       }
     }catch(e){status(e.message+" Return to the POS to sign in and select a register.",true);}
   }

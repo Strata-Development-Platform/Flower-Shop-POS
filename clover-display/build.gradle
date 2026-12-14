@@ -9,15 +9,26 @@ android {
         applicationId 'com.stratadevplatform.flowershop.display'
         minSdk 25
         // This display uses no Android merchant accounts or account permissions.
-        targetSdk 33
-        versionCode 1
-        versionName '1.0'
+        targetSdk 25
+        versionCode 2
+        versionName '1.1'
     }
+    // Clover App Market requires v1 signing. Its target SDK guidance differs from Google Play.
+    signingConfigs {
+        debug {
+            enableV1Signing = true
+            enableV2Signing = false
+            enableV3Signing = false
+            enableV4Signing = false
+        }
+    }
+    lint { disable 'ExpiredTargetSdkVersion' }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
     testOptions.unitTests.includeAndroidResources = true
+    testOptions.unitTests.all { maxHeapSize = '1536m' }
 }
 
 dependencies {
