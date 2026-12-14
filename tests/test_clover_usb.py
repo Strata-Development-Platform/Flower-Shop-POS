@@ -13,7 +13,7 @@ ROOT = '/api/terminal-print'
 SALE = ROOT + '/register/clover/sale'
 
 
-class CloverUsbTest(RegisterFixture, unittest.TestCase):
+class CloverUsbFixture(RegisterFixture):
     def setUp(self):
         super().setUp()
         self.setup_register()
@@ -72,6 +72,8 @@ class CloverUsbTest(RegisterFixture, unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE method='credit_card'").fetchone()[0], cards)
             self.assertEqual(db.execute('SELECT count(*) FROM orders WHERE entity_id<>1').fetchone()[0], cards)
 
+
+class CloverUsbTest(CloverUsbFixture, unittest.TestCase):
     def test_lost_response_and_repeated_recovery_post_once_with_tax_and_fee(self):
         self.sale()
         job = self.poll()
@@ -168,3 +170,34 @@ class CloverUsbTest(RegisterFixture, unittest.TestCase):
         self.report(job, 'approved')
         self.sale(200)
         self.check_ledger('posted', 'consumed', 0, 1)
+
+    def test_concurrent_post_returns_the_original_receipt(self):
+        from copy import deepcopy
+        self.sale()
+        self.report(self.poll(), 'approved')
+        create = self.main.create_order_body
+        posted = []
+
+        async def finish_before_preview(request, body, **flags):
+            # Another request commits the approved checkout just before this preview.
+            if flags.get('clover_preview'):
+                checkout = {k: v for k, v in flags.items() if k not in ('clover_preview', 'gateway_preflight')}
+                posted.append(await create(request, deepcopy(body), clover_sale=True, **checkout))
+            return await create(request, body, **flags)
+
+        with patch.object(self.main, 'create_order_body', finish_before_preview):
+            receipt = self.sale(200)
+        self.assertEqual(receipt['entity_id'], posted[0]['entity_id'])
+        self.assertEqual(self.sale(200), receipt)
+        self.assertIsNone(self.poll())
+        self.check_ledger('posted', 'consumed', 0, 1)
+        # A changed cart must never receive the other sale's receipt.
+        wrong = self.sale(503, items=[dict(self.body['items'][0], name='Other flowers')])
+        self.assertNotIn('receipt_url', wrong)
+
+    def test_a_saved_cash_checkout_cannot_be_replayed_as_a_clover_receipt(self):
+        cash = self.payload(method='cash', request_key=self.body['request_key'])
+        self.post(self.owner, '/api/register/checkout', cash)
+        result = self.sale(409)
+        self.assertNotIn('receipt_url', result)
+        self.assertIsNone(self.poll())

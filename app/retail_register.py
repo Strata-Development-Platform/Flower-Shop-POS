@@ -230,10 +230,6 @@ def install(pos):
         if isinstance(prepared,Response): return prepared
         body,method,pickup,taken=prepared
         flags=dict(retail_checkout=True,retail_pickup=pickup,retail_taken=taken)
-        key=body['request_key']
-        with closing(pos.get_db()) as db:
-            posted=clover_cloud.installed(db) and db.execute(
-                "SELECT 1 FROM clover_sales WHERE checkout_key=? AND state='posted'",(key,)).fetchone()
         device_hash=None
         if config.usb_terminal:
             with closing(pos.get_db()) as db:
@@ -241,9 +237,17 @@ def install(pos):
                 if not paired or paired["terminal_id"] != config.usb_terminal or not paired["device_hash"]:
                     return fail('Open the register in the browser paired to its USB connector.',403)
                 device_hash=paired["device_hash"]
-        if not posted:
-            quote=await pos.create_order_body(request,deepcopy(body),gateway_preflight=True,clover_preview=True,**flags)
-            if isinstance(quote,Response): return quote
+        quote=await pos.create_order_body(request,deepcopy(body),gateway_preflight=True,clover_preview=True,**flags)
+        if isinstance(quote,Response):
+            if quote.status_code != 409: return quote
+            # Another poll may have posted this sale just before preflight. Only replay an
+            # actual Clover checkout, using the normal cashier and payload checks below.
+            with closing(pos.get_db()) as db:
+                if not clover_cloud.installed(db) or not db.execute(
+                        "SELECT 1 FROM clover_sales WHERE checkout_key=? AND state='posted'",
+                        (body['request_key'],)).fetchone():
+                    return quote
+        else:
             try:
                 state=await run_in_threadpool(clover_cloud.transact,pos.get_rw,user,config,quote,raw,device_hash)
             except clover_cloud.StockUnavailable as exc:

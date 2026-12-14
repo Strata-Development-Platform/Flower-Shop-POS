@@ -8,6 +8,20 @@ For an on-premises POS server, local HTTPS uses the same register workflow with 
 
 For a fixed Windows checkout, connect the Clover Mini by USB to the cashier's PC. The paired Flower Shop POS Windows connector retrieves payment requests over HTTPS and checks the Mini's merchant ID and serial before sending the sale. The same cashier workflow works with a hosted or on-site POS server.
 
+## Test the register without a Mini
+
+These checks use synthetic payment responses and a temporary POS database. Leave the shop’s terminal and merchant account disconnected. From the repository root, use the normal Python test environment with the dependencies from `requirements.txt` and `httpx`.
+
+```sh
+python -m unittest discover -s tests -p 'test_clover*.py'
+python -m unittest discover -s tests -p 'test_retail_register.py'
+node --test tests/test_retail_register.js
+```
+
+For a cashier walkthrough, install Python Playwright in the test environment and its Chromium browser with `python -m playwright install chromium`. You can also set `POS_TEST_CHROMIUM` to an existing Chromium executable. Run `python -m unittest discover -s tests -p 'clover_usb_browser.py'`. This test scans two items, checks taxes and fees, declines a payment, reloads during a second attempt and verifies that recovery produces one paid receipt. It routes browser requests to the local test app.
+
+On Windows, run `CloverUsb\FlowerShopCloverUsb.exe --self-test` from the installed connector folder. Exit code zero means the SDK callback checks passed. The test does not open a USB connection. For card reader and device validation, follow the [Clover US payment tests](https://docs.clover.com/dev/docs/testing-us-payment-flows) with a sandbox Dev Kit.
+
 ## Connect a Clover Mini by USB
 
 ### 1. Prepare the register and the Mini
@@ -58,7 +72,7 @@ In the POS, select **Settings → Payment processing → Clover terminal**. Reop
 
 1. Ring up a known amount and check the tax and any card fee. Choose **Credit card · Clover terminal** and **Complete sale**. Confirm the same total appears on the assigned Mini.
 2. Present the sandbox test card and wait for the POS receipt. Match the amount and Clover payment ID to one POS payment and one order. Repeat with a cancellation and a declined test payment and confirm neither produces a paid receipt.
-3. During a separate sandbox transaction, disconnect and reconnect the cable after submitting the payment. Keep the original browser pairing, cashier, register and Mini. Choose **Retry same sale** and reconcile the original reference against Clover before starting another sale. Confirm there is a single charge and receipt.
+3. During a separate sandbox transaction, disconnect and reconnect the cable after submitting the payment. Keep the original browser pairing, cashier, register and Mini. While payment is unresolved, the POS blocks disconnecting, removing or replacing that pairing. Choose **Retry same sale** and reconcile the original reference against Clover before starting another sale. Confirm there is a single charge and receipt.
 4. For live use, configure the production merchant, production Mini, approved remote application ID and production POS database on the production service. Repeat identification and confirm the register assignment there. Keep sandbox sales in their practice database.
 
 ### If the connection fails
