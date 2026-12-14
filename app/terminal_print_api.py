@@ -10,13 +10,14 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from fastapi import HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 from starlette.routing import Match
 
 if __package__:
-    from . import clover_usb, order_prints, terminal_print_profiles as profiles, terminal_print_queue as queue
+    from . import clover_display, clover_usb, order_prints, terminal_print_profiles as profiles, terminal_print_queue as queue
     from .request_payloads import json_object
 else:
-    import clover_usb, order_prints
+    import clover_display, clover_usb, order_prints
     import terminal_print_profiles as profiles
     import terminal_print_queue as queue
     from request_payloads import json_object
@@ -251,7 +252,14 @@ def install(pos):
             except ValueError as exc:
                 raise HTTPException(400, str(exc)) from exc
             usb = {"clover":clover_usb.claim(db,device)} if data.get("clover_usb") is True else {}
-            return {**usb,"job": queue.claim(db, terminal) if not usb.get("clover") and profiles.get(db, terminal)["mode"] == "configured" else None}
+            job = queue.claim(db, terminal) if not usb.get("clover") and profiles.get(db, terminal)["mode"] == "configured" else None
+            check_idle = data.get("clover_idle") is True and "clover" in usb and not usb["clover"] and not job
+            if check_idle and clover_usb.unresolved(db, terminal):
+                usb["payment_pending"] = True
+        if check_idle and not usb.get("payment_pending"):
+            # Optional branding must never delay an issued sale, lookup or print job.
+            usb["idle"] = await run_in_threadpool(clover_display.for_device, pos, device)
+        return {**usb, "job": job}
 
     @app.post(ROOT + "/device/result")
     async def terminal_print_device_result(request: Request):

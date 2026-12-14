@@ -89,6 +89,7 @@ app/receivables.py
 app/reconciliation.py
 app/request_payloads.py
 app/clover_cloud.py
+app/clover_display.py
 app/clover_usb.py
 app/retail_register.py
 app/shop_branding.py
@@ -238,6 +239,7 @@ print-connector/Program.cs
 print-connector/CloverUsbClient.cs
 print-connector/CloverUsb/CloverUsb.csproj
 print-connector/CloverUsb/Program.cs
+print-connector/CloverUsb/IdleDisplay.cs
 requirements.txt
 src/clean_release_files.txt
 src/import_payment_activity.py

@@ -37,7 +37,10 @@ def terminal(location, register, database):
     path = os.environ.get("POS_CLOVER_CONFIG")
     if not path:
         return None
-    config = json.loads(Path(path).read_text())
+    return configured_terminal(json.loads(Path(path).read_text()), location, register, database)
+
+
+def configured_terminal(config, location, register, database):
     device = config["registers"].get(f"{location}/{register}")
     if device is None:
         return None

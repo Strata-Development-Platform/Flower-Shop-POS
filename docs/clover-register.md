@@ -54,6 +54,10 @@ Environment="POS_CLOVER_CONFIG=/etc/flowershop/clover-usb.json"
 
 In the POS, select **Settings → Payment processing → Clover terminal**. Reopen the touch register in the paired browser, select the assigned location and register, and confirm **Credit card · Clover terminal** is available. The selector applies to touch-register card sales across the shop, so assign every register that needs to take cards before enabling it. Storefront payments use their online checkout configuration.
 
+### Optional idle screen
+
+After Clover provisions the private Flower Shop Display activity, set `"idle_display": true` in that Mini’s USB assignment. The paired Windows connector shows the florist logo and shop name on white while idle. Payment and recovery use Clover's native prompts. See the [display build and setup guide](https://github.com/Strata-Development-Platform/Flower-Shop-POS/tree/main/clover-display) for details.
+
 ### 4. Verify a sandbox sale and recovery
 
 1. Ring up a known amount and check the tax and any card fee. Choose **Credit card · Clover terminal** and **Complete sale**. Confirm the same total appears on the assigned Mini.
