@@ -133,6 +133,7 @@ internal sealed class ConnectorForm : Form
         };
         FormClosed += (_, _) =>
         {
+            CloverUsbClient.StopIdle();
             timer.Dispose();
             tray.Dispose();
             http.Dispose();
@@ -196,6 +197,7 @@ internal sealed class ConnectorForm : Form
             var clear = JsonSerializer.SerializeToUtf8Bytes(paired, Json);
             File.WriteAllBytes(temporaryFile, ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser));
             File.Move(temporaryFile, StateFile, true);
+            CloverUsbClient.StopIdle();
             connection = paired;
             pending = null;
             code.Clear();
@@ -216,6 +218,7 @@ internal sealed class ConnectorForm : Form
             MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         try
         {
+            CloverUsbClient.StopIdle();
             File.Delete(StateFile);
             connection = null;
             pending = null;
@@ -237,6 +240,7 @@ internal sealed class ConnectorForm : Form
         identity.Text = "Waiting for USB Pay Display on the Mini…";
         try
         {
+            CloverUsbClient.StopIdle();
             identity.Text = await CloverUsbClient.Identify(appId)
                 ?? "Mini did not respond. Check USB Pay Display, the data cable, Clover driver, and remote application ID.";
         }
@@ -262,16 +266,27 @@ internal sealed class ConnectorForm : Form
                 File.Delete(outbox);
             }
             string[] printers = await Task.Run(() => PrinterSettings.InstalledPrinters.Cast<string>().ToArray());
-            var reply = await Request<PollReply>(connection.Address, "poll", new { printers, clover_usb = CloverUsbClient.Installed }, connection.Token);
+            bool checkBrand = CloverUsbClient.CheckBrand;
+            var reply = await Request<PollReply>(connection.Address, "poll",
+                new { printers, clover_usb = CloverUsbClient.Installed, clover_idle = checkBrand }, connection.Token);
             status.Text = $"Connected · {printers.Length} Windows printer(s)";
             if (reply.Clover is { } command)
             {
                 status.Text = command.Action == "sale" ? "Waiting for payment on the Clover Mini…" : "Checking the previous Clover payment…";
+                CloverUsbClient.StopIdle();
                 var payment = await CloverUsbClient.Execute(command);
                 CloverUsbClient.Save(outbox,payment);
                 await Request<JsonElement>(connection.Address,"result",payment,connection.Token);
                 File.Delete(outbox);
                 status.Text = "Clover payment status returned to the POS.";
+            }
+            else if (reply.PaymentPending)
+            {
+                CloverUsbClient.StopIdle();
+            }
+            else if (checkBrand && reply.Job is null)
+            {
+                await CloverUsbClient.SetBrand(reply.Idle);
             }
             if (reply.Job is { } job)
             {
@@ -287,6 +302,7 @@ internal sealed class ConnectorForm : Form
         catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.Unauthorized ||
                                                   error.StatusCode == HttpStatusCode.NotFound)
         {
+            CloverUsbClient.StopIdle();
             status.Text = "Connection revoked or unavailable. Pair again in POS Settings.";
         }
         catch (Exception) { status.Text = "Could not reach the POS. Retrying automatically."; }
@@ -401,7 +417,8 @@ internal sealed class ConnectorForm : Form
 
     private sealed record Connection(string Address, string Token);
     private sealed record PairReply(string Token);
-    private sealed record PollReply(PrintJob? Job, CloverCommand? Clover);
+    private sealed record PollReply(PrintJob? Job, CloverCommand? Clover, CloverBrand? Idle,
+        [property: JsonPropertyName("payment_pending")] bool PaymentPending);
     private sealed record PrintJob(string Id, string Printer, int Copies, string? Paper, string? Html, string? Raw,
         [property: JsonPropertyName("fit_ticket")] bool FitTicket);
 }
