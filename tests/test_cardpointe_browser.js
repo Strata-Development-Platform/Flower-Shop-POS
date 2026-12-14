@@ -201,7 +201,7 @@ test('checkout mode changes and sandbox credential saves retain production draft
 test('credential configuration remains usable when sandbox checkout is unavailable', options, async t => {
   const page = await cardPointeSettingsPage(t, {sandbox_ledger_available:false});
   assert.equal(await page.locator('[data-cardpointe-mode]').isEnabled(), true);
-  assert.equal(await page.locator('[data-cardpointe-mode] [value="uat"]').isDisabled(), true);
+  assert.equal(await page.locator('[data-cardpointe-mode] [value="uat"]').evaluate(option => option.disabled), true);
   assert.equal(await page.locator('[data-save-mode]').isDisabled(), true);
   const production = await fillProductionCredentials(page);
   await production.locator('[type="submit"]').click();
@@ -222,7 +222,7 @@ test('checkout can leave sandbox for production when sandbox posting is no longe
   await page.locator('[data-mode-status]').filter({hasText:'Checkout environment changed to Production.'}).waitFor();
   assert.match(await page.locator('[data-current-mode]').textContent(), /Production/);
   assert.equal(await page.locator('[data-cardpointe-mode]').inputValue(), 'production');
-  assert.equal(await page.locator('[data-cardpointe-mode] [value="uat"]').isDisabled(), true);
+  assert.equal(await page.locator('[data-cardpointe-mode] [value="uat"]').evaluate(option => option.disabled), true);
   assert.equal(await page.evaluate(() => settingsState.activation.enabled), false);
   assert.deepEqual(await page.evaluate(() => requests), [
     {url:'/api/settings/cardpointe-mode', body:{environment:'production'}, method:'PUT'},
