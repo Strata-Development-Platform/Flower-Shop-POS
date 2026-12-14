@@ -55,7 +55,7 @@ def install(pos):
         return {"staff_id": u.id, "name": u.name, "email": email,
                 "admin": u.admin, "owner": u.company_role == "owner", "location": u.location,
                 "locations": locations, "register": u.register, "registers": registers, "permissions": permissions, "company_reports": u.admin or u.company_role == "bookkeeper",
-                "display": display, "time_zone": time_zone}
+                "display": display, "time_zone": time_zone, "order_sounds": pos.order_notifications.ALERT_SOUNDS}
 
     @app.post("/api/staff/display")
     async def save_display_preferences(request: Request):

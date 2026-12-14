@@ -11,11 +11,11 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import fsn, staff, gateway_reversals as reversals, inventory_reservations, order_refunds
+    from . import order_notifications, staff, gateway_reversals as reversals, inventory_reservations, order_refunds
     from .cardpointe import GatewayUncertain
     from .request_payloads import json_object
 else:
-    import fsn, staff, gateway_reversals as reversals, inventory_reservations, order_refunds
+    import order_notifications, staff, gateway_reversals as reversals, inventory_reservations, order_refunds
     from cardpointe import GatewayUncertain
     from request_payloads import json_object
 
@@ -81,8 +81,7 @@ def inbox(pos, alerts):
             info=json.loads(r["details"])
             add("request",r["request_key"],r["location_id"] or info.get("location_id"),
                 r["decision_state"] or "pending",r["created_at"],info)
-        prefs = {"alert_enabled":fsn.alert_enabled(db), "alert_sound":fsn.alert_sound(db),
-                 "alert_volume":fsn.alert_volume(db)} if alerts else {}
+        prefs = order_notifications.preferences(db) if alerts else {}
     return {"rows":rows,"can_refund":order_refunds.can_approve(user),**prefs}
 
 

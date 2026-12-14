@@ -189,6 +189,39 @@ class FsnOrdersTest(unittest.TestCase):
         self.pos.post(self.owner, "/api/settings", {"fsn_environment": "development"})
         self.assertEqual(self.pos.get(self.owner, entry)["rows"], [])
 
+    def test_notifications_work_without_fsn_and_both_inboxes_use_the_saved_shop_settings(self):
+        self.pos.post(self.owner, "/api/settings", {"fsn_enabled": False, "fsn_alert_sound": "garden-chimes",
+                                                    "fsn_alert_volume": "standard", "fsn_alert_enabled": False})
+        cashier, _, _ = self.pos.add_staff("notifications", [(1, "sales")])
+        settings = {r["key"]: r for r in self.pos.get(self.owner, "/api/settings")}
+        self.assertEqual(dict(settings["fsn_alert_sound"]["options"]), fsn.ALERT_SOUNDS)
+        for route in ("/api/staff/session", "/api/register/context"):
+            self.assertEqual(self.pos.get(cashier, route)["order_sounds"], fsn.ALERT_SOUNDS)
+        self.assertEqual(settings["fsn_alert_sound"]["value"], "garden-chimes")
+        self.assertEqual(settings["fsn_alert_volume"]["percent"], 14)
+        self.assertEqual(settings["fsn_alert_enabled"]["value"], "0")
+        for key in ("order_alert_web", "order_alert_wire"):
+            self.assertEqual(settings[key]["value"], "1")
+            self.pos.post(cashier, "/api/settings", {key: False}, 403)
+            self.pos.post(self.owner, "/api/settings", {key: "sometimes"}, 400)
+        self.assertFalse(self.pos.get(cashier, "/api/web-orders?alerts=true")["alert_enabled"])
+        changes = {"fsn_alert_enabled": True, "fsn_alert_sound": "double-bell", "fsn_alert_volume": 37,
+                   "order_alert_web": True, "order_alert_wire": False}
+        saved = self.pos.post(self.owner, "/api/settings", changes)["notifications"]
+        self.assertEqual(saved, dict(alert_enabled=True, alert_sound="double-bell", alert_volume="37",
+                                     alert_volume_percent=37, alert_web_enabled=True, alert_wire_enabled=False))
+        self.assertFalse(self.inbox()["enabled"])
+        for route in ("/api/web-orders?alerts=true", "/api/fsn/inbox?alerts=1"):
+            result = self.pos.get(cashier, route)
+            self.assertEqual({k: result[k] for k in saved}, saved)
+        self.assertEqual(self.calls, [])
+        self.pos.post(self.owner, "/api/settings", {"fsn_enabled": True, "fsn_environment": "production"})
+        self.queue["4099"] = incoming("4099")
+        self.discover()
+        wire = self.inbox()
+        self.assertEqual({k: wire[k] for k in saved}, saved)
+        self.assertEqual(wire["alerts"], [{"order_id": "4099", "revision": 1}])
+
     def test_saved_notification_sound_is_applied_to_the_inbox(self):
         route = "/api/settings/fsn"
         self.assertEqual(self.pos.get(self.owner, route)["alert_sound"], "order-received")

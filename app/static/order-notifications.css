@@ -5,6 +5,19 @@
 #order-audio-options { flex:none; margin:.25rem var(--workspace-pad,.7rem); font-size:.88rem; }
 #order-audio-options summary { cursor:pointer; width:fit-content; }
 #order-audio-options label,#order-audio-options select { display:inline-block; width:auto; margin:.25rem; }
+#settings-notifications section { max-width:55rem; }
+#settings-notifications label { color:var(--fg); font-size:.95rem; }
+#settings-notifications input { accent-color:var(--acc); }
+#settings-notifications input[type=checkbox] { width:1.1rem; height:1.1rem; margin:0; }
+.notification-controls { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr)); gap:1.3rem; margin:.8rem 0; align-items:start; }
+.notification-controls fieldset { min-width:0; margin:0; padding:.5rem 1rem .75rem; border:1px solid var(--line); border-radius:9px; }
+.notification-controls legend { padding:0 .3rem; font-weight:650; }
+.notification-audio { display:grid; gap:.4rem; min-width:0; }
+.notification-audio :is(select,input) { width:100%; margin:0; }
+.notification-audio input[type=range] { padding:0; min-height:1.5rem; }
+.notification-level { display:flex; justify-content:space-between; align-items:center; gap:.5rem; }
+#notification-level { font-weight:650; font-variant-numeric:tabular-nums; }
+#notification-summary { background:var(--soft); padding:.55rem .8rem; border-radius:7px; font-size:.9rem; color:var(--fg); }
 @media (prefers-reduced-motion:no-preference) {
   #order-alert { animation:order-alert-pulse 2s ease-in-out infinite; }
   @keyframes order-alert-pulse { 50% { box-shadow:0 0 0 3px #e76b2655; } }

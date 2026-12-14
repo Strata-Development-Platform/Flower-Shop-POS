@@ -125,7 +125,7 @@ def install(pos):
             return JSONResponse({'staff':user.name,'staff_id':user.id,'location':user.location,'register':user.register,
                 'register_name':register[0] if register else 'Register','shop_name':settings.get('shop_name') or 'Flower Shop POS',
                 'has_logo':settings.get('has_shop_logo',False),'today':now.date().isoformat(),'time':now.strftime('%H:%M'),
-                'time_zone':time_zone,
+                'time_zone':time_zone,'order_sounds':pos.order_notifications.ALERT_SOUNDS,
                 'clover_required': settings.get('clover_register_mode') == 'required',
                 'clover_terminal': settings.get('clover_register_mode') != 'off' and bool(clover_cloud.terminal(user.location,user.register,pos.DB)) and not pos.DEMO_MODE,
                 'clover_pending': clover_cloud.pending(db,user),

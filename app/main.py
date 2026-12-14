@@ -40,7 +40,7 @@ from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import clover_cloud
+    from . import clover_cloud, order_notifications
     from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
@@ -84,6 +84,7 @@ else:
     import order_designers
     import order_intake
     import order_numbers
+    import order_notifications
     import order_pricing
     import order_prints
     import order_ticket
@@ -193,9 +194,7 @@ SETTING_DEFAULTS = {**login_themes.SETTINGS, **CHECKOUT_SETTINGS, **receipt_prin
                     "clover_register_mode": ("assigned", "Clover register routing", "text"),
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
                     fsn.SETTING: ("0", "Enable Flower Shop Network", "bool"),
-                    fsn.ALERT_ENABLED_SETTING: ("1", "Enable new wire-order alert sound for all users", "bool"),
-                    fsn.ALERT_SOUND_SETTING: (fsn.DEFAULT_ALERT_SOUND, "FSN notification sound", "text"),
-                    fsn.ALERT_VOLUME_SETTING: (fsn.DEFAULT_ALERT_VOLUME, "FSN notification volume", "text"),
+                    **order_notifications.SETTINGS,
                     wire_out.LIVE_SETTING: ("0", "Enable live FSN Wire-Out", "bool"),
                     fsn.ENVIRONMENT_SETTING: ("", "Flower Shop Network environment", "text")}
 
@@ -3929,6 +3928,7 @@ async def api_settings_get(request: Request):
             rows[key].update(order_ticket.setting_controls(key))
         if key in login_themes.OPTIONS:
             rows[key].update(options=login_themes.OPTIONS[key])
+    order_notifications.add_controls(rows)
     mode = request.state.access_mode
     rows[network_access.KEY].update(value=mode, options=network_access.OPTIONS)
     rows["smtp_security"].update(options=smtp_relay.SECURITY, standard_ports=smtp_relay.STANDARD_PORTS,
@@ -3963,18 +3963,14 @@ async def api_settings_set(request: Request):
         if "payment_settings_provider" in body:
             body["clover_register_mode"] = "required" if body["payment_settings_provider"] == "clover" else "off"
         for key in ("tax_delivery", "credit_card_fee_enabled", "tax_credit_card_fee", "receipt_cut", "smtp_enabled", "delivery_distance_enabled", "delivery_zip_enabled",
-                    fsn.SETTING, fsn.ALERT_ENABLED_SETTING, wire_out.LIVE_SETTING):
+                    fsn.SETTING, *order_notifications.TOGGLES, wire_out.LIVE_SETTING):
             if key in body:
                 body[key] = order_pricing.checkbox(body[key])
         if "delivery_zip_prices" in body:
             body["delivery_zip_prices"] = delivery_routing.normalize_zip_prices(body["delivery_zip_prices"])
         if fsn.ENVIRONMENT_SETTING in body:
             body[fsn.ENVIRONMENT_SETTING] = fsn.validate_environment(body[fsn.ENVIRONMENT_SETTING])
-        for key, choices, label in ((fsn.ALERT_SOUND_SETTING, fsn.ALERT_SOUNDS, "sound"),):
-            if key in body and (not isinstance(body[key], str) or body[key] not in choices):
-                raise ValueError(f"Choose an available FSN notification {label}.")
-        if fsn.ALERT_VOLUME_SETTING in body:
-            body[fsn.ALERT_VOLUME_SETTING] = fsn.validate_alert_volume(body[fsn.ALERT_VOLUME_SETTING])
+        order_notifications.validate_changes(body)
         if "tax_rate" in body:
             body["tax_rate"] = format(order_pricing.rate(body["tax_rate"], "Shop sales tax rate"), "f")
         if "credit_card_fee_rate" in body:
@@ -4023,10 +4019,13 @@ async def api_settings_set(request: Request):
                 _, label, kind = SETTING_DEFAULTS[k]
                 con.execute("INSERT INTO settings(key,value,label,kind) VALUES (?,?,?,?)", (k, str(v), label, kind))
                 audit(con, "settings", k, k, None, v)
+        result = {"ok": True}
+        if order_notifications.SETTINGS.keys() & body.keys():
+            result["notifications"] = order_notifications.preferences(con)
         con.commit()
     finally:
         con.close()
-    return {"ok": True}
+    return result
 
 
 @app.get(shop_branding.LOGO_URL)

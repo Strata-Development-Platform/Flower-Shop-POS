@@ -101,6 +101,48 @@ test('settings previews survive normal empty-inbox polls and speech-less devices
   assert.ok(fallback.tones.length>=4);assert.equal(fallback.timers.size,0);
 });
 
+test('muting one source keeps both banners and only rings for the enabled inbox',async()=>{
+  for(const active of ['web','wire']){
+    const ui=audio();
+    ui.nodes.set('#web-order-alert',{});
+    ui.nodes.set('#order-alert',{});
+    await ui.context.enableFsnSound();
+    const alerts=vm.runInContext('orderNotifications',ui.context);
+    const prefs={alert_enabled:true,alert_sound:'double-bell',alert_volume:'37',
+      alert_web_enabled:active==='web',alert_wire_enabled:active==='wire'};
+    const inbox={
+      web: rows=>alerts.web({...prefs,rows}),
+      wire: orders=>alerts.fsn({...prefs,environment:'production',alerts:orders})
+    };
+    const orders={web:[{source:'card',key:'1',status:'pending'}],wire:[{order_id:'1',revision:1}]};
+    const muted=active==='wire'?'web':'wire';
+    inbox[muted](orders[muted]);
+    assert.equal(ui.nodes.get('#order-alert').hidden,false);
+    assert.equal(ui.tones.length,0);
+    inbox[active](orders[active]);
+    assert.equal(ui.tones.length,8);
+    assert.equal(ui.nodes.get('#web-order-alert').hidden,false);
+    assert.equal(ui.nodes.get('#fsn-order-alert').hidden,false);
+    inbox[active]([]);
+    assert.equal(ui.nodes.get('#order-alert').hidden,false);
+    assert.ok(ui.tones.every(t=>t.stops.includes(undefined)));
+    assert.equal(alerts.shouldRing(),false);
+    inbox[muted]([]);
+    assert.equal(ui.nodes.get('#order-alert').hidden,true);
+  }
+});
+
+test('Stop preview also cancels a preview that is still waiting for the audio device',async()=>{
+  const ui=audio();
+  let resume;
+  ui.context.AudioContext.prototype.resume=()=>new Promise(resolve=>{resume=resolve;});
+  const loading=ui.context.previewFsnSound('double-bell',60);
+  ui.context.stopOrderPreview();
+  resume();
+  await loading;
+  assert.equal(ui.tones.length,0);
+});
+
 test('default announcement plays the packaged voice buffer while the document is hidden',async()=>{
   const ui=audio(),starts=[];
   const bytes=readFileSync(path.join(__dirname,'../app/static/new-order-received.wav'));

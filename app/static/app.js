@@ -144,6 +144,7 @@ async function show(tab) {
   if (tab === "collections" && typeof pendingCollection !== "undefined" && !pendingCollection &&
       (typeof retailWorkflowMode === "undefined" || !retailWorkflowMode) && mayOpen("ledger-receivables")) tab = "ledger-receivables";
   if (!mayOpen(tab)) return;
+  if (state.tab === "settings" && settingsPanel === "notifications") stopOrderPreview();
   orderDetailRequest++;
   state.tab = tab;
   if (typeof refreshStandingAlerts === "function") refreshStandingAlerts();
@@ -5524,7 +5525,7 @@ async function renderProposalTemplateSettings(selected = "event") {
 }
 const loginThemeSettingKeys = ["login_theme", "login_theme_hemisphere", "login_theme_holidays"];
 const SETTINGS_PANELS = [
-  ["shop", "Shop"], ["login", "Login screen"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["payment-processing", "Payment processing"], ["printing", "Printing"], ["delivery", "Delivery"],
+  ["shop", "Shop"], ["notifications", "Notifications"], ["login", "Login screen"], ["designers", "Designers"], ["checkout", "Checkout"], ["payment-types", "Payment types"], ["payment-processing", "Payment processing"], ["printing", "Printing"], ["delivery", "Delivery"],
   ["proposals", "Proposals"], ["connections", "Network & email"], ["reference", "Reference data"],
   ["backup", "Backup & restore"],
   ["website", "Website"],
@@ -6139,6 +6140,63 @@ function bindSmtpPresets(section, presets, standardPorts) {
   host.oninput();
 }
 
+const notificationSettingKeys = ["fsn_alert_enabled", "order_alert_web", "order_alert_wire", "fsn_alert_sound", "fsn_alert_volume"];
+
+function notificationSettings(byKey) {
+  const sound = byKey.fsn_alert_sound, volume = byKey.fsn_alert_volume;
+  if (!sound?.options || volume?.percent == null) return '<p role="alert">Reload settings to manage order notifications.</p>';
+  return `<section aria-labelledby="notification-heading">
+    <h2 id="notification-heading">Order notifications</h2>
+    <p class="sub">These sounds apply across the POS and touch registers. Muted orders still appear in the banner until acknowledged.</p>
+    ${settingField(byKey.fsn_alert_enabled)}
+    <div class="notification-controls">
+      <fieldset><legend>Play a sound for</legend>
+        ${settingField(byKey.order_alert_web)}
+        ${settingField(byKey.order_alert_wire)}
+      </fieldset>
+      <div class="notification-audio">
+        <label for="notification-sound">Notification sound</label>
+        <select id="notification-sound" data-key="fsn_alert_sound">${settingOptions(sound.options, sound.value)}</select>
+        <div class="notification-level">
+          <label for="notification-volume">Notification volume</label>
+          <output for="notification-volume" id="notification-level"></output>
+        </div>
+        <input type="range" id="notification-volume" data-key="fsn_alert_volume" min="0" max="100" step="1" value="${esc(volume.percent)}">
+        <div class="bar">
+          <button type="button" class="secondary" id="notification-preview">Play preview</button>
+          <button type="button" class="secondary" id="notification-stop">Stop preview</button>
+        </div>
+      </div>
+    </div>
+    <p class="sub" id="notification-summary" role="status"></p>
+    <div class="bar"><button type="button" data-save-settings>Save notifications</button></div>
+    <p class="sub">Click or press a key in each POS tab to allow sound. To use the shop’s sound on this browser, choose <strong>Shop default</strong> under <strong>Order notification sound</strong>.</p>
+  </section>`;
+}
+
+function bindNotificationSettings(panel) {
+  const sound = panel.querySelector("#notification-sound");
+  if (!sound) return;
+  const volume = panel.querySelector("#notification-volume"), level = panel.querySelector("#notification-level");
+  const enabled = panel.querySelector('[data-key="fsn_alert_enabled"]');
+  const web = panel.querySelector('[data-key="order_alert_web"]'), wire = panel.querySelector('[data-key="order_alert_wire"]');
+  const preview = panel.querySelector("#notification-preview"), summary = panel.querySelector("#notification-summary");
+  function refresh() {
+    const muted = sound.value === "silent" || volume.value === "0";
+    level.textContent = volume.value === "0" ? "Muted (0%)" : volume.value + "%";
+    preview.disabled = muted;
+    web.disabled = wire.disabled = !enabled.checked;
+    summary.textContent = !enabled.checked || muted || (!web.checked && !wire.checked)
+      ? "Order sounds are off for both sources."
+      : web.checked && wire.checked ? "Website and wire service orders will play the same sound."
+      : web.checked ? "Only website orders will play a sound." : "Only wire service orders will play a sound.";
+  }
+  panel.oninput = () => { stopOrderPreview(); refresh(); };
+  preview.onclick = () => previewFsnSound(sound.value, volume.value);
+  panel.querySelector("#notification-stop").onclick = stopOrderPreview;
+  refresh();
+}
+
 async function renderSettings() {
   const rows = await jget("/api/settings");
   if (state.tab !== "settings") return;
@@ -6147,7 +6205,7 @@ async function renderSettings() {
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
   const sectionKeys = new Set([...loginThemeSettingKeys, ...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
     ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "payment_settings_provider", "clover_register_mode", "fsn_enabled", "fsn_environment",
-    "fsn_alert_enabled", "fsn_alert_sound", "fsn_alert_volume", "fsn_live_wire_out"]);
+    ...notificationSettingKeys, "fsn_live_wire_out"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
   const hasSmtpPassword = byKey.smtp_password_configured?.value === "1";
@@ -6158,6 +6216,7 @@ async function renderSettings() {
     <p class="sub">Running build <code>${esc(byKey.build_revision?.value || "Unavailable")}</code></p>
     <nav class="bar settings-nav" aria-label="Settings panels">${SETTINGS_PANELS.map(([key, label]) =>
       `<button type="button" class="tab" data-settings-tab="${key}" aria-controls="settings-${key}">${esc(label)}</button>`).join("")}</nav>
+    <div id="settings-notifications" data-settings-panel="notifications" hidden>${notificationSettings(byKey)}</div>
     <div id="settings-designers" data-settings-panel="designers" hidden>
     <section id="order-designer-settings"><h3>Order designers</h3>
       <form id="order-designer-editor" class="bar" hidden>
@@ -6285,6 +6344,7 @@ async function renderSettings() {
   const tabs = [...$("#view").querySelectorAll("[data-settings-tab]")];
   const panels = [...$("#view").querySelectorAll("[data-settings-panel]")];
   const loadPanel = {
+    notifications: () => bindNotificationSettings($("#settings-notifications")),
     designers: () => bindOrderDesigners($("#order-designer-settings")),
     printing: () => terminalPrint.bind($("#terminal-printer-settings")),
     "payment-types": () => bindPaymentTypeSettings($("#settings-payment-types")),
@@ -6302,6 +6362,7 @@ async function renderSettings() {
   };
   const visited = new Set();
   function selectPanel(key) {
+    if (settingsPanel === "notifications" && key !== settingsPanel) stopOrderPreview();
     settingsPanel = key;
     for (const button of tabs) {
       const active = button.dataset.settingsTab === key;
@@ -6329,6 +6390,10 @@ async function renderSettings() {
       try {
         const result = await jpost("/api/settings", body);
         if (!result.ok) throw new Error("Sign in again to save settings.");
+        if (result.notifications) {
+          stopOrderPreview();
+          orderNotifications.applySettings(result.notifications);
+        }
         toast("settings saved");
         if ("shop_name" in body) loadWorkspaceBrand();
         if (["save-access-mode", "smtp-save-settings"].includes(button.id)) await renderSettings();
@@ -6414,17 +6479,11 @@ async function renderWireServices() {
           <option value="development">Development</option>
           <option value="production">Production</option>
         </select></label>
-        <label><input id="fsn-alert-enabled" type="checkbox" disabled> Enable new-order alert sound for all users</label>
-        <label>Notification sound <select id="fsn-sound" disabled></select></label>
-        <label>Notification volume <input id="fsn-volume" type="range" min="0" max="100" step="1" disabled>
-          <output id="fsn-volume-value" for="fsn-volume">55%</output></label>
         <label><input id="fsn-live-wire-out" type="checkbox" disabled> Enable live Wire-Out after Development testing</label>
-        <button id="fsn-sound-preview" type="button" class="secondary" disabled>Play preview</button>
-        <button id="fsn-sound-stop" type="button" class="secondary" disabled>Stop preview</button>
         <button id="fsn-save" type="submit" disabled>Save FSN settings</button>
         <button id="fsn-test" type="button" disabled>Test FSN connection</button>
       </div>
-      <p class="sub">Volume is adjustable from 0% (muted) to 100% for every sound, including voice alerts. Settings apply to all users and terminals. Spoken announcements use this device’s English voice; a bell plays if speech is unavailable. Sound starts after a click or key press in each tab. Speaker and system volume also affect loudness. The banner stays visible until acknowledged.</p>
+      <p class="sub">Manage website and wire service sounds in <button type="button" class="text-button" id="fsn-notifications-link">Shop settings → Notifications</button>.</p>
       <p id="fsn-status" class="sub" role="status">Checking configuration…</p>
     </form>
     <form id="fsn-token-form" autocomplete="off">
@@ -6448,10 +6507,7 @@ async function renderWireServices() {
 
 async function bindFsnConnection() {
   const form = $("#fsn-settings"), enabled = $("#fsn-enabled"), environment = $("#fsn-environment");
-  const sound = $("#fsn-sound"), preview = $("#fsn-sound-preview");
-  const alertVolume = $("#fsn-volume");
-  const volumeValue = $("#fsn-volume-value"), stopPreview = $("#fsn-sound-stop");
-  const alertEnabled = $("#fsn-alert-enabled");
+  $("#fsn-notifications-link").onclick = () => { settingsPanel = "notifications"; return show("settings"); };
   const liveWireOut = $("#fsn-live-wire-out");
   const save = $("#fsn-save"), status = $("#fsn-status"), test = $("#fsn-test");
   const tokenForm = $("#fsn-token-form"), username = $("#fsn-username"), password = $("#fsn-password");
@@ -6462,9 +6518,7 @@ async function bindFsnConnection() {
   function updateControls() {
     const unchanged = enabled.checked === settings.enabled && environment.value === settings.environment;
     const ready = settings.enabled && unchanged && !!settings.environment;
-    enabled.disabled = environment.disabled = alertEnabled.disabled = sound.disabled = alertVolume.disabled = liveWireOut.disabled = save.disabled = busy;
-    preview.disabled = busy || sound.value === "silent" || typeof previewFsnSound !== "function";
-    stopPreview.disabled = busy;
+    enabled.disabled = environment.disabled = liveWireOut.disabled = save.disabled = busy;
     username.disabled = password.disabled = getToken.disabled = busy || !ready;
     test.disabled = busy || !ready || !settings.configured;
     inbox.hidden = settings.environment !== "development";
@@ -6473,12 +6527,7 @@ async function bindFsnConnection() {
 
   function displaySettings() {
     enabled.checked = settings.enabled;
-    alertEnabled.checked = settings.alert_enabled !== false;
     environment.value = settings.environment || "development";
-    sound.replaceChildren(...Object.entries(settings.alert_sounds).map(([value, name]) => new Option(name, value)));
-    sound.value = settings.alert_sound;
-    alertVolume.value = String(settings.alert_volume_percent ?? ({standard:14,loud:55,maximum:100}[settings.alert_volume] ?? settings.alert_volume));
-    volumeValue.textContent = Number(alertVolume.value) === 0 ? "Muted (0%)" : alertVolume.value + "%";
     liveWireOut.checked = Boolean(settings.live_wire_out);
     username.value = settings.username || "";
     const connection = settings.configured ? `FSN ${names[settings.environment]} token configured.` : settings.message;
@@ -6512,16 +6561,11 @@ async function bindFsnConnection() {
     orders.replaceChildren();
     updateControls();
   };
-  sound.onchange = updateControls;
-  alertVolume.oninput = () => {stopFsnSound();volumeValue.textContent = Number(alertVolume.value) === 0 ? "Muted (0%)" : alertVolume.value + "%";};
-  preview.onclick = () => previewFsnSound(sound.value, alertVolume.value);
-  stopPreview.onclick = () => stopFsnSound();
   form.onsubmit = event => {
     event.preventDefault();
     return run("Saving FSN settings…", async () => {
       const changes = {fsn_enabled: enabled.checked ? "1" : "0", fsn_environment: environment.value,
-        fsn_alert_enabled: alertEnabled.checked, fsn_alert_sound: sound.value,
-        fsn_alert_volume: alertVolume.value, fsn_live_wire_out: liveWireOut.checked};
+        fsn_live_wire_out: liveWireOut.checked};
       await jpost("/api/settings", changes);
       orders.replaceChildren();
       settings = await jget("/api/settings/fsn");

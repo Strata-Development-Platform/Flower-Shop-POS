@@ -4,6 +4,60 @@ const fs=require("node:fs");
 const http=require("node:http");
 const chrome=require("puppeteer-core");
 
+test("Shop settings preview and save only shared notification preferences without connecting FSN",async t=>{
+  const browser=await chrome.launch({executablePath:process.env.POS_TEST_CHROMIUM,headless:true,args:["--no-sandbox"]});
+  t.after(()=>browser.close());
+  const page=await browser.newPage();
+  const errors=[];
+  page.on("pageerror",error=>errors.push(error.message));
+  const read=name=>fs.readFileSync("app/static/"+name,"utf8");
+  await page.setContent(read("index.html").replace(/<script[^>]*><\/script>/g,""));
+  await page.addScriptTag({content:`
+    const startStaffWorkspace=()=>new Promise(()=>{}),terminalPrint={start(){},editor:()=>""};
+    const mayOpen=()=>true,setMenu=()=>{},setWorkspace=()=>{},pageHeading=()=>"",staffLocationHeaders=()=>({});
+    const businessDay=()=>"2026-12-13",wireOutIntake=null,highlightCheckoutRequirements=()=>[];
+    const saves=[],played=[];
+    const settings=[
+      {key:"fsn_alert_enabled",value:"1",kind:"bool",label:"Play order sounds"},
+      {key:"order_alert_web",value:"1",kind:"bool",label:"Website orders"},
+      {key:"order_alert_wire",value:"1",kind:"bool",label:"Wire service orders"},
+      {key:"fsn_alert_sound",value:"urgent",options:[["urgent","Urgent"],["bell","Bell"],["silent","Silent"]]},
+      {key:"fsn_alert_volume",value:"loud",percent:55}];
+    window.fetch=async(url,options)=>{
+      if(url!=="/api/settings")throw Error("Unexpected request "+url);
+      if(!options.method)return Response.json(settings);
+      saves.push(JSON.parse(options.body));
+      return Response.json({ok:true,notifications:{alert_enabled:true,alert_sound:"bell",alert_volume:"37",
+        alert_web_enabled:true,alert_wire_enabled:false}});
+    };
+  `});
+  for(const name of ["pos-common.js","order-notifications.js","app.js"])await page.addScriptTag({content:read(name)});
+  assert.deepEqual(errors,[]);
+  await page.evaluate(async()=>{
+    previewFsnSound=(sound,volume)=>{played.push([sound,volume]);fsnPlaybackPurpose="preview";};
+    await show("settings");
+  });
+  await page.click('[data-settings-tab="notifications"]');
+  assert.equal(await page.$eval("#notification-level",el=>el.textContent),"55%");
+  await page.select("#notification-sound","silent");
+  assert.equal(await page.$eval("#notification-preview",el=>el.disabled),true);
+  await page.select("#notification-sound","bell");
+  await page.$eval("#notification-volume",el=>{el.value="37";el.dispatchEvent(new Event("input",{bubbles:true}));});
+  assert.equal(await page.$eval("#notification-level",el=>el.textContent),"37%");
+  await page.click("#notification-preview");
+  assert.deepEqual(await page.evaluate(()=>played),[["bell","37"]]);
+  await page.click("#notification-stop");
+  assert.equal(await page.evaluate(()=>fsnPlaybackPurpose),null);
+  assert.equal(await page.evaluate(()=>saves.length),0);
+  await page.click('[data-key="order_alert_wire"]');
+  await page.click('#settings-notifications [data-save-settings]');
+  await page.waitForSelector(".toast");
+  assert.deepEqual(await page.evaluate(()=>saves),[{fsn_alert_enabled:"1",order_alert_web:"1",
+    order_alert_wire:"0",fsn_alert_volume:"37",fsn_alert_sound:"bell"}]);
+  assert.equal(await page.evaluate(()=>orderNotifications.wireEnabled()),false);
+  assert.deepEqual(errors,[]);
+});
+
 test("an inactive POS tab plays the shared sound for each inbox",async t=>{
   const read=name=>fs.readFileSync("app/static/"+name,"utf8");
   const markup=read("index.html").match(/<details id="order-audio-options"[\s\S]*?(?=<section id="standing-alerts")/)[0];
@@ -40,9 +94,14 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
   await page.evaluate(()=>{startWebOrderAlerts();startFsnOrderAlerts();});
   await page.click("summary");
   await page.waitForFunction(()=>fsnAudio?.state==="running" && orderVoice?.duration>0);
-  // Chromium activates the second tab without emulating focus on the POS tab.
+  // Full Chromium activates the second tab. Headless Shell opens separate windows.
   const other=await browser.newPage();
   await other.bringToFront();
+  if(process.env.POS_TEST_HEADLESS==="1" && !await page.evaluate(()=>document.hidden)){
+    const session=await page.createCDPSession();
+    const {windowId}=await session.send("Browser.getWindowForTarget");
+    await session.send("Browser.setWindowBounds",{windowId,bounds:{windowState:"minimized"}});
+  }
   await page.waitForFunction(()=>document.hidden,{polling:100});
   web=[{source:"request",key:"first",status:"pending"}];
   await page.waitForFunction(()=>started.some(s=>s.background && s.running==="running"),{polling:100});
