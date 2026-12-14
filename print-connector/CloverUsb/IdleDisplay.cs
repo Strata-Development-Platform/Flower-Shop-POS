@@ -49,6 +49,9 @@ internal sealed class IdleDisplay : DefaultCloverConnectorListener
         if (response?.Success != true) stop.Set();
     }
 
+    // Only the transaction worker can respond to payment requests.
+    public override void OnConfirmPaymentRequest(ConfirmPaymentRequest request) { stop.Set(); }
+    public override void OnVerifySignatureRequest(VerifySignatureRequest request) { stop.Set(); }
     public override void OnDeviceDisconnected() { stop.Set(); }
 
     internal static int Run(string[] args)
@@ -78,6 +81,15 @@ internal sealed class IdleDisplay : DefaultCloverConnectorListener
 
     internal static bool SelfTest()
     {
+        var prompt = new IdleDisplay(null, "shop", "serial", "test");
+        prompt.OnConfirmPaymentRequest(null);
+        if (!prompt.stop.IsSet) return false;
+        prompt = new IdleDisplay(null, "shop", "serial", "test");
+        prompt.OnVerifySignatureRequest(null);
+        if (!prompt.stop.IsSet) return false;
+        prompt = new IdleDisplay(null, "shop", "serial", "test");
+        prompt.OnDeviceReady(new MerchantInfo { merchantID = "other" });
+        if (!prompt.stop.IsSet) return false;
         var state = new RetrieveDeviceStatusResponse { Success = true };
         foreach (ExternalDeviceState value in Enum.GetValues(typeof(ExternalDeviceState)))
         {
