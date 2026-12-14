@@ -16,8 +16,9 @@ async function browserPage(t) {
 
 async function cardPointeSettingsPage(t, settings = {}) {
   const page = await browserPage(t);
+  await page.addScriptTag({path:'app/static/cardpointe-sandbox.js'});
   const source = fs.readFileSync('app/static/app.js', 'utf8');
-  const start = source.indexOf('async function bindCardPointeSettings(');
+  const start = source.indexOf('function bindCardPointeSettlement(');
   const end = source.indexOf('\nfunction bindPaymentProcessingSettings(', start);
   assert.ok(start >= 0 && end > start);
   await page.evaluate(async ({code, settings}) => {
@@ -28,27 +29,48 @@ async function cardPointeSettingsPage(t, settings = {}) {
         production:{configured:false, site:'', merchant_id:'', username:''},
       }, ...settings,
     };
-    window.savedPasswords = {uat:'sandbox-secret', production:''};
-    window.requests = [];
+    window.savedPasswords = {uat:settingsState.environments.uat.configured ? 'sandbox-secret' : '',
+      production:settingsState.environments.production.configured ? 'production-secret' : ''};
+    window.requests = [];window.getRequests = [];
     window.modeError = window.saveError = window.testError = '';
+    window.holdTestEnvironment = window.holdTerminalEnvironment = '';
+    window.holdNextConfigRead = false;
     window.esc = value => String(value ?? '').replace(/[&<>"']/g,
       char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+    window.money = value => '$' + Number(value).toFixed(2);
     window.jget = async url => {
-      if (url === '/api/settings/cardpointe') return structuredClone(settingsState);
+      getRequests.push(url);
+      if (url === '/api/settings/cardpointe') {
+        const snapshot = structuredClone(settingsState);
+        if (holdNextConfigRead) {holdNextConfigRead=false;await new Promise(resolve=>{window.finishConfigRead=resolve;});}
+        return snapshot;
+      }
       if (url === '/api/settings/cardpointe/test-accounts') return {accounts:[]};
+      if (url === '/api/settings/cardpointe/sandbox') return {attempts:[],submit_enabled:false,
+        ledger_enabled:settingsState.environment==='uat',site:settingsState.environments.uat.site};
+      if (url === '/api/settings/cardpointe/production/review') return {attempts:[],refunds:[],recent_posted:[]};
+      const terminal = url.match(/^\/api\/settings\/cardpointe-terminal\?environment=(uat|production)$/);
+      if (terminal) {
+        if (holdTerminalEnvironment===terminal[1]) {holdTerminalEnvironment='';await new Promise(resolve=>{window.finishTerminalRead=resolve;});}
+        return {configured:false,merchant_id:terminal[1]==='uat'?'111':'222',registers:{},available_registers:[]};
+      }
       throw Error('Unexpected settings request: ' + url);
     };
     window.jpost = async (url, body, method = 'POST') => {
       requests.push({url, body:structuredClone(body), method});
       if (url === '/api/settings/cardpointe-mode') {
         if (modeError) throw Error(modeError);
+        if (body.environment==='uat'&&!settingsState.environments.uat.configured) throw Error('Configure sandbox credentials before switching.');
         settingsState.environment = body.environment;
         return {environment:body.environment};
       }
+      if (url === '/api/settings/cardpointe-settlement/report') return {transaction_count:0,rows:[]};
+      if (url === '/api/settings/cardpointe-funding/report') return {summary:{},bank_difference_cents:null,rows:[],page:body.page,page_size:0,may_have_more:false};
       const match = url.match(/^\/api\/settings\/cardpointe\/(uat|production)(\/test)?$/);
       if (!match) throw Error('Unexpected payment or activation request: ' + url);
       const environment = match[1];
       if (match[2]) {
+        if (holdTestEnvironment===environment) {holdTestEnvironment='';await new Promise(resolve=>{window.finishConnectionTest=resolve;});}
         if (testError) throw Error(testError);
         assertSaved();
         return {ok:true, charged:false};
@@ -64,8 +86,6 @@ async function cardPointeSettingsPage(t, settings = {}) {
         }
       }
     };
-    window.POSCardPointeSandbox = {bind:()=>{}};
-    for (const name of ['bindCardPointeTerminal','bindCardPointeSettlement','bindCardPointeFunding','bindCardPointeReview']) window[name] = () => {};
     document.querySelector('#mount').innerHTML = '<section id="settings"><p role="status" data-global-status></p><div data-cardpointe-config></div></section>';
     (0, eval)(code);
     await bindCardPointeSettings(document.querySelector('#settings'));
@@ -74,6 +94,9 @@ async function cardPointeSettingsPage(t, settings = {}) {
 }
 
 async function fillProductionCredentials(page) {
+  if (await page.locator('[data-cardpointe-mode]').inputValue() !== 'production') {
+    await page.locator('[data-cardpointe-mode]').selectOption('production');
+  }
   const form = page.locator('form[data-env="production"]');
   await form.locator('[name="site"]').fill('fts.cardconnect.com');
   await form.locator('[name="merchant_id"]').fill('222');
@@ -88,11 +111,10 @@ async function waitForSettingsStatus(form, message) {
 
 test('production credentials save and test independently while sandbox checkout and other drafts are retained', options, async t => {
   const page = await cardPointeSettingsPage(t);
-  const production = await fillProductionCredentials(page);
   const sandbox = page.locator('form[data-env="uat"]');
   await sandbox.locator('[name="username"]').fill('unsaved-sandbox-user');
   await sandbox.locator('[name="password"]').fill('unsaved-sandbox-secret');
-  await page.locator('[data-cardpointe-mode]').selectOption('production');
+  const production = await fillProductionCredentials(page);
   await production.locator('[type="submit"]').click();
   await waitForSettingsStatus(production, 'Production credentials saved.');
   assert.equal(await production.locator('[name="password"]').inputValue(), '');
@@ -159,10 +181,10 @@ test('a blocked checkout switch leaves production credential saving and connecti
 
 test('credential save failures show beside the form and preserve independent drafts and control states', options, async t => {
   const page = await cardPointeSettingsPage(t);
-  const production = await fillProductionCredentials(page);
   const sandbox = page.locator('form[data-env="uat"]');
   await sandbox.locator('[name="merchant_id"]').fill('333');
   await sandbox.locator('[name="password"]').fill('pending-sandbox-secret');
+  const production = await fillProductionCredentials(page);
   await page.evaluate(() => {saveError = 'Enter the assigned CardPointe HTTPS API URL or site identifier.';});
   await production.locator('[type="submit"]').click();
   await waitForSettingsStatus(production, 'Enter the assigned CardPointe');
@@ -185,13 +207,15 @@ test('checkout mode changes and sandbox credential saves retain production draft
   await page.locator('[data-mode-status]').filter({hasText:'Checkout environment changed to Production.'}).waitFor();
   assert.equal(await production.locator('[name="password"]').inputValue(), 'production-secret');
   assert.equal(await production.locator('[name="site"]').inputValue(), 'fts.cardconnect.com');
+  await page.locator('[data-cardpointe-mode]').selectOption('uat');
   const sandbox = page.locator('form[data-env="uat"]');
   await sandbox.locator('[type="submit"]').click();
   await waitForSettingsStatus(sandbox, 'Sandbox credentials saved.');
   await sandbox.locator('[data-test]').click();
   await waitForSettingsStatus(sandbox, 'Sandbox connection verified');
   assert.equal(await production.locator('[name="password"]').inputValue(), 'production-secret');
-  assert.equal(await page.locator('[data-cardpointe-mode]').inputValue(), 'production');
+  assert.equal(await page.locator('[data-cardpointe-mode]').inputValue(), 'uat');
+  assert.match(await page.locator('[data-current-mode]').textContent(), /Production/);
   assert.equal(await page.evaluate(() => settingsState.activation.enabled), false);
   assert.deepEqual(await page.evaluate(() => requests.map(request => request.url)), [
     '/api/settings/cardpointe-mode', '/api/settings/cardpointe/uat', '/api/settings/cardpointe/uat/test',
@@ -201,7 +225,7 @@ test('checkout mode changes and sandbox credential saves retain production draft
 test('credential configuration remains usable when sandbox checkout is unavailable', options, async t => {
   const page = await cardPointeSettingsPage(t, {sandbox_ledger_available:false});
   assert.equal(await page.locator('[data-cardpointe-mode]').isEnabled(), true);
-  assert.equal(await page.locator('[data-cardpointe-mode] [value="uat"]').evaluate(option => option.disabled), true);
+  assert.equal(await page.locator('[data-cardpointe-mode] [value="uat"]').evaluate(option => option.disabled), false);
   assert.equal(await page.locator('[data-save-mode]').isDisabled(), true);
   const production = await fillProductionCredentials(page);
   await production.locator('[type="submit"]').click();
@@ -222,11 +246,164 @@ test('checkout can leave sandbox for production when sandbox posting is no longe
   await page.locator('[data-mode-status]').filter({hasText:'Checkout environment changed to Production.'}).waitFor();
   assert.match(await page.locator('[data-current-mode]').textContent(), /Production/);
   assert.equal(await page.locator('[data-cardpointe-mode]').inputValue(), 'production');
-  assert.equal(await page.locator('[data-cardpointe-mode] [value="uat"]').evaluate(option => option.disabled), true);
+  await page.locator('[data-cardpointe-mode]').selectOption('uat');
+  assert.equal(await page.locator('form[data-env="uat"]').isVisible(), true);
+  assert.equal(await page.locator('[data-save-mode]').isDisabled(), true);
+  assert.match(await page.locator('[data-current-mode]').textContent(), /Production/);
   assert.equal(await page.evaluate(() => settingsState.activation.enabled), false);
   assert.deepEqual(await page.evaluate(() => requests), [
     {url:'/api/settings/cardpointe-mode', body:{environment:'production'}, method:'PUT'},
   ]);
+});
+
+test('settings initially show only the active environment and fetch only its tools', options, async t => {
+  for (const environment of ['production','uat']) {
+    const page = await cardPointeSettingsPage(t, {environment});
+    const other = environment === 'uat' ? 'production' : 'uat';
+    const view = page.locator(`[data-cardpointe-environment="${environment}"]`);
+    assert.equal(await view.isVisible(), true);
+    assert.equal(await page.locator(`[data-cardpointe-environment="${other}"]`).isHidden(), true);
+    assert.equal(await page.locator('form[data-env]:visible').count(), 1);
+    assert.equal(await page.locator('[data-cardpointe-mode]').inputValue(), environment);
+    assert.equal(await page.locator('[data-view-mode]').isHidden(), true);
+    assert.equal(await page.locator('[data-save-mode]').isDisabled(), true);
+    assert.deepEqual(await view.locator('[data-cardpointe-tool]').evaluateAll(nodes=>nodes.map(node=>node.dataset.cardpointeTool)),
+      environment==='uat' ? ['sandbox','test-accounts','terminal','settlement','funding'] : ['activation','terminal','settlement','funding','review']);
+    assert.equal(await view.locator('select[name="environment"]').count(), 0);
+    assert.deepEqual(await page.evaluate(()=>getRequests), environment==='uat' ? [
+      '/api/settings/cardpointe','/api/settings/cardpointe/sandbox','/api/settings/cardpointe/test-accounts',
+      '/api/settings/cardpointe-terminal?environment=uat',
+    ] : [
+      '/api/settings/cardpointe','/api/settings/cardpointe-terminal?environment=production',
+      '/api/settings/cardpointe/production/review',
+    ]);
+    assert.equal(await page.evaluate(()=>Boolean(document.querySelector('[data-cardpointe-mode]').compareDocumentPosition(
+      document.querySelector('form[data-env]')) & Node.DOCUMENT_POSITION_FOLLOWING)), true);
+  }
+});
+
+test('changing the settings view retains drafts and loads each environment once without changing checkout', options, async t => {
+  const page = await cardPointeSettingsPage(t, {environment:'production'});
+  const production = await fillProductionCredentials(page);
+  await page.locator('[data-cardpointe-mode]').selectOption('uat');
+  const sandbox = page.locator('form[data-env="uat"]');
+  assert.equal(await sandbox.isVisible(), true);
+  assert.equal(await production.isHidden(), true);
+  assert.match(await page.locator('[data-view-mode]').textContent(), /Showing Sandbox settings\. Production is still active for checkout\./);
+  await sandbox.locator('[name="username"]').fill('sandbox-draft');
+  await sandbox.locator('[name="password"]').fill('sandbox-draft-secret');
+  const reads = await page.evaluate(()=>getRequests.length);
+  await page.locator('[data-cardpointe-mode]').selectOption('production');
+  assert.equal(await production.locator('[name="password"]').inputValue(), 'production-secret');
+  assert.equal(await page.locator('[data-cardpointe-environment="production"] [data-cardpointe-tool="review"]').isVisible(), true);
+  assert.equal(await page.locator('[data-cardpointe-environment="uat"] [data-cardpointe-tool="sandbox"]').isHidden(), true);
+  await page.locator('[data-cardpointe-mode]').selectOption('uat');
+  assert.equal(await sandbox.locator('[name="username"]').inputValue(), 'sandbox-draft');
+  assert.equal(await sandbox.locator('[name="password"]').inputValue(), 'sandbox-draft-secret');
+  assert.equal(await page.evaluate(()=>getRequests.length), reads);
+  assert.deepEqual(await page.evaluate(()=>requests), []);
+  assert.equal(await page.evaluate(()=>settingsState.environment), 'production');
+});
+
+test('missing sandbox credentials can be configured before applying sandbox checkout', options, async t => {
+  const page = await cardPointeSettingsPage(t, {environment:'production',environments:{
+    uat:{configured:false,site:'',merchant_id:'',username:''},
+    production:{configured:true,site:'fts',merchant_id:'222',username:'production-user'},
+  }});
+  await page.locator('[data-cardpointe-mode]').selectOption('uat');
+  await page.locator('[data-save-mode]').click();
+  await page.locator('[data-mode-status]').filter({hasText:'Configure sandbox credentials before switching.'}).waitFor();
+  assert.match(await page.locator('[data-current-mode]').textContent(), /Production/);
+  assert.match(await page.locator('[data-view-mode]').textContent(), /Production is still active for checkout/);
+  const sandbox = page.locator('form[data-env="uat"]');
+  await sandbox.locator('[name="site"]').fill('fts-uat.cardconnect.com');
+  await sandbox.locator('[name="merchant_id"]').fill('111');
+  await sandbox.locator('[name="username"]').fill('sandbox-user');
+  await sandbox.locator('[name="password"]').fill('sandbox-secret');
+  await sandbox.locator('[type="submit"]').click();
+  await waitForSettingsStatus(sandbox, 'Sandbox credentials saved.');
+  await sandbox.locator('[data-test]').click();
+  await waitForSettingsStatus(sandbox, 'Sandbox connection verified');
+  assert.equal(await page.evaluate(()=>settingsState.environment), 'production');
+  await page.locator('[data-save-mode]').click();
+  await page.locator('[data-mode-status]').filter({hasText:'Checkout environment changed to Sandbox.'}).waitFor();
+  assert.equal(await page.evaluate(()=>settingsState.environment), 'uat');
+  assert.equal(await page.locator('[data-view-mode]').isHidden(), true);
+  assert.equal(await page.locator('form[data-env="production"]').isHidden(), true);
+  assert.equal(await page.locator('[data-cardpointe-tool="test-accounts"] button').isEnabled(), true);
+  assert.deepEqual(await page.evaluate(()=>requests.map(request=>request.url)), [
+    '/api/settings/cardpointe-mode','/api/settings/cardpointe/uat','/api/settings/cardpointe/uat/test','/api/settings/cardpointe-mode',
+  ]);
+});
+
+test('settlement and funding reports use their viewed environment and retain separate inputs', options, async t => {
+  const page = await cardPointeSettingsPage(t, {environment:'production'});
+  for (const environment of ['production','uat']) {
+    await page.locator('[data-cardpointe-mode]').selectOption(environment);
+    const view = page.locator(`[data-cardpointe-environment="${environment}"]`);
+    const settlement = view.locator('[data-cardpointe-tool="settlement"]');
+    const funding = view.locator('[data-cardpointe-tool="funding"]');
+    assert.equal(await settlement.locator('[name="batch_id"]').inputValue(), '');
+    await settlement.locator('[name="batch_id"]').fill(environment==='production'?'777':'888');
+    await funding.locator('[name="funding_date"]').fill('2026-12-14');
+    assert.equal(await settlement.locator('[name="environment"]').inputValue(), environment);
+    // The submit handler is bound to this view, even if a stale field value is changed programmatically.
+    await view.locator('input[name="environment"]').evaluateAll(fields=>fields.forEach(field=>{field.value='incorrect';}));
+    await settlement.locator('button').click();
+    await settlement.locator('[role="status"]').filter({hasText:'No transactions returned'}).waitFor();
+    await funding.locator('button').click();
+    await funding.locator('[role="status"]').filter({hasText:'No ledger changes.'}).waitFor();
+  }
+  assert.deepEqual(await page.evaluate(()=>requests.map(request=>({url:request.url,environment:request.body.environment}))), [
+    {url:'/api/settings/cardpointe-settlement/report',environment:'production'},
+    {url:'/api/settings/cardpointe-funding/report',environment:'production'},
+    {url:'/api/settings/cardpointe-settlement/report',environment:'uat'},
+    {url:'/api/settings/cardpointe-funding/report',environment:'uat'},
+  ]);
+  await page.locator('[data-cardpointe-mode]').selectOption('production');
+  const production = page.locator('[data-cardpointe-environment="production"]');
+  assert.equal(await production.locator('[name="batch_id"]').inputValue(), '777');
+  assert.equal(await production.locator('[name="funding_date"]').inputValue(), '2026-12-14');
+});
+
+test('hidden environment responses cannot overwrite the visible status or terminal configuration', options, async t => {
+  const page = await cardPointeSettingsPage(t);
+  const sandbox = page.locator('form[data-env="uat"]');
+  await page.evaluate(()=>{holdTestEnvironment='uat';holdTerminalEnvironment='production';});
+  await sandbox.locator('[data-test]').click();
+  await page.waitForFunction(()=>typeof finishConnectionTest==='function');
+  const production = await fillProductionCredentials(page);
+  await page.waitForFunction(()=>typeof finishTerminalRead==='function');
+  assert.match(await page.locator('[data-cardpointe-environment="production"] [data-cardpointe-tool="terminal"] h3').textContent(), /Production/);
+  await production.locator('[type="submit"]').click();
+  await waitForSettingsStatus(production, 'Production credentials saved.');
+  await page.evaluate(()=>finishConnectionTest());
+  await page.waitForFunction(()=>document.querySelector('form[data-env="uat"] [data-credential-status]').textContent.includes('Sandbox connection verified'));
+  assert.match(await page.locator('[data-global-status]').textContent(), /Production credentials saved/);
+  assert.equal(await sandbox.isHidden(), true);
+  await page.locator('[data-cardpointe-mode]').selectOption('uat');
+  await page.evaluate(()=>finishTerminalRead());
+  await page.waitForFunction(()=>document.querySelector('[data-cardpointe-environment="production"] [data-cardpointe-tool="terminal"] input[name="merchant_id"]'));
+  const activeTerminal=page.locator('[data-cardpointe-environment="uat"] [data-cardpointe-tool="terminal"]');
+  assert.match(await activeTerminal.locator('h3').textContent(), /Sandbox \/ UAT/);
+  assert.equal(await activeTerminal.locator('[name="merchant_id"]').inputValue(), '111');
+  assert.equal(await page.locator('[data-cardpointe-environment="production"]').isHidden(), true);
+});
+
+test('an older credential refresh cannot reverse the displayed checkout environment after a successful switch', options, async t => {
+  const page = await cardPointeSettingsPage(t);
+  const production = await fillProductionCredentials(page);
+  await page.evaluate(()=>{holdNextConfigRead=true;});
+  await production.locator('[type="submit"]').click();
+  await page.waitForFunction(()=>typeof finishConfigRead==='function');
+  await page.locator('[data-save-mode]').click();
+  await page.locator('[data-mode-status]').filter({hasText:'Checkout environment changed to Production.'}).waitFor();
+  await page.evaluate(()=>finishConfigRead());
+  await waitForSettingsStatus(production, 'Production credentials saved.');
+  assert.equal(await page.evaluate(()=>settingsState.environment), 'production');
+  assert.match(await page.locator('[data-current-mode]').textContent(), /Production/);
+  assert.equal(await page.locator('[data-view-mode]').isHidden(), true);
+  assert.equal(await page.locator('[data-save-mode]').isDisabled(), true);
 });
 
 test('a fresh browser session recovers a prior reference without sending a card token', options, async t => {
