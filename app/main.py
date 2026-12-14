@@ -4462,15 +4462,23 @@ async def cardpointe_config_save(environment: str, request: Request):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
     body = await json_object(request, 8192)
     try:
-        body=cardpointe_settings.validate_environment(body,environment)
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
             old=cardpointe_settings.read(CARDPOINTE_CONFIG,environment)
+            if body.get("password") == "":
+                if not old:
+                    raise ValueError("Enter the API password to save new credentials.")
+                identity=(cardpointe_settings.normalize_site(body.get("site")),
+                          body.get("merchant_id"),body.get("username"))
+                if identity != (old["site"],old["merchant_id"],old["username"]):
+                    raise ValueError("Enter the API password when changing the gateway site, merchant ID, or API username.")
+                body={**body,"password":old["password"]}
+            body=cardpointe_settings.validate_environment(body,environment)
             with closing(get_db()) as db:
                 cardpointe_settings.ensure_identity_preserved(db,old,body,environment)
             cardpointe_settings.save(CARDPOINTE_CONFIG, environment, body)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
-    except OSError:
+    except (OSError, sqlite3.Error):
         return JSONResponse({"error": "Could not save private gateway configuration."}, 500)
     return {"ok": True}
 
@@ -4495,13 +4503,19 @@ async def cardpointe_config_remove(environment: str, request: Request):
 
 
 def cardpointe_check(environment):
+    if environment not in cardpointe_settings.ENVIRONMENTS:
+        return JSONResponse({"error": "Choose sandbox or production."}, 400)
     try:
         credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, environment)
         if not credentials:
             return JSONResponse({"error": "Save gateway credentials first."}, 400)
+        credentials = cardpointe_settings.validate_environment(credentials, environment)
         cardpointe.CardPointe(**credentials).test_connection()
-    except (ValueError, OSError, cardpointe.GatewayUncertain):
-        return JSONResponse({"error": "Could not verify gateway credentials. Check the assigned site and account."}, 502)
+    except cardpointe.GatewayUncertain as exc:
+        return JSONResponse({"error": getattr(exc, "diagnostic", "Could not verify gateway credentials. Check the assigned site and account."),
+                             "charged": False}, 502, headers={"Cache-Control": "no-store"})
+    except (ValueError, OSError):
+        return JSONResponse({"error": "Could not read valid gateway credentials. Review and save the settings again."}, 400)
     return {"ok": True, "charged": False}
 
 

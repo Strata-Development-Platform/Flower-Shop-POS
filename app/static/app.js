@@ -5723,82 +5723,149 @@ async function bindCardPointeSettings(panel) {
   const endpoint = "/api/settings/cardpointe";
   const status = panel.querySelector('[role="status"]');
   const target = panel.querySelector("[data-cardpointe-config]");
-  async function refresh() {
-    const config = await jget(endpoint);
-    target.innerHTML = `<section><h3>Payment environment</h3><p>Current environment: ${config.environment === 'uat' ? 'Sandbox' : 'Production'}. Sandbox orders must be refunded and removed before switching back.</p><label>Environment <select data-cardpointe-mode ${config.sandbox_ledger_available ? '' : 'disabled'}><option value="uat" ${config.environment === 'uat' ? 'selected' : ''}>Sandbox</option><option value="production" ${config.environment === 'production' ? 'selected' : ''}>Production</option></select></label><button type="button" data-save-mode ${config.sandbox_ledger_available ? '' : 'disabled'}>Change environment</button>${config.sandbox_ledger_available ? '' : '<p>Sandbox order posting is still being qualified.</p>'}</section>` + ["uat", "production"].map(env => {
+  const environmentName = environment => environment === "uat" ? "Sandbox" : "Production";
+  function report(local, message) {
+    local.textContent = status.textContent = message;
+  }
+  try {
+    let config = await jget(endpoint);
+    target.innerHTML = '<section><h3>Gateway credentials</h3><p>Sandbox and Production credentials are stored separately. Save and test either set without changing the checkout environment or activating payments.</p>' + ["uat", "production"].map(env => {
       const data = config.environments[env];
-      return `<form data-env="${env}" autocomplete="off"><h4>${env === "uat" ? "Sandbox / UAT" : "Production"} — ${data.configured ? "Configured" : "Not configured"}</h4>
-        <div class="bar"><label>API server URL or gateway site <input name="site" required maxlength="256" placeholder="https://your-site.cardconnect.com/cardconnect/rest/" value="${esc(data.site)}"></label>
+      return `<form data-env="${env}" autocomplete="off"><h4 data-credential-heading></h4>
+        <div class="bar"><label>API server URL or gateway site <input name="site" required maxlength="256" placeholder="${env === "uat" ? "fts-uat" : "fts"}.cardconnect.com" value="${esc(data.site)}"></label>
         <label>Merchant ID <input name="merchant_id" required maxlength="32" value="${esc(data.merchant_id)}"></label>
-        <label>API username <input name="username" required value="${esc(data.username)}"></label>
-        <label>API password <input name="password" type="password" autocomplete="new-password" required maxlength="1024"></label>
-        <button type="submit">Save credentials</button><button type="button" data-test ${data.configured ? "" : "disabled"}>Test saved credentials</button><button type="button" data-remove class="secondary" ${data.configured ? "" : "disabled"}>Remove credentials</button></div></form>`;
-    }).join("");
-    target.querySelector('[data-save-mode]').onclick=async()=>{
-      const environment=target.querySelector('[data-cardpointe-mode]').value;
-      try {await jpost('/api/settings/cardpointe-mode',{environment},'PUT');await refresh();status.textContent='Payment environment changed.';}
-      catch(e){status.textContent=e.message;}
-    };
+        <label>API username <input name="username" required maxlength="1024" value="${esc(data.username)}"></label>
+        <label>API password <input name="password" type="password" autocomplete="new-password" maxlength="1024"></label></div>
+        <p class="sub">Enter your assigned site, hostname or HTTPS API URL. Connection tests use the saved credentials for this environment and do not charge a card.</p>
+        <p class="sub" data-password-help></p><div class="bar">
+        <button type="submit">Save credentials</button><button type="button" data-test>Test saved credentials</button><button type="button" data-remove class="secondary">Remove credentials</button></div>
+        <p role="status" data-credential-status></p></form>`;
+    }).join("") + `</section><section><h3>Checkout payment environment</h3><p data-current-mode></p><p>Change this setting when checkout is ready to use the other environment. Sandbox orders must be refunded and removed before switching to Production. This does not restrict saving or testing credentials above.</p><label>Checkout environment <select data-cardpointe-mode><option value="uat" ${config.environment === 'uat' ? 'selected' : ''}>Sandbox</option><option value="production" ${config.environment === 'production' ? 'selected' : ''}>Production</option></select></label><button type="button" data-save-mode>Change checkout environment</button>${config.sandbox_ledger_available ? '' : '<p>Sandbox order posting is not available on this deployment.</p>'}<p role="status" data-mode-status></p></section>`;
+    const modeSelect = target.querySelector('[data-cardpointe-mode]');
+    const modeButton = target.querySelector('[data-save-mode]');
+    const modeStatus = target.querySelector('[data-mode-status]');
+    let modeBusy = false;
     const activation=document.createElement("section");
     activation.innerHTML='<h3>Production activation</h3><p></p>';
-    activation.querySelector("p").textContent=config.environment==='uat'?"Sandbox selected; production processing is inactive.":config.activation?.enabled?"Production enabled.":config.activation_available?"Merchant qualified; explicit activation required.":"Production remains disabled until the integration and this merchant are qualified.";
     target.append(activation);
+    function showMode() {
+      target.querySelector('[data-current-mode]').textContent = 'Active checkout environment: ' + environmentName(config.environment) + '.';
+      activation.querySelector("p").textContent=config.environment==='uat'?"Sandbox selected; production processing is inactive.":config.activation?.enabled?"Production enabled.":config.activation_available?"Merchant qualified; explicit activation required.":"Production payments are disabled. Production credentials can still be saved and tested.";
+      modeSelect.querySelector('[value="uat"]').disabled = !config.sandbox_ledger_available;
+      modeSelect.disabled = modeBusy;
+      modeButton.disabled = modeBusy || (!config.sandbox_ledger_available && modeSelect.value === 'uat');
+    }
+    modeSelect.onchange = showMode;
+    showMode();
+    target.querySelectorAll("form[data-env]").forEach(form => {
+      const env = form.dataset.env, label = environmentName(env);
+      const localStatus = form.querySelector('[data-credential-status]');
+      let saved = config.environments[env], busy = false;
+      function showSaved(data, replaceFields = false) {
+        saved = data;
+        form.querySelector('[data-credential-heading]').textContent = label + ' — ' + (saved.configured ? 'Configured' : 'Not configured');
+        form.elements.password.required = !saved.configured;
+        form.querySelector('[data-password-help]').textContent = saved.configured
+          ? 'Leave the password blank to keep the saved password for the same server, merchant ID and API username.'
+          : 'Enter the API password supplied for this environment.';
+        if (replaceFields) {
+          for (const field of ['site', 'merchant_id', 'username']) form.elements[field].value = saved[field] || '';
+        }
+      }
+      function setBusy(value) {
+        busy = value;
+        for (const control of form.elements) control.disabled = value;
+        if (!value) {
+          form.querySelector('[data-test]').disabled = !saved.configured;
+          form.querySelector('[data-remove]').disabled = !saved.configured;
+        }
+      }
+      showSaved(saved);
+      setBusy(false);
+      async function action(method, body) {
+        if (busy) return;
+        setBusy(true);
+        report(localStatus, (method === 'DELETE' ? 'Removing ' : 'Saving ') + label + ' credentials…');
+        try {
+          await jpost(endpoint + "/" + env, body, method);
+          showSaved(method === 'DELETE' ? {configured:false,site:'',merchant_id:'',username:''}
+            : {configured:true,site:body.site,merchant_id:body.merchant_id,username:body.username}, method === 'DELETE');
+          let refreshed = true;
+          try {
+            config = await jget(endpoint);
+            // Refresh only the form that was saved. Keep other credential drafts and the selected checkout mode.
+            showSaved(config.environments[env], true);
+            showMode();
+          } catch (_) { refreshed = false; }
+          report(localStatus, label + (method === 'DELETE' ? ' credentials removed.' : ' credentials saved. No payment was sent.')
+            + (refreshed ? '' : ' Reload settings to confirm the saved details.'));
+        } catch (err) {
+          report(localStatus, err.message);
+        } finally {
+          if (Object.hasOwn(body, 'password')) body.password = '';
+          form.elements.password.value = '';
+          setBusy(false);
+        }
+      }
+      form.onsubmit = event => {
+        event.preventDefault();
+        return action("PUT", Object.fromEntries(new FormData(form)));
+      };
+      form.querySelector("[data-test]").onclick = async () => {
+        if (busy) return;
+        setBusy(true);
+        report(localStatus, 'Testing saved ' + label + ' credentials…');
+        try {
+          await jpost(endpoint + "/" + env + "/test", {});
+          report(localStatus, label + ' connection verified using saved credentials. No payment charged.');
+        } catch (err) { report(localStatus, err.message); }
+        finally { setBusy(false); }
+      };
+      form.querySelector("[data-remove]").onclick = () => {
+        if (confirm("Remove these saved " + label + " gateway credentials?")) return action("DELETE", {});
+      };
+    });
     const sandbox = document.createElement("section");
     target.appendChild(sandbox);
     POSCardPointeSandbox.bind(sandbox, {get: jget, post: jpost});
     const testAccounts=document.createElement('section');
-    testAccounts.innerHTML='<h3>Sandbox test accounts</h3><p>Create a new synthetic account for house-account payment tests. Existing customers cannot be designated as test accounts.</p><form><label>Test account name <input name="label" required maxlength="60"></label><button type="submit">Create test account</button></form><ul></ul>';
+    testAccounts.innerHTML='<h3>Sandbox test accounts</h3><p>Create a new synthetic account for house-account payment tests. Existing customers cannot be designated as test accounts.</p><form><label>Test account name <input name="label" required maxlength="60"></label><button type="submit">Create test account</button></form><p role="status"></p><ul></ul>';
     target.append(testAccounts);
     const testForm=testAccounts.querySelector('form');
+    const testAccountStatus=testAccounts.querySelector('[role="status"]');
     testForm.querySelector('button').disabled=config.environment!=='uat';
-    testForm.onsubmit=async event=>{event.preventDefault();const button=testForm.querySelector('button');button.disabled=true;
-      try{await jpost(endpoint+'/test-accounts',{label:testForm.elements.label.value});await refresh();status.textContent='Sandbox test account created.';}
-      catch(error){status.textContent=error.message;button.disabled=false;}};
-    jget(endpoint+'/test-accounts').then(result=>{const list=testAccounts.querySelector('ul');
+    async function loadTestAccounts() {
+      const result=await jget(endpoint+'/test-accounts'), list=testAccounts.querySelector('ul');
+      list.replaceChildren();
       for(const account of result.accounts){const li=document.createElement('li');li.textContent=account.name;list.append(li);}
-    }).catch(()=>{});
+    }
+    testForm.onsubmit=async event=>{event.preventDefault();const button=testForm.querySelector('button');button.disabled=true;
+      try{await jpost(endpoint+'/test-accounts',{label:testForm.elements.label.value});testForm.reset();await loadTestAccounts();report(testAccountStatus,'Sandbox test account created.');}
+      catch(error){report(testAccountStatus,error.message);}
+      finally{button.disabled=config.environment!=='uat';}};
+    loadTestAccounts().catch(()=>{testAccountStatus.textContent='Could not load sandbox test accounts.';});
+    modeButton.onclick=async()=>{
+      if (modeBusy) return;
+      const environment=modeSelect.value;
+      modeBusy=true;
+      showMode();
+      report(modeStatus, 'Changing checkout environment…');
+      try {
+        const result=await jpost('/api/settings/cardpointe-mode',{environment},'PUT');
+        config.environment=result.environment;
+        modeSelect.value=config.environment;
+        showMode();
+        testForm.querySelector('button').disabled=config.environment!=='uat';
+        POSCardPointeSandbox.bind(sandbox, {get:jget,post:jpost});
+        report(modeStatus,'Checkout environment changed to '+environmentName(config.environment)+'.');
+      } catch(error) { report(modeStatus,error.message); }
+      finally { modeBusy=false;showMode(); }
+    };
     const terminals=document.createElement('section');target.append(terminals);bindCardPointeTerminal(terminals);
     const productionTerminals=document.createElement('section');target.append(productionTerminals);bindCardPointeTerminal(productionTerminals,'production');
     const settlement=document.createElement('section');target.append(settlement);bindCardPointeSettlement(settlement);
     const funding=document.createElement('section');target.append(funding);bindCardPointeFunding(funding);
     const review=document.createElement('section');target.append(review);bindCardPointeReview(review);
-    target.querySelectorAll("form[data-env]").forEach(form => {
-      const env = form.dataset.env;
-      async function action(method, body) {
-        const buttons = [...form.querySelectorAll("button")];
-        const original = buttons.map(b => b.disabled);
-        buttons.forEach(b => b.disabled = true);
-        try {
-          await jpost(endpoint + "/" + env, body, method);
-          await refresh();
-          status.textContent = method === "DELETE" ? "Credentials removed." : "Credentials saved. Payment processing remains offline.";
-        } catch (err) {
-          status.textContent = err.message;
-        } finally {
-          form.elements.password.value = "";
-          buttons.forEach((b,i) => b.disabled = original[i]);
-        }
-      }
-      form.onsubmit = event => {
-        event.preventDefault();
-        action("PUT", Object.fromEntries(new FormData(form)));
-      };
-      form.querySelector("[data-test]").onclick = async event => {
-        const button = event.currentTarget;
-        button.disabled = true;
-        try {
-          await jpost(endpoint + "/" + env + "/test", {});
-          status.textContent = "Saved credentials verified. No payment charged.";
-        } catch (err) { status.textContent = err.message; }
-        finally { button.disabled = false; }
-      };
-      form.querySelector("[data-remove]").onclick = () => {
-        if (confirm("Remove these saved gateway credentials?")) action("DELETE", {});
-      };
-    });
-  }
-  try {
-    await refresh();
     status.textContent = "";
   } catch (err) {
     status.textContent = err.message;
@@ -6244,7 +6311,7 @@ async function renderSettings() {
     <div id="settings-payment-processing" data-settings-panel="payment-processing" hidden><section><h3>Payment processing</h3>
       <label>Payment processor <select data-payment-provider>${settingOptions([["cardpointe", "CardPointe / Fiserv"], ["stripe", "Stripe"], ["clover", "Clover terminal"], ["external", "External terminal"]], byKey.payment_settings_provider?.value || "cardpointe")}</select></label>
       <p class="sub">Select Clover to route touch-register card sales to the assigned terminal. Other gateways use their configured checkout modes.</p><p role="status" data-provider-status></p>
-      <div data-provider-panel="cardpointe" hidden><h3>CardPointe / Fiserv</h3><p class="sub">Credit cards remain offline. Gateway activation is not available yet.</p><div data-cardpointe-config></div><p role="status">Loading configuration…</p></div>
+      <div data-provider-panel="cardpointe" hidden><h3>CardPointe / Fiserv</h3><p class="sub">Configure and test gateway credentials, then choose the checkout environment below.</p><p role="status">Loading configuration…</p><div data-cardpointe-config></div></div>
       <div data-provider-panel="stripe" hidden><h3>Stripe</h3><p>Test configuration only. Stripe checkout and live processing are not yet available.</p><form autocomplete="off"><label>Test publishable key <input name="publishable_key" required></label><label>Test secret or restricted key <input name="secret_key" type="password" autocomplete="new-password" required></label><button>Save test keys</button><button type="button" data-test disabled>Test saved secret key</button></form><p role="status">Loading Stripe test settings…</p><p><a href="/stripe-uat" data-stripe-uat-link hidden>Open Stripe sandbox payment</a></p><section data-stripe-readers hidden><h4>Stripe test readers</h4><p>Discovery supports compatible server-driven test readers. Reader payments are not enabled.</p><button type="button" data-discover>Discover test readers</button><div data-reader-list></div><button type="button" data-save-readers disabled>Save test reader assignments</button><p role="status"></p></section><section data-stripe-attempts hidden><h4>Stripe test attempts</h4><button type="button" data-refresh-attempts>Refresh attempts</button><div data-attempt-list></div><p role="status"></p></section></div>
       <div data-provider-panel="clover" hidden><h3>Clover terminal</h3>${connectorDownload}<p>Assign the register and terminal in the server’s Clover configuration. Use Cloud Pay Display, local HTTPS, or pair the Windows connector under Printing for a USB Mini. Reopen the touch register after changing processors.</p><p>Storefront payments use the shop’s online checkout configuration.</p></div>
       <div data-provider-panel="external" hidden><h3>External terminal</h3><p>Process cards on your separate terminal and record the payment in the POS.</p></div>

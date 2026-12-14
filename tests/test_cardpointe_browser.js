@@ -14,6 +14,221 @@ async function browserPage(t) {
   return page;
 }
 
+async function cardPointeSettingsPage(t, settings = {}) {
+  const page = await browserPage(t);
+  const source = fs.readFileSync('app/static/app.js', 'utf8');
+  const start = source.indexOf('async function bindCardPointeSettings(');
+  const end = source.indexOf('\nfunction bindPaymentProcessingSettings(', start);
+  assert.ok(start >= 0 && end > start);
+  await page.evaluate(async ({code, settings}) => {
+    window.settingsState = {
+      environment:'uat', sandbox_ledger_available:true, activation_available:false, activation:{enabled:false},
+      environments:{
+        uat:{configured:true, site:'fts-uat', merchant_id:'111', username:'sandbox-user'},
+        production:{configured:false, site:'', merchant_id:'', username:''},
+      }, ...settings,
+    };
+    window.savedPasswords = {uat:'sandbox-secret', production:''};
+    window.requests = [];
+    window.modeError = window.saveError = window.testError = '';
+    window.esc = value => String(value ?? '').replace(/[&<>"']/g,
+      char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+    window.jget = async url => {
+      if (url === '/api/settings/cardpointe') return structuredClone(settingsState);
+      if (url === '/api/settings/cardpointe/test-accounts') return {accounts:[]};
+      throw Error('Unexpected settings request: ' + url);
+    };
+    window.jpost = async (url, body, method = 'POST') => {
+      requests.push({url, body:structuredClone(body), method});
+      if (url === '/api/settings/cardpointe-mode') {
+        if (modeError) throw Error(modeError);
+        settingsState.environment = body.environment;
+        return {environment:body.environment};
+      }
+      const match = url.match(/^\/api\/settings\/cardpointe\/(uat|production)(\/test)?$/);
+      if (!match) throw Error('Unexpected payment or activation request: ' + url);
+      const environment = match[1];
+      if (match[2]) {
+        if (testError) throw Error(testError);
+        assertSaved();
+        return {ok:true, charged:false};
+      }
+      if (saveError) throw Error(saveError);
+      settingsState.environments[environment] = {configured:true,
+        site:environment === 'uat' ? 'fts-uat' : 'fts', merchant_id:body.merchant_id, username:body.username};
+      if (body.password) savedPasswords[environment] = body.password;
+      return {ok:true};
+      function assertSaved() {
+        if (!settingsState.environments[environment].configured || !savedPasswords[environment]) {
+          throw Error('Save gateway credentials first.');
+        }
+      }
+    };
+    window.POSCardPointeSandbox = {bind:()=>{}};
+    for (const name of ['bindCardPointeTerminal','bindCardPointeSettlement','bindCardPointeFunding','bindCardPointeReview']) window[name] = () => {};
+    document.querySelector('#mount').innerHTML = '<section id="settings"><p role="status" data-global-status></p><div data-cardpointe-config></div></section>';
+    (0, eval)(code);
+    await bindCardPointeSettings(document.querySelector('#settings'));
+  }, {code:source.slice(start, end), settings});
+  return page;
+}
+
+async function fillProductionCredentials(page) {
+  const form = page.locator('form[data-env="production"]');
+  await form.locator('[name="site"]').fill('fts.cardconnect.com');
+  await form.locator('[name="merchant_id"]').fill('222');
+  await form.locator('[name="username"]').fill('production-user');
+  await form.locator('[name="password"]').fill('production-secret');
+  return form;
+}
+
+async function waitForSettingsStatus(form, message) {
+  await form.locator('[data-credential-status]').filter({hasText:message}).waitFor();
+}
+
+test('production credentials save and test independently while sandbox checkout and other drafts are retained', options, async t => {
+  const page = await cardPointeSettingsPage(t);
+  const production = await fillProductionCredentials(page);
+  const sandbox = page.locator('form[data-env="uat"]');
+  await sandbox.locator('[name="username"]').fill('unsaved-sandbox-user');
+  await sandbox.locator('[name="password"]').fill('unsaved-sandbox-secret');
+  await page.locator('[data-cardpointe-mode]').selectOption('production');
+  await production.locator('[type="submit"]').click();
+  await waitForSettingsStatus(production, 'Production credentials saved.');
+  assert.equal(await production.locator('[name="password"]').inputValue(), '');
+  assert.equal(await production.locator('[name="password"]').getAttribute('required'), null);
+  assert.equal(await production.locator('[data-test]').isEnabled(), true);
+  assert.equal(await sandbox.locator('[name="username"]').inputValue(), 'unsaved-sandbox-user');
+  assert.equal(await sandbox.locator('[name="password"]').inputValue(), 'unsaved-sandbox-secret');
+  assert.equal(await page.locator('[data-cardpointe-mode]').inputValue(), 'production');
+  assert.match(await page.locator('[data-current-mode]').textContent(), /Sandbox/);
+  await production.locator('[data-test]').click();
+  await waitForSettingsStatus(production, 'Production connection verified');
+  const saved = await page.evaluate(() => ({requests, mode:settingsState.environment, passwords:savedPasswords,
+    localStorage:localStorage.length, sessionStorage:sessionStorage.length}));
+  assert.deepEqual(saved.requests.map(({url, method}) => ({url, method})), [
+    {url:'/api/settings/cardpointe/production', method:'PUT'},
+    {url:'/api/settings/cardpointe/production/test', method:'POST'},
+  ]);
+  assert.equal(saved.requests[0].body.site, 'fts.cardconnect.com');
+  assert.equal(saved.requests[0].body.password, 'production-secret');
+  assert.deepEqual(saved.requests[1].body, {});
+  assert.equal(saved.mode, 'uat');
+  assert.deepEqual(saved.passwords, {uat:'sandbox-secret', production:'production-secret'});
+  assert.equal(saved.localStorage + saved.sessionStorage, 0);
+  // Re-saving the same account may retain its saved password; reopening the page never displays it.
+  await production.locator('[type="submit"]').click();
+  await waitForSettingsStatus(production, 'Production credentials saved.');
+  assert.equal(await page.evaluate(() => requests.at(-1).body.password), '');
+  assert.equal(await page.evaluate(() => savedPasswords.production), 'production-secret');
+  await page.evaluate(() => bindCardPointeSettings(document.querySelector('#settings')));
+  assert.equal(await production.locator('[name="site"]').inputValue(), 'fts');
+  assert.equal(await production.locator('[name="username"]').inputValue(), 'production-user');
+  assert.equal(await production.locator('[name="password"]').inputValue(), '');
+  assert.equal(await production.locator('[data-test]').isEnabled(), true);
+  assert.equal(await page.locator('[data-cardpointe-mode]').inputValue(), 'uat');
+});
+
+test('a blocked checkout switch leaves production credential saving and connection tests available', options, async t => {
+  const page = await cardPointeSettingsPage(t);
+  await page.evaluate(() => {modeError = 'Refund and remove sandbox orders before switching to Production.';});
+  await page.locator('[data-cardpointe-mode]').selectOption('production');
+  await page.locator('[data-save-mode]').click();
+  await page.locator('[data-mode-status]').filter({hasText:'Refund and remove sandbox orders'}).waitFor();
+  assert.equal(await page.locator('[data-cardpointe-mode]').inputValue(), 'production');
+  assert.match(await page.locator('[data-current-mode]').textContent(), /Sandbox/);
+  const production = await fillProductionCredentials(page);
+  await production.locator('[type="submit"]').click();
+  await waitForSettingsStatus(production, 'Production credentials saved.');
+  await page.evaluate(() => {testError = 'CardPointe rejected the API credentials (HTTP 401).';});
+  await production.locator('[data-test]').click();
+  await waitForSettingsStatus(production, 'HTTP 401');
+  assert.match(await page.locator('[data-global-status]').textContent(), /HTTP 401/);
+  assert.equal(await production.locator('[data-test]').isEnabled(), true);
+  await page.evaluate(() => {testError = '';});
+  await production.locator('[data-test]').click();
+  await waitForSettingsStatus(production, 'Production connection verified');
+  assert.equal(await page.evaluate(() => settingsState.environment), 'uat');
+  assert.equal(await page.locator('[data-cardpointe-mode]').inputValue(), 'production');
+  assert.match(await page.locator('[data-mode-status]').textContent(), /Refund and remove sandbox orders/);
+  assert.deepEqual(await page.evaluate(() => requests.map(request => request.url)), [
+    '/api/settings/cardpointe-mode', '/api/settings/cardpointe/production',
+    '/api/settings/cardpointe/production/test', '/api/settings/cardpointe/production/test',
+  ]);
+});
+
+test('credential save failures show beside the form and preserve independent drafts and control states', options, async t => {
+  const page = await cardPointeSettingsPage(t);
+  const production = await fillProductionCredentials(page);
+  const sandbox = page.locator('form[data-env="uat"]');
+  await sandbox.locator('[name="merchant_id"]').fill('333');
+  await sandbox.locator('[name="password"]').fill('pending-sandbox-secret');
+  await page.evaluate(() => {saveError = 'Enter the assigned CardPointe HTTPS API URL or site identifier.';});
+  await production.locator('[type="submit"]').click();
+  await waitForSettingsStatus(production, 'Enter the assigned CardPointe');
+  assert.match(await page.locator('[data-global-status]').textContent(), /Enter the assigned CardPointe/);
+  assert.equal(await production.locator('[type="submit"]').isEnabled(), true);
+  assert.equal(await production.locator('[data-test]').isDisabled(), true);
+  assert.equal(await production.locator('[name="password"]').inputValue(), '');
+  assert.equal(await production.locator('[name="site"]').inputValue(), 'fts.cardconnect.com');
+  assert.equal(await sandbox.locator('[name="merchant_id"]').inputValue(), '333');
+  assert.equal(await sandbox.locator('[name="password"]').inputValue(), 'pending-sandbox-secret');
+  assert.equal(await sandbox.locator('[data-test]').isEnabled(), true);
+  assert.equal(await page.evaluate(() => settingsState.environments.production.configured), false);
+});
+
+test('checkout mode changes and sandbox credential saves retain production drafts and never activate payments', options, async t => {
+  const page = await cardPointeSettingsPage(t);
+  const production = await fillProductionCredentials(page);
+  await page.locator('[data-cardpointe-mode]').selectOption('production');
+  await page.locator('[data-save-mode]').click();
+  await page.locator('[data-mode-status]').filter({hasText:'Checkout environment changed to Production.'}).waitFor();
+  assert.equal(await production.locator('[name="password"]').inputValue(), 'production-secret');
+  assert.equal(await production.locator('[name="site"]').inputValue(), 'fts.cardconnect.com');
+  const sandbox = page.locator('form[data-env="uat"]');
+  await sandbox.locator('[type="submit"]').click();
+  await waitForSettingsStatus(sandbox, 'Sandbox credentials saved.');
+  await sandbox.locator('[data-test]').click();
+  await waitForSettingsStatus(sandbox, 'Sandbox connection verified');
+  assert.equal(await production.locator('[name="password"]').inputValue(), 'production-secret');
+  assert.equal(await page.locator('[data-cardpointe-mode]').inputValue(), 'production');
+  assert.equal(await page.evaluate(() => settingsState.activation.enabled), false);
+  assert.deepEqual(await page.evaluate(() => requests.map(request => request.url)), [
+    '/api/settings/cardpointe-mode', '/api/settings/cardpointe/uat', '/api/settings/cardpointe/uat/test',
+  ]);
+});
+
+test('credential configuration remains usable when sandbox checkout is unavailable', options, async t => {
+  const page = await cardPointeSettingsPage(t, {sandbox_ledger_available:false});
+  assert.equal(await page.locator('[data-cardpointe-mode]').isEnabled(), true);
+  assert.equal(await page.locator('[data-cardpointe-mode] [value="uat"]').isDisabled(), true);
+  assert.equal(await page.locator('[data-save-mode]').isDisabled(), true);
+  const production = await fillProductionCredentials(page);
+  await production.locator('[type="submit"]').click();
+  await waitForSettingsStatus(production, 'Production credentials saved.');
+  await production.locator('[data-test]').click();
+  await waitForSettingsStatus(production, 'Production connection verified');
+  assert.equal(await page.evaluate(() => settingsState.environment), 'uat');
+  assert.deepEqual(await page.evaluate(() => requests.map(request => request.url)), [
+    '/api/settings/cardpointe/production', '/api/settings/cardpointe/production/test',
+  ]);
+});
+
+test('checkout can leave sandbox for production when sandbox posting is no longer available', options, async t => {
+  const page = await cardPointeSettingsPage(t, {sandbox_ledger_available:false});
+  await page.locator('[data-cardpointe-mode]').selectOption('production');
+  assert.equal(await page.locator('[data-save-mode]').isEnabled(), true);
+  await page.locator('[data-save-mode]').click();
+  await page.locator('[data-mode-status]').filter({hasText:'Checkout environment changed to Production.'}).waitFor();
+  assert.match(await page.locator('[data-current-mode]').textContent(), /Production/);
+  assert.equal(await page.locator('[data-cardpointe-mode]').inputValue(), 'production');
+  assert.equal(await page.locator('[data-cardpointe-mode] [value="uat"]').isDisabled(), true);
+  assert.equal(await page.evaluate(() => settingsState.activation.enabled), false);
+  assert.deepEqual(await page.evaluate(() => requests), [
+    {url:'/api/settings/cardpointe-mode', body:{environment:'production'}, method:'PUT'},
+  ]);
+});
+
 test('a fresh browser session recovers a prior reference without sending a card token', options, async t => {
   const page = await browserPage(t);
   await page.addScriptTag({path:'app/static/cardpointe-production.js'});
