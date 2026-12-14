@@ -87,11 +87,11 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     ["content", "Pages & policies"], ["inbox", "Inquiries"], ["orders", "Website orders"], ["publishing", "Publish"]];
   let current = focusProduct ? "catalog" : "shop", model, draft, dirty = false, busy = false;
   const posEdits = new Map();
-  let search = "", catalogPage = 1, lookupVersion = 0;
+  let search = "", catalogPage = 1, lookupVersion = 0, addonSearch = "";
   let orderStatus = "new", orderVersion = 0;
   const titles = {
     locations: "Location", areas: "Delivery area", collections: "Category", products: "Product",
-    pages: "Page", gallery: "Gallery photo", sizes: "Size", redirects: "Old link", addon_groups: "Add-on group",
+    pages: "Page", gallery: "Gallery photo", sizes: "Size", redirects: "Old link", addon_groups: "Suggested extras group",
   };
   const help = "Save a draft to update the preview. Publish when you are ready to update the live website.";
   panel.innerHTML = `
@@ -198,7 +198,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       '<span class="website-product-card-placeholder">No photo</span>';
     return `<span class="website-product-card">${photo}<span class="website-product-card-info">
       <strong>${esc(title)}</strong><span>${esc(price)}${row.sku ? ` · ${esc(row.sku)}` : ""}</span>
-      <span>${esc(status)} · ${esc(availability)}${row.featured ? " · Front page" : ""}</span>
+      <span>${esc(status)} · ${esc(availability)}${row.featured ? " · Front page" : ""}${row.checkout_addon === true ? " · Checkout add-on" : ""}</span>
       <span>POS inventory: ${esc(stock)}</span>
       <span>Categories: ${esc(categoryText)}</span>
       ${row.description ? `<span class="website-product-card-description">${esc(row.description)}</span>` : '<span>No description</span>'}
@@ -465,7 +465,9 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
         ["order_url", "Product ordering link (optional)", {type:"url"}]])}
       ${categoryChoices(root, row)}
       <div class="bar">${field(`${root}.listed`, "Show on the website", {type:"checkbox"})}
-      ${field(`${root}.featured`, "Feature on the homepage", {type:"checkbox"})}</div>
+      ${field(`${root}.featured`, "Feature on the homepage", {type:"checkbox"})}
+      ${checkoutAddonField(root)}</div>
+      <p class="sub">Checkout add-ons use the same selection as Website add-ons. They appear when shown on the website, priced, in stock and using this website's checkout. Save the draft and publish to update checkout.</p>
       ${field(`${root}.featured_position`, "Homepage position (optional; lower numbers first)")}
       ${addonChoices(root, row, i)}
       ${photoFields(root)}
@@ -498,10 +500,52 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     });
   }
 
+  function checkoutAddonField(root, label = "Offer as a checkout add-on") {
+    return `<label><input type="checkbox" data-website-value="${esc(root)}.checkout_addon" ${get(root)?.checkout_addon === true ? "checked" : ""}> ${esc(label)}</label>`;
+  }
+
   function showAddons() {
-    return `<h4>Website add-ons</h4><p class="sub">Choose optional extras to offer during checkout. You can also use these groups on individual product pages.</p>${rowList("addon_groups", "addon_groups", (root, row) =>
+    return `<h4>Checkout add-ons</h4>
+      <p class="sub">Check each product to offer it during checkout. These are the same checkboxes available in each product's details.</p>
+      <p class="sub">Selected products appear when shown on the website, with a base or size price, in stock and using this website's checkout. Unavailable products keep their selection and appear again when eligible.</p>
+      <p class="sub">Choose Save draft, then open Publish and publish the saved draft to update the live checkout.</p>
+      <label>Find a checkout add-on by name or SKU <input type="search" data-checkout-addon-search value="${esc(addonSearch)}"></label>
+      <p class="sub" data-checkout-addon-count aria-live="polite"></p>
+      <div data-checkout-addon-results role="group" aria-label="Checkout add-on products"></div>
+      <h4>Product-page suggested extras</h4>
+      <p class="sub">Create reusable groups, then assign a group in a product's suggested extras settings to show it on that product's page. Checkout selections are managed with the checkboxes above.</p>
+      ${rowList("addon_groups", "addon_groups", (root, row) =>
         field(`${root}.name`, "Group name") + addonChoices(root, row, -1, true),
-        "Create a group and choose its products, then save and publish to offer them at checkout.")}`;
+        "Add a group to suggest the same extras on several product pages.")}`;
+  }
+
+  function updateCheckoutAddonCount() {
+    const count = fields.querySelector("[data-checkout-addon-count]");
+    if (!count) return;
+    const selected = draft.products.filter(row => row.checkout_addon === true).length;
+    const shown = fields.querySelectorAll("[data-checkout-addon-results] input[type=checkbox]").length;
+    count.textContent = `${selected} selected for checkout · ${shown} of ${draft.products.length} products shown`;
+  }
+
+  function renderCheckoutAddons() {
+    const target = fields.querySelector("[data-checkout-addon-results]");
+    if (!target) return;
+    const query = addonSearch.trim().toLowerCase();
+    const currency = new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"});
+    const matches = draft.products.map((row, i) => ({row, i, item:model.catalog[i]})).filter(({row, item}) =>
+      [row.title, item?.name, row.catalogName, row.sku].some(value => String(value || "").toLowerCase().includes(query)));
+    target.innerHTML = matches.map(({row, i, item}) => {
+      const title = row.title || item?.name || row.catalogName || row.sku || "Product";
+      const notes = [item?.price == null ? row.sizes?.length ? "Uses size prices" : "Price not set" : currency.format(item.price / 100)];
+      if (!item) notes.push("POS product unavailable");
+      if (row.listed === false) notes.push("Hidden from website");
+      if (item?.stock_status === "out-of-stock" || item?.stock_quantity === 0) notes.push("Out of stock");
+      else if (row.availability === "sold-out") notes.push("Sold out");
+      if (row.order_url) notes.push("Uses an external ordering link");
+      return `<div class="bar">${checkoutAddonField(`products.${i}`, `${title}${row.sku ? ` · ${row.sku}` : ""}`)}
+        <span class="sub">${esc(notes.join(" · "))}</span></div>`;
+    }).join("") || (draft.products.length ? '<p>No products match this search.</p>' : '<p>Add products in Products or manage a product from the POS catalog first.</p>');
+    updateCheckoutAddonCount();
   }
 
   function showCategories() {
@@ -529,10 +573,10 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       .filter(({product, i}) => i !== index && product.sku && product.listed !== false);
     const available = new Set(choices.map(({product}) => product.sku.toLowerCase()));
     const missing = selected.filter(sku => !available.has(sku.toLowerCase()));
-    return `<details><summary>Suggested add-ons</summary>
-      <p class="sub">Choose products already added to the website. Each extra is charged separately.</p>
-      ${group ? "" : field(`${root}.addon_group`, "Reusable group (optional)", {list:"website-addon-groups"}) +
-        field(`${root}.addon_label`, "Add-on heading (optional)", {placeholder:"Group name or Add something extra"})}
+    return `<details><summary>${group ? "Products in this suggested extras group" : "Suggested extras on this product page"}</summary>
+      <p class="sub">Choose products already added to the website to suggest on product pages. Each extra is charged separately.</p>
+      ${group ? "" : field(`${root}.addon_group`, "Suggested extras group (optional)", {list:"website-addon-groups"}) +
+        field(`${root}.addon_label`, "Suggested extras heading (optional)", {placeholder:"Group name or Add something extra"})}
       ${choices.map(({product, item}) => `<label><input type="checkbox" data-addon-path="${esc(root)}" data-addon-sku="${esc(product.sku)}" ${selected.some(sku => sku.toLowerCase() === product.sku.toLowerCase()) ? "checked" : ""}> ${esc(product.title || item?.name || product.catalogName || product.sku)}</label>`).join("") || "<p>Add another product to the website to offer it as an extra.</p>"}
       ${missing.map(sku => `<label><input type="checkbox" data-addon-path="${esc(root)}" data-addon-sku="${esc(sku)}" checked> ${esc(sku)} (unavailable; uncheck to remove)</label>`).join("")}</details>`;
   }
@@ -754,6 +798,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     }
     if (current === "inbox") loadInbox();
     if (current === "catalog") lookupCatalog();
+    if (current === "addons") renderCheckoutAddons();
     if (current === "orders") { loadOrders(); loadStockHolds(); }
     updateActions();
   }
@@ -778,7 +823,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
         button.onclick = () => {
           const product = data.rows[Number(button.dataset.catalogChoice)];
           draft.products.push({sku:product.sku || "", fn_id:product.fn_id || "", catalogName:product.name,
-            listed:true, featured:false, availability:"call", sizes:[]});
+            listed:true, featured:false, checkout_addon:false, availability:"call", sizes:[]});
           model.catalog.push({name:product.name, sku:product.sku || "", price:product.price == null ? null : Math.round(Number(product.price) * 100), stock_status:product.stock_status, stock_quantity:product.stock_quantity});
           changed();
           draw(`products.${draft.products.length - 1}`);
@@ -822,6 +867,11 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   }
 
   fields.oninput = event => {
+    if (event.target.matches("[data-checkout-addon-search]")) {
+      addonSearch = event.target.value;
+      renderCheckoutAddons();
+      return;
+    }
     const box = event.target.closest("[data-copy-path]");
     if (box) { readCopy(box); return; }
     const posField = ["name", "sku", "category", "price", "cost", "status", "quantity"].find(key => event.target.hasAttribute(`data-pos-${key}`));
@@ -868,6 +918,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       const summary = fields.querySelector(`[data-website-item="products.${index}"] > summary`);
       if (summary) summary.innerHTML = productCard(draft.products[index], model.catalog[index]);
     }
+    if (path.endsWith(".checkout_addon")) updateCheckoutAddonCount();
     changed();
   };
   fields.onchange = async event => {
@@ -1090,7 +1141,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       if (draft.products.some(row => row.sku === focusProduct.sku || (focusProduct.fn_id && row.fn_id === focusProduct.fn_id)))
         throw new Error("This product has an ambiguous website link. Resolve it in website settings before editing.");
       draft.products.push({sku:focusProduct.sku || "", fn_id:focusProduct.fn_id || "", listed:false,
-        featured:false, availability:"call", sizes:[]});
+        featured:false, checkout_addon:false, availability:"call", sizes:[]});
       model.catalog.push({...focusProduct, raw_price:focusProduct.price,
         price:focusProduct.price == null ? null : Math.round(Number(focusProduct.price) * 100)});
       changed();

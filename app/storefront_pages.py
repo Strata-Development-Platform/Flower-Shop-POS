@@ -501,21 +501,15 @@ def checkout_payment(shop, path):
 
 
 def checkout_addon_candidates(data):
-    """Use category identities and explicit assignments for purchasable extras."""
-    names = {"addon", "addons", "websiteaddon", "websiteaddons"}
-    groups = {category_key(row) for row in data["collections"] if any(
-        re.sub(r"[^a-z0-9]", "", row.get(key, "").casefold()) in names for key in ("name", "slug"))}
-    memberships = category_memberships(data["collections"])
-    assigned = set(data.get("checkout_addon_products", []))
-    assigned.update(slug for row in data["products"] for slug in row.get("addon_products", []))
+    """Offer only checked products that can be purchased on this storefront."""
     return [row for row in data["products"]
-            if row["availability"] != "sold-out" and not row["order_url"]
-            and (row["price_cents"] is not None or row["sizes"])
-            and (row["slug"] in assigned or groups and groups.intersection(memberships(row)))]
+            if row.get("checkout_addon") is True and row.get("listed", True) is True
+            and row["availability"] != "sold-out" and not row["order_url"]
+            and (row["price_cents"] is not None or row["sizes"])]
 
 
 def checkout_addons(data, path):
-    """Offer published add-on collections and explicitly assigned extras."""
+    """Offer the published products selected by the checkout add-on checkboxes."""
     cards = []
     for row in checkout_addon_candidates(data):
         title_id = "checkout-addon-" + row["slug"]

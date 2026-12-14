@@ -27,6 +27,7 @@ from src.validate_storefront_theme import sample
 
 data = sample()
 data["shop"].update(heritage_layout="bloom", newsletter_mode="off")
+data["checkout_addons_version"] = 1
 data["collections"] = [
     dict(id="flowers", name="Flowers", slug="flowers", description="", parent_id=""),
     dict(id="extras", name="Website Add-ons", slug="website-add-ons", description="", parent_id=""),
@@ -35,18 +36,22 @@ data["collections"] = [
     dict(id="animals", name="Stuffed animals", slug="stuffed-animals", description="", parent_id="extras"),
 ]
 rose = data["products"][0]
-rose.update(photo="a" * 32 + ".png", photo_alt="Roses in a glass vase", category_ids=["flowers"])
+rose.update(photo="a" * 32 + ".png", photo_alt="Roses in a glass vase", category_ids=["flowers"], checkout_addon=False)
 data["products"] += [dict(rose, slug="arrangement-" + str(n), title="Seasonal arrangement " + str(n),
                          sku="FLOWER-" + str(n)) for n in range(2, 16)]
 data["products"] += [
     dict(rose, slug="balloons", title="Celebration balloons", sku="BALLOONS", category_ids=["balloons"],
          photo="b" * 32 + ".png", photo_alt="A bunch of colorful balloons", price_cents=500,
-         sizes=[dict(name="Trio", price="12.00")]),
-    dict(rose, slug="chocolates", title="Chocolate box", sku="CHOCOLATES", category_ids=["chocolates"],
-         photo="", photo_alt="", price_cents=1000),
+         sizes=[dict(name="Trio", price="12.00")], checkout_addon=True),
+    dict(rose, slug="chocolates", title="Chocolate box", sku="CHOCOLATES", category_ids=[],
+         photo="", photo_alt="", price_cents=1000, checkout_addon=True),
     dict(rose, slug="teddy", title="Soft teddy bear", sku="TEDDY", category_ids=["animals"],
-         photo="d" * 32 + ".png", photo_alt="A soft teddy bear", price_cents=1500),
+         photo="d" * 32 + ".png", photo_alt="A soft teddy bear", price_cents=1500, checkout_addon=True),
+    dict(rose, slug="unchecked-extra", title="Unchecked extra", sku="UNCHECKED", category_ids=["extras"],
+         checkout_addon=False),
 ]
+data["checkout_addon_products"] = ["unchecked-extra"]
+rose["addon_products"] = ["unchecked-extra"]
 print(json.dumps({
     "garden": storefront_pages.render(data, "/checkout/", design="garden", builtin_only=True)[0],
     "virginia-heritage": storefront_pages.render(data, "/checkout/", design="virginia-heritage")[0],
@@ -237,6 +242,11 @@ test("mobile checkout flows normally and uses safe thumbnails for legacy and mis
 
 test("checkout add-ons keep their chosen size and quantity through repricing, payment review and removal", options, async t => {
   const f = await fixture(t, {design: "virginia-heritage"}), {page} = f;
+  assert.equal(await page.locator('[data-checkout-addon]').count(), 3);
+  assert.equal(await page.locator('[data-checkout-addon][data-product="unchecked-extra"]').count(), 0,
+    "An unchecked product stays excluded despite category, suggested-extra and stale metadata assignments.");
+  assert.equal(await page.locator('[data-checkout-addon][data-product="chocolates"]').count(), 1,
+    "A checked product is offered without an add-on category or group.");
   const checkout = page.locator("[data-storefront-checkout]"), submit = checkout.locator('button[type="submit"]');
   const values = {name: "Test buyer", email: "buyer@example.test", phone: "8045550101", billing_street: "14 Flower Lane",
     billing_city: "Sample", billing_state: "VA", billing_postal: "23181", time: "12:00",
