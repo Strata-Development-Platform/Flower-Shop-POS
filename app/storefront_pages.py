@@ -634,9 +634,9 @@ def content(data, path, section, item, *, preview=False, bloom=False):
         return "My orders", "", (heading("My orders", "Use the email address you ordered with to see up to 100 recent order summaries.")
                                  + visitor_form(path, "code", preview))
     if section == "checkout":
-        return "Your cart", "", ('<div data-checkout-entry>' + heading("Your cart") + checkout_view(data, path)
+        return "Your cart", "", ('<header class="section-heading"><h1 id="order-confirmation-heading" tabindex="-1">Your cart</h1></header>'
+            + '<div data-checkout-entry>' + checkout_view(data, path)
             + '</div><section data-order-confirmation class="order-confirmation" hidden aria-labelledby="order-confirmation-heading">'
-            + '<h1 id="order-confirmation-heading" tabindex="-1">Thank you for your order!</h1>'
             + '<p data-confirmation-message role="status"></p><div data-confirmation-details></div>'
             + '<div class="confirmation-actions"><button type="button" class="button" data-print-receipt disabled>Print receipt</button>'
             + '<button type="button" class="button" data-email-receipt disabled>Email receipt</button>'
