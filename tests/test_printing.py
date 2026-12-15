@@ -237,7 +237,7 @@ class PrintingTest(unittest.TestCase):
         self.assertIn(f'<div class="lines" data-shop-message>{formatted}</div>', store)
         self.assertIn("<td>2</td><td>Lilies</td><td>Sympathy</td><td>$25.00</td><td>$3.50</td><td>$53.50</td>", store)
         self.assertIn("Ordered</b> 2026-11-10", store)
-        self.assertIn("Delivery</b> 2026-11-15", store)
+        self.assertIn('Delivery - Sunday, Nov. 15, 2026</span> <span class="ticket-reference">#1000</span>', store)
         self.assertIn("Payment method</b> Cash", store)
         with self.assertRaises(ValueError):
             order_ticket.validate_settings({"ticket_shop_font": "sans-serif;display:none"})
