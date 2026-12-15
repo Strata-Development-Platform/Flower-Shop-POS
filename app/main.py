@@ -5815,6 +5815,7 @@ async def api_proposal_detail(pid: int, request: Request):
         return redir
     con = get_db()
     try:
+        con.execute("BEGIN")
         if not proposal_contracts.table_exists(con, "proposals"):
             return JSONResponse({"error": "Proposal not found."}, 404)
         r = con.execute("SELECT * FROM proposals WHERE entity_id=?", (pid,)).fetchone()
@@ -5822,6 +5823,10 @@ async def api_proposal_detail(pid: int, request: Request):
             return JSONResponse({"error": "not found"}, 404)
         out = dict(r)
         out["contract"] = proposal_contract(con, r)
+        if staff.CURRENT.get().admin:
+            review = proposal_contracts.pricing_review(con, r, out["contract"])
+            if review:
+                out["pricing_review"] = review
         out["images"] = proposal_images.list_images(con, pid)
     finally:
         con.close()
@@ -6825,6 +6830,37 @@ async def proposal_payments_add(pid: int, request: Request):
     return {"ok": True, "id": cur.lastrowid, "total_paid_amount": total_paid, **cash}
 
 
+@app.post("/api/proposal/{pid}/pricing")
+async def review_proposal_pricing(pid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    with closing(get_rw()) as con:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT * FROM proposals WHERE entity_id=?", (pid,)).fetchone()
+        if row is None:
+            return JSONResponse({"error": "Proposal not found."}, 404)
+        user = staff.CURRENT.get()
+        if not user.admin or user.location not in (None, row["location_id"] or 1):
+            return JSONResponse({"error": "Access denied for this role or location."}, 403)
+        contract = proposal_contract(con, row)
+        review = proposal_contracts.pricing_review(con, row, contract)
+        if not review or body.get("revision") != review["revision"]:
+            return JSONResponse({"error": "Reopen this proposal and review its current items and pricing."}, 409)
+        try:
+            pricing = proposal_contracts.validate_pricing(row, review, body)
+        except (ValueError, DecimalException) as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        old = contract.get("reviewed_pricing") or {
+            "subtotal_cents": financials.cents(row["subtotal"]), "tax_cents": financials.cents(row["tax_amount"]),
+            "total_cents": financials.cents(row["grand_total"])}
+        proposal_contracts.save_pricing(con, pid, contract, pricing)
+        audit(con, "proposals", pid, "reviewed_pricing", jdump(old), jdump(pricing))
+        con.commit()
+        return {"ok": True}
+
+
 @app.put("/api/proposal/{pid}")
 async def proposal_update(pid: int, request: Request):
     redir = await guard(request)
@@ -6840,6 +6876,9 @@ async def proposal_update(pid: int, request: Request):
         if row is None:
             return JSONResponse({"error": "not found"}, 404)
         clone = row["source"] == "clone"
+        if body.keys() & {"subtotal", "tax_amount", "grand_total", "total_paid_amount", "tax_percentage", "labor"}:
+            if (proposal_contracts.saved_contract(con, pid) or {}).get("reviewed_pricing"):
+                return JSONResponse({"error": "Use the pricing review to correct this proposal’s amounts."}, 409)
         updates, audit_rows = {}, []
         try:
             for f in PROPOSAL_EDITABLE & body.keys():
@@ -7095,6 +7134,16 @@ async def proposal_sections_add(pid: int, request: Request):
         con.close()
 
 
+def recalculate_item_pricing(con, pid):
+    try:
+        changed = proposal_contracts.recalculate(con, pid)
+    except (ValueError, DecimalException) as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    if changed:
+        old, new = changed
+        audit(con, "proposals", pid, "item_pricing", jdump(old), jdump(new))
+
+
 @app.post("/api/proposal/{pid}/items")
 async def proposal_items_add(pid: int, request: Request):
     redir = await guard(request)
@@ -7126,7 +7175,8 @@ async def proposal_items_add(pid: int, request: Request):
         con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
                     (now_iso(), staff.actor(), "proposal_items", str(cur.lastrowid), "item", None,
                      f"{name} / {qty} x {price}"))
-        proposal_contracts.recalculate(con, pid)
+        if error := recalculate_item_pricing(con, pid):
+            return error
         con.commit()
         return {"ok": True, "id": cur.lastrowid, "row_total": row_total}
     finally:
@@ -7159,7 +7209,8 @@ async def proposal_items_update(pid: int, iid: int, request: Request):
         con.execute("UPDATE proposal_items SET name=?,qty=?,price=?,row_total=?,description=?,section_id=? WHERE id=? AND proposal_id=?",
                     (name, qty, price, total, description, section, iid, pid))
         audit(con, "proposal_items", iid, "update", row["row_total"], total)
-        proposal_contracts.recalculate(con, pid)
+        if error := recalculate_item_pricing(con, pid):
+            return error
         con.commit()
         return {"ok": True, "row_total": total}
     finally:
@@ -7180,7 +7231,8 @@ async def proposal_items_delete(pid: int, iid: int, request: Request):
             return JSONResponse({"error": "Proposal item not found."}, 404)
         con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
                     (now_iso(), staff.actor(), "proposal_items", str(iid), "delete", None, "deleted"))
-        proposal_contracts.recalculate(con, pid)
+        if error := recalculate_item_pricing(con, pid):
+            return error
         con.commit()
         return {"ok": True}
     finally:

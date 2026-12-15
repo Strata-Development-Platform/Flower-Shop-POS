@@ -2342,6 +2342,108 @@ test("quick proposal status saves only the status and restores the selection if 
   assert.equal(control.value,"102");assert.equal(proposal.status,102);assert.match(node("#p-quick-status-result").textContent,/Save failed/);
 });
 
+test("proposal pricing checks original totals against saved item cents, separate charges and exact tax", () => {
+  const {context} = loadApp();
+  const p = {pricing_review:{revision:"v1", subtotal_cents:100001}, subtotal:900, total_paid_amount:50};
+  const rows = [{label:" Delivery ", amount:"20.10"}, {label:"Setup", amount:"15"}];
+  const request = context.proposalPricingRequest(p, rows, "50.01", "$1,085.12");
+  assert.deepEqual(JSON.parse(JSON.stringify(request)), {
+    revision:"v1", charges:[{label:"Delivery", amount_cents:2010}, {label:"Setup", amount_cents:1500}],
+    tax_cents:5001, total_cents:108512,
+  });
+  assert.throws(() => context.proposalPricingRequest(p, rows, "50", "1085.12"), /\$1,085\.11/);
+  assert.throws(() => context.proposalPricingRequest(p, [], "1001", "2001.01"), /Tax cannot/);
+  assert.throws(() => context.proposalPricingRequest(p, [{label:" ", amount:"10"}], "0", "1010.01"), /name/);
+  assert.throws(() => context.proposalPricingRequest(p, [{label:"Setup", amount:"0"}], "0", "1000.01"), /positive/);
+  for (const tax of ["", "-1", "1.001", "2e2", "1,01", "1000000", "NaN"])
+    assert.throws(() => context.proposalPricingRequest(p, [], tax, "1000.01"), /dollars and cents/);
+  assert.equal(context.proposalPricingRequest(p, [], ".09", "1000.10").total_cents, 100010);
+  p.total_paid_amount = 1000.02;
+  assert.throws(() => context.proposalPricingRequest(p, [], "0", "1000.01"), /payments already applied/);
+});
+
+test("proposal pricing review compares totals before saving, keeps entries on Back and blocks stale retries", async () => {
+  const {context} = loadApp();
+  const calls = [], fields = {tax:{value:"1.15",focus(){}},total:{value:"30.00"}};
+  const nodes = {form:{elements:fields}, table:{focus(){}},
+    "[data-charges]":{children:[],append(row){this.children.push(row);}}};
+  const dialog = {setAttribute(){},querySelector:key=>nodes[key] ||= {},showModal(){this.open=true;},close(){this.open=false;}};
+  const row = {button:{}, "[name=label]":{}, "[name=amount]":{}, querySelector(key){return this[key];}};
+  context.document.createElement = tag => tag==="dialog" ? dialog : row;
+  const button = {isConnected:true,closest:()=>({append:e=>assert.equal(e,dialog)})};
+  const p = {title:"Sample",grand_total:41.00,pricing_review:{revision:"v2",item_count:3,subtotal_cents:2300},
+    contract:{reviewed_pricing:{charges:[{label:"Delivery & <setup>",amount_cents:585}]}}};
+  let finish;
+  context.jpost = async (url,body) => {
+    calls.push({url,body});
+    return new Promise((_, reject) => {finish=reject;});
+  };
+  context.reviewProposalPricing(button, -7, p);
+  assert.equal(dialog.open, true);
+  assert.equal(row["[name=amount]"].value, "5.85");
+  nodes.form.onsubmit({preventDefault(){}});
+  assert.equal(nodes.form.hidden, true);
+  assert.match(nodes.table.innerHTML, /Current total.*\$41\.00/);
+  assert.match(nodes.table.innerHTML, /Delivery &amp; &lt;setup&gt;.*\$5\.85/);
+  assert.match(nodes.table.innerHTML, /New total.*\$30\.00/);
+  nodes["[data-back]"].onclick();
+  assert.equal(nodes.form.hidden, false);
+  assert.equal(fields.tax.value, "1.15");
+  fields.total.value="30.01";
+  nodes.form.onsubmit({preventDefault(){}});
+  assert.match(nodes['[role="alert"]'].textContent, /add up/);
+  await nodes["[data-save]"].onclick();
+  assert.equal(calls.length,0);
+  fields.total.value="30.00";
+  nodes.form.onsubmit({preventDefault(){}});
+  const saving = nodes["[data-save]"].onclick();
+  await nodes["[data-save]"].onclick();
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url,"/api/proposal/-7/pricing");
+  assert.equal(calls[0].body.revision, "v2");
+  finish(Object.assign(new Error("Reopen proposal."), {status:409}));
+  await saving;
+  assert.equal(nodes['[role="alert"]'].textContent,"Reopen proposal.");
+  assert.equal(nodes["[data-save]"].disabled,true);
+  nodes["[data-cancel]"].onclick();
+  assert.equal(dialog.open,false);
+});
+
+test("reviewed proposal charges appear for staff while only eligible event admins can review", async () => {
+  const {context, view} = loadApp();
+  const nodes = {"#view":view}, p = {source:"floranext",labor:15,subtotal:200,tax_amount:9.99,
+    grand_total:234.99,total_paid_amount:35,contract:{reviewed_pricing:{charges:[{label:"Setup",amount_cents:2500}]}}};
+  context.document.querySelector = key => key==="#p-pay-add" ? null : nodes[key] ||= {};
+  context.document.querySelectorAll = () => [];
+  context.statusBadge = () => "";
+  context.bindProposalEmail = context.bindProposalStatus = context.bindProposalDeposit = () => {};
+  context.renderProposalImages = context.renderProposalPayments = context.renderProposalSections = () => {};
+  context.activeStaff = {admin:true};
+  context.permissions = name => name==="events";
+  context.jget = async () => p;
+  await context.openProposal(7);
+  assert.doesNotMatch(view.innerHTML,/Review pricing|>Labor<|id="pe-taxpct"|id="pe-labor"/);
+  assert.match(view.innerHTML,/Setup<\/td>.*\$25\.00/);
+  assert.match(view.innerHTML,/Tax<\/td>.*\$9\.99/);
+  assert.match(view.innerHTML,/Proposal total<\/td>.*\$234\.99/);
+  assert.match(view.innerHTML,/Balance due<\/td>.*\$199\.99/);
+  p.pricing_review = {revision:"v3",item_count:2,subtotal_cents:20000};
+  await context.openProposal(7);
+  assert.match(view.innerHTML,/Review pricing/);
+  context.activeStaff.admin = false;
+  await context.openProposal(7);
+  assert.doesNotMatch(view.innerHTML,/Review pricing/);
+  assert.match(view.innerHTML,/Setup<\/td>.*\$25\.00/);
+  p.source = "clone";
+  p.contract = {};
+  context.activeStaff.admin = true;
+  context.permissions = () => false;
+  await context.openProposal(-7);
+  assert.doesNotMatch(view.innerHTML,/Review pricing/);
+  assert.match(view.innerHTML,/Labor<\/td>.*\$15\.00/);
+  assert.match(view.innerHTML,/id="pe-taxpct"/);
+});
+
 test("proposal customer suggestions reject stale lookups and select the clicked customer", async () => {
   const {context}=loadApp(), requests=[], picked=[], buttons=[];
   const name={value:""},phone={value:""},results={isConnected:true,textContent:"",replaceChildren(){buttons.length=0;},append(button){buttons.push(button);}};
