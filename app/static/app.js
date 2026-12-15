@@ -1856,7 +1856,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     ${o.fsn_reference ? fsnReferencePanel(o) : ""}
     <div class="cols">
       <section><h3>Sender</h3>${orderText(o.contact_display?.sender ?? o.sender_text, "sender_text", "Sender details unavailable")}</section>
-      ${o.pickup_schedule ? "" : `<section><h3>Recipient</h3>${orderText(o.contact_display?.recipient ?? o.recipient_text, "recipient_text", "Recipient details unavailable")}
+      ${`<section><h3>Recipient${o.pickup_schedule ? " (optional)" : ""}</h3>${orderText(o.contact_display?.recipient ?? o.recipient_text, "recipient_text", o.pickup_schedule ? "No recipient recorded" : "Recipient details unavailable")}
         ${o.shipping_information ? `<p class="sub">${esc(o.shipping_information)}</p>` : ""}</section>`}
       <section><h3>${o.pickup_schedule ? "In-Store Pickup" : "Fulfillment"}</h3>
         <div class="big">${esc(schedule)}</div>
@@ -2530,11 +2530,11 @@ async function renderNewOrder() {
         ${intakeAddressInputs("f-sender-address", "Sender")}
       </details>
     </section>
-    <section class="panel" id="counter-recipient"><h2>Recipient</h2>
+    <section class="panel" id="counter-recipient"><h2 id="recipient-section-title">Recipient</h2>
       <label>Previous recipients <select id="previous-recipient" disabled aria-describedby="previous-recipient-status"><option value="">Select a customer first</option></select></label>
       <p id="previous-recipient-status" class="muted" role="status">Choose the sender's customer account to see previous recipients.</p>
-      <div class="intake-fields"><label>Recipient name (required) <input id="f-recipient" autocomplete="off" required></label>
-        <label>Recipient phone (required) <input id="f-recipient-phone" type="tel" autocomplete="off" required></label>
+      <div class="intake-fields"><label><span id="recipient-name-label">Recipient name (required)</span> <input id="f-recipient" autocomplete="off" required></label>
+        <label><span id="recipient-phone-label">Recipient phone (required)</span> <input id="f-recipient-phone" type="tel" autocomplete="off" required></label>
         <label>Recipient email <input id="f-recipient-email" type="email"></label></div>
       <div class="bar"><label>Find recipient customer <input id="recipient-search" type="search" placeholder="Name, email or phone" autocomplete="off"></label></div>
       <div id="recipient-results" class="intake-results" aria-live="polite"></div>
@@ -2697,9 +2697,13 @@ async function renderNewOrder() {
     const taken = mode === "Taken";
     const pickup = mode === "Pickup";
     const wire = mode === "Wire Out";
-    $("#counter-recipient").hidden = taken || pickup;
+    $("#counter-recipient").hidden = taken;
+    $("#recipient-section-title").textContent = pickup ? "Recipient (optional)" : "Recipient";
+    $("#recipient-name-label").textContent = pickup ? "Recipient name (optional)" : "Recipient name (required)";
+    $("#recipient-phone-label").textContent = pickup ? "Recipient phone (optional)" : "Recipient phone (required)";
+    $("#new-order-directions").hidden = wire || pickup;
+    $("#delivery-route").hidden = pickup;
     for (const id of ["#f-recipient", "#f-recipient-phone", "#f-address-street"]) $(id).required = !taken && !pickup;
-    $("#new-order-directions").hidden = wire;
     $("#intake-date").hidden = false;
     $("#intake-instructions").hidden = taken;
     $("#intake-date-label").textContent = pickup ? "Pickup date" : "Fulfillment date";
@@ -3784,11 +3788,11 @@ async function saveOrder(printReceipt, sandbox = false) {
   const mode = $("#f-fulfillment").value;
   const taken = mode === "Taken";
   const pickup = mode === "Pickup";
-  const needsRecipient = !taken && !pickup;
+  const needsRecipient = !taken;
   const employee = $("#intake-employee");
   const recipient = needsRecipient ? $("#f-recipient").value.trim() : "";
   const wireDraft = mode === "Wire Out" && wireOutIntake?.hasProvider() ? wireOutIntake.value() : null;
-  const address = mode === "Delivery" || mode === "Wire Out"
+  const address = needsRecipient
     ? formattedIntakeAddress(wireDraft?.address || intakeAddressValues("f-address")) : "";
   const sender = intakeSenderContact();
   const {company: senderCompany, ...senderAddress} = senderAddressValues();
