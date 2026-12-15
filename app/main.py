@@ -2290,12 +2290,16 @@ async def cardpointe_sandbox_context(request: Request,scope: str=''):
                 and config["registers"].get(str(staff.CURRENT.get().register)))
         except (ValueError,OSError):
             pass
-    scoped_enabled=cardpointe_pos_sandbox_enabled() if scope else cardpointe_sandbox_ledger_enabled()
-    return JSONResponse({"site": site, "submit_enabled": scoped_enabled if scope else os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") == "1" or cardpointe_sandbox_ledger_enabled(),
-                         "ledger_enabled":scoped_enabled,"allow_external":bool(scope),
+    ledger_enabled=cardpointe_sandbox_ledger_enabled()
+    scoped_enabled=cardpointe_pos_sandbox_enabled() if scope else ledger_enabled
+    # Explicit administrator diagnostics remain separate from native POS sales.
+    # When Sandbox is active, its per-store POS option still controls new sales.
+    diagnostic_enabled=not ledger_enabled and os.environ.get('POS_CARDPOINTE_UAT_SUBMIT')=='1'
+    return JSONResponse({"site": site, "submit_enabled": scoped_enabled or diagnostic_enabled if scope else os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") == "1" or ledger_enabled,
+                         "ledger_enabled":scoped_enabled,"allow_external":bool(scope and ledger_enabled),
                          'pos_checkout_enabled':cardpointe_pos_sandbox_enabled(),
                          "account_enabled":cardpointe_sandbox_account_enabled(),
-                         "terminal_enabled":terminal_enabled and not cardpointe_sandbox_ledger_enabled() and not scope,"attempts": rows}, headers={"Cache-Control": "no-store"})
+                         "terminal_enabled":terminal_enabled and not ledger_enabled,"attempts": rows}, headers={"Cache-Control": "no-store"})
 
 
 def sandbox_inspect(attempt_id, actor, *, administrator=False):

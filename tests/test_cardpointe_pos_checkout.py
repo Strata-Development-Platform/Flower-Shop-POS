@@ -30,7 +30,7 @@ class PosCheckoutFixture(unittest.TestCase):
         for name in (
             "POS_CARDPOINTE_PRODUCTION_ALLOWED", "POS_CARDPOINTE_QUALIFIED_MERCHANT",
             "POS_CARDPOINTE_QUALIFIED_SITE", "POS_CARDPOINTE_UAT_SUBMIT",
-            "POS_CARDPOINTE_UAT_TERMINAL",
+            "POS_CARDPOINTE_UAT_PREVIEW", "POS_CARDPOINTE_UAT_TERMINAL",
         ):
             os.environ.pop(name, None)
         fixture = test_locations.LocationTest("runTest")
@@ -705,6 +705,59 @@ class PosCheckoutRecoveryTests(PosCheckoutFixture):
 
 
 class PosCheckoutSandboxTests(PosCheckoutFixture):
+    def test_explicit_admin_diagnostics_remain_nonledger_and_do_not_bypass_pos_checkbox(self):
+        self.assertEqual(self.main.cardpointe_environment(), "production")
+        self.assertFalse(self.state()["enabled"])
+        os.environ["POS_CARDPOINTE_UAT_PREVIEW"] = "1"
+        self.assertFalse(self.context(environment="uat")["submit_enabled"])
+        os.environ["POS_CARDPOINTE_UAT_SUBMIT"] = "1"
+        for scope in ("order", "register"):
+            context = self.context(scope, environment="uat")
+            self.assertTrue(context["submit_enabled"])
+            self.assertFalse(context["ledger_enabled"])
+            self.assertFalse(context["allow_external"])
+            self.assertFalse(context["pos_checkout_enabled"])
+            self.assertFalse(context["terminal_enabled"])
+
+        seller, _, _ = self.fixture.add_staff("diagnostic-cashier", [(1, "sales")])
+        self.post("/api/staff/register", {"register_id": 1}, client=seller)
+        for scope in ("order", "register"):
+            denied = seller.get("/api/settings/cardpointe/sandbox?scope=" + scope)
+            self.assertEqual(denied.status_code, 403, denied.text)
+        denied = self.submit(self.order(client=seller), environment="uat", client=seller)
+        self.assertEqual(denied.status_code, 403, denied.text)
+        gateway = self.gateways["uat"]
+        gateway.authorize.assert_not_called()
+
+        def native_counts():
+            with closing(self.main.get_db()) as db:
+                return tuple(db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                             for table in ("orders", "payments", "checkout_requests", "inventory_reservations"))
+        before = native_counts()
+        body = self.order()
+        diagnostic = self.submit(body, environment="uat")
+        self.assertEqual(diagnostic.status_code, 200, diagnostic.text)
+        self.assertEqual(diagnostic.json()["status"], "approved")
+        self.assertTrue(diagnostic.json()["sandbox"])
+        self.assertFalse(diagnostic.json()["order_saved"])
+        self.assertEqual(diagnostic.json()["amount_cents"], 1070)
+        self.assertEqual(native_counts(), before)
+        self.assertEqual(self.attempt(body)["status"], "approved")
+        self.assertIsNone(self.attempt(body)["ledger_key"])
+
+        # The diagnostic flags never replace the ordinary POS opt-in when the
+        # selected checkout environment is Sandbox and orders would be saved.
+        self.mode("uat")
+        for client in (self.owner, seller):
+            for scope in ("order", "register"):
+                context = self.context(scope, environment="uat", client=client)
+                self.assertFalse(context["submit_enabled"])
+                self.assertFalse(context["ledger_enabled"])
+            blocked = self.submit(self.order(client=client), environment="uat", client=client)
+            self.assertEqual(blocked.status_code, 403, blocked.text)
+        self.assertEqual(native_counts(), before)
+        gateway.authorize.assert_called_once()
+
     def test_sandbox_mode_does_not_force_in_store_cards_and_opt_in_is_optional(self):
         self.mode("uat")
         self.assertFalse(self.context(environment="uat")["ledger_enabled"])
