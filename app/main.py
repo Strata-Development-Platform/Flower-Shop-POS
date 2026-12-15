@@ -1065,7 +1065,7 @@ def order_detail(eid):
         out["contact_display"] = {}
         pickup = order_intake.is_pickup(out)
         out["pickup_schedule"] = order_intake.pickup_schedule(out) if pickup else None
-        for role in (("sender",) if pickup else ("sender", "recipient")):
+        for role in ("sender", "recipient"):
             contact = print_contacts.order_contact(out, role)
             out["contact_display"][role] = "\n".join(contact.postal + contact.channels)
             if role == "sender" and not out[order_ticket.ACK_FIELD]:
@@ -3325,7 +3325,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
                  require_full_payment=False, paper_entry=None, gateway_context=None):
     st = read_settings(con, location=branch_id())
     pickup = order_intake.is_pickup(body)
-    omit_recipient = not order_intake.needs_recipient(body)
+    omit_recipient = not pickup and not order_intake.needs_recipient(body)
     try:
         priced = checkout_price(body, st, con, require_payment_type=require_payment_type)
         order_intake.validate_fulfillment_date(body.get("delivery_date"))
@@ -3454,6 +3454,17 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
                 "shipping_address": contacts["recipient"]["address"],
                 "recipient_text": order_intake.contact_text(contacts["recipient"])}
 
+    if pickup:
+        # Register pickup may have optional contacts (including phone only).
+        # Normalize the recipient even when full contact validation is skipped.
+        try:
+            recipient = order_intake.contact_parts(body, "recipient")
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        body = {**body, "recipient_name": recipient["name"] or None,
+                "shipping_address": recipient["address"] or None,
+                "recipient_text": order_intake.contact_text(recipient) or None,
+                "recipient_lines": None}
     try:
         extra_phones = customer_updates.clean({key: body.get('sender_' + key) for key in ('phone_home', 'phone_cell')})
     except ValueError as exc:
