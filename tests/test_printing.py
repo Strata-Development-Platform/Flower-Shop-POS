@@ -122,6 +122,20 @@ class PrintingTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             order_ticket.validate_settings({"ticket_offset_x_mm": "8"})
 
+    def test_lower_ticket_header_matches_requested_fulfillment_format(self):
+        order = {**self.order, "order_type": "Phone / Delivery", "delivery_date": "2026-12-18",
+                 "shipping_name": "Jack Gallant", "increment_id": "1000052540"}
+        html = order_ticket.render(order, self.settings)
+        self.assertIn('Delivery - Friday, Dec. 18, 2026 - Jack Gallant</span> <span class="ticket-reference">#1000052540</span>', html)
+        order.update(order_type="Phone / Pickup", channel_suffix="PU", pickup_time="15:30")
+        self.assertIn("Pickup - Friday, Dec. 18, 2026 · 3:30 PM - Jack Gallant",
+                      order_ticket.shop_copy_heading(order))
+        order.update(shipping_name=None, sender_text="Pickup Buyer\n12 Buyer Lane\n8035550100")
+        self.assertIn("3:30 PM - Pickup Buyer", order_ticket.shop_copy_heading(order))
+        order.update(order_type="Phone / Delivery", channel_suffix="", delivery_date=None, delivery_date_disp=None,
+                     shipping_name="<Recipient>")
+        self.assertIn("Delivery - Date not recorded - &lt;Recipient&gt;", order_ticket.render(order, self.settings))
+
     def test_ticket_has_larger_defaults_and_formats_top_card_addresses(self):
         settings = {**self.settings, "shop_addr1": "12 Shop Lane, Example, SC, 29115",
                     "shop_phone": "Phone: 803-555-0100", "shop_website": "shop.example.test",
