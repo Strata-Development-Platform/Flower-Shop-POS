@@ -2461,7 +2461,7 @@ function designerOptions({designers}, selected, emptyLabel) {
 }
 
 function intakeAddressInputs(prefix, party) {
-  const field = (key, label, size, wide = false) => `<label${wide ? ' class="intake-wide"' : ""}>${label}${key === "street" ? " (required)" : ""}
+  const field = (key, label, size, wide = false) => `<label${wide ? ' class="intake-wide"' : ""}>${key === "street" ? `<span id="${prefix}-street-label">${label} (required)</span>` : label}
     <input id="${prefix}-${key}" maxlength="${size}" autocomplete="off"${key === "street" ? " required" : ""}></label>`;
   return `<div class="intake-fields" role="group" aria-label="${party} address">
     ${field("company", party === "Recipient" ? "Company or venue" : "Company", 120, true)}
@@ -2701,6 +2701,7 @@ async function renderNewOrder() {
     $("#recipient-section-title").textContent = pickup ? "Recipient (optional)" : "Recipient";
     $("#recipient-name-label").textContent = pickup ? "Recipient name (optional)" : "Recipient name (required)";
     $("#recipient-phone-label").textContent = pickup ? "Recipient phone (optional)" : "Recipient phone (required)";
+    $("#f-address-street-label").textContent = pickup ? "Street address (optional)" : "Street address (required)";
     $("#new-order-directions").hidden = wire || pickup;
     $("#delivery-route").hidden = pickup;
     for (const id of ["#f-recipient", "#f-recipient-phone", "#f-address-street"]) $(id).required = !taken && !pickup;
