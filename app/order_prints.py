@@ -119,7 +119,9 @@ def render(order, settings, view, *, show_sender=False, paid_on=None, confirmed_
                    ("Delivery / pickup", order_ticket.date_text(order.get("delivery_date")) or order.get("delivery_date_disp")))
     metadata = details((("Order date", order_date), fulfillment,
                         ("Order type", order.get("order_type")), ("Status", order.get("detail_status"))))
-    recipient = "" if pickup else contact_block("Recipient", print_contacts.order_contact(order, "recipient"), include_channels=True)
+    recipient_contact = print_contacts.order_contact(order, "recipient")
+    recipient = (contact_block("Recipient", recipient_contact, include_channels=True)
+                 if not pickup or recipient_contact.postal or recipient_contact.channels else "")
     if invoice and not cancelled:
         primary = contact_block("Bill to", print_contacts.bill_to(order))
         secondary = recipient
