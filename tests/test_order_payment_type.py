@@ -29,6 +29,57 @@ class OrderPaymentTypeTest(unittest.TestCase):
     def detail(self, eid):
         return self.pos.get(self.owner, f"/api/order/{eid}")
 
+    def test_checkout_discount_amount_and_percent_reduce_merchandise_before_tax(self):
+        self.pos.post(self.owner, "/api/settings", {"tax_rate": "7", "tax_delivery": "1"})
+        base = {"payment_method": "cash", "items": [
+            {"name": "Arrangement", "price": "30"}, {"name": "Vase", "price": "20"}],
+            "delivery_charge": "5"}
+        for spec in ({"mode": "amount", "value": "10"}, {"mode": "percent", "value": "20"}):
+            body = {**base, "sale_discount": spec}
+            quote = self.pos.post(self.owner, "/api/orders/quote", body)
+            self.assertEqual((quote["discount"], quote["tax"], quote["grand_total"]), (10, 3.15, 48.15))
+            result = self.pos.post(self.owner, "/api/orders", {**body, "expected_total": quote["grand_total"]})
+            eid = result["entity_id"]
+            with closing(self.main.get_db()) as db:
+                lines = db.execute("SELECT discount,tax FROM order_items WHERE entity_id=? ORDER BY line_no", (eid,)).fetchall()
+                self.assertEqual([tuple(row) for row in lines], [(6, 1.68), (4, 1.12)])
+        for spec in ({"mode": "percent", "value": "101"}, {"mode": "amount", "value": "51"},
+                     {"mode": "percent", "value": "-1"}):
+            self.pos.post(self.owner, "/api/orders/quote", {**base, "sale_discount": spec}, 400)
+        cashier, _, _ = self.pos.add_staff("discount-cashier", [(1, "sales")])
+        self.pos.post(cashier, "/api/orders", {**base, "sale_discount": {"mode": "percent", "value": "5"}}, 403)
+
+    def test_customer_tax_exemption_requires_id_and_preserves_saved_order_tax(self):
+        eid = self.create(new_customer={"name": "Exemption fixture"})
+        cid = self.detail(eid)["customer_id"]
+        url = f"/api/customer/{cid}/profile"
+        profile = self.pos.get(self.owner, url)
+        self.assertFalse(profile["tax_exempt"])
+        self.pos.post(self.owner, url, {"expected_revision": profile["record_revision"],
+            "fields": {"tax_exempt": True, "tax_exempt_id": " "}}, 400)
+        saved = self.pos.post(self.owner, url, {"expected_revision": profile["record_revision"],
+            "fields": {"tax_exempt": True, "tax_exempt_id": "EX-00017"}})["profile"]
+        self.assertTrue(saved["tax_exempt"])
+        self.assertEqual(saved["tax_exempt_id"], "EX-00017")
+        body = {"items": [{"name": "Flowers", "price": "10"}], "payment_method": "cash",
+                "delivery_charge": "0", "customer_id": cid}
+        quote = self.pos.post(self.owner, "/api/orders/quote", body)
+        self.assertTrue(quote["tax_exempt"])
+        self.assertEqual((quote["tax"], quote["grand_total"]), (0, 10))
+        new_eid = self.pos.post(self.owner, "/api/orders", {**body, "expected_total": 10})["entity_id"]
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(tuple(db.execute("SELECT tax,tax_exempt_id FROM orders WHERE entity_id=?", (new_eid,)).fetchone()), (0, "EX-00017"))
+            self.assertEqual(db.execute("SELECT tax FROM orders WHERE entity_id=?", (eid,)).fetchone()[0], 0.7)
+        self.pos.post(self.owner, url, {"expected_revision": saved["record_revision"],
+            "fields": {"tax_exempt_id": ""}}, 400)
+        self.pos.post(self.owner, url, {"expected_revision": saved["record_revision"],
+            "fields": {"tax_exempt": False}})
+        taxable = self.pos.post(self.owner, "/api/orders/quote", {**body, "tax_exempt": True, "tax_exempt_id": "FORGED"})
+        self.assertFalse(taxable["tax_exempt"])
+        self.assertEqual(taxable["tax"], 0.7)
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(tuple(db.execute("SELECT tax,tax_exempt_id FROM orders WHERE entity_id=?", (new_eid,)).fetchone()), (0, "EX-00017"))
+
     def test_checkout_rejects_missing_placeholder_unknown_and_conflicting_types(self):
         body = {"items": [{"name": "Arrangement", "price": "10"}], "delivery_charge": 0}
         with closing(self.main.get_db()) as db:

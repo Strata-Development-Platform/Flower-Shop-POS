@@ -169,7 +169,7 @@ ORDER_COLS = [
     "report_tax_rate", "tax_reported", "tips", "gift_card", "product_markup",
     "nontaxable_delivery", "product_total_reported", "grand_total_reported",
     "source", "selling_location_id", "fulfillment_location_id", "register_id", "house_account_due_date",
-    "estimated_round_trip_miles", "pickup_time", "sender_phone_home", "sender_phone_cell",
+    "estimated_round_trip_miles", "pickup_time", "sender_phone_home", "sender_phone_cell", "tax_exempt_id",
 ]
 INSERT_ORDER_SQL = (
     "INSERT INTO orders (%s) VALUES (%s)"
@@ -1813,7 +1813,7 @@ async def print_view(eid: int, view: str, request: Request):
             for key in ("subtotal", "tax", "grand_total", "delivery_charge", "total_paid", "pos_discount",
                         "wire_out_fee", "cc_fee", "tips", "payment_method", "payment_method_print",
                         "billing_addr_raw", "billing_name", "billing_company", "customer_name", "customer_email",
-                        "sender_lines", "sender_text", "sender_email"):
+                        "sender_lines", "sender_text", "sender_email", "tax_exempt_id"):
                 data.pop(key, None)
             if data.get("sympathy_acknowledgment_automatic"):
                 data.pop(order_ticket.ACK_FIELD, None)
@@ -1982,6 +1982,20 @@ async def index(request: Request):
 # =====================================================================
 # Phase 3 — write model (audit-logged, additive; archived rows preserved)
 # =====================================================================
+def customer_tax_exempt_id(con, customer_id):
+    # Only the selected registered buyer's canonical saved account controls tax.
+    # Guest storefront orders and client-supplied exemption flags never qualify.
+    if type(customer_id) is str and customer_id.isdecimal():
+        customer_id = int(customer_id)
+    if type(customer_id) is not int or customer_id <= 0:
+        return None
+    cid = customer_accounts.links(con).get(customer_id, customer_id)
+    row = con.execute("SELECT tax_exempt,tax_exempt_id FROM customers WHERE customer_id=?", (cid,)).fetchone()
+    if row and row["tax_exempt"] and isinstance(row["tax_exempt_id"], str) and row["tax_exempt_id"].strip():
+        return row["tax_exempt_id"].strip()
+    return None
+
+
 def checkout_price(body, settings, con, *, require_payment_type=False):
     if not isinstance(body, dict) or not isinstance(body.get("items"), list):
         raise ValueError("Order items must be a list.")
@@ -2002,6 +2016,9 @@ def checkout_price(body, settings, con, *, require_payment_type=False):
         payment = {**payment, "method": method}
     p = order_pricing
     tax_rate = p.rate(settings.get("tax_rate", CHECKOUT_SETTINGS["tax_rate"][0]), "Shop sales tax rate")
+    exemption_id = customer_tax_exempt_id(con, body.get("customer_id"))
+    if exemption_id:
+        tax_rate = p.ZERO
     fee_rate = p.configured_credit_fee_rate(settings)
     wire_default = None
     if "Wire Out" in str(body.get("channel_suffix") or ""):
@@ -2016,6 +2033,7 @@ def checkout_price(body, settings, con, *, require_payment_type=False):
             order_discount=p.amount(body.get("discount_total"), "Order discount"),
             payment=payment, credit_fee_rate=fee_rate,
             tax_credit_card_fee=p.configured_credit_fee_tax(settings), allow_overpayment=True,
+            sale_discount=body.get("sale_discount"), tax_exempt_id=exemption_id,
         )
         if charge and priced.total <= p.ZERO:
             raise ValueError("A house-account charge requires a positive order total.")
@@ -2044,6 +2062,7 @@ async def quote_order(request: Request):
         "delivery_tax": float(priced.delivery_tax),
         "tax": float(priced.tax),
         "tax_rate": float(priced.tax_rate),
+        "tax_exempt": bool(priced.tax_exempt_id),
         "credit_card_fee": float(priced.credit_fee),
         "credit_card_fee_rate": float(priced.credit_fee_rate),
         "before_credit_fee": float(priced.before_credit_fee),
@@ -3036,6 +3055,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
     try:
         discounts = [order_pricing.amount(body.get("discount_total"), "Order discount")] + [
             order_pricing.amount(item.get("discount"), "Item discount") for item in items if isinstance(item, dict)]
+        if "sale_discount" in body:
+            discounts.append(order_pricing.sale_discount_value(body["sale_discount"]))
     except (ValueError, DecimalException) as exc:
         return JSONResponse({"error": str(exc)}, 400)
     if any(discounts) and not user.allows("approvals"):
@@ -3476,6 +3497,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         "subtotal": float(priced.subtotal), "delivery_charge": float(priced.delivery),
         "pos_discount": -float(priced.discount) if priced.discount else None,
         "cc_fee": float(priced.credit_fee) or None, "tax": float(priced.tax), "report_tax_rate": str(priced.tax_rate),
+        "tax_exempt_id": priced.tax_exempt_id,
         "grand_total": grand, "base_grand_total": grand,
         "total_paid": total_paid,
         "source": "clone", "selling_location_id": branch_id(), "fulfillment_location_id": branch_id(),

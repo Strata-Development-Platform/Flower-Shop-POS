@@ -334,8 +334,8 @@ def restore_rows(db, archive, entry, details, staff_ids):
     additions = {
         'catalog': {'recipe'},
         'order_items': {'recipe'},
-        'customers': {'phone_home', 'phone_cell', 'attention', 'billing_custom'},
-        'orders': {'sender_phone_home', 'sender_phone_cell'},
+        'customers': {'phone_home', 'phone_cell', 'attention', 'billing_custom', 'tax_exempt', 'tax_exempt_id'},
+        'orders': {'sender_phone_home', 'sender_phone_cell', 'tax_exempt_id'},
         'payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
         'proposal_payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
         'wire_out_orders': {'house_send_approval', 'recovery_hold', 'cancellation_verification'},
