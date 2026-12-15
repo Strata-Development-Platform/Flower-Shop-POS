@@ -380,7 +380,13 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 .event-hero p { margin:0; }
 .event-layout { display:grid; grid-template-columns:minmax(0,1.8fr) minmax(250px,1fr); gap:.85rem; align-items:start; }
 .event-totals .totals { width:100%; margin:0; }
+.event-totals .totals td:first-child,.proposal-pricing { overflow-wrap:anywhere; }
 .event-totals .heading-actions { margin-top:.6rem; }
+.proposal-pricing .totals tr:first-child td { background:var(--soft); }
+.proposal-charge { display:grid; align-items:end; gap:.55rem; grid-template-columns:minmax(0,1fr) 8rem auto; margin:.75rem 0; }
+.proposal-charge .proposal-field { margin:0; }
+.proposal-charge button { min-height:42px; }
+@media(max-width:520px) { .proposal-charge { grid-template-columns:minmax(0,1fr) auto; } .proposal-charge label:first-child { grid-column:1/-1; } }
 .proposal-deposit-fields { min-width:0; margin:.65rem 0; border:1px solid var(--line); border-radius:8px; }
 .proposal-deposit-fields legend { color:var(--fg); font-weight:650; padding:0 .4rem; }
 
