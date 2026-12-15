@@ -481,6 +481,7 @@
         field(info, "Recipient phone", receipt.recipient_phone);
         field(info, "Delivery address", receipt.address);
       } else field(info, "Pickup address", receipt.shop_address);
+      field(info, "Occasion", receipt.occasion);
       field(info, "Card message", receipt.message);
       field(info, "Instructions", receipt.instructions);
       add(article, "h3", "Order items");

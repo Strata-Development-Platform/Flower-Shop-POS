@@ -11,9 +11,9 @@ from urllib.parse import quote, urlsplit
 from jinja2 import Environment
 
 if __package__:
-    from . import storefront_themes, storefront_rich
+    from . import storefront_themes, storefront_rich, order_occasions
 else:
-    import storefront_themes, storefront_rich
+    import storefront_themes, storefront_rich, order_occasions
 
 STYLE = Path(__file__).resolve().parent / "static" / "storefront.css"
 FAVICON = "/assets/flower-shop-pos-64.png"
@@ -542,6 +542,7 @@ def checkout_addons(data, path):
 def checkout_view(data, path):
     number = data["shop"].get("phone") or next((row["phone"] for row in data["locations"] if row.get("phone")), "")
     contact = phone(number) or link(path, "/contact/", "Contact the shop")
+    occasion_options = "".join(f'<option value="{esc(name)}">{esc(name)}</option>' for name in order_occasions.OCCASION_CHOICES)
     photos = {row["slug"]: {"photo": row["photo"], "photo_alt": row.get("photo_alt") or row["title"]}
               for row in data["products"] if ASSET.fullmatch(row.get("photo", ""))}
     return f"""<script type="application/json" data-checkout-product-images>{json_script(photos)}</script>
@@ -583,6 +584,7 @@ def checkout_view(data, path):
 <label>Recipient phone <input name="recipient_phone" type="tel" maxlength="40"></label>
 {checkout_address("recipient", "Recipient address", "shipping")}
 </div>
+<label>Occasion (optional) <select name="occasion"><option value="">Choose occasion</option>{occasion_options}</select></label>
 <label>Card message (optional) <textarea name="message" maxlength="500"></textarea></label>
 <label>Instructions (optional) <textarea name="instructions" maxlength="500"></textarea></label>
 </fieldset>

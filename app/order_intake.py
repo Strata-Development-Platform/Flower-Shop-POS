@@ -10,6 +10,12 @@ else:
     import staff
 
 
+if __package__:
+    from .order_occasions import EVENT_NAMES, OCCASION_CHOICES
+else:
+    from order_occasions import EVENT_NAMES, OCCASION_CHOICES
+
+
 # Floranext can supply the shipping method without an order type. Keep the
 # original channel and never infer a local delivery from an address or fee.
 LEGACY_HAND_DELIVERY_SQL = """(

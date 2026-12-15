@@ -72,7 +72,7 @@ def inbox(pos, alerts):
             body = {} if alerts else json.loads(r["checkout"])
             details = {k:body.get(k) for k in ("sender_name","sender_phone","sender_email","recipient_name",
                        "recipient_phone","shipping_address","delivery_date","pickup_time","order_type",
-                       "delivery_instructions","card_message","items","delivery_charge","wire_out_fee")}
+                       "delivery_instructions","card_message","occasion","items","delivery_charge","wire_out_fee")}
             if not alerts and body.get("storefront_delivery_policy", {}).get("wire_out"):
                 details["storefront_wire_out"] = True
             if not alerts:

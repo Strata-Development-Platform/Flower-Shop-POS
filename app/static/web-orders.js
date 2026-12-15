@@ -149,7 +149,7 @@ function openWebOrderReview(order,data,card){
     lines.filter(Boolean).forEach(value=>webOrderText(section,"p",value,"web-review-text"));parties.append(section);
   };
   group("Order and delivery",[details.order_type||details.fulfillment,details.delivery_date||details.date,
-    details.pickup_time||details.time,order.created?"Received "+order.created:""]);
+    details.pickup_time||details.time,details.occasion?"Occasion: "+details.occasion:"",order.created?"Received "+order.created:""]);
   group("Sender",[details.sender_name||details.name,details.sender_phone||details.phone,details.sender_email||details.email]);
   group("Recipient",[details.recipient_name||details.recipient,details.recipient_phone,details.shipping_address||details.address]);
   dialog.append(parties);
