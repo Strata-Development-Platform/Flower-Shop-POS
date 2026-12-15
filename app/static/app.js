@@ -2606,6 +2606,10 @@ async function renderNewOrder() {
       <div class="intake-fields">
         <label id="intake-delivery-charge"><span id="delivery-charge-label">Delivery charge</span>
           <input id="f-delivery" type="number" min="0" step="0.01"></label>
+        <div class="intake-wide"><label for="f-order-discount">Discount</label>
+          <div class="bar"><input id="f-order-discount" type="number" min="0" step="0.01" placeholder="0.00" aria-label="Order discount">
+          <select id="f-order-discount-mode" aria-label="Discount type"><option value="amount">Dollar ($)</option><option value="percent">Percentage (%)</option></select></div>
+          <small class="sub">Applied to merchandise after item discounts, before tax.</small></div>
         <label id="intake-wire-charge" hidden>Wire service fee
           <input id="f-wireoutfee" type="number" min="0" step="0.01"></label>
       </div>
@@ -2785,7 +2789,11 @@ async function renderNewOrder() {
     fillIntakeAddress("f-address", fields);
     $("#f-address-postal").dispatchEvent(new Event("input", {bubbles: true}));
   };
-  ["#f-delivery", "#f-wireoutfee", "#f-tip", "#p-amount"].forEach(id => $(id).addEventListener("input", taxPreview));
+  ["#f-delivery", "#f-wireoutfee", "#f-tip", "#p-amount", "#f-order-discount"].forEach(id => $(id).addEventListener("input", taxPreview));
+  $("#f-order-discount-mode").addEventListener("change", () => {
+    $("#f-order-discount").max = $("#f-order-discount-mode").value === "percent" ? "100" : "";
+    taxPreview();
+  });
   bindCheckNumber($("#p-method"), $("#p-check-number"));
   bindCashTender($("#p-method"), $("#p-cash"), () => orderQuote?.payment_total);
   $("#f-add-phone").onchange = event => {
@@ -3100,10 +3108,10 @@ function showSelectedCustomer() {
   loadPreviousCardMessages(cust);
   loadPreviousRecipients(cust);
   loadCommonItems(cust);
-  if (chargingHouseAccount()) taxPreview();
+  taxPreview();
   if (!cust) return;
   senderMatchController()?.reset();
-  selected.append(document.createTextNode(`Selected buyer ${cust.name} `));
+  selected.append(document.createTextNode(`Selected buyer ${cust.name}${cust.tax_exempt ? " · Tax exempt" : ""} `));
   const clear = document.createElement("button");
   clear.type = "button";
   clear.className = "mini";
@@ -3601,6 +3609,8 @@ function orderPriceInputs() {
   const method = $("#p-method").value === "credit_card_offline" ? "credit_card" : $("#p-method").value;
   return {
     items: formItems,
+    ...(cust?.customer_id ? {customer_id:cust.customer_id} : {}),
+    ...($("#f-order-discount")?.value ? {sale_discount:{mode:$("#f-order-discount-mode").value,value:$("#f-order-discount").value}} : {}),
     channel_suffix: $("#f-suffix").value,
     delivery_charge: $("#f-delivery").value,
     delivery_fee_override: deliveryFeeOverride && isLocalDelivery(),
@@ -3714,9 +3724,10 @@ function taxPreview() {
         ["Delivery", Number(inputs.delivery_charge)], ["Wire service fee", Number(inputs.wire_out_fee)],
         ["Tip", Number(inputs.tips)], ["Tax", q.tax], ["Credit-card fee", q.credit_card_fee]];
       $("#counter-amounts").innerHTML = breakdown.filter(([label, amount]) => label === "Subtotal" || label === "Tax" || amount)
-        .map(([label, amount]) => `<div><dt>${label === "Tax" ? `Tax (${esc(q.tax_rate)}%)` : label}</dt><dd>${money(amount)}</dd></div>`).join("");
+        .map(([label, amount]) => `<div><dt>${label === "Tax" ? (q.tax_exempt ? "Tax (exempt)" : `Tax (${esc(q.tax_rate)}%)`) : label}</dt><dd>${money(amount)}</dd></div>`).join("");
       const parts = [];
       if (q.store_credit_cents) parts.push(`Overpayment ${money(q.store_credit_cents / 100)} — confirmation required to keep as store credit`);
+      if (q.tax_exempt) parts.push("Tax-exempt customer account");
       if (q.delivery_tax) parts.push(`Delivery tax ${money(q.delivery_tax)} included`);
       if (q.credit_card_fee) parts.push(`Credit-card fee (${q.credit_card_fee_rate}%) ${money(q.credit_card_fee)}`);
       if (inputs.charge_to_house_account) {
@@ -4366,6 +4377,11 @@ function customerProfileEditorMarkup(profile) {
   return `<form><h2 id="customer-profile-editor-title">Edit customer profile</h2>
     <p>Changes apply to future orders and account documents. Existing tickets keep their original details.</p>
     <div class="customer-profile-fields">${CUSTOMER_PROFILE_FIELDS.slice(0, extra).map(field).join("")}</div>
+    <fieldset><legend>Tax exemption</legend>
+      <label><input type="checkbox" name="tax_exempt" ${profile.tax_exempt ? "checked" : ""}> Tax Exempt Status</label>
+      <label>Tax Exempt ID <input type="text" name="tax_exempt_id" maxlength="254" value="${esc(profile.tax_exempt_id || "")}" ${profile.tax_exempt ? "required" : "disabled"}></label>
+      <small>Applies to future orders placed for this customer account.</small>
+    </fieldset>
     <details><summary>Additional customer information</summary>
       <p class="sub">Imported confirmation and lock values are for reference and do not control POS access.</p>
       <div class="customer-profile-fields">${CUSTOMER_PROFILE_FIELDS.slice(extra).map(field).join("")}</div>
@@ -4392,6 +4408,15 @@ async function openCustomerProfileEditor(id, onSaved, opener) {
   dialog.innerHTML = customerProfileEditorMarkup(profile);
   document.body.append(dialog);
   const form = dialog.querySelector("form"), error = dialog.querySelector("[data-profile-error]");
+  const taxToggle = form.elements.tax_exempt, exemptionId = form.elements.tax_exempt_id;
+  if (taxToggle && exemptionId) {
+    const updateTax = () => {
+      exemptionId.required = taxToggle.checked;
+      exemptionId.disabled = !taxToggle.checked;
+    };
+    taxToggle.onchange = updateTax;
+    updateTax();
+  }
   let saving = false;
   const close = () => {dialog.close();dialog.remove();opener?.focus();};
   dialog.addEventListener("cancel", event => {event.preventDefault();if (!saving) close();});
@@ -4401,6 +4426,12 @@ async function openCustomerProfileEditor(id, onSaved, opener) {
     if (saving || !form.reportValidity()) return;
     const fields = Object.fromEntries(CUSTOMER_PROFILE_FIELDS.map(([key]) => [key, form.elements[key].value.trim()])
       .filter(([key, value]) => value !== (profile[key] || "")));
+    if (taxToggle && exemptionId) {
+      const enabled = taxToggle.checked, id = enabled ? exemptionId.value.trim() : "";
+      if (enabled && !id) {error.textContent = "Tax Exempt ID is required.";exemptionId.focus();return;}
+      if (enabled !== Boolean(profile.tax_exempt)) fields.tax_exempt = enabled;
+      if (id !== (profile.tax_exempt_id || "")) fields.tax_exempt_id = id;
+    }
     if (!Object.keys(fields).length) {close();return;}
     saving = true;error.textContent = "";
     const controls = [...form.querySelectorAll("input,textarea,button")];
@@ -4413,6 +4444,7 @@ async function openCustomerProfileEditor(id, onSaved, opener) {
     } finally {
       saving = false;
       controls.forEach(control => control.disabled = false);
+      if (exemptionId && taxToggle) exemptionId.disabled = !taxToggle.checked;
     }
     if (saved) {
       close();toast("Customer profile saved");
