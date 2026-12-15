@@ -272,7 +272,17 @@ class WebOrderDetailsTests(StorefrontActivationFixture):
         from unittest.mock import patch
         from app import storefront_visitors
 
-        quote = self.quote()
+        from app import order_intake, storefront_orders
+
+        page = self.guest.get("/checkout/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('name="occasion"', page.text)
+        for name in order_intake.OCCASION_CHOICES:
+            self.assertIn(name.replace("'", "&#x27;"), page.text)
+        with self.assertRaisesRegex(ValueError, "Choose an occasion"):
+            storefront_orders.contacts({**self.checkout_payload(), "occasion": "invalid occasion"})
+        self.assertEqual(storefront_orders.contacts(self.checkout_payload())["occasion"], "")
+        quote = self.quote({**self.checkout_payload(), "occasion": "Birthday"})
         proof = {key: quote[key] for key in ("request_key", "secret")}
         def receipt(path="receipt", body=None, origin=None):
             return self.guest.post("/checkout/payment/" + path,
@@ -295,6 +305,8 @@ class WebOrderDetailsTests(StorefrontActivationFixture):
         self.assertEqual(details["email"], "buyer@example.test")
         self.assertEqual(details["recipient"], "Fixture Recipient")
         self.assertEqual(details["message"], "Enjoy your flowers")
+        self.assertEqual(details["occasion"], "Birthday")
+        self.assertEqual(self.review(quote)["details"]["occasion"], "Birthday")
         self.assertEqual({key: details[key] for key in self.totals}, self.totals)
         self.assertEqual([(item["name"], item["variant"], item["quantity"], item["total_cents"])
                           for item in details["items"]], [
@@ -315,6 +327,7 @@ class WebOrderDetailsTests(StorefrontActivationFixture):
             self.assertEqual(send.call_args.args[1], "buyer@example.test")
             self.assertIn("$110.82", send.call_args.args[3])
             self.assertIn("Garden vase", send.call_args.args[3])
+            self.assertIn("Occasion: Birthday", send.call_args.args[3])
             self.assert_private_recipe_absent(send.call_args.args[3])
             self.assertEqual(receipt("receipt-email").status_code, 429)
             send.assert_called_once()
@@ -324,6 +337,10 @@ class WebOrderDetailsTests(StorefrontActivationFixture):
         self.assertEqual(posted.status_code, 200, posted.text)
         self.assertEqual(posted.json()["status"], "posted")
         self.assertTrue(posted.json()["order_number"])
+        self.assertEqual(posted.json()["occasion"], "Birthday")
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT occasion FROM orders WHERE increment_id=?",
+                                       (posted.json()["order_number"],)).fetchone()[0], "Birthday")
         self.gateway.authorize.assert_called_once()
 
     def test_review_uses_paid_totals_after_shop_pricing_changes(self):
