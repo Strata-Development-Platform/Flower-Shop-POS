@@ -553,6 +553,7 @@ def checkout_view(data, path):
 <div data-checkout-estimate hidden>
 <dl class="checkout-totals" aria-live="polite">
 <div><dt>Delivery fee</dt><dd data-estimate-delivery>—</dd></div>
+<div data-estimate-wire-fee hidden><dt>Wire-Out service fee</dt><dd data-estimate-wire>—</dd></div>
 <div data-estimate-card-fee hidden><dt>Card fee</dt><dd data-estimate-fee>—</dd></div>
 <div><dt>Estimated tax</dt><dd data-estimate-tax>—</dd></div>
 <div><dt>Estimated total</dt><dd data-estimate-total>—</dd></div>
