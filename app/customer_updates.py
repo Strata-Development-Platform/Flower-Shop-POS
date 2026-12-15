@@ -5,7 +5,8 @@ import re
 
 FIELDS = ('name', 'email', 'phone', 'phone_home', 'phone_cell', 'street', 'city', 'state', 'zip', 'country', 'company', 'attention')
 DETAILS = ('grp', 'since', 'confirmed', 'account_lock', 'gender', 'fax', 'dob', 'vat')
-PROFILE_FIELDS = (*FIELDS, *DETAILS, 'billing_raw', 'shipping_raw')
+TAX_FIELDS = ('tax_exempt', 'tax_exempt_id')
+PROFILE_FIELDS = (*FIELDS, *DETAILS, 'billing_raw', 'shipping_raw', *TAX_FIELDS)
 POSTAL = {'street', 'city', 'state', 'zip', 'country'}
 ATTN = re.compile(r'^\s*(?:attn\.?|attention)\s*:\s*(.+?)\s*$', re.I)
 
@@ -52,10 +53,17 @@ def clean(fields, *, profile_edit=False):
         raise ValueError('Enter valid customer contact fields.')
     result = {}
     for key, value in fields.items():
+        if key == 'tax_exempt':
+            if type(value) is not bool:
+                raise ValueError('Choose whether the customer is tax exempt.')
+            result[key] = int(value)
+            continue
         if value is None:
             value = ''
         if not isinstance(value, str) or '\0' in value or len(value) > {'street': 2000, 'billing_raw': 4000, 'shipping_raw': 4000}.get(key, 254):
             raise ValueError('Enter valid customer contact details.')
+        if key == 'tax_exempt_id' and any(not c.isprintable() for c in value):
+            raise ValueError('Enter a tax exemption ID on one line.')
         if key == 'attention':
             if any(c in value for c in '\r\n'):
                 raise ValueError('Enter the attention name on one line.')
@@ -74,7 +82,8 @@ def metadata(con, cid):
     material = {key: record.get(key) for key in (*FIELDS, 'billing_raw', 'billing_custom')}
     return {'record_revision': sha256(json.dumps(material, sort_keys=True).encode()).hexdigest(),
             'attention': mailing_fields(record)['attention'],
-            'phone_home': record.get('phone_home'), 'phone_cell': record.get('phone_cell')}
+            'phone_home': record.get('phone_home'), 'phone_cell': record.get('phone_cell'),
+            'tax_exempt': bool(record.get('tax_exempt') and str(record.get('tax_exempt_id') or '').strip())}
 
 
 def apply(pos, con, cid, update):
@@ -89,6 +98,12 @@ def apply(pos, con, cid, update):
 def write_changes(pos, con, cid, fields):
     old = dict(con.execute('SELECT * FROM customers WHERE customer_id=?', (cid,)).fetchone())
     current = mailing_fields(old)
+    if set(fields) & set(TAX_FIELDS):
+        updated = {**current, **fields}
+        if updated.get('tax_exempt') and not str(updated.get('tax_exempt_id') or '').strip():
+            raise ValueError('A tax exemption ID is required when tax-exempt status is selected.')
+        if not updated.get('tax_exempt'):
+            fields['tax_exempt_id'] = ''
     fields = {key:value for key,value in fields.items() if value != (current.get(key) or '')}
     billing_changed = bool(fields.keys() & (POSTAL | {'attention', 'billing_raw'}))
     if billing_changed:
@@ -159,7 +174,7 @@ def profile(db, cid):
     record = dict(row)
     editable = mailing_fields(record)
     return {**{key: editable.get(key) for key in PROFILE_FIELDS}, 'customer_id': cid,
-            'billing_custom': bool(record.get('billing_custom')), 'account_key': customer_accounts.account_key(cid),
+            'tax_exempt': bool(record.get('tax_exempt')), 'billing_custom': bool(record.get('billing_custom')), 'account_key': customer_accounts.account_key(cid),
             'record_revision': sha256(json.dumps(record, sort_keys=True).encode()).hexdigest()}
 
 
