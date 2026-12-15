@@ -278,6 +278,18 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 #edit-ack,#edit-message,#f-ack { display:block; width:100%; margin:.3rem 0; }
 #view > .bar { margin-bottom:.65rem; }
 .settings-nav { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:.45rem; }
+#ticket-card-settings { margin-top:1rem; padding-top:1rem; border-top:1px solid var(--line); }
+#ticket-card-settings h4 { margin:0; }
+.ticket-card-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,26rem),1fr)); gap:1rem; margin:.75rem 0; }
+.ticket-card-grid fieldset { min-width:0; margin:0; padding:.85rem; border:1px solid var(--line); border-radius:10px; }
+.ticket-card-grid legend { padding:0 .35rem; font-weight:650; }
+.ticket-card-preview { display:grid; align-content:center; min-height:8.5rem; padding:1rem; text-align:center;
+  line-height:1.22; overflow-wrap:anywhere; color:#141414; background:#fff; border:1px solid var(--line); border-radius:5px; }
+.ticket-card-controls { display:flex; flex-wrap:wrap; align-items:end; gap:.65rem; margin-top:.75rem; }
+.ticket-card-controls label { display:grid; gap:.2rem; min-width:0; }
+.ticket-card-controls label:first-child { flex:1 1 11rem; }
+.ticket-card-controls input { width:5rem; }
+.ticket-card-controls :is(select,input) { min-height:44px; }
 #view > table.grid { background:var(--panel); }
 #view > h2 { margin-bottom:1rem; }
 

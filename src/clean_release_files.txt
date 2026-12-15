@@ -103,6 +103,7 @@ app/stage_print_connector.py
 app/statement_email.py
 app/static/app.css
 app/static/app.js
+app/static/card-fonts.css
 app/static/backup.js
 app/static/cardpointe-production.js
 app/static/cardpointe-sandbox.js
@@ -125,6 +126,8 @@ app/static/flower-shop-pos-192.png
 app/static/flower-shop-pos-512.png
 app/static/flowers/counter.webp
 app/static/flowers/events.webp
+app/static/fonts/great-vibes-OFL.txt
+app/static/fonts/great-vibes.woff2
 app/static/fsn-orders.js
 app/static/order-notifications.js
 app/static/order-notifications.css

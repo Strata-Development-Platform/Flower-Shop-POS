@@ -60,6 +60,9 @@ with TestClient(main.app, base_url="https://testserver") as client:
     for script in ('web-orders.js', 'standing.js', 'route-map.js'):
         response = client.get('/static/' + script, follow_redirects=False)
         assert response.status_code == 200 and response.content, (script, response.status_code)
+    assert '/static/fonts/great-vibes.woff2' in client.get('/static/card-fonts.css').text
+    assert client.get('/static/fonts/great-vibes.woff2').content.startswith(b'wOF2')
+    assert 'SIL OPEN FONT LICENSE' in client.get('/static/fonts/great-vibes-OFL.txt').text
 """
             result = subprocess.run([sys.executable, "-c", smoke], cwd=unpacked, env=env,
                                     capture_output=True, text=True, timeout=60)

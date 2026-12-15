@@ -62,14 +62,18 @@ class RequiredContactsTest(unittest.TestCase):
             body.update(order_type="Walk-in / " + mode)
             if mode == "Pickup":
                 body.update(delivery_date="2026-12-01", pickup_time="14:00", channel_suffix="PU")
-            self.post(body)
+            eid = self.post(body)["entity_id"]
+            if mode == "Pickup":
+                html = self.owner.get(f"/print/{eid}/ticket?format=current").text
+                address = html.split('class="panel address"', 1)[1].split("</section>", 1)[0]
+                self.assertIn("<b>Sender</b><br>A<br>Phone: C", address)
             self.post({**body, "sender_phone": ""}, 400)
 
     def test_pickup_recipient_is_optional_and_all_supplied_fields_print(self):
         base = {k: v for k, v in self.body.items() if not k.startswith("recipient_") and k != "shipping_address"}
         base.update(order_type="Phone / Pickup", channel_suffix="PU", pickup_time="14:00",
                     sender_name="Pickup Buyer", sender_address="12 Buyer Lane",
-                    sender_phone="8035550100", card_message="Happy birthday")
+                    sender_phone="8035550100", sender_email="buyer@example.test", card_message="Happy birthday")
         for recipient in ({}, {"recipient_name": "Gift Recipient"},
                           {"recipient_phone": "8035550101"},
                           {"recipient_name": "Gift Recipient", "recipient_phone": "8035550101",
@@ -88,14 +92,25 @@ class RequiredContactsTest(unittest.TestCase):
                 self.assertIn("8035550100", panel)
                 for value in recipient.values():
                     self.assertIn(value, panel)
+            self.assertIn("2026-11-20 · 2:00 PM", address)
+            self.assertNotIn("12 Buyer Lane", address)
+            self.assertNotIn("buyer@example.test", address)
             if not recipient:
                 self.assertNotIn("<h3>Recipient</h3>", driver)
+                self.assertIn("<b>Sender</b><br>Pickup Buyer", address)
+                self.assertIn("8035550100", address)
+                self.assertNotIn("<b>Recipient</b>", address)
+            else:
+                self.assertIn("<b>Recipient</b>", address)
+                self.assertNotIn("Pickup Buyer", address)
+                self.assertNotIn("8035550100", address)
             for value in recipient.values():
                 self.assertIn(value, address)
             self.assertIn("Pickup signature", driver)
             self.assertNotIn("Delivery signature", driver)
             enclosure = html.split('class="panel enclosure"', 1)[1].split("</section>", 1)[0]
             self.assertIn("Happy birthday", enclosure)
+            self.assertNotIn("Pickup Buyer", enclosure)
             self.assertNotIn("8035550100", enclosure)
 
     def test_delivery_card_prints_sender_name_and_phone_without_sender_address(self):
@@ -108,6 +123,9 @@ class RequiredContactsTest(unittest.TestCase):
             self.assertIn(value, driver)
         self.assertNotIn("12 Private Buyer Lane", driver)
         self.assertIn("Delivery signature", driver)
+        address = html.split('class="panel address"', 1)[1].split("</section>", 1)[0]
+        self.assertNotIn("Actual Sender", address)
+        self.assertNotIn("8035550100", address)
 
     def test_matching_account_contact_prefills_but_cleared_or_different_sender_is_not_silently_replaced(self):
         with closing(self.main.get_rw()) as db, db:

@@ -45,14 +45,14 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .ack-brand .shop-logo { flex: 0 0 auto; width: 27mm; max-width: 32%; margin: 0; }
 .ack-shop-info { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 30mm); text-align: left;
   font-family: var(--shop-font, Arial, sans-serif); font-size: 7.5pt; line-height: 1.15; }
-.ack-text { font-weight: bold; }
+.ack-text { font-weight: var(--ack-weight, bold); }
 .return-address { font-size: .9em; line-height: 1.18; }
 .destination { margin-top: .28in; font-size: 1.14em; line-height: 1.27; }
 .store, .driver { top: 3.62in; height: 4.55in; }
 .store { left: .32in; width: 8.75in; display: flex; flex-direction: column; justify-content: space-between; }
 .store > * { flex-shrink: 0; }
 .driver { left: 9.6in; width: 4in; font-size: var(--driver-size, 16pt); }
-.driver-details { height: calc(100% - .55in); overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; }
+.driver-details { position: relative; height: calc(100% - .55in); overflow: hidden; display: flex; flex-direction: column; justify-content: space-between; }
 .driver-details > * { flex-shrink: 0; }
 .shop-instructions, .driver-instructions { padding-top: .08in; border-top: .6pt solid #555; }
 .lines { white-space: pre-wrap; tab-size: 8; }
@@ -85,6 +85,22 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .shop-notes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .2in; }
 .shop-notes > :only-child { grid-column: 1 / -1; }
 .signature { position: absolute; bottom: .1in; left: 0; width: 3in; padding-top: .04in; border-top: 1px solid black; text-align: center; }
+/* Only tighten a crowded panel. The perforations and signature area stay fixed. */
+.compact-ticket { line-height: 1.12; }
+.compact-ticket .summary-box { min-height: 0; padding: .03in .045in; }
+.compact-ticket .shop-summary { gap: .04in; margin-top: .045in; padding-top: 0; }
+.compact-ticket .shop-design-notes, .compact-ticket table { margin-top: .035in; }
+.compact-ticket th, .compact-ticket td { padding: .008in .025in; }
+.compact-ticket :is(h2,h3,p) { margin: 0 0 .025in; }
+.compact-ticket :is(.shop-instructions,.driver-instructions) { padding-top: .035in; }
+.compact-ticket .ticket-heading { flex-wrap: wrap; gap: 0 .08in; }
+.compact-ticket :is(.ticket-reference,.ticket-date) { white-space: normal; flex-shrink: 1; }
+.compact-ticket .shop-logo { max-height: 11mm; }
+.compact-ticket .destination { margin-top: .1in; line-height: 1.15; }
+.compact-ticket .ack-brand { margin-bottom: 1.5mm; }
+.scaled-details { position: absolute; top: 50%; left: 50%; display: flow-root; }
+.ticket-item-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .12in; align-items: start; }
+.panel .ticket-item-columns :is(th,td):is(:first-child,:nth-child(n+4)) { width: 1%; white-space: nowrap; }
 .calibration .panel { outline: 1px dashed #777; outline-offset: -1px; }
 @media print {
   html, body { width: 14in; height: 8.5in; background: white; }

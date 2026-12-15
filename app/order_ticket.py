@@ -23,6 +23,8 @@ FONTS = {
     "georgia": ("Georgia", "Georgia, serif"),
     "verdana": ("Verdana", "Verdana, sans-serif"),
 }
+CARD_FONTS = {**FONTS, "great_vibes": ("Great Vibes (script)", "'Great Vibes', 'Times New Roman', serif")}
+FONT_CHOICES = {"ticket_shop_font": FONTS, "ticket_ack_font": CARD_FONTS, "ticket_message_font": CARD_FONTS}
 MESSAGE_WEIGHTS = {"normal": "Regular", "bold": "Bold"}
 SETTINGS = {
     "ticket_offset_x_mm": ("0", "Horizontal shift (mm)", "int"),
@@ -33,9 +35,9 @@ SETTINGS = {
     "ticket_driver_size": ("16", "Driver slip size (pt)", "int"),
     "ticket_ack_font": ("times", "Sympathy acknowledgment font", "text"),
     "ticket_ack_size": ("14", "Sympathy acknowledgment size (pt)", "int"),
-    "ticket_message_font": ("times", "Font", "text"),
-    "ticket_message_size": ("20", "Maximum size (pt)", "int"),
-    "ticket_message_weight": ("normal", "Weight", "text"),
+    "ticket_message_font": ("times", "Card message font", "text"),
+    "ticket_message_size": ("20", "Card message size (pt)", "int"),
+    "ticket_message_weight": ("normal", "Card message weight", "text"),
 }
 RANGES = {"ticket_offset_x_mm": (-6, 6), "ticket_offset_y_mm": (-6, 6), "ticket_logo_height_mm": (6, 24),
           "ticket_shop_size": (8, 18), "ticket_driver_size": (12, 20), "ticket_ack_size": (8, 20), "ticket_message_size": (8, 24)}
@@ -59,7 +61,11 @@ def setting_controls(key):
         return {"min": low, "max": high}
     if key == "ticket_message_weight":
         return {"options": list(MESSAGE_WEIGHTS.items())}
-    return {"options": [(value, label) for value, (label, _) in FONTS.items()]}
+    fonts = FONT_CHOICES[key]
+    controls = {"options": [(value, label) for value, (label, _) in fonts.items()]}
+    if fonts is CARD_FONTS:
+        controls["families"] = {value: family for value, (_, family) in fonts.items()}
+    return controls
 
 
 def validate_settings(settings):
@@ -78,7 +84,7 @@ def validate_settings(settings):
         elif key == "ticket_message_weight":
             if value not in MESSAGE_WEIGHTS:
                 raise ValueError("Choose Regular or Bold for the customer card message.")
-        elif value not in FONTS:
+        elif value not in FONT_CHOICES[key]:
             raise ValueError(f"Choose an available font for {label.lower()}.")
         values[key] = value
     return values
@@ -235,8 +241,11 @@ def render(order, settings, *, calibration=False, fsn_details=None):
              f"--logo-height:{prefs['ticket_logo_height_mm']}mm", f"--message-weight:{prefs['ticket_message_weight']}",
              f"--driver-size:{prefs['ticket_driver_size']}pt"]
     for panel in ("shop", "ack", "message"):
-        style += [f"--{panel}-font:{FONTS[prefs[f'ticket_{panel}_font']][1]}",
+        key = f"ticket_{panel}_font"
+        style += [f"--{panel}-font:{FONT_CHOICES[key][prefs[key]][1]}",
                   f"--{panel}-size:{prefs[f'ticket_{panel}_size']}pt"]
+    if prefs["ticket_ack_font"] == "great_vibes":
+        style.append("--ack-weight:normal")
     reference = field(order.get("increment_id"))
     finance = order["financial"]
     cancelled = finance.get("kind") == "Cancelled"
@@ -251,25 +260,28 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     sender = print_contacts.order_contact(order, "sender")
     recipient = print_contacts.order_contact(order, "recipient")
     recipient_phones = tuple(value for value in recipient.channels if print_contacts.PHONE.fullmatch(value))
-    first_card_recipient = print_contacts.Contact(recipient.postal, recipient_phones)
+    recipient_card = print_contacts.Contact(recipient.postal, recipient_phones).html(include_channels=True)
     has_recipient = bool(recipient.postal or recipient.channels)
     recipient_block = (f'<h3>Recipient</h3><address class="contact-address">{recipient.html(include_channels=True)}</address>'
                        if has_recipient or not pickup else "")
     sender_phones = tuple(value for value in sender.channels if print_contacts.PHONE.fullmatch(value))
     sender_identity = print_contacts.identity_lines(order, "sender")
-    delivery_sender = print_contacts.Contact(sender_identity, sender_phones)
-    sender_block = (f'<h3>Sender</h3><address class="contact-address">{delivery_sender.html(include_channels=True)}</address>'
-                    if delivery_sender.postal or delivery_sender.channels else "")
+    sender_card = print_contacts.Contact(sender_identity, sender_phones).html(include_channels=True)
+    sender_block = f'<h3>Sender</h3><address class="contact-address">{sender_card}</address>' if sender_card else ""
     if pickup:
         destination = f'<p class="destination">{labeled_values((fulfillment,))}</p>'
-        if first_card_recipient.postal or first_card_recipient.channels:
-            destination += f'<address class="contact-address"><b>Recipient</b><br>{first_card_recipient.html(include_channels=True)}</address>'
+        label, contact = ("Recipient", recipient_card) if has_recipient else ("Sender", sender_card)
+        if contact:
+            destination += f'<address class="contact-address"><b>{label}</b><br>{contact}</address>'
     else:
-        destination = f'<address class="contact-address destination">{first_card_recipient.html(include_channels=True)}</address>'
+        destination = f'<address class="contact-address destination">{recipient_card}</address>'
     instructions = field(order.get("delivery_instructions"))
     design_notes = field(str(order.get("design_notes") or "").strip())
     message = card_text(order.get("card_message"))
     ack = card_text(order.get(ACK_FIELD))
+    script_font = ((ack and prefs["ticket_ack_font"] == "great_vibes") or
+                   (message and prefs["ticket_message_font"] == "great_vibes"))
+    font_link = '<link rel="stylesheet" href="/static/card-fonts.css">' if script_font else ""
     acknowledgment_brand = (f'<div class="ack-brand">{shop_branding.logo_markup(settings)}'
                             f'<div class="ack-shop-info">{shop_branding.imprint({**settings, "has_shop_logo": False}, include_email=False, website_below_name=True)}</div></div>')
     return_address = shop_branding.imprint(settings, include_email=False, website_below_name=True)
@@ -334,7 +346,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
 </dialog>"""
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{title}</title><link rel="stylesheet" href="/static/order-ticket.css"></head><body>
+<title>{title}</title>{font_link}<link rel="stylesheet" href="/static/order-ticket.css"></head><body>
 <header class="toolbar">
   <div><h1>{title}</h1><p>Legal · Landscape · 100% scale · Turn off headers and footers. {guide}</p></div>
   <button type="button" id="print-ticket" disabled>Print {"alignment test" if calibration else "ticket"}</button>
@@ -354,7 +366,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
       {f'<div class="card-content">{acknowledgment_brand}<div class="lines ack-text">{ack}</div></div>' if ack else ''}
     </section>
     <section class="panel enclosure" aria-label="Enclosure card" data-fit="customer message" data-min-size="8"><div class="card-content lines">{message}</div></section>
-    <section class="panel store" data-fit="shop copy" data-min-size="10">
+    <section class="panel store" data-fit="shop copy" data-min-size="8">
       <div class="shop-content">
       <h2 class="ticket-heading shop-ticket-heading"><span>{field(shop_copy_heading(order))}</span> <span class="ticket-reference">#{reference}</span></h2><p><b>Shop copy · {shop_branding.shop_name(settings)}</b> · {order_details}</p>
       {f'<p>{staff}</p>' if staff else ''}
@@ -364,8 +376,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
       <div class="shop-summary" style="--summary-columns:{4 if recipient_block else 3}">
         <div class="summary-box"><h3>Sender</h3><address class="contact-address">{sender.html(include_channels=True)}</address></div>
         {f'<div class="summary-box">{recipient_block}</div>' if recipient_block else ''}
-        <div class="summary-box summary-message"><h3>Card message</h3><div class="lines" data-shop-message>{message}</div>
-          <div data-shop-message-reference hidden>See enclosure card for the full message.</div></div>
+        <div class="summary-box summary-message"><h3>Card message</h3><div class="lines" data-shop-message>{message}</div></div>
         <div class="summary-box summary-finance"><h3>Payment summary</h3>
           {f'<div class="charges">{charges}</div>' if charges and not cancelled else ''}
           {f'<div class="totals">{totals}</div>' if not cancelled else '<p>Canceled ticket</p>'}</div>
@@ -374,7 +385,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
       {f'<div class="shop-instructions"><b>{instructions_heading}:</b> <span class="lines">{instructions}</span></div>' if instructions else ''}
     </section>
     <section class="panel driver">
-      <div class="driver-details" data-fit="{slip.lower()}" data-min-size="12">
+      <div class="driver-details" data-fit="{slip.lower()}" data-min-size="10">
         <div class="driver-top"><h2 class="ticket-heading"><span class="ticket-reference">{reference}</span><span class="ticket-date">{heading_date}</span></h2><p><b>{slip}</b>{' · ' + delivery_details if delivery_details else ''}</p>{recipient_block}{sender_block}</div>
         {f'<div class="driver-instructions"><h3>{instructions_heading}</h3><div class="lines">{instructions}</div></div>' if instructions else ''}
       </div>

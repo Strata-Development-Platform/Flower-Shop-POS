@@ -18,7 +18,11 @@ To retire a computer, sign in as an administrator, select its profile in **Setti
 
 ## Card layout and lettering
 
-The current ticket prints the sender's information on the sympathy acknowledgment. Use **Print ticket** for that layout. **Original ticket** opens the stored historical copy with its original layout and content. In **Settings → Printing → Order tickets**, set the enclosure message's font, maximum point size, and Regular or Bold weight. The message is centered horizontally and vertically inside the card. Long messages shrink to fit. Save the settings before opening the alignment test.
+In **Settings → Printing → Order tickets → Card lettering**, administrators can preview and set the acknowledgment card and message card independently. Choose Arial, Times New Roman, Georgia, Verdana or Great Vibes (script). Set the acknowledgment size from 8 to 20 pt and the message size from 8 to 24 pt. The message also has a Regular or Bold setting. The cards center the text and shrink long entries to fit.
+
+Choose **Use Great Vibes at 18 pt on both cards** for regular script on both cards. This changes the preview until you click **Save ticket settings**. Shop contact details, the address card, shop copy and driver slip keep their own lettering. Open the alignment test to check the saved layout.
+
+Use **Print ticket** for the current layout. **Original ticket** opens the archived copy unchanged. Great Vibes comes with the POS. For direct printing, update the Windows connector from **Settings → Printing** on each terminal using script. Older connectors may substitute a standard font. Browser printing needs no connector update.
 
 ## Pilot checklist
 
@@ -45,7 +49,9 @@ dotnet publish print-connector -c Release -r win-x64 --self-contained true -o pu
 
 For a local installer, put the published files into an `app` folder and include `print-connector/Install.cmd` beside that folder in a ZIP, then stage it using the command above. The test build is unsigned. The pairing step requires no custom key or signing certificate.
 
-All three top ticket cards center their content horizontally and vertically within their individual print areas. Text that exceeds a card shrinks to its configured minimum; if it still cannot fit, printing stops with a warning. Print the alignment test at 100% / Actual size on legal landscape paper, with browser headers and footers disabled. Use the existing horizontal and vertical shift controls to align the complete sheet with your printer.
+The three cards, shop copy and driver or pickup slip fit independently on one Legal landscape sheet. A crowded section first uses less spacing, then reduces its type size. Long item lists can split into two columns with headings on both sides. Read down the left side first. If necessary, the POS reflows and scales the contents within that section. The signature space and perforation positions stay fixed. Very dense text can become small. Check the preview and use **Open work order** for a larger copy of production details when needed.
+
+Print the alignment test at 100% / Actual size with browser headers and footers disabled. Use the horizontal and vertical shift controls to align the sheet with your printer. Update the Windows connector on direct-print terminals to use the new fitting behavior.
 
 ## Refresh the repository installer
 
