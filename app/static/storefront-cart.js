@@ -421,6 +421,112 @@
   recipientAddress.addEventListener("change", resetEstimate);
   checkout.elements.location_id.addEventListener("change", resetEstimate);
   function hasPayment(){try{return Boolean(payment?.getPending());}catch(_){return true;}}
+  function showConfirmation(result, message) {
+    const panel = document.querySelector("[data-order-confirmation]");
+    const entry = document.querySelector("[data-checkout-entry]");
+    if (!panel || !entry) return;
+    const heading = document.querySelector("#order-confirmation-heading");
+    if (!heading) return;
+    const description = panel.querySelector("[data-confirmation-message]");
+    const details = panel.querySelector("[data-confirmation-details]");
+    const print = panel.querySelector("[data-print-receipt]");
+    const email = panel.querySelector("[data-email-receipt]");
+    const notice = panel.querySelector("[data-receipt-status]");
+    entry.hidden = true;
+    // Remove the abandoned customer inputs from the visible checkout and DOM.
+    checkout.reset();
+    panel.hidden = false;
+    heading.textContent = result.status === "refund_review" || result.status === "rejected"
+      ? "Order status" : "Thank you for your order!";
+    description.textContent = message;
+    heading.focus();
+    if (!["awaiting_acceptance", "posted"].includes(result.status) || !payment?.receipt) return;
+    function add(parent, tag, text, cls) {
+      const el = document.createElement(tag);
+      if (text !== undefined) el.textContent = text;
+      if (cls) el.className = cls;
+      parent.append(el);
+      return el;
+    }
+    notice.textContent = "Loading your receipt…";
+    payment.receipt(result).then(receipt => {
+      const article = add(details, "article", undefined, "customer-receipt");
+      add(article, "h2", receipt.shop);
+      add(article, "p", receipt.sandbox ? "SANDBOX TEST — no real payment collected." : "Website order receipt");
+      add(article, "p", receipt.status === "awaiting_acceptance"
+        ? "Payment approved — awaiting shop acceptance. The shop will reverse your payment if it declines your order."
+        : "Original payment recorded. Subsequent adjustments are not reflected here.");
+      const info = add(article, "dl", undefined, "receipt-information");
+      function field(parent, label, value) {
+        if (!value) return;
+        add(parent, "dt", label); add(parent, "dd", value);
+      }
+      field(info, "Order reference", receipt.reference);
+      field(info, "POS order number", receipt.order_number);
+      field(info, "Order placed", receipt.ordered.replace("T", " "));
+      field(info, "Store", receipt.location);
+      field(info, "Customer", receipt.name);
+      field(info, "Email", receipt.email);
+      field(info, "Phone", receipt.phone);
+      field(info, "Fulfillment", receipt.fulfillment === "delivery" ? "Delivery" : "Pickup");
+      field(info, "Requested date", receipt.date);
+      field(info, "Requested pickup time", receipt.time);
+      if (receipt.fulfillment === "delivery") {
+        field(info, "Recipient", receipt.recipient);
+        field(info, "Recipient phone", receipt.recipient_phone);
+        field(info, "Delivery address", receipt.address);
+      } else field(info, "Pickup address", receipt.shop_address);
+      field(info, "Card message", receipt.message);
+      field(info, "Instructions", receipt.instructions);
+      add(article, "h3", "Order items");
+      const table = add(article, "table", undefined, "receipt-lines");
+      const head = add(add(table, "thead"), "tr");
+      for (const label of ["Item / option", "Qty", "Unit price", "Amount"]) {
+        const cell = add(head, "th", label); cell.scope = "col";
+      }
+      const body = add(table, "tbody");
+      for (const item of receipt.items) {
+        const row = add(body, "tr");
+        add(row, "td", item.name + (item.variant ? " — " + item.variant : ""));
+        add(row, "td", String(item.quantity));
+        add(row, "td", dollars(item.unit_cents));
+        add(row, "td", dollars(item.total_cents));
+      }
+      const totals = add(article, "dl", undefined, "receipt-totals");
+      for (const [label, key] of [["Subtotal","subtotal_cents"],["Delivery","delivery_cents"],
+        ["Card fee","fee_cents"],["Tax","tax_cents"],["Original card payment","amount_cents"]]) {
+        field(totals, label, dollars(receipt[key]));
+      }
+      add(article, "p", "Questions about your order? " + (receipt.shop_phone || "Contact the shop."));
+      notice.textContent = "";
+      print.disabled = email.disabled = false;
+      print.onclick = () => {
+        const copy = article.cloneNode(true);
+        copy.classList.add("receipt-print-copy");
+        document.body.append(copy);
+        document.body.classList.add("printing-customer-receipt");
+        const cleanup = () => {
+          copy.remove();
+          document.body.classList.remove("printing-customer-receipt");
+        };
+        window.addEventListener("afterprint", cleanup, {once:true});
+        try { window.print(); } catch (_) { cleanup(); }
+      };
+      email.onclick = async () => {
+        email.disabled = true;
+        notice.textContent = "Sending receipt…";
+        try {
+          await payment.receipt(result, true);
+          notice.textContent = "Receipt sent to " + receipt.email + ".";
+        } catch (error) {
+          notice.textContent = error.message || "Email unavailable. Print your receipt or contact the shop.";
+          email.disabled = false;
+        }
+      };
+    }).catch(error => {
+      notice.textContent = (error.message || "Receipt unavailable.") + " Keep your order reference and contact the shop.";
+    });
+  }
   function completePayment(result){
     finished=true;cart=[];
     showCount([]);
@@ -433,12 +539,14 @@
       }[result.status];
       status.textContent=(result.sandbox?"Sandbox test only. No money collected. ":"")+message+
         " "+dollars(result.amount_cents)+" · Reference "+result.reference;
+      showConfirmation(result, status.textContent);
       return;
     }
     const confirmation=result.confirmation;
     status.textContent=confirmation && Number.isSafeInteger(confirmation.amount_cents) && typeof confirmation.order_number==="string"
       ? (result.sandbox?"Sandbox order saved. No money collected. Test amount: ":"Payment recorded: ")+dollars(confirmation.amount_cents)+". Order "+confirmation.order_number+". Payment reference "+result.reference+"."
       : "Payment confirmed. Your order reference is "+result.reference+".";
+    showConfirmation(result, status.textContent);
   }
 
   function render() {

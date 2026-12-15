@@ -214,3 +214,29 @@ body:has(.storefront-payment[open]) { overflow: hidden; }
   .payment-sandbox, .payment-entry iframe { margin-top: .6rem; }
   .payment-provider { margin-top: .15rem; }
 }
+
+/* Shared customer checkout confirmation and printable receipt. */
+[data-checkout-entry][hidden],.order-confirmation[hidden]{display:none!important}
+.order-confirmation{max-width:56rem;margin:0 auto}
+.customer-receipt{padding:clamp(1rem,4vw,2rem);border:1px solid var(--rule);margin:1.5rem 0;background:var(--paper);overflow-wrap:anywhere}
+.receipt-information,.receipt-totals{display:grid;grid-template-columns:minmax(7rem,1fr) minmax(0,2fr);gap:.45rem 1rem}
+.receipt-information dt,.receipt-totals dt{font-weight:600}
+.receipt-information dd,.receipt-totals dd{margin:0;white-space:pre-line}
+.receipt-totals{max-width:24rem;margin:1.5rem 0 1rem auto}
+.receipt-totals dd{text-align:right;font-variant-numeric:tabular-nums}
+.receipt-totals dt:last-of-type,.receipt-totals dd:last-of-type{border-top:1px solid var(--rule);padding-top:.6rem;font-weight:700}
+.receipt-lines{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.receipt-lines th,.receipt-lines td{padding:.6rem .3rem;border-bottom:1px solid var(--rule);text-align:left;vertical-align:top}
+.receipt-lines th:not(:first-child),.receipt-lines td:not(:first-child){text-align:right}
+.confirmation-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem}
+.receipt-print-copy{display:none}
+@media(max-width:35rem){.receipt-lines{font-size:.85rem}.receipt-lines td,.receipt-lines th{padding:.45rem .2rem}.receipt-information{grid-template-columns:minmax(6rem,1fr) minmax(0,2fr)}}
+@media print{
+  body.printing-customer-receipt{margin:0!important;padding:0!important;background:white!important;color:#111!important}
+  body.printing-customer-receipt > :not(.receipt-print-copy){display:none!important}
+  body.printing-customer-receipt > .receipt-print-copy{display:block!important;max-width:none!important;margin:0!important;padding:0!important;border:0!important;background:white!important;color:#111!important;font:11pt/1.35 system-ui,sans-serif}
+  .receipt-print-copy h2{font-size:20pt;color:#111!important}
+  .receipt-print-copy h3{font-size:14pt;color:#111!important}
+  .receipt-print-copy .receipt-lines tr{break-inside:avoid}
+  .receipt-print-copy .receipt-totals{break-inside:avoid}
+}

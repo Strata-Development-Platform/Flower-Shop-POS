@@ -268,6 +268,64 @@ class WebOrderDetailsTests(StorefrontActivationFixture):
         self.assertIn("STAFF-ONLY-ARRANGEMENT-RECIPE", ticket.text)
         self.assertNotIn(self.marketing, ticket.text)
 
+    def test_customer_receipt_is_private_frozen_and_emails_only_original_buyer(self):
+        from unittest.mock import patch
+        from app import storefront_visitors
+
+        quote = self.quote()
+        proof = {key: quote[key] for key in ("request_key", "secret")}
+        def receipt(path="receipt", body=None, origin=None):
+            return self.guest.post("/checkout/payment/" + path,
+                                   json=proof if body is None else body,
+                                   headers={"Origin": origin or self.origin})
+
+        self.assertEqual(receipt().status_code, 404)
+        self.pay(quote)
+        self.change_products()
+        before = self.ledger()
+        self.assertEqual(receipt(body={**proof, "secret": "wrong"}).status_code, 404)
+        self.assertEqual(receipt(origin="https://untrusted.example").status_code, 403)
+        result = receipt()
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertIn("no-store", result.headers["cache-control"])
+        details = result.json()
+        self.assertEqual(details["status"], "awaiting_acceptance")
+        self.assertIsNone(details["order_number"])
+        self.assertEqual(details["reference"], quote["request_key"][:12].upper())
+        self.assertEqual(details["email"], "buyer@example.test")
+        self.assertEqual(details["recipient"], "Fixture Recipient")
+        self.assertEqual(details["message"], "Enjoy your flowers")
+        self.assertEqual({key: details[key] for key in self.totals}, self.totals)
+        self.assertEqual([(item["name"], item["variant"], item["quantity"], item["total_cents"])
+                          for item in details["items"]], [
+            ("Garden vase", "Deluxe", 1, 6500),
+            ("Birthday balloon", "", 2, 1500),
+            ("Box of chocolates", "", 1, 1250),
+        ])
+        self.assert_private_recipe_absent(result.text)
+        self.assertNotIn(quote["secret"], result.text)
+        self.assertNotIn("9000000000000000", result.text)
+        self.assertNotIn("gateway_billing", result.text)
+        with patch.object(storefront_visitors, "send") as send:
+            self.assertEqual(receipt("receipt-email", {**proof, "email": "other@example.test"}).status_code, 400)
+            send.assert_not_called()
+            mailed = receipt("receipt-email")
+            self.assertEqual(mailed.status_code, 200, mailed.text)
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[1], "buyer@example.test")
+            self.assertIn("$110.82", send.call_args.args[3])
+            self.assertIn("Garden vase", send.call_args.args[3])
+            self.assert_private_recipe_absent(send.call_args.args[3])
+            self.assertEqual(receipt("receipt-email").status_code, 429)
+            send.assert_called_once()
+        self.assertEqual(before, self.ledger())
+        self.accept(quote)
+        posted = receipt()
+        self.assertEqual(posted.status_code, 200, posted.text)
+        self.assertEqual(posted.json()["status"], "posted")
+        self.assertTrue(posted.json()["order_number"])
+        self.gateway.authorize.assert_called_once()
+
     def test_review_uses_paid_totals_after_shop_pricing_changes(self):
         quote = self.quote()
         self.pay(quote)
