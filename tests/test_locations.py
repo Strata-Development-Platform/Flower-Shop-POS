@@ -2478,6 +2478,48 @@ class LocationTest(unittest.TestCase):
             self.post(self.owner, inbox_url, {}, 409)
             connector.assert_not_called()
 
+    def test_fsn_production_auth_diagnostics_do_not_expose_provider_secrets(self):
+        import json
+        from app import fsn
+
+        url = "/api/settings/fsn/token"
+        credentials = {"environment": "production", "username": "fixture-user-secret",
+                       "password": "fixture-password-secret"}
+        with patch.dict(os.environ, {"POS_FSN_API_TOKEN": "", "POS_FSN_PRODUCTION_API_TOKEN": ""}), \
+                patch.object(fsn, "HTTPSConnection") as connector:
+            self.post(self.owner, "/api/settings", {"fsn_enabled": True, "fsn_environment": "production"})
+            response = connector.return_value.getresponse.return_value
+            response.status = 200
+            for provider_message, expected in (
+                ("Invalid username or password", "authentication failure"),
+                ("Shop is not authorized for POS API", "authorization or configuration restriction"),
+                ("Account already linked to another POS", "existing registration or token"),
+                ("Account locked", "inactive or locked"),
+                ("Too many attempts", "request limit"),
+                ("An unexpected provider error", "unclassified provider exception"),
+            ):
+                with self.subTest(provider_message=provider_message):
+                    response.read.return_value = json.dumps({"exception": {
+                        "message": provider_message + " fixture-user-secret fixture-password-secret",
+                        "errors": ["fixture-other-token"]}}).encode()
+                    result = self.post(self.owner, url, credentials, 502)["error"]
+                    self.assertIn("production token issuance", result)
+                    self.assertIn(expected, result)
+                    for secret in ("fixture-user-secret", "fixture-password-secret", "fixture-other-token"):
+                        self.assertNotIn(secret, result)
+                    self.assertFalse(self.get(self.owner, "/api/settings/fsn")["configured"])
+            response.read.side_effect = [b'{"token":"fixture-issued-token"}',
+                                         b'{"exception":{"message":"Invalid API token fixture-issued-token"}}']
+            result = self.post(self.owner, url, credentials, 502)["error"]
+            self.assertIn("production token verification", result)
+            self.assertNotIn("fixture-issued-token", result)
+            self.assertFalse(self.get(self.owner, "/api/settings/fsn")["configured"])
+            response.read.side_effect = None
+            response.status = 403
+            result = self.post(self.owner, url, credentials, 502)["error"]
+            self.assertIn("production token issuance returned HTTP 403", result)
+            self.assertFalse(self.get(self.owner, "/api/settings/fsn")["configured"])
+
     def test_fsn_connection_test_uses_server_token_and_admin_access(self):
         from urllib.parse import parse_qs
         from app import fsn
