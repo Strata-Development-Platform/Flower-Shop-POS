@@ -203,6 +203,77 @@ class PosCheckoutFixture(unittest.TestCase):
                                headers={"Origin": self.origin}), body
 
 
+class ExistingTicketCardTests(PosCheckoutFixture):
+    def unpaid(self, **fields):
+        body = self.order(**fields)
+        for key in ("payment", "expected_total", "expected_payment_total"):
+            body.pop(key)
+        body["payment_method"] = "cash"
+        return self.post("/api/orders", body)["entity_id"]
+
+    def preview_ticket(self, eid):
+        result = self.owner.get(f"/api/order/{eid}/payment-type")
+        self.assertEqual(result.status_code, 200, result.text)
+        return result.json()
+
+    def charge_body(self, eid):
+        view = self.preview_ticket(eid)
+        self.assertTrue(view["can_mark_paid"])
+        self.assertEqual(view["card_processor"]["name"], "CardPointe")
+        return {"request_key": uuid4().hex, "digest": view["digest"],
+                "reason": "Customer paid existing ticket", "token": self.token, "expiry": "1230"}
+
+    def test_original_ticket_is_paid_once_and_refund_links_to_original_charge(self):
+        eid = self.unpaid()
+        self.activate()
+        body = self.charge_body(eid)
+        url = f"/api/order/{eid}/payment-type/card"
+        self.assertTrue(self.post(url, body)["marked_paid"])
+        self.assertTrue(self.post(url, body)["replayed"])
+        self.gateway.authorize.assert_called_once()
+        with closing(self.main.get_db()) as db:
+            payment = db.execute("SELECT * FROM payments WHERE entity_id=?", (eid,)).fetchone()
+            self.assertEqual(payment["method"], "credit_card")
+            self.assertEqual(self.main.financials.OrderLedger(db, entity_id=eid).entries[eid]["due"], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (eid,)).fetchone()[0], 1)
+            self.assertEqual(self.attempt(body)["ledger_key"], f"payments:{payment['id']}")
+        refund, _ = self.refund({"entity_id": eid})
+        self.assertEqual(refund.status_code, 200, refund.text)
+        self.gateway.authorize.assert_called_once()
+
+    def test_offline_correction_stays_available_without_a_gateway_charge(self):
+        eid = self.unpaid()
+        self.activate()
+        view = self.preview_ticket(eid)
+        body = {"method": "credit_card", "reason": "Already paid on terminal",
+                "mark_paid": True, "digest": view["digest"]}
+        url = f"/api/order/{eid}/payment-type"
+        self.post(url, body, status=409)
+        self.assertTrue(self.post(url, {**body, "external_card_confirmed": True})["marked_paid"])
+        self.gateway.authorize.assert_not_called()
+        self.assertIsNone(self.preview_ticket(eid)["card_processor"])
+
+    def test_uncertain_original_payment_blocks_other_corrections_and_recovers_without_recharge(self):
+        from app.cardpointe import GatewayUncertain
+        eid = self.unpaid()
+        self.activate()
+        body = self.charge_body(eid)
+        url = f"/api/order/{eid}/payment-type/card"
+        authorize = self.gateway.authorize.side_effect
+        def lost_response(**kwargs):
+            authorize(**kwargs)
+            raise GatewayUncertain("Synthetic connection loss")
+        self.gateway.authorize.side_effect = lost_response
+        self.post(url, body, status=409)
+        view = self.preview_ticket(eid)
+        self.assertEqual(view["card_pending"]["reference"], body["request_key"])
+        self.post(f"/api/order/{eid}/payment-type", {"method": "cash", "reason": "Other payment",
+            "digest": view["digest"], "mark_paid": True}, status=409)
+        self.post(url, {**body, "request_key": uuid4().hex}, status=409)
+        self.assertTrue(self.post(url, {**body, "token": None, "expiry": None})["marked_paid"])
+        self.gateway.authorize.assert_called_once()
+
+
 class PosCheckoutActivationTests(PosCheckoutFixture):
     def test_default_off_keeps_existing_terminal_checkout_and_website_independent(self):
         state = self.state()
