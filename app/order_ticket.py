@@ -366,7 +366,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
       {f'<div class="card-content">{acknowledgment_brand}<div class="lines ack-text">{ack}</div></div>' if ack else ''}
     </section>
     <section class="panel enclosure" aria-label="Enclosure card" data-fit="customer message" data-min-size="8"><div class="card-content lines">{message}</div></section>
-    <section class="panel store" data-fit="shop copy" data-min-size="10">
+    <section class="panel store" data-fit="shop copy" data-min-size="8">
       <div class="shop-content">
       <h2 class="ticket-heading shop-ticket-heading"><span>{field(shop_copy_heading(order))}</span> <span class="ticket-reference">#{reference}</span></h2><p><b>Shop copy · {shop_branding.shop_name(settings)}</b> · {order_details}</p>
       {f'<p>{staff}</p>' if staff else ''}
@@ -376,8 +376,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
       <div class="shop-summary" style="--summary-columns:{4 if recipient_block else 3}">
         <div class="summary-box"><h3>Sender</h3><address class="contact-address">{sender.html(include_channels=True)}</address></div>
         {f'<div class="summary-box">{recipient_block}</div>' if recipient_block else ''}
-        <div class="summary-box summary-message"><h3>Card message</h3><div class="lines" data-shop-message>{message}</div>
-          <div data-shop-message-reference hidden>See enclosure card for the full message.</div></div>
+        <div class="summary-box summary-message"><h3>Card message</h3><div class="lines" data-shop-message>{message}</div></div>
         <div class="summary-box summary-finance"><h3>Payment summary</h3>
           {f'<div class="charges">{charges}</div>' if charges and not cancelled else ''}
           {f'<div class="totals">{totals}</div>' if not cancelled else '<p>Canceled ticket</p>'}</div>
@@ -386,7 +385,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
       {f'<div class="shop-instructions"><b>{instructions_heading}:</b> <span class="lines">{instructions}</span></div>' if instructions else ''}
     </section>
     <section class="panel driver">
-      <div class="driver-details" data-fit="{slip.lower()}" data-min-size="12">
+      <div class="driver-details" data-fit="{slip.lower()}" data-min-size="10">
         <div class="driver-top"><h2 class="ticket-heading"><span class="ticket-reference">{reference}</span><span class="ticket-date">{heading_date}</span></h2><p><b>{slip}</b>{' · ' + delivery_details if delivery_details else ''}</p>{recipient_block}{sender_block}</div>
         {f'<div class="driver-instructions"><h3>{instructions_heading}</h3><div class="lines">{instructions}</div></div>' if instructions else ''}
       </div>
