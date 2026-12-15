@@ -19,6 +19,14 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS cardpointe_pos_checkouts (
     context_hash TEXT NOT NULL, created_at TEXT NOT NULL, signature TEXT NOT NULL
 )"""
 
+# The signed POS identity above is also used by existing-ticket payments.
+# Keep the ticket target and reviewed balance digest separate from new-sale drafts.
+TICKET_SCHEMA = """CREATE TABLE IF NOT EXISTS order_card_corrections (
+    checkout_key TEXT PRIMARY KEY, entity_id INTEGER NOT NULL REFERENCES orders(entity_id),
+    digest TEXT NOT NULL, reason TEXT NOT NULL
+)"""
+
+
 FIELDS = ('checkout_key', 'environment', 'merchant', 'site', 'actor',
           'location_id', 'register_id', 'kind', 'amount_cents', 'context_hash', 'created_at')
 

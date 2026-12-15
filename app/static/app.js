@@ -442,6 +442,134 @@ function bindProposalStatus(pid, p) {
   };
 }
 
+function proposalChargeRows(charges) {
+  return charges.map(charge => `<tr><td>${esc(charge.label)}</td><td class="num">${money(charge.amount_cents / 100)}</td></tr>`).join("");
+}
+
+function proposalPricingRequest(p, rows, tax, total) {
+  const {revision, subtotal_cents} = p.pricing_review;
+  function cents(raw, field) {
+    const value = raw.trim();
+    if (!/^\$?(?:(?:\d{1,6}|\d{1,3},\d{3})(?:\.\d{1,2})?|\.\d{1,2})$/.test(value))
+      throw new Error(`Enter ${field} in dollars and cents, up to $999,999.99.`);
+    const [dollars, fraction = ""] = value.replace(/[$,]/g, "").split(".");
+    return Number(dollars) * 100 + Number(fraction.padEnd(2, "0"));
+  }
+  const charges = rows.map(({label, amount}) => {
+    const amount_cents = cents(amount, "each charge");
+    if (!label.trim() || !amount_cents) throw new Error("Enter a name and a positive amount for each charge.");
+    return {label: label.trim(), amount_cents};
+  });
+  const tax_cents = cents(tax, "the tax"), total_cents = cents(total, "the original total");
+  if (tax_cents > subtotal_cents) throw new Error("Tax cannot exceed the item subtotal.");
+  const sum = charges.reduce((acc, charge) => acc + charge.amount_cents, subtotal_cents + tax_cents);
+  if (sum !== total_cents) throw new Error(`Items, charges and tax add up to ${money(sum / 100)}. Check the original proposal before continuing.`);
+  if (total_cents < Math.round(Number(p.total_paid_amount || 0) * 100))
+    throw new Error("The new total is below the payments already applied. Review the payment history first.");
+  return {revision, charges, tax_cents, total_cents};
+}
+
+function reviewProposalPricing(button, pid, p) {
+  const {item_count, subtotal_cents} = p.pricing_review;
+  const dialog = document.createElement("dialog");
+  dialog.className = "proposal-email-dialog proposal-pricing";
+  dialog.setAttribute("aria-labelledby", "p-pricing-title");
+  dialog.innerHTML = `<h2 id="p-pricing-title">Review pricing</h2>
+    <p>${esc(p.title)}</p>
+    <form id="p-pricing-form">
+      <p>Saved items (${esc(item_count)}) <strong>${money(subtotal_cents / 100)}</strong></p>
+      <p class="sub">Enter each non-taxable charge separately. Copy the exact tax and total from the original proposal.</p>
+      <div data-charges></div>
+      <button type="button" class="secondary" data-add>+ Add charge</button>
+      <div class="proposal-form-grid">
+        <label>Tax amount ($)<input name="tax" inputmode="decimal" required></label>
+        <label>Original total ($)<input name="total" inputmode="decimal" required></label>
+      </div>
+    </form>
+    <div data-review hidden>
+      <table class="totals" tabindex="-1" aria-label="Review proposed changes"></table>
+      <p>Saving updates this proposal and its documents. Payments and status stay the same.</p>
+    </div>
+    <p role="alert" class="err"></p>
+    <div class="proposal-actions">
+      <button type="submit" form="p-pricing-form" data-compare>Compare totals</button>
+      <button type="button" data-save hidden>Save reviewed pricing</button>
+      <button type="button" class="secondary" data-back hidden>Back</button>
+      <button type="button" class="secondary" data-cancel>Cancel</button>
+    </div>`;
+  const find = selector => dialog.querySelector(selector);
+  const form = find("form"), list = find("[data-charges]"), add = find("[data-add]");
+  const review = find("[data-review]"), table = find("table"), error = find('[role="alert"]');
+  const compare = find("[data-compare]"), save = find("[data-save]"), back = find("[data-back]"), cancel = find("[data-cancel]");
+  function addCharge(charge) {
+    const row = document.createElement("div");
+    row.className = "proposal-charge";
+    row.innerHTML = `<label class="proposal-field">Charge name<input name="label" maxlength="120" required></label>
+      <label class="proposal-field">Amount ($)<input name="amount" inputmode="decimal" required></label>
+      <button type="button" class="secondary">Remove</button>`;
+    row.querySelector("button").onclick = () => { row.remove(); add.disabled = false; add.focus(); };
+    list.append(row);
+    add.disabled = list.children.length >= 20;
+    if (charge) {
+      row.querySelector("[name=label]").value = charge.label;
+      row.querySelector("[name=amount]").value = (charge.amount_cents / 100).toFixed(2);
+    } else row.querySelector("[name=label]").focus();
+  }
+  for (const charge of p.contract?.reviewed_pricing?.charges || []) addCharge(charge);
+  add.onclick = () => addCharge();
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
+  dialog.onclose = () => dialog.remove();
+  let request;
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (form.hidden) return;
+    error.textContent = "";
+    const rows = Array.from(list.children, row => ({
+      label: row.querySelector("[name=label]").value, amount: row.querySelector("[name=amount]").value
+    }));
+    try {
+      request = proposalPricingRequest(p, rows, form.elements.tax.value, form.elements.total.value);
+    } catch (err) { error.textContent = err.message; return; }
+    table.innerHTML = `<tr><td>Current total</td><td class="num">${money(p.grand_total) || "—"}</td></tr>
+      <tr><td>Saved items</td><td class="num">${money(subtotal_cents / 100)}</td></tr>
+      ${proposalChargeRows(request.charges)}
+      <tr><td>Tax</td><td class="num">${money(request.tax_cents / 100)}</td></tr>
+      <tr class="grand"><td>New total</td><td class="num">${money(request.total_cents / 100)}</td></tr>`;
+    form.hidden = compare.hidden = true;
+    review.hidden = save.hidden = back.hidden = false;
+    table.focus();
+  };
+  back.onclick = () => {
+    request = null;
+    error.textContent = "";
+    review.hidden = save.hidden = back.hidden = true;
+    form.hidden = compare.hidden = false;
+    form.elements.tax.focus();
+  };
+  save.onclick = async () => {
+    if (!request || save.disabled) return;
+    save.disabled = back.disabled = cancel.disabled = true;
+    error.textContent = "";
+    try {
+      const result = await jpost(`/api/proposal/${pid}/pricing`, request);
+      if (!result.ok) throw new Error("Sign in again to save pricing.");
+    } catch (err) {
+      error.textContent = err.message;
+      save.disabled = back.disabled = err.status === 409;
+      cancel.disabled = false;
+      return;
+    }
+    dialog.close();
+    if (!button.isConnected) return;
+    toast("Proposal pricing saved");
+    try { await openProposal(pid, $('[data-proposal-panel][aria-pressed="true"]')?.dataset.proposalPanel); }
+    catch { toast("Pricing saved. Refresh to see the updated totals.", false); }
+  };
+  button.closest(".event-totals").append(dialog);
+  dialog.showModal();
+}
+
 async function openProposal(pid, initialPanel = "design") {
   const tab = state.tab;
   const p = await jget("/api/proposal/" + pid);
@@ -452,6 +580,9 @@ async function openProposal(pid, initialPanel = "design") {
   const customer = contract.customer || {};
   const venue = contract.venue || {};
   const local = p.source === "clone";
+  const reviewed = contract.reviewed_pricing;
+  const showLabor = !reviewed && p.source !== "floranext";
+  const canReview = p.pricing_review && activeStaff?.admin && permissions("events");
   $("#view").innerHTML = `
     <div class="bar"><button id="p-back" class="secondary">‹ Proposals</button></div>
     <div class="event-hero">
@@ -477,8 +608,8 @@ async function openProposal(pid, initialPanel = "design") {
         <label>location <input id="pe-location" value="${esc(p.location_name || "")}" style="flex:1"></label></div>
       <div class="proposal-form-grid">${local ? "" : `<label>first name <input id="pe-fname" value="${esc(p.person_firstname || "")}"></label>
         <label>last name <input id="pe-lname" value="${esc(p.person_lastname || "")}"></label>
-        `}<label>tax % <input id="pe-taxpct" type="number" step="0.01" value="${esc(p.tax_percentage)}"></label></div>
-      <div class="proposal-form-grid"><label>labor <input id="pe-labor" type="number" step="0.01" value="${esc(p.labor)}"></label>
+        `}${reviewed ? "" : `<label>tax % <input id="pe-taxpct" type="number" step="0.01" value="${esc(p.tax_percentage)}"></label>`}</div>
+      <div class="proposal-form-grid">${showLabor ? `<label>labor <input id="pe-labor" type="number" step="0.01" value="${esc(p.labor)}"></label>` : ""}
         ${local ? "" : `<label>floral markup <input id="pe-fmarkup" type="number" step="0.01" value="${esc(p.floral_markup)}"></label>
         <label>supply markup <input id="pe-smarkup" type="number" step="0.01" value="${esc(p.supply_markup)}"></label>`}</div>
       <div class="proposal-form-grid">${[["address1","Venue address 1"],["address2","Venue address 2"],["city","Venue city"],["state","Venue state"],["zip","Venue ZIP"],["phone","Venue phone"]].map(([key,label]) => `<label>${label} <input id="pe-venue-${key}" value="${esc(venue[key] || "")}"></label>`).join("")}</div>
@@ -514,17 +645,19 @@ async function openProposal(pid, initialPanel = "design") {
     </div>
     <section class="event-totals"><h2>Proposal totals</h2><table class="totals">
       <tr><td>Subtotal</td><td class="num">${money(p.subtotal)}</td></tr>
-      <tr><td>Labor</td><td class="num">${money(p.labor)}</td></tr>
-      ${local ? "" : `<tr><td>Floral markup</td><td class="num">×${esc(p.floral_markup)}</td></tr>
-        <tr><td>Supply markup</td><td class="num">×${esc(p.supply_markup)}</td></tr>`}
-      <tr><td>Tax (${esc(p.tax_percentage)}%)</td><td class="num">${money(p.tax_amount)}</td></tr>
+      ${showLabor ? `<tr><td>Labor</td><td class="num">${money(p.labor)}</td></tr>` : ""}
+      ${reviewed ? proposalChargeRows(reviewed.charges) : local ? "" :
+        `<tr><td>Floral markup</td><td class="num">×${esc(p.floral_markup)}</td></tr>
+         <tr><td>Supply markup</td><td class="num">×${esc(p.supply_markup)}</td></tr>`}
+      <tr><td>Tax${reviewed ? "" : ` (${esc(p.tax_percentage)}%)`}</td><td class="num">${money(p.tax_amount)}</td></tr>
       <tr><td>Proposal total</td><td class="num">${money(p.grand_total)}</td></tr>
       ${contract.deposit ? `<tr><td>${contract.deposit.kind === "retainer" ? "Retainer" : "Deposit"} requested</td>
         <td class="num">${money(contract.deposit.amount_cents / 100)}</td></tr>` : ""}
       <tr><td>Payments applied</td><td class="num">${money(p.total_paid_amount) || "—"}</td></tr>
       <tr class="grand"><td>Balance due</td><td class="num">${p.grand_total == null || p.total_paid_amount == null ? "—" :
         money((Math.round(Number(p.grand_total) * 100) - Math.round(Number(p.total_paid_amount) * 100)) / 100)}</td></tr>
-      </table><div class="heading-actions"><button type="button" class="primary" id="p-view-payments">Record payment</button></div>
+      </table><div class="heading-actions"><button type="button" class="primary" id="p-view-payments">Record payment</button>
+        ${canReview ? '<button type="button" class="secondary" id="p-pricing">Review pricing</button>' : ""}</div>
     </section></div>
     <dialog class="proposal-email-dialog" id="p-email-dialog" aria-labelledby="p-email-title">
       <h2 id="p-email-title">Email proposal</h2>
@@ -538,6 +671,7 @@ async function openProposal(pid, initialPanel = "design") {
     </dialog>`;
   bindProposalEmail(pid);
   bindProposalStatus(pid, p);
+  if (canReview) $("#p-pricing").onclick = event => reviewProposalPricing(event.currentTarget, pid, p);
   const selectPanel = id => {
     $$("[data-proposal-panel]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.proposalPanel === id)));
     $$("[data-proposal-content]").forEach(panel => { panel.hidden = panel.dataset.proposalContent !== id; });
@@ -567,7 +701,7 @@ async function openProposal(pid, initialPanel = "design") {
                   payment_status: $("#pe-paystatus").value === "1" ? 1 : 0,
                   event_date: $("#pe-eventdate").value, location_name: $("#pe-location").value,
                   person_firstname: $("#pe-fname")?.value, person_lastname: $("#pe-lname")?.value,
-                  tax_percentage: $("#pe-taxpct").value, labor: $("#pe-labor").value,
+                  tax_percentage: $("#pe-taxpct")?.value, labor: $("#pe-labor")?.value,
                   floral_markup: $("#pe-fmarkup")?.value, supply_markup: $("#pe-smarkup")?.value,
                   notes: $("#pe-notes").value, instructions: $("#pe-instructions").value,
                   venue: Object.fromEntries(["address1", "address2", "city", "state", "zip", "phone", "notes"].map(key => [key, $(`#pe-venue-${key}`).value])),
@@ -578,7 +712,7 @@ async function openProposal(pid, initialPanel = "design") {
       openProposal(pid);
     } catch (err) { toast(err.message, false); }
   };
-  const [proposalPaymentRows] = await Promise.all([renderProposalPayments(pid, p.grand_total, p.total_paid_amount, contract.deposit), renderProposalSections(pid, local, p.type)]);
+  const [proposalPaymentRows] = await Promise.all([renderProposalPayments(pid, p.grand_total, p.total_paid_amount, contract.deposit), renderProposalSections(pid, local, p.type, reviewed)]);
   const paymentButton = $("#p-pay-add");
   if (!paymentButton) return;
   bindCheckNumber($("#pp-method"), $("#pp-check-number"));
@@ -731,7 +865,7 @@ async function renderProposalPayments(pid, grand, recordedTotal, deposit) {
     <div class="sub">Payments applied ${money(paid / 100)} · Balance ${grand == null ? "Unknown" : money((Math.round(Number(grand) * 100) - paid) / 100)}</div>`;
   return d.rows || [];
 }
-async function renderProposalSections(pid, local, proposalType) {
+async function renderProposalSections(pid, local, proposalType, reviewed) {
   const d = await jget(`/api/proposal/${pid}/sections`).catch(() => ({sections: [], items: []}));
   const sections = d.sections || [];
   const items = d.items || [];
@@ -769,10 +903,11 @@ async function renderProposalSections(pid, local, proposalType) {
   }
   if (!$("#p-sections")) return;
   $("#p-sections").innerHTML = `<h3>Sections and items</h3>
-    ${local ? '<p class="sub">Use the quoted unit price for each item.</p>' : '<p class="sub">The imported proposal total is shown separately from the item list.</p>'}
+    ${reviewed ? '<p class="sub">Changing the item subtotal recalculates tax at the saved rate. Separate charges stay the same.</p>' :
+      local ? '<p class="sub">Use the quoted unit price for each item.</p>' : '<p class="sub">The imported proposal total is shown separately from the item list.</p>'}
     <div class="proposal-section-entry"><label>Section name <input id="p-section-name" maxlength="80"></label><button id="p-section-add">Add section</button></div>` + html;
   $("#p-section-add").onclick = async () => {
-    try { await jpost(`/api/proposal/${pid}/sections`, {name: $("#p-section-name").value}); await renderProposalSections(pid, local, proposalType); }
+    try { await jpost(`/api/proposal/${pid}/sections`, {name: $("#p-section-name").value}); await renderProposalSections(pid, local, proposalType, reviewed); }
     catch (err) { toast(err.message, false); }
   };
   $("#p-sections").querySelectorAll(".pi-edit").forEach(button => button.onclick = () => {
@@ -2109,10 +2244,14 @@ function editOrderText(button, eid, field, value, refresh) {
 
 function paymentOptions(types, includeHouse = false, orderMode = "") {
   return types.rows.filter(row => includeHouse || row.code !== "house_account").map(({code, name}) => {
+    if (code === "credit_card" && orderMode && types.order_card_allow_external) {
+      const label = orderMode === "sandbox" ? "Credit (CardPointe sandbox)" : "Credit (CardPointe)";
+      return `<option value="credit_card">${esc(label)}</option><option value="credit_card_offline">Credit (Offline / Terminal)</option>`;
+    }
     const label = code === "credit_card" && orderMode
       ? 'Credit (' + (orderMode === "sandbox" ? 'CardPointe sandbox' : 'CardPointe')
-        + (types.order_card_allow_external ? ' or terminal' : '') + ')'
-      : code === "credit_card" && types.credit_mode === "offline" ? "Credit (offline)"
+        + ')'
+      : code === "credit_card" && types.credit_mode === "offline" ? "Credit (Offline / Terminal)"
       : code === "house_account" ? "House Account (Net 30)" : name;
     return `<option value="${esc(code)}">${esc(label)}</option>`;
   }).join("");
@@ -2134,13 +2273,37 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
   try {
     const data = await jget(`/api/order/${eid}/payment-type`);
     if (!dialog.isConnected) return;
+    if (data.card_pending) {
+      const prior = data.card_pending;
+      const status = dialog.querySelector('[role="status"]');
+      status.textContent = "Original card payment needs review. Reference: " + prior.reference;
+      if (prior.blocked || !prior.can_resume || !data.card_processor) return;
+      const resume = document.createElement("button");
+      resume.type = "button";
+      resume.textContent = prior.status === "pending" ? "Resume original card entry" : "Check original card payment";
+      dialog.append(resume);
+      resume.onclick = async () => {
+        if (saving) return;
+        saving = true; resume.disabled = true;
+        try {
+          const body = {request_key:prior.reference,digest:prior.digest,reason:prior.reason};
+          const result = prior.status === "pending"
+            ? await existingTicketCardEntry(eid,data.card_processor,prior.amount_cents,body)
+            : await jpost(`/api/order/${eid}/payment-type/card`,{...body,token:null,expiry:null});
+          if (!result) return;
+          dialog.close(); toast("Original card payment verified and recorded."); await onSaved();
+        } catch (error) { status.textContent = error.message; }
+        finally { saving = false; resume.disabled = false; }
+      };
+      return;
+    }
     if (data.blocked) {
       dialog.querySelector('[role="status"]').textContent = data.blocked;
       return;
     }
     dialog.innerHTML = `<h2 id="payment-type-title">Correct payment type</h2>
       <form><label>Payment type <select name="method" required><option value="">Select payment type</option>
-        ${paymentOptions(data.types, true)}</select></label>
+        ${paymentOptions({...data.types,order_card_allow_external:true}, true, data.card_processor ? (data.card_processor.mode==="uat"?"sandbox":"production") : "")}</select></label>
         ${checkNumberField("ticket-check-number")}
         <p class="sub">Recorded amounts, tax, fees and payment dates are preserved.</p>
         ${data.has_payment ? "" : '<p class="notice">No payment has been recorded. Selecting a type does not mark this ticket paid.</p>'}
@@ -2154,7 +2317,7 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
         <p role="status" class="err"></p><div class="bar"><button type="submit">Save payment type</button>
           <button type="button" data-close class="secondary">Cancel</button></div></form>`;
     const form = dialog.querySelector("form"), picker = form.elements.method;
-    picker.value = data.types.rows.some(row => row.code === data.method) ? data.method : "";
+    picker.value = data.card_processor && data.method === "credit_card" ? "credit_card_offline" : data.types.rows.some(row => row.code === data.method) ? data.method : "";
     form.elements.check_number.value = data.check_number || "";
     bindCheckNumber(picker, form.elements.check_number);
     const cashInput = form.elements.cash_received;
@@ -2171,6 +2334,15 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       dialog.querySelector("[data-house-help]").hidden = !house;
       for (const element of dialog.querySelectorAll("[data-payment-received],[data-payment-help]")) element.hidden = house;
       if (house && form.elements.mark_paid) form.elements.mark_paid.checked = false;
+      if (data.card_processor) {
+        const integrated = picker.value === "credit_card";
+        if (integrated && form.elements.mark_paid) form.elements.mark_paid.checked = true;
+        const help = dialog.querySelector("[data-payment-help]");
+        if (help) help.textContent = integrated ? "Charge the verified remaining balance securely with CardPointe. No previous payment is charged again." :
+          "Confirm payment has already been received. This does not charge a card.";
+        const submit = form.querySelector('button[type="submit"]');
+        if (submit) submit.textContent = integrated ? "Charge with CardPointe" : "Save payment type";
+      }
     };
     picker.onchange();
     dialog.querySelector("[data-close]").onclick = () => dialog.close();
@@ -2189,10 +2361,24 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       status.textContent = "Saving payment type…";
       try {
         const cashData = form.elements.mark_paid?.checked ? cashPaymentData(picker.value, cashInput, data.due_cents / 100) : {};
-        const result = await jpost(`/api/order/${eid}/payment-type`, {...cashData, method: picker.value,
-          check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
-          reason: form.elements.reason.value, digest: data.digest, mark_paid: Boolean(form.elements.mark_paid?.checked),
-          ...(wireHouseConfirmation ? {wire_house_confirmation:wireHouseConfirmation} : {})});
+        const integrated = Boolean(data.card_processor && picker.value === "credit_card");
+        const method = picker.value === "credit_card_offline" ? "credit_card" : picker.value;
+        const markPaid = Boolean(form.elements.mark_paid?.checked);
+        let result;
+        if (integrated) {
+          if (!markPaid) throw new Error("Select payment received to charge the reviewed balance.");
+          result = await existingTicketCardEntry(eid,data.card_processor,data.due_cents,
+            {request_key:uniquePaymentKey(),digest:data.digest,reason:form.elements.reason.value.trim()});
+          if (!result) return;
+        } else {
+          const external = method === "credit_card" && markPaid;
+          if (external && !confirm("Confirm this exact remaining balance was already paid on your external terminal. No new charge will be made.")) return;
+          result = await jpost(`/api/order/${eid}/payment-type`, {...cashData, method,
+            check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
+            reason: form.elements.reason.value, digest: data.digest, mark_paid: markPaid,
+            ...(external ? {external_card_confirmed:true} : {}),
+            ...(wireHouseConfirmation ? {wire_house_confirmation:wireHouseConfirmation} : {})});
+        }
         dialog.close();
         toast(result.wire_out_queued ? `Charged to ${result.buyer_name}’s House Account · Wire-Out queued to send` : result.marked_paid ? "Payment recorded · ticket paid" + cashChangeText(result) : result.house_charged ?
           `Charged to ${result.buyer_name}’s House Account statement` : "Payment type corrected");
@@ -2209,6 +2395,49 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
   } catch (error) {
     if (dialog.isConnected) dialog.querySelector('[role="status"]').textContent = error.message;
   }
+}
+
+async function existingTicketCardEntry(eid, processor, cents, review) {
+  if (!window.POSCardPointeTokenizer || !Number.isSafeInteger(cents) || cents <= 0)
+    throw new Error("Secure card entry is unavailable. Reload the ticket.");
+  return new Promise((resolve,reject) => {
+    const modal = document.createElement("dialog");
+    modal.innerHTML = '<h2>CardPointe card payment</h2><p data-amount></p><p data-reference></p><div data-card-frame></div><p role="status"></p><div class="bar"><button type="button" data-charge disabled>Charge card</button><button type="button" data-close>Cancel</button></div>';
+    const charge = modal.querySelector("[data-charge]"), close = modal.querySelector("[data-close]");
+    const status = modal.querySelector('[role="status"]');
+    modal.querySelector("[data-amount]").textContent = (processor.mode === "uat" ? "SANDBOX TEST ONLY · " : "") + "Amount to charge: " + money(cents/100);
+    modal.querySelector("[data-reference]").textContent = "Payment reference: " + review.request_key;
+    let token, destroy, busy = false, finished = false;
+    function finish(error, value) {
+      if (finished) return;
+      finished = true;
+      destroy?.();
+      if (token) { token.token=""; token.expiry=""; token=null; }
+      modal.close(); modal.remove();
+      if (error) reject(error); else resolve(value);
+    }
+    close.onclick = () => { if (!busy) finish(null,null); };
+    modal.addEventListener("cancel", event => { event.preventDefault(); if (!busy) finish(null,null); });
+    charge.onclick = async () => {
+      if (!token || busy || finished) return;
+      busy=true; charge.disabled=close.disabled=true;
+      const card=token; token=null;
+      destroy?.(); destroy=null;
+      status.textContent="Processing. Do not submit again.";
+      try {
+        const result = await jpost(`/api/order/${eid}/payment-type/card`,{...review,token:card.token,expiry:card.expiry});
+        finish(null,result);
+      } catch (error) {
+        finish(new Error(error.message + " Reload this ticket before retrying."));
+      } finally { card.token=""; card.expiry=""; busy=false; }
+    };
+    try {
+      document.body.append(modal);modal.showModal();
+      destroy=window.POSCardPointeTokenizer.mount(modal.querySelector("[data-card-frame]"),processor.site,
+        value=>{if(!finished&&!busy){token=value;charge.disabled=false;status.textContent="Card ready. Confirm the displayed amount.";}},
+        ()=>{status.textContent="Card entry could not be verified.";},{requireCvv:true});
+    } catch (error) { finish(error); }
+  });
 }
 
 /* ---------- new order ---------- */
@@ -2377,6 +2606,10 @@ async function renderNewOrder() {
       <div class="intake-fields">
         <label id="intake-delivery-charge"><span id="delivery-charge-label">Delivery charge</span>
           <input id="f-delivery" type="number" min="0" step="0.01"></label>
+        <div class="intake-wide"><label for="f-order-discount">Discount</label>
+          <div class="bar"><input id="f-order-discount" type="number" min="0" step="0.01" placeholder="0.00" aria-label="Order discount">
+          <select id="f-order-discount-mode" aria-label="Discount type"><option value="amount">Dollar ($)</option><option value="percent">Percentage (%)</option></select></div>
+          <small class="sub">Applied to merchandise after item discounts, before tax.</small></div>
         <label id="intake-wire-charge" hidden>Wire service fee
           <input id="f-wireoutfee" type="number" min="0" step="0.01"></label>
       </div>
@@ -2556,7 +2789,11 @@ async function renderNewOrder() {
     fillIntakeAddress("f-address", fields);
     $("#f-address-postal").dispatchEvent(new Event("input", {bubbles: true}));
   };
-  ["#f-delivery", "#f-wireoutfee", "#f-tip", "#p-amount"].forEach(id => $(id).addEventListener("input", taxPreview));
+  ["#f-delivery", "#f-wireoutfee", "#f-tip", "#p-amount", "#f-order-discount"].forEach(id => $(id).addEventListener("input", taxPreview));
+  $("#f-order-discount-mode").addEventListener("change", () => {
+    $("#f-order-discount").max = $("#f-order-discount-mode").value === "percent" ? "100" : "";
+    taxPreview();
+  });
   bindCheckNumber($("#p-method"), $("#p-check-number"));
   bindCashTender($("#p-method"), $("#p-cash"), () => orderQuote?.payment_total);
   $("#f-add-phone").onchange = event => {
@@ -2572,16 +2809,16 @@ async function renderNewOrder() {
     $("#use-full-balance").hidden = charge;
     $("#house-charge-help").hidden = !charge;
     const integrated = $("#p-method").value === "credit_card" && types.order_card_mode;
-    $("#credit-offline-help").textContent = integrated && types.order_card_allow_external
-      ? 'At checkout, choose CardPointe or record a payment already completed on your existing terminal.'
-      : 'Run the card on your terminal, then record the approved amount here.';
-    $("#credit-offline-help").hidden = $("#p-method").value !== "credit_card"
-      || (integrated ? !types.order_card_allow_external : types.credit_mode !== "offline");
+    const offline = $("#p-method").value === "credit_card_offline";
+    $("#credit-offline-help").textContent = integrated
+      ? "Enter the card securely through CardPointe at checkout."
+      : "Run the card on your terminal, then record the approved amount here.";
+    $("#credit-offline-help").hidden = !offline && $("#p-method").value !== "credit_card";
     $("#p-amount").placeholder = integrated ? "Full balance" : "0.00";
     $("#save-order").textContent = charge ? "Charge to house account" : "Complete order";
     const printReceipt = $("#save-print-receipt");
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
-    $("#p-amount-label").textContent = $("#p-method").value === "credit_card"
+    $("#p-amount-label").textContent = ($("#p-method").value === "credit_card" || offline)
       ? (integrated ? "Credit payment before fee (blank pays full balance)" : "Credit payment before fee") : "Payment amount (optional)";
     taxPreview();
   });
@@ -2871,10 +3108,10 @@ function showSelectedCustomer() {
   loadPreviousCardMessages(cust);
   loadPreviousRecipients(cust);
   loadCommonItems(cust);
-  if (chargingHouseAccount()) taxPreview();
+  taxPreview();
   if (!cust) return;
   senderMatchController()?.reset();
-  selected.append(document.createTextNode(`Selected buyer ${cust.name} `));
+  selected.append(document.createTextNode(`Selected buyer ${cust.name}${cust.tax_exempt ? " · Tax exempt" : ""} `));
   const clear = document.createElement("button");
   clear.type = "button";
   clear.className = "mini";
@@ -3369,16 +3606,19 @@ function houseChargeNeedsBuyer() {
 function orderPriceInputs() {
   const charge = chargingHouseAccount();
   const amount = $("#p-amount").value;
+  const method = $("#p-method").value === "credit_card_offline" ? "credit_card" : $("#p-method").value;
   return {
     items: formItems,
+    ...(cust?.customer_id ? {customer_id:cust.customer_id} : {}),
+    ...($("#f-order-discount")?.value ? {sale_discount:{mode:$("#f-order-discount-mode").value,value:$("#f-order-discount").value}} : {}),
     channel_suffix: $("#f-suffix").value,
     delivery_charge: $("#f-delivery").value,
     delivery_fee_override: deliveryFeeOverride && isLocalDelivery(),
     wire_out_fee: $("#f-fulfillment").value === "Wire Out" ? $("#f-wireoutfee").value : "0",
     tips: $("#f-tip").value,
-    payment_method: $("#p-method").value,
-    check_number: $("#p-method").value === "check" ? $("#p-check-number").value.trim() : null,
-    payment: !charge && amount ? {method: $("#p-method").value, amount} : null,
+    payment_method: method,
+    check_number: method === "check" ? $("#p-check-number").value.trim() : null,
+    payment: !charge && amount ? {method, amount} : null,
     ...(charge ? {charge_to_house_account: true} : {}),
   };
 }
@@ -3473,7 +3713,7 @@ function taxPreview() {
     if (!el.isConnected || revision !== quoteRevision) return;
     const inputs = orderPriceInputs();
     try {
-      const cardMode = $("#p-method").dataset.cardMode;
+      const cardMode = $("#p-method").value === "credit_card_offline" ? "" : $("#p-method").dataset.cardMode;
       const q = await quoteOrderPayment(inputs, cardMode, jpost);
       if (!el.isConnected || revision !== quoteRevision) return;
       if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
@@ -3484,9 +3724,10 @@ function taxPreview() {
         ["Delivery", Number(inputs.delivery_charge)], ["Wire service fee", Number(inputs.wire_out_fee)],
         ["Tip", Number(inputs.tips)], ["Tax", q.tax], ["Credit-card fee", q.credit_card_fee]];
       $("#counter-amounts").innerHTML = breakdown.filter(([label, amount]) => label === "Subtotal" || label === "Tax" || amount)
-        .map(([label, amount]) => `<div><dt>${label === "Tax" ? `Tax (${esc(q.tax_rate)}%)` : label}</dt><dd>${money(amount)}</dd></div>`).join("");
+        .map(([label, amount]) => `<div><dt>${label === "Tax" ? (q.tax_exempt ? "Tax (exempt)" : `Tax (${esc(q.tax_rate)}%)`) : label}</dt><dd>${money(amount)}</dd></div>`).join("");
       const parts = [];
       if (q.store_credit_cents) parts.push(`Overpayment ${money(q.store_credit_cents / 100)} — confirmation required to keep as store credit`);
+      if (q.tax_exempt) parts.push("Tax-exempt customer account");
       if (q.delivery_tax) parts.push(`Delivery tax ${money(q.delivery_tax)} included`);
       if (q.credit_card_fee) parts.push(`Credit-card fee (${q.credit_card_fee_rate}%) ${money(q.credit_card_fee)}`);
       if (inputs.charge_to_house_account) {
@@ -3604,7 +3845,8 @@ async function saveOrder(printReceipt, sandbox = false) {
     if(!confirmation)return;
     body.wire_house_confirmation=confirmation;
   }
-  const confirmedFingerprint=JSON.stringify(body);
+  const offlineCard = $("#p-method").value === "credit_card_offline";
+  const confirmedFingerprint=JSON.stringify({...body, offlineCard});
   if (pendingCheckout?.fingerprint !== confirmedFingerprint) pendingCheckout = {fingerprint:confirmedFingerprint, key: uniquePaymentKey()};
   body.request_key = pendingCheckout.key;
   savingOrder = true;
@@ -3614,6 +3856,15 @@ async function saveOrder(printReceipt, sandbox = false) {
   $("#use-full-balance").disabled = true;
   try {
     const expectedMode = $("#p-method").dataset.cardMode;
+    if (offlineCard && !sandbox) {
+      if (!pendingCheckout.externalConfirmed && !confirm(body.payment
+          ? "Confirm that the reviewed credit payment was already completed on your external terminal. This does not charge the card."
+          : "Save this ticket as offline credit without recording a payment?")) {
+        status.textContent = "Offline credit recording cancelled.";
+        return;
+      }
+      pendingCheckout.externalConfirmed = true;
+    }
     if (!sandbox && !pendingCheckout.externalConfirmed && body.payment?.method === "credit_card") {
       const config = window.POSCardPointeSandbox
         ? await jget("/api/settings/cardpointe/sandbox?scope=order").catch(() => null) : null;
@@ -3630,7 +3881,7 @@ async function saveOrder(printReceipt, sandbox = false) {
     }
     let externalSandboxPayment = false;
     if (sandbox) {
-      const result = await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost});
+      const result = await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost}, {processorOnly:true});
       if (result?.external) externalSandboxPayment = true;
       else if (result?.order_saved && result.order?.ok) {
         toast(`Sandbox test order ${result.order.increment_id} saved`);
@@ -3647,7 +3898,7 @@ async function saveOrder(printReceipt, sandbox = false) {
     }
     else if(body.payment?.method==="credit_card" && window.POSCardPointeProduction){
       const payment=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
-        preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit"});
+        preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit",processorOnly:Boolean(expectedMode)});
       if(payment.cancelled){status.textContent="Card payment cancelled. No charge submitted.";return;}
       if (expectedMode === "production" && payment.offline) throw new Error("Card processing changed. Reload before paying.");
       if (payment.offline || payment.external) {
@@ -4126,6 +4377,11 @@ function customerProfileEditorMarkup(profile) {
   return `<form><h2 id="customer-profile-editor-title">Edit customer profile</h2>
     <p>Changes apply to future orders and account documents. Existing tickets keep their original details.</p>
     <div class="customer-profile-fields">${CUSTOMER_PROFILE_FIELDS.slice(0, extra).map(field).join("")}</div>
+    <fieldset><legend>Tax exemption</legend>
+      <label><input type="checkbox" name="tax_exempt" ${profile.tax_exempt ? "checked" : ""}> Tax Exempt Status</label>
+      <label>Tax Exempt ID <input type="text" name="tax_exempt_id" maxlength="254" value="${esc(profile.tax_exempt_id || "")}" ${profile.tax_exempt ? "required" : "disabled"}></label>
+      <small>Applies to future orders placed for this customer account.</small>
+    </fieldset>
     <details><summary>Additional customer information</summary>
       <p class="sub">Imported confirmation and lock values are for reference and do not control POS access.</p>
       <div class="customer-profile-fields">${CUSTOMER_PROFILE_FIELDS.slice(extra).map(field).join("")}</div>
@@ -4152,6 +4408,15 @@ async function openCustomerProfileEditor(id, onSaved, opener) {
   dialog.innerHTML = customerProfileEditorMarkup(profile);
   document.body.append(dialog);
   const form = dialog.querySelector("form"), error = dialog.querySelector("[data-profile-error]");
+  const taxToggle = form.elements.tax_exempt, exemptionId = form.elements.tax_exempt_id;
+  if (taxToggle && exemptionId) {
+    const updateTax = () => {
+      exemptionId.required = taxToggle.checked;
+      exemptionId.disabled = !taxToggle.checked;
+    };
+    taxToggle.onchange = updateTax;
+    updateTax();
+  }
   let saving = false;
   const close = () => {dialog.close();dialog.remove();opener?.focus();};
   dialog.addEventListener("cancel", event => {event.preventDefault();if (!saving) close();});
@@ -4161,6 +4426,12 @@ async function openCustomerProfileEditor(id, onSaved, opener) {
     if (saving || !form.reportValidity()) return;
     const fields = Object.fromEntries(CUSTOMER_PROFILE_FIELDS.map(([key]) => [key, form.elements[key].value.trim()])
       .filter(([key, value]) => value !== (profile[key] || "")));
+    if (taxToggle && exemptionId) {
+      const enabled = taxToggle.checked, id = enabled ? exemptionId.value.trim() : "";
+      if (enabled && !id) {error.textContent = "Tax Exempt ID is required.";exemptionId.focus();return;}
+      if (enabled !== Boolean(profile.tax_exempt)) fields.tax_exempt = enabled;
+      if (id !== (profile.tax_exempt_id || "")) fields.tax_exempt_id = id;
+    }
     if (!Object.keys(fields).length) {close();return;}
     saving = true;error.textContent = "";
     const controls = [...form.querySelectorAll("input,textarea,button")];
@@ -4173,6 +4444,7 @@ async function openCustomerProfileEditor(id, onSaved, opener) {
     } finally {
       saving = false;
       controls.forEach(control => control.disabled = false);
+      if (exemptionId && taxToggle) exemptionId.disabled = !taxToggle.checked;
     }
     if (saved) {
       close();toast("Customer profile saved");
@@ -5431,6 +5703,7 @@ const smtpSettingKeys = ["smtp_enabled", "smtp_host", "smtp_port", "smtp_securit
   "smtp_from_name", "smtp_reply_to", "smtp_limit_per_minute", "smtp_limit_per_day"];
 const deliverySettingKeys = ["delivery_zip_enabled", "delivery_zip_prices", "delivery_distance_enabled", "delivery_mileage_basis", "delivery_default", "delivery_local_miles",
   "delivery_extra_mile_fee", "delivery_cutoff_miles"];
+const storefrontWireSettingKeys = ["storefront_wire_enabled", "storefront_wire_max_miles", "storefront_wire_delivery_fee", "storefront_wire_service_fee"];
 const settingChoices = {
   delivery_mileage_basis: [["one_way", "One way (outbound)"], ["round_trip", "Round trip (outbound and return)"]],
   receipt_mode: [["disabled", "Disabled"], ["network", "Network ESC/POS (port 9100)"], ["cups", "CUPS queue on POS host"]],
@@ -6483,7 +6756,7 @@ async function renderSettings() {
   const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
   const sectionKeys = new Set([...loginThemeSettingKeys, ...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
-    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "payment_settings_provider", "clover_register_mode", "fsn_enabled", "fsn_environment",
+    ...smtpSettingKeys, ...deliverySettingKeys, ...storefrontWireSettingKeys, "access_mode", "card_fee_default", "payment_settings_provider", "clover_register_mode", "fsn_enabled", "fsn_environment",
     ...notificationSettingKeys, "fsn_live_wire_out"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
@@ -6546,6 +6819,9 @@ async function renderSettings() {
     <section><h3>Delivery pricing</h3>${fields(deliverySettingKeys)}
       <p class="sub">The service area uses one-way driving miles from this shop. Outside the limit, Take Order offers Wire Out when a provider is enabled. Use Location settings for a branch override.</p>
       <div class="bar"><button data-save-settings>Save delivery settings</button></div></section>
+    <section><h3>Storefront Wire-Out policy</h3>${fields(storefrontWireSettingKeys)}
+      <p class="sub">Website orders only. Use one-way driving distance from the selected store. Above the maximum, charge these fixed delivery and wire service fees instead of local delivery pricing. Paid orders await staff acceptance and a reviewed Wire-Out send. Requires Google Routes and a configured wire service for sending. Does not affect POS, phone or manually entered Wire-Out orders.</p>
+      <div class="bar"><button data-save-settings>Save storefront Wire-Out policy</button></div></section>
     <section id="google-key-settings"><h3>Google Maps API keys</h3>
       <p class="sub">Use a Places API (New) key for address suggestions and a Routes API key for driving mileage.</p>
       ${[["places", "Google Places API key"], ["routes", "Google Routes API key"]].map(([service, label]) => `

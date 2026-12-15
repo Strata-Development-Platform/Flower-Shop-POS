@@ -361,6 +361,11 @@
 
   function showEstimate(quote, message = "") {
     if (!estimate) return;
+    const wireFee = estimate.querySelector("[data-estimate-wire-fee]");
+    if (wireFee) {
+      wireFee.hidden = !quote?.wire_out;
+      if (!wireFee.hidden) wireFee.querySelector("[data-estimate-wire]").textContent = dollars(quote.wire_fee_cents || 0);
+    }
     const cardFee = estimate.querySelector("[data-estimate-card-fee]");
     cardFee.hidden = !(quote?.fee_cents > 0);
     if (!cardFee.hidden) cardFee.querySelector("[data-estimate-fee]").textContent = dollars(quote.fee_cents);
@@ -369,7 +374,7 @@
       estimate.querySelector("[data-estimate-" + field + "]").textContent =
         Number.isSafeInteger(cents) ? dollars(cents) : "—";
     }
-    estimateStatus.textContent = message;
+    estimateStatus.textContent = message || (quote?.wire_out ? "Delivery will be arranged through a partner florist, subject to shop acceptance." : "");
   }
 
   function resetEstimate() {
@@ -468,7 +473,7 @@
       field(info, "Customer", receipt.name);
       field(info, "Email", receipt.email);
       field(info, "Phone", receipt.phone);
-      field(info, "Fulfillment", receipt.fulfillment === "delivery" ? "Delivery" : "Pickup");
+      field(info, "Fulfillment", receipt.wire_out ? "Delivery through a partner florist" : receipt.fulfillment === "delivery" ? "Delivery" : "Pickup");
       field(info, "Requested date", receipt.date);
       field(info, "Requested pickup time", receipt.time);
       if (receipt.fulfillment === "delivery") {
@@ -495,8 +500,9 @@
       }
       const totals = add(article, "dl", undefined, "receipt-totals");
       for (const [label, key] of [["Subtotal","subtotal_cents"],["Delivery","delivery_cents"],
+        ...(receipt.wire_out ? [["Wire-Out service fee","wire_fee_cents"]] : []),
         ["Card fee","fee_cents"],["Tax","tax_cents"],["Original card payment","amount_cents"]]) {
-        field(totals, label, dollars(receipt[key]));
+        field(totals, label, dollars(receipt[key] ?? 0));
       }
       add(article, "p", "Questions about your order? " + (receipt.shop_phone || "Contact the shop."));
       notice.textContent = "";

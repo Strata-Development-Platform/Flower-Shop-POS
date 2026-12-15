@@ -1000,7 +1000,8 @@ test('storefront sandbox shows quoted totals, supports changing cards and only s
   assert.equal(await pay.textContent(),'Submit test payment');
   assert.equal(await pay.isDisabled(),true);
   assert.equal(await dialog.locator('.payment-sandbox').isVisible(),true);
-  assert.deepEqual(await dialog.locator('dd').allTextContents(),['$10.00','$5.00','$0.50','$1.00','$16.50']);
+  assert.equal(await dialog.locator('[data-wire-row]').isVisible(),false);
+  assert.deepEqual(await dialog.locator('dd:visible').allTextContents(),['$10.00','$5.00','$0.50','$1.00','$16.50']);
   for(const width of [1024,390,320]){
     await page.setViewportSize({width,height:680});
     assert.equal(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth),true);

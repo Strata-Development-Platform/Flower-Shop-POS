@@ -107,9 +107,10 @@ def review_totals(body, items, amount=None):
     captured = nonnegative_cents(amount)
     saved = body.get("web_order_totals")
     if isinstance(saved, dict):
-        totals = {field: nonnegative_cents(saved.get(field)) for field in TOTAL_FIELDS}
+        fields = TOTAL_FIELDS[:-1] + (("wire_fee_cents",) if "wire_fee_cents" in saved else ()) + ("amount_cents",)
+        totals = {field: nonnegative_cents(saved.get(field)) for field in fields}
         if (all(value is not None for value in totals.values())
-                and sum(totals[field] for field in TOTAL_FIELDS[:-1]) == totals["amount_cents"]
+                and sum(totals[field] for field in fields[:-1]) == totals["amount_cents"]
                 and captured in (None, totals["amount_cents"])):
             return totals
     subtotal = (sum(item["line_total_cents"] for item in items)
