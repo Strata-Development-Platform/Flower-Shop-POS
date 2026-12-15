@@ -63,6 +63,7 @@ OPTIONAL = {
     "gateway_collection_void_batches": gateway_collection_refunds.BATCH_SCHEMA,
     "gateway_recovery_drafts": gateway_recovery_drafts.SCHEMA,
     "cardpointe_pos_checkouts": cardpointe_pos_checkout.SCHEMA,
+    "order_card_corrections": cardpointe_pos_checkout.TICKET_SCHEMA,
     "store_credit_entries": STORE_CREDIT_SCHEMA,
     "customer_account_links": """CREATE TABLE IF NOT EXISTS customer_account_links (
         customer_id INTEGER PRIMARY KEY REFERENCES customers(customer_id),
