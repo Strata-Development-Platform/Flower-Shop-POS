@@ -11,9 +11,17 @@ Tap any editable text or numeric field to open the built-in touch keyboard. Nume
 - Customer and recipient searches use the existing customer directory. Selecting a customer also offers previous recipients. Use **Details** to review or edit complete contact information in a bounded dialog. Complete addresses, including state and postal code, carry into deliveries and wire-outs. Walk-in counter purchases can be recorded without inventing a customer profile.
 - In-store purchases omit the delivery charge. Delivery orders require sender and recipient contacts and use the shop's existing delivery rules, including signed mileage quotes and cutoff enforcement when enabled.
 - The right receipt shows subtotal, line discounts, tax, delivery when applicable, total, and a red credit-card total including any configured fee and fee tax. Both quotes and checkout use the authoritative decimal pricing calculation. Stale quotes cannot complete a sale.
-- Choose Cash, Credit, Check, House Account, or a configured custom payment type. Cash received may exceed the total; the sale records the exact amount due and shows **Change expected** before completion. Cash received and change are saved and included on receipt reprints. Checks keep their reference as text, including leading zeroes. Credit is recorded only after the operator confirms payment was completed on the external card terminal. The register does not itself charge a card.
+- Choose Cash, Credit, Check, House Account, or a configured custom payment type. Cash received may exceed the total; the sale records the exact amount due and shows **Change expected** before completion. Cash received and change are saved and included on receipt reprints. Checks keep their reference as text, including leading zeroes. By default, Credit records a payment after the operator confirms it was completed on the external card terminal. Stores can optionally offer hosted CardPointe payment during checkout, or use their configured Clover terminal integration.
 - House-account charges require a selected registered customer and use the normal Net 30 ledger. They create receivables rather than recording cash received.
 - Successful sales offer the receipt, ticket, and a new-sale action. Counter purchases due now are marked Taken/Delivered; future pickups remain scheduled, and delivery orders retain their normal fulfillment workflow.
+
+## Optional CardPointe checkout
+
+Under **Settings > Payment processing > CardPointe / Fiserv**, an administrator can enable **Offer CardPointe during POS checkout** for the active environment. The option is off by default and is independent of website payment activation. Production requires approval for staff-entered Gateway API payments and a successful saved-credential connection check; see [CardPointe setup](cardpointe-integration.md#optional-cardpointe-at-staff-pos-checkout).
+
+With the option enabled, Credit checkout lets staff choose **Charge with CardPointe** or **Record payment from existing terminal**. The first opens hosted card entry; the second records a payment already completed on the store's existing terminal. Both use the same reviewed sale total. An unresolved CardPointe attempt must be recovered before staff can record another payment for that checkout. Turning the setting off stops new CardPointe payments while preserving recovery and refunds for payments already submitted.
+
+The Sandbox choice is separate from Production and saves explicitly marked test orders. A configured Clover register keeps its existing terminal workflow. This option does not change House Account payment processing.
 
 ## Wire-outs and account payments
 

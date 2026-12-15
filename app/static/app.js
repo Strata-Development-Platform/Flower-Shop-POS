@@ -2110,7 +2110,8 @@ function editOrderText(button, eid, field, value, refresh) {
 function paymentOptions(types, includeHouse = false, orderMode = "") {
   return types.rows.filter(row => includeHouse || row.code !== "house_account").map(({code, name}) => {
     const label = code === "credit_card" && orderMode
-      ? (orderMode === "sandbox" ? "Credit (CardPointe sandbox)" : "Credit (CardPointe)")
+      ? 'Credit (' + (orderMode === "sandbox" ? 'CardPointe sandbox' : 'CardPointe')
+        + (types.order_card_allow_external ? ' or terminal' : '') + ')'
       : code === "credit_card" && types.credit_mode === "offline" ? "Credit (offline)"
       : code === "house_account" ? "House Account (Net 30)" : name;
     return `<option value="${esc(code)}">${esc(label)}</option>`;
@@ -2571,7 +2572,11 @@ async function renderNewOrder() {
     $("#use-full-balance").hidden = charge;
     $("#house-charge-help").hidden = !charge;
     const integrated = $("#p-method").value === "credit_card" && types.order_card_mode;
-    $("#credit-offline-help").hidden = !!integrated || types.credit_mode !== "offline" || $("#p-method").value !== "credit_card";
+    $("#credit-offline-help").textContent = integrated && types.order_card_allow_external
+      ? 'At checkout, choose CardPointe or record a payment already completed on your existing terminal.'
+      : 'Run the card on your terminal, then record the approved amount here.';
+    $("#credit-offline-help").hidden = $("#p-method").value !== "credit_card"
+      || (integrated ? !types.order_card_allow_external : types.credit_mode !== "offline");
     $("#p-amount").placeholder = integrated ? "Full balance" : "0.00";
     $("#save-order").textContent = charge ? "Charge to house account" : "Complete order";
     const printReceipt = $("#save-print-receipt");
@@ -2686,7 +2691,7 @@ async function renderNewOrder() {
     }
   };
   if (activeStaff.admin && window.POSCardPointeSandbox) {
-    jget("/api/settings/cardpointe/sandbox").then(config => {
+    jget("/api/settings/cardpointe/sandbox?scope=order").then(config => {
       if (!config.submit_enabled || config.ledger_enabled || state.tab !== "new" || !$("#save-order")) return;
       const test = document.createElement("button");
       test.type = "button"; test.className = "secondary"; test.textContent = "Test card payment (UAT)";
@@ -3609,9 +3614,9 @@ async function saveOrder(printReceipt, sandbox = false) {
   $("#use-full-balance").disabled = true;
   try {
     const expectedMode = $("#p-method").dataset.cardMode;
-    if (!sandbox && body.payment?.method === "credit_card") {
+    if (!sandbox && !pendingCheckout.externalConfirmed && body.payment?.method === "credit_card") {
       const config = window.POSCardPointeSandbox
-        ? await jget("/api/settings/cardpointe/sandbox").catch(() => null) : null;
+        ? await jget("/api/settings/cardpointe/sandbox?scope=order").catch(() => null) : null;
       if (expectedMode === "sandbox" && !config?.ledger_enabled)
         throw new Error("Sandbox checkout unavailable. Reload before paying.");
       if (config?.ledger_enabled) sandbox = true;
@@ -3623,23 +3628,32 @@ async function saveOrder(printReceipt, sandbox = false) {
       status.textContent = 'Stripe test opened. No order saved.';
       return;
     }
+    let externalSandboxPayment = false;
     if (sandbox) {
       const result = await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost});
-      if (result?.order_saved && result.order?.ok) {
+      if (result?.external) externalSandboxPayment = true;
+      else if (result?.order_saved && result.order?.ok) {
         toast(`Sandbox test order ${result.order.increment_id} saved`);
         formItems.length = 0; cust = null; pendingCheckout = null;
         await show("orders");
         if (state.tab === "orders") await openOrder(result.order.entity_id);
       } else status.textContent = "Sandbox session closed. No order saved.";
-      return;
+      if (!externalSandboxPayment) return;
     }
     let r;
-    if(body.payment?.method==="credit_card" && window.POSCardPointeProduction){
+    if (externalSandboxPayment || pendingCheckout.externalConfirmed) {
+      pendingCheckout.externalConfirmed = true;
+      r = await jpost('/api/orders', {...body,external_card_confirmed:true});
+    }
+    else if(body.payment?.method==="credit_card" && window.POSCardPointeProduction){
       const payment=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
         preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit"});
       if(payment.cancelled){status.textContent="Card payment cancelled. No charge submitted.";return;}
       if (expectedMode === "production" && payment.offline) throw new Error("Card processing changed. Reload before paying.");
-      r=payment.offline||payment.external?await jpost("/api/orders",payment.external?{...body,external_card_confirmed:true}:body):payment.result;
+      if (payment.offline || payment.external) {
+        pendingCheckout.externalConfirmed = true;
+        r = await jpost('/api/orders', {...body,external_card_confirmed:true});
+      } else r = payment.result;
     }else r=await jpost("/api/orders",body);
     if (!r.ok) throw new Error("Sign in again to save orders.");
     if (typeof retailWireOutSaved === "function") retailWireOutSaved(r);
@@ -5736,7 +5750,8 @@ async function bindCardPointeSettings(panel) {
     if (!view || !view.hidden) status.textContent = message;
   }
   try {
-    let config = await jget(endpoint), modeBusy = false, modeVersion = 0, activationBusy = false, activationVersion = 0;
+    let config = await jget(endpoint), modeBusy = false, modeVersion = 0, activationBusy = false, activationVersion = 0,
+      posBusy = false, posVersion = 0;
     target.innerHTML = `<section><h3>CardPointe environment</h3><label>Environment <select data-cardpointe-mode><option value="uat" ${config.environment === 'uat' ? 'selected' : ''}>Sandbox</option><option value="production" ${config.environment === 'production' ? 'selected' : ''}>Production</option></select></label><p data-current-mode></p><p data-view-mode hidden></p><p class="sub">Choose an environment to view its settings. Saving or testing credentials does not change checkout.</p><button type="button" data-save-mode></button><p class="sub" data-mode-requirements hidden></p><p role="status" data-mode-status></p></section>` + ["uat", "production"].map(env => {
       const data = config.environments[env];
       return `<div data-cardpointe-environment="${env}" hidden><section><h3>Gateway credentials</h3><form data-env="${env}" autocomplete="off"><h4 data-credential-heading></h4>
@@ -5761,9 +5776,9 @@ async function bindCardPointeSettings(panel) {
       target.querySelector('[data-current-mode]').textContent = 'Active checkout environment: ' + active + '.';
       notice.textContent = pending ? 'Showing ' + name + ' settings. ' + active + ' is still active for checkout.' : '';
       notice.hidden = !pending;
-      modeSelect.disabled = modeBusy || activationBusy;
+      modeSelect.disabled = modeBusy || activationBusy || posBusy;
       modeButton.textContent = 'Use ' + name + ' for checkout';
-      modeButton.disabled = modeBusy || activationBusy || !pending || (selected === 'uat' && !config.sandbox_ledger_available);
+      modeButton.disabled = modeBusy || activationBusy || posBusy || !pending || (selected === 'uat' && !config.sandbox_ledger_available);
       const requirements = target.querySelector('[data-mode-requirements]');
       requirements.textContent = selected === 'uat' && !config.sandbox_ledger_available
         ? 'Sandbox checkout is not available on this deployment. You can still save and test its credentials.'
@@ -5772,6 +5787,7 @@ async function bindCardPointeSettings(panel) {
       requirements.hidden = !requirements.textContent;
       const sandbox = views.get('uat');
       updateActivation();
+      updatePosCheckout();
       if (sandbox.testForm) {
         sandbox.testForm.querySelector('button').disabled = config.environment !== 'uat' || sandbox.creatingTestAccount;
         sandbox.testAccountNotice.hidden = config.environment === 'uat';
@@ -5797,7 +5813,7 @@ async function bindCardPointeSettings(panel) {
       view.activation.querySelector('[data-website-activation-identity]').textContent = credentials.configured
         ? 'Merchant ' + credentials.merchant_id + ' · ' + credentials.site + '.cardconnect.com'
         : 'Save the production gateway credentials first.';
-      const busy = activationBusy || modeBusy || view.credentialsBusy;
+      const busy = activationBusy || posBusy || modeBusy || view.credentialsBusy;
       view.activation.querySelector('[data-website-approval]').hidden = active;
       approval.disabled = busy || !production || !state?.activation_available;
       const enable = view.activation.querySelector('[data-enable-website-payments]');
@@ -5809,7 +5825,7 @@ async function bindCardPointeSettings(panel) {
     }
     async function changeWebsiteActivation(enabled) {
       const view = views.get('production'), localStatus = view.activation.querySelector('[data-website-activation-status]');
-      if (activationBusy || modeBusy || view.credentialsBusy) return;
+      if (activationBusy || posBusy || modeBusy || view.credentialsBusy) return;
       const approved = view.activation.querySelector('[data-website-merchant-approved]').checked;
       if (enabled && (!approved || config.environment !== 'production' || !config.storefront_activation?.activation_available)) return;
       const credentials = config.environments.production;
@@ -5830,6 +5846,68 @@ async function bindCardPointeSettings(panel) {
         report(localStatus, error.message);
       } finally {
         activationBusy = false;
+        view.refreshCredentialControls?.();
+        updateMode();
+      }
+    }
+    function updatePosCheckout() {
+      for (const [environment, view] of views) {
+        if (!view.posCheckout) continue;
+        const section = view.posCheckout, credentials = config.environments[environment];
+        const state = config.pos_checkout?.environment === environment ? config.pos_checkout : null;
+        const active = config.environment === environment;
+        const choice = section.querySelector('[data-pos-checkout-enabled]');
+        const approval = section.querySelector('[data-pos-merchant-approved]');
+        const identity = credentials.merchant_id + ':' + credentials.site;
+        if (view.posIdentity !== identity || view.posSavedState !== state) {
+          choice.checked = Boolean(state?.stored_enabled ?? state?.enabled);
+          approval.checked = false;
+          view.posIdentity = identity;
+          view.posSavedState = state;
+        }
+        const stored = Boolean(state?.stored_enabled ?? state?.enabled);
+        const busy = posBusy || activationBusy || modeBusy || view.credentialsBusy;
+        choice.disabled = busy || !active || !state || (!state.activation_available && !stored);
+        section.querySelector('[data-pos-checkout-summary]').textContent = !active
+          ? 'Use ' + environmentName(environment) + ' for checkout to manage this option.'
+          : !state ? 'POS checkout status is unavailable. Reload Settings before changing this option.'
+          : state.enabled ? 'CardPointe is available in Take Order and Register. Staff can also record a payment from an existing terminal.'
+          : stored ? state.reason || 'CardPointe is selected, but is currently unavailable for POS checkout.'
+          : 'CardPointe is not offered at POS checkout. Staff can record payments taken on an existing terminal.';
+        section.querySelector('[data-pos-checkout-identity]').textContent = credentials.configured
+          ? 'Merchant ' + credentials.merchant_id + ' · ' + credentials.site + '.cardconnect.com'
+          : 'Save the ' + environmentName(environment) + ' gateway credentials first.';
+        const needsApproval = environment === 'production' && choice.checked && !state?.merchant_approved;
+        section.querySelector('[data-pos-approval]').hidden = !needsApproval;
+        approval.disabled = busy || !active || !state?.activation_available;
+        section.querySelector('[data-save-pos-checkout]').disabled = busy || !active || !state
+          || choice.checked === stored || (choice.checked && (!state.activation_available || (needsApproval && !approval.checked)));
+      }
+    }
+    async function changePosCheckout(environment) {
+      const view = views.get(environment), section = view.posCheckout;
+      const state = config.pos_checkout, enabled = section.querySelector('[data-pos-checkout-enabled]').checked;
+      const approved = Boolean(state?.merchant_approved || section.querySelector('[data-pos-merchant-approved]').checked);
+      if (posBusy || activationBusy || modeBusy || view.credentialsBusy || config.environment !== environment
+          || state?.environment !== environment || enabled === Boolean(state.stored_enabled ?? state.enabled)
+          || (enabled && (!state.activation_available || (environment === 'production' && !approved)))) return;
+      const credentials = config.environments[environment], localStatus = section.querySelector('[data-pos-checkout-status]');
+      const body = {environment,enabled,merchant_approved:enabled && environment === 'production' && approved,
+        merchant_id:credentials.merchant_id,site:credentials.site,confirmation:enabled && environment === 'production' ? 'ACTIVATE POS' : ''};
+      posBusy = true;
+      view.refreshCredentialControls?.();
+      updateMode();
+      report(localStatus, enabled && environment === 'production' ? 'Verifying saved production credentials and enabling CardPointe at POS checkout…' : 'Saving the POS checkout option…');
+      try {
+        config.pos_checkout = await jpost('/api/settings/cardpointe-pos-checkout', body, 'PUT');
+        posVersion++;
+        if (environment === 'uat') {view.sandboxStale = true;refreshVisibleSandbox();}
+        report(localStatus, enabled ? 'CardPointe is now offered during POS checkout. Existing terminal payments remain available. No payment was charged.'
+          : 'CardPointe removed from new POS checkouts. Existing payments remain available for review and refunds.');
+      } catch (error) {
+        report(localStatus, error.message);
+      } finally {
+        posBusy = false;
         view.refreshCredentialControls?.();
         updateMode();
       }
@@ -5879,12 +5957,22 @@ async function bindCardPointeSettings(panel) {
           <label data-website-approval><input type="checkbox" data-website-merchant-approved> I confirm Fiserv has approved this merchant for live online Gateway API payments.</label>
           <div class="bar"><button type="button" data-enable-website-payments disabled>Enable live website payments</button>
             <button type="button" data-disable-website-payments hidden>Disable new website payments</button></div>
-          <p class="sub">Terminal and staff payment features have separate activation requirements. Disabling website payments keeps existing payments available for review and refunds.</p>
+          <p class="sub">Store POS checkout has its own option below. Disabling website payments keeps existing payments available for review and refunds.</p>
           <p role="status" data-website-activation-status></p>`;
         view.activation.querySelector('[data-website-merchant-approved]').onchange = updateActivation;
         view.activation.querySelector('[data-enable-website-payments]').onclick = () => changeWebsiteActivation(true);
         view.activation.querySelector('[data-disable-website-payments]').onclick = () => changeWebsiteActivation(false);
       }
+      view.posCheckout = toolSection(view, 'pos-checkout');
+      view.posCheckout.innerHTML = `<h3>Store POS checkout</h3>
+        <label><input type="checkbox" data-pos-checkout-enabled> Offer CardPointe during POS checkout</label>
+        <p data-pos-checkout-summary></p><p class="sub" data-pos-checkout-identity></p>
+        <p class="sub">When selected, Take Order and Register offer CardPointe secure card entry alongside payments taken on your existing terminal. Website checkout is controlled separately. ${environment === 'uat' ? 'CardPointe uses test cards in Sandbox.' : 'Enabling this option verifies the saved credentials without charging a card.'}</p>
+        <label data-pos-approval hidden><input type="checkbox" data-pos-merchant-approved> I confirm Fiserv has approved this merchant for staff-entered Gateway API card payments.</label>
+        <button type="button" data-save-pos-checkout disabled>Save POS checkout option</button><p role="status" data-pos-checkout-status></p>`;
+      view.posCheckout.querySelector('[data-pos-checkout-enabled]').onchange = updatePosCheckout;
+      view.posCheckout.querySelector('[data-pos-merchant-approved]').onchange = updatePosCheckout;
+      view.posCheckout.querySelector('[data-save-pos-checkout]').onclick = () => changePosCheckout(environment);
       bindCardPointeTerminal(toolSection(view, 'terminal'), environment);
       bindCardPointeSettlement(toolSection(view, 'settlement'), environment);
       bindCardPointeFunding(toolSection(view, 'funding'), environment);
@@ -5911,19 +5999,20 @@ async function bindCardPointeSettings(panel) {
       function setBusy(value) {
         busy = value;
         views.get(env).credentialsBusy = value;
-        const locked = value || (env === 'production' && activationBusy);
+        const locked = value || (env === 'production' && activationBusy) || (posBusy && config.environment === env);
         for (const control of form.elements) control.disabled = locked;
         if (!locked) {
           form.querySelector('[data-test]').disabled = !saved.configured;
           form.querySelector('[data-remove]').disabled = !saved.configured;
         }
         updateActivation();
+        updatePosCheckout();
       }
       views.get(env).refreshCredentialControls = () => setBusy(busy);
       showSaved(saved);
       setBusy(false);
       async function action(method, body) {
-        if (busy || (env === 'production' && activationBusy)) return;
+        if (busy || (env === 'production' && activationBusy) || (posBusy && config.environment === env)) return;
         setBusy(true);
         report(localStatus, (method === 'DELETE' ? 'Removing ' : 'Saving ') + label + ' credentials…');
         try {
@@ -5932,12 +6021,13 @@ async function bindCardPointeSettings(panel) {
             : {configured:true,site:body.site,merchant_id:body.merchant_id,username:body.username}, method === 'DELETE');
           let refreshed = true;
           try {
-            const version = modeVersion, approvalVersion = activationVersion, latest = await jget(endpoint);
+            const version = modeVersion, approvalVersion = activationVersion, posApprovalVersion = posVersion, latest = await jget(endpoint);
             if (version !== modeVersion) latest.environment = config.environment;
             for (const other of ['uat', 'production']) {
               if (other !== env) latest.environments[other] = config.environments[other];
             }
             if (env !== 'production' || approvalVersion !== activationVersion) latest.storefront_activation = config.storefront_activation;
+            if (env !== config.environment || version !== modeVersion || posApprovalVersion !== posVersion) latest.pos_checkout = config.pos_checkout;
             config = latest;
             // Update only the saved form; switching views keeps independent drafts and tool state.
             showSaved(config.environments[env], true);
@@ -5945,6 +6035,7 @@ async function bindCardPointeSettings(panel) {
           } catch (_) {
             refreshed = false;
             if (env === 'production') config.storefront_activation = undefined;
+            if (env === config.environment) config.pos_checkout = undefined;
           }
           if (env === 'uat') {views.get('uat').sandboxStale = true;refreshVisibleSandbox();}
           report(localStatus, label + (method === 'DELETE' ? ' credentials removed.' : ' credentials saved. No payment was sent.')
@@ -5958,7 +6049,7 @@ async function bindCardPointeSettings(panel) {
       }
       form.onsubmit = event => {event.preventDefault();return action("PUT", Object.fromEntries(new FormData(form)));};
       form.querySelector("[data-test]").onclick = async () => {
-        if (busy || (env === 'production' && activationBusy)) return;
+        if (busy || (env === 'production' && activationBusy) || (posBusy && config.environment === env)) return;
         setBusy(true);
         report(localStatus, 'Testing saved ' + label + ' credentials…');
         try {
@@ -5973,12 +6064,14 @@ async function bindCardPointeSettings(panel) {
     });
     modeSelect.onchange = () => {modeStatus.textContent=status.textContent='';showEnvironment();};
     modeButton.onclick = async () => {
-      if (modeBusy || activationBusy) return;
+      if (modeBusy || activationBusy || posBusy) return;
       const environment = modeSelect.value;
       modeBusy = true;updateMode();report(modeStatus,'Changing checkout environment…');
       try {
         const result = await jpost('/api/settings/cardpointe-mode',{environment},'PUT');
         config.environment = result.environment;
+        config.pos_checkout = result.pos_checkout;
+        posVersion++;
         modeVersion++;
         views.get('uat').sandboxStale = true;
         refreshVisibleSandbox();

@@ -20,11 +20,15 @@
       reload.type = "button"; reload.textContent = "Refresh attempts";
       reload.onclick = () => refresh().catch(() => {status.textContent = "Could not refresh sandbox attempts.";});
       content.append(reload);
-      if (config.submit_enabled) {
+      if (config.submit_enabled && (!config.ledger_enabled || config.pos_checkout_enabled !== false)) {
         const start = document.createElement("button");
         start.type = "button"; start.textContent = "Open test payment";
         start.onclick = () => openTest(config.site, null, {terminal:config.terminal_enabled ? '/api/orders/cardpointe/uat-terminal' : null});
         content.append(start);
+      } else if (config.submit_enabled && config.ledger_enabled && config.pos_checkout_enabled === false) {
+        const hint = document.createElement('p');
+        hint.textContent = 'Select “Offer CardPointe during POS checkout” to create sandbox test sales. Existing attempts remain available for review and refunds.';
+        content.append(hint);
       }
       for (const row of config.attempts) {
         const line = document.createElement("div");
@@ -115,20 +119,34 @@
     }
     function openTest(site, suppliedOrder, routes = {}) {
       const dialog = document.createElement("dialog");
-      dialog.innerHTML = '<h3>CardPointe sandbox payment</h3><p>Use only a synthetic test order and Fiserv test card. This does not save an order.</p><label>Validated test checkout JSON<textarea rows="8" autocomplete="off"></textarea></label><label><input type="checkbox" data-uat-cvv> Include CVV in Fiserv test card entry</label><div class="bar"><button type="button" data-validate>Validate test order</button><button type="button" data-close>Close</button></div><p role="status"></p><div data-frame></div><button type="button" data-charge disabled>Submit sandbox payment</button>';
+      dialog.innerHTML = '<h3>CardPointe sandbox payment</h3><p>Use only a synthetic test order and Fiserv test card. This does not save an order.</p><label>Validated test checkout JSON<textarea rows="8" autocomplete="off"></textarea></label><label><input type="checkbox" data-uat-cvv> Include CVV in Fiserv test card entry</label><div class="bar"><button type="button" data-validate>Validate test order</button><button type="button" data-external hidden>Record payment from existing terminal</button><button type="button" data-close>Close</button></div><p role="status"></p><div data-frame></div><button type="button" data-charge disabled>Submit sandbox payment</button>';
       if (api.ledgerEnabled || config?.ledger_enabled) dialog.querySelector('p').textContent = routes.submit?.startsWith('/api/collections/') ? 'Test cards and designated test accounts only. Refund the test payment and remove its test order before production.' : 'Test cards only. A successful payment saves a test order that must be refunded and removed before production.';
       document.body.append(dialog);
       const msg = dialog.querySelector('[role="status"]'), input = dialog.querySelector("textarea"), validate = dialog.querySelector("[data-validate]"), charge = dialog.querySelector("[data-charge]");
       const cvv = dialog.querySelector("[data-uat-cvv]");
-      let order, token, destroy, outcome, busy = false;
+      const external = dialog.querySelector("[data-external]");
+      let order, token, destroy, outcome, busy = false, submitted = false;
       const terminal=document.createElement('button');terminal.type='button';terminal.textContent='Send test payment to assigned terminal';terminal.disabled=true;terminal.hidden=!routes.terminal;dialog.append(terminal);
       if (suppliedOrder) { input.value = JSON.stringify(suppliedOrder); input.readOnly = true; input.parentElement.hidden = true; }
+      external.hidden = !suppliedOrder || !routes.allowExternal;
+      if (!external.hidden) {
+        validate.textContent = 'Charge with CardPointe (sandbox)';
+        const note = document.createElement('p');
+        note.textContent = 'CardPointe uses test cards in Sandbox. You can also record a payment already completed on your existing terminal.';
+        external.parentElement.before(note);
+      }
+      external.onclick = () => {
+        if (busy || submitted || !routes.allowExternal) return;
+        if (root.confirm('Confirm that this payment was successfully completed on your existing terminal for the reviewed amount. This records the payment in the POS and does not send a CardPointe test payment.')) {
+          outcome = {external:true};dialog.close();
+        }
+      };
       function cleanup() { if (destroy) destroy(); token = null; order = null; input.value = ""; dialog.remove(); }
       dialog.addEventListener("close", cleanup, {once:true});
       dialog.addEventListener("cancel", e => { if(busy) e.preventDefault(); });
       dialog.querySelector("[data-close]").onclick = () => { if (!busy) dialog.close(); };
       validate.onclick = async () => {
-        if (busy) return;
+        if (busy || submitted) return;
         busy = true; validate.disabled = true;
         try {
           order = JSON.parse(input.value);
@@ -142,7 +160,7 @@
           terminal.disabled = false;
           cvv.disabled = true;
           destroy = root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"), site, data => {
-            if(!busy && !terminal.dataset.used){token = data; charge.disabled = false;}
+            if(!busy && !submitted && !terminal.dataset.used){token = data; charge.disabled = false;}
           }, () => { msg.textContent = "Test card could not be tokenized."; }, {uatCvv:cvv.checked});
         } catch (error) {
           msg.textContent = error?.message || "Could not validate the test checkout or open secure card entry.";
@@ -150,9 +168,10 @@
         } finally { busy = false; }
       };
       charge.onclick = async () => {
-        if (busy || !token || !order) return;
-        busy = true; charge.disabled = true; terminal.disabled = true;
+        if (busy || submitted || !token || !order) return;
+        busy = true; submitted = true; charge.disabled = true; terminal.disabled = true; external.disabled = true;validate.disabled = true;
         const data = token; token = null;
+        if (destroy) {destroy();destroy=null;}
         try {
           const result = await api.post(routes.submit || "/api/orders/cardpointe/uat-submit", {order, token:data.token, expiry:data.expiry});
           outcome = result;
@@ -176,9 +195,9 @@
         }
       };
       terminal.onclick=async()=>{
-        if(busy||!order||!routes.terminal||terminal.dataset.used)return;
+        if(busy||submitted||!order||!routes.terminal||terminal.dataset.used)return;
         if(!confirm("Use a Fiserv test card only. Send this sandbox amount to the assigned terminal?"))return;
-        busy=true;terminal.dataset.used="1";terminal.disabled=true;charge.disabled=true;validate.disabled=true;
+        busy=true;submitted=true;terminal.dataset.used="1";terminal.disabled=true;charge.disabled=true;validate.disabled=true;external.disabled=true;
         if(destroy){destroy();destroy=null;}token=null;
         msg.textContent="Follow the assigned terminal prompts. Do not close or repeat payment.";
         try{
@@ -196,9 +215,12 @@
     catch (_) { status.textContent = "Sandbox tools unavailable or disabled."; }
   }
   root.POSCardPointeSandbox = Object.freeze({bind, async checkout(order, api, routes) {
-    const config = await api.get("/api/settings/cardpointe/sandbox");
+    const scope = routes?.submit?.startsWith('/api/collections/') ? '' : routes?.submit?.startsWith('/api/register/') ? 'register' : 'order';
+    const config = await api.get("/api/settings/cardpointe/sandbox" + (scope ? '?scope=' + scope : ''));
     if (!config.submit_enabled) throw new Error("Sandbox submission is disabled.");
-    const resolved={...routes, terminal:config.terminal_enabled ? (routes ? routes.terminal : '/api/orders/cardpointe/uat-terminal') : null};
+    const existingAttempt = Array.isArray(config.attempts) && config.attempts.some(attempt=>
+      attempt.checkout_key===order.request_key && attempt.status!=='declined');
+    const resolved={...routes, allowExternal:Boolean(scope && config.allow_external && !existingAttempt), terminal:config.terminal_enabled ? (routes ? routes.terminal : '/api/orders/cardpointe/uat-terminal') : null};
     return bind(document.createElement("section"), {...api, checkout:order, site:config.site, routes:resolved, ledgerEnabled:config.ledger_enabled});
   }});
 })(window);

@@ -15,7 +15,7 @@ if __package__:
     from .order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from .quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
     from .db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
-    from . import storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts
+    from . import storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts, cardpointe_pos_checkout
 else:
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
@@ -31,7 +31,7 @@ else:
     from order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
     from db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
-    import storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts
+    import storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts, cardpointe_pos_checkout
 
 OPTIONAL = {
     'cardpointe_test_accounts': cardpointe_test_accounts.SCHEMA,
@@ -61,6 +61,7 @@ OPTIONAL = {
     "gateway_collection_refund_intents": GATEWAY_COLLECTION_REFUNDS_SCHEMA,
     "gateway_collection_void_batches": gateway_collection_refunds.BATCH_SCHEMA,
     "gateway_recovery_drafts": gateway_recovery_drafts.SCHEMA,
+    "cardpointe_pos_checkouts": cardpointe_pos_checkout.SCHEMA,
     "store_credit_entries": STORE_CREDIT_SCHEMA,
     "customer_account_links": """CREATE TABLE IF NOT EXISTS customer_account_links (
         customer_id INTEGER PRIMARY KEY REFERENCES customers(customer_id),

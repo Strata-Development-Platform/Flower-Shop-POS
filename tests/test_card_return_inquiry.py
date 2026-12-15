@@ -82,6 +82,7 @@ class SandboxEndpoints(unittest.TestCase):
         import asyncio
         import json
         import tempfile
+        from pathlib import Path
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, patch
         from app import main as pos
@@ -107,7 +108,7 @@ class SandboxEndpoints(unittest.TestCase):
             db.execute("""INSERT INTO gateway_payment_attempts
                 (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,
                  status,retrieval_ref,ledger_key,created_at,updated_at)
-                VALUES(?,?,'cardpointe','shop','uat',?,'1','hash',?,?,?,'now','now')""",
+                VALUES(?,?,'cardpointe','123','uat',?,'1','hash',?,?,?,'now','now')""",
                 (key,key,cents,"approved" if rejected else "posted",ref,None if rejected else key))
             if rejected:
                 db.execute("INSERT INTO gateway_reversals VALUES('r',?,'1','void',?,'verified',?,'now','now')",
@@ -116,18 +117,21 @@ class SandboxEndpoints(unittest.TestCase):
                 db.execute("""INSERT INTO gateway_refund_intents VALUES
                     (?,?,?,1,1,1,1,1,?,'test','void','posted',?,?,'now','now')""",
                     (key,key,key,cents,ref,i+1))
-            replies[ref] = dict(merchid="shop", orderid=key, retref=ref, respstat="A",
+            replies[ref] = dict(merchid="123", orderid=key, retref=ref, respstat="A",
                                 respcode="000", amount="0.00", setlstat="Voided")
         db.commit()
         before = db.execute("PRAGMA data_version").fetchone()[0]
-        gateway = Mock(merchant_id="shop")
+        credentials = pos.cardpointe_settings.validate_environment(
+            {"site":"test-uat", "merchant_id":"123", "username":"test-user", "password":"test-password"}, "uat")
+        gateway = Mock(merchant_id="123")
         gateway.inquire.side_effect = replies.__getitem__
         token = pos.staff.CURRENT.set(SimpleNamespace(id=1,admin=True,register=1))
         self.addCleanup(pos.staff.CURRENT.reset, token)
         with patch.multiple(pos, get_db=connect, guard=AsyncMock(return_value=None),
+                            CARDPOINTE_CONFIG=Path(temp.name)/"cardpointe",
                             gateway_preview_allowed=lambda request: None,
                             cardpointe_sandbox_ledger_enabled=lambda: True), \
-             patch.object(pos.cardpointe_settings, "read", return_value={"site":"test-uat"}), \
+             patch.object(pos.cardpointe_settings, "read", return_value=credentials), \
              patch.object(pos.cardpointe, "CardPointe", return_value=gateway):
             rows = json.loads(asyncio.run(pos.cardpointe_sandbox_context(None)).body)["attempts"]
             self.assertEqual(len(rows), 3)

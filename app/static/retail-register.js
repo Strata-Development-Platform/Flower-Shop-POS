@@ -157,7 +157,7 @@
     catch (error) {output.textContent=error.message;}
   }
   $("cash-given").oninput = () => cashChange();
-  function tender() {cashChange();const method=$("payment-method").value;$("cash-given-label").hidden=method!=="cash";$("check-number-label").hidden=method!=="check";$("card-confirmation").hidden=method!=="credit_card"||Boolean(context.clover_terminal);$("house-charge-note").hidden=method!=="house_account";lock();}
+  function tender() {cashChange();const method=$("payment-method").value;$("cash-given-label").hidden=method!=="cash";$("check-number-label").hidden=method!=="check";$("card-confirmation").hidden=method!=="credit_card"||Boolean(context.clover_terminal)||Boolean(context.cardpointe_mode&&context.cardpointe_allow_external);$("house-charge-note").hidden=method!=="house_account";lock();}
   function showSale(result) {
     completed=true;frozen=null;$("recovery-sale-notice").hidden=true;const area=$("sale-result");area.replaceChildren();area.hidden=false;const p=document.createElement("p");p.textContent=`Sale ${result.increment_id} saved.${Number(result.change)>0?" Change: "+money(result.change):""}`;const receipt=document.createElement("a");receipt.href=result.receipt_url;receipt.target="_blank";receipt.rel="noopener";receipt.textContent="Print receipt";const ticket=document.createElement("a");ticket.href=`/pos?register-ticket=${result.entity_id}`;ticket.textContent="Open ticket";const next=document.createElement("button");next.type="button";next.textContent="New sale";next.onclick=reset;area.append(p,receipt,ticket,next);status(p.textContent);
   }
@@ -205,12 +205,24 @@
         showSale(result);
         return;
       }
+      if(frozen.method==='credit_card' && frozen.external_card_confirmed){
+        showSale(await api('/api/register/checkout',frozen));
+        return;
+      }
       if(frozen.method==='credit_card' && window.POSCardPointeSandbox){
-        const config=await api('/api/settings/cardpointe/sandbox').catch(()=>null);
+        const config=await api('/api/settings/cardpointe/sandbox?scope=register').catch(()=>null);
+        if(context.cardpointe_mode==='sandbox'&&!config?.ledger_enabled)
+          throw new Error('Sandbox checkout unavailable. Reload before paying.');
+        if(context.cardpointe_mode==='production'&&config?.ledger_enabled)
+          throw new Error('Card processing changed. Reload before paying.');
         if(config?.ledger_enabled){
           const test=await POSCardPointeSandbox.checkout(frozen,{get:api,post:api},{
             preflight:'/api/register/cardpointe/preflight',submit:'/api/register/cardpointe/uat-submit'});
-          if(test?.order_saved && test.order?.ok) showSale(test.order);
+          if(test?.external){
+            frozen={...frozen,external_card_confirmed:true,card_confirmed:true};
+            showSale(await api('/api/register/checkout',frozen));
+          }
+          else if(test?.order_saved && test.order?.ok) showSale(test.order);
           else {frozen=null;status('Sandbox payment cancelled or not saved.');}
           return;
         }
@@ -219,8 +231,12 @@
         const integrated=await POSCardPointeProduction.checkout(frozen,{get:api,post:api},{
           preflight:"/api/register/cardpointe/production/preflight",submit:"/api/register/cardpointe/production/submit"});
         if(integrated.cancelled){frozen=null;status("Card payment cancelled. No charge submitted.");return;}
+        if(context.cardpointe_mode==='production'&&integrated.offline)throw new Error('Card processing changed. Reload before paying.');
         if(integrated.offline&&!frozen.card_confirmed){frozen=null;status("Complete the card payment on the terminal, then confirm it here.",true);return;}
-        result=integrated.offline||integrated.external?await api("/api/register/checkout",integrated.external?{...frozen,external_card_confirmed:true,card_confirmed:true}:frozen):integrated.result;
+        if(integrated.offline||integrated.external){
+          frozen={...frozen,external_card_confirmed:true,card_confirmed:true};
+          result=await api('/api/register/checkout',frozen);
+        }else result=integrated.result;
       }else result=await api("/api/register/checkout",frozen);
       showSale(result);
     }catch(e){if(!e.uncertain){frozen=null;lastError=e.message;status(e.message,true);}else status("The save result is unknown. Retry the same sale to check it safely. "+e.message,true);}
@@ -254,7 +270,8 @@
       $("payment-method").replaceChildren(...context.payment_types.rows.map(row=>{
         if (row.code!=="credit_card") return new Option(row.name,row.code);
         const missing=context.clover_required && !context.clover_terminal;
-        const option=new Option(missing ? "Credit card · assign a Clover terminal" : context.clover_terminal ? "Credit card · Clover terminal" : row.name,row.code);
+        const cardpointe=context.cardpointe_mode ? 'Credit card · CardPointe'+(context.cardpointe_mode==='sandbox'?' sandbox':'')+(context.cardpointe_allow_external?' or terminal':'') : row.name;
+        const option=new Option(missing ? "Credit card · assign a Clover terminal" : context.clover_terminal ? "Credit card · Clover terminal" : cardpointe,row.code);
         option.disabled=missing;
         return option;
       }));
@@ -296,7 +313,7 @@
         finally{busy=false;$("recover-sale").disabled=false;lock();}
       };
       if (window.POSCardPointeSandbox) {
-        api("/api/settings/cardpointe/sandbox").then(config => {
+        api("/api/settings/cardpointe/sandbox?scope=register").then(config => {
           if (!config.submit_enabled || config.ledger_enabled) return;
           const test=document.createElement("button");
           test.type="button";test.textContent="Test card payment (UAT)";

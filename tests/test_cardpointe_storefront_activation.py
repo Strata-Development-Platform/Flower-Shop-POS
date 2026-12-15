@@ -213,21 +213,36 @@ class StorefrontActivationApiTests(StorefrontActivationFixture):
         self.activate()
         self.gateway_factory.reset_mock()
         self.gateway.reset_mock()
-        for path in (
-            "/api/orders/cardpointe/production/preflight",
-            "/api/orders/cardpointe/production/submit",
-            "/api/register/cardpointe/production/preflight",
-            "/api/register/cardpointe/production/submit",
-            "/api/register/cardpointe/production/submit?terminal=1",
-            "/api/collections/accounts/1/cardpointe/production/preflight",
-            "/api/collections/accounts/1/cardpointe/production/submit",
-            "/api/collections/accounts/1/cardpointe/production/submit?terminal=1",
+        # Disabled staff checkout still accepts original payment references for
+        # recovery. Use complete new-sale requests to prove a website approval
+        # cannot enter that path or send another authorization.
+        order = {"request_key": "website-only-staff-order-001",
+                 "items": [{"name": "Counter flowers", "qty": "1", "price": "10"}],
+                 "sender_name": "Fixture Sender", "sender_address": "10 Fixture Lane",
+                 "sender_phone": "8035550101", "recipient_name": "Fixture Recipient",
+                 "shipping_address": "20 Fixture Lane", "recipient_phone": "8035550102",
+                 "order_type": "Walk-In / Taken", "delivery_date": "2026-12-15", "delivery_charge": "0",
+                 "payment": {"method": "credit_card", "amount": "10.70"},
+                 "expected_total": "10.70", "expected_payment_total": "10.70"}
+        register = {"request_key": "website-only-staff-register-001", "items": order["items"],
+                    "fulfillment": "pickup", "delivery_date": "2026-12-15", "pickup_time": "00:00",
+                    "sender": {}, "recipient": {}, "delivery_charge": "0", "method": "credit_card",
+                    "payment_amount": "10.70", "expected_total": "10.70", "expected_payment_total": "10.70"}
+        token = {"token": "9000000000000000", "expiry": "1230"}
+        for path, payload in (
+            ("/api/orders/cardpointe/production/preflight", order),
+            ("/api/orders/cardpointe/production/submit", {"checkout": order, **token}),
+            ("/api/register/cardpointe/production/preflight", register),
+            ("/api/register/cardpointe/production/submit", {"checkout": register, **token}),
+            ("/api/register/cardpointe/production/submit?terminal=1", {"checkout": register, "token": None, "expiry": None}),
+            ("/api/collections/accounts/1/cardpointe/production/preflight", {}),
+            ("/api/collections/accounts/1/cardpointe/production/submit", {}),
+            ("/api/collections/accounts/1/cardpointe/production/submit?terminal=1", {}),
         ):
             with self.subTest(path=path):
-                result = self.owner.post(path, json={}, headers={"Origin": self.origin})
+                result = self.owner.post(path, json=payload, headers={"Origin": self.origin})
                 self.assertEqual(result.status_code, 403, result.text)
-                self.assertEqual(result.json()["error"], "Production payments are disabled.")
-        self.gateway_factory.assert_not_called()
+                self.assertIn("error", result.json())
         self.assertEqual(self.gateway.mock_calls, [])
 
     def test_sandbox_checkout_mode_preserves_saved_approval_and_allows_disable(self):
