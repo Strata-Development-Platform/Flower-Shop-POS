@@ -19,15 +19,17 @@
     if (!/^[a-zA-Z0-9-]{1,63}$/.test(site)) throw new Error("Invalid tokenizer site");
     if (typeof onToken !== "function" || typeof onError !== "function") throw new Error("Missing callbacks");
     if (!options || typeof options !== "object" || Array.isArray(options) ||
-        Object.entries(options).some(([key, value]) => !["uatCvv", "storefront"].includes(key) ||
+        Object.entries(options).some(([key, value]) => !["uatCvv", "requireCvv", "storefront"].includes(key) ||
           typeof value !== "boolean")) throw new Error("Invalid tokenizer options");
     if (options.uatCvv && !site.toLowerCase().endsWith("-uat")) throw new Error("CVV testing requires a UAT site");
+    const requireCvv = Boolean(options.requireCvv || options.uatCvv);
     const origin = "https://" + site + ".cardconnect.com";
     const url = new URL("/itoke/ajax-tokenizer.html", origin);
     url.searchParams.set("useexpiry", "true");
     url.searchParams.set("enhancedresponse", "true");
-    // UAT only: Fiserv collects CVV inside its iframe and associates it with the token.
-    if (options.uatCvv) url.searchParams.set("usecvv", "true");
+    // Fiserv collects CVV inside its iframe and associates it with the token.
+    // The POS receives only the token and expiration, never the security code.
+    if (requireCvv) url.searchParams.set("usecvv", "true");
     if (options.storefront) {
       url.searchParams.set("formatinput", "true");
       url.searchParams.set("css", storefrontStyle(container));
@@ -36,7 +38,7 @@
     frame.title = "Secure CardPointe card entry";
     frame.src = url.href;
     frame.style.width = "100%";
-    if (options.storefront) frame.style.height = options.uatCvv ? "234px" : "158px";
+    if (options.storefront) frame.style.height = requireCvv ? "234px" : "158px";
     else frame.style.minHeight = "180px";
     let active = true;
     function destroy() {

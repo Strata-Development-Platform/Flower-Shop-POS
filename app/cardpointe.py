@@ -16,6 +16,33 @@ class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
+
+def validate_billing(billing):
+    """Allow only documented billing fields, never raw payment or recipient data."""
+    limits = {"name": 30, "address": 30, "address2": 30, "city": 30,
+              "region": 20, "postal": 9, "country": 2}
+    required = set(limits) - {"address2"}
+    if not isinstance(billing, dict) or not required <= set(billing) or set(billing) - set(limits):
+        raise ValueError("Enter the complete cardholder billing address.")
+    result = {}
+    for key, limit in limits.items():
+        value = billing.get(key, "")
+        if not isinstance(value, str) or (value and not value.isprintable()):
+            raise ValueError("Enter valid cardholder billing details.")
+        value = value.strip()
+        if len(value) > limit or (key in required and not value):
+            raise ValueError(f"Enter billing {key}. Use up to {limit} characters.")
+        if value:
+            result[key] = value
+    result["country"] = result["country"].upper()
+    if not re.fullmatch(r"[A-Z]{2}", result["country"]):
+        raise ValueError("Enter a two-letter billing country code.")
+    postal_pattern = r"[0-9]{5}(?:[0-9]{4})?" if result["country"] == "US" else r"[A-Za-z0-9]{1,9}"
+    if not re.fullmatch(postal_pattern, result["postal"]):
+        raise ValueError("Enter a valid billing postal code.")
+    return result
+
+
 class CardPointe:
     def __init__(self, site, merchant_id, username, password, *, timeout=40):
         if not re.fullmatch(r"[a-zA-Z0-9-]{1,63}", site):
@@ -109,7 +136,7 @@ class CardPointe:
             raise failure from None
         return True
 
-    def authorize(self, *, token, cents, order_id, capture=True, expiry=None, receipt=False, ecommerce=False):
+    def authorize(self, *, token, cents, order_id, capture=True, expiry=None, receipt=False, ecommerce=False, billing=None):
         # Accept tokenized account input only; CardSecure tokens begin with 9.
         if not isinstance(token, str) or not re.fullmatch(r"9[0-9]{15}", token):
             raise ValueError("A CardSecure token is required.")
@@ -124,6 +151,10 @@ class CardPointe:
                    "orderid": order_id, "capture": "Y" if capture else "N"}
         if ecommerce:
             payload["ecomind"] = "E"
+        if billing is not None:
+            if not ecommerce:
+                raise ValueError("Billing verification requires an ecommerce payment.")
+            payload.update(validate_billing(billing))
         if expiry is not None:
             if not isinstance(expiry, str) or not re.fullmatch(r"(0[1-9]|1[0-2])[0-9]{2}", expiry):
                 raise ValueError("Invalid card expiration.")

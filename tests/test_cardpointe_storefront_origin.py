@@ -21,14 +21,17 @@ class StorefrontOriginTests(unittest.TestCase):
             return {"merchid":"123","retref":ref,"orderId":key,"respstat":"A",
                     "amount":"1.00","setlstat":"Queued for Capture"}
         self.gateway.inquire.side_effect=inquiry
+        self.billing={"name":"Cardholder","address":"1 Billing St","city":"Sample",
+                      "region":"VA","postal":"23181","country":"US"}
 
     def test_storefront_origin_is_bound_to_session_and_not_resent(self):
         row=gateway_production.reserve_and_authorize(self.db,self.gateway,self.preflight,
-            actor="1",token="9000000000000000",expiry="1230",staff_guard=False,ecommerce=True)
+            actor="1",token="9000000000000000",expiry="1230",staff_guard=False,ecommerce=True,billing=self.billing)
         self.assertEqual(row["status"],"approved")
         self.assertIs(self.gateway.authorize.call_args.kwargs["ecommerce"],True)
+        self.assertEqual(self.gateway.authorize.call_args.kwargs["billing"],self.billing)
         again=gateway_production.reserve_and_authorize(self.db,self.gateway,self.preflight,
-            actor="1",token="9000000000000000",expiry="1230",staff_guard=False,ecommerce=True)
+            actor="1",token="9000000000000000",expiry="1230",staff_guard=False,ecommerce=True,billing=self.billing)
         self.assertEqual(again["id"],row["id"])
         self.gateway.authorize.assert_called_once()
 
@@ -38,7 +41,7 @@ class StorefrontOriginTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,"origin"):
                     gateway_production.reserve_and_authorize(self.db,self.gateway,
                         {**self.preflight,"checkout_key":key},actor="1",token="9000000000000000",
-                        expiry="1230",ecommerce=ecommerce)
+                        expiry="1230",ecommerce=ecommerce,billing=self.billing if ecommerce else None)
         self.gateway.authorize.assert_not_called()
         self.assertEqual(self.db.execute("SELECT count(*) FROM gateway_payment_attempts").fetchone()[0],0)
 
@@ -80,16 +83,20 @@ class StorefrontSubmitOriginTests(unittest.TestCase):
                 db.execute("CREATE TABLE storefront(id INTEGER PRIMARY KEY,published TEXT)")
                 db.execute("INSERT INTO storefront VALUES(1,?)", (json.dumps({'products':[{'sku':'FLOWERS','availability':'available','order_url':'','price_cents':100,'sizes':[]}]}),))
             user=SimpleNamespace(id=7,location=2,register=3)
+            billing={"name":"Cardholder","address":"1 Billing St","city":"Sample",
+                     "region":"VA","postal":"23181","country":"US"}
             complete=AsyncMock(return_value={"ok":True})
             pos=SimpleNamespace(SECRET=b"synthetic",get_rw=connect,get_db=connect,
                 CARDPOINTE_CONFIG="synthetic",cardpointe_settings=SimpleNamespace(lock=lambda _:nullcontext()),
+                cardpointe_storefront_activation_status=lambda:{"site":"example","merchant_id":"123"},
                 production_gateway=Mock(return_value=Mock(merchant_id="123")),
                 storefront=SimpleNamespace(live_enabled=lambda db:True),financials=financials,
                 gateway_production=SimpleNamespace(complete_order=complete))
             with patch.object(payments,"enabled",return_value=True), \
                  patch.object(payments,"operator",return_value=user), \
                  patch.object(payments,"server_checkout",return_value=(
-                     {"items":[{"name":"flowers","sku":"FLOWERS","qty":1,"price":"1.00","variant":""}]},
+                     {"items":[{"name":"flowers","sku":"FLOWERS","qty":1,"price":"1.00","variant":""}],
+                      "gateway_billing":billing},
                      {"subtotal_cents":100,"tax_cents":0,"amount_cents":100})), \
                  patch.object(payments,"read_status",return_value={"status":"posted"}):
                 quote=json.loads(payments.create_quote(pos,{},"192.0.2.1").body)
@@ -97,3 +104,4 @@ class StorefrontSubmitOriginTests(unittest.TestCase):
                     "9000000000000000","1230"))
             self.assertEqual(result,{"status":"posted"})
             self.assertIs(complete.await_args.kwargs["ecommerce"],True)
+            self.assertEqual(complete.await_args.kwargs["billing"],billing)

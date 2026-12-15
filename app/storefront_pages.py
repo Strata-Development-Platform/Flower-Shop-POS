@@ -462,6 +462,13 @@ def checkout_address(prefix, label, purpose):
              ("state", "State", "address-level1", 60),
              ("postal", "ZIP code", "postal-code", 20),
              ("country", "Country (optional)", "country-name", 60))
+    if purpose == "billing":
+        parts = (("street", "Street address", "address-line1", 30),
+                 ("unit", "Unit # (optional)", "address-line2", 30),
+                 ("city", "City", "address-level2", 30),
+                 ("state", "State", "address-level1", 20),
+                 ("postal", "ZIP code", "postal-code", 10),
+                 ("country", "Country code (optional; US if blank)", "country", 2))
     fields = []
     for key, caption, token, limit in parts:
         required = " required" if purpose == "billing" and key not in ("unit", "country") else ""

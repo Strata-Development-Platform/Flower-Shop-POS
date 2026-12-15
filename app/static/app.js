@@ -5736,7 +5736,7 @@ async function bindCardPointeSettings(panel) {
     if (!view || !view.hidden) status.textContent = message;
   }
   try {
-    let config = await jget(endpoint), modeBusy = false, modeVersion = 0;
+    let config = await jget(endpoint), modeBusy = false, modeVersion = 0, activationBusy = false, activationVersion = 0;
     target.innerHTML = `<section><h3>CardPointe environment</h3><label>Environment <select data-cardpointe-mode><option value="uat" ${config.environment === 'uat' ? 'selected' : ''}>Sandbox</option><option value="production" ${config.environment === 'production' ? 'selected' : ''}>Production</option></select></label><p data-current-mode></p><p data-view-mode hidden></p><p class="sub">Choose an environment to view its settings. Saving or testing credentials does not change checkout.</p><button type="button" data-save-mode></button><p class="sub" data-mode-requirements hidden></p><p role="status" data-mode-status></p></section>` + ["uat", "production"].map(env => {
       const data = config.environments[env];
       return `<div data-cardpointe-environment="${env}" hidden><section><h3>Gateway credentials</h3><form data-env="${env}" autocomplete="off"><h4 data-credential-heading></h4>
@@ -5761,23 +5761,77 @@ async function bindCardPointeSettings(panel) {
       target.querySelector('[data-current-mode]').textContent = 'Active checkout environment: ' + active + '.';
       notice.textContent = pending ? 'Showing ' + name + ' settings. ' + active + ' is still active for checkout.' : '';
       notice.hidden = !pending;
-      modeSelect.disabled = modeBusy;
+      modeSelect.disabled = modeBusy || activationBusy;
       modeButton.textContent = 'Use ' + name + ' for checkout';
-      modeButton.disabled = modeBusy || !pending || (selected === 'uat' && !config.sandbox_ledger_available);
+      modeButton.disabled = modeBusy || activationBusy || !pending || (selected === 'uat' && !config.sandbox_ledger_available);
       const requirements = target.querySelector('[data-mode-requirements]');
       requirements.textContent = selected === 'uat' && !config.sandbox_ledger_available
         ? 'Sandbox checkout is not available on this deployment. You can still save and test its credentials.'
         : !pending ? '' : selected === 'production' ? 'Refund and remove sandbox orders before switching to Production.'
         : 'Save Sandbox credentials before using Sandbox for checkout.';
       requirements.hidden = !requirements.textContent;
-      const production = views.get('production'), sandbox = views.get('uat');
-      if (production.activation) production.activation.querySelector('p').textContent = config.environment === 'uat'
-        ? 'Production payments are inactive while checkout uses Sandbox.'
-        : config.activation?.enabled ? 'Production enabled.' : config.activation_available
-        ? 'Merchant qualified; explicit activation required.' : 'Production payments are disabled. Production credentials can still be saved and tested.';
+      const sandbox = views.get('uat');
+      updateActivation();
       if (sandbox.testForm) {
         sandbox.testForm.querySelector('button').disabled = config.environment !== 'uat' || sandbox.creatingTestAccount;
         sandbox.testAccountNotice.hidden = config.environment === 'uat';
+      }
+    }
+    function updateActivation() {
+      const view = views.get('production');
+      if (!view.activation) return;
+      const state = config.storefront_activation, credentials = config.environments.production;
+      const identity = credentials.merchant_id + ':' + credentials.site;
+      const approval = view.activation.querySelector('[data-website-merchant-approved]');
+      if (view.activationIdentity !== identity) {
+        approval.checked = false;
+        view.activationIdentity = identity;
+        view.activation.querySelector('[data-website-activation-status]').textContent = '';
+      }
+      const active = Boolean(state?.enabled), production = config.environment === 'production';
+      view.activation.querySelector('[data-website-activation-summary]').textContent = active
+        ? production ? 'Live website payments are enabled.' : 'Website activation is saved. Checkout currently uses Sandbox.'
+        : !state ? 'Website activation status is unavailable. Reload Settings before activating.'
+        : !production ? 'Use Production for checkout before enabling live website payments.'
+        : state.reason || 'Live website payments are disabled.';
+      view.activation.querySelector('[data-website-activation-identity]').textContent = credentials.configured
+        ? 'Merchant ' + credentials.merchant_id + ' · ' + credentials.site + '.cardconnect.com'
+        : 'Save the production gateway credentials first.';
+      const busy = activationBusy || modeBusy || view.credentialsBusy;
+      view.activation.querySelector('[data-website-approval]').hidden = active;
+      approval.disabled = busy || !production || !state?.activation_available;
+      const enable = view.activation.querySelector('[data-enable-website-payments]');
+      enable.hidden = active;
+      enable.disabled = busy || !production || !state?.activation_available || !approval.checked;
+      const disable = view.activation.querySelector('[data-disable-website-payments]');
+      disable.hidden = !active;
+      disable.disabled = busy;
+    }
+    async function changeWebsiteActivation(enabled) {
+      const view = views.get('production'), localStatus = view.activation.querySelector('[data-website-activation-status]');
+      if (activationBusy || modeBusy || view.credentialsBusy) return;
+      const approved = view.activation.querySelector('[data-website-merchant-approved]').checked;
+      if (enabled && (!approved || config.environment !== 'production' || !config.storefront_activation?.activation_available)) return;
+      const credentials = config.environments.production;
+      const body = {enabled, merchant_approved:enabled && approved, merchant_id:credentials.merchant_id,
+        site:credentials.site, confirmation:enabled ? 'ACTIVATE WEBSITE' : ''};
+      activationBusy = true;
+      view.refreshCredentialControls?.();
+      updateMode();
+      report(localStatus, enabled ? 'Verifying saved production credentials and enabling website payments…' : 'Disabling new website payments…');
+      try {
+        const result = await jpost('/api/settings/cardpointe-storefront-activation', body, 'PUT');
+        config.storefront_activation = result;
+        activationVersion++;
+        view.activation.querySelector('[data-website-merchant-approved]').checked = false;
+        report(localStatus, enabled ? 'Live website payments enabled. No payment was charged by activation.'
+          : 'New website payments disabled. Existing payments remain available for review and refunds.');
+      } catch (error) {
+        report(localStatus, error.message);
+      } finally {
+        activationBusy = false;
+        view.refreshCredentialControls?.();
+        updateMode();
       }
     }
     function toolSection(view, name) {
@@ -5819,7 +5873,17 @@ async function bindCardPointeSettings(panel) {
         loadAccounts().catch(()=>{localStatus.textContent='Could not load sandbox test accounts.';});
       } else {
         view.activation = toolSection(view, 'activation');
-        view.activation.innerHTML = '<h3>Production activation</h3><p></p>';
+        view.activation.innerHTML = `<h3>Production activation</h3><p data-website-activation-summary></p>
+          <p class="sub" data-website-activation-identity></p>
+          <p>Enable live card payments for website checkout. Activation verifies the saved gateway credentials without charging a card.</p>
+          <label data-website-approval><input type="checkbox" data-website-merchant-approved> I confirm Fiserv has approved this merchant for live online Gateway API payments.</label>
+          <div class="bar"><button type="button" data-enable-website-payments disabled>Enable live website payments</button>
+            <button type="button" data-disable-website-payments hidden>Disable new website payments</button></div>
+          <p class="sub">Terminal and staff payment features have separate activation requirements. Disabling website payments keeps existing payments available for review and refunds.</p>
+          <p role="status" data-website-activation-status></p>`;
+        view.activation.querySelector('[data-website-merchant-approved]').onchange = updateActivation;
+        view.activation.querySelector('[data-enable-website-payments]').onclick = () => changeWebsiteActivation(true);
+        view.activation.querySelector('[data-disable-website-payments]').onclick = () => changeWebsiteActivation(false);
       }
       bindCardPointeTerminal(toolSection(view, 'terminal'), environment);
       bindCardPointeSettlement(toolSection(view, 'settlement'), environment);
@@ -5846,16 +5910,20 @@ async function bindCardPointeSettings(panel) {
       }
       function setBusy(value) {
         busy = value;
-        for (const control of form.elements) control.disabled = value;
-        if (!value) {
+        views.get(env).credentialsBusy = value;
+        const locked = value || (env === 'production' && activationBusy);
+        for (const control of form.elements) control.disabled = locked;
+        if (!locked) {
           form.querySelector('[data-test]').disabled = !saved.configured;
           form.querySelector('[data-remove]').disabled = !saved.configured;
         }
+        updateActivation();
       }
+      views.get(env).refreshCredentialControls = () => setBusy(busy);
       showSaved(saved);
       setBusy(false);
       async function action(method, body) {
-        if (busy) return;
+        if (busy || (env === 'production' && activationBusy)) return;
         setBusy(true);
         report(localStatus, (method === 'DELETE' ? 'Removing ' : 'Saving ') + label + ' credentials…');
         try {
@@ -5864,13 +5932,20 @@ async function bindCardPointeSettings(panel) {
             : {configured:true,site:body.site,merchant_id:body.merchant_id,username:body.username}, method === 'DELETE');
           let refreshed = true;
           try {
-            const version = modeVersion, latest = await jget(endpoint);
+            const version = modeVersion, approvalVersion = activationVersion, latest = await jget(endpoint);
             if (version !== modeVersion) latest.environment = config.environment;
+            for (const other of ['uat', 'production']) {
+              if (other !== env) latest.environments[other] = config.environments[other];
+            }
+            if (env !== 'production' || approvalVersion !== activationVersion) latest.storefront_activation = config.storefront_activation;
             config = latest;
             // Update only the saved form; switching views keeps independent drafts and tool state.
             showSaved(config.environments[env], true);
             updateMode();
-          } catch (_) { refreshed = false; }
+          } catch (_) {
+            refreshed = false;
+            if (env === 'production') config.storefront_activation = undefined;
+          }
           if (env === 'uat') {views.get('uat').sandboxStale = true;refreshVisibleSandbox();}
           report(localStatus, label + (method === 'DELETE' ? ' credentials removed.' : ' credentials saved. No payment was sent.')
             + (refreshed ? '' : ' Reload settings to confirm the saved details.'));
@@ -5883,7 +5958,7 @@ async function bindCardPointeSettings(panel) {
       }
       form.onsubmit = event => {event.preventDefault();return action("PUT", Object.fromEntries(new FormData(form)));};
       form.querySelector("[data-test]").onclick = async () => {
-        if (busy) return;
+        if (busy || (env === 'production' && activationBusy)) return;
         setBusy(true);
         report(localStatus, 'Testing saved ' + label + ' credentials…');
         try {
@@ -5898,7 +5973,7 @@ async function bindCardPointeSettings(panel) {
     });
     modeSelect.onchange = () => {modeStatus.textContent=status.textContent='';showEnvironment();};
     modeButton.onclick = async () => {
-      if (modeBusy) return;
+      if (modeBusy || activationBusy) return;
       const environment = modeSelect.value;
       modeBusy = true;updateMode();report(modeStatus,'Changing checkout environment…');
       try {

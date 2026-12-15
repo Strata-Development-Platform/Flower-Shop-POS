@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from io import BytesIO
+from pathlib import Path
 import json
 import os
 from unittest.mock import Mock, patch
@@ -18,6 +19,9 @@ class StorefrontTest(unittest.TestCase):
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
         self.fixture, self.main, self.admin = fixture, fixture.main, fixture.owner
+        self.enterContext(patch.object(self.main, 'CARDPOINTE_CONFIG', Path(self.main.DB).with_name('cardpointe')))
+        self.main.cardpointe_settings.save(self.main.CARDPOINTE_CONFIG, 'production', {
+            'site':'example','merchant_id':'123','username':'fixture','password':'fixture-only'})
         self.guest = fixture.client()
         self.base = "/api/admin/storefront"
 
@@ -278,7 +282,9 @@ class StorefrontTest(unittest.TestCase):
             tomorrow=(datetime.now(ZoneInfo('America/New_York')).date()+timedelta(days=1)).isoformat()
             cart={'items':[{'product':'garden-vase','size':-1,'variant':'','quantity':1,'unit_cents':5525}],
                 'name':'Website Test','email':'buyer@example.test','phone':'8045550182',
-                'billing_address':'19 Garden Lane, Sample VA 23181','fulfillment':'pickup','date':tomorrow,'time':'12:00'}
+                'billing_address':'19 Garden Lane, Sample VA 23181','billing_street':'19 Garden Lane',
+                'billing_city':'Sample','billing_state':'VA','billing_postal':'23181',
+                'fulfillment':'pickup','date':tomorrow,'time':'12:00'}
             def post(action,body):
                 return self.guest.post(path+action,json=body,headers={'Origin':'https://pos.example.test'})
             cart['location_id']='1'
@@ -287,7 +293,8 @@ class StorefrontTest(unittest.TestCase):
             identity={k:quote[k] for k in ('request_key','secret')}
             payload=dict(identity,token='9000000000000000',expiry='1230')
             with patch.object(self.main,'cardpointe_sandbox_ledger_enabled',return_value=False), \
-                 patch.object(self.main,'cardpointe_production_enabled',return_value=True):
+                 patch.object(self.main,'cardpointe_production_enabled',return_value=True), \
+                 patch.object(self.main,'cardpointe_storefront_enabled',return_value=True):
                 self.assertEqual(post('submit',payload).status_code,409)
                 gateway.authorize.assert_not_called()
             result=post('submit',payload)
@@ -295,6 +302,9 @@ class StorefrontTest(unittest.TestCase):
             data=result.json()
             self.assertTrue(data['sandbox'])
             self.assertEqual(data['status'],'awaiting_acceptance')
+            self.assertEqual(gateway.authorize.call_args.kwargs['billing'],{
+                'name':'Website Test','address':'19 Garden Lane','city':'Sample',
+                'region':'VA','postal':'23181','country':'US'})
             self.assertEqual(post('submit',payload).json(),data)
             url='/api/web-orders/card/'+quote['request_key']
             self.assertEqual(self.admin.get('/api/web-orders?alerts=true').json()['rows'][0]['status'],'pending')
@@ -438,7 +448,9 @@ class StorefrontTest(unittest.TestCase):
                 from app import storefront_payments
                 tomorrow = (datetime.now(ZoneInfo("America/New_York")).date() + timedelta(days=1)).isoformat()
                 order = {**delivery, "name": "Test Buyer", "email": "buyer@example.test", "phone": "8045550182",
-                         "billing_address": "1 Billing Street", "recipient": "Test Recipient",
+                         "billing_address": "1 Billing Street", "billing_street": "1 Billing Street",
+                         "billing_city": "Sample", "billing_state": "VA", "billing_postal": "23181",
+                         "recipient": "Test Recipient",
                          "recipient_phone": "8045550183", "date": tomorrow, "delivery_route_quote": route_token}
                 with patch.object(storefront_payments, "enabled", return_value=True):
                     quote = self.guest.post("/checkout/payment/quote", json=order, headers=headers)
@@ -488,7 +500,9 @@ class StorefrontTest(unittest.TestCase):
         order = {"fulfillment": "delivery", "location_id": 1, "address": "3 Flower Lane, Sample VA 23181",
                  "items": [{"product": "garden-vase", "size": -1, "variant": "", "quantity": 1, "unit_cents": 5525}],
                  "name": "Test Buyer", "email": "buyer@example.test", "phone": "8045550182",
-                 "billing_address": "1 Billing Street", "recipient": "Test Recipient",
+                 "billing_address": "1 Billing Street", "billing_street": "1 Billing Street",
+                 "billing_city": "Sample", "billing_state": "VA", "billing_postal": "23181",
+                 "recipient": "Test Recipient",
                  "recipient_phone": "8045550183", "date": tomorrow}
         with patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}), \
              patch.object(storefront_payments, "enabled", return_value=True), \
@@ -529,6 +543,8 @@ class StorefrontTest(unittest.TestCase):
         with patch.dict(os.environ,env), patch.object(storefront_payments,'enabled',return_value=True), \
              patch.object(self.main,'production_payment_guard',return_value=None), \
              patch.object(self.main,'cardpointe_production_enabled',return_value=True), \
+             patch.object(self.main,'cardpointe_storefront_enabled',return_value=True), \
+             patch.object(self.main,'cardpointe_storefront_attempt_allowed',return_value=True), \
              patch.object(self.main,'production_gateway',return_value=gateway), \
              patch.object(self.main.cardpointe_settings,'lock',return_value=nullcontext()):
             self.api('PUT',body={'revision':0,'draft':{'shop':{'name':'Shop','phone':'8045550101','website_url':'https://shop.example.test'},
@@ -538,7 +554,9 @@ class StorefrontTest(unittest.TestCase):
             tomorrow=(datetime.now(ZoneInfo('America/New_York')).date()+timedelta(days=1)).isoformat()
             cart={'items':[{'product':'garden-vase','size':-1,'variant':'','quantity':2,'unit_cents':5525}],
                 'name':'Website Buyer','email':'buyer@example.test','phone':'8045550182',
-                'billing_address':'19 Garden Lane, Sample VA 23181','fulfillment':'pickup','date':tomorrow,'time':'12:00'}
+                'billing_address':'19 Garden Lane, Sample VA 23181','billing_street':'19 Garden Lane',
+                'billing_city':'Sample','billing_state':'VA','billing_postal':'23181',
+                'fulfillment':'pickup','date':tomorrow,'time':'12:00'}
             headers={'Origin':'https://pos.example.test'}
             quote=self.guest.post('/checkout/payment/quote',json=cart,headers=headers)
             self.assertEqual(quote.status_code,200,quote.text)
@@ -553,6 +571,9 @@ class StorefrontTest(unittest.TestCase):
             self.assertEqual(result.json()['status'],'posted')
             self.assertEqual(self.guest.post('/checkout/payment/submit',json=payload,headers=headers).status_code,200)
             gateway.authorize.assert_called_once()
+            self.assertEqual(gateway.authorize.call_args.kwargs['billing'],{
+                'name':'Website Buyer','address':'19 Garden Lane','city':'Sample',
+                'region':'VA','postal':'23181','country':'US'})
             with closing(self.main.get_db()) as db:
                 self.assertEqual(db.execute("SELECT stock_quantity FROM catalog WHERE sku='VASE'").fetchone()[0],0)
                 self.assertEqual(db.execute('SELECT state FROM inventory_reservations WHERE request_key=?',('card:'+q['request_key'],)).fetchone()[0],'consumed')

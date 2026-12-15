@@ -146,13 +146,19 @@ def reconcile(db,gateway,key,user,*,environment='production'):
 
 def post(pos,db,key,user,*,environment='production'):
     """Post verified external refund into the native ledger, exactly once."""
-    if environment not in ('uat','production') or not getattr(pos,
-            'cardpointe_sandbox_ledger_enabled' if environment=='uat' else 'cardpointe_production_enabled',lambda:False)():
+    if environment not in ('uat','production'):
         raise ValueError("Payments for this environment are disabled.")
     with attempts.transaction(db):
         intent=get(db,key)
         if not intent or not order_refunds.can_approve(user) or (intent["actor"],intent["location_id"],intent["register_id"])!=(user.id,user.location,user.register):
             raise ValueError("Refund belongs to a different approved operator or register.")
+        enabled=getattr(pos,'cardpointe_sandbox_ledger_enabled' if environment=='uat'
+                        else 'cardpointe_production_enabled',lambda:False)()
+        if not enabled and environment=='production':
+            enabled=getattr(pos,'cardpointe_storefront_attempt_allowed',lambda *args,**kwargs:False)(
+                db,intent['attempt_id'])
+        if not enabled:
+            raise ValueError("Payments for this environment are disabled.")
         if intent["status"]=="posted":
             return intent
         if intent["status"]!="verified" or not intent["retrieval_ref"]:
