@@ -3926,7 +3926,15 @@ async def bulk_order_status(request: Request):
 
 def change_order_statuses(body):
     selected, new = body.get("orders"), body.get("status")
-    if (set(body) != {"orders", "status"} or not isinstance(new, str)
+    day = body.get("delivery_day")
+    if "delivery_day" in body:
+        try:
+            order_intake.validate_fulfillment_date(day)
+        except ValueError:
+            return JSONResponse({"error": "Refresh Today to check the delivery date."}, 400)
+        if new != "Taken/Delivered":
+            return JSONResponse({"error": "Choose Taken/Delivered for this delivery selection."}, 400)
+    if (set(body) - {"delivery_day"} != {"orders", "status"} or not isinstance(new, str)
             or new not in STATUSES_DEFAULT.split("|")):
         return JSONResponse({"error": "Choose a supported order status."}, 400)
     if not isinstance(selected, list) or not 1 <= len(selected) <= BULK_ORDER_LIMIT:
@@ -3942,13 +3950,17 @@ def change_order_statuses(body):
     user = staff.CURRENT.get()
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
+        if day:
+            con.create_function("pos_date", 1, financials.date_text, deterministic=True)
+        eligible = f"({OPEN_DELIVERY_SQL}) AND {DELIVERY_DAY_SQL}=? AND NOT is_draft" if day else "1"
         rows = []
         for item in selected:
-            row = con.execute("""SELECT *,coalesce((SELECT max(v.id) FROM order_versions v
+            row = con.execute(f"""SELECT *,{eligible} AS eligible,coalesce((SELECT max(v.id) FROM order_versions v
                 WHERE v.entity_id=orders.entity_id),0) AS status_version_id FROM orders WHERE entity_id=?
                 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
                 AND coalesce(order_type,'') <> 'House Account / Late Fee'
-                AND NOT """ + fsn_orders.rejected_order(), (item["entity_id"],)).fetchone()
+                AND NOT {fsn_orders.rejected_order()}""",
+                (day, item["entity_id"]) if day else (item["entity_id"],)).fetchone()
             # Match the single-order selling-location permission for every submitted ID.
             location = (row["selling_location_id"] or 1) if row else None
             if (not row or not user.allows("orders", location)
@@ -3956,7 +3968,7 @@ def change_order_statuses(body):
                     or user.location is None and not user.admin):
                 return JSONResponse({"error": "No orders updated. A selected order is unavailable for this role or location. Refresh the selection."}, 403)
             revision = order_status_revision(row["status"], row["detail_status"], row["status_version_id"])
-            if not hmac.compare_digest(item["status_revision"], revision):
+            if not row["eligible"] or not hmac.compare_digest(item["status_revision"], revision):
                 return JSONResponse({"error": f"No orders updated. Order {row['increment_id'] or row['entity_id']} changed. Refresh the orders and select them again."}, 409)
             if error := status_change_error(con, row, new, user):
                 return JSONResponse({"error": f"No orders updated. Order {row['increment_id'] or row['entity_id']}: {error[0]}"}, error[1])
@@ -5481,6 +5493,18 @@ DELIVERY_TYPES_SQL = (
 DELIVERY_DAY_SQL = "COALESCE(date(delivery_date), pos_date(delivery_date), pos_date(delivery_date_disp))"
 DELIVERY_TOTAL_SQL = "COALESCE(CASE WHEN source != 'clone' THEN pos_cents(base_grand_total) END, pos_cents(grand_total))"
 DELIVERY_STATUS_SQL = delivery_log.STATUS_SQL
+# Today uses this predicate both for checkboxes and inside the bulk status write lock.
+OPEN_DELIVERY_SQL = f"""({DELIVERY_TYPES_SQL})
+    AND lower(trim(coalesce(channel_suffix,''))) NOT GLOB 'pu*'
+    AND lower(trim(coalesce(channel_suffix,''))) NOT GLOB 'taken*'
+    AND replace(replace(lower(coalesce(channel_suffix,'')), ' ', ''), '-', '') NOT LIKE 'wireout%'
+    AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN
+        ('taken/delivered','taken','delivered','complete','completed','cancelled','canceled','void','voided')
+    AND NOT {delivery_log.PAPER_LINK}
+    AND NOT EXISTS (SELECT 1 FROM delivery_log_proof p WHERE p.entity_id=orders.entity_id)
+    AND NOT EXISTS (SELECT 1 FROM delivery_assignments a WHERE a.entity_id=orders.entity_id AND a.outcome='delivered')
+    AND NOT EXISTS (SELECT 1 FROM order_removal_requests x WHERE x.entity_id=orders.entity_id AND x.state='pending')
+    AND NOT EXISTS (SELECT 1 FROM wire_out_orders w WHERE w.entity_id=orders.entity_id)"""
 DISPLAY_ORDER_STATUS_SQL = (
     f"CASE WHEN {delivery_log.PAPER_LINK} AND lower(trim({DELIVERY_STATUS_SQL})) "
     "NOT IN ('cancelled','canceled','void','voided') THEN 'Taken/Delivered' ELSE detail_status END"
@@ -5546,6 +5570,12 @@ def delivery_schedule(p):
     try:
         con.create_function("pos_date", 1, financials.date_text, deterministic=True)
         con.create_function("pos_cents", 1, financials.cents, deterministic=True)
+        selectable = counter_view and user.allows("orders") and not DEMO_MODE
+        selection_columns = f""", status AS stored_status, orders.detail_status AS stored_detail_status,
+            coalesce((SELECT max(v.id) FROM order_versions v WHERE v.entity_id=orders.entity_id),0) AS status_version_id,
+            ({OPEN_DELIVERY_SQL}) AS open_delivery,
+            (SELECT r.location FROM dispatch_items i JOIN dispatch_routes r ON r.id=i.route
+             WHERE i.entity_id=orders.entity_id AND NOT i.done) AS route_location""" if selectable else ""
         rows = [dict(r) for r in con.execute(
             f"""SELECT entity_id, increment_id, channel_suffix, {DELIVERY_DAY_SQL} AS delivery_date,
                       pickup_time, orders.delivery_date AS scheduled_delivery,
@@ -5562,6 +5592,7 @@ def delivery_schedule(p):
                           THEN 'Taken/Delivered' ELSE {DELIVERY_STATUS_SQL} END AS detail_status, employee, designer,
                       {order_intake.EFFECTIVE_TYPE_SQL} AS order_type, {DELIVERY_TOTAL_SQL} AS total_cents, payment_method_print, total_paid,
                       card_message, source, {delivery_draft_column(con)} AS is_draft, {order_ticket.PRINTED_SQL} AS ticket_is_printed
+                      {selection_columns}
                FROM orders
                WHERE {delivery_log.DAY_KEY_SQL} IN (?, '') AND {DELIVERY_DAY_SQL} = ?{fulfill}{scope}
                  AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
@@ -5574,6 +5605,12 @@ def delivery_schedule(p):
     out = []
     total_cents = 0
     for r in rows:
+        if selectable:
+            add_status_revision(r)
+            route = r.pop("route_location")
+            if (not r.pop("open_delivery") or r["is_draft"] or not user.allows("orders", r["selling_location_id"])
+                    or route is not None and not user.allows("dispatch", route)):
+                r.pop("status_revision")
         amount = r.pop("total_cents")
         destination = (r["shipping_addr_raw"] or "").strip() or None
         addr = {"street": destination} if destination else {}
