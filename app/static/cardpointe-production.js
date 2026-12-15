@@ -2,7 +2,8 @@
 (function(root){
   "use strict";
   const storageKey="pos-cardpointe-unresolved-reference";
-  const contextUrl="/api/cardpointe/production/context";
+  const contextUrl=kind=>"/api/cardpointe/production/context"+
+    (["order","register"].includes(kind)?"?scope="+kind:"");
   const recoveryUrl=key=>"/api/cardpointe/production/recovery/"+encodeURIComponent(key);
   function pending(){return root.sessionStorage.getItem(storageKey);}
   function remember(key){root.sessionStorage.setItem(storageKey,key);}
@@ -13,8 +14,30 @@
     return error;
   }
   function declined(){const error=new Error("Card declined. Start a new reviewed checkout.");error.declined=true;return error;}
+  function checkoutKind(routes){
+    return routes.submit==="/api/orders/cardpointe/production/submit"?"order":
+      routes.submit==="/api/register/cardpointe/production/submit"?"register":"collection";
+  }
+  function choosePaymentMethod(order){
+    return new Promise(resolve=>{
+      const dialog=document.createElement("dialog");
+      dialog.innerHTML='<h3>Card payment</h3><p data-total></p><p>Choose CardPointe secure card entry, or record a payment already taken on your existing terminal.</p><div class="bar"><button type="button" data-cardpointe>Charge with CardPointe</button><button type="button" data-external>Record payment from existing terminal</button><button type="button" data-close>Cancel</button></div>';
+      const amount=Number(order.expected_payment_total ?? order.amount_paid ?? order.payment?.amount ?? order.payment_amount);
+      dialog.querySelector("[data-total]").textContent=Number.isFinite(amount)&&amount>0
+        ?"Payment amount: "+amount.toLocaleString("en-US",{style:"currency",currency:"USD"}):"Use the reviewed payment amount for this sale.";
+      let done=false;
+      function finish(choice){if(done)return;done=true;dialog.close();dialog.remove();resolve(choice);}
+      dialog.querySelector("[data-cardpointe]").onclick=()=>finish("cardpointe");
+      dialog.querySelector("[data-external]").onclick=()=>{
+        if(root.confirm("Confirm that this payment was successfully completed on your existing terminal for the reviewed amount. This records the payment in the POS and does not charge the card."))finish("external");
+      };
+      dialog.querySelector("[data-close]").onclick=()=>finish("cancelled");
+      dialog.addEventListener("cancel",event=>{event.preventDefault();finish("cancelled");});
+      document.body.append(dialog);dialog.showModal();
+    });
+  }
   async function checkout(order,api,routes){
-    const config=await api.get(contextUrl);
+    const kind=checkoutKind(routes),config=await api.get(contextUrl(kind));
     let key=order.request_key;
     if(Array.isArray(config.unresolved) && (config.unresolved.length>1 ||
         (pending() && config.unresolved.length && config.unresolved[0]?.reference!==pending())))
@@ -25,7 +48,7 @@
         throw new Error("A prior payment requires review. Ask an administrator before collecting another card payment.");
       try{remember(prior);}catch(_){throw unresolved("Payment reference storage unavailable.",prior);}
     }
-    if(!config.enabled){
+    if(!config.enabled&&!config.recovery_enabled){
       const prior=pending();
       if(prior){
         let evidence;
@@ -35,6 +58,7 @@
       }
       return {offline:true};
     }
+    if(!config.enabled&&!pending())return {offline:true};
     if(typeof key!=="string"||!/^[A-Za-z0-9_-]{16,80}$/.test(key))throw new Error("Stable payment reference required.");
     const previous=pending();
     if(previous && previous!==key){
@@ -90,11 +114,20 @@
       // A lost submit may still be in progress. A missing row is not permission to re-charge.
       throw unresolved("The previous submission has no verified processor record.",key);
     }
+    if(!config.enabled){
+      if(existing||pending())throw unresolved("New CardPointe payments are disabled and this checkout still needs review.",key);
+      return {offline:true};
+    }
+    if(config.allow_external&&!existing){
+      const method=await choosePaymentMethod(order);
+      if(method==="external")return {external:true};
+      if(method==="cancelled")return {cancelled:true};
+    }
     const quote=await api.post(routes.preflight,order);
     if(!quote.ok||quote.checkout_key!==key||!Number.isSafeInteger(quote.amount_cents)||quote.amount_cents<=0)throw new Error("Invalid payment quote.");
     return new Promise((resolve,reject)=>{
       const dialog=document.createElement("dialog");
-      dialog.innerHTML='<h3>CardPointe card payment</h3><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><div class="bar"><button type="button" data-pay disabled>Charge card</button><button type="button" data-terminal hidden>Charge assigned terminal</button><button type="button" data-external hidden>Record completed external payment</button><button type="button" data-close>Cancel</button></div>';
+      dialog.innerHTML='<h3>CardPointe card payment</h3><p data-total></p><p data-reference></p><div data-frame></div><p role="status"></p><div class="bar"><button type="button" data-pay disabled>Charge with CardPointe</button><button type="button" data-terminal hidden>Charge assigned terminal</button><button type="button" data-close>Cancel</button></div>';
       document.body.append(dialog);
       const status=dialog.querySelector('[role="status"]'),pay=dialog.querySelector("[data-pay]"),close=dialog.querySelector("[data-close]");
       dialog.querySelector("[data-total]").textContent="Total to charge: "+(quote.amount_cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});
@@ -102,12 +135,6 @@
       let token=null,destroy=null,busy=false,done=false,submitted=false;
       const terminal=dialog.querySelector("[data-terminal]");
       terminal.hidden=!config.terminal_enabled;
-      const external=dialog.querySelector("[data-external]");
-      external.hidden=!config.allow_external||Boolean(existing);
-      external.onclick=()=>{
-        if(busy||submitted||existing||!config.allow_external)return;
-        if(confirm("Confirm that the full displayed amount was already successfully paid on a separate terminal. This records payment only and does not charge the card."))finish(null,{external:true});
-      };
       function finish(error,value){
         if(done)return;
         done=true;
@@ -122,7 +149,7 @@
         if(busy||submitted||(!useTerminal&&!token)|| (useTerminal&&!config.terminal_enabled))return;
         if(useTerminal&&!confirm("Send the displayed total to the assigned payment terminal?"))return;
         try{remember(key);}catch(_){finish(new Error("Payment reference storage unavailable. No charge sent."));return;}
-        busy=true;submitted=true;pay.disabled=true;close.disabled=true;external.disabled=true;terminal.disabled=true;
+        busy=true;submitted=true;pay.disabled=true;close.disabled=true;terminal.disabled=true;
         status.textContent=useTerminal?"Follow the assigned terminal prompts. Do not repeat.":"Processing payment. Do not repeat.";
         const data=token||{token:null,expiry:null};token=null;
         if(destroy){destroy();destroy=null;}
@@ -150,12 +177,12 @@
         dialog.showModal();
         destroy=root.POSCardPointeTokenizer.mount(dialog.querySelector("[data-frame]"),config.site,data=>{
           if(!submitted&&!done){token=data;pay.disabled=false;status.textContent="Card token received. Confirm the total before charging.";}
-        },()=>{status.textContent="Card entry could not be tokenized.";});
+        },()=>{status.textContent="Card entry could not be tokenized.";},{requireCvv:true});
       }catch(error){finish(error);}
     });
   }
   async function recoveryNotice(api,screen,customerId){
-    const config=await api.get(contextUrl);
+    const config=await api.get(contextUrl(screen));
     const entries=Array.isArray(config.unresolved)?config.unresolved:[];
     const local=pending();
     if(entries.length>1 || (local && entries.length && entries[0]?.reference!==local))
@@ -164,7 +191,7 @@
     if(!key)return "";
     if(typeof key!=="string"||!/^[A-Za-z0-9_-]{16,80}$/.test(key))
       return "A previous card payment needs administrator review. Do not collect another card payment.";
-    if(!config.enabled)
+    if(!config.enabled&&!config.recovery_enabled)
       return "A previous card payment needs review while integrated payments are unavailable. Ask an administrator before collecting another card payment.";
     let draft;
     try{draft=await api.get(recoveryUrl(key)+"/draft");}
@@ -179,8 +206,8 @@
     return "A previous card payment needs review. Select the recovery button before collecting another card payment.";
   }
   async function restore(kind,api,customerId){
-    const config=await api.get(contextUrl);
-    if(!config.enabled)throw new Error("Integrated payments are unavailable. Ask an administrator to review the payment.");
+    const config=await api.get(contextUrl(kind));
+    if(!config.enabled&&!config.recovery_enabled)throw new Error("Integrated payments are unavailable. Ask an administrator to review the payment.");
     const entries=Array.isArray(config.unresolved)?config.unresolved:[];
     if(entries.length>1 || (pending() && entries.length && entries[0]?.reference!==pending()))
       throw new Error("Multiple payment references require administrator review.");

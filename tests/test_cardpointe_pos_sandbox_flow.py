@@ -24,8 +24,11 @@ class SandboxPosFlow(RetailRegisterTest):
         self.setup_register(worker)
         headers={'origin':'https://pos.example.test'}
         self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'uat'},headers=headers).status_code,200)
+        self.assertEqual(self.owner.put('/api/settings/cardpointe-pos-checkout',json={
+            'environment':'uat','enabled':True,'merchant_approved':False,
+            'merchant_id':'123','site':'example-uat','confirmation':''},headers=headers).status_code,200)
         self.assertEqual(worker.get('/api/settings/cardpointe').status_code,403)
-        context=worker.get('/api/settings/cardpointe/sandbox')
+        context=worker.get('/api/settings/cardpointe/sandbox?scope=register')
         self.assertEqual(context.status_code,200,context.text)
         self.assertTrue(context.json()['ledger_enabled'])
         with self.main.get_rw() as db, db:
@@ -62,6 +65,9 @@ class SandboxPosFlow(RetailRegisterTest):
         self.setup_register()
         headers={'origin':'https://pos.example.test'}
         self.assertEqual(self.owner.put('/api/settings/cardpointe-mode',json={'environment':'uat'},headers=headers).status_code,200)
+        self.assertEqual(self.owner.put('/api/settings/cardpointe-pos-checkout',json={
+            'environment':'uat','enabled':True,'merchant_approved':False,
+            'merchant_id':'123','site':'example-uat','confirmation':''},headers=headers).status_code,200)
         raw=self.payload(method='credit_card')
         manual=self.owner.post('/api/register/checkout',json=raw)
         self.assertEqual(manual.status_code,409,manual.text)

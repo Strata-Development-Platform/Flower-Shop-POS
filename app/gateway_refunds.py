@@ -154,9 +154,16 @@ def post(pos,db,key,user,*,environment='production'):
             raise ValueError("Refund belongs to a different approved operator or register.")
         enabled=getattr(pos,'cardpointe_sandbox_ledger_enabled' if environment=='uat'
                         else 'cardpointe_production_enabled',lambda:False)()
-        if not enabled and environment=='production':
-            enabled=getattr(pos,'cardpointe_storefront_attempt_allowed',lambda *args,**kwargs:False)(
-                db,intent['attempt_id'])
+        scope_table=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cardpointe_pos_checkouts'").fetchone()
+        scoped=scope_table and db.execute('''SELECT 1 FROM cardpointe_pos_checkouts p
+            JOIN gateway_payment_attempts g ON g.checkout_key=p.checkout_key WHERE g.id=?''',(intent['attempt_id'],)).fetchone()
+        if scoped:
+            enabled=getattr(pos,'cardpointe_pos_attempt_allowed',lambda *args,**kwargs:False)(
+                db,intent['attempt_id'],environment=environment)
+        elif not enabled and environment=='production':
+            enabled=(getattr(pos,'cardpointe_storefront_attempt_allowed',lambda *args,**kwargs:False)(
+                db,intent['attempt_id']) or getattr(pos,'cardpointe_pos_attempt_allowed',lambda *args,**kwargs:False)(
+                db,intent['attempt_id']))
         if not enabled:
             raise ValueError("Payments for this environment are disabled.")
         if intent["status"]=="posted":

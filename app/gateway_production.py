@@ -55,7 +55,7 @@ def reserve_and_authorize(db,gateway,preflight,*,actor,token=None,expiry=None,te
     return row
 
 async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None,
-                         retail_checkout=False,retail_pickup=False,retail_taken=False,terminal=None,hsn=None,staff_guard=True,on_reserve=None,ecommerce=False,defer_post=False,billing=None):
+                         retail_checkout=False,retail_pickup=False,retail_taken=False,terminal=None,hsn=None,staff_guard=True,on_reserve=None,ecommerce=False,defer_post=False,billing=None,pos_checkout=False):
     """Internal orchestration only. The caller must hold the credential lock.
 
     Authenticated routes must explicitly allow production processing before
@@ -63,7 +63,8 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
     """
     staff_enabled = getattr(pos,"cardpointe_production_enabled",lambda:False)()
     website_scope = not staff_enabled and ecommerce is True and terminal is None
-    if not staff_enabled and not website_scope:
+    optional_pos_scope = not staff_enabled and pos_checkout is True and ecommerce is False and terminal is None
+    if not staff_enabled and not website_scope and not optional_pos_scope:
         return JSONResponse({"error":"Production payments are disabled."},403)
     if not isinstance(body,dict) or not isinstance(body.get("payment"),dict):
         return JSONResponse({"error":"Send a valid card checkout."},400)
@@ -87,6 +88,25 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
             return row
     try:
         row=await run_in_threadpool(existing)
+        if optional_pos_scope:
+            enabled = getattr(pos,'cardpointe_pos_production_enabled',lambda:False)()
+            if not enabled and token is not None:
+                return JSONResponse({'error':'CardPointe is not enabled for new POS payments.'},403)
+            # No saved unsent attempt can become a new charge through recovery.
+            # Historical servicing is restricted to this exact authenticated
+            # order/register identity, including after disabling the option.
+            if row or token is None:
+                def pos_allowed():
+                    user=pos.staff.CURRENT.get()
+                    with closing(pos.get_db()) as db:
+                        return bool(row and user and getattr(pos,'cardpointe_pos_attempt_allowed',lambda *a,**kw:False)(
+                            db,row['id'],checkout_key=key,actor=actor,location=user.location,register=user.register,
+                            kind='register' if retail_checkout else 'order',
+                            allow_pending=enabled and token is not None))
+                if not await run_in_threadpool(pos_allowed):
+                    return JSONResponse({'error':'The original POS payment could not be verified for recovery.'},403)
+            elif not enabled:
+                return JSONResponse({'error':'CardPointe is not enabled for new POS payments.'},403)
         if website_scope:
             def website_allowed():
                 with closing(pos.get_db()) as db:
@@ -110,7 +130,14 @@ async def complete_order(pos,request,body,*,gateway,actor,token=None,expiry=None
                     if website_scope and not row and not pos.cardpointe_storefront_checkout_allowed(
                             db,key,actor=actor,amount_cents=preflight["amount_cents"]):
                         raise ValueError("Website payment settings or quote changed.")
-                    return reserve_and_authorize(db,gateway,preflight,actor=actor,token=token,expiry=expiry,terminal=terminal,hsn=hsn,staff_guard=staff_guard,on_reserve=on_reserve,ecommerce=ecommerce,billing=billing)
+                    reserve_callback=on_reserve
+                    if optional_pos_scope:
+                        def reserve_callback(connection,stamp):
+                            if on_reserve is not None:
+                                on_reserve(connection,stamp)
+                            pos.cardpointe_pos_record(connection,preflight,gateway,actor=actor,
+                                kind='register' if retail_checkout else 'order',created_at=stamp)
+                    return reserve_and_authorize(db,gateway,preflight,actor=actor,token=token,expiry=expiry,terminal=terminal,hsn=hsn,staff_guard=staff_guard,on_reserve=reserve_callback,ecommerce=ecommerce,billing=billing)
             row=await run_in_threadpool(authorize)
         if row["status"] not in ("approved","posted"):
             return JSONResponse({"error":"Payment is not verified for order posting.",

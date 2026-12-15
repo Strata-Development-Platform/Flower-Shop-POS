@@ -43,6 +43,7 @@ jobs:
           node --test tests/test_cardpointe_sandbox.js
           node --check app/static/cardpointe-production.js
           node --test tests/test_cardpointe_production.js
+          node --test tests/test_card_checkout_defaults.js
           node --check app/static/retail-register.js
           node --check app/static/quick-ticket.js
           node --test tests/test_quick_ticket.js

@@ -10,14 +10,14 @@ class Element {
   setAttribute(){}
   focus(){}
 }
-function harness(fetch, {Clock=Date, timeZone}={}) {
+function harness(fetch, {Clock=Date, timeZone, gateways={}, registerContext={}}={}) {
   const elements=new Map(); const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
   el('payment-method').value='cash'; el('fulfillment-date').value='2026-11-21';el('pickup-time').value='12:00';
   const document={getElementById:el,querySelector:()=>({value:'pickup'}),querySelectorAll:()=>[],createElement:()=>new Element()};
-  const context=vm.createContext({document,window:{addEventListener(){}},location:{origin:'https://pos.example.test'},Intl,Date:Clock,timeZone,crypto:require('node:crypto').webcrypto,fetch,setTimeout:()=>1,clearTimeout(){}});
-  const instrumented=source.replace('  boot();',`  window.testRegister={checkout,refreshQuote,changed,reset,draft,editSchedule,setPendingScans(value){pendingScans=value;lock();},init(){context={location:1,register:1,can_discount:true,can_collect:true,time_zone:timeZone};items=[{name:'Flowers',qty:'1',price:'10',discount:'0'}];quote={base_total:'10.70',credit_total:'11.04',delivery_pending:false};},state(){return {busy,frozen,completed,quote,revision};}};`);
+  const context=vm.createContext({document,window:{addEventListener(){},...gateways},...gateways,location:{origin:'https://pos.example.test'},Intl,Date:Clock,timeZone,crypto:require('node:crypto').webcrypto,fetch,setTimeout:()=>1,clearTimeout(){}});
+  const instrumented=source.replace('  boot();',`  window.testRegister={checkout,refreshQuote,changed,reset,draft,editSchedule,setPendingScans(value){pendingScans=value;lock();},init(settings){context={location:1,register:1,can_discount:true,can_collect:true,time_zone:timeZone,...settings};items=[{name:'Flowers',qty:'1',price:'10',discount:'0'}];quote={base_total:'10.70',credit_total:'11.04',delivery_pending:false};},state(){return {busy,frozen,completed,quote,revision};}};`);
   vm.runInContext(readFileSync("app/static/pos-common.js","utf8"),context);
-  vm.runInContext(instrumented,context);context.window.testRegister.init();
+  vm.runInContext(instrumented,context);context.window.testRegister.init(registerContext);
   return {app:context.window.testRegister,el};
 }
 const response=(data,status=200)=>({ok:status<400,status,redirected:false,json:async()=>data});
@@ -74,6 +74,79 @@ test('credit and house charges require terminal confirmation or a selected accou
   el('payment-method').value='credit_card';await app.checkout();assert.equal(calls,0);assert.match(el('register-status').textContent,/terminal/);
   el('payment-method').value='house_account';await app.checkout();assert.equal(calls,0);assert.match(el('register-status').textContent,/registered customer/);
   el('payment-method').value='credit_card';el('card-confirmed').checked=true;await app.checkout();assert.equal(calls,1);
+});
+
+test('POS opt-out keeps website sandbox configuration from taking over external terminal checkout',async()=>{
+  const calls=[], gateways={POSCardPointeSandbox:{checkout:async()=>assert.fail('Sandbox must not open')},
+    POSCardPointeProduction:{checkout:async()=>({offline:true})}};
+  const {app,el}=harness(async(url,options)=>{
+    calls.push({url,body:options.body});
+    if(url==='/api/settings/cardpointe/sandbox?scope=register')return response({ledger_enabled:false});
+    if(url==='/api/settings/cardpointe/sandbox')return response({ledger_enabled:true});
+    return response(saved);
+  },{gateways});
+  el('payment-method').value='credit_card';
+  el('card-confirmed').checked=true;
+  await app.checkout();
+  assert.equal(app.state().completed,true);
+  assert.deepEqual(calls.map(x=>x.url),['/api/settings/cardpointe/sandbox?scope=register','/api/register/checkout']);
+  assert.equal(JSON.parse(calls[1].body).card_confirmed,true);
+});
+
+test('an external terminal selection retries only its original recording after a lost response',async()=>{
+  const calls=[];let choices=0,fail=true;
+  const gateways={POSCardPointeProduction:{checkout:async()=>{choices++;return {external:true};}}};
+  const {app,el}=harness(async(url,options)=>{
+    calls.push({url,body:options.body});
+    if(fail){fail=false;throw new TypeError('Recording response lost');}
+    return response(saved);
+  },{gateways,registerContext:{cardpointe_mode:'production',cardpointe_allow_external:true}});
+  el('payment-method').value='credit_card';
+  await app.checkout();
+  assert.equal(app.state().completed,false);
+  assert.equal(app.state().frozen.external_card_confirmed,true);
+  assert.equal(app.state().frozen.card_confirmed,true);
+  await app.checkout();
+  assert.equal(app.state().completed,true);
+  assert.equal(choices,1);
+  assert.deepEqual(calls.map(x=>x.url),['/api/register/checkout','/api/register/checkout']);
+  assert.equal(calls[0].body,calls[1].body);
+});
+
+test('sandbox POS checkout can record an existing terminal payment without a test charge',async()=>{
+  const calls=[],gateways={POSCardPointeSandbox:{checkout:async()=>({external:true})},
+    POSCardPointeProduction:{checkout:async()=>assert.fail('No production payment flow')}};
+  const {app,el}=harness(async(url,options)=>{
+    calls.push({url,body:options.body});
+    return response(url.includes('/sandbox')?{ledger_enabled:true}:saved);
+  },{gateways,registerContext:{cardpointe_mode:'sandbox',cardpointe_allow_external:true}});
+  el('payment-method').value='credit_card';
+  await app.checkout();
+  assert.equal(app.state().completed,true);
+  assert.deepEqual(calls.map(x=>x.url),['/api/settings/cardpointe/sandbox?scope=register','/api/register/checkout']);
+  assert.equal(JSON.parse(calls[1].body).external_card_confirmed,true);
+});
+
+test('Clover terminal checkout keeps priority when CardPointe is offered',async()=>{
+  const calls=[],gateways={POSCardPointeSandbox:{checkout:async()=>assert.fail('No sandbox choice')},
+    POSCardPointeProduction:{checkout:async()=>assert.fail('No CardPointe choice')}};
+  const {app,el}=harness(async(url,options)=>{calls.push({url,body:options.body});return response(saved);},
+    {gateways,registerContext:{clover_terminal:true,cardpointe_mode:'production',cardpointe_allow_external:true}});
+  el('payment-method').value='credit_card';
+  await app.checkout();
+  assert.equal(app.state().completed,true);
+  assert.deepEqual(calls.map(x=>x.url),['/api/terminal-print/register/clover/sale']);
+});
+
+test('a changed POS environment blocks silently switching a reviewed production sale to sandbox',async()=>{
+  const gateways={POSCardPointeSandbox:{checkout:async()=>assert.fail('No sandbox charge')},
+    POSCardPointeProduction:{checkout:async()=>assert.fail('No production charge')}};
+  const {app,el}=harness(async()=>response({ledger_enabled:true}),
+    {gateways,registerContext:{cardpointe_mode:'production',cardpointe_allow_external:true}});
+  el('payment-method').value='credit_card';
+  await app.checkout();
+  assert.equal(app.state().completed,false);
+  assert.match(el('register-status').textContent,/Card processing changed/);
 });
 
 test('late pricing responses cannot restore stale checkout totals',async()=>{

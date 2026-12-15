@@ -10,7 +10,7 @@ import re
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 if __package__:
-    from . import backup_schema, order_numbers, proposal_images, shop_branding, staff, statement_email, storefront, cardpointe_sandbox_cleanup
+    from . import backup_schema, order_numbers, proposal_images, shop_branding, staff, statement_email, storefront, cardpointe_sandbox_cleanup, gateway_attempts
 else:
     import backup_schema
     import order_numbers
@@ -20,6 +20,7 @@ else:
     import statement_email
     import storefront
     import cardpointe_sandbox_cleanup
+    import gateway_attempts
 
 
 CATEGORIES = {
@@ -27,7 +28,7 @@ CATEGORIES = {
                 "Orders, customers, payments, reports, deliveries, events, gift cards, timekeeping, locations and archived prints.",
                 """staff_accounts locations registers staff_locations staff_display_preferences customers cardpointe_test_accounts
                 addresses orders cardpointe_test_account_orders order_items notes payments billing_invoices vendors vendor_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
-                report_daily_sales report_sales report_sales_tax search checkout_requests gateway_payment_attempts stripe_test_terminal_intents stripe_test_reader_actions stripe_test_terminal_cancellations gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts receipt_dispatches quick_ticket_entries
+                report_daily_sales report_sales report_sales_tax search checkout_requests gateway_payment_attempts stripe_test_terminal_intents stripe_test_reader_actions stripe_test_terminal_cancellations gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts cardpointe_pos_checkouts receipt_dispatches quick_ticket_entries
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals order_removal_requests order_removal_returns order_reversals customer_account_links customer_order_links customer_merge_history customer_contact_versions receivable_reviews
                 imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
@@ -462,7 +463,15 @@ def restore(db, archive, manifest, categories, audit, actor):
             raise BackupError("Production collection refund evidence must be preserved before restoring records.")
         if table_columns(db,"gateway_collection_void_batches") and db.execute("SELECT 1 FROM gateway_collection_void_batches LIMIT 1").fetchone():
             raise BackupError("Production collection void evidence must be preserved before restoring records.")
-        if table_columns(db,"gateway_recovery_drafts") and db.execute("SELECT 1 FROM gateway_recovery_drafts LIMIT 1").fetchone():
+        if table_columns(db,"cardpointe_pos_checkouts") and db.execute("""SELECT 1 FROM cardpointe_pos_checkouts p
+                LEFT JOIN gateway_payment_attempts g ON g.checkout_key=p.checkout_key
+                WHERE g.id IS NULL OR p.environment='production'
+                OR g.status IN ('pending','sending','uncertain','review','approved') LIMIT 1""").fetchone():
+            raise BackupError("Existing POS payment identity evidence must be preserved before restoring records.")
+        if table_columns(db,"gateway_recovery_drafts") and db.execute("""SELECT 1 FROM gateway_recovery_drafts d
+                LEFT JOIN gateway_payment_attempts g ON g.checkout_key=d.checkout_key
+                WHERE g.id IS NULL OR g.environment='production'
+                OR g.status IN ('pending','sending','uncertain','review','approved') LIMIT 1""").fetchone():
             raise BackupError("Existing payment recovery drafts must be preserved before restoring records.")
         if table_columns(db,"gateway_refund_intents") and db.execute("SELECT 1 FROM gateway_refund_intents LIMIT 1").fetchone():
             raise BackupError("Production refund evidence must be preserved before restoring records.")
@@ -508,6 +517,7 @@ def restore(db, archive, manifest, categories, audit, actor):
                 db.execute("UPDATE wire_out_orders SET house_send_approval=NULL WHERE state='ready'")
         if table_columns(db, "gateway_payment_attempts"):
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS gateway_checkout_active ON gateway_payment_attempts(checkout_key) WHERE status <> 'declined'")
+            db.execute(gateway_attempts.STAFF_PENDING_INDEX)
             # Pending restored attempts may have been sent after the backup.
             db.execute("UPDATE gateway_payment_attempts SET status='uncertain' WHERE status IN ('pending','sending')")
             if db.execute("""SELECT 1 FROM gateway_payment_attempts g WHERE status='posted'

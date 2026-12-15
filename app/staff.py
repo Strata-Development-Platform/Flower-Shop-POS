@@ -442,6 +442,7 @@ ROUTES = {
     "print_view": "order_print", "print_receipt": "sell", "print_index": "orders",
     "confirm_ticket_printed": "order_print",
     "production_payment_recovery_status":"authenticated", "production_payment_recovery":"authenticated",
+    "production_payment_recovery_draft":"authenticated",
     "production_payment_context":"authenticated", "production_order_preflight":"sell", "production_order_payment":"sell",
     "production_retail_preflight":"sell", "production_retail_payment":"sell",
     "production_collection_preflight":"collect", "production_collection_payment":"collect",
