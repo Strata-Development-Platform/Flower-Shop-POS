@@ -2244,6 +2244,10 @@ function editOrderText(button, eid, field, value, refresh) {
 
 function paymentOptions(types, includeHouse = false, orderMode = "") {
   return types.rows.filter(row => includeHouse || row.code !== "house_account").map(({code, name}) => {
+    if (code === "credit_card" && orderMode && types.order_card_allow_external) {
+      const label = orderMode === "sandbox" ? "Credit (CardPointe sandbox)" : "Credit (CardPointe)";
+      return `<option value="credit_card">${esc(label)}</option><option value="credit_card_offline">Credit (Offline / Terminal)</option>`;
+    }
     const label = code === "credit_card" && orderMode
       ? 'Credit (' + (orderMode === "sandbox" ? 'CardPointe sandbox' : 'CardPointe')
         + (types.order_card_allow_external ? ' or terminal' : '') + ')'
@@ -2707,16 +2711,16 @@ async function renderNewOrder() {
     $("#use-full-balance").hidden = charge;
     $("#house-charge-help").hidden = !charge;
     const integrated = $("#p-method").value === "credit_card" && types.order_card_mode;
-    $("#credit-offline-help").textContent = integrated && types.order_card_allow_external
-      ? 'At checkout, choose CardPointe or record a payment already completed on your existing terminal.'
-      : 'Run the card on your terminal, then record the approved amount here.';
-    $("#credit-offline-help").hidden = $("#p-method").value !== "credit_card"
-      || (integrated ? !types.order_card_allow_external : types.credit_mode !== "offline");
+    const offline = $("#p-method").value === "credit_card_offline";
+    $("#credit-offline-help").textContent = integrated
+      ? "Enter the card securely through CardPointe at checkout."
+      : "Run the card on your terminal, then record the approved amount here.";
+    $("#credit-offline-help").hidden = !offline && $("#p-method").value !== "credit_card";
     $("#p-amount").placeholder = integrated ? "Full balance" : "0.00";
     $("#save-order").textContent = charge ? "Charge to house account" : "Complete order";
     const printReceipt = $("#save-print-receipt");
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
-    $("#p-amount-label").textContent = $("#p-method").value === "credit_card"
+    $("#p-amount-label").textContent = ($("#p-method").value === "credit_card" || offline)
       ? (integrated ? "Credit payment before fee (blank pays full balance)" : "Credit payment before fee") : "Payment amount (optional)";
     taxPreview();
   });
@@ -3504,6 +3508,7 @@ function houseChargeNeedsBuyer() {
 function orderPriceInputs() {
   const charge = chargingHouseAccount();
   const amount = $("#p-amount").value;
+  const method = $("#p-method").value === "credit_card_offline" ? "credit_card" : $("#p-method").value;
   return {
     items: formItems,
     channel_suffix: $("#f-suffix").value,
@@ -3511,9 +3516,9 @@ function orderPriceInputs() {
     delivery_fee_override: deliveryFeeOverride && isLocalDelivery(),
     wire_out_fee: $("#f-fulfillment").value === "Wire Out" ? $("#f-wireoutfee").value : "0",
     tips: $("#f-tip").value,
-    payment_method: $("#p-method").value,
-    check_number: $("#p-method").value === "check" ? $("#p-check-number").value.trim() : null,
-    payment: !charge && amount ? {method: $("#p-method").value, amount} : null,
+    payment_method: method,
+    check_number: method === "check" ? $("#p-check-number").value.trim() : null,
+    payment: !charge && amount ? {method, amount} : null,
     ...(charge ? {charge_to_house_account: true} : {}),
   };
 }
@@ -3608,7 +3613,7 @@ function taxPreview() {
     if (!el.isConnected || revision !== quoteRevision) return;
     const inputs = orderPriceInputs();
     try {
-      const cardMode = $("#p-method").dataset.cardMode;
+      const cardMode = $("#p-method").value === "credit_card_offline" ? "" : $("#p-method").dataset.cardMode;
       const q = await quoteOrderPayment(inputs, cardMode, jpost);
       if (!el.isConnected || revision !== quoteRevision) return;
       if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
@@ -3739,7 +3744,8 @@ async function saveOrder(printReceipt, sandbox = false) {
     if(!confirmation)return;
     body.wire_house_confirmation=confirmation;
   }
-  const confirmedFingerprint=JSON.stringify(body);
+  const offlineCard = $("#p-method").value === "credit_card_offline";
+  const confirmedFingerprint=JSON.stringify({...body, offlineCard});
   if (pendingCheckout?.fingerprint !== confirmedFingerprint) pendingCheckout = {fingerprint:confirmedFingerprint, key: uniquePaymentKey()};
   body.request_key = pendingCheckout.key;
   savingOrder = true;
@@ -3749,6 +3755,15 @@ async function saveOrder(printReceipt, sandbox = false) {
   $("#use-full-balance").disabled = true;
   try {
     const expectedMode = $("#p-method").dataset.cardMode;
+    if (offlineCard && !sandbox) {
+      if (!pendingCheckout.externalConfirmed && !confirm(body.payment
+          ? "Confirm that the reviewed credit payment was already completed on your external terminal. This does not charge the card."
+          : "Save this ticket as offline credit without recording a payment?")) {
+        status.textContent = "Offline credit recording cancelled.";
+        return;
+      }
+      pendingCheckout.externalConfirmed = true;
+    }
     if (!sandbox && !pendingCheckout.externalConfirmed && body.payment?.method === "credit_card") {
       const config = window.POSCardPointeSandbox
         ? await jget("/api/settings/cardpointe/sandbox?scope=order").catch(() => null) : null;
@@ -3765,7 +3780,7 @@ async function saveOrder(printReceipt, sandbox = false) {
     }
     let externalSandboxPayment = false;
     if (sandbox) {
-      const result = await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost});
+      const result = await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost}, {processorOnly:true});
       if (result?.external) externalSandboxPayment = true;
       else if (result?.order_saved && result.order?.ok) {
         toast(`Sandbox test order ${result.order.increment_id} saved`);
@@ -3782,7 +3797,7 @@ async function saveOrder(printReceipt, sandbox = false) {
     }
     else if(body.payment?.method==="credit_card" && window.POSCardPointeProduction){
       const payment=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
-        preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit"});
+        preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit",processorOnly:Boolean(expectedMode)});
       if(payment.cancelled){status.textContent="Card payment cancelled. No charge submitted.";return;}
       if (expectedMode === "production" && payment.offline) throw new Error("Card processing changed. Reload before paying.");
       if (payment.offline || payment.external) {
