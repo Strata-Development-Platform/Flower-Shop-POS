@@ -20,11 +20,11 @@ from fastapi.responses import JSONResponse,Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions
+    from . import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions, web_order_products
     from .request_payloads import json_object
     from .cardpointe import GatewayUncertain, validate_billing
 else:
-    import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions
+    import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions, web_order_products
     from request_payloads import json_object
     from cardpointe import GatewayUncertain, validate_billing
 
@@ -45,6 +45,7 @@ class SubmitRateLimited(Exception):
 def migrate(db):
     db.execute(SCHEMA)
     db.execute(web_orders.SCHEMA)
+    web_order_products.migrate(db)
     # All sessions issued before sandbox support were production quotes.
     if "environment" not in {r[1] for r in db.execute("PRAGMA table_info(storefront_payment_sessions)")}:
         db.execute("""ALTER TABLE storefront_payment_sessions ADD COLUMN environment TEXT
@@ -174,6 +175,8 @@ def published_cart(pos, db, raw):
     items = storefront_orders.catalog_lines(storefront_orders.requested_items(raw), json.loads(row["published"]))
     storefront_orders.validate_stock(db, items)
     return [{"name": item["name"], "sku": item["sku"], "variant": item["variant"],
+             "recipe": web_order_products.catalog_recipe(db, item["sku"]),
+             "photo": item["photo"], "is_addon": item["is_addon"], "product_slug": item["product_slug"],
              "qty": item["quantity"], "price": f'{item["unit_cents"] // 100}.{item["unit_cents"] % 100:02d}'}
             for item in items]
 
@@ -235,7 +238,9 @@ def server_checkout(pos,db,raw,u,key,route_token=None):
     if not 0<total<=250000 or priced.payment_total!=priced.total:
         raise ValueError("Contact the shop to arrange payment for this order.")
     body["expected_total"]=body["expected_payment_total"]=str(priced.total)
-    return body,checkout_totals(pos, priced)
+    totals=checkout_totals(pos, priced)
+    body["web_order_totals"]=totals
+    return body,totals
 
 
 def quote_matches_catalog(pos, db, body, *, exclude_hold=None):
@@ -357,6 +362,7 @@ def create_quote(pos,raw,client):
             return fail("Online payment temporarily unavailable. Contact the shop.",429)
         u=operator(db,raw.get("location_id"))
         body,totals=server_checkout(pos,db,raw,u,key,route_token)
+        web_order_products.retain_photos(db,body)
         if mode=="uat":
             body["delivery_instructions"]="SANDBOX TEST - DO NOT FULFILL. "+body.get("delivery_instructions","")
         frozen=json.dumps(body,sort_keys=True,separators=(",",":"))

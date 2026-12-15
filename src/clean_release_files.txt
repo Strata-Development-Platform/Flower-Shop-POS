@@ -201,6 +201,7 @@ app/timeclock_review.py
 app/timeclock_sheet.py
 app/vendor_billing.py
 app/web_orders.py
+app/web_order_products.py
 app/wire_ledger.py
 app/wire_out.py
 docs/cardpointe-integration.md

@@ -12,10 +12,12 @@ test('POS product management edits the same hidden website product', async () =>
     await page.setContent('<div id="editor"></div>');
     await page.evaluate(() => {
       window.esc = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-      window.product = {id:17,sku:'VASE',fn_id:'pos-vase',name:'Vase',price:55,cost:10,category:'Flowers',stock_status:'in-stock',stock_quantity:2};
+      window.product = {id:17,sku:'VASE',fn_id:'pos-vase',name:'Vase',price:55,cost:10,category:'Flowers',stock_status:'in-stock',stock_quantity:2,recipe:'Glass vase\n8 lilies'};
+      window.savedRequests = [];
       window.state = {revision:0, draft:{checkout_addons_version:1,shop:{}, products:[], collections:[{id:'roses',name:'Roses',enabled:true}],addon_groups:[]},catalog:[]};
       window.jget = async () => structuredClone(window.state);
       window.jpost = async (url, body) => {
+        window.savedRequests.push({url,body:structuredClone(body)});
         if (url === '/api/admin/storefront') {
           window.state.draft = structuredClone(body.draft);
           window.state.revision++;
@@ -44,14 +46,19 @@ test('POS product management edits the same hidden website product', async () =>
     assert.equal(await page.evaluate(() => window.state.draft.products[0].description), 'Fresh flowers');
     assert.deepEqual(await page.evaluate(() => window.state.draft.products[0].category_ids), ['roses']);
     assert.equal(await page.evaluate(() => window.state.draft.products[0].checkout_addon), false);
-    await page.locator('summary', {hasText:'POS name, price and inventory'}).click();
+    await page.locator('summary', {hasText:'POS name, price, recipe and inventory'}).click();
+    assert.equal(await page.locator('[data-pos-recipe]').inputValue(), 'Glass vase\n8 lilies');
     await page.locator('[data-pos-price]').fill('72.50');
     await page.locator('[data-pos-quantity]').fill('-1');
+    await page.locator('[data-pos-recipe]').fill('Glass vase\n12 red roses\n4 stems <greens>');
     assert.equal(await page.evaluate(() => window.editor.hasUnsaved()), true);
     await page.locator('[data-save-pos-product]').click();
     await page.waitForFunction(() => window.product.price === 72.5);
     assert.equal(await page.evaluate(() => window.product.stock_quantity), -1);
+    assert.equal(await page.evaluate(() => window.product.recipe), 'Glass vase\n12 red roses\n4 stems <greens>');
+    assert.equal(await page.evaluate(() => window.savedRequests.find(row => row.url === '/api/catalog/products/17').body.expected_product.recipe), 'Glass vase\n8 lilies');
     assert.equal(await page.evaluate(() => window.state.draft.products[0].description), 'Fresh flowers');
+    assert.equal(await page.evaluate(() => Object.hasOwn(window.state.draft.products[0], 'recipe')), false);
     assert.equal(await page.evaluate(() => window.editor.hasUnsaved()), false);
 
     await page.getByRole('checkbox', {name:'Offer as a checkout add-on',exact:true}).check();
@@ -61,6 +68,8 @@ test('POS product management edits the same hidden website product', async () =>
     assert.equal(await page.evaluate(() => window.state.draft.products[0].checkout_addon), true);
     await page.evaluate(async () => { window.editor = await bindStorefrontSettings(document.querySelector('#editor'), window.product); });
     assert.equal(await page.getByRole('checkbox', {name:'Offer as a checkout add-on',exact:true}).isChecked(), true);
+    assert.equal(await page.locator('[data-pos-recipe]').inputValue(), 'Glass vase\n12 red roses\n4 stems <greens>');
+    assert.equal(await page.evaluate(() => window.savedRequests.filter(row => row.url === '/api/admin/storefront').some(row => JSON.stringify(row.body.draft).includes('12 red roses'))), false);
     await page.getByRole('checkbox', {name:'Offer as a checkout add-on',exact:true}).uncheck();
     await page.locator('[data-website-save]').click();
     await page.waitForFunction(() => window.state.revision === 4);

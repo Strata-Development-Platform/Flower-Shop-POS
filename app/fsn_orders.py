@@ -157,6 +157,40 @@ def contact(value):
     }
 
 
+def selected_option(item):
+    """Keep an explicitly named FSN website option; never infer it from price."""
+    description = plain(item.get("description"), 4000)
+    return description if description.casefold() in {"standard", "premium", "deluxe"} else ""
+
+
+def ticket_product(item, *, website=False):
+    product = item.get("product") or {}
+    name = item.get("name") or product.get("name") or ("Website item" if website else item.get("description")) or "Item"
+    variant = selected_option(item) if website else (item.get("description") if item.get("name") else "")
+    return {"name": name, "variant": variant or "", "recipe": plain(product.get("recipe"), 12000)}
+
+
+def ticket_items(items, reference):
+    """Present older unchanged FSN-Web lines without their copied sales text."""
+    if not reference or reference.get("type") != "W":
+        return items
+    products = reference.get("products", [])
+    for item in items:
+        line = item.get("line_no")
+        if type(line) is not int or not 1 <= line <= len(products):
+            continue
+        saved = products[line - 1]
+        original_name = saved.get("name") or saved.get("description")
+        compact = ticket_product(saved, website=True)
+        if item.get("name") not in {original_name, compact["name"]}:
+            continue
+        if item.get("variant") == (saved.get("description") if saved.get("name") else None):
+            item.update(name=compact["name"], variant=compact["variant"])
+        if not item.get("recipe"):
+            item["recipe"] = compact["recipe"]
+    return items
+
+
 def order_details(order):
     """Keep documented values used by the POS. FSN may include raw card data."""
     products = order.get("products")
@@ -168,7 +202,8 @@ def order_details(order):
             name = plain(item.get("name"), 150)
             description = plain(item.get("description"), 4000)
             if name or description:
-                items.append({"name": name, "description": description, "price_cents": cents(item.get("price"))})
+                items.append({"name": name, "description": description, "variant": selected_option(item),
+                              "price_cents": cents(item.get("price"))})
                 if product := fsn_reference.product_data(item.get("fsnProductData")):
                     items[-1]["product"] = product
     currency = plain(order.get("currency"), 3).upper()
@@ -299,11 +334,13 @@ def create_pos_order(pos, db, row):
     }
     values.update(order_amounts(details))
     db.execute(pos.INSERT_ORDER_SQL, [values.get(key) for key in pos.ORDER_COLS])
-    db.executemany("""INSERT INTO order_items(entity_id,line_no,name,variant,price,subtotal,row_total,qty,source)
-        VALUES (?,?,?,?,?,?,?,1,'clone')""",
-        ((eid, index, item["name"] or item["description"], item["description"] if item["name"] else None,
-          *([item["price_cents"] / 100 if item.get("price_cents") is not None else None] * 3))
-         for index, item in enumerate(details["items"], start=1)))
+    for index, item in enumerate(details["items"], start=1):
+        product = ticket_product(item, website=details["type"] == "W")
+        amount = item["price_cents"] / 100 if item.get("price_cents") is not None else None
+        db.execute("""INSERT INTO order_items(entity_id,line_no,name,variant,recipe,price,subtotal,row_total,qty,source)
+            VALUES (?,?,?,?,?,?,?,?,1,'clone')""",
+            (eid, index, product["name"], product["variant"], product["recipe"], amount, amount, amount))
+    fsn_reference.retain_inbox_photos(db, row["environment"], row["order_id"], eid, details)
     pos.audit(db, "orders", eid, "fsn_id", None, row["order_id"], actor=row["decision_actor"])
     pos.save_version(db, eid, row["decision_actor"], "fsn-accept")
     db.execute("UPDATE seq SET next=next+1 WHERE name IN ('entity_id','increment_id')")

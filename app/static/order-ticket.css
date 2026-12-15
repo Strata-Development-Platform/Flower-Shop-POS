@@ -93,3 +93,4 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 }
 
 .contact-address { font-style: normal; overflow-wrap: anywhere; }
+.item-recipe { margin-top: .25em; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .88em; line-height: 1.2; }

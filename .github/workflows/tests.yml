@@ -143,6 +143,7 @@ jobs:
           xvfb-run -a node --test tests/test_order_notifications_browser.js
           node --test tests/test_unified_product_browser.js
           node --test tests/test_storefront_checkout_browser.js
+          node --test tests/test_web_order_review_browser.js
   publish-release:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: [test, windows-connector, stripe-browser]
