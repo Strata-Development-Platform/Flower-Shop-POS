@@ -98,7 +98,9 @@
     dialog.querySelector("[data-delivery-row]").hidden=order.fulfillment==="pickup" && !quote.delivery_cents;
     dialog.querySelector("[data-delivery-fee]").textContent=money(quote.delivery_cents);
     const wireRow=dialog.querySelector("[data-wire-row]"),wireNotice=dialog.querySelector("[data-wire-notice]");
-    if(wireRow){wireRow.hidden=!quote.wire_out;wireRow.querySelector("[data-wire-fee]").textContent=money(quote.wire_fee_cents||0);}
+    if(wireRow)wireRow.hidden=!quote.wire_out;
+    const wireAmount=dialog.querySelector("[data-wire-fee]");
+    if(wireAmount)wireAmount.textContent=quote.wire_out?money(quote.wire_fee_cents||0):"";
     if(wireNotice)wireNotice.hidden=!quote.wire_out;
     dialog.querySelector("[data-fee-row]").hidden=!(quote.fee_cents>0);
     dialog.querySelector("[data-fee]").textContent=money(quote.fee_cents);
