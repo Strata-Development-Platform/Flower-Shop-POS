@@ -169,11 +169,12 @@ class WebOrderDetailsTests(StorefrontActivationFixture):
 
     def configure_wire_policy(self):
         response = self.owner.post("/api/settings", json={
+            "shop_addr1": "10 Shop Lane", "shop_addr2": "Sample, VA 23181",
             "storefront_wire_enabled": True, "storefront_wire_max_miles": "125",
             "storefront_wire_delivery_fee": "18", "storefront_wire_service_fee": "7",
         })
         self.assertEqual(response.status_code, 200, response.text)
-        return {**self.checkout_payload(), "recipient_fields": {
+        return {**self.checkout_payload(), "address": "3 Flower Lane\nSample, VA 23181", "recipient_fields": {
             "street": "3 Flower Lane", "city": "Sample", "state": "VA",
             "postal": "23181", "country": "", "unit": "",
         }}
