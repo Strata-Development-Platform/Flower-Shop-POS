@@ -71,10 +71,14 @@ def begin_pair(db, terminal):
     return code, cookie
 
 
-def pair(db, code):
+def pairing_request(db, code):
     row = identity(db, code, "pair_hash")
     if row is None or row["pair_expires"] <= time.time():
         return None
+    return row
+
+
+def complete_pair(db, row):
     cancel(db, row["terminal_id"], claimed=True)
     token = secrets.token_urlsafe(32)
     db.execute("""UPDATE terminal_print_devices SET device_hash=?, browser_hash=pending_browser_hash,

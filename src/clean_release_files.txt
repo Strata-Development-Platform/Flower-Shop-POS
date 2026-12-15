@@ -67,6 +67,7 @@ app/order_editing.py
 app/order_intake.py
 app/order_notifications.py
 app/order_numbers.py
+app/order_occasions.py
 app/order_payment_type.py
 app/order_pricing.py
 app/order_prints.py
