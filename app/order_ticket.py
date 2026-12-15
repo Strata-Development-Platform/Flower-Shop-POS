@@ -260,21 +260,21 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     sender = print_contacts.order_contact(order, "sender")
     recipient = print_contacts.order_contact(order, "recipient")
     recipient_phones = tuple(value for value in recipient.channels if print_contacts.PHONE.fullmatch(value))
-    first_card_recipient = print_contacts.Contact(recipient.postal, recipient_phones)
+    recipient_card = print_contacts.Contact(recipient.postal, recipient_phones).html(include_channels=True)
     has_recipient = bool(recipient.postal or recipient.channels)
     recipient_block = (f'<h3>Recipient</h3><address class="contact-address">{recipient.html(include_channels=True)}</address>'
                        if has_recipient or not pickup else "")
     sender_phones = tuple(value for value in sender.channels if print_contacts.PHONE.fullmatch(value))
     sender_identity = print_contacts.identity_lines(order, "sender")
-    delivery_sender = print_contacts.Contact(sender_identity, sender_phones)
-    sender_block = (f'<h3>Sender</h3><address class="contact-address">{delivery_sender.html(include_channels=True)}</address>'
-                    if delivery_sender.postal or delivery_sender.channels else "")
+    sender_card = print_contacts.Contact(sender_identity, sender_phones).html(include_channels=True)
+    sender_block = f'<h3>Sender</h3><address class="contact-address">{sender_card}</address>' if sender_card else ""
     if pickup:
         destination = f'<p class="destination">{labeled_values((fulfillment,))}</p>'
-        if first_card_recipient.postal or first_card_recipient.channels:
-            destination += f'<address class="contact-address"><b>Recipient</b><br>{first_card_recipient.html(include_channels=True)}</address>'
+        label, contact = ("Recipient", recipient_card) if has_recipient else ("Sender", sender_card)
+        if contact:
+            destination += f'<address class="contact-address"><b>{label}</b><br>{contact}</address>'
     else:
-        destination = f'<address class="contact-address destination">{first_card_recipient.html(include_channels=True)}</address>'
+        destination = f'<address class="contact-address destination">{recipient_card}</address>'
     instructions = field(order.get("delivery_instructions"))
     design_notes = field(str(order.get("design_notes") or "").strip())
     message = card_text(order.get("card_message"))
