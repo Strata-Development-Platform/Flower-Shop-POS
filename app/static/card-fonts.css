@@ -1,0 +1,8 @@
+/* Great Vibes Regular, Latin, @fontsource/great-vibes 5.3.1. See fonts/great-vibes-OFL.txt. */
+@font-face {
+  font-family: "Great Vibes";
+  src: url("/static/fonts/great-vibes.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}

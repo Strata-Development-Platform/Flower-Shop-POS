@@ -97,7 +97,15 @@ def document(pos, request, data):
 def embed_assets(pos, db, html, proposal_id=None):
     def stylesheet(match):
         path = pos.APP / match[1].lstrip("/")
-        return "<style>" + path.read_text() + "</style>" if path.is_file() else ""
+        if not path.is_file():
+            return ""
+        css = path.read_text(encoding="utf-8")
+        if match[1] == "/static/card-fonts.css":
+            # The Windows print view has no network access. Only inline the bundled font.
+            font = "/static/fonts/great-vibes.woff2"
+            data = (pos.APP / font.lstrip("/")).read_bytes()
+            css = css.replace(font, "data:font/woff2;base64," + base64.b64encode(data).decode("ascii"))
+        return "<style>" + css + "</style>"
 
     def image(match):
         src = match[2]

@@ -80,8 +80,10 @@ def release_paths(root):
                               and path.suffix.lower() in {".csv", ".json"})
         theme_metadata = (len(path.parts) == 3 and path.parts[0] == "themes"
                           and path.name == "theme.json")
-        if name != "app/static/new-order-received.wav" and not migration_template and not theme_metadata and path.suffix.lower() not in {".py", ".js", ".css", ".txt", ".sql", ".html", ".cs",
-                                       ".csproj", ".cmd", ".sh", ".webmanifest", ".md", ".png", ".webp"}:
+        bundled_media = name in {"app/static/new-order-received.wav", "app/static/fonts/great-vibes.woff2"}
+        if not bundled_media and not migration_template and not theme_metadata and path.suffix.lower() not in {
+                ".py", ".js", ".css", ".txt", ".sql", ".html", ".cs", ".csproj", ".cmd", ".sh",
+                ".webmanifest", ".md", ".png", ".webp"}:
             raise ValueError(f"File format is outside the source package: {name}")
     problems = missing_local_imports(root, included)
     for name in paths:

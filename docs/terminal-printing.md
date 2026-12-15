@@ -18,7 +18,11 @@ To retire a computer, sign in as an administrator, select its profile in **Setti
 
 ## Card layout and lettering
 
-The current ticket prints the sender's information on the sympathy acknowledgment. Use **Print ticket** for that layout. **Original ticket** opens the stored historical copy with its original layout and content. In **Settings → Printing → Order tickets**, set the enclosure message's font, maximum point size, and Regular or Bold weight. The message is centered horizontally and vertically inside the card. Long messages shrink to fit. Save the settings before opening the alignment test.
+In **Settings → Printing → Order tickets → Card lettering**, administrators can preview and set the acknowledgment card and message card independently. Choose Arial, Times New Roman, Georgia, Verdana or Great Vibes (script). Set the acknowledgment size from 8 to 20 pt and the message size from 8 to 24 pt. The message also has a Regular or Bold setting. The cards center the text and shrink long entries to fit.
+
+Choose **Use Great Vibes at 18 pt on both cards** for regular script on both cards. This changes the preview until you click **Save ticket settings**. Shop contact details, the address card, shop copy and driver slip keep their own lettering. Open the alignment test to check the saved layout.
+
+Use **Print ticket** for the current layout. **Original ticket** opens the archived copy unchanged. Great Vibes comes with the POS. For direct printing, update the Windows connector from **Settings → Printing** on each terminal using script. Older connectors may substitute a standard font. Browser printing needs no connector update.
 
 ## Pilot checklist
 

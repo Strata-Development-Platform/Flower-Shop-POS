@@ -5701,8 +5701,8 @@ function bindReconciliation(target, data) {
 const checkoutSettingKeys = ["tax_rate", "tax_delivery", "credit_card_fee_enabled", "credit_card_fee_rate", "tax_credit_card_fee"];
 const receiptSettingKeys = ["receipt_mode", "receipt_address", "receipt_queue", "receipt_width", "receipt_drawer", "receipt_cut"];
 const ticketSettingKeys = ["ticket_offset_x_mm", "ticket_offset_y_mm", "ticket_logo_height_mm", "ticket_shop_font", "ticket_shop_size",
-  "ticket_driver_size", "ticket_ack_font", "ticket_ack_size"];
-const ticketMessageSettingKeys = ["ticket_message_font", "ticket_message_size", "ticket_message_weight"];
+  "ticket_driver_size"];
+const ticketCardSettingKeys = ["ticket_ack_font", "ticket_ack_size", "ticket_message_font", "ticket_message_size", "ticket_message_weight"];
 const brandingSettingKeys = ["shop_name", "shop_addr1", "shop_addr2", "shop_phone", "shop_email", "shop_website"];
 const smtpSettingKeys = ["smtp_enabled", "smtp_host", "smtp_port", "smtp_security", "smtp_username", "smtp_from_address",
   "smtp_from_name", "smtp_reply_to", "smtp_limit_per_minute", "smtp_limit_per_day"];
@@ -5718,6 +5718,62 @@ const settingChoices = {
 function settingOptions(choices, current) {
   return choices.map(([value, label]) => `<option value="${esc(value)}" ${current === value ? "selected" : ""}>${esc(label)}</option>`).join("");
 }
+
+function ticketCardSettings(byKey) {
+  if (!ticketCardSettingKeys.every(key => byKey[key])) return "";
+  const select = (label, row) => `<label>${label}<select data-key="${esc(row.key)}">${settingOptions(row.options, row.value)}</select></label>`;
+  const card = (part, label, sample) => {
+    const size = byKey[`ticket_${part}_size`];
+    return `<fieldset data-ticket-card="${part}">
+      <legend>${label}</legend>
+      <div class="ticket-card-preview" data-card-preview>${sample}</div>
+      <div class="ticket-card-controls">
+        ${select("Font", byKey[`ticket_${part}_font`])}
+        <label>Size (pt)<input type="number" required min="${size.min}" max="${size.max}" step="1"
+          data-key="${size.key}" value="${esc(size.value)}"></label>
+        ${part === "message" ? select("Weight", byKey.ticket_message_weight) : ""}
+      </div>
+    </fieldset>`;
+  };
+  return `<div id="ticket-card-settings">
+    <div class="panel-heading"><h4>Card lettering</h4>
+      <button type="button" class="secondary" data-script-preset>Use Great Vibes at 18 pt on both cards</button>
+    </div>
+    <div class="ticket-card-grid">
+      ${card("ack", "Acknowledgment card", "The Morgan Family<br>24 Magnolia Lane")}
+      ${card("message", "Message card (enclosure)", "Thinking of you today.<br>With love, Sam &amp; Jo")}
+    </div>
+    <p class="sub">Choose each card’s font and size separately. Long text shrinks to fit. Shop details and the rest of the ticket keep their usual lettering.</p>
+  </div>`;
+}
+
+function bindTicketCards(byKey) {
+  const editor = $("#ticket-card-settings");
+  if (!editor) return;
+  const field = key => editor.querySelector(`[data-key="${key}"]`);
+  function preview() {
+    for (const card of editor.querySelectorAll("[data-ticket-card]")) {
+      const part = card.dataset.ticketCard;
+      const fontKey = `ticket_${part}_font`;
+      const font = field(fontKey).value;
+      const size = field(`ticket_${part}_size`);
+      const sample = card.querySelector("[data-card-preview]");
+      sample.style.fontFamily = byKey[fontKey].families[font];
+      if (size.validity.valid) sample.style.fontSize = size.value + "pt";
+      sample.style.fontWeight = part === "message" ? field("ticket_message_weight").value
+        : font === "great_vibes" ? "normal" : "bold";
+    }
+  }
+  editor.addEventListener("input", preview);
+  editor.querySelector("[data-script-preset]").onclick = () => {
+    field("ticket_ack_font").value = field("ticket_message_font").value = "great_vibes";
+    field("ticket_ack_size").value = field("ticket_message_size").value = "18";
+    field("ticket_message_weight").value = "normal";
+    preview();
+  };
+  preview();
+}
+
 function zipPriceEditor(value, branch = false) {
   return `<fieldset data-zip-editor><legend>ZIP delivery prices</legend>
     <p class="sub">With ZIP pricing on, listed ZIP codes use a flat fee. Enter 0 for free delivery.
@@ -6760,7 +6816,7 @@ async function renderSettings() {
   const connectorDownload = '<p><a class="btn" href="/api/terminal-print/installer" download>Download Windows connector for Clover USB and printing</a></p>';
   const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
-  const sectionKeys = new Set([...loginThemeSettingKeys, ...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
+  const sectionKeys = new Set([...loginThemeSettingKeys, ...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketCardSettingKeys, ...brandingSettingKeys,
     ...smtpSettingKeys, ...deliverySettingKeys, ...storefrontWireSettingKeys, "access_mode", "card_fee_default", "payment_settings_provider", "clover_register_mode", "fsn_enabled", "fsn_environment",
     ...notificationSettingKeys, "fsn_live_wire_out"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
@@ -6815,9 +6871,8 @@ async function renderSettings() {
       <div class="bar"><button data-save-settings>Save receipt settings</button><button id="test-receipt">Print test receipt</button></div>
       <p class="sub">The test uses saved settings.</p></section>
     <section><h3>Order tickets</h3>${fields(ticketSettingKeys)}
-      <h4>Customer card message (enclosure)</h4>
-      ${fields(ticketMessageSettingKeys)}
-      <p class="sub">The message is centered on the card and shrinks from its maximum size when needed. Print the alignment test on plain Legal paper at 100% before using ticket stock. Positive shifts move the print right or down. Save before testing.</p>
+      ${ticketCardSettings(byKey)}
+      <p class="sub">Save before testing. Print the alignment test on plain Legal paper at 100% before using ticket stock. Positive shifts move the print right or down.</p>
       <div class="bar"><button data-save-settings>Save ticket settings</button>
         <a class="btn" href="/print/ticket-test" target="_blank" rel="noopener">Open alignment test</a></div></section></div>
     <div id="settings-delivery" data-settings-panel="delivery" hidden>
@@ -6906,7 +6961,10 @@ async function renderSettings() {
   const loadPanel = {
     notifications: () => bindNotificationSettings($("#settings-notifications")),
     designers: () => bindOrderDesigners($("#order-designer-settings")),
-    printing: () => terminalPrint.bind($("#terminal-printer-settings")),
+    printing: () => {
+      bindTicketCards(byKey);
+      terminalPrint.bind($("#terminal-printer-settings"));
+    },
     "payment-types": () => bindPaymentTypeSettings($("#settings-payment-types")),
     "payment-processing": () => bindPaymentProcessingSettings($("#settings-payment-processing")),
     delivery: () => {

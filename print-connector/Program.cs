@@ -67,6 +67,7 @@ internal sealed class ConnectorForm : Form
     private (string Id, string State)? pending;
     private string? documentUrl;
     private string? documentHtml;
+    private bool hasTicketFont;
     private readonly string rendererDirectory = Path.Combine(StateDirectory, "render-" + Guid.NewGuid().ToString("N"));
     private static readonly string TicketScript = LoadTicketScript();
 
@@ -339,7 +340,8 @@ internal sealed class ConnectorForm : Form
                 var stream = new MemoryStream(Encoding.UTF8.GetBytes(html), writable: false);
                 e.Response = environment.CreateWebResourceResponse(stream, 200, "OK",
                     "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n" +
-                    "Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; sandbox allow-scripts");
+                    "Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'; " +
+                    (hasTicketFont ? "font-src data:; " : "") + "base-uri 'none'; form-action 'none'; sandbox allow-scripts");
             }
             else e.Response = environment.CreateWebResourceResponse(null, 403, "Forbidden", "");
         };
@@ -361,6 +363,7 @@ internal sealed class ConnectorForm : Form
             var core = preview.CoreWebView2 ?? throw new InvalidOperationException("The print renderer did not start.");
             documentUrl = "https://pos-print.invalid/" + Guid.NewGuid().ToString("N");
             documentHtml = job.Html;
+            hasTicketFont = job.FitTicket && job.Html.Contains("data:font/woff2;base64,", StringComparison.Ordinal);
             var loaded = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             void OnLoad(object? sender, CoreWebView2NavigationCompletedEventArgs args) => loaded.TrySetResult(args.IsSuccess);
             core.NavigationCompleted += OnLoad;
@@ -372,6 +375,19 @@ internal sealed class ConnectorForm : Form
             finally { core.NavigationCompleted -= OnLoad; }
             if (job.FitTicket)
             {
+                // Navigation can finish before the typeface is ready for card measurements.
+                if (hasTicketFont)
+                {
+                    await core.ExecuteScriptAsync("document.fonts.forEach(face => face.load());");
+                    for (int attempt = 0; ; attempt++)
+                    {
+                        var ready = await core.ExecuteScriptAsync(
+                            "document.fonts.size > 0 && [...document.fonts].every(face => face.status === 'loaded')");
+                        if (ready == "true") break;
+                        if (attempt >= 40) return "failed";
+                        await Task.Delay(50);
+                    }
+                }
                 var fitted = await core.ExecuteScriptAsync("(() => {" + TicketScript +
                     "\nfitTicket(); return !document.body.classList.contains('ticket-overflow'); })()");
                 if (fitted != "true") return "failed";
@@ -404,6 +420,7 @@ internal sealed class ConnectorForm : Form
         {
             documentUrl = null;
             documentHtml = null;
+            hasTicketFont = false;
             preview.CoreWebView2?.Navigate("about:blank");
         }
     }

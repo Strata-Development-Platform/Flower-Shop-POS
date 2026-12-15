@@ -46,3 +46,36 @@ test('shop copy and driver slip still use their scroll dimensions', () => {
   panel.scrollHeight = 200;
   assert.equal(context.overflows(panel), false);
 });
+
+test('card previews follow independent choices and the regular 18 pt script preset', () => {
+  const app = readFileSync('app/static/app.js', 'utf8');
+  const fields = {
+    ticket_ack_font: {value: 'times'}, ticket_ack_size: {value: '14', validity: {valid: true}},
+    ticket_message_font: {value: 'arial'}, ticket_message_size: {value: '20', validity: {valid: true}},
+    ticket_message_weight: {value: 'bold'},
+  };
+  const samples = {ack: {style: {}}, message: {style: {}}};
+  const preset = {};
+  const editor = {
+    querySelector: selector => selector === '[data-script-preset]' ? preset : fields[selector.split('"')[1]],
+    querySelectorAll: () => Object.keys(samples).map(ticketCard => ({
+      dataset: {ticketCard}, querySelector: () => samples[ticketCard],
+    })),
+    addEventListener(name, listener) { this[name] = listener; },
+  };
+  const preview = vm.runInNewContext('(' + app.slice(app.indexOf('function bindTicketCards('),
+    app.indexOf('function zipPriceEditor(')) + ')', {$: () => editor});
+  const fonts = {families: {times: 'Times New Roman', arial: 'Arial', great_vibes: 'Great Vibes'}};
+  preview({ticket_ack_font: fonts, ticket_message_font: fonts});
+  assert.deepEqual(samples.ack.style, {fontFamily: 'Times New Roman', fontSize: '14pt', fontWeight: 'bold'});
+  assert.deepEqual(samples.message.style, {fontFamily: 'Arial', fontSize: '20pt', fontWeight: 'bold'});
+  preset.onclick();
+  const script = {fontFamily: 'Great Vibes', fontSize: '18pt', fontWeight: 'normal'};
+  assert.deepEqual(samples.ack.style, script);
+  assert.deepEqual(samples.message.style, script);
+  fields.ticket_message_font.value = 'arial';
+  fields.ticket_message_size.value = '16';
+  editor.input();
+  assert.deepEqual(samples.ack.style, script);
+  assert.deepEqual(samples.message.style, {fontFamily: 'Arial', fontSize: '16pt', fontWeight: 'normal'});
+});
