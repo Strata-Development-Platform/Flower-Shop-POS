@@ -2004,9 +2004,12 @@ class LocationTest(unittest.TestCase):
         self.post(self.owner, f"/api/order/{eid}/correct", {"field": "pickup_time", "value": "16:45"})
         self.assertEqual(self.get(self.owner, f"/api/order/{eid}")["pickup_schedule"], "2026-11-16 · 4:45 PM")
         self.post(self.owner, f"/api/order/{eid}/correct", {"field": "pickup_time", "value": "15:30"})
-        for field in ("shipping_name", "shipping_addr_raw", "shipping_information", "recipient_email",
-                      "recipient_lines", "recipient_text", "directions_destination"):
-            self.assertIsNone(detail[field])
+        self.assertEqual(detail["shipping_name"], "Hidden Recipient")
+        self.assertEqual(detail["shipping_addr_raw"], "Hidden Lane")
+        self.assertEqual(detail["recipient_email"], "hidden@example.test")
+        self.assertIn("Hidden Recipient", detail["contact_display"]["recipient"])
+        self.assertIn("Hidden Lane", detail["contact_display"]["recipient"])
+        self.assertIsNone(detail["directions_destination"])
         change = next(item for item in detail["audit"] if item["field"] == "employee")
         self.assertEqual(change["new"], "pickup-counter")
         self.assertTrue(change["actor"].endswith(":admin"))
@@ -2015,7 +2018,8 @@ class LocationTest(unittest.TestCase):
             self.assertEqual(printed.status_code, 200)
             self.assertIn("In-Store Pickup", printed.text)
             self.assertIn("2026-11-16 · 3:30 PM", printed.text)
-            self.assertNotIn("Recipient", printed.text)
+            self.assertIn("Hidden Recipient", printed.text)
+            self.assertIn("Hidden Lane", printed.text)
             self.assertNotIn("Delivery signature", printed.text)
         self.assertEqual(self.get(self.owner, route)["selected_id"], employee)
         self.assertEqual(another_terminal.put(route, json={"employee_id": other_employee}).status_code, 200)
@@ -2028,8 +2032,8 @@ class LocationTest(unittest.TestCase):
         archived = self.owner.get("/print/1/ticket?format=current")
         self.assertEqual(archived.status_code, 200)
         self.assertIn("2026-11-15 · Time not recorded", archived.text)
-        self.assertNotIn("Archived Recipient", archived.text)
-        self.assertNotIn("Archived Lane", archived.text)
+        self.assertIn("Archived Recipient", archived.text)
+        self.assertIn("Archived Lane", archived.text)
 
     def test_imported_fsn_order_occasion_can_be_corrected_and_cleared(self):
         with sqlite3.connect(self.main.DB) as con:
