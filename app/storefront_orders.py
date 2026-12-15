@@ -67,8 +67,11 @@ def contacts(body):
         ("recipient", 120, "the recipient’s name", False), ("recipient_phone", 40, "the recipient’s phone", False),
         ("address", 700, "the delivery address", False), ("message", 500, "the card message", False),
         ("instructions", 500, "delivery or pickup notes", False),
+        ("occasion", 80, "an occasion", False),
     ):
         details[key] = read_text(body, key, limit, label, required=required)
+    if details["occasion"] and details["occasion"] not in order_intake.OCCASION_CHOICES:
+        raise ValueError("Choose an occasion from the list.")
     if not EMAIL.fullmatch(details["email"]) or customer_email.is_placeholder(details["email"]):
         raise ValueError("Enter a working email address.")
     details["fulfillment"] = read_text(body, "fulfillment", 10, "pickup or delivery", required=True)
@@ -240,7 +243,7 @@ def review(pos, key, action, reason=""):
                 "billing_address": info["billing_address"], "recipient_name": info["recipient"],
                 "recipient_phone": info["recipient_phone"], "shipping_address": info["address"],
                 "delivery_date": info["date"], "pickup_time": info["time"], "channel_suffix": "Web",
-                "delivery_instructions": info["instructions"], "card_message": info["message"], "delivery_charge": "0",
+                "delivery_instructions": info["instructions"], "card_message": info["message"], "occasion": info.get("occasion", ""), "delivery_charge": "0",
                 "items": [{"name":line["name"], "sku":line["sku"], "variant":line["variant"],
                            "recipe":line.get("recipe", ""),
                            "qty":line["quantity"], "price":f"{line['unit_cents'] / 100:.2f}"} for line in info["items"]]}
