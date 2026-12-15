@@ -97,8 +97,7 @@ def prepare(pos, db, raw, *, strict=False):
         'delivery_route_quote': None}
     body = retail_register.order_body(adapted, settings, now)
     body['pickup_time'] = raw.get('pickup_time') if raw.get('fulfillment') == 'pickup' else None
-    # Preserve a recipient supplied for pickup too, as a reusable contact. The
-    # standard pickup ticket still omits shipping details from its printed card.
+    # Pickup recipient contact is optional and saved on the ordinary ticket.
     body.update(new_customer=None if contacts['sender']['customer_id'] else sender,
         match_sender_customer=True, customer_match_review=(raw.get('sender') or {}).get('match_token'),
         card_message=text(raw.get('card_message'), 'card message', 10000),
@@ -107,7 +106,7 @@ def prepare(pos, db, raw, *, strict=False):
     if strict:
         for role in ('sender', 'recipient'):
             fields = contacts[role]['fields']
-            if role == 'recipient' and raw.get('fulfillment') == 'pickup' and not fields['name']:
+            if role == 'recipient' and raw.get('fulfillment') == 'pickup':
                 continue
             for key in ('name', 'street', 'phone'):
                 if not fields[key]:

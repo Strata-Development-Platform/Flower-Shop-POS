@@ -63,6 +63,8 @@ body { margin: 0; font-family: Arial, sans-serif; color: #182019; background: #e
 .ticket-heading { display: flex; align-items: baseline; justify-content: space-between; gap: .12in; }
 .ticket-reference { flex-shrink: 0; white-space: nowrap; }
 .ticket-date { flex-shrink: 0; white-space: nowrap; }
+.shop-ticket-heading { display: block; font-size: 1.2em; font-weight: normal; line-height: 1.2; overflow-wrap: anywhere; }
+.shop-ticket-heading .ticket-reference { white-space: nowrap; }
 .driver .ticket-heading { font-size: .9em; }
 .panel h3 { margin-top: .065in; font-size: 1em; }
 .panel table { width: 100%; margin-top: .08in; border-collapse: collapse; text-align: left; }

@@ -65,6 +65,50 @@ class RequiredContactsTest(unittest.TestCase):
             self.post(body)
             self.post({**body, "sender_phone": ""}, 400)
 
+    def test_pickup_recipient_is_optional_and_all_supplied_fields_print(self):
+        base = {k: v for k, v in self.body.items() if not k.startswith("recipient_") and k != "shipping_address"}
+        base.update(order_type="Phone / Pickup", channel_suffix="PU", pickup_time="14:00",
+                    sender_name="Pickup Buyer", sender_address="12 Buyer Lane",
+                    sender_phone="8035550100", card_message="Happy birthday")
+        for recipient in ({}, {"recipient_name": "Gift Recipient"},
+                          {"recipient_phone": "8035550101"},
+                          {"recipient_name": "Gift Recipient", "recipient_phone": "8035550101",
+                           "shipping_address": "14 Recipient Lane"}):
+            eid = self.post({**base, **recipient})["entity_id"]
+            detail = self.pos.get(self.owner, f"/api/order/{eid}")
+            self.assertIsNone(detail["directions_destination"])
+            self.assertEqual(detail["pickup_schedule"], "2026-11-20 · 2:00 PM")
+            self.assertEqual(detail["shipping_name"], recipient.get("recipient_name"))
+            html = self.owner.get(f"/print/{eid}/ticket?format=current").text
+            driver = html.split('class="panel driver"', 1)[1].split("</section>", 1)[0]
+            shop = html.split('class="panel store"', 1)[1].split("</section>", 1)[0]
+            address = html.split('class="panel address"', 1)[1].split("</section>", 1)[0]
+            for panel in (driver, shop):
+                self.assertIn("Pickup Buyer", panel)
+                self.assertIn("8035550100", panel)
+                for value in recipient.values():
+                    self.assertIn(value, panel)
+            if not recipient:
+                self.assertNotIn("<h3>Recipient</h3>", driver)
+            for value in recipient.values():
+                self.assertIn(value, address)
+            self.assertIn("Pickup signature", driver)
+            self.assertNotIn("Delivery signature", driver)
+            enclosure = html.split('class="panel enclosure"', 1)[1].split("</section>", 1)[0]
+            self.assertIn("Happy birthday", enclosure)
+            self.assertNotIn("8035550100", enclosure)
+
+    def test_delivery_card_prints_sender_name_and_phone_without_sender_address(self):
+        eid = self.post({**self.body, "sender_name": "Actual Sender", "sender_phone": "8035550100",
+            "sender_address": "12 Private Buyer Lane", "recipient_name": "Delivery Recipient",
+            "shipping_address": "14 Recipient Lane", "recipient_phone": "8035550101"})["entity_id"]
+        html = self.owner.get(f"/print/{eid}/ticket?format=current").text
+        driver = html.split('class="panel driver"', 1)[1].split("</section>", 1)[0]
+        for value in ("Actual Sender", "8035550100", "Delivery Recipient", "8035550101", "14 Recipient Lane"):
+            self.assertIn(value, driver)
+        self.assertNotIn("12 Private Buyer Lane", driver)
+        self.assertIn("Delivery signature", driver)
+
     def test_matching_account_contact_prefills_but_cleared_or_different_sender_is_not_silently_replaced(self):
         with closing(self.main.get_rw()) as db, db:
             db.execute("INSERT INTO customers(customer_id,name,street,phone) VALUES(90,'Buyer','14 Buyer Lane','8035550100')")

@@ -1,5 +1,6 @@
 """Legal landscape floral ticket and the shop's print preferences."""
 
+from datetime import date
 from html import escape, unescape
 import re
 
@@ -199,6 +200,35 @@ def automatic_acknowledgment(order, sender, buyer_phone=None):
     return value[:ACK_LIMIT].rstrip() or None
 
 
+def shop_copy_heading(order):
+    """Use the fulfillment date, recipient (or pickup buyer), and ticket reference."""
+    pickup = order_intake.is_pickup(order)
+    kind = "Pickup" if pickup else "Delivery"
+    if not pickup:
+        order_type = str(order.get("order_type") or "")
+        if re.search(r"\bwire[\s-]+out\b", order_type, re.I):
+            kind = "Wire Out"
+        elif re.search(r"(?:^|/)\s*Taken\s*$", order_type, re.I):
+            kind = "Taken"
+    day = date_text(order.get("delivery_date")) or date_text(order.get("delivery_date_disp"))
+    try:
+        parsed = date.fromisoformat(day)
+        month = ("Jan.", "Feb.", "Mar.", "Apr.", "May", "June", "July", "Aug.", "Sept.", "Oct.", "Nov.", "Dec.")[parsed.month - 1]
+        formatted = f"{parsed.strftime('%A')}, {month} {parsed.day}, {parsed.year}"
+    except (TypeError, ValueError):
+        formatted = "Date not recorded"
+    if pickup:
+        formatted += " · " + order_intake.pickup_schedule(order).split(" · ", 1)[-1]
+    name = order.get("shipping_name")
+    if not name and pickup:
+        sender = print_contacts.order_contact(order, "sender")
+        name = (sender.postal[0] if sender.postal else None) or order.get("billing_name") or order.get("customer_name")
+    parts = [kind, formatted]
+    if name and str(name).strip():
+        parts.append(" ".join(str(name).split()))
+    return " - ".join(parts)
+
+
 def render(order, settings, *, calibration=False, fsn_details=None):
     prefs = validate_settings(settings)
     style = [f"left:{prefs['ticket_offset_x_mm']}mm", f"top:{prefs['ticket_offset_y_mm']}mm",
@@ -219,15 +249,23 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     heading_date = labeled_values((("Pickup" if pickup else "Delivery", delivery or "Not recorded"),))
     instructions_heading = "Pickup instructions" if pickup else "Delivery instructions"
     sender = print_contacts.order_contact(order, "sender")
+    recipient = print_contacts.order_contact(order, "recipient")
+    recipient_phones = tuple(value for value in recipient.channels if print_contacts.PHONE.fullmatch(value))
+    first_card_recipient = print_contacts.Contact(recipient.postal, recipient_phones)
+    has_recipient = bool(recipient.postal or recipient.channels)
+    recipient_block = (f'<h3>Recipient</h3><address class="contact-address">{recipient.html(include_channels=True)}</address>'
+                       if has_recipient or not pickup else "")
+    sender_phones = tuple(value for value in sender.channels if print_contacts.PHONE.fullmatch(value))
+    sender_identity = print_contacts.identity_lines(order, "sender")
+    delivery_sender = print_contacts.Contact(sender_identity, sender_phones)
+    sender_block = (f'<h3>Sender</h3><address class="contact-address">{delivery_sender.html(include_channels=True)}</address>'
+                    if delivery_sender.postal or delivery_sender.channels else "")
     if pickup:
         destination = f'<p class="destination">{labeled_values((fulfillment,))}</p>'
-        recipient_block = ""
+        if first_card_recipient.postal or first_card_recipient.channels:
+            destination += f'<address class="contact-address"><b>Recipient</b><br>{first_card_recipient.html(include_channels=True)}</address>'
     else:
-        recipient = print_contacts.order_contact(order, "recipient")
-        recipient_phones = tuple(value for value in recipient.channels if print_contacts.PHONE.fullmatch(value))
-        first_card_recipient = print_contacts.Contact(recipient.postal, recipient_phones)
         destination = f'<address class="contact-address destination">{first_card_recipient.html(include_channels=True)}</address>'
-        recipient_block = f'<h3>Recipient</h3><address class="contact-address">{recipient.html(include_channels=True)}</address>'
     instructions = field(order.get("delivery_instructions"))
     design_notes = field(str(order.get("design_notes") or "").strip())
     message = card_text(order.get("card_message"))
@@ -318,7 +356,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     <section class="panel enclosure" aria-label="Enclosure card" data-fit="customer message" data-min-size="8"><div class="card-content lines">{message}</div></section>
     <section class="panel store" data-fit="shop copy" data-min-size="10">
       <div class="shop-content">
-      <h2 class="ticket-heading"><span class="ticket-date">{heading_date}</span><span class="ticket-reference">{reference}</span></h2><p><b>Shop copy · {shop_branding.shop_name(settings)}</b> · {order_details}</p>
+      <h2 class="ticket-heading shop-ticket-heading"><span>{field(shop_copy_heading(order))}</span> <span class="ticket-reference">#{reference}</span></h2><p><b>Shop copy · {shop_branding.shop_name(settings)}</b> · {order_details}</p>
       {f'<p>{staff}</p>' if staff else ''}
       <table><thead><tr><th scope="col">Qty</th><th scope="col">Description</th><th scope="col">Category</th>
         {amount_columns}</tr></thead><tbody>{rows}</tbody></table>
@@ -337,7 +375,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     </section>
     <section class="panel driver">
       <div class="driver-details" data-fit="{slip.lower()}" data-min-size="12">
-        <div class="driver-top"><h2 class="ticket-heading"><span class="ticket-reference">{reference}</span><span class="ticket-date">{heading_date}</span></h2><p><b>{slip}</b>{' · ' + delivery_details if delivery_details else ''}</p>{recipient_block}</div>
+        <div class="driver-top"><h2 class="ticket-heading"><span class="ticket-reference">{reference}</span><span class="ticket-date">{heading_date}</span></h2><p><b>{slip}</b>{' · ' + delivery_details if delivery_details else ''}</p>{recipient_block}{sender_block}</div>
         {f'<div class="driver-instructions"><h3>{instructions_heading}</h3><div class="lines">{instructions}</div></div>' if instructions else ''}
       </div>
       <div class="signature">{signature}</div>
