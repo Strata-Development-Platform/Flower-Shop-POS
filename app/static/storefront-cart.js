@@ -425,7 +425,8 @@
     const panel = document.querySelector("[data-order-confirmation]");
     const entry = document.querySelector("[data-checkout-entry]");
     if (!panel || !entry) return;
-    const heading = panel.querySelector("h1");
+    const heading = document.querySelector("#order-confirmation-heading");
+    if (!heading) return;
     const description = panel.querySelector("[data-confirmation-message]");
     const details = panel.querySelector("[data-confirmation-details]");
     const print = panel.querySelector("[data-print-receipt]");
