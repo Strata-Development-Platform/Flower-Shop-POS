@@ -193,7 +193,11 @@ def install(pos):
                             "SELECT 1 FROM clover_sales WHERE checkout_key=? AND actor=? AND location=? AND register=?",
                             (raw['request_key'],user.id,user.location,user.register)).fetchone()
                         if not existing: return fail('The Clover processor is no longer selected. Reopen the register.',409)
-                    if not clover and (mode == 'required' or (mode == 'assigned' and clover_cloud.terminal(user.location,user.register,pos.DB))):
+                    explicit_external = (not clover and not sandbox and raw.get('external_card_confirmed') is True
+                        and raw.get('card_confirmed') is True)
+                    if explicit_external and clover_cloud.pending(db,user):
+                        return fail('Recover the earlier Clover sale before recording another card payment.',409)
+                    if not clover and (mode == 'required' or (mode == 'assigned' and not explicit_external and clover_cloud.terminal(user.location,user.register,pos.DB))):
                         recoverable=False
                         if cardpointe_recovery in ('uat','production'):
                             prior=db.execute('SELECT id FROM gateway_payment_attempts WHERE checkout_key=?',

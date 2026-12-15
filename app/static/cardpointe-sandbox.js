@@ -220,7 +220,7 @@
     if (!config.submit_enabled) throw new Error("Sandbox submission is disabled.");
     const existingAttempt = Array.isArray(config.attempts) && config.attempts.some(attempt=>
       attempt.checkout_key===order.request_key && attempt.status!=='declined');
-    const resolved={...routes, allowExternal:Boolean(scope && config.allow_external && !existingAttempt), terminal:config.terminal_enabled ? (routes ? routes.terminal : '/api/orders/cardpointe/uat-terminal') : null};
+    const resolved={...routes, allowExternal:Boolean(scope && config.allow_external && !existingAttempt && !routes?.processorOnly), terminal:config.terminal_enabled ? (routes ? routes.terminal : '/api/orders/cardpointe/uat-terminal') : null};
     return bind(document.createElement("section"), {...api, checkout:order, site:config.site, routes:resolved, ledgerEnabled:config.ledger_enabled});
   }});
 })(window);

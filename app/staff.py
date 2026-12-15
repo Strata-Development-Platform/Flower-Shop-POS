@@ -417,7 +417,7 @@ ROUTES = {
     "cardpointe_sandbox_context": "authenticated", "cardpointe_order_uat_submit": "sell",
     "quick_ticket_quote": "sell", "quick_ticket_checkout": "sell",
     "order_edit_preview": "approvals", "order_edit_save": "approvals", "order_edit_quote": "approvals",
-    "order_payment_type_preview": "sell", "order_payment_type_correct": "sell",
+    "order_payment_type_preview": "sell", "order_payment_type_correct": "sell", "order_payment_type_card": "sell",
     "phone_push_status": "sell", "phone_push_subscribe": "sell", "phone_push_test": "sell",
     "phone_push_unsubscribe": "authenticated",
     "fsn_inbox": "sell", "fsn_acknowledge": "sell", "fsn_decision": "sell",
