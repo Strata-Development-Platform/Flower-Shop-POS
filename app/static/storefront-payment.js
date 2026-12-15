@@ -37,6 +37,17 @@
   function clear(){sessionStorage.removeItem(storageKey);localStorage.removeItem(storageKey);}
   async function context(){return call("context");}
   function money(cents){return (cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});}
+  // Keep the receipt capability only in memory, never in a URL or browser storage.
+  const receiptProof = new WeakMap();
+  function withReceipt(result, saved) {
+    receiptProof.set(result, {request_key:saved.request_key, secret:saved.secret});
+    return result;
+  }
+  async function receipt(result, email=false) {
+    const proof = receiptProof.get(result);
+    if (!proof) throw new Error("Receipt reference is unavailable. Contact the shop.");
+    return call(email ? "receipt-email" : "receipt", proof);
+  }
   function confirmed(result){
     return Boolean(result.reference && ((result.status==="posted" && result.confirmation) ||
       (["awaiting_acceptance","refund_review","rejected"].includes(result.status) &&
@@ -52,13 +63,13 @@
     // Preserve legacy tab-only references before starting an asynchronous inquiry.
     save(saved);
     const evidence=await call("status",{request_key:saved.request_key,secret:saved.secret});
-    if(confirmed(evidence)){clear();return evidence;}
+    if(confirmed(evidence)){clear();return withReceipt(evidence,saved);}
     if(evidence.status==="posted")throw new Error("Payment confirmation is unavailable. Keep the original reference and contact the shop.");
     if(evidence.status==="declined"||evidence.status==="expired"&&!saved.submitted){clear();return {released:true};}
     if(saved.submitted){
       const result=await call("submit",{request_key:saved.request_key,secret:saved.secret,token:null,expiry:null});
       if(!confirmed(result))throw new Error("Payment is not yet verified.");
-      clear();return result;
+      clear();return withReceipt(result,saved);
     }
     if(evidence.status==="ready"){clear();return {released:true};}
     throw new Error("The original payment requires review. Contact the shop with reference "+saved.request_key+".");
@@ -122,7 +133,7 @@
         try{
           const result=await call("submit",{request_key:saved.request_key,secret:saved.secret,token:data.token,expiry:data.expiry});
           if(!confirmed(result))throw new Error("Payment not confirmed.");
-          clear();finish(null,result);
+          clear();finish(null,withReceipt(result,saved));
         }catch(_){
           status.textContent="The outcome needs verification. Close and check the original payment; do not send another order or charge.";
           dialog.querySelector(".payment-reference").open=true;
@@ -152,5 +163,5 @@
     });
     }finally{paymentInProgress=false;}
   }
-  root.POSStorefrontPayment=Object.freeze({context,pay,recover,getPending});
+  root.POSStorefrontPayment=Object.freeze({context,pay,recover,getPending,receipt});
 })(window);
