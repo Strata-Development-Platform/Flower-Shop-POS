@@ -164,13 +164,17 @@ def options(get_db, body, shipping_address):
             "address": json.dumps(address, sort_keys=True), "phone": phone.strip()}
 
 
-def save_checkout(pos, db, eid, reference, draft):
+def save_checkout(pos, db, eid, reference, draft, *, auto_send=True):
     db.execute("""INSERT INTO wire_out_orders(entity_id,pos_reference,provider,environment,routing,
         florist_id,florist_name,address,phone,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)""",
-               (eid, reference, *draft.values(), pos.now_iso()))
-    db.execute("UPDATE wire_out_orders SET auto_send=1 WHERE entity_id=?", (eid,))
-    if any((financials.cents(row[0]) or 0) > 0 for row in db.execute("SELECT amount FROM payments WHERE entity_id=?", (eid,))):
-        payment_check(pos, db, eid)
+               (eid, reference, *(draft[k] for k in ("provider", "environment", "routing", "florist_id", "florist_name", "address", "phone")), pos.now_iso()))
+    if auto_send:
+        db.execute("UPDATE wire_out_orders SET auto_send=1 WHERE entity_id=?", (eid,))
+        if any((financials.cents(row[0]) or 0) > 0 for row in db.execute("SELECT amount FROM payments WHERE entity_id=?", (eid,))):
+            payment_check(pos, db, eid)
+    else:
+        # Paid website relays remain unsent until staff explicitly review them.
+        db.execute("UPDATE wire_out_orders SET auto_send=0,recovery_hold=1 WHERE entity_id=?", (eid,))
     pos.audit(db, "wire_out_orders", eid, "draft", None, f"{draft['provider']}:{draft['environment']}:{draft['routing']}")
 
 
