@@ -190,7 +190,16 @@ def fulfillment_body(address, route_token=None):
 
 def price_checkout(pos, db, body, settings, location):
     if body["order_type"] == "Website / Delivery":
-        if pos.delivery_routing.enabled(settings):
+        if pos.delivery_routing.storefront_wire_enabled(settings):
+            policy = pos.delivery_routing.storefront_wire_quote(body, settings, pos.SECRET, location=location)
+            body["storefront_delivery_policy"] = policy
+            body["delivery_charge"] = policy["delivery_charge"]
+            body["wire_out_fee"] = policy["wire_fee"]
+            body.pop("delivery_route_quote", None)
+            if policy["wire_out"]:
+                body["order_type"] = "Website / Wire Out"
+                body["channel_suffix"] = "Web-Wire Out"
+        elif pos.delivery_routing.enabled(settings):
             route = pos.delivery_routing.checkout_quote(body, settings, pos.SECRET, location=location)
             if not route or route["requires_override"] or route["charge"] is None:
                 raise ValueError("Please call the shop to confirm delivery to this address.")
@@ -207,9 +216,12 @@ def price_checkout(pos, db, body, settings, location):
 
 def checkout_totals(pos, priced):
     cents = pos.financials.cents
-    return {"subtotal_cents": cents(priced.subtotal), "delivery_cents": cents(priced.delivery),
+    totals = {"subtotal_cents": cents(priced.subtotal), "delivery_cents": cents(priced.delivery),
             "fee_cents": cents(priced.credit_fee), "tax_cents": cents(priced.tax),
             "amount_cents": cents(priced.total)}
+    if priced.wire_fee:
+        totals["wire_fee_cents"] = cents(priced.wire_fee)
+    return totals
 
 
 def server_checkout(pos,db,raw,u,key,route_token=None):
@@ -234,6 +246,20 @@ def server_checkout(pos,db,raw,u,key,route_token=None):
     body["designer"] = pos.order_designers.checkout_name(db, body)
     settings=pos.read_settings(db,location=u.location)
     priced=price_checkout(pos,db,body,settings,u.location)
+    if body.get("storefront_delivery_policy", {}).get("wire_out"):
+        fields = pos.wire_out.normalize_address(raw.get("recipient_fields"))
+        if pos.wire_out.comparison_address(pos.wire_out.address_label(fields)) != pos.wire_out.comparison_address(address):
+            raise ValueError("Review the recipient address before placing this order.")
+        country = fields["country"].casefold()
+        if country not in {"", "us", "usa", "united states", "united states of america"} or not re.fullmatch(r"[A-Z]{2}", fields["state"].upper()) or not re.fullmatch(r"[0-9]{5}(?:-[0-9]{4})?", fields["postal"]):
+            raise ValueError("Enter a valid US recipient address for partner florist delivery.")
+        if len(details["recipient"].split()) < 2 or len(pos.wire_out.phone_number(details["recipient_phone"])) != 10:
+            raise ValueError("Enter the recipient's first and last name and a 10-digit phone number.")
+        body["storefront_wire_out"] = {
+            "provider": "fsn", "environment": "development" if environment(pos) == "uat" else "production",
+            "routing": "auto", "florist_id": None, "florist_name": None,
+            "address": json.dumps(fields, sort_keys=True), "phone": details["recipient_phone"],
+        }
     total=pos.financials.cents(priced.total)
     if not 0<total<=250000 or priced.payment_total!=priced.total:
         raise ValueError("Contact the shop to arrange payment for this order.")
@@ -282,17 +308,18 @@ def limit_checkout_lookup(pos, scope, client_hash, now, *, per_client=6, per_buc
 
 def delivery_route(pos, address, settings, location, client_hash, now, fields=None):
     routing = pos.delivery_routing
-    if not routing.enabled(settings):
+    policy = routing.storefront_wire_enabled(settings)
+    if not routing.enabled(settings) and not policy:
         raise ValueError("Please call the shop to confirm delivery to this address.")
     try:
         origin = routing.shop_address(settings)
         full, destination = routing.quote_addresses(address, fields)
-        prices = routing.prices_for(settings, full)
+        prices = routing.storefront_wire_terms(settings, full) if policy else routing.prices_for(settings, full)
         limit_checkout_lookup(pos, "route", client_hash, now)
         distances = routing.driving_distances(pos.google_api_key("routes"), origin, destination)
     except (routing.RouteError, ValueError, OSError):
         raise ValueError("We couldn’t verify delivery. Check the recipient’s address or call the shop.") from None
-    if routing.estimate(prices, *distances)["requires_override"]:
+    if not policy and routing.estimate(prices, *distances)["requires_override"]:
         raise ValueError("This address is outside the online delivery area. Choose pickup or call the shop.")
     return routing.make_quote(pos.SECRET, prices, origin, full, distances, location=location)
 
@@ -309,10 +336,12 @@ def estimate_checkout(pos, raw, client):
         settings = pos.read_settings(db, location=location)
     token = (delivery_route(pos, address, settings, location, checkout_client(pos, client), int(time.time()),
                             raw.get("recipient_fields"))
-             if address and pos.delivery_routing.enabled(settings) else None)
+             if address and (pos.delivery_routing.enabled(settings) or pos.delivery_routing.storefront_wire_enabled(settings)) else None)
     body = {**fulfillment_body(address, token), "items": items, "channel_suffix": "Web"}
     with closing(pos.get_db()) as db:
         totals = checkout_totals(pos, price_checkout(pos, db, body, settings, location))
+    if body.get("storefront_delivery_policy", {}).get("wire_out"):
+        totals.update(wire_out=True, wire_fee_cents=totals.get("wire_fee_cents", 0))
     if token:
         totals["delivery_route_quote"] = token
     return totals
@@ -336,14 +365,19 @@ def create_quote(pos,raw,client):
         candidate = raw.get("delivery_route_quote")
         if isinstance(candidate, str):
             try:
-                route = pos.delivery_routing.checkout_quote(
-                    fulfillment_body(details["address"], candidate), settings, pos.SECRET, location=location)
-                if route and route["charge"] is not None and not route["requires_override"]:
+                if pos.delivery_routing.storefront_wire_enabled(settings):
+                    pos.delivery_routing.storefront_wire_quote(
+                        fulfillment_body(details["address"], candidate), settings, pos.SECRET, location=location)
                     route_token = candidate
+                else:
+                    route = pos.delivery_routing.checkout_quote(
+                        fulfillment_body(details["address"], candidate), settings, pos.SECRET, location=location)
+                    if route and route["charge"] is not None and not route["requires_override"]:
+                        route_token = candidate
             except ValueError:
                 # A stale estimate can be recalculated before payment.
                 pass
-        if route_token is None and pos.delivery_routing.enabled(settings):
+        if route_token is None and (pos.delivery_routing.enabled(settings) or pos.delivery_routing.storefront_wire_enabled(settings)):
             try:
                 route_token = delivery_route(pos, details["address"], settings, location, client_hash, now,
                                              raw.get("recipient_fields"))
@@ -373,7 +407,7 @@ def create_quote(pos,raw,client):
                    (key,hashlib.sha256(secret.encode()).hexdigest(),client_hash,now,now+900,
                     u.id,u.location,u.register,digest,frozen,totals["amount_cents"],mode,identity["site"],identity["merchant_id"]))
         return response({"request_key":key,"secret":secret,"expires":now+900,"sandbox":mode=="uat",
-                         "site":identity["site"],**totals})
+                         "site":identity["site"],**totals, **({"wire_out": True, "wire_fee_cents": totals.get("wire_fee_cents", 0)} if body.get("storefront_wire_out") else {})})
 
 def session(db,key,secret):
     if not isinstance(key,str) or not re.fullmatch(r"[a-f0-9]{32}",key) or not isinstance(secret,str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}",secret):
@@ -472,7 +506,7 @@ def receipt_details(pos, db, row):
         raise LookupError
     body = json.loads(row["checkout"])
     totals = body["web_order_totals"]
-    keys = ("subtotal_cents", "delivery_cents", "fee_cents", "tax_cents", "amount_cents")
+    keys = ("subtotal_cents", "delivery_cents", "fee_cents", "tax_cents") + (("wire_fee_cents",) if "wire_fee_cents" in totals else ()) + ("amount_cents",)
     if any(type(totals.get(k)) is not int or totals[k] < 0 for k in keys):
         raise ValueError("Receipt totals unavailable.")
     if sum(totals[k] for k in keys[:-1]) != totals["amount_cents"] or totals["amount_cents"] != row["amount_cents"]:
@@ -497,7 +531,8 @@ def receipt_details(pos, db, row):
             "shop_address": "\n".join(filter(None, (settings.get("shop_addr1"), settings.get("shop_addr2")))),
             "ordered": datetime.fromtimestamp(row["created"], ZoneInfo(staff.location_time_zone(db, row["location_id"]))).isoformat(timespec="minutes"),
             "name": body["customer_name"], "email": body["customer_email"], "phone": body.get("sender_phone") or "",
-            "fulfillment": "delivery" if body["order_type"] == "Website / Delivery" else "pickup",
+            "fulfillment": "delivery" if body["order_type"] in ("Website / Delivery", "Website / Wire Out") else "pickup",
+            "wire_out": bool(body.get("storefront_wire_out")),
             "date": body["delivery_date"], "time": body.get("pickup_time") or "",
             "recipient": body.get("recipient_name") or "", "recipient_phone": body.get("recipient_phone") or "",
             "address": body.get("shipping_address") or "", "message": body.get("card_message") or "",
@@ -527,13 +562,16 @@ def receipt_text(receipt):
         rows.append("Card message: " + receipt["message"])
     if receipt["instructions"]:
         rows.append("Instructions: " + receipt["instructions"])
+    if receipt.get("wire_out"):
+        rows.append("Delivery arranged through a partner florist, subject to shop acceptance.")
     rows.append("")
     for item in receipt["items"]:
         label = item["name"] + (" — " + item["variant"] if item["variant"] else "")
         rows.append(f'{item["quantity"]} × {label} @ {money(item["unit_cents"])} = {money(item["total_cents"])}')
     for label, key in (("Subtotal", "subtotal_cents"), ("Delivery", "delivery_cents"),
-                       ("Card fee", "fee_cents"), ("Tax", "tax_cents"), ("Original card payment", "amount_cents")):
-        rows.append(label + ": " + money(receipt[key]))
+                       ("Wire-Out service fee", "wire_fee_cents"), ("Card fee", "fee_cents"), ("Tax", "tax_cents"), ("Original card payment", "amount_cents")):
+        if key in receipt:
+            rows.append(label + ": " + money(receipt[key]))
     rows.extend(("", "Questions? Contact the shop: " + receipt["shop_phone"],
                  "Thank you for your order!"))
     return "\n".join(rows)
@@ -608,7 +646,7 @@ async def submit(pos,request,key,secret,token,expiry):
                 if not attempt and token and not quote_matches_catalog(pos, db, body, exclude_hold="card:" + key):
                     return fail("An item or price changed. Review your cart and request a new quote.",409)
                 # Sandbox orders never reserve or consume sellable stock.
-                if mode=="production" and not attempt and token:
+                if mode=="production" and not attempt and token and not body.get("storefront_wire_out"):
                     requested = {}
                     for line in body["items"]:
                         requested[line["sku"]] = requested.get(line["sku"], 0) + int(line["qty"])

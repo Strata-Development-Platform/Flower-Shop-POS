@@ -116,6 +116,7 @@ function webOrderReviewTotals(parent,order){
   const values=[
     ["Merchandise subtotal",totals.subtotal_cents??details.subtotal_cents],
     ["Delivery fee",totals.delivery_cents],
+    ...(details.storefront_wire_out ? [["Wire-Out service fee",totals.wire_fee_cents??0]] : []),
     ["Tax",totals.tax_cents],
     ["Card fee",totals.fee_cents],
     ["Order total",totals.amount_cents??(order.source==="card"?order.cents:null)],
@@ -141,6 +142,7 @@ function openWebOrderReview(order,data,card){
   webOrderText(dialog,"p",(order.sandbox?"SANDBOX · ":"")+order.key.slice(0,12).toUpperCase()+" · "+order.location+" · "+
     ({pending:"Awaiting acceptance",accepted:"Accepted",rejected:"Rejected",refund_review:"Return needs verification",payment_review:"Payment needs verification"}[order.status]||order.status),"sub");
   if(order.status==="pending")webOrderText(dialog,"p","Review the purchased products and original charges before accepting.");
+  if(details.storefront_wire_out)webOrderText(dialog,"p","Storefront Wire-Out: accept this paid order, then review the filling florist and send through the wire service. Do not place it on a local delivery route.","notice");
   const parties=document.createElement("div");parties.className="web-review-parties";
   const group=(title,lines)=>{
     const section=document.createElement("section");webOrderText(section,"h3",title);

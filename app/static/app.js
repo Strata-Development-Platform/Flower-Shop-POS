@@ -5671,6 +5671,7 @@ const smtpSettingKeys = ["smtp_enabled", "smtp_host", "smtp_port", "smtp_securit
   "smtp_from_name", "smtp_reply_to", "smtp_limit_per_minute", "smtp_limit_per_day"];
 const deliverySettingKeys = ["delivery_zip_enabled", "delivery_zip_prices", "delivery_distance_enabled", "delivery_mileage_basis", "delivery_default", "delivery_local_miles",
   "delivery_extra_mile_fee", "delivery_cutoff_miles"];
+const storefrontWireSettingKeys = ["storefront_wire_enabled", "storefront_wire_max_miles", "storefront_wire_delivery_fee", "storefront_wire_service_fee"];
 const settingChoices = {
   delivery_mileage_basis: [["one_way", "One way (outbound)"], ["round_trip", "Round trip (outbound and return)"]],
   receipt_mode: [["disabled", "Disabled"], ["network", "Network ESC/POS (port 9100)"], ["cups", "CUPS queue on POS host"]],
@@ -6723,7 +6724,7 @@ async function renderSettings() {
   const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
   const sectionKeys = new Set([...loginThemeSettingKeys, ...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
-    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "payment_settings_provider", "clover_register_mode", "fsn_enabled", "fsn_environment",
+    ...smtpSettingKeys, ...deliverySettingKeys, ...storefrontWireSettingKeys, "access_mode", "card_fee_default", "payment_settings_provider", "clover_register_mode", "fsn_enabled", "fsn_environment",
     ...notificationSettingKeys, "fsn_live_wire_out"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
@@ -6786,6 +6787,9 @@ async function renderSettings() {
     <section><h3>Delivery pricing</h3>${fields(deliverySettingKeys)}
       <p class="sub">The service area uses one-way driving miles from this shop. Outside the limit, Take Order offers Wire Out when a provider is enabled. Use Location settings for a branch override.</p>
       <div class="bar"><button data-save-settings>Save delivery settings</button></div></section>
+    <section><h3>Storefront Wire-Out policy</h3>${fields(storefrontWireSettingKeys)}
+      <p class="sub">Website orders only. Use one-way driving distance from the selected store. Above the maximum, charge these fixed delivery and wire service fees instead of local delivery pricing. Paid orders await staff acceptance and a reviewed Wire-Out send. Requires Google Routes and a configured wire service for sending. Does not affect POS, phone or manually entered Wire-Out orders.</p>
+      <div class="bar"><button data-save-settings>Save storefront Wire-Out policy</button></div></section>
     <section id="google-key-settings"><h3>Google Maps API keys</h3>
       <p class="sub">Use a Places API (New) key for address suggestions and a Routes API key for driving mileage.</p>
       ${[["places", "Google Places API key"], ["routes", "Google Routes API key"]].map(([service, label]) => `
