@@ -173,6 +173,7 @@ def initialize(con):
     con.execute(gateway_collection_refunds.BATCH_SCHEMA)
     con.execute(gateway_recovery_drafts.SCHEMA)
     con.execute(cardpointe_pos_checkout.SCHEMA)
+    con.execute(cardpointe_pos_checkout.TICKET_SCHEMA)
     timeclock.migrate(con)
     terminal_print_queue.migrate(con)
     statement_email.migrate(con)
