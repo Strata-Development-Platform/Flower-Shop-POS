@@ -2250,8 +2250,8 @@ function paymentOptions(types, includeHouse = false, orderMode = "") {
     }
     const label = code === "credit_card" && orderMode
       ? 'Credit (' + (orderMode === "sandbox" ? 'CardPointe sandbox' : 'CardPointe')
-        + (types.order_card_allow_external ? ' or terminal' : '') + ')'
-      : code === "credit_card" && types.credit_mode === "offline" ? "Credit (offline)"
+        + ')'
+      : code === "credit_card" && types.credit_mode === "offline" ? "Credit (Offline / Terminal)"
       : code === "house_account" ? "House Account (Net 30)" : name;
     return `<option value="${esc(code)}">${esc(label)}</option>`;
   }).join("");
@@ -2273,13 +2273,37 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
   try {
     const data = await jget(`/api/order/${eid}/payment-type`);
     if (!dialog.isConnected) return;
+    if (data.card_pending) {
+      const prior = data.card_pending;
+      const status = dialog.querySelector('[role="status"]');
+      status.textContent = "Original card payment needs review. Reference: " + prior.reference;
+      if (prior.blocked || !prior.can_resume || !data.card_processor) return;
+      const resume = document.createElement("button");
+      resume.type = "button";
+      resume.textContent = prior.status === "pending" ? "Resume original card entry" : "Check original card payment";
+      dialog.append(resume);
+      resume.onclick = async () => {
+        if (saving) return;
+        saving = true; resume.disabled = true;
+        try {
+          const body = {request_key:prior.reference,digest:prior.digest,reason:prior.reason};
+          const result = prior.status === "pending"
+            ? await existingTicketCardEntry(eid,data.card_processor,prior.amount_cents,body)
+            : await jpost(`/api/order/${eid}/payment-type/card`,{...body,token:null,expiry:null});
+          if (!result) return;
+          dialog.close(); toast("Original card payment verified and recorded."); await onSaved();
+        } catch (error) { status.textContent = error.message; }
+        finally { saving = false; resume.disabled = false; }
+      };
+      return;
+    }
     if (data.blocked) {
       dialog.querySelector('[role="status"]').textContent = data.blocked;
       return;
     }
     dialog.innerHTML = `<h2 id="payment-type-title">Correct payment type</h2>
       <form><label>Payment type <select name="method" required><option value="">Select payment type</option>
-        ${paymentOptions(data.types, true)}</select></label>
+        ${paymentOptions({...data.types,order_card_allow_external:true}, true, data.card_processor ? (data.card_processor.mode==="uat"?"sandbox":"production") : "")}</select></label>
         ${checkNumberField("ticket-check-number")}
         <p class="sub">Recorded amounts, tax, fees and payment dates are preserved.</p>
         ${data.has_payment ? "" : '<p class="notice">No payment has been recorded. Selecting a type does not mark this ticket paid.</p>'}
@@ -2293,7 +2317,7 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
         <p role="status" class="err"></p><div class="bar"><button type="submit">Save payment type</button>
           <button type="button" data-close class="secondary">Cancel</button></div></form>`;
     const form = dialog.querySelector("form"), picker = form.elements.method;
-    picker.value = data.types.rows.some(row => row.code === data.method) ? data.method : "";
+    picker.value = data.card_processor && data.method === "credit_card" ? "credit_card_offline" : data.types.rows.some(row => row.code === data.method) ? data.method : "";
     form.elements.check_number.value = data.check_number || "";
     bindCheckNumber(picker, form.elements.check_number);
     const cashInput = form.elements.cash_received;
@@ -2310,6 +2334,15 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       dialog.querySelector("[data-house-help]").hidden = !house;
       for (const element of dialog.querySelectorAll("[data-payment-received],[data-payment-help]")) element.hidden = house;
       if (house && form.elements.mark_paid) form.elements.mark_paid.checked = false;
+      if (data.card_processor) {
+        const integrated = picker.value === "credit_card";
+        if (integrated && form.elements.mark_paid) form.elements.mark_paid.checked = true;
+        const help = dialog.querySelector("[data-payment-help]");
+        if (help) help.textContent = integrated ? "Charge the verified remaining balance securely with CardPointe. No previous payment is charged again." :
+          "Confirm payment has already been received. This does not charge a card.";
+        const submit = form.querySelector('button[type="submit"]');
+        if (submit) submit.textContent = integrated ? "Charge with CardPointe" : "Save payment type";
+      }
     };
     picker.onchange();
     dialog.querySelector("[data-close]").onclick = () => dialog.close();
@@ -2328,10 +2361,24 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       status.textContent = "Saving payment type…";
       try {
         const cashData = form.elements.mark_paid?.checked ? cashPaymentData(picker.value, cashInput, data.due_cents / 100) : {};
-        const result = await jpost(`/api/order/${eid}/payment-type`, {...cashData, method: picker.value,
-          check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
-          reason: form.elements.reason.value, digest: data.digest, mark_paid: Boolean(form.elements.mark_paid?.checked),
-          ...(wireHouseConfirmation ? {wire_house_confirmation:wireHouseConfirmation} : {})});
+        const integrated = Boolean(data.card_processor && picker.value === "credit_card");
+        const method = picker.value === "credit_card_offline" ? "credit_card" : picker.value;
+        const markPaid = Boolean(form.elements.mark_paid?.checked);
+        let result;
+        if (integrated) {
+          if (!markPaid) throw new Error("Select payment received to charge the reviewed balance.");
+          result = await existingTicketCardEntry(eid,data.card_processor,data.due_cents,
+            {request_key:uniquePaymentKey(),digest:data.digest,reason:form.elements.reason.value.trim()});
+          if (!result) return;
+        } else {
+          const external = method === "credit_card" && markPaid;
+          if (external && !confirm("Confirm this exact remaining balance was already paid on your external terminal. No new charge will be made.")) return;
+          result = await jpost(`/api/order/${eid}/payment-type`, {...cashData, method,
+            check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
+            reason: form.elements.reason.value, digest: data.digest, mark_paid: markPaid,
+            ...(external ? {external_card_confirmed:true} : {}),
+            ...(wireHouseConfirmation ? {wire_house_confirmation:wireHouseConfirmation} : {})});
+        }
         dialog.close();
         toast(result.wire_out_queued ? `Charged to ${result.buyer_name}’s House Account · Wire-Out queued to send` : result.marked_paid ? "Payment recorded · ticket paid" + cashChangeText(result) : result.house_charged ?
           `Charged to ${result.buyer_name}’s House Account statement` : "Payment type corrected");
@@ -2348,6 +2395,49 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
   } catch (error) {
     if (dialog.isConnected) dialog.querySelector('[role="status"]').textContent = error.message;
   }
+}
+
+async function existingTicketCardEntry(eid, processor, cents, review) {
+  if (!window.POSCardPointeTokenizer || !Number.isSafeInteger(cents) || cents <= 0)
+    throw new Error("Secure card entry is unavailable. Reload the ticket.");
+  return new Promise((resolve,reject) => {
+    const modal = document.createElement("dialog");
+    modal.innerHTML = '<h2>CardPointe card payment</h2><p data-amount></p><p data-reference></p><div data-card-frame></div><p role="status"></p><div class="bar"><button type="button" data-charge disabled>Charge card</button><button type="button" data-close>Cancel</button></div>';
+    const charge = modal.querySelector("[data-charge]"), close = modal.querySelector("[data-close]");
+    const status = modal.querySelector('[role="status"]');
+    modal.querySelector("[data-amount]").textContent = (processor.mode === "uat" ? "SANDBOX TEST ONLY · " : "") + "Amount to charge: " + money(cents/100);
+    modal.querySelector("[data-reference]").textContent = "Payment reference: " + review.request_key;
+    let token, destroy, busy = false, finished = false;
+    function finish(error, value) {
+      if (finished) return;
+      finished = true;
+      destroy?.();
+      if (token) { token.token=""; token.expiry=""; token=null; }
+      modal.close(); modal.remove();
+      if (error) reject(error); else resolve(value);
+    }
+    close.onclick = () => { if (!busy) finish(null,null); };
+    modal.addEventListener("cancel", event => { event.preventDefault(); if (!busy) finish(null,null); });
+    charge.onclick = async () => {
+      if (!token || busy || finished) return;
+      busy=true; charge.disabled=close.disabled=true;
+      const card=token; token=null;
+      destroy?.(); destroy=null;
+      status.textContent="Processing. Do not submit again.";
+      try {
+        const result = await jpost(`/api/order/${eid}/payment-type/card`,{...review,token:card.token,expiry:card.expiry});
+        finish(null,result);
+      } catch (error) {
+        finish(new Error(error.message + " Reload this ticket before retrying."));
+      } finally { card.token=""; card.expiry=""; busy=false; }
+    };
+    try {
+      document.body.append(modal);modal.showModal();
+      destroy=window.POSCardPointeTokenizer.mount(modal.querySelector("[data-card-frame]"),processor.site,
+        value=>{if(!finished&&!busy){token=value;charge.disabled=false;status.textContent="Card ready. Confirm the displayed amount.";}},
+        ()=>{status.textContent="Card entry could not be verified.";},{requireCvv:true});
+    } catch (error) { finish(error); }
+  });
 }
 
 /* ---------- new order ---------- */
