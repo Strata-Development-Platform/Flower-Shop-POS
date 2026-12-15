@@ -190,7 +190,7 @@ CHECKOUT_SETTINGS = {
     "tax_credit_card_fee": ("1", "Apply sales tax to credit-card fees", "bool"),
 }
 SETTING_DEFAULTS = {**login_themes.SETTINGS, **CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ticket.SETTINGS,
-                    **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS,
+                    **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS, **delivery_routing.STOREFRONT_WIRE_SETTINGS,
                     "payment_settings_provider": ("cardpointe", "Payment processor", "text"),
                     "clover_register_mode": ("assigned", "Clover register routing", "text"),
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
@@ -4112,6 +4112,7 @@ async def api_settings_set(request: Request):
             for keys, validate in ((order_ticket.SETTINGS, order_ticket.validate_settings),
                                    (smtp_relay.SETTINGS, smtp_relay.validated_settings),
                                    (delivery_routing.SETTINGS, delivery_routing.preferences),
+                                   (delivery_routing.STOREFRONT_WIRE_SETTINGS, delivery_routing.storefront_wire_preferences),
                                    (login_themes.SETTINGS, login_themes.validated_settings)):
                 if keys.keys() & body.keys():
                     body.update({key: value for key, value in validate(settings).items() if key in body})
