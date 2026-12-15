@@ -458,6 +458,112 @@ def read_status(pos,key,secret):
     return response(data)
 
 
+def receipt_details(pos, db, row):
+    """Build a customer receipt from the original authorized quote, never the live cart."""
+    attempt = existing(db, row)
+    if not attempt or attempt["status"] not in ("approved", "posted"):
+        raise LookupError
+    if attempt["status"] == "posted":
+        confirmation = posted_confirmation(db, row, attempt)
+        state, number = "posted", confirmation["order_number"]
+    else:
+        state, number = web_orders.public_state(db, attempt), None
+    if state not in ("awaiting_acceptance", "posted"):
+        raise LookupError
+    body = json.loads(row["checkout"])
+    totals = body["web_order_totals"]
+    keys = ("subtotal_cents", "delivery_cents", "fee_cents", "tax_cents", "amount_cents")
+    if any(type(totals.get(k)) is not int or totals[k] < 0 for k in keys):
+        raise ValueError("Receipt totals unavailable.")
+    if sum(totals[k] for k in keys[:-1]) != totals["amount_cents"] or totals["amount_cents"] != row["amount_cents"]:
+        raise ValueError("Receipt totals do not match the payment.")
+    items = []
+    for line in body["items"]:
+        quantity = int(line["qty"])
+        unit = pos.financials.cents(Decimal(line["price"]))
+        if quantity <= 0 or unit < 0:
+            raise ValueError("Receipt item unavailable.")
+        items.append({"name": line["name"], "variant": line.get("variant") or "",
+                      "quantity": quantity, "unit_cents": unit, "total_cents": unit * quantity})
+    if sum(line["total_cents"] for line in items) != totals["subtotal_cents"]:
+        raise ValueError("Receipt item totals do not match the payment.")
+    settings = pos.read_settings(db, location=row["location_id"])
+    location = db.execute("SELECT name FROM locations WHERE id=?", (row["location_id"],)).fetchone()
+    sandbox = row["environment"] == "uat"
+    return {"reference": row["request_key"][:12].upper(), "order_number": number,
+            "status": state, "sandbox": sandbox, "shop": settings.get("shop_name") or "Flower shop",
+            "location": location[0] if location else "",
+            "shop_phone": settings.get("shop_phone") or "",
+            "shop_address": "\\n".join(filter(None, (settings.get("shop_addr1"), settings.get("shop_addr2")))),
+            "ordered": datetime.fromtimestamp(row["created"], ZoneInfo(staff.location_time_zone(db, row["location_id"]))).isoformat(timespec="minutes"),
+            "name": body["customer_name"], "email": body["customer_email"], "phone": body.get("sender_phone") or "",
+            "fulfillment": "delivery" if body["order_type"] == "Website / Delivery" else "pickup",
+            "date": body["delivery_date"], "time": body.get("pickup_time") or "",
+            "recipient": body.get("recipient_name") or "", "recipient_phone": body.get("recipient_phone") or "",
+            "address": body.get("shipping_address") or "", "message": body.get("card_message") or "",
+            "instructions": body.get("delivery_instructions") or "", "items": items,
+            **{k: totals[k] for k in keys}}
+
+
+def receipt_text(receipt):
+    def money(cents):
+        return f"${cents / 100:,.2f}"
+    rows = [receipt["shop"], "Website order confirmation", "Reference: " + receipt["reference"]]
+    if receipt["sandbox"]:
+        rows.append("SANDBOX TEST ONLY — no real payment collected.")
+    if receipt["order_number"]:
+        rows.append("Order: " + receipt["order_number"])
+    rows.append("Payment approved; awaiting shop acceptance." if receipt["status"] == "awaiting_acceptance"
+                else "Original payment recorded; subsequent adjustments are not reflected here.")
+    rows.extend(("Order placed: " + receipt["ordered"], "Store: " + receipt["location"],
+                 "Customer: " + receipt["name"], "Email: " + receipt["email"], "Phone: " + receipt["phone"],
+                 receipt["fulfillment"].title() + ": " + receipt["date"] + " " + receipt["time"]))
+    if receipt["fulfillment"] == "delivery":
+        rows.extend(("Recipient: " + receipt["recipient"], "Recipient phone: " + receipt["recipient_phone"],
+                     "Delivery address: " + receipt["address"]))
+    else:
+        rows.append("Pickup address: " + receipt["shop_address"])
+    if receipt["message"]:
+        rows.append("Card message: " + receipt["message"])
+    if receipt["instructions"]:
+        rows.append("Instructions: " + receipt["instructions"])
+    rows.append("")
+    for item in receipt["items"]:
+        label = item["name"] + (" — " + item["variant"] if item["variant"] else "")
+        rows.append(f'{item["quantity"]} × {label} @ {money(item["unit_cents"])} = {money(item["total_cents"])}')
+    for label, key in (("Subtotal", "subtotal_cents"), ("Delivery", "delivery_cents"),
+                       ("Card fee", "fee_cents"), ("Tax", "tax_cents"), ("Original card payment", "amount_cents")):
+        rows.append(label + ": " + money(receipt[key]))
+    rows.extend(("", "Questions? Contact the shop: " + receipt["shop_phone"],
+                 "Thank you for your order!"))
+    return "\\n".join(rows)
+
+
+def get_receipt(pos, key, secret, *, email=False, client=None):
+    # Separate receipt limits cannot consume payment recovery allowances.
+    with closing(pos.get_db()) as db:
+        row = session(db, key, secret)
+        receipt = receipt_details(pos, db, row)
+    if not email:
+        return response(receipt)
+    now = int(time.time())
+    limit_checkout_lookup(pos, "receipt-mail", checkout_client(pos, client), now, per_client=4, per_bucket=12)
+    with closing(pos.get_rw()) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        reserve_submit(db, "receipt-mail:" + key, now, limit=1)
+    if __package__:
+        from . import storefront_visitors
+    else:
+        import storefront_visitors
+    # The sender cannot supply or override the original customer address.
+    try:
+        storefront_visitors.send(pos, receipt["email"], "website order confirmation", receipt_text(receipt))
+    except (ValueError, OSError, sqlite3.Error, storefront_visitors.smtplib.SMTPException,
+            storefront_visitors.smtp_relay.RelayError):
+        return fail("Receipt email could not be sent. Print your receipt or contact the shop.", 503)
+    return response({"ok": True})
+
+
 def release_unstarted_stock(pos, key):
     """Never release a hold when an authorization may have been sent."""
     with closing(pos.get_rw()) as db, db:
@@ -640,6 +746,23 @@ def install(pos,storefront):
             return await run_in_threadpool(read_status,pos,body.get("request_key"),body.get("secret"))
         except (ValueError,LookupError,sqlite3.Error):
             return fail("Checkout reference not found or cannot be verified.",404)
+
+    @app.post("/checkout/payment/receipt")
+    @app.post("/checkout/payment/receipt-email")
+    async def storefront_payment_receipt(request: Request):
+        if not mutation(request):
+            return fail("Same-origin HTTPS required.", 403)
+        body = await json_object(request, 4096)
+        if set(body) != {"request_key", "secret"}:
+            return fail("Review the receipt request.", 400)
+        try:
+            return await run_in_threadpool(get_receipt, pos, body["request_key"], body["secret"],
+                email=request.url.path.endswith("/receipt-email"),
+                client=request.client.host if request.client else None)
+        except SubmitRateLimited:
+            return fail("Receipt email limit reached. Print your receipt or try again later.", 429)
+        except (ValueError, LookupError, sqlite3.Error, KeyError, TypeError, InvalidOperation):
+            return fail("Order receipt could not be verified. Contact the shop with your reference.", 404)
 
     @app.post("/checkout/payment/submit")
     async def storefront_payment_submit(request: Request):
