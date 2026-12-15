@@ -156,19 +156,23 @@ class StaffRecoveryContextTests(unittest.IsolatedAsyncioTestCase):
         user=SimpleNamespace(id=1,location=2,register=3)
         context=staff.CURRENT.set(user);self.addCleanup(staff.CURRENT.reset,context)
         request=SimpleNamespace(query_params={})
-        body={'request_key':'staff-checkout-001','sender_name':'Synthetic'}
+        body={'request_key':'staff-checkout-001','sender_name':'Synthetic','designer':None}
         complete=AsyncMock(return_value={'ok':True})
         with patch.object(main.cardpointe_settings,'lock',return_value=nullcontext()), \
+             patch.object(main,'get_db',side_effect=lambda:sqlite3.connect(':memory:')), \
              patch.object(main,'production_payment_guard',return_value=None),patch.object(main,'production_gateway'), \
              patch.object(main.gateway_production,'complete_order',new=complete):
-            await main.production_order_submit(request,body,None,None)
+            self.assertEqual(await main.production_order_submit(request,body,None,None),{'ok':True})
             hook=complete.await_args.kwargs['on_reserve']
             self.assertTrue(callable(hook))
             db=sqlite3.connect(':memory:');self.addCleanup(db.close)
             db.execute(drafts.SCHEMA);db.execute('BEGIN IMMEDIATE');hook(db,'2026-12-03')
             self.assertEqual(drafts.get(db,main.SECRET,key=body['request_key'],actor='1',location=2,register=3)['body'],body)
-            raw={'request_key':'staff-register-001','sender':{'name':'Synthetic register'}}
-            await main.production_order_submit(request,{'request_key':raw['request_key']},None,None,retail_checkout=True,recovery_body=raw)
+            raw={'request_key':'staff-register-001','sender':{'name':'Synthetic register'},
+                 'designer':None,'delivery_date':'2026-12-03','pickup_time':'12:00'}
+            normalized={field:raw[field] for field in ('request_key','designer','delivery_date','pickup_time')}
+            self.assertEqual(await main.production_order_submit(
+                request,normalized,None,None,retail_checkout=True,recovery_body=raw),{'ok':True})
             hook=complete.await_args.kwargs['on_reserve'];hook(db,'2026-12-03')
             saved=drafts.get(db,main.SECRET,key=raw['request_key'],actor='1',location=2,register=3)
             self.assertEqual(saved['kind'],'register');self.assertEqual(saved['body'],raw)
