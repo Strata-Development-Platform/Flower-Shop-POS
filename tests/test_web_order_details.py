@@ -167,6 +167,104 @@ class WebOrderDetailsTests(StorefrontActivationFixture):
         for marker in ("STAFF-ONLY-ARRANGEMENT-RECIPE", "STAFF-ONLY-BALLOON-RECIPE"):
             self.assertNotIn(marker, content)
 
+    def configure_wire_policy(self):
+        response = self.owner.post("/api/settings", json={
+            "storefront_wire_enabled": True, "storefront_wire_max_miles": "125",
+            "storefront_wire_delivery_fee": "18", "storefront_wire_service_fee": "7",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return {**self.checkout_payload(), "recipient_fields": {
+            "street": "3 Flower Lane", "city": "Sample", "state": "VA",
+            "postal": "23181", "country": "", "unit": "",
+        }}
+
+    def test_storefront_wire_policy_quotes_and_posts_remote_orders_without_local_stock_or_auto_send(self):
+        from unittest.mock import patch
+        from app import fsn
+
+        payload = self.configure_wire_policy()
+        routing = self.main.delivery_routing
+        expected = {"subtotal_cents": 9250, "delivery_cents": 1800, "wire_fee_cents": 700,
+                    "fee_cents": 249, "tax_cents": 705, "amount_cents": 12704}
+        with patch.object(self.main, "google_api_key", return_value="route-fixture"), \
+                patch.object(routing, "driving_distances", return_value=(201169, 220000)) as routes:
+            estimate = self.guest.post("/checkout/estimate", json=payload, headers={"Origin": self.origin})
+            self.assertEqual(estimate.status_code, 200, estimate.text)
+            self.assertTrue(estimate.json()["wire_out"])
+            self.assertEqual({k: estimate.json()[k] for k in expected}, expected)
+            quote = self.quote({**payload, "delivery_route_quote": estimate.json()["delivery_route_quote"]})
+            routes.assert_called_once()
+        self.assertTrue(quote["wire_out"])
+        self.assertEqual({k: quote[k] for k in expected}, expected)
+        self.pay(quote)
+        reviewed = self.review(quote)
+        self.assertTrue(reviewed["details"]["storefront_wire_out"])
+        self.assertEqual(reviewed["details"]["totals"], expected)
+        proof = {k: quote[k] for k in ("request_key", "secret")}
+        receipt = self.guest.post("/checkout/payment/receipt", json=proof, headers={"Origin": self.origin})
+        self.assertEqual(receipt.status_code, 200, receipt.text)
+        self.assertTrue(receipt.json()["wire_out"])
+        self.assertEqual(receipt.json()["fulfillment"], "delivery")
+        self.assertEqual(receipt.json()["wire_fee_cents"], 700)
+        # A changed policy cannot reprice the payment waiting for staff review.
+        changed = self.owner.post("/api/settings", json={"storefront_wire_enabled": False,
+                                                        "storefront_wire_service_fee": "99"})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        with patch.object(fsn, "call_fsn") as provider:
+            result = self.accept(quote)
+            self.assertEqual(self.accept(quote), result)
+            provider.assert_not_called()
+        eid = result["order_id"]
+        with closing(self.main.get_db()) as db:
+            order = db.execute("SELECT * FROM orders WHERE entity_id=?", (eid,)).fetchone()
+            self.assertEqual(order["order_type"], "Website / Wire Out")
+            self.assertEqual(self.main.financials.cents(order["delivery_charge"]), 1800)
+            self.assertEqual(self.main.financials.cents(order["wire_out_fee"]), 700)
+            self.assertEqual(self.main.financials.cents(order["grand_total"]), 12704)
+            self.assertEqual(self.main.financials.cents(order["total_paid"]), 12704)
+            wire = self.main.wire_out.row_for(db, eid)
+            self.assertEqual((wire["state"], wire["environment"], wire["auto_send"], wire["recovery_hold"]),
+                             ("ready", "production", 0, 1))
+            self.assertTrue(self.main.wire_out.fully_paid(db, eid))
+            self.assertEqual(self.main.wire_out.prepare(db, wire)[0]["wire_fee_cents"], 700)
+            self.assertFalse(db.execute("SELECT 1 FROM inventory_reservations WHERE request_key=?",
+                                        ("card:" + quote["request_key"],)).fetchone())
+            self.assertEqual(dict(db.execute("SELECT sku,stock_quantity FROM catalog WHERE sku LIKE 'WEB-%'")),
+                             {"WEB-FLOWERS": 5, "WEB-BALLOON": 10, "WEB-CHOCOLATE": 5})
+        self.gateway.authorize.assert_called_once()
+
+    def test_storefront_policy_boundary_is_independent_of_pos_cutoff_and_pickup(self):
+        from unittest.mock import patch
+
+        payload = self.configure_wire_policy()
+        routing = self.main.delivery_routing
+        with patch.object(self.main, "google_api_key", return_value="route-fixture"), \
+                patch.object(routing, "driving_distances", return_value=(201168, 220000)) as routes:
+            quote = self.quote(payload)
+            routes.assert_called_once()
+        self.assertFalse(quote.get("wire_out", False))
+        self.assertNotIn("wire_fee_cents", quote)
+        self.assertEqual(quote["delivery_cents"], 1000)
+        self.pay(quote)
+        eid = self.accept(quote)["order_id"]
+        with closing(self.main.get_db()) as db:
+            self.assertIsNone(self.main.wire_out.row_for(db, eid))
+        pickup = {**payload, "fulfillment": "pickup", "time": "10:00"}
+        with patch.object(routing, "driving_distances") as routes:
+            pickup_quote = self.quote(pickup)
+            routes.assert_not_called()
+        self.assertEqual(pickup_quote["delivery_cents"], 0)
+        self.assertFalse(pickup_quote.get("wire_out", False))
+        with closing(self.main.get_db()) as db:
+            settings = self.main.read_settings(db, location=1)
+            self.assertEqual(routing.preferences(settings)["delivery_cutoff_miles"], routing.order_pricing.amount("25", "cutoff"))
+        denied = self.owner.post("/api/orders", json={
+            "items": [{"name": "Forged website order", "qty": 1, "price": "10"}],
+            "payment_method": "cash", "order_type": "Website / Wire Out",
+            "storefront_delivery_policy": {"wire_out": True}, "delivery_charge": "0",
+        })
+        self.assertEqual(denied.status_code, 400, denied.text)
+
     def test_review_freezes_products_addons_and_totals_before_single_acceptance(self):
         quote = self.quote()
         self.assertEqual({key: quote[key] for key in self.totals}, self.totals)
