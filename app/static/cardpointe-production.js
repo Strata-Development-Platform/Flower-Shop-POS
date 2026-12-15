@@ -118,7 +118,7 @@
       if(existing||pending())throw unresolved("New CardPointe payments are disabled and this checkout still needs review.",key);
       return {offline:true};
     }
-    if(config.allow_external&&!existing){
+    if(config.allow_external&&!existing&&!routes.processorOnly){
       const method=await choosePaymentMethod(order);
       if(method==="external")return {external:true};
       if(method==="cancelled")return {cancelled:true};
