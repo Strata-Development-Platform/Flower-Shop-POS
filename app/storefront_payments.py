@@ -223,7 +223,7 @@ def server_checkout(pos,db,raw,u,key,route_token=None):
         "customer_name":details["name"],"customer_email":details["email"],"sender_name":details["name"],
         "sender_phone":details["phone"],"sender_email":details["email"],"sender_address":details["billing_address"],
         "billing_address":details["billing_address"],"delivery_date":details["date"],"pickup_time":details["time"],
-        "card_message":details["message"],"delivery_instructions":details["instructions"],
+        "card_message":details["message"],"delivery_instructions":details["instructions"],"occasion":details["occasion"],
         "items":published_cart(pos, db, raw)}
     if address:
         body.update(recipient_name=details["recipient"], recipient_phone=details["recipient_phone"])
@@ -501,7 +501,7 @@ def receipt_details(pos, db, row):
             "date": body["delivery_date"], "time": body.get("pickup_time") or "",
             "recipient": body.get("recipient_name") or "", "recipient_phone": body.get("recipient_phone") or "",
             "address": body.get("shipping_address") or "", "message": body.get("card_message") or "",
-            "instructions": body.get("delivery_instructions") or "", "items": items,
+            "instructions": body.get("delivery_instructions") or "", "occasion": body.get("occasion") or "", "items": items,
             **{k: totals[k] for k in keys}}
 
 
@@ -523,6 +523,8 @@ def receipt_text(receipt):
                      "Delivery address: " + receipt["address"]))
     else:
         rows.append("Pickup address: " + receipt["shop_address"])
+    if receipt["occasion"]:
+        rows.append("Occasion: " + receipt["occasion"])
     if receipt["message"]:
         rows.append("Card message: " + receipt["message"])
     if receipt["instructions"]:
