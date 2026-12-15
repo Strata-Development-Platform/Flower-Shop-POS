@@ -219,15 +219,23 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     heading_date = labeled_values((("Pickup" if pickup else "Delivery", delivery or "Not recorded"),))
     instructions_heading = "Pickup instructions" if pickup else "Delivery instructions"
     sender = print_contacts.order_contact(order, "sender")
+    recipient = print_contacts.order_contact(order, "recipient")
+    recipient_phones = tuple(value for value in recipient.channels if print_contacts.PHONE.fullmatch(value))
+    first_card_recipient = print_contacts.Contact(recipient.postal, recipient_phones)
+    has_recipient = bool(recipient.postal or recipient.channels)
+    recipient_block = (f'<h3>Recipient</h3><address class="contact-address">{recipient.html(include_channels=True)}</address>'
+                       if has_recipient or not pickup else "")
+    pickup_sender = ""
     if pickup:
         destination = f'<p class="destination">{labeled_values((fulfillment,))}</p>'
-        recipient_block = ""
+        if first_card_recipient.postal or first_card_recipient.channels:
+            destination += f'<address class="contact-address"><b>Recipient</b><br>{first_card_recipient.html(include_channels=True)}</address>'
+        sender_phones = tuple(value for value in sender.channels if print_contacts.PHONE.fullmatch(value))
+        pickup_sender_contact = print_contacts.Contact(sender.postal, sender_phones)
+        if pickup_sender_contact.postal or pickup_sender_contact.channels:
+            pickup_sender = f'<h3>Sender</h3><address class="contact-address">{pickup_sender_contact.html(include_channels=True)}</address>'
     else:
-        recipient = print_contacts.order_contact(order, "recipient")
-        recipient_phones = tuple(value for value in recipient.channels if print_contacts.PHONE.fullmatch(value))
-        first_card_recipient = print_contacts.Contact(recipient.postal, recipient_phones)
         destination = f'<address class="contact-address destination">{first_card_recipient.html(include_channels=True)}</address>'
-        recipient_block = f'<h3>Recipient</h3><address class="contact-address">{recipient.html(include_channels=True)}</address>'
     instructions = field(order.get("delivery_instructions"))
     design_notes = field(str(order.get("design_notes") or "").strip())
     message = card_text(order.get("card_message"))
@@ -337,7 +345,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
     </section>
     <section class="panel driver">
       <div class="driver-details" data-fit="{slip.lower()}" data-min-size="12">
-        <div class="driver-top"><h2 class="ticket-heading"><span class="ticket-reference">{reference}</span><span class="ticket-date">{heading_date}</span></h2><p><b>{slip}</b>{' · ' + delivery_details if delivery_details else ''}</p>{recipient_block}</div>
+        <div class="driver-top"><h2 class="ticket-heading"><span class="ticket-reference">{reference}</span><span class="ticket-date">{heading_date}</span></h2><p><b>{slip}</b>{' · ' + delivery_details if delivery_details else ''}</p>{pickup_sender}{recipient_block}</div>
         {f'<div class="driver-instructions"><h3>{instructions_heading}</h3><div class="lines">{instructions}</div></div>' if instructions else ''}
       </div>
       <div class="signature">{signature}</div>
