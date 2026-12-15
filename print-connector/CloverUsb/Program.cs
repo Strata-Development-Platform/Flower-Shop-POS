@@ -6,6 +6,8 @@ using System.Threading;
 using System.Text.RegularExpressions;
 using com.clover.remotepay.sdk;
 using com.clover.remotepay.transport;
+using PaymentResultCode = com.clover.sdk.v3.payments.Result;
+using Refund = com.clover.sdk.v3.payments.Refund;
 using Payment = com.clover.sdk.v3.payments.Payment;
 
 // The connector starts one SDK process per command. Only the narrow outcome is returned.
@@ -76,21 +78,82 @@ internal sealed class UsbListener : DefaultCloverConnectorListener
         if (request.Challenges?.Count > 0) device.RejectPayment(request.Payment, request.Challenges[0]);
     }
 
-    // Exercise the shipped SDK assemblies and the exact callback used after a card is presented.
+    // Exercise the shipped SDK callbacks without opening a USB connection.
     private static int CheckPaymentCallback()
     {
         const string reference = "0123456789abcdef0123456789abcdef";
-        var command = new[] {"sale",reference,"1250","app","shop","mini","1"};
-        var payment = new Payment { externalPaymentId=reference,id="ABCD123456789",amount=1250,
-            result=com.clover.sdk.v3.payments.Result.SUCCESS };
-        var response = new SaleResponse { Success=true,Payment=payment };
-        var listener = new UsbListener(null,command,1250);
-        listener.OnSaleResponse(response);
-        if (listener.result != "approved ABCD123456789 1250") return 1;
-        payment.amount = 1200;
-        listener = new UsbListener(null,command,1250);
-        listener.OnSaleResponse(response);
-        return listener.result == "pending" ? 0 : 1;
+        const string approved = "approved ABCD123456789 1250";
+        UsbListener Listener(string action) => new UsbListener(null,
+            new[] { action, reference, "1250", "app", "shop", "mini", "1" }, 1250);
+        Payment Paid() => new Payment { externalPaymentId = reference, id = "ABCD123456789",
+            amount = 1250, result = PaymentResultCode.SUCCESS };
+        void Check(string name, UsbListener listener, string expected)
+        {
+            if (listener.result != expected)
+                throw new InvalidOperationException("Clover USB self-test failed: " + name);
+        }
+
+        var sale = Listener("sale");
+        sale.OnSaleResponse(new SaleResponse { Success = true, Payment = Paid() });
+        Check("approval", sale, approved);
+        var cancel = new SaleResponse { Success = false, Result = ResponseCode.CANCEL };
+        sale.OnSaleResponse(cancel);
+        Check("late cancellation", sale, approved);
+        sale = Listener("sale");
+        sale.OnSaleResponse(cancel);
+        Check("cancellation", sale, "declined");
+        sale = Listener("sale");
+        sale.OnSaleResponse(new SaleResponse { Success = false, Result = ResponseCode.ERROR });
+        Check("uncertain result", sale, "pending");
+
+        void CheckPayment(string name, Action<Payment> change, string expected = "pending")
+        {
+            var payment = Paid();
+            change(payment);
+            var listener = Listener("sale");
+            listener.OnSaleResponse(new SaleResponse { Success = true, Payment = payment });
+            Check(name, listener, expected);
+        }
+        CheckPayment("declined", p => p.result = PaymentResultCode.FAIL, "declined");
+        CheckPayment("voided", p => p.result = PaymentResultCode.VOIDED);
+        CheckPayment("wrong reference", p => p.externalPaymentId = "other");
+        CheckPayment("missing ID", p => p.id = null);
+        CheckPayment("wrong amount", p => p.amount = 1200);
+        CheckPayment("offline", p => p.offline = true);
+        CheckPayment("tip", p => p.tipAmount = 100);
+        CheckPayment("cashback", p => p.cashbackAmount = 100);
+        CheckPayment("refunded", p => p.refunds = new System.Collections.Generic.List<Refund> { new Refund() });
+
+        foreach (var status in new[] { QueryStatus.IN_PROGRESS, QueryStatus.NOT_FOUND, QueryStatus.FOUND })
+        {
+            var lookup = Listener("lookup");
+            lookup.OnSaleResponse(cancel);
+            var response = new RetrievePaymentResponse { Success = true, QueryStatus = status,
+                Payment = Paid(), ExternalPaymentId = "unrelated" };
+            lookup.OnRetrievePaymentResponse(response);
+            Check("ignore unrelated callbacks", lookup, null);
+            response.ExternalPaymentId = reference;
+            lookup.OnRetrievePaymentResponse(response);
+            Check("lookup " + status, lookup, status == QueryStatus.FOUND ? approved : "pending");
+        }
+
+        var info = new MerchantInfo { merchantID = "shop",
+            Device = new com.clover.remotepay.sdk.DeviceInfo { Serial = "mini" } };
+        var identity = new IdentityListener(null);
+        identity.OnDeviceReady(info);
+        if (identity.Identity != "Mini serial: mini   Merchant ID: shop") return 1;
+        foreach (var mismatch in new[] { "merchant", "serial" })
+        {
+            info.merchantID = mismatch == "merchant" ? "other" : "shop";
+            info.Device.Serial = mismatch == "serial" ? "other" : "mini";
+            var listener = Listener("sale");
+            listener.OnDeviceReady(info);
+            Check("wrong " + mismatch, listener, "rejected");
+            listener = Listener("lookup");
+            listener.OnDeviceReady(info);
+            Check("lookup on wrong " + mismatch, listener, "pending");
+        }
+        return 0;
     }
 
     private sealed class IdentityListener : DefaultCloverConnectorListener
