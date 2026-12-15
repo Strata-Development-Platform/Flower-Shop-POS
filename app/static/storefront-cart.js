@@ -240,8 +240,9 @@
   if (badge) window.addEventListener("pageshow", event => {
     if (event.persisted) window.location.reload();
   });
-  const save = () => {
-    sessionStorage.setItem(storageKey, JSON.stringify(cart));
+  const save = (next = cart) => {
+    sessionStorage.setItem(storageKey, JSON.stringify(next));
+    cart = next;
     showCount(cart);
   };
 
@@ -249,11 +250,17 @@
     form.onsubmit = event => {
       event.preventDefault();
       const message = form.querySelector("[data-cart-message]");
+      if (checkout && (finished || sending || hasPayment())) return;
       const choice = form.elements.size.selectedOptions[0];
+      const quantity = Number(form.elements.quantity.value);
+      if (!choice || !Number.isSafeInteger(quantity) || quantity < 1 || quantity > 25) {
+        message.textContent = "Choose a size and a quantity from 1 to 25.";
+        return;
+      }
       const item = {
         product: form.dataset.product, name: form.dataset.name, size: Number(choice.value),
         variant: choice.dataset.variant, unit_cents: Number(choice.dataset.cents),
-        quantity: Number(form.elements.quantity.value),
+        quantity,
       };
       const extras = [...(form.querySelectorAll?.('[data-storefront-addon]:checked') || [])].map(input => ({
         product: input.dataset.product, name: input.dataset.name, size: -1, variant: "",
@@ -273,14 +280,16 @@
         if (same) same.quantity += addition.quantity;
         else next.push(addition);
       }
-      cart = next;
       try {
-        save();
+        save(next);
+        if (checkout) resetEstimate();
         message.textContent = "Added to your cart.";
-        const link = document.createElement("a");
-        link.href = "/checkout/";
-        link.textContent = "View cart";
-        message.append(" ", link);
+        if (!checkout) {
+          const link = document.createElement("a");
+          link.href = "/checkout/";
+          link.textContent = "View cart";
+          message.append(" ", link);
+        }
       } catch {
         message.textContent = "Your browser could not save the cart. Contact the shop to place this order.";
       }
@@ -297,6 +306,23 @@
   const estimateButton = estimate?.querySelector("[data-calculate-total]");
   const estimateStatus = estimate?.querySelector("[data-estimate-status]");
   const payment = window.POSStorefrontPayment;
+  const addonForms = [...document.querySelectorAll("[data-checkout-addon]")];
+  for (const photo of document.querySelectorAll(".checkout-addon-photo img")) {
+    const unavailable = () => {
+      photo.hidden = true;
+      const placeholder = photo.parentElement.querySelector(".checkout-addon-photo-placeholder");
+      if (placeholder) placeholder.hidden = false;
+    };
+    photo.addEventListener("error", unavailable, {once: true});
+    if (photo.complete && !photo.naturalWidth) unavailable();
+  }
+  let productImages = {};
+  try {
+    const saved = JSON.parse(document.querySelector("[data-checkout-product-images]")?.textContent || "{}");
+    if (saved && typeof saved === "object" && !Array.isArray(saved)) productImages = saved;
+  } catch {
+    // Cart details remain usable when a product image is unavailable.
+  }
   let online = null, estimateRevision = 0, estimateTimer, estimating = false;
   let lastEstimateInput, quoted = false, deliveryRouteQuote = null;
 
@@ -335,6 +361,11 @@
 
   function showEstimate(quote, message = "") {
     if (!estimate) return;
+    const wireFee = estimate.querySelector("[data-estimate-wire-fee]");
+    if (wireFee) {
+      wireFee.hidden = !quote?.wire_out;
+      if (!wireFee.hidden) wireFee.querySelector("[data-estimate-wire]").textContent = dollars(quote.wire_fee_cents || 0);
+    }
     const cardFee = estimate.querySelector("[data-estimate-card-fee]");
     cardFee.hidden = !(quote?.fee_cents > 0);
     if (!cardFee.hidden) cardFee.querySelector("[data-estimate-fee]").textContent = dollars(quote.fee_cents);
@@ -343,7 +374,7 @@
       estimate.querySelector("[data-estimate-" + field + "]").textContent =
         Number.isSafeInteger(cents) ? dollars(cents) : "—";
     }
-    estimateStatus.textContent = message;
+    estimateStatus.textContent = message || (quote?.wire_out ? "Delivery will be arranged through a partner florist, subject to shop acceptance." : "");
   }
 
   function resetEstimate() {
@@ -395,6 +426,113 @@
   recipientAddress.addEventListener("change", resetEstimate);
   checkout.elements.location_id.addEventListener("change", resetEstimate);
   function hasPayment(){try{return Boolean(payment?.getPending());}catch(_){return true;}}
+  function showConfirmation(result, message) {
+    const panel = document.querySelector("[data-order-confirmation]");
+    const entry = document.querySelector("[data-checkout-entry]");
+    if (!panel || !entry) return;
+    const heading = document.querySelector("#order-confirmation-heading");
+    if (!heading) return;
+    const description = panel.querySelector("[data-confirmation-message]");
+    const details = panel.querySelector("[data-confirmation-details]");
+    const print = panel.querySelector("[data-print-receipt]");
+    const email = panel.querySelector("[data-email-receipt]");
+    const notice = panel.querySelector("[data-receipt-status]");
+    entry.hidden = true;
+    // Remove the abandoned customer inputs from the visible checkout and DOM.
+    checkout.reset();
+    panel.hidden = false;
+    heading.textContent = result.status === "refund_review" || result.status === "rejected"
+      ? "Order status" : "Thank you for your order!";
+    description.textContent = message;
+    heading.focus();
+    if (!["awaiting_acceptance", "posted"].includes(result.status) || !payment?.receipt) return;
+    function add(parent, tag, text, cls) {
+      const el = document.createElement(tag);
+      if (text !== undefined) el.textContent = text;
+      if (cls) el.className = cls;
+      parent.append(el);
+      return el;
+    }
+    notice.textContent = "Loading your receipt…";
+    payment.receipt(result).then(receipt => {
+      const article = add(details, "article", undefined, "customer-receipt");
+      add(article, "h2", receipt.shop);
+      add(article, "p", receipt.sandbox ? "SANDBOX TEST — no real payment collected." : "Website order receipt");
+      add(article, "p", receipt.status === "awaiting_acceptance"
+        ? "Payment approved — awaiting shop acceptance. The shop will reverse your payment if it declines your order."
+        : "Original payment recorded. Subsequent adjustments are not reflected here.");
+      const info = add(article, "dl", undefined, "receipt-information");
+      function field(parent, label, value) {
+        if (!value) return;
+        add(parent, "dt", label); add(parent, "dd", value);
+      }
+      field(info, "Order reference", receipt.reference);
+      field(info, "POS order number", receipt.order_number);
+      field(info, "Order placed", receipt.ordered.replace("T", " "));
+      field(info, "Store", receipt.location);
+      field(info, "Customer", receipt.name);
+      field(info, "Email", receipt.email);
+      field(info, "Phone", receipt.phone);
+      field(info, "Fulfillment", receipt.wire_out ? "Delivery through a partner florist" : receipt.fulfillment === "delivery" ? "Delivery" : "Pickup");
+      field(info, "Requested date", receipt.date);
+      field(info, "Requested pickup time", receipt.time);
+      if (receipt.fulfillment === "delivery") {
+        field(info, "Recipient", receipt.recipient);
+        field(info, "Recipient phone", receipt.recipient_phone);
+        field(info, "Delivery address", receipt.address);
+      } else field(info, "Pickup address", receipt.shop_address);
+      field(info, "Card message", receipt.message);
+      field(info, "Instructions", receipt.instructions);
+      add(article, "h3", "Order items");
+      const table = add(article, "table", undefined, "receipt-lines");
+      const head = add(add(table, "thead"), "tr");
+      for (const label of ["Item / option", "Qty", "Unit price", "Amount"]) {
+        const cell = add(head, "th", label); cell.scope = "col";
+      }
+      const body = add(table, "tbody");
+      for (const item of receipt.items) {
+        const row = add(body, "tr");
+        add(row, "td", item.name + (item.variant ? " — " + item.variant : ""));
+        add(row, "td", String(item.quantity));
+        add(row, "td", dollars(item.unit_cents));
+        add(row, "td", dollars(item.total_cents));
+      }
+      const totals = add(article, "dl", undefined, "receipt-totals");
+      for (const [label, key] of [["Subtotal","subtotal_cents"],["Delivery","delivery_cents"],
+        ...(receipt.wire_out ? [["Wire-Out service fee","wire_fee_cents"]] : []),
+        ["Card fee","fee_cents"],["Tax","tax_cents"],["Original card payment","amount_cents"]]) {
+        field(totals, label, dollars(receipt[key] ?? 0));
+      }
+      add(article, "p", "Questions about your order? " + (receipt.shop_phone || "Contact the shop."));
+      notice.textContent = "";
+      print.disabled = email.disabled = false;
+      print.onclick = () => {
+        const copy = article.cloneNode(true);
+        copy.classList.add("receipt-print-copy");
+        document.body.append(copy);
+        document.body.classList.add("printing-customer-receipt");
+        const cleanup = () => {
+          copy.remove();
+          document.body.classList.remove("printing-customer-receipt");
+        };
+        window.addEventListener("afterprint", cleanup, {once:true});
+        try { window.print(); } catch (_) { cleanup(); }
+      };
+      email.onclick = async () => {
+        email.disabled = true;
+        notice.textContent = "Sending receipt…";
+        try {
+          await payment.receipt(result, true);
+          notice.textContent = "Receipt sent to " + receipt.email + ".";
+        } catch (error) {
+          notice.textContent = error.message || "Email unavailable. Print your receipt or contact the shop.";
+          email.disabled = false;
+        }
+      };
+    }).catch(error => {
+      notice.textContent = (error.message || "Receipt unavailable.") + " Keep your order reference and contact the shop.";
+    });
+  }
   function completePayment(result){
     finished=true;cart=[];
     showCount([]);
@@ -407,12 +545,14 @@
       }[result.status];
       status.textContent=(result.sandbox?"Sandbox test only. No money collected. ":"")+message+
         " "+dollars(result.amount_cents)+" · Reference "+result.reference;
+      showConfirmation(result, status.textContent);
       return;
     }
     const confirmation=result.confirmation;
     status.textContent=confirmation && Number.isSafeInteger(confirmation.amount_cents) && typeof confirmation.order_number==="string"
       ? (result.sandbox?"Sandbox order saved. No money collected. Test amount: ":"Payment recorded: ")+dollars(confirmation.amount_cents)+". Order "+confirmation.order_number+". Payment reference "+result.reference+"."
       : "Payment confirmed. Your order reference is "+result.reference+".";
+    showConfirmation(result, status.textContent);
   }
 
   function render() {
@@ -424,23 +564,53 @@
     }
     for (const item of cart) {
       const row = document.createElement("div");
+      row.className = "cart-line";
+      const productImage = Object.hasOwn(productImages, item.product) ? productImages[item.product] : null;
+      const validPhoto = typeof productImage?.photo === "string" && /^[a-f0-9]{32}\.(?:jpg|png|webp)$/.test(productImage.photo);
+      const photo = document.createElement(validPhoto ? "img" : "span");
+      photo.className = "cart-line-photo" + (validPhoto ? "" : " cart-line-photo-placeholder");
+      if (validPhoto) {
+        photo.src = "/assets/" + productImage.photo;
+        photo.alt = productImage.photo_alt || item.name;
+        photo.width = photo.height = 80;
+        photo.loading = "lazy";
+        photo.decoding = "async";
+        photo.onerror = () => {
+          const placeholder = document.createElement("span");
+          placeholder.className = "cart-line-photo cart-line-photo-placeholder";
+          placeholder.textContent = "No photo";
+          photo.replaceWith(placeholder);
+        };
+      } else {
+        photo.textContent = "No photo";
+      }
       const label = document.createElement("span");
+      label.className = "cart-line-details";
       label.textContent = `${item.quantity} × ${item.name}${item.variant ? " · " + item.variant : ""} · ${dollars(item.quantity * item.unit_cents)}`;
       const remove = document.createElement("button");
+      remove.className = "cart-line-remove";
       remove.type = "button";
       remove.textContent = "Remove";
+      remove.ariaLabel = "Remove " + item.name + (item.variant ? " · " + item.variant : "");
       remove.disabled = finished || sending || hasPayment();
       remove.onclick = () => {
-        cart = cart.filter(line => lineKey(line) !== lineKey(item));
-        save();
-        resetEstimate();
+        if (finished || sending || hasPayment()) return;
+        try {
+          save(cart.filter(line => lineKey(line) !== lineKey(item)));
+          resetEstimate();
+        } catch {
+          status.textContent = "Your browser could not update the cart. Please try again.";
+        }
       };
-      row.append(label, remove);
+      row.append(photo, label, remove);
       lines.append(row);
     }
     total.textContent = cart.length ? "Product subtotal " + dollars(cart.reduce(
       (sum, item) => sum + item.quantity * item.unit_cents, 0)) : "";
     for (const field of fields) field.disabled = finished || sending || hasPayment();
+    for (const form of addonForms) {
+      for (const control of form.elements) control.disabled = finished || sending || hasPayment();
+    }
     const recovering = hasPayment();
     submit.formNoValidate = recovering;
     submit.disabled = sending || finished || (!recovering && (!cart.length || !online?.enabled || !quoted));

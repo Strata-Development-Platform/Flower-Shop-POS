@@ -22,6 +22,17 @@ test('CVV iframe option is UAT only and is off by default',()=>{
   assert.throws(()=>mount(f.container,'example-uat',()=>{},()=>{},{uatCvv:'true'}),/Invalid tokenizer options/);
 });
 
+test('explicit hosted CVV requirement works in production and UAT without changing defaults',()=>{
+  for(const site of ['example','example-uat']){
+    const f=fixture(),mount=f.window.POSCardPointeTokenizer.mount;
+    f.window.getComputedStyle=()=>({getPropertyValue:()=> '#36543f'});
+    mount(f.container,site,()=>{},()=>{},{requireCvv:true,storefront:true});
+    assert.equal(new URL(f.frames[0].src).searchParams.get('usecvv'),'true');
+    assert.equal(f.frames[0].style.height,'234px');
+    assert.throws(()=>mount(f.container,site,()=>{},()=>{},{requireCvv:'true'}),/Invalid tokenizer options/);
+  }
+});
+
 test('storefront fields use only the theme color and leave POS mounts unchanged',()=>{
   const f=fixture(), mount=f.window.POSCardPointeTokenizer.mount;
   const params=()=>new URL(f.frames.at(-1).src).searchParams;
@@ -49,6 +60,36 @@ test('UAT CVV tokenization does not pass iframe CVV data to the POS callback',()
   assert.equal(received.length,1);
   assert.deepEqual(JSON.parse(JSON.stringify(received[0])),{token:'9000000000000000',expiry:'1229'});
   assert.equal(f.listeners.message,undefined);
+});
+
+test('production hosted CVV accepts only its own frame and returns only token and expiration',()=>{
+  const f=fixture(),received=[],errors=[];
+  f.window.POSCardPointeTokenizer.mount(f.container,'example',value=>received.push(value),
+    error=>errors.push(error),{requireCvv:true});
+  const data=JSON.stringify({message:'9000000000000000',expiry:'203012',cvv:'123',
+    account:'4111111111111111',cardholder:'Private Cardholder'});
+  const source=f.frames[0].contentWindow;
+  for(const event of [
+    {origin:'https://other.cardconnect.com',source,data},
+    {origin:'https://example.cardconnect.com',source:{},data},
+    {origin:'https://example.cardconnect.com',source,data:JSON.parse(data)},
+    {origin:'https://example.cardconnect.com',source,data:'x'.repeat(4097)}
+  ]) f.listeners.message(event);
+  assert.equal(received.length,0);assert.equal(errors.length,0);
+  f.listeners.message({origin:'https://example.cardconnect.com',source,data});
+  assert.deepEqual(JSON.parse(JSON.stringify(received)),[{token:'9000000000000000',expiry:'1230'}]);
+  assert.equal(f.listeners.message,undefined);
+});
+
+test('production tokenizer errors never expose raw hosted responses',()=>{
+  const f=fixture(),received=[],errors=[];
+  f.window.POSCardPointeTokenizer.mount(f.container,'example',value=>received.push(value),
+    error=>errors.push(error),{requireCvv:true});
+  f.listeners.message({origin:'https://example.cardconnect.com',source:f.frames[0].contentWindow,
+    data:JSON.stringify({message:'4111111111111111',expiry:'1230',cvv:'123',
+      errorMessage:'Private response 4111111111111111 123'})});
+  assert.equal(received.length,0);
+  assert.deepEqual(errors,['Card details are incomplete or could not be tokenized.']);
 });
 
 

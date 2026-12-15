@@ -126,7 +126,8 @@ def catalog_lines(items, published):
         if price is None or price != quoted:
             raise CheckoutConflict("A price has changed. Remove the item and add it again to see the current price.")
         result.append({"name": product["title"], "sku": product["sku"], "variant": variant, "quantity": quantity,
-                       "unit_cents": price})
+                       "unit_cents": price, "photo": product.get("photo", ""),
+                       "is_addon": product.get("checkout_addon") is True, "product_slug": slug})
     return result
 
 
@@ -241,6 +242,7 @@ def review(pos, key, action, reason=""):
                 "delivery_date": info["date"], "pickup_time": info["time"], "channel_suffix": "Web",
                 "delivery_instructions": info["instructions"], "card_message": info["message"], "delivery_charge": "0",
                 "items": [{"name":line["name"], "sku":line["sku"], "variant":line["variant"],
+                           "recipe":line.get("recipe", ""),
                            "qty":line["quantity"], "price":f"{line['unit_cents'] / 100:.2f}"} for line in info["items"]]}
         result = pos.insert_order(db, body, require_payment_type=False)
         if isinstance(result, Response):

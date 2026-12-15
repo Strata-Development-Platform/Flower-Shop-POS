@@ -174,7 +174,40 @@ class Client:
     def check(self):
         result = self.request(TOKEN_CHECK)
         if not isinstance(result, dict) or result.get("active") is not True:
-            raise ResponseError("FSN did not confirm the POS API token.")
+            raise ResponseError(f"FSN {self.environment} token verification did not confirm an active POS API token.")
+
+
+# Only fixed diagnostic text is exposed. Provider responses can echo secrets.
+AUTH_STAGES = {
+    TOKEN_ISSUE: "token issuance",
+    TOKEN_CHECK: "token verification",
+}
+
+
+def auth_rejection(environment, operation, exception):
+    stage = AUTH_STAGES[operation]
+    message = exception.get("message") if isinstance(exception, dict) else None
+    message = message[:2048].lower() if isinstance(message, str) else ""
+    categories = (
+        (r"\b(?:rate limit|too many (?:requests|attempts)|throttl\w*)\b",
+         "FSN reported a request limit. Avoid repeated retries and contact FSN if it persists."),
+        (r"\b(?:locked|suspended|inactive|deactivated)\b",
+         "FSN reported an inactive or locked account or token. Ask FSN to check its status."),
+        (r"\b(?:already (?:linked|registered|assigned|configured|connected|issued|exists|in use|associated)|existing (?:pos|integration|token))\b",
+         "FSN reported an existing registration or token. Ask FSN whether the existing connection can be reused."),
+        (r"\b(?:not (?:authorized|authorised|allowed|permitted|enabled|configured|registered|approved)|access denied|permission denied|forbidden|insufficient permissions?|unauthorized|unauthorised|not provisioned|not supported|disabled)\b",
+         "FSN reported an authorization or configuration restriction. Ask FSN to verify POS API access for this shop."),
+        (r"\b(?:invalid|incorrect|wrong|bad|unknown|unrecognized)\s+(?:(?:api|pos|fsn)\s+)?(?:user(?:name)?|password|credentials?|login|sign[- ]?in|account|token)\b|\b(?:authentication failed|login failed|sign[- ]?in failed|user not found|account not found|password (?:is )?(?:invalid|incorrect))\b",
+         "FSN reported an authentication failure. If the credentials are known good, ask FSN to verify that they are valid for this POS API operation."),
+        (r"\b(?:missing|required)\b",
+         "FSN reported missing or required information. Ask FSN to confirm the request requirements for this shop."),
+    )
+    for pattern, explanation in categories:
+        if re.search(pattern, message):
+            return f"FSN {environment} {stage} rejected. {explanation}"
+    return (f"FSN {environment} {stage} rejected (unclassified provider exception). "
+            "The provider's raw message is withheld to protect credentials. "
+            "Ask FSN support to inspect this API operation for the shop and time of the attempt.")
 
 
 def call_fsn(environment, operation, parameters, *, rejection="FSN rejected the request. Check the token and shop access."):
@@ -187,6 +220,9 @@ def call_fsn(environment, operation, parameters, *, rejection="FSN rejected the 
                                     "User-Agent": "Flower Shop POS"})
         response = connection.getresponse()
         if response.status != 200:
+            if operation in AUTH_STAGES:
+                raise ResponseError(f"FSN {environment} {AUTH_STAGES[operation]} returned HTTP {response.status}. "
+                                    "Check the connection settings or contact FSN support.")
             raise ResponseError("FSN returned an HTTP error. Check the connection settings.")
         content = response.read(MAX_RESPONSE_BYTES + 1)
         if len(content) > MAX_RESPONSE_BYTES:
@@ -197,6 +233,8 @@ def call_fsn(environment, operation, parameters, *, rejection="FSN rejected the 
     finally:
         connection.close()
     if isinstance(data, dict) and "exception" in data:
+        if operation in AUTH_STAGES:
+            raise ResponseError(auth_rejection(environment, operation, data["exception"]))
         raise ResponseError(rejection)
     if not isinstance(data, (dict, list)):
         raise ResponseError("FSN returned an unexpected response.")
@@ -212,7 +250,7 @@ def get_and_save_token(get_db, get_rw, environment, username, password):
                         rejection="FSN rejected the sign-in. Check the credentials and environment.")
     token = response.get("token") if isinstance(response, dict) else None
     if not isinstance(token, str) or not re.fullmatch(r"[!-~]{1,4096}", token):
-        raise ResponseError("FSN did not return a usable API token.")
+        raise ResponseError(f"FSN {environment} token issuance did not return a usable API token.")
     Client(environment, token, get_db).check()
     if active_environment(get_db) != environment:
         raise ConfigurationError("The FSN environment changed. Reload Wire Services and try again.")

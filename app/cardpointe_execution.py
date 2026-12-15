@@ -4,10 +4,10 @@ import re
 from decimal import Decimal, InvalidOperation
 if __package__:
     from . import gateway_attempts as attempts
-    from .cardpointe import GatewayUncertain
+    from .cardpointe import GatewayUncertain, validate_billing
 else:
     import gateway_attempts as attempts
-    from cardpointe import GatewayUncertain
+    from cardpointe import GatewayUncertain, validate_billing
 
 def amount_matches(value, cents):
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", value):
@@ -75,7 +75,7 @@ def classify_inquiry(response, attempt, diagnostics=None, *, inspect_void=False)
     return result("review", ref, "Response and settlement statuses do not confirm approval or decline.")
 
 
-def execute(db, gateway, attempt_id, *, token, environment, expiry=None, receipt_preview=False, ecommerce=False):
+def execute(db, gateway, attempt_id, *, token, environment, expiry=None, receipt_preview=False, ecommerce=False, billing=None):
     row = attempts.get(db,attempt_id)
     # Caller must supply a trusted configured gateway, not browser-derived identity.
     if row["provider"] != "cardpointe" or row["merchant"] != gateway.merchant_id or row["environment"] != environment:
@@ -90,6 +90,10 @@ def execute(db, gateway, attempt_id, *, token, environment, expiry=None, receipt
         raise ValueError("Receipt preview is restricted to sandbox payments.")
     if type(ecommerce) is not bool:
         raise ValueError("Invalid payment origin.")
+    if billing is not None:
+        if not ecommerce:
+            raise ValueError("Billing verification requires an ecommerce payment.")
+        billing = validate_billing(billing)
     if not attempts.claim(db,attempt_id):
         return attempts.get(db,attempt_id)
     ref = None
@@ -99,6 +103,8 @@ def execute(db, gateway, attempt_id, *, token, environment, expiry=None, receipt
         extra={"receipt":True} if receipt_preview else {}
         if ecommerce:
             extra["ecommerce"] = True
+        if billing is not None:
+            extra["billing"] = billing
         response = gateway.authorize(token=token,cents=row["amount_cents"],order_id=attempt_id,capture=True,expiry=expiry,**extra)
         ref = reference(response) if isinstance(response,dict) else None
         if not ref or response.get("merchid") != row["merchant"]:

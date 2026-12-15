@@ -116,6 +116,22 @@ function fsnContact(person) {
     person.phone, person.alternate_phone ? "Alternate phone: " + person.alternate_phone : ""].filter(Boolean).map(esc).join("<br>");
 }
 
+function fsnSavedOrderAmounts(order) {
+  const items = order.items || [], taxes = Array.isArray(order.taxes) ? order.taxes : [];
+  const itemsTotal = items.length && items.every(item => Number.isSafeInteger(item.price_cents))
+    ? items.reduce((sum, item) => sum + item.price_cents, 0) : null;
+  const taxTotal = taxes.length && taxes.every(tax => Number.isSafeInteger(tax.cents))
+    ? taxes.reduce((sum, tax) => sum + tax.cents, 0) : null;
+  const amounts = [['Items total', itemsTotal], ['Delivery fee', order.delivery_cents], ['Tax', taxTotal]];
+  if (Number.isSafeInteger(order.discount_cents)) amounts.push(['Discount', order.discount_cents]);
+  amounts.push(['FSN order total', order.fill_cents]);
+  return `<section class="fsn-review-amounts"><h3>Saved order amounts</h3><dl>${amounts.map(([label, cents]) =>
+    `<div><dt>${label}</dt><dd>${Number.isSafeInteger(cents) ? esc(wireMoney(cents, order.currency)) : 'Not supplied'}</dd></div>`).join('')}</dl>
+    ${taxes.length ? `<p class="sub">${taxes.map(tax => esc(tax.label || 'Tax') + ': ' +
+      (Number.isSafeInteger(tax.cents) ? esc(wireMoney(tax.cents, order.currency)) : 'Not supplied')).join(' · ')}</p>` : ''}
+    <p class="sub">Original amounts supplied by FSN. Missing amounts are not estimated.</p></section>`;
+}
+
 function showFsnRows(target, data) {
   const {rows, enabled, environment, error, last_check: lastCheck} = data;
   const contentKey = JSON.stringify([rows, enabled, environment, error]);
@@ -132,8 +148,6 @@ function showFsnRows(target, data) {
     ${enabled && !rows.length ? "<p>No FSN orders in this inbox.</p>" : ""}
     ${rows.map(row => {
       const order = row.details;
-      const itemsTotal = order.items.length && order.items.every(item => Number.isInteger(item.price_cents))
-        ? order.items.reduce((sum, item) => sum + item.price_cents, 0) : null;
       const summary = [FSN_ORDER_STATES[row.state], row.confirmed_at ? "Delivery confirmed in FSN" :
         row.delivered_day ? "Delivery confirmation pending" : null].filter(Boolean).join(" · ");
       const locationName = location?.name || "";
@@ -144,12 +158,17 @@ function showFsnRows(target, data) {
           · ${esc(order.delivery_date || "Date unavailable")} · ${esc(summary)}</summary>
         <div class="fsn-order-parties"><p><strong>Sender</strong><br>${fsnContact(order.sender)}</p>
           <p><strong>Recipient</strong><br>${fsnContact(order.recipient)}</p></div>
-        <ul>${order.items.map(item => `<li><strong>${esc(item.name || item.description)}</strong>
-          ${item.name && item.description ? `<div class="fsn-multiline">${esc(item.description)}</div>` : ""}
-          ${item.price_cents == null ? "" : `<span class="sub">${esc(wireMoney(item.price_cents, order.currency))}</span>`}</li>`).join("")}</ul>
-        ${fsnReferenceProducts(order.items, row.entity_id, order.currency)}
-        <p><strong>Items total</strong> ${itemsTotal == null ? "Not supplied" : esc(wireMoney(itemsTotal, order.currency))}
-          ${order.delivery_cents == null ? "" : ` · <strong>Delivery fee</strong> ${esc(wireMoney(order.delivery_cents, order.currency))}`}</p>
+        <section aria-label="Products and add-ons"><h3>Products and add-ons</h3>
+        ${order.items.some(item => !item.product) ? `<ul class="fsn-unreferenced-items">${order.items.filter(item => !item.product).map(item =>
+          `<li><strong>${esc(item.name || (order.type !== "W" ? item.description : "") || "Product name not supplied")}</strong>
+          ${item.is_addon === true ? '<span class="pill">Add-on</span>' : ''}
+          ${item.variant ? `<p class="fsn-multiline"><strong>Selected option:</strong> ${esc(item.variant)}</p>` : ""}
+          ${order.type !== "W" && item.name && item.description ? `<p class="fsn-multiline">${esc(item.description)}</p>` : ""}
+          ${item.recipe ? `<p class="fsn-reference-text"><strong>Recipe:</strong><br>${esc(item.recipe)}</p>` : ""}
+          <p class="sub">Line price: ${Number.isSafeInteger(item.price_cents) ? esc(wireMoney(item.price_cents, order.currency)) : "Not supplied"}</p></li>`).join("")}</ul>` : ""}
+        ${fsnReferenceProducts(order.items, row.entity_id, order.currency, {order_id: row.order_id, environment})}
+        ${order.items.length ? "" : '<p class="sub">No product details supplied by FSN.</p>'}</section>
+        ${fsnSavedOrderAmounts(order)}
         ${order.type === "R" ? `<p><strong>F2F split</strong> ${Number(order.split_percent) === 80 ? "80/20" :
           order.split_percent == null ? "Not supplied" : esc(order.split_percent) + "%"}</p>` : ""}
         <p>Fill value ${esc(wireMoney(order.fill_cents, order.currency))} · Expected payout ${esc(wireMoney(order.payout_cents, order.currency))}</p>

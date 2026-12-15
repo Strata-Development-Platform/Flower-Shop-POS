@@ -10,7 +10,7 @@ import re
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile
 
 if __package__:
-    from . import backup_schema, order_numbers, proposal_images, shop_branding, staff, statement_email, storefront, cardpointe_sandbox_cleanup
+    from . import backup_schema, order_numbers, proposal_images, shop_branding, staff, statement_email, storefront, cardpointe_sandbox_cleanup, gateway_attempts
 else:
     import backup_schema
     import order_numbers
@@ -20,6 +20,7 @@ else:
     import statement_email
     import storefront
     import cardpointe_sandbox_cleanup
+    import gateway_attempts
 
 
 CATEGORIES = {
@@ -27,14 +28,14 @@ CATEGORIES = {
                 "Orders, customers, payments, reports, deliveries, events, gift cards, timekeeping, locations and archived prints.",
                 """staff_accounts locations registers staff_locations staff_display_preferences customers cardpointe_test_accounts
                 addresses orders cardpointe_test_account_orders order_items notes payments billing_invoices vendors vendor_invoices audit_log seq order_versions late_fee_assessments late_fee_import_waivers
-                report_daily_sales report_sales report_sales_tax search checkout_requests gateway_payment_attempts stripe_test_terminal_intents stripe_test_reader_actions stripe_test_terminal_cancellations gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts receipt_dispatches quick_ticket_entries
+                report_daily_sales report_sales report_sales_tax search checkout_requests gateway_payment_attempts stripe_test_terminal_intents stripe_test_reader_actions stripe_test_terminal_cancellations gateway_reversals gateway_refund_intents gateway_collection_refund_intents gateway_collection_void_batches gateway_recovery_drafts cardpointe_pos_checkouts order_card_corrections receipt_dispatches quick_ticket_entries
                 invoice_collections invoice_adjustments invoice_tax_reviews order_edit_balances account_collection_requests
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals order_removal_requests order_removal_returns order_reversals customer_account_links customer_order_links customer_merge_history customer_contact_versions receivable_reviews
                 imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
                 order_designers pos_users proposals proposal_sections proposal_items proposal_images proposal_payments
-                proposal_contracts dispatch_windows dispatch_settings dispatch_routes dispatch_items dispatch_attempts dispatch_notices delivery_assignments delivery_log_proof delivery_log_paper delivery_log_delivery_locations delivery_log_report_removals fsn_orders fsn_settlements fsn_order_references fsn_product_images
-                wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_inquiries storefront_history storefront_requests web_order_decisions storefront_payment_sessions stripe_test_storefront_sessions
+                proposal_contracts dispatch_windows dispatch_settings dispatch_routes dispatch_items dispatch_attempts dispatch_notices delivery_assignments delivery_log_proof delivery_log_paper delivery_log_delivery_locations delivery_log_report_removals fsn_orders fsn_settlements fsn_order_references fsn_product_images fsn_inbox_images
+                wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_inquiries storefront_history storefront_requests web_order_decisions web_order_product_photos storefront_payment_sessions stripe_test_storefront_sessions
                 time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_breaks
                 time_corrections time_periods time_exports time_history time_break_policy
                 payroll_settings payroll_workers payroll_runs payroll_lines payroll_events payroll_exports""".split()),
@@ -328,15 +329,18 @@ def restore_rows(db, archive, entry, details, staff_ids):
     # Older product backups included reference PINs. Accept their schema and discard the PINs.
     columns = [column for column in input_columns if table != "pos_users" or column != "timeclock_pincode"]
     expected = table_columns(db, table)
-    # These additions are nullable evidence fields. Older backups restore them as
-    # unknown; never synthesize phone labels or cash received from payment totals.
+    # These additions have safe unknown defaults. Never synthesize phone labels,
+    # cash received, or the gateway identity of an older website quote.
     additions = {
-        'customers': {'phone_home', 'phone_cell', 'attention', 'billing_custom'},
-        'orders': {'sender_phone_home', 'sender_phone_cell'},
+        'catalog': {'recipe'},
+        'order_items': {'recipe'},
+        'customers': {'phone_home', 'phone_cell', 'attention', 'billing_custom', 'tax_exempt', 'tax_exempt_id'},
+        'orders': {'sender_phone_home', 'sender_phone_cell', 'tax_exempt_id'},
         'payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
         'proposal_payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
         'wire_out_orders': {'house_send_approval', 'recovery_hold', 'cancellation_verification'},
         'standing_orders': {'anchor_day', 'schedule_config', 'schedule_activity'},
+        'storefront_payment_sessions': {'gateway_site', 'gateway_merchant'},
     }
     compatible = set(columns) <= set(expected) and set(expected) - set(columns) <= additions.get(table, set())
     if not compatible:
@@ -461,7 +465,15 @@ def restore(db, archive, manifest, categories, audit, actor):
             raise BackupError("Production collection refund evidence must be preserved before restoring records.")
         if table_columns(db,"gateway_collection_void_batches") and db.execute("SELECT 1 FROM gateway_collection_void_batches LIMIT 1").fetchone():
             raise BackupError("Production collection void evidence must be preserved before restoring records.")
-        if table_columns(db,"gateway_recovery_drafts") and db.execute("SELECT 1 FROM gateway_recovery_drafts LIMIT 1").fetchone():
+        if table_columns(db,"cardpointe_pos_checkouts") and db.execute("""SELECT 1 FROM cardpointe_pos_checkouts p
+                LEFT JOIN gateway_payment_attempts g ON g.checkout_key=p.checkout_key
+                WHERE g.id IS NULL OR p.environment='production'
+                OR g.status IN ('pending','sending','uncertain','review','approved') LIMIT 1""").fetchone():
+            raise BackupError("Existing POS payment identity evidence must be preserved before restoring records.")
+        if table_columns(db,"gateway_recovery_drafts") and db.execute("""SELECT 1 FROM gateway_recovery_drafts d
+                LEFT JOIN gateway_payment_attempts g ON g.checkout_key=d.checkout_key
+                WHERE g.id IS NULL OR g.environment='production'
+                OR g.status IN ('pending','sending','uncertain','review','approved') LIMIT 1""").fetchone():
             raise BackupError("Existing payment recovery drafts must be preserved before restoring records.")
         if table_columns(db,"gateway_refund_intents") and db.execute("SELECT 1 FROM gateway_refund_intents LIMIT 1").fetchone():
             raise BackupError("Production refund evidence must be preserved before restoring records.")
@@ -507,6 +519,7 @@ def restore(db, archive, manifest, categories, audit, actor):
                 db.execute("UPDATE wire_out_orders SET house_send_approval=NULL WHERE state='ready'")
         if table_columns(db, "gateway_payment_attempts"):
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS gateway_checkout_active ON gateway_payment_attempts(checkout_key) WHERE status <> 'declined'")
+            db.execute(gateway_attempts.STAFF_PENDING_INDEX)
             # Pending restored attempts may have been sent after the backup.
             db.execute("UPDATE gateway_payment_attempts SET status='uncertain' WHERE status IN ('pending','sending')")
             if db.execute("""SELECT 1 FROM gateway_payment_attempts g WHERE status='posted'

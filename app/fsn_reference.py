@@ -13,9 +13,9 @@ from PIL import Image, UnidentifiedImageError
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import fsn, order_refunds
+    from . import fsn, order_refunds, staff
 else:
-    import fsn, order_refunds
+    import fsn, order_refunds, staff
 
 SCHEMA = {
     'fsn_order_references': '''CREATE TABLE IF NOT EXISTS fsn_order_references (
@@ -26,6 +26,11 @@ SCHEMA = {
         entity_id INTEGER NOT NULL REFERENCES orders(entity_id) ON DELETE CASCADE,
         line_no INTEGER NOT NULL, source_url TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL,
         PRIMARY KEY(entity_id,line_no))''',
+    'fsn_inbox_images': '''CREATE TABLE IF NOT EXISTS fsn_inbox_images (
+        environment TEXT NOT NULL, order_id TEXT NOT NULL, line_no INTEGER NOT NULL,
+        source_url TEXT NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL,
+        PRIMARY KEY(environment,order_id,line_no),
+        FOREIGN KEY(environment,order_id) REFERENCES fsn_orders(environment,order_id) ON DELETE CASCADE)''',
 }
 IMAGE_HOST = 'cdn.atwilltech.com'
 MAX_IMAGE = 4 * 1024 * 1024
@@ -121,6 +126,7 @@ def public(db, order):
     # References are additional provider evidence, never authoritative POS amounts.
     fields = ('status', 'completed_on', 'currency', 'fill_cents', 'payout_cents', 'charge_cents', 'split_percent', 'filler')
     return {'environment': environment, 'order_id': key, 'checked_at': saved['checked_at'] if saved else None,
+            'type': initial.get('type') or latest.get('type'),
             'reference_saved_at': received or (saved['checked_at'] if saved else None),
             **{field: latest.get(field) for field in fields},
             'alternate_phone': latest.get('sender', {}).get('alternate_phone', ''),
@@ -247,6 +253,65 @@ def download_image(url):
         connection.close()
 
 
+def retain_inbox_photos(db, environment, key, eid, details):
+    """Keep the accepted designer reference and any already-reviewed photos."""
+    for line, item in enumerate(details.get('items', []), 1):
+        source = (item.get('product') or {}).get('image_url', '')
+        saved = db.execute('''SELECT mime,data FROM fsn_inbox_images
+            WHERE environment=? AND order_id=? AND line_no=? AND source_url=?''',
+            (environment, key, line, source)).fetchone()
+        if saved:
+            db.execute('INSERT OR IGNORE INTO fsn_order_references VALUES(?,?,?,?,?,?)',
+                       (eid, environment, key, json.dumps(details), json.dumps(details.get('items', [])), None))
+            db.execute('INSERT OR IGNORE INTO fsn_product_images VALUES(?,?,?,?,?)',
+                       (eid, line, source, saved['mime'], saved['data']))
+
+
+def inbox_photo(pos, environment, key, index):
+    if environment not in {'development', 'production'} or not re.fullmatch(r'[0-9]{1,24}', key):
+        raise ValueError('Arrangement reference not found.')
+    check_connection(pos, environment)
+
+    def current(db):
+        row = db.execute('''SELECT * FROM fsn_orders WHERE environment=? AND order_id=?
+            AND state NOT IN ('rejected','unavailable') AND phone_cancelled_at IS NULL''', (environment, key)).fetchone()
+        user = staff.CURRENT.get()
+        if not row or not user or (not user.admin and (user.location is None or not user.allows('sell')
+                or row['location_id'] not in (None, user.location))):
+            raise ValueError('Arrangement reference not found.')
+        details = json.loads(row['details'])
+        items = details.get('items', [])
+        if not 0 <= index < len(items):
+            raise ValueError('Arrangement reference not found.')
+        source = image_url((items[index].get('product') or {}).get('image_url', ''))
+        if not source:
+            raise ValueError('No supported arrangement photo supplied.')
+        return row, details, source
+
+    with closing(pos.get_db()) as db:
+        row, details, source = current(db)
+        revision = row['revision']
+        saved = db.execute('''SELECT mime,data FROM fsn_inbox_images
+            WHERE environment=? AND order_id=? AND line_no=? AND source_url=?''',
+            (environment, key, index + 1, source)).fetchone()
+    if saved:
+        return saved['mime'], saved['data']
+    mime, data = download_image(source)
+    with closing(pos.get_rw()) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        check_connection(pos, environment)
+        row, details, latest = current(db)
+        if latest != source or row['revision'] != revision:
+            raise ValueError('The arrangement reference changed. Reopen the order.')
+        db.execute('''INSERT INTO fsn_inbox_images VALUES(?,?,?,?,?,?)
+            ON CONFLICT(environment,order_id,line_no) DO UPDATE SET
+            source_url=excluded.source_url,mime=excluded.mime,data=excluded.data''',
+            (environment, key, index + 1, source, mime, data))
+        if row['entity_id']:
+            retain_inbox_photos(db, environment, key, row['entity_id'], details)
+    return mime, data
+
+
 def photo(pos, eid, line):
     with closing(pos.get_db()) as db:
         order = available_order(pos, db, eid)
@@ -273,6 +338,16 @@ def photo(pos, eid, line):
 
 
 def install(pos):
+    @pos.app.get('/api/fsn/orders/{order_id}/reference-image/{line}')
+    async def fsn_inbox_reference_image(request: Request, order_id: str, line: int, environment: str):
+        if denied := await pos.guard(request):
+            return denied
+        try:
+            mime, data = await run_in_threadpool(inbox_photo, pos, environment, order_id, line)
+            return Response(data, media_type=mime, headers={'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'})
+        except (ValueError, fsn.ConfigurationError):
+            return Response(status_code=404)
+
     @pos.app.post('/api/order/{eid}/fsn-reference/refresh')
     async def fsn_reference_refresh(request: Request, eid: int):
         if denied := await pos.guard(request):

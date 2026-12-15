@@ -68,6 +68,10 @@ Environment="POS_CLOVER_CONFIG=/etc/flowershop/clover-usb.json"
 
 In the POS, select **Settings → Payment processing → Clover terminal**. Reopen the touch register in the paired browser, select the assigned location and register, and confirm **Credit card · Clover terminal** is available. The selector applies to touch-register card sales across the shop, so assign every register that needs to take cards before enabling it. Storefront payments use their online checkout configuration.
 
+### Optional idle screen
+
+After Clover provisions the private Flower Shop Display activity, set `"idle_display": true` in that Mini’s USB assignment. The paired Windows connector shows the florist logo and shop name on white while idle. Payment and recovery use Clover's native prompts. See the [display build and setup guide](https://github.com/Strata-Development-Platform/Flower-Shop-POS/tree/main/clover-display) for details.
+
 ### 4. Verify a sandbox sale and recovery
 
 1. Ring up a known amount and check the tax and any card fee. Choose **Credit card · Clover terminal** and **Complete sale**. Confirm the same total appears on the assigned Mini.
@@ -104,6 +108,10 @@ In the POS, select **Settings → Payment processing → Clover terminal**. Reop
 4. For a LAN terminal add `"local_network":{"YOUR_SERIAL":{"host":"device-hostname","ca_file":"/etc/flowershop/clover-sandbox-ca.pem"}}` to that configuration. Use the hostname shown on the device that matches its TLS certificate and the default port 12346. Cloud is selected for serials without a USB or LAN assignment. The server never selects another transport after a failure.
 5. In **Settings → Payment processing**, choose **Clover terminal** and reopen the touch register. This routes register card sales to Clover and disables the credit card option at registers without an assigned terminal. Existing installations retain their previous per-register routing until an administrator changes the processor. Selecting another processor stops new Clover sales. Keep the terminal assignment in place to recover an existing payment. Storefront checkout uses its separately configured online gateway.
 6. Restart the POS service after setting the environment variable. For production use a separate installation, production credentials, environment `production`, and the merchant's actual database path. Sandbox sales create regular orders and receipts in the configured database.
+
+### Optional Flex and Mini idle display over cloud or local HTTPS
+
+After the private display app is installed, add `"idle_displays": ["YOUR_SERIAL"]` alongside `registers` in the same Clover configuration. Use the serial of an assigned terminal and reopen the register. For a U.S. Flex, Flex Pocket or Mini, use Cloud Pay Display for hosted registers or REST Pay Display on the local network. The display is optional and stays off for duplicate assignments and unresolved sales. See the [device list and installation guide](https://github.com/Strata-Development-Platform/Flower-Shop-POS/tree/main/clover-display).
 
 ## Payment recovery and rollout
 

@@ -22,6 +22,7 @@ import time
 from collections import Counter
 from calendar import monthrange
 from contextlib import asynccontextmanager, closing, suppress
+from copy import deepcopy
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from decimal import DecimalException
@@ -41,7 +42,7 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from . import clover_cloud, order_notifications
-    from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
+    from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
@@ -94,7 +95,7 @@ else:
     import gateway_checkout, gateway_attempts, cardpointe_execution
     import cardpointe_settings, cardpointe_sandbox_cleanup, cardpointe_test_accounts
     import cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement
-    import cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts
+    import cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     import cardpointe
     import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     import print_contacts
@@ -168,7 +169,7 @@ ORDER_COLS = [
     "report_tax_rate", "tax_reported", "tips", "gift_card", "product_markup",
     "nontaxable_delivery", "product_total_reported", "grand_total_reported",
     "source", "selling_location_id", "fulfillment_location_id", "register_id", "house_account_due_date",
-    "estimated_round_trip_miles", "pickup_time", "sender_phone_home", "sender_phone_cell",
+    "estimated_round_trip_miles", "pickup_time", "sender_phone_home", "sender_phone_cell", "tax_exempt_id",
 ]
 INSERT_ORDER_SQL = (
     "INSERT INTO orders (%s) VALUES (%s)"
@@ -189,7 +190,7 @@ CHECKOUT_SETTINGS = {
     "tax_credit_card_fee": ("1", "Apply sales tax to credit-card fees", "bool"),
 }
 SETTING_DEFAULTS = {**login_themes.SETTINGS, **CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ticket.SETTINGS,
-                    **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS,
+                    **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS, **delivery_routing.STOREFRONT_WIRE_SETTINGS,
                     "payment_settings_provider": ("cardpointe", "Payment processor", "text"),
                     "clover_register_mode": ("assigned", "Clover register routing", "text"),
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
@@ -1073,8 +1074,9 @@ def order_detail(eid):
                     out[order_ticket.ACK_FIELD] = acknowledgment
                     out["sympathy_acknowledgment_automatic"] = True
         out["items"] = [dict(r) for r in con.execute(
-            "SELECT line_no,name,variant,category,sku,product_id,qty,price,subtotal,tax,"
+            "SELECT line_no,name,variant,recipe,category,sku,product_id,qty,price,subtotal,tax,"
             "discount,row_total,catalog_price,voided FROM order_items WHERE entity_id=? ORDER BY line_no", (eid,))]
+        out["items"] = fsn_orders.ticket_items(out["items"], out.get("fsn_reference"))
         out["notes"] = [dict(r) for r in con.execute(
             "SELECT ts,kind,text,actor,source FROM notes WHERE entity_id=? ORDER BY source<>'archive',id", (eid,))]
         if __package__:
@@ -1215,7 +1217,8 @@ def catalog_fields(body):
             "price": price,
             "cost": float(order_pricing.amount(cost, "Cost")) if cost is not None and str(cost).strip() else None,
             "category": read_text(body.get("category"), "Category", 120) or None,
-            "stock_status": stock_status, "stock_quantity": quantity}
+            "stock_status": stock_status, "stock_quantity": quantity,
+            **({"recipe": read_text(body.get("recipe"), "Staff recipe", 12000)} if "recipe" in body else {})}
 
 
 @app.post("/api/catalog")
@@ -1246,7 +1249,7 @@ async def save_catalog_product(request, product_row=None):
         con.execute("BEGIN IMMEDIATE")
         old = None
         if product_row is not None:
-            old = con.execute(f"SELECT {CATALOG_FIELDS},disabled FROM catalog WHERE rowid=? AND sku IS ? AND fn_id IS ?",
+            old = con.execute(f"SELECT {CATALOG_FIELDS},disabled,recipe FROM catalog WHERE rowid=? AND sku IS ? AND fn_id IS ?",
                               (product_row, body.get("original_sku"), body.get("original_fn_id"))).fetchone()
             if old is None:
                 return JSONResponse({"error": "This product changed or was deleted. Reload the catalog and try again."}, 409)
@@ -1255,25 +1258,29 @@ async def save_catalog_product(request, product_row=None):
                 key not in expected or expected[key] != old[key] for key in CATALOG_FIELDS.split(",")
             )):
                 return JSONResponse({"error": "This product changed. Reload it before saving."}, 409)
+            if isinstance(expected, dict) and "recipe" in expected and expected["recipe"] != old["recipe"]:
+                return JSONResponse({"error": "The product recipe changed. Reload it before saving."}, 409)
         if con.execute("SELECT 1 FROM catalog WHERE sku=? COLLATE NOCASE AND (? IS NULL OR rowid<>?)",
                        (product["sku"], product_row, product_row)).fetchone():
             return JSONResponse({"error": "A product with this SKU already exists."}, 409)
         product["stock_status"] = product["stock_status"] or (old["stock_status"] if old else "untracked")
         if "stock_quantity" not in body and old:
             product["stock_quantity"] = old["stock_quantity"]
+        if "recipe" not in product:
+            product["recipe"] = old["recipe"] if old else ""
         if old:
             try:
                 inventory_reservations.protect_catalog_change(con, old["sku"], new_sku=product["sku"], quantity=product["stock_quantity"])
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, 409)
-        values = (product["sku"], product["name"], product["price"], product["cost"], product["category"], product["stock_status"], product["stock_quantity"])
+        values = (product["sku"], product["name"], product["price"], product["cost"], product["category"], product["stock_status"], product["stock_quantity"], product["recipe"])
         if old is None:
             product["fn_id"] = "pos-" + uuid4().hex
-            con.execute("INSERT INTO catalog(sku,name,price,cost,category,stock_status,stock_quantity,fn_id) VALUES (?,?,?,?,?,?,?,?)",
+            con.execute("INSERT INTO catalog(sku,name,price,cost,category,stock_status,stock_quantity,recipe,fn_id) VALUES (?,?,?,?,?,?,?,?,?)",
                         (*values, product["fn_id"]))
         else:
             product["fn_id"] = old["fn_id"]
-            con.execute("UPDATE catalog SET sku=?,name=?,price=?,cost=?,category=?,stock_status=?,stock_quantity=? WHERE rowid=?",
+            con.execute("UPDATE catalog SET sku=?,name=?,price=?,cost=?,category=?,stock_status=?,stock_quantity=?,recipe=? WHERE rowid=?",
                         (*values, product_row))
             storefront.catalog_changed(con, old, {**product, "stock_status": "out-of-stock" if old["disabled"] else product["stock_status"]})
         audit(con, "catalog", product["sku"], "product", jdump(dict(old)) if old else None, jdump(product))
@@ -1806,12 +1813,12 @@ async def print_view(eid: int, view: str, request: Request):
             for key in ("subtotal", "tax", "grand_total", "delivery_charge", "total_paid", "pos_discount",
                         "wire_out_fee", "cc_fee", "tips", "payment_method", "payment_method_print",
                         "billing_addr_raw", "billing_name", "billing_company", "customer_name", "customer_email",
-                        "sender_lines", "sender_text", "sender_email"):
+                        "sender_lines", "sender_text", "sender_email", "tax_exempt_id"):
                 data.pop(key, None)
             if data.get("sympathy_acknowledgment_automatic"):
                 data.pop(order_ticket.ACK_FIELD, None)
             data["financial"] = {key: data["financial"][key] for key in ("business_date", "kind")}
-            data["items"] = [{key: item[key] for key in ("name", "variant", "qty", "voided")} for item in data["items"]]
+            data["items"] = [{key: item[key] for key in ("name", "variant", "recipe", "qty", "voided")} for item in data["items"]]
         return HTMLResponse(order_ticket.render(data, settings, fsn_details=fsn_details))
     show_sender = view == "workorder" and can_view_sale
     return HTMLResponse(order_prints.render(data, settings, view, show_sender=show_sender, confirmed_paid=bool(paid_invoice), paid_on=paid_invoice["paid_on"] if paid_invoice else None),
@@ -1975,6 +1982,20 @@ async def index(request: Request):
 # =====================================================================
 # Phase 3 — write model (audit-logged, additive; archived rows preserved)
 # =====================================================================
+def customer_tax_exempt_id(con, customer_id):
+    # Only the selected registered buyer's canonical saved account controls tax.
+    # Guest storefront orders and client-supplied exemption flags never qualify.
+    if type(customer_id) is str and customer_id.isdecimal():
+        customer_id = int(customer_id)
+    if type(customer_id) is not int or customer_id <= 0:
+        return None
+    cid = customer_accounts.links(con).get(customer_id, customer_id)
+    row = con.execute("SELECT tax_exempt,tax_exempt_id FROM customers WHERE customer_id=?", (cid,)).fetchone()
+    if row and row["tax_exempt"] and isinstance(row["tax_exempt_id"], str) and row["tax_exempt_id"].strip():
+        return row["tax_exempt_id"].strip()
+    return None
+
+
 def checkout_price(body, settings, con, *, require_payment_type=False):
     if not isinstance(body, dict) or not isinstance(body.get("items"), list):
         raise ValueError("Order items must be a list.")
@@ -1995,6 +2016,9 @@ def checkout_price(body, settings, con, *, require_payment_type=False):
         payment = {**payment, "method": method}
     p = order_pricing
     tax_rate = p.rate(settings.get("tax_rate", CHECKOUT_SETTINGS["tax_rate"][0]), "Shop sales tax rate")
+    exemption_id = customer_tax_exempt_id(con, body.get("customer_id"))
+    if exemption_id:
+        tax_rate = p.ZERO
     fee_rate = p.configured_credit_fee_rate(settings)
     wire_default = None
     if "Wire Out" in str(body.get("channel_suffix") or ""):
@@ -2009,6 +2033,7 @@ def checkout_price(body, settings, con, *, require_payment_type=False):
             order_discount=p.amount(body.get("discount_total"), "Order discount"),
             payment=payment, credit_fee_rate=fee_rate,
             tax_credit_card_fee=p.configured_credit_fee_tax(settings), allow_overpayment=True,
+            sale_discount=body.get("sale_discount"), tax_exempt_id=exemption_id,
         )
         if charge and priced.total <= p.ZERO:
             raise ValueError("A house-account charge requires a positive order total.")
@@ -2037,6 +2062,7 @@ async def quote_order(request: Request):
         "delivery_tax": float(priced.delivery_tax),
         "tax": float(priced.tax),
         "tax_rate": float(priced.tax_rate),
+        "tax_exempt": bool(priced.tax_exempt_id),
         "credit_card_fee": float(priced.credit_fee),
         "credit_card_fee_rate": float(priced.credit_fee_rate),
         "before_credit_fee": float(priced.before_credit_fee),
@@ -2243,13 +2269,15 @@ def sandbox_admin(request):
 
 
 @app.get("/api/settings/cardpointe/sandbox")
-async def cardpointe_sandbox_context(request: Request):
+async def cardpointe_sandbox_context(request: Request,scope: str=''):
     if denied := await guard(request):
         return denied
     if denied := gateway_preview_allowed(request):
         return denied
     if not staff.CURRENT.get().admin and not cardpointe_sandbox_ledger_enabled():
         return JSONResponse({"error":"Sandbox tools require administrator access."},403)
+    if scope not in ('', 'order', 'register'):
+        return JSONResponse({'error':'Choose a supported checkout scope.'},400)
     try:
         credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, "uat")
     except (ValueError, OSError):
@@ -2287,10 +2315,16 @@ async def cardpointe_sandbox_context(request: Request):
                 and config["registers"].get(str(staff.CURRENT.get().register)))
         except (ValueError,OSError):
             pass
-    return JSONResponse({"site": site, "submit_enabled": os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") == "1" or cardpointe_sandbox_ledger_enabled(),
-                         "ledger_enabled":cardpointe_sandbox_ledger_enabled(),
+    ledger_enabled=cardpointe_sandbox_ledger_enabled()
+    scoped_enabled=cardpointe_pos_sandbox_enabled() if scope else ledger_enabled
+    # Explicit administrator diagnostics remain separate from native POS sales.
+    # When Sandbox is active, its per-store POS option still controls new sales.
+    diagnostic_enabled=not ledger_enabled and os.environ.get('POS_CARDPOINTE_UAT_SUBMIT')=='1'
+    return JSONResponse({"site": site, "submit_enabled": scoped_enabled or diagnostic_enabled if scope else os.environ.get("POS_CARDPOINTE_UAT_SUBMIT") == "1" or ledger_enabled,
+                         "ledger_enabled":scoped_enabled,"allow_external":bool(scope and ledger_enabled),
+                         'pos_checkout_enabled':cardpointe_pos_sandbox_enabled(),
                          "account_enabled":cardpointe_sandbox_account_enabled(),
-                         "terminal_enabled":terminal_enabled and not cardpointe_sandbox_ledger_enabled(),"attempts": rows}, headers={"Cache-Control": "no-store"})
+                         "terminal_enabled":terminal_enabled and not ledger_enabled,"attempts": rows}, headers={"Cache-Control": "no-store"})
 
 
 def sandbox_inspect(attempt_id, actor, *, administrator=False):
@@ -2483,9 +2517,10 @@ async def cardpointe_sandbox_reversal(request: Request,attempt_id: str,operation
     return await run_in_threadpool(sandbox_reverse,attempt_id,str(staff.CURRENT.get().id),operation,administrator=True)
 
 
-def production_payment_guard(request,permission):
+def production_payment_guard(request,permission,*,pos_checkout=False,require_enabled=True):
     u=staff.CURRENT.get()
-    if DEMO_MODE or not cardpointe_production_enabled():
+    enabled = cardpointe_production_enabled() or pos_checkout and cardpointe_pos_production_enabled()
+    if DEMO_MODE or require_enabled and not enabled:
         return JSONResponse({"error":"Production payments are disabled."},403)
     if not u or not u.allows(permission) or not u.location or not u.register:
         return JSONResponse({"error":"An authorized collecting register is required."},403)
@@ -2493,21 +2528,32 @@ def production_payment_guard(request,permission):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
 
 
-async def sandbox_order_submit(request,body,token,expiry,**options):
+async def sandbox_order_submit(request,body,token,expiry,*,recovery_body=None,**options):
     try:
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+            body,token,expiry=production_payment_payload({'checkout':body,'token':token,'expiry':expiry})
             if not cardpointe_sandbox_ledger_enabled():
                 return JSONResponse({'error':'Sandbox order posting is disabled.'},403)
             credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,'uat')
             if not credentials or not credentials['site'].lower().endswith('-uat'):
                 return JSONResponse({'error':'Sandbox gateway unavailable.'},409)
             gateway=cardpointe.CardPointe(**credentials)
+            user=staff.CURRENT.get()
+            if not user or not user.allows('sell') or not user.location or not user.register:
+                return JSONResponse({'error':'An authorized selling register is required.'},403)
+            kind='register' if options.get('retail_checkout') else 'order'
+            body,recovery_body=freeze_cardpointe_pos_checkout(body,recovery_body,kind,user)
+            def save_draft(db,stamp):
+                gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(user.id),
+                    location=user.location,register=user.register,kind=kind,
+                    body=recovery_body if kind=='register' else body,created_at=stamp)
             result=await gateway_sandbox_ledger.complete_order(sys.modules[__name__],request,body,
-                gateway=gateway,actor=str(staff.CURRENT.get().id),token=token,expiry=expiry,**options)
+                gateway=gateway,actor=str(user.id),token=token,expiry=expiry,
+                pos_checkout=True,on_reserve=save_draft,**options)
             if isinstance(result,Response):
                 return result
             return {'status':'approved','order_saved':True,'order':result}
-    except (ValueError,OSError):
+    except (ValueError,LookupError,KeyError,OSError,sqlite3.Error):
         return JSONResponse({'error':'Test checkout is busy or unavailable. Review the original reference.'},409)
 
 
@@ -2567,21 +2613,49 @@ def assigned_production_terminal(u,gateway):
     return cardpointe_terminal.Terminal(config["merchant_id"],config["api_key"],environment="production"),hsn
 
 
+def freeze_cardpointe_pos_checkout(body,recovery_body,kind,user):
+    """Freeze server defaults and reuse the original defaults on a recovery retry."""
+    body=deepcopy(body)
+    recovery_body=deepcopy(recovery_body) if recovery_body is not None else None
+    with closing(get_db()) as db:
+        prior=None
+        saved_identity=cardpointe_pos_checkout.get(db,SECRET,body.get('request_key'))
+        if saved_identity and (saved_identity['actor'],saved_identity['location_id'],saved_identity['register_id'],saved_identity['kind'])==(
+                str(user.id),user.location,user.register,kind):
+            with suppress(LookupError):
+                prior=gateway_recovery_drafts.get(db,SECRET,key=body['request_key'],actor=str(user.id),
+                    location=user.location,register=user.register)['body']
+        if 'designer' not in body and prior is not None:
+            body['designer']=prior.get('designer')
+        body['designer']=order_designers.checkout_name(db,body)
+        if kind=='register':
+            if not isinstance(recovery_body,dict):
+                raise ValueError('A saved register checkout is required.')
+            if prior is not None:
+                for field in ('delivery_date','pickup_time'):
+                    if not recovery_body.get(field):
+                        body[field]=prior[field]
+            recovery_body.update(designer=body['designer'],delivery_date=body['delivery_date'],pickup_time=body['pickup_time'])
+    return body,recovery_body
+
+
 async def production_order_submit(request,body,token,expiry,*,recovery_body=None,**options):
     try:
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
-            if denied:=production_payment_guard(request,"sell"):
+            use_terminal = request.query_params.get('terminal') == '1'
+            if denied:=production_payment_guard(request,"sell",pos_checkout=not use_terminal,require_enabled=use_terminal):
                 return denied
             gateway=production_gateway()
             u=staff.CURRENT.get()
+            kind='register' if options.get('retail_checkout') else 'order'
+            body,recovery_body=freeze_cardpointe_pos_checkout(body,recovery_body,kind,u)
             def save_draft(db,stamp):
-                kind='register' if options.get('retail_checkout') else 'order'
                 saved=recovery_body if kind=='register' else body
                 gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(u.id),
                     location=u.location,register=u.register,kind=kind,body=saved,created_at=stamp)
                 inventory_reservations.reserve_pos_checkout(db, body['request_key'], body.get('items', []))
             recovery=save_draft
-            if request.query_params.get("terminal")=="1":
+            if use_terminal:
                 if token is not None or expiry is not None:
                     raise ValueError("Choose one payment entry method.")
                 with cardpointe_terminal_config.lock(CARDPOINTE_CONFIG,"production"):
@@ -2590,13 +2664,13 @@ async def production_order_submit(request,body,token,expiry,*,recovery_body=None
                         gateway=gateway,actor=str(u.id),terminal=terminal,hsn=hsn,on_reserve=recovery,**options)
             else:
                 result = await gateway_production.complete_order(sys.modules[__name__],request,body,
-                    gateway=gateway,actor=str(u.id),token=token,expiry=expiry,on_reserve=recovery,**options)
+                    gateway=gateway,actor=str(u.id),token=token,expiry=expiry,on_reserve=recovery,pos_checkout=True,**options)
             if isinstance(result, Response) and isinstance(body.get('request_key'), str):
                 with closing(get_rw()) as db, db:
                     db.execute('BEGIN IMMEDIATE')
                     inventory_reservations.release_declined_payment(db, body['request_key'])
             return result
-    except (ValueError,OSError):
+    except (ValueError,LookupError,KeyError,OSError,sqlite3.Error):
         return JSONResponse({"error":"Payment service busy or unavailable. Keep the original checkout reference."},409)
 
 
@@ -2622,12 +2696,17 @@ def production_collection_submit(customer_id,body,u,token,expiry,use_terminal=Fa
 
 
 @app.get("/api/cardpointe/production/context")
-async def production_payment_context(request: Request):
+async def production_payment_context(request: Request,scope: str=''):
     if denied:=await guard(request):
         return denied
     u=staff.CURRENT.get()
     if not u or not (u.allows("sell") or u.allows("collect")):
         return JSONResponse({"error":"Payment permission required."},403)
+    if scope not in ('', 'collection', 'order', 'register'):
+        return JSONResponse({'error':'Choose a supported checkout scope.'},400)
+    pos_scope=scope in ('order','register')
+    if pos_scope and not u.allows('sell'):
+        return JSONResponse({'error':'Selling permission required.'},403)
     unresolved=[]
     if not DEMO_MODE:
         try:
@@ -2639,17 +2718,22 @@ async def production_payment_context(request: Request):
         if unresolved and request.url.scheme!="https":
             return JSONResponse({"error":"A prior card payment needs review. Sign in over HTTPS before collecting another card payment."},403,
                 headers={"Cache-Control":"no-store"})
-    enabled=not DEMO_MODE and request.url.scheme=="https" and bool(u.location and u.register) and cardpointe_production_enabled()
-    state=cardpointe_activation_status() if enabled else {}
+    permitted=not DEMO_MODE and request.url.scheme=="https" and bool(u.location and u.register)
+    full_enabled=cardpointe_production_enabled()
+    scoped_enabled=pos_scope and cardpointe_pos_production_enabled()
+    enabled=bool(permitted and (full_enabled or scoped_enabled))
+    state=(cardpointe_pos_checkout_status('production') if scoped_enabled
+           else cardpointe_activation_status() if enabled else {})
     terminal_ready=False
-    if enabled:
+    if enabled and full_enabled:
         try:
             config=cardpointe_terminal_config.read(CARDPOINTE_CONFIG,"production")
             terminal_ready=bool(config and config["merchant_id"]==state["merchant_id"] and config["registers"].get(str(u.register)))
         except (ValueError,OSError):
             pass
     return JSONResponse({"enabled":enabled,"site":state.get("site",""),"allow_external":state.get("allow_external",True),
-        "terminal_enabled":terminal_ready,"unresolved":unresolved},
+        "terminal_enabled":terminal_ready,"unresolved":unresolved,
+        'recovery_enabled':bool(permitted and (pos_scope or full_enabled))},
         headers={"Cache-Control":"no-store"})
 
 
@@ -2665,7 +2749,15 @@ def production_recovery_lookup(checkout_key,u,*,reconcile=False):
                 if len(rows)!=1:
                     return JSONResponse({"error":"Payment reference not found."},404)
                 row=gateway_attempts.get(db,rows[0][0])
+                saved=cardpointe_pos_checkout.get(db,SECRET,checkout_key)
+                if saved and (not cardpointe_pos_checkout.matches(saved,row)
+                        or (saved['actor'],saved['location_id'],saved['register_id'])!=(str(u.id),u.location,u.register)
+                        or not u.allows('sell')):
+                    return JSONResponse({'error':'Payment reference not found for this selling register.'},404)
                 if reconcile and row["status"] in ("sending","uncertain","review"):
+                    if not cardpointe_production_enabled() and not cardpointe_pos_attempt_allowed(
+                            db,row['id'],actor=str(u.id),location=u.location,register=u.register):
+                        return JSONResponse({'error':'The original payment identity is unavailable for reconciliation.'},403)
                     gateway=production_gateway()
                     if gateway.merchant_id!=row["merchant"]:
                         raise ValueError("Merchant configuration does not match the payment.")
@@ -2764,6 +2856,10 @@ def admin_production_inquire(attempt_id):
                 if row["merchant"]!=gateway.merchant_id:
                     raise ValueError("Merchant identity changed.")
                 if row["status"] in ("sending","uncertain","review"):
+                    if not (cardpointe_production_enabled()
+                            or cardpointe_storefront_attempt_allowed(db,row['id'])
+                            or cardpointe_pos_attempt_allowed(db,row['id'])):
+                        raise ValueError('The original payment identity is unavailable for reconciliation.')
                     row=gateway_attempts.recover_interrupted_sender(db,row["id"])
                     row=cardpointe_execution.reconcile(db,gateway,row["id"],environment="production")
                 return JSONResponse({k:row[k] for k in ("id","checkout_key","status","amount_cents","ledger_key","updated_at")},
@@ -2885,7 +2981,7 @@ async def admin_collection_void(request: Request,operation: str):
 async def production_order_preflight(request: Request):
     if denied:=await guard(request):
         return denied
-    if denied:=production_payment_guard(request,"sell"):
+    if denied:=production_payment_guard(request,"sell",pos_checkout=True):
         return denied
     return await create_order_body(request,await json_object(request,STANDARD_JSON_LIMIT),gateway_preflight=True)
 
@@ -2894,7 +2990,7 @@ async def production_order_preflight(request: Request):
 async def production_order_payment(request: Request):
     if denied:=await guard(request):
         return denied
-    if denied:=production_payment_guard(request,"sell"):
+    if denied:=production_payment_guard(request,"sell",pos_checkout=True,require_enabled=False):
         return denied
     try:
         body,token,expiry=production_payment_payload(await json_object(request,STANDARD_JSON_LIMIT))
@@ -2959,6 +3055,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
     try:
         discounts = [order_pricing.amount(body.get("discount_total"), "Order discount")] + [
             order_pricing.amount(item.get("discount"), "Item discount") for item in items if isinstance(item, dict)]
+        if "sale_discount" in body:
+            discounts.append(order_pricing.sale_discount_value(body["sale_discount"]))
     except (ValueError, DecimalException) as exc:
         return JSONResponse({"error": str(exc)}, 400)
     if any(discounts) and not user.allows("approvals"):
@@ -2970,8 +3068,24 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
         return JSONResponse({"error": "Invalid checkout reference."}, 400)
     if gateway_environment not in ('production','uat'):
         return JSONResponse({"error":"Invalid payment environment."},400)
-    if approved_gateway_attempt is not None and not (cardpointe_production_enabled() if gateway_environment=='production' else cardpointe_sandbox_ledger_enabled()):
-        return JSONResponse({"error":"Payments for this environment are disabled."},403)
+    if approved_gateway_attempt is not None:
+        allowed=cardpointe_production_enabled() if gateway_environment=='production' else cardpointe_sandbox_ledger_enabled()
+        with closing(get_db()) as payment_db:
+            scoped=payment_db.execute('''SELECT 1 FROM cardpointe_pos_checkouts p
+                JOIN gateway_payment_attempts g ON g.checkout_key=p.checkout_key WHERE g.id=?''',
+                (approved_gateway_attempt,)).fetchone()
+            if scoped:
+                allowed=cardpointe_pos_attempt_allowed(payment_db,approved_gateway_attempt,
+                    checkout_key=request_key,environment=gateway_environment,actor=str(user.id),
+                    location=user.location,register=user.register,kind='register' if retail_checkout else 'order')
+            elif not allowed:
+                allowed=(gateway_environment=='production' and cardpointe_storefront_attempt_allowed(
+                    payment_db,approved_gateway_attempt,checkout_key=request_key)) or cardpointe_pos_attempt_allowed(
+                    payment_db,approved_gateway_attempt,checkout_key=request_key,environment=gateway_environment,
+                    actor=str(user.id),location=user.location,register=user.register,
+                    kind='register' if retail_checkout else 'order')
+        if not allowed:
+            return JSONResponse({"error":"Payments for this environment are disabled."},403)
     if (approved_gateway_attempt is not None or gateway_preflight) and (DEMO_MODE or paper_entry is not None or not request_key):
         return JSONResponse({"error": "Integrated payment requires a supported checkout reference."}, 400)
     if any(key in body for key in ('gateway_attempt_id', 'card_token', 'cardpointe_token')):
@@ -3016,8 +3130,39 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 quick_ticket.check_contacts(sys.modules[__name__], con, paper_entry)
             # Paper intake records the delivery fee already written on the ticket.
             # Only the private Quick Ticket adapter selects this path.
-            route = None if paper_entry is not None else delivery_routing.checkout_quote(body, settings, SECRET, location=branch_id(), allow_estimate=True, paid_review=web_reviewer is not None)
             draft = None
+            storefront_policy = "storefront_delivery_policy" in body or "storefront_wire_out" in body
+            if storefront_policy:
+                # Only the private storefront adapter may bypass local routing.
+                # Bind every policy value and routing field to its saved quote and
+                # service identity; a staff API request cannot opt itself in.
+                saved_web = con.execute("SELECT * FROM storefront_payment_sessions WHERE request_key=?", (request_key,)).fetchone()
+                raw_checkout = json.dumps(body, sort_keys=True, separators=(",", ":"))
+                if (not saved_web or not (gateway_preflight or (approved_gateway_attempt and web_reviewer))
+                        or body.get("wire_out") is not None
+                        or (saved_web["actor"], saved_web["location_id"], saved_web["register_id"]) != (user.id, branch_id(), user.register)
+                        or saved_web["checkout"] != raw_checkout
+                        or not hmac.compare_digest(saved_web["digest"], hashlib.sha256(raw_checkout.encode()).hexdigest())
+                        or (not gateway_preflight and saved_web["environment"] != gateway_environment)):
+                    raise ValueError("Review the saved storefront payment and delivery policy.")
+                policy = body.get("storefront_delivery_policy")
+                if not isinstance(policy, dict) or type(policy.get("wire_out")) is not bool:
+                    raise ValueError("Storefront delivery policy is unavailable.")
+                if policy["wire_out"]:
+                    draft = body.get("storefront_wire_out")
+                    expected_env = "development" if saved_web["environment"] == "uat" else "production"
+                    if (not isinstance(draft, dict) or set(draft) != {"provider", "environment", "routing", "florist_id", "florist_name", "address", "phone"}
+                            or draft["provider"] != "fsn" or draft["environment"] != expected_env
+                            or draft["routing"] != "auto" or draft["florist_id"] is not None or draft["florist_name"] is not None
+                            or body.get("order_type") != "Website / Wire Out" or body.get("channel_suffix") != "Web-Wire Out"):
+                        raise ValueError("Storefront Wire-Out evidence is unavailable.")
+                    route = None
+                else:
+                    if "storefront_wire_out" in body or body.get("order_type") != "Website / Delivery":
+                        raise ValueError("Storefront delivery evidence is unavailable.")
+                    route = {"round_trip_miles": policy["round_trip_miles"], "charge": body["delivery_charge"], "requires_override": False}
+            else:
+                route = None if paper_entry is not None else delivery_routing.checkout_quote(body, settings, SECRET, location=branch_id(), allow_estimate=True, paid_review=web_reviewer is not None)
             if body.get("wire_out") is not None:
                 if (DEMO_MODE or not str(body.get("order_type") or "").endswith(" / Wire Out")
                         or body.get("channel_suffix") not in ("Wire Out", "Wire Out-HA")):
@@ -3043,13 +3188,30 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             if review['total'] and body.get('customer_match_review') != review['review_token']:
                 return JSONResponse({'error': 'Possible customer matches found. Review the sender matches and select an account or continue creating a new account.'}, 409)
         gateway_context = None
-        if not clover_sale and not gateway_preflight and approved_gateway_attempt is None:
+        if not clover_sale and not gateway_preflight and approved_gateway_attempt is None and paper_entry is None:
             try:
-                if cardpointe_sandbox_cleanup.mode(con)=='uat' and payment_types.checkout_method(con,body)=='credit_card':
-                    return JSONResponse({'error':'Sandbox mode requires a verified sandbox card payment. Use the test card payment action.'},409)
-            except (ValueError,sqlite3.Error):
+                payment=body.get('payment')
+                received_method=payment_types.tender_code(payment.get('method')) if isinstance(payment,dict) else None
+                selected_method=payment_types.tender_code(body.get('payment_method'))
+                card_payment=(not body.get('charge_to_house_account')
+                    and (received_method or selected_method)=='credit_card'
+                    and all(method in (None,'credit_card') for method in (received_method,selected_method)))
+                # Native checkout retains validation of custom/legacy tenders
+                # and conflicting choices; only a card payment reaches this guard.
+                if card_payment:
+                    unresolved=cardpointe_pos_unresolved(con,str(user.id))
+                    if unresolved:
+                        return JSONResponse({'error':'Resolve the earlier card payment before recording an external terminal payment.',
+                            'code':'prior_payment_unresolved','prior_reference':unresolved[0]['reference']},409)
+                    if ((cardpointe_pos_sandbox_enabled() or cardpointe_pos_production_enabled())
+                            and body.get('external_card_confirmed') is not True):
+                        return JSONResponse({'error':'Confirm the card payment was completed on the external terminal.'},409)
+            except ValueError as exc:
+                return JSONResponse({'error':str(exc)},400)
+            except sqlite3.Error:
                 return JSONResponse({'error':'Card payment environment is unavailable.'},409)
-        if not clover_sale and not gateway_preflight and approved_gateway_attempt is None and cardpointe_production_enabled():
+        if (not clover_sale and not gateway_preflight and approved_gateway_attempt is None
+                and cardpointe_production_enabled() and not cardpointe_pos_production_enabled()):
             try:
                 method=payment_types.checkout_method(con,body,required=True)
                 if method=="credit_card" and (not cardpointe_activation_status()["allow_external"]
@@ -3135,12 +3297,13 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 save_version(con, result['entity_id'], staff.actor(), 'retail-checkout')
             if draft:
                 try:
-                    wire_out.save_checkout(sys.modules[__name__], con, result["entity_id"], result["increment_id"], draft)
+                    wire_out.save_checkout(sys.modules[__name__], con, result["entity_id"], result["increment_id"], draft,
+                                           auto_send=not storefront_policy)
                     if body.get('charge_to_house_account'):
                         wire_out.authorize_house_send(sys.modules[__name__],con,result['entity_id'],body.get('wire_house_confirmation'))
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, 400)
-                result["wire_out_queued"] = wire_out.send_authorized(con, result["entity_id"])
+                result["wire_out_queued"] = not storefront_policy and wire_out.send_authorized(con, result["entity_id"])
             if body.get('delivery_fee_override'):
                 audit(con, 'orders', result['entity_id'], 'delivery_fee_override',
                       route['charge'] if route else settings.get('delivery_default'),
@@ -3175,6 +3338,8 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         acknowledgment = order_ticket.acknowledgment_text(body.get(order_ticket.ACK_FIELD))
         if not priced.lines:
             return JSONResponse({"error": "Add at least one item."}, 400)
+        recipes = {line.line_no: proposal_contracts.text(body["items"][line.line_no - 1].get("recipe"), "Item recipe", 12000)
+                   for line in priced.lines}
         expected = {"expected_total": priced.total,
                     "expected_payment_total": (priced.payment_total or order_pricing.ZERO) if paper_entry is None or paper_entry['paid'] else order_pricing.ZERO}
         for key, value in expected.items():
@@ -3332,6 +3497,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         "subtotal": float(priced.subtotal), "delivery_charge": float(priced.delivery),
         "pos_discount": -float(priced.discount) if priced.discount else None,
         "cc_fee": float(priced.credit_fee) or None, "tax": float(priced.tax), "report_tax_rate": str(priced.tax_rate),
+        "tax_exempt_id": priced.tax_exempt_id,
         "grand_total": grand, "base_grand_total": grand,
         "total_paid": total_paid,
         "source": "clone", "selling_location_id": branch_id(), "fulfillment_location_id": branch_id(),
@@ -3342,12 +3508,12 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         item = body["items"][line.line_no - 1]
         con.execute(
             "INSERT INTO order_items(entity_id,line_no,name,variant,category,sku,product_id,"
-            "qty,price,subtotal,tax,discount,row_total,catalog_price,source)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "qty,price,subtotal,tax,discount,row_total,catalog_price,source,recipe)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (eid, line.line_no, item["name"], item.get("variant"), item.get("category"),
              item.get("sku"), str(item["product_id"]) if item.get("product_id") else None,
              float(line.quantity), float(line.price), float(line.subtotal), float(line.tax),
-             float(line.discount), float(line.total), money(item.get("catalog_price")), "clone"))
+             float(line.discount), float(line.total), money(item.get("catalog_price")), "clone", recipes[line.line_no]))
     if recorded_payment is not None:
         payment_row = con.execute("INSERT INTO payments(entity_id,method,amount,raw,note,source,collection_location_id,register_id,check_number,paid_at) VALUES (?,?,?,?,?,'clone',?,?,?,?)",
                     (eid, payment_method, recorded_payment,
@@ -3448,7 +3614,7 @@ async def record_checkout_refund(eid: int, request: Request):
 
 
 def save_gateway_order_refund(eid,operator,token,body,approved):
-    if DEMO_MODE or not (cardpointe_production_enabled() or cardpointe_sandbox_ledger_enabled()):
+    if DEMO_MODE:
         return JSONResponse({"error":"Gateway refunds are disabled."},403)
     kind=body.get("kind","checkout")
     if kind not in ("checkout","collection"):
@@ -3457,8 +3623,6 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
     try:
         order_refunds.validate_request(key,payment_id,amount,reason)
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
-            if not (cardpointe_production_enabled() or cardpointe_sandbox_ledger_enabled()):
-                return JSONResponse({"error":"Gateway refunds are disabled."},403)
             with closing(get_rw()) as con:
                 session=staff.session(con,token)
                 if (not session or session.must_change_password or not session.allows("orders")
@@ -3511,6 +3675,10 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
                 if not linked:
                     return JSONResponse({"error":"This payment is not linked to a verified gateway transaction."},409)
                 environment=linked[1]
+                scoped=con.execute('''SELECT 1 FROM cardpointe_pos_checkouts p
+                    JOIN gateway_payment_attempts g ON g.checkout_key=p.checkout_key WHERE g.id=?''',(linked[0],)).fetchone()
+                if scoped and not cardpointe_pos_attempt_allowed(con,linked[0],environment=environment):
+                    return JSONResponse({'error':'The original POS payment identity is unavailable.'},403)
                 if environment=='uat':
                     if not cardpointe_sandbox_ledger_enabled():
                         return JSONResponse({"error":"Sandbox refunds are disabled."},403)
@@ -3518,7 +3686,9 @@ def save_gateway_order_refund(eid,operator,token,body,approved):
                     if not credentials or not credentials['site'].lower().endswith('-uat'):
                         raise ValueError('Sandbox credentials unavailable.')
                     gateway=cardpointe.CardPointe(**credentials)
-                elif environment=='production' and cardpointe_production_enabled():
+                elif environment=='production' and (cardpointe_production_enabled()
+                        or cardpointe_storefront_attempt_allowed(con,linked[0])
+                        or cardpointe_pos_attempt_allowed(con,linked[0])):
                     gateway=production_gateway()
                 else:
                     return JSONResponse({"error":"Payment environment is unavailable."},403)
@@ -3996,6 +4166,7 @@ async def api_settings_set(request: Request):
             for keys, validate in ((order_ticket.SETTINGS, order_ticket.validate_settings),
                                    (smtp_relay.SETTINGS, smtp_relay.validated_settings),
                                    (delivery_routing.SETTINGS, delivery_routing.preferences),
+                                   (delivery_routing.STOREFRONT_WIRE_SETTINGS, delivery_routing.storefront_wire_preferences),
                                    (login_themes.SETTINGS, login_themes.validated_settings)):
                 if keys.keys() & body.keys():
                     body.update({key: value for key, value in validate(settings).items() if key in body})
@@ -4109,6 +4280,220 @@ def cardpointe_production_enabled():
     try:
         return cardpointe_environment()=='production' and cardpointe_activation_status()["enabled"]
     except (ValueError,OSError,sqlite3.Error):
+        return False
+
+
+def cardpointe_pos_checkout_status(environment=None):
+    return cardpointe_activation.pos_status(CARDPOINTE_CONFIG, os.environ,
+        environment or cardpointe_environment(), demo=DEMO_MODE)
+
+
+def cardpointe_pos_sandbox_enabled():
+    try:
+        return cardpointe_sandbox_ledger_enabled() and cardpointe_pos_checkout_status('uat')['enabled']
+    except (ValueError, OSError, sqlite3.Error):
+        return False
+
+
+def cardpointe_pos_production_enabled():
+    """Optional hosted staff checkout only; terminals and collections retain their gates."""
+    try:
+        return (not DEMO_MODE and cardpointe_environment() == 'production'
+                and cardpointe_pos_checkout_status('production')['enabled'])
+    except (ValueError, OSError, sqlite3.Error):
+        return False
+
+
+def cardpointe_pos_attempt_allowed(db, attempt_id, *, checkout_key=None, environment='production',
+                                  actor=None, location=None, register=None, kind=None, allow_pending=False):
+    """Service an already submitted staff sale against its original signed identity."""
+    try:
+        if DEMO_MODE or environment not in ('uat', 'production'):
+            return False
+        attempt = gateway_attempts.get(db, attempt_id)
+        if (attempt['environment'] != environment
+                or attempt['status'] not in (('pending',) if allow_pending else ()) + ('sending', 'uncertain', 'review', 'approved', 'posted')
+                or checkout_key is not None and attempt['checkout_key'] != checkout_key):
+            return False
+        saved = cardpointe_pos_checkout.get(db, SECRET, attempt['checkout_key'])
+        if not cardpointe_pos_checkout.matches(saved, attempt):
+            return False
+        if any(expected is not None and saved[key] != expected for key, expected in
+               (('actor', actor), ('location_id', location), ('register_id', register), ('kind', kind))):
+            return False
+        if db.execute('SELECT 1 FROM storefront_payment_sessions WHERE request_key=?',
+                      (attempt['checkout_key'],)).fetchone():
+            return False
+        credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, environment)
+        identity_policy = {key: os.environ[key] for key in
+            ('POS_CARDPOINTE_QUALIFIED_MERCHANT', 'POS_CARDPOINTE_QUALIFIED_SITE') if key in os.environ}
+        return bool(credentials and credentials['merchant_id'] == saved['merchant']
+                    and credentials['site'].casefold() == saved['site'].casefold()
+                    and not cardpointe_activation.pos_restriction(credentials, identity_policy, environment)
+                    and cardpointe_activation.pos_approval_matches(CARDPOINTE_CONFIG, credentials, environment))
+    except (ValueError, LookupError, KeyError, TypeError, OSError, sqlite3.Error):
+        return False
+
+
+def cardpointe_pos_record(db, preflight, gateway, *, actor, kind, created_at, environment='production'):
+    user = staff.CURRENT.get()
+    if not user or str(user.id) != actor or not user.allows('sell'):
+        raise ValueError('An authorized selling register must reserve this payment.')
+    unresolved=cardpointe_pos_unresolved(db,actor)
+    if unresolved:
+        raise gateway_attempts.StaffPaymentUnresolved(unresolved[0]['reference'])
+    credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, environment)
+    if not credentials or credentials['merchant_id'] != gateway.merchant_id:
+        raise ValueError('POS gateway identity changed before reservation.')
+    cardpointe_pos_checkout.put(db, SECRET, preflight=preflight, environment=environment,
+        merchant=gateway.merchant_id, site=credentials['site'], actor=actor,
+        location=user.location, register=user.register, kind=kind, created_at=created_at)
+
+
+def cardpointe_pos_unresolved(db, actor):
+    """An external terminal must not bypass this operator's unresolved card payment."""
+    return [dict(row) for row in db.execute("""SELECT g.checkout_key AS reference,g.status,g.environment
+        FROM gateway_payment_attempts g WHERE g.provider='cardpointe' AND g.actor=?
+        AND g.status IN ('pending','sending','uncertain','review','approved')
+        AND NOT EXISTS (SELECT 1 FROM storefront_payment_sessions s WHERE s.request_key=g.checkout_key)
+        AND NOT EXISTS (SELECT 1 FROM gateway_reversals v WHERE v.attempt_id=g.id
+            AND v.status='verified' AND v.amount_cents=g.amount_cents)
+        ORDER BY g.created_at,g.id LIMIT 21""", (actor,))]
+
+
+def cardpointe_storefront_activation_status():
+    return cardpointe_activation.storefront_status(CARDPOINTE_CONFIG,os.environ,demo=DEMO_MODE)
+
+
+def cardpointe_storefront_enabled():
+    """Owner-approved website charges; never enables staff or terminal entry."""
+    try:
+        return (not DEMO_MODE and cardpointe_environment()=='production'
+                and cardpointe_storefront_activation_status()['enabled'])
+    except (ValueError,OSError,sqlite3.Error):
+        return False
+
+
+def _cardpointe_storefront_session(db,checkout_key):
+    """Return a persisted website quote only for its original approved gateway."""
+    if DEMO_MODE or not isinstance(checkout_key,str):
+        return None
+    credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,'production')
+    if not credentials or credentials['site'].lower().endswith('-uat'):
+        return None
+    # A new-charge kill switch must not strand funds already sent. Explicit
+    # operator merchant/site restrictions still apply to the original gateway.
+    identity_policy={key:os.environ[key] for key in
+        ('POS_CARDPOINTE_QUALIFIED_MERCHANT','POS_CARDPOINTE_QUALIFIED_SITE') if key in os.environ}
+    if (cardpointe_activation.storefront_restriction(credentials,identity_policy)
+            or not cardpointe_activation.storefront_approval_matches(CARDPOINTE_CONFIG,credentials)):
+        return None
+    row=db.execute('SELECT * FROM storefront_payment_sessions WHERE request_key=?',(checkout_key,)).fetchone()
+    if not row:
+        return None
+    row=dict(row)
+    if (row['environment']!='production' or not isinstance(row['digest'],str)
+            or not isinstance(row['checkout'],str)
+            or any(type(row[key]) is not int or row[key]<=0
+                   for key in ('actor','location_id','register_id','amount_cents'))
+            or type(row['expires']) is not int or row['expires']<0
+            or not hmac.compare_digest(row['digest'],hashlib.sha256(row['checkout'].encode()).hexdigest())):
+        return None
+    original_site=row.get('gateway_site','')
+    original_merchant=row.get('gateway_merchant','')
+    if not isinstance(original_site,str) or not isinstance(original_merchant,str):
+        return None
+    # Older sessions have neither identity column. Their retained, bound owner
+    # approval is required above; partial or conflicting identity is rejected.
+    if (original_site or original_merchant) and (
+            original_site.casefold()!=credentials['site'].casefold()
+            or original_merchant!=credentials['merchant_id']):
+        return None
+    body=json.loads(row['checkout'])
+    if not isinstance(body,dict) or body.get('request_key')!=checkout_key:
+        return None
+    row['identity_bound']=bool(original_site and original_merchant)
+    row['gateway_site']=credentials['site']
+    row['gateway_merchant']=credentials['merchant_id']
+    return row
+
+
+def cardpointe_storefront_checkout_allowed(db,checkout_key,*,actor=None,amount_cents=None):
+    """Check a server-created website quote before a new authorization."""
+    try:
+        if not cardpointe_storefront_enabled():
+            return False
+        row=_cardpointe_storefront_session(db,checkout_key)
+        return bool(row and row['identity_bound'] and row['expires']>0 and row['expires']>=int(time.time())
+            and (actor is None or str(row['actor'])==str(actor))
+            and (amount_cents is None or row['amount_cents']==amount_cents))
+    except (ValueError,TypeError,KeyError,OSError,sqlite3.Error):
+        return False
+
+
+def cardpointe_storefront_attempt_allowed(db,attempt_id,*,checkout_key=None):
+    """Service existing website funds without permitting another authorization."""
+    try:
+        attempt=gateway_attempts.get(db,attempt_id)
+        if (attempt['provider']!='cardpointe' or attempt['environment']!='production'
+                or attempt['status'] not in ('sending','uncertain','review','approved','posted')
+                or (checkout_key is not None and attempt['checkout_key']!=checkout_key)):
+            return False
+        row=_cardpointe_storefront_session(db,attempt['checkout_key'])
+        if not row or (attempt['actor'],attempt['amount_cents'],attempt['merchant'])!=(
+                str(row['actor']),row['amount_cents'],row['gateway_merchant']):
+            return False
+        body=json.loads(row['checkout'])
+        # Match create_order_body's authoritative preflight normalization.
+        body['designer']=order_designers.checkout_name(db,body)
+        expected=gateway_checkout.context_digest(body,staff_id=row['actor'],location_id=row['location_id'],
+            register_id=row['register_id'],amount_cents=row['amount_cents'])
+        return hmac.compare_digest(attempt['context_hash'],expected)
+    except (ValueError,LookupError,TypeError,KeyError,OSError,sqlite3.Error):
+        return False
+
+
+def cardpointe_storefront_decline_verified(db,attempt_id,*,checkout_key=None):
+    """Allow only local cleanup of a matching, confirmed website decline."""
+    try:
+        attempt=gateway_attempts.get(db,attempt_id)
+        if (attempt['provider']!='cardpointe' or attempt['environment']!='production'
+                or attempt['status']!='declined' or attempt['ledger_key'] is not None
+                or not isinstance(attempt['retrieval_ref'],str)
+                or not re.fullmatch(r'[0-9]{12}',attempt['retrieval_ref'])
+                or (checkout_key is not None and attempt['checkout_key']!=checkout_key)):
+            return False
+        saved=db.execute('SELECT * FROM storefront_payment_sessions WHERE request_key=?',
+                         (attempt['checkout_key'],)).fetchone()
+        if not saved:
+            return False
+        row=dict(saved)
+        if (row['environment']!='production' or not isinstance(row['digest'],str)
+                or not isinstance(row['checkout'],str)
+                or not hmac.compare_digest(row['digest'],hashlib.sha256(row['checkout'].encode()).hexdigest())):
+            return False
+        site,merchant=row.get('gateway_site',''),row.get('gateway_merchant','')
+        if not isinstance(site,str) or not isinstance(merchant,str):
+            return False
+        if site or merchant:
+            # This is local cleanup of a confirmed decline, not gateway access.
+            # Bound modern evidence survives removal of credentials or approval.
+            if (not re.fullmatch(r'[a-zA-Z0-9-]{1,63}',site) or site.lower().endswith('-uat')
+                    or not re.fullmatch(r'[0-9]{1,32}',merchant)):
+                return False
+        else:
+            row=_cardpointe_storefront_session(db,attempt['checkout_key'])
+        if not row or (attempt['actor'],attempt['amount_cents'],attempt['merchant'])!=(
+                str(row['actor']),row['amount_cents'],row['gateway_merchant']):
+            return False
+        body=json.loads(row['checkout'])
+        if not isinstance(body,dict) or body.get('request_key')!=attempt['checkout_key']:
+            return False
+        body['designer']=order_designers.checkout_name(db,body)
+        expected=gateway_checkout.context_digest(body,staff_id=row['actor'],location_id=row['location_id'],
+            register_id=row['register_id'],amount_cents=row['amount_cents'])
+        return hmac.compare_digest(attempt['context_hash'],expected)
+    except (ValueError,LookupError,TypeError,KeyError,OSError,sqlite3.Error):
         return False
 
 
@@ -4391,7 +4776,9 @@ async def cardpointe_config_status(request: Request):
         activation=cardpointe_activation_status()
         status.update(activation=activation,activation_available=activation["qualified"],
             provider="cardpointe" if cardpointe_production_enabled() else "offline",
-            environment=cardpointe_environment(),sandbox_ledger_available=CARDPOINTE_SANDBOX_LEDGER_READY)
+            environment=cardpointe_environment(),sandbox_ledger_available=CARDPOINTE_SANDBOX_LEDGER_READY,
+            storefront_activation=cardpointe_storefront_activation_status(),
+            pos_checkout=cardpointe_pos_checkout_status())
         return JSONResponse(status,headers={"Cache-Control":"no-store"})
     except (ValueError, OSError, sqlite3.Error):
         return JSONResponse({"error": "Could not read private gateway configuration."}, 500)
@@ -4449,7 +4836,8 @@ async def cardpointe_mode_save(request: Request):
             with closing(get_rw()) as db,db:
                 db.execute('BEGIN IMMEDIATE')
                 cardpointe_sandbox_cleanup.switch(db,target)
-        return JSONResponse({'environment':target},headers={'Cache-Control':'no-store'})
+        return JSONResponse({'environment':target,'pos_checkout':cardpointe_pos_checkout_status(target)},
+                            headers={'Cache-Control':'no-store'})
     except (ValueError, OSError, sqlite3.Error) as exc:
         return JSONResponse({'error':str(exc) if isinstance(exc,ValueError) else 'Could not change payment environment.'},409)
 
@@ -4462,15 +4850,23 @@ async def cardpointe_config_save(environment: str, request: Request):
         return JSONResponse({"error":"Same-origin HTTPS request required."},403)
     body = await json_object(request, 8192)
     try:
-        body=cardpointe_settings.validate_environment(body,environment)
         with cardpointe_settings.lock(CARDPOINTE_CONFIG):
             old=cardpointe_settings.read(CARDPOINTE_CONFIG,environment)
+            if body.get("password") == "":
+                if not old:
+                    raise ValueError("Enter the API password to save new credentials.")
+                identity=(cardpointe_settings.normalize_site(body.get("site")),
+                          body.get("merchant_id"),body.get("username"))
+                if identity != (old["site"],old["merchant_id"],old["username"]):
+                    raise ValueError("Enter the API password when changing the gateway site, merchant ID, or API username.")
+                body={**body,"password":old["password"]}
+            body=cardpointe_settings.validate_environment(body,environment)
             with closing(get_db()) as db:
                 cardpointe_settings.ensure_identity_preserved(db,old,body,environment)
             cardpointe_settings.save(CARDPOINTE_CONFIG, environment, body)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
-    except OSError:
+    except (OSError, sqlite3.Error):
         return JSONResponse({"error": "Could not save private gateway configuration."}, 500)
     return {"ok": True}
 
@@ -4495,13 +4891,19 @@ async def cardpointe_config_remove(environment: str, request: Request):
 
 
 def cardpointe_check(environment):
+    if environment not in cardpointe_settings.ENVIRONMENTS:
+        return JSONResponse({"error": "Choose sandbox or production."}, 400)
     try:
         credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, environment)
         if not credentials:
             return JSONResponse({"error": "Save gateway credentials first."}, 400)
+        credentials = cardpointe_settings.validate_environment(credentials, environment)
         cardpointe.CardPointe(**credentials).test_connection()
-    except (ValueError, OSError, cardpointe.GatewayUncertain):
-        return JSONResponse({"error": "Could not verify gateway credentials. Check the assigned site and account."}, 502)
+    except cardpointe.GatewayUncertain as exc:
+        return JSONResponse({"error": getattr(exc, "diagnostic", "Could not verify gateway credentials. Check the assigned site and account."),
+                             "charged": False}, 502, headers={"Cache-Control": "no-store"})
+    except (ValueError, OSError):
+        return JSONResponse({"error": "Could not read valid gateway credentials. Review and save the settings again."}, 400)
     return {"ok": True, "charged": False}
 
 
@@ -4528,6 +4930,100 @@ async def cardpointe_activation_save(request: Request):
         return JSONResponse(result,headers={"Cache-Control":"no-store"})
     except (ValueError,OSError) as exc:
         return JSONResponse({"error":str(exc) if isinstance(exc,ValueError) else "Activation settings unavailable."},409)
+
+
+@app.put('/api/settings/cardpointe-storefront-activation')
+async def cardpointe_storefront_activation_save(request: Request):
+    if denied:=await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme!='https' or request.headers.get('origin')!=str(request.base_url).rstrip('/'):
+        return JSONResponse({'error':'Same-origin HTTPS request required.'},403)
+    body=await json_object(request,4096)
+    if (set(body)!={'enabled','merchant_approved','merchant_id','site','confirmation'}
+            or type(body['enabled']) is not bool or type(body['merchant_approved']) is not bool
+            or not isinstance(body['merchant_id'],str) or not isinstance(body['site'],str)
+            or not isinstance(body['confirmation'],str)):
+        return JSONResponse({'error':'Choose explicit website activation and merchant approval options.'},400)
+    if body['enabled'] and (not body['merchant_approved'] or body['confirmation']!='ACTIVATE WEBSITE'):
+        return JSONResponse({'error':'Confirm merchant approval and enable website payments.'},400)
+    operator=staff.CURRENT.get()
+    def save_website_activation():
+        try:
+            with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+                if body['enabled']:
+                    if cardpointe_environment()!='production':
+                        raise ValueError('Use Production for checkout before activating live website payments.')
+                    credentials=cardpointe_settings.read(CARDPOINTE_CONFIG,'production')
+                    restriction=cardpointe_activation.storefront_restriction(credentials,os.environ,demo=DEMO_MODE)
+                    if restriction:
+                        raise ValueError(restriction)
+                    if (body['merchant_id']!=credentials['merchant_id']
+                            or body['site'].casefold()!=credentials['site'].casefold()):
+                        raise ValueError('Production credentials changed. Review the saved merchant and site before activating.')
+                    # A connection check authenticates saved credentials; the
+                    # owner's separate assertion records live API approval.
+                    cardpointe.CardPointe(**credentials).test_connection()
+                result=cardpointe_activation.storefront_save(CARDPOINTE_CONFIG,os.environ,
+                    enabled=body['enabled'],merchant_approved=body['merchant_approved'],
+                    merchant_id=body['merchant_id'],site=body['site'],approved_by=str(operator.id),demo=DEMO_MODE)
+            return JSONResponse(result,headers={'Cache-Control':'no-store'})
+        except cardpointe.GatewayUncertain:
+            return JSONResponse({'error':'Could not verify the saved production connection. Website payments were not activated.',
+                                 'charged':False},502,headers={'Cache-Control':'no-store'})
+        except ValueError as exc:
+            return JSONResponse({'error':str(exc)},409,headers={'Cache-Control':'no-store'})
+        except (OSError,sqlite3.Error):
+            return JSONResponse({'error':'Website activation settings are busy or unavailable.'},409,
+                                headers={'Cache-Control':'no-store'})
+    return await run_in_threadpool(save_website_activation)
+
+
+@app.put('/api/settings/cardpointe-pos-checkout')
+async def cardpointe_pos_checkout_save(request: Request):
+    if denied := await cardpointe_admin_guard(request):
+        return denied
+    if request.url.scheme != 'https' or request.headers.get('origin') != str(request.base_url).rstrip('/'):
+        return JSONResponse({'error': 'Same-origin HTTPS request required.'}, 403)
+    body = await json_object(request, 4096)
+    if (set(body) != {'environment', 'enabled', 'merchant_approved', 'merchant_id', 'site', 'confirmation'}
+            or body['environment'] not in ('uat', 'production')
+            or type(body['enabled']) is not bool or type(body['merchant_approved']) is not bool
+            or not all(isinstance(body[key], str) for key in ('merchant_id', 'site', 'confirmation'))):
+        return JSONResponse({'error': 'Choose explicit POS checkout and merchant approval options.'}, 400)
+    if (body['enabled'] and body['environment'] == 'production'
+            and (not body['merchant_approved'] or body['confirmation'] != 'ACTIVATE POS')):
+        return JSONResponse({'error': 'Confirm merchant approval for staff-entered Gateway API payments.'}, 400)
+    operator = staff.CURRENT.get()
+    def save_pos_checkout():
+        try:
+            with cardpointe_settings.lock(CARDPOINTE_CONFIG):
+                if body['enabled']:
+                    environment = body['environment']
+                    if cardpointe_environment() != environment:
+                        raise ValueError('Apply this checkout environment before enabling its POS checkout option.')
+                    credentials = cardpointe_settings.read(CARDPOINTE_CONFIG, environment)
+                    restriction = cardpointe_activation.pos_restriction(credentials, os.environ, environment, demo=DEMO_MODE)
+                    if restriction:
+                        raise ValueError(restriction)
+                    if (credentials['merchant_id'] != body['merchant_id']
+                            or credentials['site'].casefold() != body['site'].casefold()):
+                        raise ValueError('Gateway credentials changed. Review the saved merchant and site first.')
+                    if environment == 'production':
+                        cardpointe.CardPointe(**credentials).test_connection()
+                result = cardpointe_activation.pos_save(CARDPOINTE_CONFIG, os.environ,
+                    environment=body['environment'], enabled=body['enabled'],
+                    merchant_approved=body['merchant_approved'], merchant_id=body['merchant_id'],
+                    site=body['site'], approved_by=str(operator.id), demo=DEMO_MODE)
+            return JSONResponse(result, headers={'Cache-Control': 'no-store'})
+        except cardpointe.GatewayUncertain:
+            return JSONResponse({'error': 'Could not verify the saved production connection. POS checkout was not enabled.',
+                                 'charged': False}, 502, headers={'Cache-Control': 'no-store'})
+        except ValueError as exc:
+            return JSONResponse({'error': str(exc)}, 409, headers={'Cache-Control': 'no-store'})
+        except (OSError, sqlite3.Error):
+            return JSONResponse({'error': 'POS checkout settings are busy or unavailable.'}, 409,
+                                headers={'Cache-Control': 'no-store'})
+    return await run_in_threadpool(save_pos_checkout)
 
 
 async def terminal_admin_guard(request, *, mutation=False):
@@ -5374,6 +5870,7 @@ async def api_proposal_detail(pid: int, request: Request):
         return redir
     con = get_db()
     try:
+        con.execute("BEGIN")
         if not proposal_contracts.table_exists(con, "proposals"):
             return JSONResponse({"error": "Proposal not found."}, 404)
         r = con.execute("SELECT * FROM proposals WHERE entity_id=?", (pid,)).fetchone()
@@ -5381,6 +5878,10 @@ async def api_proposal_detail(pid: int, request: Request):
             return JSONResponse({"error": "not found"}, 404)
         out = dict(r)
         out["contract"] = proposal_contract(con, r)
+        if staff.CURRENT.get().admin:
+            review = proposal_contracts.pricing_review(con, r, out["contract"])
+            if review:
+                out["pricing_review"] = review
         out["images"] = proposal_images.list_images(con, pid)
     finally:
         con.close()
@@ -5461,10 +5962,13 @@ async def payment_type_choices(request: Request):
     with closing(get_db()) as db:
         choices = payment_types.choices(db)
     # Other screens can still record external payments. Scope this to Take Order.
-    if cardpointe_sandbox_ledger_enabled():
+    if cardpointe_pos_sandbox_enabled():
         choices["order_card_mode"] = "sandbox"
-    elif cardpointe_production_enabled():
+        choices['order_card_allow_external'] = True
+    elif cardpointe_pos_production_enabled() or cardpointe_production_enabled():
         choices["order_card_mode"] = "production"
+        choices['order_card_allow_external'] = (cardpointe_pos_production_enabled()
+            or cardpointe_activation_status()['allow_external'])
     return choices
 
 
@@ -6381,6 +6885,37 @@ async def proposal_payments_add(pid: int, request: Request):
     return {"ok": True, "id": cur.lastrowid, "total_paid_amount": total_paid, **cash}
 
 
+@app.post("/api/proposal/{pid}/pricing")
+async def review_proposal_pricing(pid: int, request: Request):
+    redir = await guard(request)
+    if redir:
+        return redir
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    with closing(get_rw()) as con:
+        con.execute("BEGIN IMMEDIATE")
+        row = con.execute("SELECT * FROM proposals WHERE entity_id=?", (pid,)).fetchone()
+        if row is None:
+            return JSONResponse({"error": "Proposal not found."}, 404)
+        user = staff.CURRENT.get()
+        if not user.admin or user.location not in (None, row["location_id"] or 1):
+            return JSONResponse({"error": "Access denied for this role or location."}, 403)
+        contract = proposal_contract(con, row)
+        review = proposal_contracts.pricing_review(con, row, contract)
+        if not review or body.get("revision") != review["revision"]:
+            return JSONResponse({"error": "Reopen this proposal and review its current items and pricing."}, 409)
+        try:
+            pricing = proposal_contracts.validate_pricing(row, review, body)
+        except (ValueError, DecimalException) as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        old = contract.get("reviewed_pricing") or {
+            "subtotal_cents": financials.cents(row["subtotal"]), "tax_cents": financials.cents(row["tax_amount"]),
+            "total_cents": financials.cents(row["grand_total"])}
+        proposal_contracts.save_pricing(con, pid, contract, pricing)
+        audit(con, "proposals", pid, "reviewed_pricing", jdump(old), jdump(pricing))
+        con.commit()
+        return {"ok": True}
+
+
 @app.put("/api/proposal/{pid}")
 async def proposal_update(pid: int, request: Request):
     redir = await guard(request)
@@ -6396,6 +6931,9 @@ async def proposal_update(pid: int, request: Request):
         if row is None:
             return JSONResponse({"error": "not found"}, 404)
         clone = row["source"] == "clone"
+        if body.keys() & {"subtotal", "tax_amount", "grand_total", "total_paid_amount", "tax_percentage", "labor"}:
+            if (proposal_contracts.saved_contract(con, pid) or {}).get("reviewed_pricing"):
+                return JSONResponse({"error": "Use the pricing review to correct this proposal’s amounts."}, 409)
         updates, audit_rows = {}, []
         try:
             for f in PROPOSAL_EDITABLE & body.keys():
@@ -6651,6 +7189,16 @@ async def proposal_sections_add(pid: int, request: Request):
         con.close()
 
 
+def recalculate_item_pricing(con, pid):
+    try:
+        changed = proposal_contracts.recalculate(con, pid)
+    except (ValueError, DecimalException) as exc:
+        return JSONResponse({"error": str(exc)}, 400)
+    if changed:
+        old, new = changed
+        audit(con, "proposals", pid, "item_pricing", jdump(old), jdump(new))
+
+
 @app.post("/api/proposal/{pid}/items")
 async def proposal_items_add(pid: int, request: Request):
     redir = await guard(request)
@@ -6682,7 +7230,8 @@ async def proposal_items_add(pid: int, request: Request):
         con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
                     (now_iso(), staff.actor(), "proposal_items", str(cur.lastrowid), "item", None,
                      f"{name} / {qty} x {price}"))
-        proposal_contracts.recalculate(con, pid)
+        if error := recalculate_item_pricing(con, pid):
+            return error
         con.commit()
         return {"ok": True, "id": cur.lastrowid, "row_total": row_total}
     finally:
@@ -6715,7 +7264,8 @@ async def proposal_items_update(pid: int, iid: int, request: Request):
         con.execute("UPDATE proposal_items SET name=?,qty=?,price=?,row_total=?,description=?,section_id=? WHERE id=? AND proposal_id=?",
                     (name, qty, price, total, description, section, iid, pid))
         audit(con, "proposal_items", iid, "update", row["row_total"], total)
-        proposal_contracts.recalculate(con, pid)
+        if error := recalculate_item_pricing(con, pid):
+            return error
         con.commit()
         return {"ok": True, "row_total": total}
     finally:
@@ -6736,7 +7286,8 @@ async def proposal_items_delete(pid: int, iid: int, request: Request):
             return JSONResponse({"error": "Proposal item not found."}, 404)
         con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
                     (now_iso(), staff.actor(), "proposal_items", str(iid), "delete", None, "deleted"))
-        proposal_contracts.recalculate(con, pid)
+        if error := recalculate_item_pricing(con, pid):
+            return error
         con.commit()
         return {"ok": True}
     finally:

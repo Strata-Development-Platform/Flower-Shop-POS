@@ -202,7 +202,14 @@ internal sealed class UsbListener : DefaultCloverConnectorListener
     private static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "--identify" && !string.IsNullOrWhiteSpace(args[1])) return Identify(args[1]);
-        if (args.Length == 1 && args[0] == "--self-test") return CheckPaymentCallback();
+        if (args.Length == 1 && args[0] == "--self-test")
+            return IdleDisplay.SelfTest() ? CheckPaymentCallback() : 1;
+        if (args.Length == 5 && args[0] == "--idle")
+        {
+            try { Environment.Exit(IdleDisplay.Run(args)); }
+            catch (Exception) { Environment.Exit(1); }
+            return 0;
+        }
         if (args.Length != 7 || (args[0] != "lookup" && args[0] != "sale") ||
             !Regex.IsMatch(args[1], "^[a-f0-9]{32}$") || !long.TryParse(args[2], out var amount) || amount <= 0)
             return 2;

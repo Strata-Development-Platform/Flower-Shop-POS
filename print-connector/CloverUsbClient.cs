@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 
 internal sealed record CloverCommand(string Action, string Id, long Amount, string Serial,
     string Merchant, string Raid, string Register);
+internal sealed record CloverBrand(string Serial, string Merchant, string Raid, string Register, string Payload);
 internal sealed record CloverResult(string Id, string State, string? Payment, long Amount)
 {
     public string Type => "clover_usb";
@@ -16,6 +17,56 @@ internal static class CloverUsbClient
 {
     private static readonly string Worker = Path.Combine(AppContext.BaseDirectory, "CloverUsb", "FlowerShopCloverUsb.exe");
     internal static bool Installed => File.Exists(Worker);
+
+    private static Process? idle;
+    private static CloverBrand? currentBrand;
+    private static DateTime nextCheck;
+    internal static bool CheckBrand => Installed && DateTime.UtcNow >= nextCheck;
+
+    // Only the idle child owns this pipe. It can never run a payment command.
+    internal static void StopIdle()
+    {
+        nextCheck = DateTime.MinValue;
+        if (idle is null) return;
+        try
+        {
+            if (!idle.HasExited)
+            {
+                idle.StandardInput.Close();
+                if (!idle.WaitForExit(750)) { idle.Kill(); idle.WaitForExit(750); }
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or System.ComponentModel.Win32Exception) { }
+        finally { idle.Dispose(); idle = null; currentBrand = null; }
+    }
+
+    internal static async Task SetBrand(CloverBrand? brand)
+    {
+        if (brand is not null && brand == currentBrand && idle is { HasExited: false })
+        {
+            nextCheck = DateTime.UtcNow.AddMinutes(1);
+            return;
+        }
+        StopIdle();
+        nextCheck = DateTime.UtcNow.AddMinutes(1);
+        if (brand is null || string.IsNullOrEmpty(brand.Payload) || brand.Payload.Length > 36000) return;
+        var start = new ProcessStartInfo(Worker) { CreateNoWindow = true, UseShellExecute = false,
+            RedirectStandardInput = true, WorkingDirectory = Path.GetDirectoryName(Worker)! };
+        foreach (var arg in new[] { "--idle", brand.Raid, brand.Merchant, brand.Serial, brand.Register })
+            start.ArgumentList.Add(arg);
+        try
+        {
+            idle = Process.Start(start);
+            if (idle is null) return;
+            await idle.StandardInput.WriteLineAsync(brand.Payload).WaitAsync(TimeSpan.FromSeconds(2));
+            currentBrand = brand;
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or TimeoutException or System.ComponentModel.Win32Exception)
+        {
+            StopIdle();
+            nextCheck = DateTime.UtcNow.AddMinutes(1);
+        }
+    }
 
     internal static async Task<CloverResult> Execute(CloverCommand job)
     {

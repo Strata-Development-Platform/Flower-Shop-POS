@@ -24,6 +24,9 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS gateway_payment_attempts (
 )"""
 ACTIVE_INDEX = """CREATE UNIQUE INDEX IF NOT EXISTS gateway_checkout_active
 ON gateway_payment_attempts(checkout_key) WHERE status <> 'declined'"""
+STAFF_PENDING_INDEX = """CREATE INDEX IF NOT EXISTS gateway_staff_pending
+ON gateway_payment_attempts(actor,created_at,id) WHERE provider='cardpointe'
+AND status IN ('pending','sending','uncertain','review','approved')"""
 
 class StaffPaymentUnresolved(ValueError):
     def __init__(self, reference):
@@ -33,6 +36,7 @@ class StaffPaymentUnresolved(ValueError):
 def initialize(db):
     db.execute(SCHEMA)
     db.execute(ACTIVE_INDEX)
+    db.execute(STAFF_PENDING_INDEX)
 
 def now():
     return datetime.now(timezone.utc).isoformat()
@@ -153,13 +157,14 @@ def unresolved_staff(db, actor):
         ORDER BY g.created_at,g.id LIMIT 21""",(actor,)).fetchall()
     return [{"reference":row[0],"status":row[1]} for row in rows]
 
-def reserve_uat(db, *, checkout_key, merchant, amount_cents, actor, context_hash):
+def reserve_uat(db, *, checkout_key, merchant, amount_cents, actor, context_hash, on_reserve=None):
     """Reserve one sandbox submission per checkout, including declined attempts.
     Check existing checkout completion in the same write transaction.
     """
     if (not isinstance(checkout_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", checkout_key)
             or not isinstance(context_hash, str) or not re.fullmatch(r"[a-f0-9]{64}", context_hash)
-            or type(amount_cents) is not int or not 0 < amount_cents <= 999999999):
+            or type(amount_cents) is not int or not 0 < amount_cents <= 999999999
+            or on_reserve is not None and not callable(on_reserve)):
         raise ValueError("Invalid sandbox checkout.")
     with transaction(db):
         for table in ("checkout_requests","account_collection_requests"):
@@ -177,6 +182,8 @@ def reserve_uat(db, *, checkout_key, merchant, amount_cents, actor, context_hash
             return row
         key = uuid.uuid4().hex
         stamp = now()
+        if on_reserve is not None:
+            on_reserve(db, stamp)
         db.execute("""INSERT INTO gateway_payment_attempts
             (id,checkout_key,provider,merchant,environment,amount_cents,actor,context_hash,status,created_at,updated_at)
             VALUES(?,?,'cardpointe',?,'uat',?,?,?,'pending',?,?)""",

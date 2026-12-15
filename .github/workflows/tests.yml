@@ -43,6 +43,7 @@ jobs:
           node --test tests/test_cardpointe_sandbox.js
           node --check app/static/cardpointe-production.js
           node --test tests/test_cardpointe_production.js
+          node --test tests/test_card_checkout_defaults.js
           node --check app/static/retail-register.js
           node --check app/static/quick-ticket.js
           node --test tests/test_quick_ticket.js
@@ -125,6 +126,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install storefront rendering dependency
+        run: python -m pip install 'Jinja2>=3.1.6,<4'
       - name: Install browser test dependency
         run: npm install --no-save --no-package-lock playwright puppeteer-core@24
       - name: Run Stripe browser test
@@ -136,6 +142,8 @@ jobs:
           node --test tests/test_cardpointe_browser.js
           xvfb-run -a node --test tests/test_order_notifications_browser.js
           node --test tests/test_unified_product_browser.js
+          node --test tests/test_storefront_checkout_browser.js
+          node --test tests/test_web_order_review_browser.js
   publish-release:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     needs: [test, windows-connector, stripe-browser]

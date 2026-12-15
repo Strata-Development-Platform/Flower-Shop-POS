@@ -1,19 +1,24 @@
 /* FSN evidence supplements the saved ticket; refreshing never edits the sale. */
-function fsnReferenceProducts(items, eid, currency) {
+function fsnReferenceProducts(items, eid, currency, context = {}) {
   const priceLabels = {'1': 'Standard (Price 1)', '2': 'Premium (Price 2)', '3': 'Deluxe (Price 3)'};
   return items.map((item, index) => {
     const product = item.product;
     if (!product) return '';
-    const photo = eid && product.image_url ? `/api/order/${eid}/fsn-reference/image/${index + 1}` : '';
+    const accepted = Number.isSafeInteger(eid) && eid > 0;
+    const pending = context.order_id && ['production', 'development'].includes(context.environment);
+    const photo = product.image_url ? (accepted ? `/api/order/${eid}/fsn-reference/image/${index + 1}` :
+      pending ? `/api/fsn/orders/${encodeURIComponent(context.order_id)}/reference-image/${index}?environment=${context.environment}` : '') : '';
     const prices = Object.entries(product.prices || {});
     return `<article class="fsn-product-reference">
       <div>${photo ? `<a href="${photo}" target="_blank" rel="noopener noreferrer" aria-label="Enlarge ${esc(product.name || item.name || 'arrangement')} photo">
         <img data-fsn-reference-image src="${photo}" loading="lazy" alt="${esc(product.name || item.name || 'FSN arrangement')}"></a>
         <p data-fsn-photo-error class="sub" hidden>Arrangement photo unavailable. The saved recipe remains below.</p>` :
         `<p class="sub">${product.image_url ? 'Photo available in the accepted POS order.' : 'No supported arrangement photo supplied.'}</p>`}</div>
-      <div><h4>${esc(product.name || item.name || 'Arrangement reference')}</h4><p class="sub">FSN product ${esc(product.id)}</p>
-        ${product.description ? `<p class="fsn-reference-text">${esc(product.description)}</p>` : ''}
-        <h5>Floral recipe</h5><div class="fsn-reference-text fsn-recipe">${esc(product.recipe || 'FSN has not supplied a floral recipe for this product.')}</div>
+      <div><h4>${esc(item.name || product.name || 'Arrangement reference')}</h4><p class="sub">FSN product ${esc(product.id)}</p>
+        ${item.is_addon === true ? '<span class="pill">Add-on</span>' : ''}
+        ${item.variant ? `<p class="fsn-reference-text"><strong>Selected option:</strong> ${esc(item.variant)}</p>` : ''}
+        ${Number.isSafeInteger(item.price_cents) ? `<p><strong>Line price:</strong> ${esc(wireMoney(item.price_cents, currency))}</p>` : ''}
+        <h5>Floral recipe</h5><div class="fsn-reference-text fsn-recipe">${esc(item.recipe || product.recipe || 'FSN has not supplied a floral recipe for this product.')}</div>
         ${prices.length ? `<details><summary>Website price references</summary><ul>${prices.map(([tier, value]) =>
           `<li>${esc(priceLabels[tier] || 'Price ' + tier)}: ${esc(currency ? wireMoney(Math.round(Number(value) * 100), currency) : value + ' (currency unspecified)')}</li>`).join('')}</ul>
           <p class="sub">Website reference prices do not change the ticket. FSN supplies one recipe; quantities are not automatically scaled by price.</p></details>` : ''}
@@ -55,7 +60,12 @@ function fsnReferencePanel(order) {
 
 function bindFsnReferenceImages(root) {
   for (const image of root.querySelectorAll('[data-fsn-reference-image]')) {
-    image.onerror = () => { image.parentElement.hidden = true; image.parentElement.nextElementSibling.hidden = false; };
+    image.onerror = () => {
+      image.parentElement.hidden = true;
+      const fallback = image.parentElement.nextElementSibling;
+      if (fallback) fallback.hidden = false;
+    };
+    if (image.complete && image.naturalWidth === 0) image.onerror();
   }
 }
 

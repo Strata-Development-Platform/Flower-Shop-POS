@@ -381,20 +381,24 @@ def site_index(path, data, preview):
     return body
 
 
-def shop_action(shop, item, preview, products=()):
-    if item.get("availability") == "sold-out":
-        return ""
-    contact = external(item.get("order_url") or shop["order_url"], "Order online", css="button") or phone(shop["phone"], css="button") or email(shop["email"])
-    if preview or item["order_url"] or (item["price_cents"] is None and not item["sizes"]):
-        return contact
+def purchase_options(item):
+    """Keep the catalog's size indexes and offer a distinct base price only once."""
     sizes = [(i, option["name"], int(option["price"].replace(".", ""))) for i, option in enumerate(item["sizes"])]
     if item["price_cents"] is not None and not any(
         cents == item["price_cents"]
         for _, label, cents in sizes
     ):
         sizes.insert(0, (-1, "", item["price_cents"]))
-    options = "".join(f'<option value="{idx}" data-variant="{esc(label)}" data-cents="{cents}">'
-                      f'{esc(label or "Standard")} · {esc(price(cents))}</option>' for idx, label, cents in sizes)
+    return "".join(f'<option value="{idx}" data-variant="{esc(label)}" data-cents="{cents}">'
+                   f'{esc(label or "Standard")} · {esc(price(cents))}</option>' for idx, label, cents in sizes)
+
+
+def shop_action(shop, item, preview, products=()):
+    if item.get("availability") == "sold-out":
+        return ""
+    contact = external(item.get("order_url") or shop["order_url"], "Order online", css="button") or phone(shop["phone"], css="button") or email(shop["email"])
+    if preview or item["order_url"] or (item["price_cents"] is None and not item["sizes"]):
+        return contact
     candidates = {row["slug"]: row for row in products}
     addons = [candidates[slug] for slug in item.get("addon_products", []) if slug in candidates
               and candidates[slug]["availability"] != "sold-out" and candidates[slug]["price_cents"] is not None]
@@ -403,7 +407,7 @@ def shop_action(shop, item, preview, products=()):
         f'data-name="{esc(row["title"])}" data-cents="{row["price_cents"]}"> '
         f'{esc(row["title"])} · {esc(price(row["price_cents"]))}</label>' for row in addons) + "</fieldset>") if addons else ""
     return (f'<form data-storefront-add data-product="{esc(item["slug"])}" data-name="{esc(item["title"])}">'
-            f'<label>Size <select name="size">{options}</select></label>'
+            f'<label>Size <select name="size">{purchase_options(item)}</select></label>'
             + extras +
             '<label>Quantity <input name="quantity" type="number" min="1" max="25" value="1" required></label>'
             '<button class="button" type="submit">Add to cart</button>'
@@ -458,6 +462,13 @@ def checkout_address(prefix, label, purpose):
              ("state", "State", "address-level1", 60),
              ("postal", "ZIP code", "postal-code", 20),
              ("country", "Country (optional)", "country-name", 60))
+    if purpose == "billing":
+        parts = (("street", "Street address", "address-line1", 30),
+                 ("unit", "Unit # (optional)", "address-line2", 30),
+                 ("city", "City", "address-level2", 30),
+                 ("state", "State", "address-level1", 20),
+                 ("postal", "ZIP code", "postal-code", 10),
+                 ("country", "Country code (optional; US if blank)", "country", 2))
     fields = []
     for key, caption, token, limit in parts:
         required = " required" if purpose == "billing" and key not in ("unit", "country") else ""
@@ -496,14 +507,53 @@ def checkout_payment(shop, path):
     return template.format(logo=logo, name=esc(shop["name"]), logos=logos)
 
 
+def checkout_addon_candidates(data):
+    """Offer only checked products that can be purchased on this storefront."""
+    return [row for row in data["products"]
+            if row.get("checkout_addon") is True and row.get("listed", True) is True
+            and row["availability"] != "sold-out" and not row["order_url"]
+            and (row["price_cents"] is not None or row["sizes"])]
+
+
+def checkout_addons(data, path):
+    """Offer the published products selected by the checkout add-on checkboxes."""
+    cards = []
+    for row in checkout_addon_candidates(data):
+        title_id = "checkout-addon-" + row["slug"]
+        photo = image(path, row)
+        cards.append(
+            f'<article class="checkout-addon-card"><div class="checkout-addon-photo">{photo}'
+            f'<span class="checkout-addon-photo-placeholder" aria-hidden="true"{" hidden" if photo else ""}>No photo</span>'
+            '</div><div class="checkout-addon-body">'
+            f'<h3 id="{esc(title_id)}">{link(path, url_for("products", row), row["title"])}</h3>'
+            f'<form data-storefront-add data-checkout-addon data-product="{esc(row["slug"])}" '
+            f'data-name="{esc(row["title"])}" aria-labelledby="{esc(title_id)}">'
+            f'<label class="checkout-addon-size">Size <select name="size">{purchase_options(row)}</select></label>'
+            '<label class="checkout-addon-quantity">Quantity <input name="quantity" type="number" min="1" max="25" value="1" required></label>'
+            f'<button class="button" type="submit" aria-label="{esc("Add " + row["title"] + " to cart")}">Add to cart</button>'
+            '<p data-cart-message role="status" aria-live="polite"></p></form></div></article>')
+    if not cards:
+        return ""
+    return ('<section class="checkout-addons" data-checkout-addons aria-labelledby="checkout-addons-heading">'
+            '<h2 id="checkout-addons-heading">Add something extra</h2><p>Choose an extra for your order.</p>'
+            '<div class="checkout-addon-grid">' + "".join(cards) + '</div></section>')
+
+
 def checkout_view(data, path):
     number = data["shop"].get("phone") or next((row["phone"] for row in data["locations"] if row.get("phone")), "")
     contact = phone(number) or link(path, "/contact/", "Contact the shop")
-    return f"""<div class="checkout-grid">
-<section><h2>Your cart</h2><div data-cart-lines></div><p><strong data-cart-total></strong></p>
+    photos = {row["slug"]: {"photo": row["photo"], "photo_alt": row.get("photo_alt") or row["title"]}
+              for row in data["products"] if ASSET.fullmatch(row.get("photo", ""))}
+    return f"""<script type="application/json" data-checkout-product-images>{json_script(photos)}</script>
+<div class="checkout-grid">
+<section class="checkout-summary" aria-labelledby="checkout-summary-heading" tabindex="0">
+<h2 id="checkout-summary-heading">Your cart</h2>
+<div data-cart-lines role="region" aria-label="Items in your cart" tabindex="0"></div>
+<div class="checkout-summary-totals"><p><strong data-cart-total></strong></p>
 <div data-checkout-estimate hidden>
 <dl class="checkout-totals" aria-live="polite">
 <div><dt>Delivery fee</dt><dd data-estimate-delivery>—</dd></div>
+<div data-estimate-wire-fee hidden><dt>Wire-Out service fee</dt><dd data-estimate-wire>—</dd></div>
 <div data-estimate-card-fee hidden><dt>Card fee</dt><dd data-estimate-fee>—</dd></div>
 <div><dt>Estimated tax</dt><dd data-estimate-tax>—</dd></div>
 <div><dt>Estimated total</dt><dd data-estimate-total>—</dd></div>
@@ -511,8 +561,10 @@ def checkout_view(data, path):
 <button type="button" data-calculate-total>Calculate total</button>
 <p role="status" data-estimate-status></p>
 </div>
-<p>The shop must accept your order. If it declines your order, your payment will be reversed.</p>
+</div>
+<p class="checkout-summary-note">The shop must accept your order. If it declines your order, your payment will be reversed.</p>
 <noscript><p>Enable JavaScript or call the shop to place your order.</p></noscript></section>
+<div class="checkout-details">{checkout_addons(data, path)}
 <form data-storefront-checkout>
 <h2>Order details</h2>
 <fieldset><legend>Your contact details</legend>
@@ -537,7 +589,7 @@ def checkout_view(data, path):
 <button class="button" type="submit" disabled>Checkout</button>
 <p>Questions about your order? {contact}</p>
 <p role="status" data-checkout-status aria-live="polite"></p>
-</form></div>
+</form></div></div>
 {checkout_payment(data["shop"], path)}"""
 
 
@@ -583,7 +635,13 @@ def content(data, path, section, item, *, preview=False, bloom=False):
         return "My orders", "", (heading("My orders", "Use the email address you ordered with to see up to 100 recent order summaries.")
                                  + visitor_form(path, "code", preview))
     if section == "checkout":
-        return "Your cart", "", heading("Your cart") + checkout_view(data, path)
+        return "Your cart", "", ('<header class="section-heading"><h1 id="order-confirmation-heading" tabindex="-1">Your cart</h1></header>'
+            + '<div data-checkout-entry>' + checkout_view(data, path)
+            + '</div><section data-order-confirmation class="order-confirmation" hidden aria-labelledby="order-confirmation-heading">'
+            + '<p data-confirmation-message role="status"></p><div data-confirmation-details></div>'
+            + '<div class="confirmation-actions"><button type="button" class="button" data-print-receipt disabled>Print receipt</button>'
+            + '<button type="button" class="button" data-email-receipt disabled>Email receipt</button>'
+            + link(path, "/catalog/", "Continue shopping") + '</div><p role="status" data-receipt-status></p></section>')
     if section == "collections":
         memberships = category_memberships(data["collections"])
         rows = [row for row in data["products"] if category_key(item) in memberships(row)]

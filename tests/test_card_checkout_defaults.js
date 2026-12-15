@@ -43,7 +43,13 @@ test("only integrated Take Order shows the processor label",()=>{
   const types={credit_mode:"offline",rows:[{code:"credit_card",name:"Credit"}]};
   assert.match(options(types,true,"sandbox"),/CardPointe sandbox/);
   assert.match(options(types,true,"production"),/Credit \(CardPointe\)/);
-  assert.match(options(types),/Credit \(offline\)/);
+  assert.match(options(types),/Credit \(Offline \/ Terminal\)/);
+  const production=options({...types,order_card_allow_external:true},true,"production");
+  assert.match(production,/value="credit_card">Credit \(CardPointe\)/);
+  assert.match(production,/value="credit_card_offline">Credit \(Offline \/ Terminal\)/);
+  const sandbox=options({...types,order_card_allow_external:true},true,"sandbox");
+  assert.match(sandbox,/Credit \(CardPointe sandbox\)/);
+  assert.match(sandbox,/Credit \(Offline \/ Terminal\)/);
 });
 test("Check gateway distinguishes a recorded reversal from fresh confirmation",async()=>{
   const nodes=[],status={};

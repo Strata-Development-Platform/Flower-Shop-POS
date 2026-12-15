@@ -442,6 +442,134 @@ function bindProposalStatus(pid, p) {
   };
 }
 
+function proposalChargeRows(charges) {
+  return charges.map(charge => `<tr><td>${esc(charge.label)}</td><td class="num">${money(charge.amount_cents / 100)}</td></tr>`).join("");
+}
+
+function proposalPricingRequest(p, rows, tax, total) {
+  const {revision, subtotal_cents} = p.pricing_review;
+  function cents(raw, field) {
+    const value = raw.trim();
+    if (!/^\$?(?:(?:\d{1,6}|\d{1,3},\d{3})(?:\.\d{1,2})?|\.\d{1,2})$/.test(value))
+      throw new Error(`Enter ${field} in dollars and cents, up to $999,999.99.`);
+    const [dollars, fraction = ""] = value.replace(/[$,]/g, "").split(".");
+    return Number(dollars) * 100 + Number(fraction.padEnd(2, "0"));
+  }
+  const charges = rows.map(({label, amount}) => {
+    const amount_cents = cents(amount, "each charge");
+    if (!label.trim() || !amount_cents) throw new Error("Enter a name and a positive amount for each charge.");
+    return {label: label.trim(), amount_cents};
+  });
+  const tax_cents = cents(tax, "the tax"), total_cents = cents(total, "the original total");
+  if (tax_cents > subtotal_cents) throw new Error("Tax cannot exceed the item subtotal.");
+  const sum = charges.reduce((acc, charge) => acc + charge.amount_cents, subtotal_cents + tax_cents);
+  if (sum !== total_cents) throw new Error(`Items, charges and tax add up to ${money(sum / 100)}. Check the original proposal before continuing.`);
+  if (total_cents < Math.round(Number(p.total_paid_amount || 0) * 100))
+    throw new Error("The new total is below the payments already applied. Review the payment history first.");
+  return {revision, charges, tax_cents, total_cents};
+}
+
+function reviewProposalPricing(button, pid, p) {
+  const {item_count, subtotal_cents} = p.pricing_review;
+  const dialog = document.createElement("dialog");
+  dialog.className = "proposal-email-dialog proposal-pricing";
+  dialog.setAttribute("aria-labelledby", "p-pricing-title");
+  dialog.innerHTML = `<h2 id="p-pricing-title">Review pricing</h2>
+    <p>${esc(p.title)}</p>
+    <form id="p-pricing-form">
+      <p>Saved items (${esc(item_count)}) <strong>${money(subtotal_cents / 100)}</strong></p>
+      <p class="sub">Enter each non-taxable charge separately. Copy the exact tax and total from the original proposal.</p>
+      <div data-charges></div>
+      <button type="button" class="secondary" data-add>+ Add charge</button>
+      <div class="proposal-form-grid">
+        <label>Tax amount ($)<input name="tax" inputmode="decimal" required></label>
+        <label>Original total ($)<input name="total" inputmode="decimal" required></label>
+      </div>
+    </form>
+    <div data-review hidden>
+      <table class="totals" tabindex="-1" aria-label="Review proposed changes"></table>
+      <p>Saving updates this proposal and its documents. Payments and status stay the same.</p>
+    </div>
+    <p role="alert" class="err"></p>
+    <div class="proposal-actions">
+      <button type="submit" form="p-pricing-form" data-compare>Compare totals</button>
+      <button type="button" data-save hidden>Save reviewed pricing</button>
+      <button type="button" class="secondary" data-back hidden>Back</button>
+      <button type="button" class="secondary" data-cancel>Cancel</button>
+    </div>`;
+  const find = selector => dialog.querySelector(selector);
+  const form = find("form"), list = find("[data-charges]"), add = find("[data-add]");
+  const review = find("[data-review]"), table = find("table"), error = find('[role="alert"]');
+  const compare = find("[data-compare]"), save = find("[data-save]"), back = find("[data-back]"), cancel = find("[data-cancel]");
+  function addCharge(charge) {
+    const row = document.createElement("div");
+    row.className = "proposal-charge";
+    row.innerHTML = `<label class="proposal-field">Charge name<input name="label" maxlength="120" required></label>
+      <label class="proposal-field">Amount ($)<input name="amount" inputmode="decimal" required></label>
+      <button type="button" class="secondary">Remove</button>`;
+    row.querySelector("button").onclick = () => { row.remove(); add.disabled = false; add.focus(); };
+    list.append(row);
+    add.disabled = list.children.length >= 20;
+    if (charge) {
+      row.querySelector("[name=label]").value = charge.label;
+      row.querySelector("[name=amount]").value = (charge.amount_cents / 100).toFixed(2);
+    } else row.querySelector("[name=label]").focus();
+  }
+  for (const charge of p.contract?.reviewed_pricing?.charges || []) addCharge(charge);
+  add.onclick = () => addCharge();
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
+  dialog.onclose = () => dialog.remove();
+  let request;
+  form.onsubmit = event => {
+    event.preventDefault();
+    if (form.hidden) return;
+    error.textContent = "";
+    const rows = Array.from(list.children, row => ({
+      label: row.querySelector("[name=label]").value, amount: row.querySelector("[name=amount]").value
+    }));
+    try {
+      request = proposalPricingRequest(p, rows, form.elements.tax.value, form.elements.total.value);
+    } catch (err) { error.textContent = err.message; return; }
+    table.innerHTML = `<tr><td>Current total</td><td class="num">${money(p.grand_total) || "—"}</td></tr>
+      <tr><td>Saved items</td><td class="num">${money(subtotal_cents / 100)}</td></tr>
+      ${proposalChargeRows(request.charges)}
+      <tr><td>Tax</td><td class="num">${money(request.tax_cents / 100)}</td></tr>
+      <tr class="grand"><td>New total</td><td class="num">${money(request.total_cents / 100)}</td></tr>`;
+    form.hidden = compare.hidden = true;
+    review.hidden = save.hidden = back.hidden = false;
+    table.focus();
+  };
+  back.onclick = () => {
+    request = null;
+    error.textContent = "";
+    review.hidden = save.hidden = back.hidden = true;
+    form.hidden = compare.hidden = false;
+    form.elements.tax.focus();
+  };
+  save.onclick = async () => {
+    if (!request || save.disabled) return;
+    save.disabled = back.disabled = cancel.disabled = true;
+    error.textContent = "";
+    try {
+      const result = await jpost(`/api/proposal/${pid}/pricing`, request);
+      if (!result.ok) throw new Error("Sign in again to save pricing.");
+    } catch (err) {
+      error.textContent = err.message;
+      save.disabled = back.disabled = err.status === 409;
+      cancel.disabled = false;
+      return;
+    }
+    dialog.close();
+    if (!button.isConnected) return;
+    toast("Proposal pricing saved");
+    try { await openProposal(pid, $('[data-proposal-panel][aria-pressed="true"]')?.dataset.proposalPanel); }
+    catch { toast("Pricing saved. Refresh to see the updated totals.", false); }
+  };
+  button.closest(".event-totals").append(dialog);
+  dialog.showModal();
+}
+
 async function openProposal(pid, initialPanel = "design") {
   const tab = state.tab;
   const p = await jget("/api/proposal/" + pid);
@@ -452,6 +580,9 @@ async function openProposal(pid, initialPanel = "design") {
   const customer = contract.customer || {};
   const venue = contract.venue || {};
   const local = p.source === "clone";
+  const reviewed = contract.reviewed_pricing;
+  const showLabor = !reviewed && p.source !== "floranext";
+  const canReview = p.pricing_review && activeStaff?.admin && permissions("events");
   $("#view").innerHTML = `
     <div class="bar"><button id="p-back" class="secondary">‹ Proposals</button></div>
     <div class="event-hero">
@@ -477,8 +608,8 @@ async function openProposal(pid, initialPanel = "design") {
         <label>location <input id="pe-location" value="${esc(p.location_name || "")}" style="flex:1"></label></div>
       <div class="proposal-form-grid">${local ? "" : `<label>first name <input id="pe-fname" value="${esc(p.person_firstname || "")}"></label>
         <label>last name <input id="pe-lname" value="${esc(p.person_lastname || "")}"></label>
-        `}<label>tax % <input id="pe-taxpct" type="number" step="0.01" value="${esc(p.tax_percentage)}"></label></div>
-      <div class="proposal-form-grid"><label>labor <input id="pe-labor" type="number" step="0.01" value="${esc(p.labor)}"></label>
+        `}${reviewed ? "" : `<label>tax % <input id="pe-taxpct" type="number" step="0.01" value="${esc(p.tax_percentage)}"></label>`}</div>
+      <div class="proposal-form-grid">${showLabor ? `<label>labor <input id="pe-labor" type="number" step="0.01" value="${esc(p.labor)}"></label>` : ""}
         ${local ? "" : `<label>floral markup <input id="pe-fmarkup" type="number" step="0.01" value="${esc(p.floral_markup)}"></label>
         <label>supply markup <input id="pe-smarkup" type="number" step="0.01" value="${esc(p.supply_markup)}"></label>`}</div>
       <div class="proposal-form-grid">${[["address1","Venue address 1"],["address2","Venue address 2"],["city","Venue city"],["state","Venue state"],["zip","Venue ZIP"],["phone","Venue phone"]].map(([key,label]) => `<label>${label} <input id="pe-venue-${key}" value="${esc(venue[key] || "")}"></label>`).join("")}</div>
@@ -514,17 +645,19 @@ async function openProposal(pid, initialPanel = "design") {
     </div>
     <section class="event-totals"><h2>Proposal totals</h2><table class="totals">
       <tr><td>Subtotal</td><td class="num">${money(p.subtotal)}</td></tr>
-      <tr><td>Labor</td><td class="num">${money(p.labor)}</td></tr>
-      ${local ? "" : `<tr><td>Floral markup</td><td class="num">×${esc(p.floral_markup)}</td></tr>
-        <tr><td>Supply markup</td><td class="num">×${esc(p.supply_markup)}</td></tr>`}
-      <tr><td>Tax (${esc(p.tax_percentage)}%)</td><td class="num">${money(p.tax_amount)}</td></tr>
+      ${showLabor ? `<tr><td>Labor</td><td class="num">${money(p.labor)}</td></tr>` : ""}
+      ${reviewed ? proposalChargeRows(reviewed.charges) : local ? "" :
+        `<tr><td>Floral markup</td><td class="num">×${esc(p.floral_markup)}</td></tr>
+         <tr><td>Supply markup</td><td class="num">×${esc(p.supply_markup)}</td></tr>`}
+      <tr><td>Tax${reviewed ? "" : ` (${esc(p.tax_percentage)}%)`}</td><td class="num">${money(p.tax_amount)}</td></tr>
       <tr><td>Proposal total</td><td class="num">${money(p.grand_total)}</td></tr>
       ${contract.deposit ? `<tr><td>${contract.deposit.kind === "retainer" ? "Retainer" : "Deposit"} requested</td>
         <td class="num">${money(contract.deposit.amount_cents / 100)}</td></tr>` : ""}
       <tr><td>Payments applied</td><td class="num">${money(p.total_paid_amount) || "—"}</td></tr>
       <tr class="grand"><td>Balance due</td><td class="num">${p.grand_total == null || p.total_paid_amount == null ? "—" :
         money((Math.round(Number(p.grand_total) * 100) - Math.round(Number(p.total_paid_amount) * 100)) / 100)}</td></tr>
-      </table><div class="heading-actions"><button type="button" class="primary" id="p-view-payments">Record payment</button></div>
+      </table><div class="heading-actions"><button type="button" class="primary" id="p-view-payments">Record payment</button>
+        ${canReview ? '<button type="button" class="secondary" id="p-pricing">Review pricing</button>' : ""}</div>
     </section></div>
     <dialog class="proposal-email-dialog" id="p-email-dialog" aria-labelledby="p-email-title">
       <h2 id="p-email-title">Email proposal</h2>
@@ -538,6 +671,7 @@ async function openProposal(pid, initialPanel = "design") {
     </dialog>`;
   bindProposalEmail(pid);
   bindProposalStatus(pid, p);
+  if (canReview) $("#p-pricing").onclick = event => reviewProposalPricing(event.currentTarget, pid, p);
   const selectPanel = id => {
     $$("[data-proposal-panel]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.proposalPanel === id)));
     $$("[data-proposal-content]").forEach(panel => { panel.hidden = panel.dataset.proposalContent !== id; });
@@ -567,7 +701,7 @@ async function openProposal(pid, initialPanel = "design") {
                   payment_status: $("#pe-paystatus").value === "1" ? 1 : 0,
                   event_date: $("#pe-eventdate").value, location_name: $("#pe-location").value,
                   person_firstname: $("#pe-fname")?.value, person_lastname: $("#pe-lname")?.value,
-                  tax_percentage: $("#pe-taxpct").value, labor: $("#pe-labor").value,
+                  tax_percentage: $("#pe-taxpct")?.value, labor: $("#pe-labor")?.value,
                   floral_markup: $("#pe-fmarkup")?.value, supply_markup: $("#pe-smarkup")?.value,
                   notes: $("#pe-notes").value, instructions: $("#pe-instructions").value,
                   venue: Object.fromEntries(["address1", "address2", "city", "state", "zip", "phone", "notes"].map(key => [key, $(`#pe-venue-${key}`).value])),
@@ -578,7 +712,7 @@ async function openProposal(pid, initialPanel = "design") {
       openProposal(pid);
     } catch (err) { toast(err.message, false); }
   };
-  const [proposalPaymentRows] = await Promise.all([renderProposalPayments(pid, p.grand_total, p.total_paid_amount, contract.deposit), renderProposalSections(pid, local, p.type)]);
+  const [proposalPaymentRows] = await Promise.all([renderProposalPayments(pid, p.grand_total, p.total_paid_amount, contract.deposit), renderProposalSections(pid, local, p.type, reviewed)]);
   const paymentButton = $("#p-pay-add");
   if (!paymentButton) return;
   bindCheckNumber($("#pp-method"), $("#pp-check-number"));
@@ -731,7 +865,7 @@ async function renderProposalPayments(pid, grand, recordedTotal, deposit) {
     <div class="sub">Payments applied ${money(paid / 100)} · Balance ${grand == null ? "Unknown" : money((Math.round(Number(grand) * 100) - paid) / 100)}</div>`;
   return d.rows || [];
 }
-async function renderProposalSections(pid, local, proposalType) {
+async function renderProposalSections(pid, local, proposalType, reviewed) {
   const d = await jget(`/api/proposal/${pid}/sections`).catch(() => ({sections: [], items: []}));
   const sections = d.sections || [];
   const items = d.items || [];
@@ -769,10 +903,11 @@ async function renderProposalSections(pid, local, proposalType) {
   }
   if (!$("#p-sections")) return;
   $("#p-sections").innerHTML = `<h3>Sections and items</h3>
-    ${local ? '<p class="sub">Use the quoted unit price for each item.</p>' : '<p class="sub">The imported proposal total is shown separately from the item list.</p>'}
+    ${reviewed ? '<p class="sub">Changing the item subtotal recalculates tax at the saved rate. Separate charges stay the same.</p>' :
+      local ? '<p class="sub">Use the quoted unit price for each item.</p>' : '<p class="sub">The imported proposal total is shown separately from the item list.</p>'}
     <div class="proposal-section-entry"><label>Section name <input id="p-section-name" maxlength="80"></label><button id="p-section-add">Add section</button></div>` + html;
   $("#p-section-add").onclick = async () => {
-    try { await jpost(`/api/proposal/${pid}/sections`, {name: $("#p-section-name").value}); await renderProposalSections(pid, local, proposalType); }
+    try { await jpost(`/api/proposal/${pid}/sections`, {name: $("#p-section-name").value}); await renderProposalSections(pid, local, proposalType, reviewed); }
     catch (err) { toast(err.message, false); }
   };
   $("#p-sections").querySelectorAll(".pi-edit").forEach(button => button.onclick = () => {
@@ -1608,7 +1743,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   $("#page-name").textContent = o.increment_id ? `Order ${o.increment_id}` : "Order";
   if (o.error) { $("#view").innerHTML = `<p class="err">${esc(o.error)}</p>`; return; }
   const items = (o.items || []).map(i => `<tr class="${i.voided ? "voided" : ""}">
-      <td>${esc(i.name)}${i.voided ? " <s>(voided)</s>" : ""}${i.variant ? ` <span class="sub">${esc(i.variant)}</span>` : ""}</td>
+      <td>${esc(i.name)}${i.voided ? " <s>(voided)</s>" : ""}${i.variant ? ` <span class="sub">${esc(i.variant)}</span>` : ""}${i.recipe ? `<div class="fsn-reference-text"><strong>Recipe</strong><br>${esc(i.recipe)}</div>` : ""}</td>
       <td>${esc(i.category || "")}</td><td class="num">${i.qty ?? ""}</td>
       <td class="num">${money(i.price)}</td><td class="num">${money(i.discount)}</td>
       <td class="num">${money(i.row_total)}</td>
@@ -2109,9 +2244,14 @@ function editOrderText(button, eid, field, value, refresh) {
 
 function paymentOptions(types, includeHouse = false, orderMode = "") {
   return types.rows.filter(row => includeHouse || row.code !== "house_account").map(({code, name}) => {
+    if (code === "credit_card" && orderMode && types.order_card_allow_external) {
+      const label = orderMode === "sandbox" ? "Credit (CardPointe sandbox)" : "Credit (CardPointe)";
+      return `<option value="credit_card">${esc(label)}</option><option value="credit_card_offline">Credit (Offline / Terminal)</option>`;
+    }
     const label = code === "credit_card" && orderMode
-      ? (orderMode === "sandbox" ? "Credit (CardPointe sandbox)" : "Credit (CardPointe)")
-      : code === "credit_card" && types.credit_mode === "offline" ? "Credit (offline)"
+      ? 'Credit (' + (orderMode === "sandbox" ? 'CardPointe sandbox' : 'CardPointe')
+        + ')'
+      : code === "credit_card" && types.credit_mode === "offline" ? "Credit (Offline / Terminal)"
       : code === "house_account" ? "House Account (Net 30)" : name;
     return `<option value="${esc(code)}">${esc(label)}</option>`;
   }).join("");
@@ -2133,13 +2273,37 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
   try {
     const data = await jget(`/api/order/${eid}/payment-type`);
     if (!dialog.isConnected) return;
+    if (data.card_pending) {
+      const prior = data.card_pending;
+      const status = dialog.querySelector('[role="status"]');
+      status.textContent = "Original card payment needs review. Reference: " + prior.reference;
+      if (prior.blocked || !prior.can_resume || !data.card_processor) return;
+      const resume = document.createElement("button");
+      resume.type = "button";
+      resume.textContent = prior.status === "pending" ? "Resume original card entry" : "Check original card payment";
+      dialog.append(resume);
+      resume.onclick = async () => {
+        if (saving) return;
+        saving = true; resume.disabled = true;
+        try {
+          const body = {request_key:prior.reference,digest:prior.digest,reason:prior.reason};
+          const result = prior.status === "pending"
+            ? await existingTicketCardEntry(eid,data.card_processor,prior.amount_cents,body)
+            : await jpost(`/api/order/${eid}/payment-type/card`,{...body,token:null,expiry:null});
+          if (!result) return;
+          dialog.close(); toast("Original card payment verified and recorded."); await onSaved();
+        } catch (error) { status.textContent = error.message; }
+        finally { saving = false; resume.disabled = false; }
+      };
+      return;
+    }
     if (data.blocked) {
       dialog.querySelector('[role="status"]').textContent = data.blocked;
       return;
     }
     dialog.innerHTML = `<h2 id="payment-type-title">Correct payment type</h2>
       <form><label>Payment type <select name="method" required><option value="">Select payment type</option>
-        ${paymentOptions(data.types, true)}</select></label>
+        ${paymentOptions({...data.types,order_card_allow_external:true}, true, data.card_processor ? (data.card_processor.mode==="uat"?"sandbox":"production") : "")}</select></label>
         ${checkNumberField("ticket-check-number")}
         <p class="sub">Recorded amounts, tax, fees and payment dates are preserved.</p>
         ${data.has_payment ? "" : '<p class="notice">No payment has been recorded. Selecting a type does not mark this ticket paid.</p>'}
@@ -2153,7 +2317,7 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
         <p role="status" class="err"></p><div class="bar"><button type="submit">Save payment type</button>
           <button type="button" data-close class="secondary">Cancel</button></div></form>`;
     const form = dialog.querySelector("form"), picker = form.elements.method;
-    picker.value = data.types.rows.some(row => row.code === data.method) ? data.method : "";
+    picker.value = data.card_processor && data.method === "credit_card" ? "credit_card_offline" : data.types.rows.some(row => row.code === data.method) ? data.method : "";
     form.elements.check_number.value = data.check_number || "";
     bindCheckNumber(picker, form.elements.check_number);
     const cashInput = form.elements.cash_received;
@@ -2170,6 +2334,15 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       dialog.querySelector("[data-house-help]").hidden = !house;
       for (const element of dialog.querySelectorAll("[data-payment-received],[data-payment-help]")) element.hidden = house;
       if (house && form.elements.mark_paid) form.elements.mark_paid.checked = false;
+      if (data.card_processor) {
+        const integrated = picker.value === "credit_card";
+        if (integrated && form.elements.mark_paid) form.elements.mark_paid.checked = true;
+        const help = dialog.querySelector("[data-payment-help]");
+        if (help) help.textContent = integrated ? "Charge the verified remaining balance securely with CardPointe. No previous payment is charged again." :
+          "Confirm payment has already been received. This does not charge a card.";
+        const submit = form.querySelector('button[type="submit"]');
+        if (submit) submit.textContent = integrated ? "Charge with CardPointe" : "Save payment type";
+      }
     };
     picker.onchange();
     dialog.querySelector("[data-close]").onclick = () => dialog.close();
@@ -2188,10 +2361,24 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       status.textContent = "Saving payment type…";
       try {
         const cashData = form.elements.mark_paid?.checked ? cashPaymentData(picker.value, cashInput, data.due_cents / 100) : {};
-        const result = await jpost(`/api/order/${eid}/payment-type`, {...cashData, method: picker.value,
-          check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
-          reason: form.elements.reason.value, digest: data.digest, mark_paid: Boolean(form.elements.mark_paid?.checked),
-          ...(wireHouseConfirmation ? {wire_house_confirmation:wireHouseConfirmation} : {})});
+        const integrated = Boolean(data.card_processor && picker.value === "credit_card");
+        const method = picker.value === "credit_card_offline" ? "credit_card" : picker.value;
+        const markPaid = Boolean(form.elements.mark_paid?.checked);
+        let result;
+        if (integrated) {
+          if (!markPaid) throw new Error("Select payment received to charge the reviewed balance.");
+          result = await existingTicketCardEntry(eid,data.card_processor,data.due_cents,
+            {request_key:uniquePaymentKey(),digest:data.digest,reason:form.elements.reason.value.trim()});
+          if (!result) return;
+        } else {
+          const external = method === "credit_card" && markPaid;
+          if (external && !confirm("Confirm this exact remaining balance was already paid on your external terminal. No new charge will be made.")) return;
+          result = await jpost(`/api/order/${eid}/payment-type`, {...cashData, method,
+            check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
+            reason: form.elements.reason.value, digest: data.digest, mark_paid: markPaid,
+            ...(external ? {external_card_confirmed:true} : {}),
+            ...(wireHouseConfirmation ? {wire_house_confirmation:wireHouseConfirmation} : {})});
+        }
         dialog.close();
         toast(result.wire_out_queued ? `Charged to ${result.buyer_name}’s House Account · Wire-Out queued to send` : result.marked_paid ? "Payment recorded · ticket paid" + cashChangeText(result) : result.house_charged ?
           `Charged to ${result.buyer_name}’s House Account statement` : "Payment type corrected");
@@ -2208,6 +2395,49 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
   } catch (error) {
     if (dialog.isConnected) dialog.querySelector('[role="status"]').textContent = error.message;
   }
+}
+
+async function existingTicketCardEntry(eid, processor, cents, review) {
+  if (!window.POSCardPointeTokenizer || !Number.isSafeInteger(cents) || cents <= 0)
+    throw new Error("Secure card entry is unavailable. Reload the ticket.");
+  return new Promise((resolve,reject) => {
+    const modal = document.createElement("dialog");
+    modal.innerHTML = '<h2>CardPointe card payment</h2><p data-amount></p><p data-reference></p><div data-card-frame></div><p role="status"></p><div class="bar"><button type="button" data-charge disabled>Charge card</button><button type="button" data-close>Cancel</button></div>';
+    const charge = modal.querySelector("[data-charge]"), close = modal.querySelector("[data-close]");
+    const status = modal.querySelector('[role="status"]');
+    modal.querySelector("[data-amount]").textContent = (processor.mode === "uat" ? "SANDBOX TEST ONLY · " : "") + "Amount to charge: " + money(cents/100);
+    modal.querySelector("[data-reference]").textContent = "Payment reference: " + review.request_key;
+    let token, destroy, busy = false, finished = false;
+    function finish(error, value) {
+      if (finished) return;
+      finished = true;
+      destroy?.();
+      if (token) { token.token=""; token.expiry=""; token=null; }
+      modal.close(); modal.remove();
+      if (error) reject(error); else resolve(value);
+    }
+    close.onclick = () => { if (!busy) finish(null,null); };
+    modal.addEventListener("cancel", event => { event.preventDefault(); if (!busy) finish(null,null); });
+    charge.onclick = async () => {
+      if (!token || busy || finished) return;
+      busy=true; charge.disabled=close.disabled=true;
+      const card=token; token=null;
+      destroy?.(); destroy=null;
+      status.textContent="Processing. Do not submit again.";
+      try {
+        const result = await jpost(`/api/order/${eid}/payment-type/card`,{...review,token:card.token,expiry:card.expiry});
+        finish(null,result);
+      } catch (error) {
+        finish(new Error(error.message + " Reload this ticket before retrying."));
+      } finally { card.token=""; card.expiry=""; busy=false; }
+    };
+    try {
+      document.body.append(modal);modal.showModal();
+      destroy=window.POSCardPointeTokenizer.mount(modal.querySelector("[data-card-frame]"),processor.site,
+        value=>{if(!finished&&!busy){token=value;charge.disabled=false;status.textContent="Card ready. Confirm the displayed amount.";}},
+        ()=>{status.textContent="Card entry could not be verified.";},{requireCvv:true});
+    } catch (error) { finish(error); }
+  });
 }
 
 /* ---------- new order ---------- */
@@ -2376,6 +2606,10 @@ async function renderNewOrder() {
       <div class="intake-fields">
         <label id="intake-delivery-charge"><span id="delivery-charge-label">Delivery charge</span>
           <input id="f-delivery" type="number" min="0" step="0.01"></label>
+        <div class="intake-wide"><label for="f-order-discount">Discount</label>
+          <div class="bar"><input id="f-order-discount" type="number" min="0" step="0.01" placeholder="0.00" aria-label="Order discount">
+          <select id="f-order-discount-mode" aria-label="Discount type"><option value="amount">Dollar ($)</option><option value="percent">Percentage (%)</option></select></div>
+          <small class="sub">Applied to merchandise after item discounts, before tax.</small></div>
         <label id="intake-wire-charge" hidden>Wire service fee
           <input id="f-wireoutfee" type="number" min="0" step="0.01"></label>
       </div>
@@ -2555,7 +2789,11 @@ async function renderNewOrder() {
     fillIntakeAddress("f-address", fields);
     $("#f-address-postal").dispatchEvent(new Event("input", {bubbles: true}));
   };
-  ["#f-delivery", "#f-wireoutfee", "#f-tip", "#p-amount"].forEach(id => $(id).addEventListener("input", taxPreview));
+  ["#f-delivery", "#f-wireoutfee", "#f-tip", "#p-amount", "#f-order-discount"].forEach(id => $(id).addEventListener("input", taxPreview));
+  $("#f-order-discount-mode").addEventListener("change", () => {
+    $("#f-order-discount").max = $("#f-order-discount-mode").value === "percent" ? "100" : "";
+    taxPreview();
+  });
   bindCheckNumber($("#p-method"), $("#p-check-number"));
   bindCashTender($("#p-method"), $("#p-cash"), () => orderQuote?.payment_total);
   $("#f-add-phone").onchange = event => {
@@ -2571,12 +2809,16 @@ async function renderNewOrder() {
     $("#use-full-balance").hidden = charge;
     $("#house-charge-help").hidden = !charge;
     const integrated = $("#p-method").value === "credit_card" && types.order_card_mode;
-    $("#credit-offline-help").hidden = !!integrated || types.credit_mode !== "offline" || $("#p-method").value !== "credit_card";
+    const offline = $("#p-method").value === "credit_card_offline";
+    $("#credit-offline-help").textContent = integrated
+      ? "Enter the card securely through CardPointe at checkout."
+      : "Run the card on your terminal, then record the approved amount here.";
+    $("#credit-offline-help").hidden = !offline && $("#p-method").value !== "credit_card";
     $("#p-amount").placeholder = integrated ? "Full balance" : "0.00";
     $("#save-order").textContent = charge ? "Charge to house account" : "Complete order";
     const printReceipt = $("#save-print-receipt");
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
-    $("#p-amount-label").textContent = $("#p-method").value === "credit_card"
+    $("#p-amount-label").textContent = ($("#p-method").value === "credit_card" || offline)
       ? (integrated ? "Credit payment before fee (blank pays full balance)" : "Credit payment before fee") : "Payment amount (optional)";
     taxPreview();
   });
@@ -2686,7 +2928,7 @@ async function renderNewOrder() {
     }
   };
   if (activeStaff.admin && window.POSCardPointeSandbox) {
-    jget("/api/settings/cardpointe/sandbox").then(config => {
+    jget("/api/settings/cardpointe/sandbox?scope=order").then(config => {
       if (!config.submit_enabled || config.ledger_enabled || state.tab !== "new" || !$("#save-order")) return;
       const test = document.createElement("button");
       test.type = "button"; test.className = "secondary"; test.textContent = "Test card payment (UAT)";
@@ -2866,10 +3108,10 @@ function showSelectedCustomer() {
   loadPreviousCardMessages(cust);
   loadPreviousRecipients(cust);
   loadCommonItems(cust);
-  if (chargingHouseAccount()) taxPreview();
+  taxPreview();
   if (!cust) return;
   senderMatchController()?.reset();
-  selected.append(document.createTextNode(`Selected buyer ${cust.name} `));
+  selected.append(document.createTextNode(`Selected buyer ${cust.name}${cust.tax_exempt ? " · Tax exempt" : ""} `));
   const clear = document.createElement("button");
   clear.type = "button";
   clear.className = "mini";
@@ -3364,16 +3606,19 @@ function houseChargeNeedsBuyer() {
 function orderPriceInputs() {
   const charge = chargingHouseAccount();
   const amount = $("#p-amount").value;
+  const method = $("#p-method").value === "credit_card_offline" ? "credit_card" : $("#p-method").value;
   return {
     items: formItems,
+    ...(cust?.customer_id ? {customer_id:cust.customer_id} : {}),
+    ...($("#f-order-discount")?.value ? {sale_discount:{mode:$("#f-order-discount-mode").value,value:$("#f-order-discount").value}} : {}),
     channel_suffix: $("#f-suffix").value,
     delivery_charge: $("#f-delivery").value,
     delivery_fee_override: deliveryFeeOverride && isLocalDelivery(),
     wire_out_fee: $("#f-fulfillment").value === "Wire Out" ? $("#f-wireoutfee").value : "0",
     tips: $("#f-tip").value,
-    payment_method: $("#p-method").value,
-    check_number: $("#p-method").value === "check" ? $("#p-check-number").value.trim() : null,
-    payment: !charge && amount ? {method: $("#p-method").value, amount} : null,
+    payment_method: method,
+    check_number: method === "check" ? $("#p-check-number").value.trim() : null,
+    payment: !charge && amount ? {method, amount} : null,
     ...(charge ? {charge_to_house_account: true} : {}),
   };
 }
@@ -3468,7 +3713,7 @@ function taxPreview() {
     if (!el.isConnected || revision !== quoteRevision) return;
     const inputs = orderPriceInputs();
     try {
-      const cardMode = $("#p-method").dataset.cardMode;
+      const cardMode = $("#p-method").value === "credit_card_offline" ? "" : $("#p-method").dataset.cardMode;
       const q = await quoteOrderPayment(inputs, cardMode, jpost);
       if (!el.isConnected || revision !== quoteRevision) return;
       if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
@@ -3479,9 +3724,10 @@ function taxPreview() {
         ["Delivery", Number(inputs.delivery_charge)], ["Wire service fee", Number(inputs.wire_out_fee)],
         ["Tip", Number(inputs.tips)], ["Tax", q.tax], ["Credit-card fee", q.credit_card_fee]];
       $("#counter-amounts").innerHTML = breakdown.filter(([label, amount]) => label === "Subtotal" || label === "Tax" || amount)
-        .map(([label, amount]) => `<div><dt>${label === "Tax" ? `Tax (${esc(q.tax_rate)}%)` : label}</dt><dd>${money(amount)}</dd></div>`).join("");
+        .map(([label, amount]) => `<div><dt>${label === "Tax" ? (q.tax_exempt ? "Tax (exempt)" : `Tax (${esc(q.tax_rate)}%)`) : label}</dt><dd>${money(amount)}</dd></div>`).join("");
       const parts = [];
       if (q.store_credit_cents) parts.push(`Overpayment ${money(q.store_credit_cents / 100)} — confirmation required to keep as store credit`);
+      if (q.tax_exempt) parts.push("Tax-exempt customer account");
       if (q.delivery_tax) parts.push(`Delivery tax ${money(q.delivery_tax)} included`);
       if (q.credit_card_fee) parts.push(`Credit-card fee (${q.credit_card_fee_rate}%) ${money(q.credit_card_fee)}`);
       if (inputs.charge_to_house_account) {
@@ -3599,7 +3845,8 @@ async function saveOrder(printReceipt, sandbox = false) {
     if(!confirmation)return;
     body.wire_house_confirmation=confirmation;
   }
-  const confirmedFingerprint=JSON.stringify(body);
+  const offlineCard = $("#p-method").value === "credit_card_offline";
+  const confirmedFingerprint=JSON.stringify({...body, offlineCard});
   if (pendingCheckout?.fingerprint !== confirmedFingerprint) pendingCheckout = {fingerprint:confirmedFingerprint, key: uniquePaymentKey()};
   body.request_key = pendingCheckout.key;
   savingOrder = true;
@@ -3609,9 +3856,18 @@ async function saveOrder(printReceipt, sandbox = false) {
   $("#use-full-balance").disabled = true;
   try {
     const expectedMode = $("#p-method").dataset.cardMode;
-    if (!sandbox && body.payment?.method === "credit_card") {
+    if (offlineCard && !sandbox) {
+      if (!pendingCheckout.externalConfirmed && !confirm(body.payment
+          ? "Confirm that the reviewed credit payment was already completed on your external terminal. This does not charge the card."
+          : "Save this ticket as offline credit without recording a payment?")) {
+        status.textContent = "Offline credit recording cancelled.";
+        return;
+      }
+      pendingCheckout.externalConfirmed = true;
+    }
+    if (!sandbox && !pendingCheckout.externalConfirmed && body.payment?.method === "credit_card") {
       const config = window.POSCardPointeSandbox
-        ? await jget("/api/settings/cardpointe/sandbox").catch(() => null) : null;
+        ? await jget("/api/settings/cardpointe/sandbox?scope=order").catch(() => null) : null;
       if (expectedMode === "sandbox" && !config?.ledger_enabled)
         throw new Error("Sandbox checkout unavailable. Reload before paying.");
       if (config?.ledger_enabled) sandbox = true;
@@ -3623,23 +3879,32 @@ async function saveOrder(printReceipt, sandbox = false) {
       status.textContent = 'Stripe test opened. No order saved.';
       return;
     }
+    let externalSandboxPayment = false;
     if (sandbox) {
-      const result = await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost});
-      if (result?.order_saved && result.order?.ok) {
+      const result = await POSCardPointeSandbox.checkout(body, {get:jget,post:jpost}, {processorOnly:true});
+      if (result?.external) externalSandboxPayment = true;
+      else if (result?.order_saved && result.order?.ok) {
         toast(`Sandbox test order ${result.order.increment_id} saved`);
         formItems.length = 0; cust = null; pendingCheckout = null;
         await show("orders");
         if (state.tab === "orders") await openOrder(result.order.entity_id);
       } else status.textContent = "Sandbox session closed. No order saved.";
-      return;
+      if (!externalSandboxPayment) return;
     }
     let r;
-    if(body.payment?.method==="credit_card" && window.POSCardPointeProduction){
+    if (externalSandboxPayment || pendingCheckout.externalConfirmed) {
+      pendingCheckout.externalConfirmed = true;
+      r = await jpost('/api/orders', {...body,external_card_confirmed:true});
+    }
+    else if(body.payment?.method==="credit_card" && window.POSCardPointeProduction){
       const payment=await POSCardPointeProduction.checkout(body,{get:jget,post:jpost},{
-        preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit"});
+        preflight:"/api/orders/cardpointe/production/preflight",submit:"/api/orders/cardpointe/production/submit",processorOnly:Boolean(expectedMode)});
       if(payment.cancelled){status.textContent="Card payment cancelled. No charge submitted.";return;}
       if (expectedMode === "production" && payment.offline) throw new Error("Card processing changed. Reload before paying.");
-      r=payment.offline||payment.external?await jpost("/api/orders",payment.external?{...body,external_card_confirmed:true}:body):payment.result;
+      if (payment.offline || payment.external) {
+        pendingCheckout.externalConfirmed = true;
+        r = await jpost('/api/orders', {...body,external_card_confirmed:true});
+      } else r = payment.result;
     }else r=await jpost("/api/orders",body);
     if (!r.ok) throw new Error("Sign in again to save orders.");
     if (typeof retailWireOutSaved === "function") retailWireOutSaved(r);
@@ -4112,6 +4377,11 @@ function customerProfileEditorMarkup(profile) {
   return `<form><h2 id="customer-profile-editor-title">Edit customer profile</h2>
     <p>Changes apply to future orders and account documents. Existing tickets keep their original details.</p>
     <div class="customer-profile-fields">${CUSTOMER_PROFILE_FIELDS.slice(0, extra).map(field).join("")}</div>
+    <fieldset><legend>Tax exemption</legend>
+      <label><input type="checkbox" name="tax_exempt" ${profile.tax_exempt ? "checked" : ""}> Tax Exempt Status</label>
+      <label>Tax Exempt ID <input type="text" name="tax_exempt_id" maxlength="254" value="${esc(profile.tax_exempt_id || "")}" ${profile.tax_exempt ? "required" : "disabled"}></label>
+      <small>Applies to future orders placed for this customer account.</small>
+    </fieldset>
     <details><summary>Additional customer information</summary>
       <p class="sub">Imported confirmation and lock values are for reference and do not control POS access.</p>
       <div class="customer-profile-fields">${CUSTOMER_PROFILE_FIELDS.slice(extra).map(field).join("")}</div>
@@ -4138,6 +4408,15 @@ async function openCustomerProfileEditor(id, onSaved, opener) {
   dialog.innerHTML = customerProfileEditorMarkup(profile);
   document.body.append(dialog);
   const form = dialog.querySelector("form"), error = dialog.querySelector("[data-profile-error]");
+  const taxToggle = form.elements.tax_exempt, exemptionId = form.elements.tax_exempt_id;
+  if (taxToggle && exemptionId) {
+    const updateTax = () => {
+      exemptionId.required = taxToggle.checked;
+      exemptionId.disabled = !taxToggle.checked;
+    };
+    taxToggle.onchange = updateTax;
+    updateTax();
+  }
   let saving = false;
   const close = () => {dialog.close();dialog.remove();opener?.focus();};
   dialog.addEventListener("cancel", event => {event.preventDefault();if (!saving) close();});
@@ -4147,6 +4426,12 @@ async function openCustomerProfileEditor(id, onSaved, opener) {
     if (saving || !form.reportValidity()) return;
     const fields = Object.fromEntries(CUSTOMER_PROFILE_FIELDS.map(([key]) => [key, form.elements[key].value.trim()])
       .filter(([key, value]) => value !== (profile[key] || "")));
+    if (taxToggle && exemptionId) {
+      const enabled = taxToggle.checked, id = enabled ? exemptionId.value.trim() : "";
+      if (enabled && !id) {error.textContent = "Tax Exempt ID is required.";exemptionId.focus();return;}
+      if (enabled !== Boolean(profile.tax_exempt)) fields.tax_exempt = enabled;
+      if (id !== (profile.tax_exempt_id || "")) fields.tax_exempt_id = id;
+    }
     if (!Object.keys(fields).length) {close();return;}
     saving = true;error.textContent = "";
     const controls = [...form.querySelectorAll("input,textarea,button")];
@@ -4159,6 +4444,7 @@ async function openCustomerProfileEditor(id, onSaved, opener) {
     } finally {
       saving = false;
       controls.forEach(control => control.disabled = false);
+      if (exemptionId && taxToggle) exemptionId.disabled = !taxToggle.checked;
     }
     if (saved) {
       close();toast("Customer profile saved");
@@ -4339,7 +4625,7 @@ async function renderCatalog() {
         ${rows.map(product => {
           const name = esc(product.name || product.sku || "product");
           return `<tr>${canManage ? `<td><input type="checkbox" data-cat-select="${product.id}" aria-label="Select ${name}"></td>` : ""}
-            <td>${name}${product.details ? `<div class="sub">${product.details.listed ? "Shown on website" : "Hidden from website"}${product.details.sizes?.length ? ` · ${product.details.sizes.length} size options` : ""}${product.details.categories?.length ? ` · ${esc(product.details.categories.join(", "))}` : ""}</div>${canManage && product.details.photo ? `<button type="button" class="catalog-photo-button" data-cat-photo="${encodeURIComponent(product.details.photo)}" aria-label="View photo of ${name}"><img class="catalog-photo-thumb" src="/api/admin/storefront/photos/${encodeURIComponent(product.details.photo)}" alt=""></button>` : ""}${product.details.description ? `<div class="sub">${esc(product.details.description)}</div>` : ""}` : ""}</td><td>${esc(product.sku || "—")}</td><td>${esc(product.category || "—")}</td>
+            <td>${name}${product.details ? `<div class="sub">${product.details.listed ? "Shown on website" : "Hidden from website"}${product.details.checkout_addon === true ? " · Checkout add-on" : ""}${product.details.sizes?.length ? ` · ${product.details.sizes.length} size options` : ""}${product.details.categories?.length ? ` · ${esc(product.details.categories.join(", "))}` : ""}</div>${canManage && product.details.photo ? `<button type="button" class="catalog-photo-button" data-cat-photo="${encodeURIComponent(product.details.photo)}" aria-label="View photo of ${name}"><img class="catalog-photo-thumb" src="/api/admin/storefront/photos/${encodeURIComponent(product.details.photo)}" alt=""></button>` : ""}${product.details.description ? `<div class="sub">${esc(product.details.description)}</div>` : ""}` : ""}</td><td>${esc(product.sku || "—")}</td><td>${esc(product.category || "—")}</td>
             <td class="num">${money(product.price) || "—"}</td><td>${esc(({"in-stock":"In stock", "out-of-stock":"Out of stock"})[product.stock_status] || "Not tracked")}${product.stock_quantity == null || product.stock_quantity === -1 ? " · Unlimited" : ` · ${esc(product.stock_quantity)} on hand`}</td>
             ${canManage ? `<td class="num">${money(product.cost) || "—"}</td><td><div class="catalog-row-actions">
               <button type="button" class="secondary" data-cat-manage="${product.id}" aria-label="Manage ${name}">Manage</button>
@@ -5417,6 +5703,7 @@ const smtpSettingKeys = ["smtp_enabled", "smtp_host", "smtp_port", "smtp_securit
   "smtp_from_name", "smtp_reply_to", "smtp_limit_per_minute", "smtp_limit_per_day"];
 const deliverySettingKeys = ["delivery_zip_enabled", "delivery_zip_prices", "delivery_distance_enabled", "delivery_mileage_basis", "delivery_default", "delivery_local_miles",
   "delivery_extra_mile_fee", "delivery_cutoff_miles"];
+const storefrontWireSettingKeys = ["storefront_wire_enabled", "storefront_wire_max_miles", "storefront_wire_delivery_fee", "storefront_wire_service_fee"];
 const settingChoices = {
   delivery_mileage_basis: [["one_way", "One way (outbound)"], ["round_trip", "Round trip (outbound and return)"]],
   receipt_mode: [["disabled", "Disabled"], ["network", "Network ESC/POS (port 9100)"], ["cups", "CUPS queue on POS host"]],
@@ -5533,12 +5820,15 @@ const SETTINGS_PANELS = [
 ];
 let settingsPanel = "shop";
 
-function bindCardPointeSettlement(panel) {
-  panel.innerHTML='<h3>Settlement reconciliation</h3><p>Read-only batch comparison. Settlement does not prove bank funding.</p><form class="bar"><label>Environment <select name="environment"><option value="uat">Sandbox / UAT</option><option value="production">Production</option></select></label><label>Processor batch ID <input name="batch_id" inputmode="numeric" pattern="[0-9]{1,12}" maxlength="12" required></label><button>Check batch</button></form><p role="status"></p><div data-results></div>';
+function bindCardPointeSettlement(panel, environment = null) {
+  const environmentField = environment ? `<input type="hidden" name="environment" value="${esc(environment)}">`
+    : '<label>Environment <select name="environment"><option value="uat">Sandbox / UAT</option><option value="production">Production</option></select></label>';
+  panel.innerHTML='<h3>Settlement reconciliation</h3><p>Read-only batch comparison. Settlement does not prove bank funding.</p><form class="bar">'+environmentField+'<label>Processor batch ID <input name="batch_id" inputmode="numeric" pattern="[0-9]{1,12}" maxlength="12" required></label><button>Check batch</button></form><p role="status"></p><div data-results></div>';
   const form=panel.querySelector("form"), status=panel.querySelector('[role="status"]'), results=panel.querySelector("[data-results]");
   form.onsubmit=async e=>{
     e.preventDefault();
     const body=Object.fromEntries(new FormData(form)),button=form.querySelector("button");
+    if (environment) body.environment = environment;
     button.disabled=true;results.replaceChildren();status.textContent="Checking settlement batch…";
     try{
       const report=await jpost("/api/settings/cardpointe-settlement/report",body);
@@ -5559,8 +5849,10 @@ function bindCardPointeSettlement(panel) {
   };
 }
 
-function bindCardPointeFunding(panel) {
-  panel.innerHTML='<h3>Processor funding reconciliation</h3><p>Compare processor-reported funding with a bank deposit total you have independently observed. This report does not connect to your bank.</p><form class="bar"><label>Environment <select name="environment"><option value="uat">Sandbox / UAT</option><option value="production">Production</option></select></label><label>Funding date <input name="funding_date" type="date" required></label><label>Observed bank total (optional) <input name="bank" type="number" step="0.01"></label><label>Transaction page <input name="page" type="number" min="1" max="1000" value="1" required></label><button>Check funding</button></form><p role="status"></p><div data-funding-results></div>';
+function bindCardPointeFunding(panel, environment = null) {
+  const environmentField = environment ? `<input type="hidden" name="environment" value="${esc(environment)}">`
+    : '<label>Environment <select name="environment"><option value="uat">Sandbox / UAT</option><option value="production">Production</option></select></label>';
+  panel.innerHTML='<h3>Processor funding reconciliation</h3><p>Compare processor-reported funding with a bank deposit total you have independently observed. This report does not connect to your bank.</p><form class="bar">'+environmentField+'<label>Funding date <input name="funding_date" type="date" required></label><label>Observed bank total (optional) <input name="bank" type="number" step="0.01"></label><label>Transaction page <input name="page" type="number" min="1" max="1000" value="1" required></label><button>Check funding</button></form><p role="status"></p><div data-funding-results></div>';
   const form=panel.querySelector("form"), status=panel.querySelector('[role="status"]'), results=panel.querySelector("[data-funding-results]");
   form.onsubmit=async e=>{
     e.preventDefault();
@@ -5569,7 +5861,7 @@ function bindCardPointeFunding(panel) {
     button.disabled=true;results.replaceChildren();status.textContent="Checking processor funding…";
     try {
       const report=await jpost("/api/settings/cardpointe-funding/report",{
-        environment:fields.environment,funding_date:fields.funding_date,page:Number(fields.page),bank_cents:bank});
+        environment:environment || fields.environment,funding_date:fields.funding_date,page:Number(fields.page),bank_cents:bank});
       const summary=document.createElement("dl");
       for(const [key,label] of [["netsales_cents","Net sales"],["fee_cents","Fees"],["interchangefee_cents","Interchange"],["servicecharge_cents","Service charges"],["reversal_cents","Reversals"],["adjustment_cents","Adjustments"],["thirdparty_cents","Third-party adjustments"],["otheradjustment_cents","Other adjustments"],["totalfunding_cents","Processor-reported funding"]]){
         const dt=document.createElement("dt"),dd=document.createElement("dd");
@@ -5671,11 +5963,12 @@ async function bindCardPointeReview(panel) {
 
 async function bindCardPointeTerminal(panel,environment="uat") {
   const endpoint="/api/settings/cardpointe-terminal", query="?environment="+environment;
-  panel.innerHTML='<h3>Integrated payment terminals (UAT)</h3><p role="status">Loading terminal configuration…</p><div data-terminals></div>';
+  const label = environment === 'uat' ? 'Sandbox / UAT' : 'Production';
+  panel.innerHTML='<h3>Integrated payment terminals ('+label+')</h3><p role="status">Loading terminal configuration…</p><div data-terminals></div>';
   const status=panel.querySelector('[role="status"]'), target=panel.querySelector('[data-terminals]');
   async function refresh() {
     const config=await jget(endpoint+query);
-    panel.querySelector("h3").textContent="Integrated payment terminals ("+(environment==="uat"?"UAT":"Production")+")";
+    panel.querySelector("h3").textContent="Integrated payment terminals ("+label+")";
     target.innerHTML=`<p>Configuration and connectivity tests do not charge cards.</p>
       <form autocomplete="off"><label>Terminal merchant ID <input name="merchant_id" required maxlength="32" value="${esc(config.merchant_id)}"></label>
       <label>Terminal API key <input name="api_key" type="password" autocomplete="new-password" maxlength="1024" ${config.configured?"":"required"}></label>
@@ -5723,86 +6016,345 @@ async function bindCardPointeSettings(panel) {
   const endpoint = "/api/settings/cardpointe";
   const status = panel.querySelector('[role="status"]');
   const target = panel.querySelector("[data-cardpointe-config]");
-  async function refresh() {
-    const config = await jget(endpoint);
-    target.innerHTML = `<section><h3>Payment environment</h3><p>Current environment: ${config.environment === 'uat' ? 'Sandbox' : 'Production'}. Sandbox orders must be refunded and removed before switching back.</p><label>Environment <select data-cardpointe-mode ${config.sandbox_ledger_available ? '' : 'disabled'}><option value="uat" ${config.environment === 'uat' ? 'selected' : ''}>Sandbox</option><option value="production" ${config.environment === 'production' ? 'selected' : ''}>Production</option></select></label><button type="button" data-save-mode ${config.sandbox_ledger_available ? '' : 'disabled'}>Change environment</button>${config.sandbox_ledger_available ? '' : '<p>Sandbox order posting is still being qualified.</p>'}</section>` + ["uat", "production"].map(env => {
-      const data = config.environments[env];
-      return `<form data-env="${env}" autocomplete="off"><h4>${env === "uat" ? "Sandbox / UAT" : "Production"} — ${data.configured ? "Configured" : "Not configured"}</h4>
-        <div class="bar"><label>API server URL or gateway site <input name="site" required maxlength="256" placeholder="https://your-site.cardconnect.com/cardconnect/rest/" value="${esc(data.site)}"></label>
-        <label>Merchant ID <input name="merchant_id" required maxlength="32" value="${esc(data.merchant_id)}"></label>
-        <label>API username <input name="username" required value="${esc(data.username)}"></label>
-        <label>API password <input name="password" type="password" autocomplete="new-password" required maxlength="1024"></label>
-        <button type="submit">Save credentials</button><button type="button" data-test ${data.configured ? "" : "disabled"}>Test saved credentials</button><button type="button" data-remove class="secondary" ${data.configured ? "" : "disabled"}>Remove credentials</button></div></form>`;
-    }).join("");
-    target.querySelector('[data-save-mode]').onclick=async()=>{
-      const environment=target.querySelector('[data-cardpointe-mode]').value;
-      try {await jpost('/api/settings/cardpointe-mode',{environment},'PUT');await refresh();status.textContent='Payment environment changed.';}
-      catch(e){status.textContent=e.message;}
-    };
-    const activation=document.createElement("section");
-    activation.innerHTML='<h3>Production activation</h3><p></p>';
-    activation.querySelector("p").textContent=config.environment==='uat'?"Sandbox selected; production processing is inactive.":config.activation?.enabled?"Production enabled.":config.activation_available?"Merchant qualified; explicit activation required.":"Production remains disabled until the integration and this merchant are qualified.";
-    target.append(activation);
-    const sandbox = document.createElement("section");
-    target.appendChild(sandbox);
-    POSCardPointeSandbox.bind(sandbox, {get: jget, post: jpost});
-    const testAccounts=document.createElement('section');
-    testAccounts.innerHTML='<h3>Sandbox test accounts</h3><p>Create a new synthetic account for house-account payment tests. Existing customers cannot be designated as test accounts.</p><form><label>Test account name <input name="label" required maxlength="60"></label><button type="submit">Create test account</button></form><ul></ul>';
-    target.append(testAccounts);
-    const testForm=testAccounts.querySelector('form');
-    testForm.querySelector('button').disabled=config.environment!=='uat';
-    testForm.onsubmit=async event=>{event.preventDefault();const button=testForm.querySelector('button');button.disabled=true;
-      try{await jpost(endpoint+'/test-accounts',{label:testForm.elements.label.value});await refresh();status.textContent='Sandbox test account created.';}
-      catch(error){status.textContent=error.message;button.disabled=false;}};
-    jget(endpoint+'/test-accounts').then(result=>{const list=testAccounts.querySelector('ul');
-      for(const account of result.accounts){const li=document.createElement('li');li.textContent=account.name;list.append(li);}
-    }).catch(()=>{});
-    const terminals=document.createElement('section');target.append(terminals);bindCardPointeTerminal(terminals);
-    const productionTerminals=document.createElement('section');target.append(productionTerminals);bindCardPointeTerminal(productionTerminals,'production');
-    const settlement=document.createElement('section');target.append(settlement);bindCardPointeSettlement(settlement);
-    const funding=document.createElement('section');target.append(funding);bindCardPointeFunding(funding);
-    const review=document.createElement('section');target.append(review);bindCardPointeReview(review);
-    target.querySelectorAll("form[data-env]").forEach(form => {
-      const env = form.dataset.env;
-      async function action(method, body) {
-        const buttons = [...form.querySelectorAll("button")];
-        const original = buttons.map(b => b.disabled);
-        buttons.forEach(b => b.disabled = true);
-        try {
-          await jpost(endpoint + "/" + env, body, method);
-          await refresh();
-          status.textContent = method === "DELETE" ? "Credentials removed." : "Credentials saved. Payment processing remains offline.";
-        } catch (err) {
-          status.textContent = err.message;
-        } finally {
-          form.elements.password.value = "";
-          buttons.forEach((b,i) => b.disabled = original[i]);
-        }
-      }
-      form.onsubmit = event => {
-        event.preventDefault();
-        action("PUT", Object.fromEntries(new FormData(form)));
-      };
-      form.querySelector("[data-test]").onclick = async event => {
-        const button = event.currentTarget;
-        button.disabled = true;
-        try {
-          await jpost(endpoint + "/" + env + "/test", {});
-          status.textContent = "Saved credentials verified. No payment charged.";
-        } catch (err) { status.textContent = err.message; }
-        finally { button.disabled = false; }
-      };
-      form.querySelector("[data-remove]").onclick = () => {
-        if (confirm("Remove these saved gateway credentials?")) action("DELETE", {});
-      };
-    });
+  const environmentName = environment => environment === "uat" ? "Sandbox" : "Production";
+  function report(local, message) {
+    local.textContent = message;
+    const view = local.closest('[data-cardpointe-environment]');
+    if (!view || !view.hidden) status.textContent = message;
   }
   try {
-    await refresh();
+    let config = await jget(endpoint), modeBusy = false, modeVersion = 0, activationBusy = false, activationVersion = 0,
+      posBusy = false, posVersion = 0;
+    target.innerHTML = `<section><h3>CardPointe environment</h3><label>Environment <select data-cardpointe-mode><option value="uat" ${config.environment === 'uat' ? 'selected' : ''}>Sandbox</option><option value="production" ${config.environment === 'production' ? 'selected' : ''}>Production</option></select></label><p data-current-mode></p><p data-view-mode hidden></p><p class="sub">Choose an environment to view its settings. Saving or testing credentials does not change checkout.</p><button type="button" data-save-mode></button><p class="sub" data-mode-requirements hidden></p><p role="status" data-mode-status></p></section>` + ["uat", "production"].map(env => {
+      const data = config.environments[env];
+      return `<div data-cardpointe-environment="${env}" hidden><section><h3>Gateway credentials</h3><form data-env="${env}" autocomplete="off"><h4 data-credential-heading></h4>
+        <div class="bar"><label>API server URL or gateway site <input name="site" required maxlength="256" placeholder="${env === "uat" ? "fts-uat" : "fts"}.cardconnect.com" value="${esc(data.site)}"></label>
+        <label>Merchant ID <input name="merchant_id" required maxlength="32" value="${esc(data.merchant_id)}"></label>
+        <label>API username <input name="username" required maxlength="1024" value="${esc(data.username)}"></label>
+        <label>API password <input name="password" type="password" autocomplete="new-password" maxlength="1024"></label></div>
+        <p class="sub">Enter your assigned site, hostname or HTTPS API URL. Connection tests use the saved credentials for this environment and do not charge a card.</p>
+        <p class="sub" data-password-help></p><div class="bar">
+        <button type="submit">Save credentials</button><button type="button" data-test>Test saved credentials</button><button type="button" data-remove class="secondary">Remove credentials</button></div>
+        <p role="status" data-credential-status></p></form></section><div data-environment-tools></div></div>`;
+    }).join("");
+    const modeSelect = target.querySelector('[data-cardpointe-mode]');
+    const modeButton = target.querySelector('[data-save-mode]');
+    const modeStatus = target.querySelector('[data-mode-status]');
+    const views = new Map([...target.querySelectorAll('[data-cardpointe-environment]')].map(element => [
+      element.dataset.cardpointeEnvironment, {element, tools:element.querySelector('[data-environment-tools]'), loaded:false, sandboxStale:false}
+    ]));
+    function updateMode() {
+      const selected = modeSelect.value, name = environmentName(selected), active = environmentName(config.environment);
+      const pending = selected !== config.environment, notice = target.querySelector('[data-view-mode]');
+      target.querySelector('[data-current-mode]').textContent = 'Active checkout environment: ' + active + '.';
+      notice.textContent = pending ? 'Showing ' + name + ' settings. ' + active + ' is still active for checkout.' : '';
+      notice.hidden = !pending;
+      modeSelect.disabled = modeBusy || activationBusy || posBusy;
+      modeButton.textContent = 'Use ' + name + ' for checkout';
+      modeButton.disabled = modeBusy || activationBusy || posBusy || !pending || (selected === 'uat' && !config.sandbox_ledger_available);
+      const requirements = target.querySelector('[data-mode-requirements]');
+      requirements.textContent = selected === 'uat' && !config.sandbox_ledger_available
+        ? 'Sandbox checkout is not available on this deployment. You can still save and test its credentials.'
+        : !pending ? '' : selected === 'production' ? 'Refund and remove sandbox orders before switching to Production.'
+        : 'Save Sandbox credentials before using Sandbox for checkout.';
+      requirements.hidden = !requirements.textContent;
+      const sandbox = views.get('uat');
+      updateActivation();
+      updatePosCheckout();
+      if (sandbox.testForm) {
+        sandbox.testForm.querySelector('button').disabled = config.environment !== 'uat' || sandbox.creatingTestAccount;
+        sandbox.testAccountNotice.hidden = config.environment === 'uat';
+      }
+    }
+    function updateActivation() {
+      const view = views.get('production');
+      if (!view.activation) return;
+      const state = config.storefront_activation, credentials = config.environments.production;
+      const identity = credentials.merchant_id + ':' + credentials.site;
+      const approval = view.activation.querySelector('[data-website-merchant-approved]');
+      if (view.activationIdentity !== identity) {
+        approval.checked = false;
+        view.activationIdentity = identity;
+        view.activation.querySelector('[data-website-activation-status]').textContent = '';
+      }
+      const active = Boolean(state?.enabled), production = config.environment === 'production';
+      view.activation.querySelector('[data-website-activation-summary]').textContent = active
+        ? production ? 'Live website payments are enabled.' : 'Website activation is saved. Checkout currently uses Sandbox.'
+        : !state ? 'Website activation status is unavailable. Reload Settings before activating.'
+        : !production ? 'Use Production for checkout before enabling live website payments.'
+        : state.reason || 'Live website payments are disabled.';
+      view.activation.querySelector('[data-website-activation-identity]').textContent = credentials.configured
+        ? 'Merchant ' + credentials.merchant_id + ' · ' + credentials.site + '.cardconnect.com'
+        : 'Save the production gateway credentials first.';
+      const busy = activationBusy || posBusy || modeBusy || view.credentialsBusy;
+      view.activation.querySelector('[data-website-approval]').hidden = active;
+      approval.disabled = busy || !production || !state?.activation_available;
+      const enable = view.activation.querySelector('[data-enable-website-payments]');
+      enable.hidden = active;
+      enable.disabled = busy || !production || !state?.activation_available || !approval.checked;
+      const disable = view.activation.querySelector('[data-disable-website-payments]');
+      disable.hidden = !active;
+      disable.disabled = busy;
+    }
+    async function changeWebsiteActivation(enabled) {
+      const view = views.get('production'), localStatus = view.activation.querySelector('[data-website-activation-status]');
+      if (activationBusy || posBusy || modeBusy || view.credentialsBusy) return;
+      const approved = view.activation.querySelector('[data-website-merchant-approved]').checked;
+      if (enabled && (!approved || config.environment !== 'production' || !config.storefront_activation?.activation_available)) return;
+      const credentials = config.environments.production;
+      const body = {enabled, merchant_approved:enabled && approved, merchant_id:credentials.merchant_id,
+        site:credentials.site, confirmation:enabled ? 'ACTIVATE WEBSITE' : ''};
+      activationBusy = true;
+      view.refreshCredentialControls?.();
+      updateMode();
+      report(localStatus, enabled ? 'Verifying saved production credentials and enabling website payments…' : 'Disabling new website payments…');
+      try {
+        const result = await jpost('/api/settings/cardpointe-storefront-activation', body, 'PUT');
+        config.storefront_activation = result;
+        activationVersion++;
+        view.activation.querySelector('[data-website-merchant-approved]').checked = false;
+        report(localStatus, enabled ? 'Live website payments enabled. No payment was charged by activation.'
+          : 'New website payments disabled. Existing payments remain available for review and refunds.');
+      } catch (error) {
+        report(localStatus, error.message);
+      } finally {
+        activationBusy = false;
+        view.refreshCredentialControls?.();
+        updateMode();
+      }
+    }
+    function updatePosCheckout() {
+      for (const [environment, view] of views) {
+        if (!view.posCheckout) continue;
+        const section = view.posCheckout, credentials = config.environments[environment];
+        const state = config.pos_checkout?.environment === environment ? config.pos_checkout : null;
+        const active = config.environment === environment;
+        const choice = section.querySelector('[data-pos-checkout-enabled]');
+        const approval = section.querySelector('[data-pos-merchant-approved]');
+        const identity = credentials.merchant_id + ':' + credentials.site;
+        if (view.posIdentity !== identity || view.posSavedState !== state) {
+          choice.checked = Boolean(state?.stored_enabled ?? state?.enabled);
+          approval.checked = false;
+          view.posIdentity = identity;
+          view.posSavedState = state;
+        }
+        const stored = Boolean(state?.stored_enabled ?? state?.enabled);
+        const busy = posBusy || activationBusy || modeBusy || view.credentialsBusy;
+        choice.disabled = busy || !active || !state || (!state.activation_available && !stored);
+        section.querySelector('[data-pos-checkout-summary]').textContent = !active
+          ? 'Use ' + environmentName(environment) + ' for checkout to manage this option.'
+          : !state ? 'POS checkout status is unavailable. Reload Settings before changing this option.'
+          : state.enabled ? 'CardPointe is available in Take Order and Register. Staff can also record a payment from an existing terminal.'
+          : stored ? state.reason || 'CardPointe is selected, but is currently unavailable for POS checkout.'
+          : 'CardPointe is not offered at POS checkout. Staff can record payments taken on an existing terminal.';
+        section.querySelector('[data-pos-checkout-identity]').textContent = credentials.configured
+          ? 'Merchant ' + credentials.merchant_id + ' · ' + credentials.site + '.cardconnect.com'
+          : 'Save the ' + environmentName(environment) + ' gateway credentials first.';
+        const needsApproval = environment === 'production' && choice.checked && !state?.merchant_approved;
+        section.querySelector('[data-pos-approval]').hidden = !needsApproval;
+        approval.disabled = busy || !active || !state?.activation_available;
+        section.querySelector('[data-save-pos-checkout]').disabled = busy || !active || !state
+          || choice.checked === stored || (choice.checked && (!state.activation_available || (needsApproval && !approval.checked)));
+      }
+    }
+    async function changePosCheckout(environment) {
+      const view = views.get(environment), section = view.posCheckout;
+      const state = config.pos_checkout, enabled = section.querySelector('[data-pos-checkout-enabled]').checked;
+      const approved = Boolean(state?.merchant_approved || section.querySelector('[data-pos-merchant-approved]').checked);
+      if (posBusy || activationBusy || modeBusy || view.credentialsBusy || config.environment !== environment
+          || state?.environment !== environment || enabled === Boolean(state.stored_enabled ?? state.enabled)
+          || (enabled && (!state.activation_available || (environment === 'production' && !approved)))) return;
+      const credentials = config.environments[environment], localStatus = section.querySelector('[data-pos-checkout-status]');
+      const body = {environment,enabled,merchant_approved:enabled && environment === 'production' && approved,
+        merchant_id:credentials.merchant_id,site:credentials.site,confirmation:enabled && environment === 'production' ? 'ACTIVATE POS' : ''};
+      posBusy = true;
+      view.refreshCredentialControls?.();
+      updateMode();
+      report(localStatus, enabled && environment === 'production' ? 'Verifying saved production credentials and enabling CardPointe at POS checkout…' : 'Saving the POS checkout option…');
+      try {
+        config.pos_checkout = await jpost('/api/settings/cardpointe-pos-checkout', body, 'PUT');
+        posVersion++;
+        if (environment === 'uat') {view.sandboxStale = true;refreshVisibleSandbox();}
+        report(localStatus, enabled ? 'CardPointe is now offered during POS checkout. Existing terminal payments remain available. No payment was charged.'
+          : 'CardPointe removed from new POS checkouts. Existing payments remain available for review and refunds.');
+      } catch (error) {
+        report(localStatus, error.message);
+      } finally {
+        posBusy = false;
+        view.refreshCredentialControls?.();
+        updateMode();
+      }
+    }
+    function toolSection(view, name) {
+      const section = document.createElement('section');
+      section.dataset.cardpointeTool = name;
+      view.tools.append(section);
+      return section;
+    }
+    function refreshVisibleSandbox() {
+      const view = views.get('uat');
+      if (view.loaded && view.sandboxStale && !view.element.hidden) {
+        view.sandboxStale = false;
+        POSCardPointeSandbox.bind(view.sandbox, {get:jget,post:jpost});
+      }
+    }
+    function loadTools(environment) {
+      const view = views.get(environment);
+      if (view.loaded) { refreshVisibleSandbox(); return; }
+      view.loaded = true;
+      if (environment === 'uat') {
+        view.sandbox = toolSection(view, 'sandbox');
+        POSCardPointeSandbox.bind(view.sandbox, {get:jget,post:jpost});
+        view.sandboxStale = false;
+        const accounts = toolSection(view, 'test-accounts');
+        accounts.innerHTML = '<h3>Sandbox test accounts</h3><p>Create a new synthetic account for house-account payment tests. Existing customers cannot be designated as test accounts.</p><p class="sub" data-test-account-mode>Use Sandbox for checkout to create test accounts.</p><form><label>Test account name <input name="label" required maxlength="60"></label><button type="submit">Create test account</button></form><p role="status"></p><ul></ul>';
+        const form = view.testForm = accounts.querySelector('form'), localStatus = accounts.querySelector('[role="status"]');
+        view.testAccountNotice = accounts.querySelector('[data-test-account-mode]');
+        async function loadAccounts() {
+          const result = await jget(endpoint + '/test-accounts'), list = accounts.querySelector('ul');
+          list.replaceChildren();
+          for (const account of result.accounts) {const item=document.createElement('li');item.textContent=account.name;list.append(item);}
+        }
+        form.onsubmit = async event => {
+          event.preventDefault();view.creatingTestAccount = true;updateMode();
+          try {await jpost(endpoint+'/test-accounts',{label:form.elements.label.value});form.reset();await loadAccounts();report(localStatus,'Sandbox test account created.');}
+          catch (error) {report(localStatus,error.message);}
+          finally {view.creatingTestAccount = false;updateMode();}
+        };
+        loadAccounts().catch(()=>{localStatus.textContent='Could not load sandbox test accounts.';});
+      } else {
+        view.activation = toolSection(view, 'activation');
+        view.activation.innerHTML = `<h3>Production activation</h3><p data-website-activation-summary></p>
+          <p class="sub" data-website-activation-identity></p>
+          <p>Enable live card payments for website checkout. Activation verifies the saved gateway credentials without charging a card.</p>
+          <label data-website-approval><input type="checkbox" data-website-merchant-approved> I confirm Fiserv has approved this merchant for live online Gateway API payments.</label>
+          <div class="bar"><button type="button" data-enable-website-payments disabled>Enable live website payments</button>
+            <button type="button" data-disable-website-payments hidden>Disable new website payments</button></div>
+          <p class="sub">Store POS checkout has its own option below. Disabling website payments keeps existing payments available for review and refunds.</p>
+          <p role="status" data-website-activation-status></p>`;
+        view.activation.querySelector('[data-website-merchant-approved]').onchange = updateActivation;
+        view.activation.querySelector('[data-enable-website-payments]').onclick = () => changeWebsiteActivation(true);
+        view.activation.querySelector('[data-disable-website-payments]').onclick = () => changeWebsiteActivation(false);
+      }
+      view.posCheckout = toolSection(view, 'pos-checkout');
+      view.posCheckout.innerHTML = `<h3>Store POS checkout</h3>
+        <label><input type="checkbox" data-pos-checkout-enabled> Offer CardPointe during POS checkout</label>
+        <p data-pos-checkout-summary></p><p class="sub" data-pos-checkout-identity></p>
+        <p class="sub">When selected, Take Order and Register offer CardPointe secure card entry alongside payments taken on your existing terminal. Website checkout is controlled separately. ${environment === 'uat' ? 'CardPointe uses test cards in Sandbox.' : 'Enabling this option verifies the saved credentials without charging a card.'}</p>
+        <label data-pos-approval hidden><input type="checkbox" data-pos-merchant-approved> I confirm Fiserv has approved this merchant for staff-entered Gateway API card payments.</label>
+        <button type="button" data-save-pos-checkout disabled>Save POS checkout option</button><p role="status" data-pos-checkout-status></p>`;
+      view.posCheckout.querySelector('[data-pos-checkout-enabled]').onchange = updatePosCheckout;
+      view.posCheckout.querySelector('[data-pos-merchant-approved]').onchange = updatePosCheckout;
+      view.posCheckout.querySelector('[data-save-pos-checkout]').onclick = () => changePosCheckout(environment);
+      bindCardPointeTerminal(toolSection(view, 'terminal'), environment);
+      bindCardPointeSettlement(toolSection(view, 'settlement'), environment);
+      bindCardPointeFunding(toolSection(view, 'funding'), environment);
+      if (environment === 'production') bindCardPointeReview(toolSection(view, 'review'));
+    }
+    function showEnvironment() {
+      for (const [environment, view] of views) view.element.hidden = environment !== modeSelect.value;
+      loadTools(modeSelect.value);
+      updateMode();
+    }
+    target.querySelectorAll("form[data-env]").forEach(form => {
+      const env = form.dataset.env, label = environmentName(env);
+      const localStatus = form.querySelector('[data-credential-status]');
+      let saved = config.environments[env], busy = false;
+      function showSaved(data, replaceFields = false) {
+        saved = data;
+        form.querySelector('[data-credential-heading]').textContent = label + ' — ' + (saved.configured ? 'Configured' : 'Not configured');
+        form.elements.password.required = !saved.configured;
+        form.querySelector('[data-password-help]').textContent = saved.configured
+          ? 'Leave the password blank to keep the saved password for the same server, merchant ID and API username.'
+          : 'Enter the API password supplied for this environment.';
+        if (replaceFields) for (const field of ['site', 'merchant_id', 'username']) form.elements[field].value = saved[field] || '';
+      }
+      function setBusy(value) {
+        busy = value;
+        views.get(env).credentialsBusy = value;
+        const locked = value || (env === 'production' && activationBusy) || (posBusy && config.environment === env);
+        for (const control of form.elements) control.disabled = locked;
+        if (!locked) {
+          form.querySelector('[data-test]').disabled = !saved.configured;
+          form.querySelector('[data-remove]').disabled = !saved.configured;
+        }
+        updateActivation();
+        updatePosCheckout();
+      }
+      views.get(env).refreshCredentialControls = () => setBusy(busy);
+      showSaved(saved);
+      setBusy(false);
+      async function action(method, body) {
+        if (busy || (env === 'production' && activationBusy) || (posBusy && config.environment === env)) return;
+        setBusy(true);
+        report(localStatus, (method === 'DELETE' ? 'Removing ' : 'Saving ') + label + ' credentials…');
+        try {
+          await jpost(endpoint + "/" + env, body, method);
+          showSaved(method === 'DELETE' ? {configured:false,site:'',merchant_id:'',username:''}
+            : {configured:true,site:body.site,merchant_id:body.merchant_id,username:body.username}, method === 'DELETE');
+          let refreshed = true;
+          try {
+            const version = modeVersion, approvalVersion = activationVersion, posApprovalVersion = posVersion, latest = await jget(endpoint);
+            if (version !== modeVersion) latest.environment = config.environment;
+            for (const other of ['uat', 'production']) {
+              if (other !== env) latest.environments[other] = config.environments[other];
+            }
+            if (env !== 'production' || approvalVersion !== activationVersion) latest.storefront_activation = config.storefront_activation;
+            if (env !== config.environment || version !== modeVersion || posApprovalVersion !== posVersion) latest.pos_checkout = config.pos_checkout;
+            config = latest;
+            // Update only the saved form; switching views keeps independent drafts and tool state.
+            showSaved(config.environments[env], true);
+            updateMode();
+          } catch (_) {
+            refreshed = false;
+            if (env === 'production') config.storefront_activation = undefined;
+            if (env === config.environment) config.pos_checkout = undefined;
+          }
+          if (env === 'uat') {views.get('uat').sandboxStale = true;refreshVisibleSandbox();}
+          report(localStatus, label + (method === 'DELETE' ? ' credentials removed.' : ' credentials saved. No payment was sent.')
+            + (refreshed ? '' : ' Reload settings to confirm the saved details.'));
+        } catch (err) { report(localStatus, err.message); }
+        finally {
+          if (Object.hasOwn(body, 'password')) body.password = '';
+          form.elements.password.value = '';
+          setBusy(false);
+        }
+      }
+      form.onsubmit = event => {event.preventDefault();return action("PUT", Object.fromEntries(new FormData(form)));};
+      form.querySelector("[data-test]").onclick = async () => {
+        if (busy || (env === 'production' && activationBusy) || (posBusy && config.environment === env)) return;
+        setBusy(true);
+        report(localStatus, 'Testing saved ' + label + ' credentials…');
+        try {
+          await jpost(endpoint + "/" + env + "/test", {});
+          report(localStatus, label + ' connection verified using saved credentials. No payment charged.');
+        } catch (err) { report(localStatus, err.message); }
+        finally { setBusy(false); }
+      };
+      form.querySelector("[data-remove]").onclick = () => {
+        if (confirm("Remove these saved " + label + " gateway credentials?")) return action("DELETE", {});
+      };
+    });
+    modeSelect.onchange = () => {modeStatus.textContent=status.textContent='';showEnvironment();};
+    modeButton.onclick = async () => {
+      if (modeBusy || activationBusy || posBusy) return;
+      const environment = modeSelect.value;
+      modeBusy = true;updateMode();report(modeStatus,'Changing checkout environment…');
+      try {
+        const result = await jpost('/api/settings/cardpointe-mode',{environment},'PUT');
+        config.environment = result.environment;
+        config.pos_checkout = result.pos_checkout;
+        posVersion++;
+        modeVersion++;
+        views.get('uat').sandboxStale = true;
+        refreshVisibleSandbox();
+        report(modeStatus,'Checkout environment changed to '+environmentName(config.environment)+'.');
+      } catch (error) { report(modeStatus,error.message); }
+      finally {modeBusy = false;updateMode();}
+    };
+    showEnvironment();
     status.textContent = "";
-  } catch (err) {
-    status.textContent = err.message;
-  }
+  } catch (err) { status.textContent = err.message; }
 }
 
 function bindPaymentProcessingSettings(panel) {
@@ -6204,7 +6756,7 @@ async function renderSettings() {
   const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
   const sectionKeys = new Set([...loginThemeSettingKeys, ...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketMessageSettingKeys, ...brandingSettingKeys,
-    ...smtpSettingKeys, ...deliverySettingKeys, "access_mode", "card_fee_default", "payment_settings_provider", "clover_register_mode", "fsn_enabled", "fsn_environment",
+    ...smtpSettingKeys, ...deliverySettingKeys, ...storefrontWireSettingKeys, "access_mode", "card_fee_default", "payment_settings_provider", "clover_register_mode", "fsn_enabled", "fsn_environment",
     ...notificationSettingKeys, "fsn_live_wire_out"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
@@ -6244,7 +6796,7 @@ async function renderSettings() {
     <div id="settings-payment-processing" data-settings-panel="payment-processing" hidden><section><h3>Payment processing</h3>
       <label>Payment processor <select data-payment-provider>${settingOptions([["cardpointe", "CardPointe / Fiserv"], ["stripe", "Stripe"], ["clover", "Clover terminal"], ["external", "External terminal"]], byKey.payment_settings_provider?.value || "cardpointe")}</select></label>
       <p class="sub">Select Clover to route touch-register card sales to the assigned terminal. Other gateways use their configured checkout modes.</p><p role="status" data-provider-status></p>
-      <div data-provider-panel="cardpointe" hidden><h3>CardPointe / Fiserv</h3><p class="sub">Credit cards remain offline. Gateway activation is not available yet.</p><div data-cardpointe-config></div><p role="status">Loading configuration…</p></div>
+      <div data-provider-panel="cardpointe" hidden><h3>CardPointe / Fiserv</h3><p class="sub">Choose an environment to manage its credentials and payment tools.</p><p role="status">Loading configuration…</p><div data-cardpointe-config></div></div>
       <div data-provider-panel="stripe" hidden><h3>Stripe</h3><p>Test configuration only. Stripe checkout and live processing are not yet available.</p><form autocomplete="off"><label>Test publishable key <input name="publishable_key" required></label><label>Test secret or restricted key <input name="secret_key" type="password" autocomplete="new-password" required></label><button>Save test keys</button><button type="button" data-test disabled>Test saved secret key</button></form><p role="status">Loading Stripe test settings…</p><p><a href="/stripe-uat" data-stripe-uat-link hidden>Open Stripe sandbox payment</a></p><section data-stripe-readers hidden><h4>Stripe test readers</h4><p>Discovery supports compatible server-driven test readers. Reader payments are not enabled.</p><button type="button" data-discover>Discover test readers</button><div data-reader-list></div><button type="button" data-save-readers disabled>Save test reader assignments</button><p role="status"></p></section><section data-stripe-attempts hidden><h4>Stripe test attempts</h4><button type="button" data-refresh-attempts>Refresh attempts</button><div data-attempt-list></div><p role="status"></p></section></div>
       <div data-provider-panel="clover" hidden><h3>Clover terminal</h3>${connectorDownload}<p>Assign the register and terminal in the server’s Clover configuration. Use Cloud Pay Display, local HTTPS, or pair the Windows connector under Printing for a USB Mini. Reopen the touch register after changing processors.</p><p>Storefront payments use the shop’s online checkout configuration.</p></div>
       <div data-provider-panel="external" hidden><h3>External terminal</h3><p>Process cards on your separate terminal and record the payment in the POS.</p></div>
@@ -6267,6 +6819,9 @@ async function renderSettings() {
     <section><h3>Delivery pricing</h3>${fields(deliverySettingKeys)}
       <p class="sub">The service area uses one-way driving miles from this shop. Outside the limit, Take Order offers Wire Out when a provider is enabled. Use Location settings for a branch override.</p>
       <div class="bar"><button data-save-settings>Save delivery settings</button></div></section>
+    <section><h3>Storefront Wire-Out policy</h3>${fields(storefrontWireSettingKeys)}
+      <p class="sub">Website orders only. Use one-way driving distance from the selected store. Above the maximum, charge these fixed delivery and wire service fees instead of local delivery pricing. Paid orders await staff acceptance and a reviewed Wire-Out send. Requires Google Routes and a configured wire service for sending. Does not affect POS, phone or manually entered Wire-Out orders.</p>
+      <div class="bar"><button data-save-settings>Save storefront Wire-Out policy</button></div></section>
     <section id="google-key-settings"><h3>Google Maps API keys</h3>
       <p class="sub">Use a Places API (New) key for address suggestions and a Routes API key for driving mileage.</p>
       ${[["places", "Google Places API key"], ["routes", "Google Routes API key"]].map(([service, label]) => `

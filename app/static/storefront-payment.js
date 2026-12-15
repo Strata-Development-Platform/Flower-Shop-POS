@@ -37,6 +37,17 @@
   function clear(){sessionStorage.removeItem(storageKey);localStorage.removeItem(storageKey);}
   async function context(){return call("context");}
   function money(cents){return (cents/100).toLocaleString("en-US",{style:"currency",currency:"USD"});}
+  // Keep the receipt capability only in memory, never in a URL or browser storage.
+  const receiptProof = new WeakMap();
+  function withReceipt(result, saved) {
+    receiptProof.set(result, {request_key:saved.request_key, secret:saved.secret});
+    return result;
+  }
+  async function receipt(result, email=false) {
+    const proof = receiptProof.get(result);
+    if (!proof) throw new Error("Receipt reference is unavailable. Contact the shop.");
+    return call(email ? "receipt-email" : "receipt", proof);
+  }
   function confirmed(result){
     return Boolean(result.reference && ((result.status==="posted" && result.confirmation) ||
       (["awaiting_acceptance","refund_review","rejected"].includes(result.status) &&
@@ -52,13 +63,13 @@
     // Preserve legacy tab-only references before starting an asynchronous inquiry.
     save(saved);
     const evidence=await call("status",{request_key:saved.request_key,secret:saved.secret});
-    if(confirmed(evidence)){clear();return evidence;}
+    if(confirmed(evidence)){clear();return withReceipt(evidence,saved);}
     if(evidence.status==="posted")throw new Error("Payment confirmation is unavailable. Keep the original reference and contact the shop.");
     if(evidence.status==="declined"||evidence.status==="expired"&&!saved.submitted){clear();return {released:true};}
     if(saved.submitted){
       const result=await call("submit",{request_key:saved.request_key,secret:saved.secret,token:null,expiry:null});
       if(!confirmed(result))throw new Error("Payment is not yet verified.");
-      clear();return result;
+      clear();return withReceipt(result,saved);
     }
     if(evidence.status==="ready"){clear();return {released:true};}
     throw new Error("The original payment requires review. Contact the shop with reference "+saved.request_key+".");
@@ -75,6 +86,8 @@
     if(!Number.isSafeInteger(quote.amount_cents)||quote.amount_cents<=0)throw new Error("Invalid payment quote.");
     if(Boolean(quote.sandbox)!==Boolean(config.sandbox)||Boolean(quote.sandbox)!==/-uat$/i.test(config.site))
       throw new Error("Payment mode changed. Reload checkout before paying.");
+    if(typeof quote.site!=="string"||quote.site.toLowerCase()!==String(config.site).toLowerCase())
+      throw new Error("Payment configuration changed. Reload checkout before paying.");
     const dialog=document.getElementById("storefront-payment")?.content.querySelector("dialog")?.cloneNode(true);
     if(!dialog)throw new Error("Card entry is unavailable. Reload checkout before paying.");
     const saved={request_key:quote.request_key,secret:quote.secret,submitted:false};
@@ -84,6 +97,11 @@
     dialog.querySelector("[data-subtotal]").textContent=money(quote.subtotal_cents);
     dialog.querySelector("[data-delivery-row]").hidden=order.fulfillment==="pickup" && !quote.delivery_cents;
     dialog.querySelector("[data-delivery-fee]").textContent=money(quote.delivery_cents);
+    const wireRow=dialog.querySelector("[data-wire-row]"),wireNotice=dialog.querySelector("[data-wire-notice]");
+    if(wireRow)wireRow.hidden=!quote.wire_out;
+    const wireAmount=dialog.querySelector("[data-wire-fee]");
+    if(wireAmount)wireAmount.textContent=quote.wire_out?money(quote.wire_fee_cents||0):"";
+    if(wireNotice)wireNotice.hidden=!quote.wire_out;
     dialog.querySelector("[data-fee-row]").hidden=!(quote.fee_cents>0);
     dialog.querySelector("[data-fee]").textContent=money(quote.fee_cents);
     dialog.querySelector("[data-tax]").textContent=money(quote.tax_cents);
@@ -120,7 +138,7 @@
         try{
           const result=await call("submit",{request_key:saved.request_key,secret:saved.secret,token:data.token,expiry:data.expiry});
           if(!confirmed(result))throw new Error("Payment not confirmed.");
-          clear();finish(null,result);
+          clear();finish(null,withReceipt(result,saved));
         }catch(_){
           status.textContent="The outcome needs verification. Close and check the original payment; do not send another order or charge.";
           dialog.querySelector(".payment-reference").open=true;
@@ -137,7 +155,7 @@
             token=value;button.disabled=false;change.hidden=false;
             status.textContent="Card ready. Review your total before paying.";
           },()=>{status.textContent="Check your card details and try again.";},
-          {uatCvv:Boolean(quote.sandbox),storefront:true});
+          {requireCvv:true,storefront:true});
         }catch(error){clear();finish(error);}
       }
       change.onclick=enterCard;
@@ -150,5 +168,5 @@
     });
     }finally{paymentInProgress=false;}
   }
-  root.POSStorefrontPayment=Object.freeze({context,pay,recover,getPending});
+  root.POSStorefrontPayment=Object.freeze({context,pay,recover,getPending,receipt});
 })(window);

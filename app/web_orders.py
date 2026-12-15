@@ -11,11 +11,11 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import order_notifications, staff, gateway_reversals as reversals, inventory_reservations, order_refunds
+    from . import order_notifications, staff, gateway_reversals as reversals, inventory_reservations, order_refunds, web_order_products
     from .cardpointe import GatewayUncertain
     from .request_payloads import json_object
 else:
-    import order_notifications, staff, gateway_reversals as reversals, inventory_reservations, order_refunds
+    import order_notifications, staff, gateway_reversals as reversals, inventory_reservations, order_refunds, web_order_products
     from cardpointe import GatewayUncertain
     from request_payloads import json_object
 
@@ -72,17 +72,86 @@ def inbox(pos, alerts):
             body = {} if alerts else json.loads(r["checkout"])
             details = {k:body.get(k) for k in ("sender_name","sender_phone","sender_email","recipient_name",
                        "recipient_phone","shipping_address","delivery_date","pickup_time","order_type",
-                       "delivery_instructions","card_message","items","delivery_charge")}
+                       "delivery_instructions","card_message","items","delivery_charge","wire_out_fee")}
+            if not alerts and body.get("storefront_delivery_policy", {}).get("wire_out"):
+                details["storefront_wire_out"] = True
+            if not alerts:
+                details = web_order_products.review_details(db,"card",r["request_key"],body,details,r["amount_cents"])
             add("card",r["request_key"],r["location_id"],state,r["received"],details,
                 r["amount_cents"],r["environment"],r["kind"],r["approver"])
         for r in db.execute("""SELECT s.*,d.status AS decision_state,d.location_id FROM storefront_requests s
                 LEFT JOIN web_order_decisions d ON d.source='request' AND d.request_key=s.request_key
                 WHERE s.status='new' OR (?=0 AND d.status IS NOT NULL) ORDER BY created_at DESC""",(int(alerts),)):
             info=json.loads(r["details"])
+            if not alerts:
+                info=web_order_products.review_details(db,"request",r["request_key"],info,info)
             add("request",r["request_key"],r["location_id"] or info.get("location_id"),
                 r["decision_state"] or "pending",r["created_at"],info)
         prefs = order_notifications.preferences(db) if alerts else {}
     return {"rows":rows,"can_refund":order_refunds.can_approve(user),**prefs}
+
+
+def saved_photo(pos, source, key, line):
+    """Authorize a saved order line before reading its independent photo bytes."""
+    unavailable = lambda: Response(status_code=404, headers={"Cache-Control":"no-store"})
+    if source not in ("card", "request") or not re.fullmatch(r"[a-f0-9]{32}",key) or not 0 <= line < 15:
+        return unavailable()
+    with closing(pos.get_db()) as db:
+        if source == "card":
+            row=db.execute("SELECT * FROM storefront_payment_sessions WHERE request_key=?",(key,)).fetchone()
+            if (not row or not visible(staff.CURRENT.get(),row["location_id"])
+                    or hashlib.sha256(row["checkout"].encode()).hexdigest()!=row["digest"]
+                    or not db.execute("""SELECT 1 FROM gateway_payment_attempts
+                        WHERE checkout_key=? AND provider='cardpointe'
+                        AND status IN ('approved','posted','review','uncertain','sending')""",(key,)).fetchone()):
+                return unavailable()
+            raw=row["checkout"]
+        else:
+            row=db.execute("""SELECT s.details,d.location_id FROM storefront_requests s
+                LEFT JOIN web_order_decisions d ON d.source='request' AND d.request_key=s.request_key
+                WHERE s.request_key=?""",(key,)).fetchone()
+            if not row:
+                return unavailable()
+            raw=row["details"]
+        try:
+            body=json.loads(raw)
+        except (TypeError,ValueError):
+            return unavailable()
+        if not isinstance(body,dict) or (source == "request" and not visible(
+                staff.CURRENT.get(),row["location_id"] or body.get("location_id"))):
+            return unavailable()
+        items=body.get("items")
+        if not isinstance(items,list) or line >= len(items) or not isinstance(items[line],dict):
+            return unavailable()
+        name=web_order_products.photo_name(items[line].get("photo"))
+        photo=db.execute("SELECT mime,data FROM web_order_product_photos WHERE name=?",(name,)).fetchone() if name else None
+        if not web_order_products.valid_photo(photo,name):
+            return unavailable()
+        return Response(photo["data"],media_type=photo["mime"],headers={
+            "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff"})
+
+
+def payment_gateway(pos,payments,db,row,attempt):
+    """Select the original gateway for an already-submitted website payment."""
+    if not row or not attempt:
+        raise ValueError("Verify the original website payment before review.")
+    mode=row['environment']
+    if mode=='uat':
+        if payments.environment(pos)!='uat':
+            raise ValueError("The original payment environment is required.")
+        gateway=pos.cardpointe.CardPointe(**payments.sandbox_credentials(pos))
+    elif mode=='production':
+        legacy=getattr(pos,'cardpointe_production_enabled',lambda:False)()
+        website=getattr(pos,'cardpointe_storefront_attempt_allowed',lambda *args,**kwargs:False)(
+            db,attempt['id'],checkout_key=row['request_key'])
+        if not (legacy or website):
+            raise ValueError("The original website merchant and gateway approval are required.")
+        gateway=pos.production_gateway()
+    else:
+        raise ValueError("The original payment environment is required.")
+    if gateway.merchant_id!=attempt['merchant']:
+        raise ValueError("The original payment merchant is required.")
+    return gateway
 
 
 def reject(pos, payments, key, reason, reviewer, session_token, approved):
@@ -90,7 +159,7 @@ def reject(pos, payments, key, reason, reviewer, session_token, approved):
     with closing(pos.get_rw()) as db:
         row=db.execute("SELECT * FROM storefront_payment_sessions WHERE request_key=?", (key,)).fetchone()
         operator=staff.session(db,session_token)
-        if (not operator or operator.must_change_password or operator.id!=staff.CURRENT.get().id
+        if (not row or not operator or operator.must_change_password or operator.id!=staff.CURRENT.get().id
                 or not visible(operator,row["location_id"])):
             return payments.fail("Your session changed. Reopen Web Orders.",403)
         authorizer=pos.refund_authorizer(db,replace(operator,location=row["location_id"]),approved)
@@ -101,11 +170,7 @@ def reject(pos, payments, key, reason, reviewer, session_token, approved):
         if not attempt or attempt["status"]!="approved" or not attempt["retrieval_ref"]:
             raise ValueError("Verify the original payment before rejecting.")
         mode=row["environment"]
-        if mode!=payments.environment(pos):
-            raise ValueError("The original payment environment is required.")
-        gateway=pos.cardpointe.CardPointe(**payments.sandbox_credentials(pos)) if mode=="uat" else pos.production_gateway()
-        if gateway.merchant_id!=attempt["merchant"]:
-            raise ValueError("The original payment merchant is required.")
+        gateway=payment_gateway(pos,payments,db,row,attempt)
         with db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR IGNORE INTO web_order_decisions VALUES('card',?,'refund_review',?,?,?,NULL,?)",
@@ -135,13 +200,18 @@ def reject(pos, payments, key, reason, reviewer, session_token, approved):
 def check_payment(pos,payments,key):
     with closing(pos.get_rw()) as db:
         row=db.execute("SELECT * FROM storefront_payment_sessions WHERE request_key=?",(key,)).fetchone()
+        if not row:
+            raise ValueError("Website payment unavailable.")
         attempt=payments.existing(db,row)
         mode=row["environment"]
-        if not attempt or mode!=payments.environment(pos):
-            raise ValueError("Check the original payment environment.")
-        gateway=pos.cardpointe.CardPointe(**payments.sandbox_credentials(pos)) if mode=="uat" else pos.production_gateway()
-        if gateway.merchant_id!=attempt["merchant"]:
-            raise ValueError("Check the original merchant.")
+        if attempt and attempt['status']=='declined' and mode=='production':
+            verified=getattr(pos,'cardpointe_storefront_decline_verified',lambda *args,**kwargs:False)(
+                db,attempt['id'],checkout_key=key)
+            if not verified:
+                raise ValueError("The original decline needs shop review.")
+            payments.release_unstarted_stock(pos,key)
+            return {'status':'declined'}
+        gateway=payment_gateway(pos,payments,db,row,attempt)
         if attempt["status"]=="sending":
             attempt=payments.gateway_attempts.recover_interrupted_sender(db,attempt["id"])
         if attempt["status"] in ("review","uncertain"):
@@ -188,13 +258,7 @@ async def review_card(pos,payments,request,key,action,reason,credentials=None):
                     return payments.fail("A return has started. This order cannot be accepted.")
                 if hashlib.sha256(row["checkout"].encode()).hexdigest()!=row["digest"]:
                     return payments.fail("Checkout evidence changed.")
-                mode=row["environment"]
-                if mode!=payments.environment(pos):
-                    return payments.fail("The original payment environment is required.")
-                merchant=(payments.sandbox_credentials(pos)["merchant_id"] if mode=="uat"
-                          else pos.production_gateway().merchant_id)
-                if merchant!=attempt["merchant"]:
-                    return payments.fail("The original payment merchant is required.")
+                payment_gateway(pos,payments,db,row,attempt)
                 seller=payments.operator(db,row["location_id"],include_hidden=True)
                 if (seller.id,seller.register)!=(row["actor"],row["register_id"]):
                     return payments.fail("The original selling identity and register are required.")
@@ -212,6 +276,12 @@ async def review_card(pos,payments,request,key,action,reason,credentials=None):
 
 
 def install(pos,payments):
+    @pos.app.get("/api/web-orders/{source}/{key}/items/{line}/photo")
+    async def web_order_photo(request: Request,source:str,key:str,line:int):
+        if denied:=await pos.guard(request):
+            return denied
+        return await run_in_threadpool(saved_photo,pos,source,key,line)
+
     @pos.app.get("/api/web-orders")
     async def web_order_queue(request: Request, alerts: bool=False, wait: bool=False):
         if denied:=await pos.guard(request):

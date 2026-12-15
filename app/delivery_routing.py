@@ -274,3 +274,65 @@ def mileage_estimate(outbound, inbound):
     return {"one_way_miles": float(miles(outbound).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
             "round_trip_miles": float(miles(outbound + inbound).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
             "charge": None, "requires_override": False}
+
+# This opt-in policy is deliberately independent of the POS delivery cutoff.
+STOREFRONT_WIRE_SETTINGS = {
+    "storefront_wire_enabled": ("0", "Enable storefront Wire-Out policy", "bool"),
+    "storefront_wire_max_miles": ("25.00", "Maximum local storefront delivery (one-way miles)", "money"),
+    "storefront_wire_delivery_fee": ("15.00", "Storefront Wire-Out delivery charge ($)", "money"),
+    "storefront_wire_service_fee": ("0.00", "Storefront Wire-Out service charge ($)", "money"),
+}
+
+
+def storefront_wire_enabled(settings):
+    return order_pricing.checkbox(settings.get("storefront_wire_enabled", "0")) == "1"
+
+
+def storefront_wire_preferences(settings):
+    result = {"storefront_wire_enabled": order_pricing.checkbox(settings.get("storefront_wire_enabled", "0"))}
+    try:
+        for key, (default, label, kind) in STOREFRONT_WIRE_SETTINGS.items():
+            if kind == "money":
+                result[key] = order_pricing.amount(settings.get(key, default), label)
+    except DecimalException:
+        raise ValueError("Storefront Wire-Out settings exceed supported precision.") from None
+    if not 0 < result["storefront_wire_max_miles"] <= 10000:
+        raise ValueError("Enter a storefront delivery limit greater than zero and no more than 10,000 miles.")
+    if any(result[k] > 2500 for k in ("storefront_wire_delivery_fee", "storefront_wire_service_fee")):
+        raise ValueError("Storefront Wire-Out fees must not exceed $2,500 each.")
+    return result
+
+
+def storefront_wire_terms(settings, destination):
+    terms = prices_for(settings, destination)
+    terms.update(storefront_wire_preferences(settings))
+    terms["storefront_local_pricing"] = "1" if enabled(settings) else "0"
+    return terms
+
+
+def storefront_wire_quote(body, settings, secret, *, location):
+    """Verify the address-bound route and apply the separate storefront policy."""
+    origin = shop_address(settings)
+    destination = address(body.get("shipping_address"))
+    terms = storefront_wire_terms(settings, destination)
+    try:
+        token = body["delivery_route_quote"]
+        expires, outbound, inbound, digest = token.split(":", 3)
+        data = f"{expires}:{outbound}:{inbound}"
+        if len(token) > 120 or int(expires) <= int(time.time()) or not hmac.compare_digest(
+                digest, quote_signature(secret, data, origin, destination, terms, location)):
+            raise ValueError
+        outbound, inbound = int(outbound), int(inbound)
+        if min(outbound, inbound) < 0:
+            raise ValueError
+    except (ValueError, TypeError, AttributeError, KeyError):
+        raise ValueError("Calculate the storefront delivery route again before paying.") from None
+    remote = miles(outbound) > terms["storefront_wire_max_miles"]
+    result = mileage_estimate(outbound, inbound)
+    charge = (terms["storefront_wire_delivery_fee"] if remote else
+              estimate(terms, outbound, inbound)["charge"] if enabled(settings) else terms["delivery_default"])
+    return {"wire_out": remote, "one_way_miles": result["one_way_miles"],
+            "round_trip_miles": result["round_trip_miles"],
+            "cutoff_miles": float(terms["storefront_wire_max_miles"]),
+            "delivery_charge": float(charge),
+            "wire_fee": float(terms["storefront_wire_service_fee"]) if remote else 0.0}

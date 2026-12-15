@@ -31,13 +31,17 @@ class Terminal(NamedTuple):
     ca_file: str
     usb_terminal: str = ""
     raid: str = ""
+    idle_display: bool = False
 
 
 def terminal(location, register, database):
     path = os.environ.get("POS_CLOVER_CONFIG")
     if not path:
         return None
-    config = json.loads(Path(path).read_text())
+    return configured_terminal(json.loads(Path(path).read_text()), location, register, database)
+
+
+def configured_terminal(config, location, register, database):
     device = config["registers"].get(f"{location}/{register}")
     if device is None:
         return None
@@ -56,8 +60,11 @@ def terminal(location, register, database):
             raise ValueError("Invalid Clover USB assignment.")
         profile = str(uuid.UUID(usb["connector_id"]))
         return Terminal(environment,config["merchant_id"],device,"","usb:"+profile,"",profile,usb["remote_app_id"])
+    enabled = config.get("idle_displays", [])
+    idle = (isinstance(enabled, list) and device in enabled
+            and list(config["registers"].values()).count(device) == 1)
     return Terminal(environment, config["merchant_id"], device, config["token_file"],
-                    lan.get("host",""), lan.get("ca_file",""))
+                    lan.get("host",""), lan.get("ca_file",""), idle_display=idle)
 
 
 def installed(db):
@@ -108,12 +115,25 @@ def reserve(db, user, config, quote, draft):
     return dict(db.execute("SELECT * FROM clover_sales WHERE checkout_key=?", (key,)).fetchone()), True
 
 
+def device_headers(config, location, register):
+    token = Path(config.token_file).read_text().strip()
+    return {"Authorization": "Bearer " + token, "User-Agent": "FlowerShopPOS/1 Clover",
+            "X-Clover-Device-Id": config.device, "X-POS-Id": f"POS-{location}-{register}",
+            "Accept": "application/json"}
+
+
+def connection(config, timeout):
+    if config.usb_terminal:
+        raise ValueError("USB operations require the paired connector.")
+    if config.host:
+        tls = ssl.create_default_context(cafile=config.ca_file)
+        return http.client.HTTPSConnection(config.host, 12346, context=tls, timeout=timeout)
+    return http.client.HTTPSConnection(HOSTS[config.environment], timeout=timeout)
+
+
 def exchange(config, sale, new):
     external = sale["external_id"]
-    token = Path(config.token_file).read_text().strip()
-    headers = {"Authorization": "Bearer " + token, "User-Agent": "FlowerShopPOS/1 Clover",
-               "X-Clover-Device-Id": sale["device"], "X-POS-Id": f"POS-{sale['location']}-{sale['register']}",
-               "Accept": "application/json"}
+    headers = device_headers(config, sale["location"], sale["register"])
     path = "/connect/v1/payments"
     body = None
     if new:
@@ -121,12 +141,7 @@ def exchange(config, sale, new):
         body = json.dumps({"externalPaymentId":external,"final":True,"amount":sale["cents"]})
     else:
         path += "/external/" + external
-    if config.host:
-        tls = ssl.create_default_context(cafile=config.ca_file)
-        connection = http.client.HTTPSConnection(config.host, 12346, context=tls, timeout=150)
-    else:
-        connection = http.client.HTTPSConnection(HOSTS[config.environment], timeout=150)
-    with closing(connection) as conn:
+    with closing(connection(config, 150)) as conn:
         conn.request("POST" if new else "GET", path, body, headers)
         response = conn.getresponse()
         if new and response.status in (400,401,415,501):

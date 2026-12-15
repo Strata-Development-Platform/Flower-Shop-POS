@@ -1,5 +1,5 @@
 "use strict";
-const webInbox = {current:[],busy:false,filter:"pending"};
+const webInbox = {current:[],busy:false,filter:"pending",review:null,request:0};
 async function pollWebOrders(wait=false){
   if(webInbox.busy)return;
   webInbox.busy=true;
@@ -8,7 +8,7 @@ async function pollWebOrders(wait=false){
     const keys=orderNotifications.web(data);
     const changed=JSON.stringify(keys)!==JSON.stringify(webInbox.current);
     webInbox.current=keys;
-    if(changed && state.tab==="web-orders" && $("#web-inbox") && !$("#web-inbox [data-busy]"))
+    if(changed && state.tab==="web-orders" && $("#web-inbox") && !webInbox.review?.open && !$("#web-inbox [data-busy]"))
       await renderWebOrders();
   }finally{webInbox.busy=false;}
 }
@@ -51,9 +51,182 @@ function requestWebReturnApproval(order,amount){
     dialog.showModal();
   });
 }
+function webOrderMoney(cents){
+  return Number.isSafeInteger(cents)
+    ? new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(cents/100)
+    : "Not saved";
+}
+function webOrderUnitCents(item){
+  if(item.unit_cents!=null)return Number.isSafeInteger(item.unit_cents)?item.unit_cents:null;
+  if(item.price==null || String(item.price).trim()==="")return null;
+  const cents=Math.round(Number(item.price)*100);
+  return Number.isSafeInteger(cents)?cents:null;
+}
+function webOrderText(parent,tag,value,className=""){
+  const element=document.createElement(tag);
+  if(className)element.className=className;
+  element.textContent=value;
+  parent.append(element);
+  return element;
+}
+function webOrderAmount(parent,label,cents){
+  const row=document.createElement("div");
+  webOrderText(row,"dt",label);
+  webOrderText(row,"dd",webOrderMoney(cents));
+  parent.append(row);
+}
+function webOrderReviewItems(parent,order){
+  webOrderText(parent,"h3","Products and add-ons");
+  const items=order.details?.items||[];
+  if(!items.length)webOrderText(parent,"p","No product details were saved with this order.","sub");
+  items.forEach((item,index)=>{
+    const row=document.createElement("article");row.className="web-review-item";
+    const photo=document.createElement("div");photo.className="web-review-photo";
+    const fallback=webOrderText(photo,"p",item.photo_url?"Product photo unavailable.":"No product photo saved with this order.","sub");
+    fallback.dataset.webPhotoError="";
+    const expectedPhoto="/api/web-orders/"+encodeURIComponent(order.source)+"/"+encodeURIComponent(order.key)+"/items/"+index+"/photo";
+    if(item.photo_url===expectedPhoto){
+      const link=document.createElement("a");link.href=expectedPhoto;link.target="_blank";link.rel="noopener noreferrer";
+      link.setAttribute("aria-label","Enlarge "+(item.name||"product")+" photo");
+      const image=document.createElement("img");image.alt=item.name||"Purchased product";image.loading="lazy";
+      image.dataset.webProductImage="";
+      image.onerror=()=>{link.hidden=true;fallback.hidden=false;};
+      image.src=expectedPhoto;link.append(image);photo.prepend(link);fallback.hidden=true;
+    }
+    const detail=document.createElement("div");
+    webOrderText(detail,"h4",item.name||"Product name not saved");
+    if(item.is_addon===true)webOrderText(detail,"span","Add-on","pill web-review-addon");
+    webOrderText(detail,"p","Selected option: "+(item.variant||"No option recorded"),"web-review-text");
+    const amounts=document.createElement("dl");amounts.className="web-review-item-amounts";
+    const quantity=Number(item.qty??item.quantity);
+    const quantityRow=document.createElement("div");
+    webOrderText(quantityRow,"dt","Quantity");
+    webOrderText(quantityRow,"dd",Number.isFinite(quantity)&&quantity>0?String(quantity):"Not saved");
+    amounts.append(quantityRow);
+    webOrderAmount(amounts,"Unit price",webOrderUnitCents(item));
+    webOrderAmount(amounts,"Line total",item.line_total_cents);
+    detail.append(amounts);
+    webOrderText(detail,"h5","Recipe");
+    webOrderText(detail,"p",item.recipe||"No recipe saved with this order.","web-review-text web-review-recipe");
+    row.append(photo,detail);parent.append(row);
+  });
+}
+function webOrderReviewTotals(parent,order){
+  const details=order.details||{},totals=details.totals||{};
+  const values=[
+    ["Merchandise subtotal",totals.subtotal_cents??details.subtotal_cents],
+    ["Delivery fee",totals.delivery_cents],
+    ...(details.storefront_wire_out ? [["Wire-Out service fee",totals.wire_fee_cents??0]] : []),
+    ["Tax",totals.tax_cents],
+    ["Card fee",totals.fee_cents],
+    ["Order total",totals.amount_cents??(order.source==="card"?order.cents:null)],
+  ];
+  const section=document.createElement("section");section.className="web-review-totals";
+  webOrderText(section,"h3","Saved order amounts");
+  const list=document.createElement("dl");
+  values.forEach(([label,cents])=>webOrderAmount(list,label,cents));section.append(list);
+  webOrderText(section,"p",order.source==="card"?(order.status==="payment_review"?"Quoted card amount: ":"Original card payment: ")+webOrderMoney(order.cents):
+    "Unpaid website request; no card payment recorded.","sub");
+  if(values.some(([,cents])=>!Number.isSafeInteger(cents)))
+    webOrderText(section,"p","Amounts marked “Not saved” were not recorded with this order.","sub");
+  parent.append(section);
+}
+function openWebOrderReview(order,data,card){
+  if(webInbox.review?.open)return;
+  const details=order.details||{},paid=order.source==="card",decision=order.decision;
+  const location=activeStaff.location;
+  const dialog=document.createElement("dialog");dialog.className="web-order-review";
+  dialog.setAttribute("aria-labelledby","web-review-title");
+  const heading=webOrderText(dialog,"h2","Review web order");heading.id="web-review-title";
+  heading.tabIndex=-1;heading.setAttribute("autofocus","");
+  webOrderText(dialog,"p",(order.sandbox?"SANDBOX · ":"")+order.key.slice(0,12).toUpperCase()+" · "+order.location+" · "+
+    ({pending:"Awaiting acceptance",accepted:"Accepted",rejected:"Rejected",refund_review:"Return needs verification",payment_review:"Payment needs verification"}[order.status]||order.status),"sub");
+  if(order.status==="pending")webOrderText(dialog,"p","Review the purchased products and original charges before accepting.");
+  if(details.storefront_wire_out)webOrderText(dialog,"p","Storefront Wire-Out: accept this paid order, then review the filling florist and send through the wire service. Do not place it on a local delivery route.","notice");
+  const parties=document.createElement("div");parties.className="web-review-parties";
+  const group=(title,lines)=>{
+    const section=document.createElement("section");webOrderText(section,"h3",title);
+    lines.filter(Boolean).forEach(value=>webOrderText(section,"p",value,"web-review-text"));parties.append(section);
+  };
+  group("Order and delivery",[details.order_type||details.fulfillment,details.delivery_date||details.date,
+    details.pickup_time||details.time,order.created?"Received "+order.created:""]);
+  group("Sender",[details.sender_name||details.name,details.sender_phone||details.phone,details.sender_email||details.email]);
+  group("Recipient",[details.recipient_name||details.recipient,details.recipient_phone,details.shipping_address||details.address]);
+  dialog.append(parties);
+  const products=document.createElement("section");webOrderReviewItems(products,order);dialog.append(products);
+  if(details.card_message||details.message){
+    webOrderText(dialog,"h3","Card message");webOrderText(dialog,"p",details.card_message||details.message,"web-review-text");
+  }
+  if(details.delivery_instructions||details.instructions){
+    webOrderText(dialog,"h3","Delivery instructions");webOrderText(dialog,"p",details.delivery_instructions||details.instructions,"web-review-text");
+  }
+  webOrderReviewTotals(dialog,order);
+  if(decision)webOrderText(dialog,"p",[decision.reviewer,decision.decided_at,decision.reason,
+    order.approver?"Return approved by "+order.approver:"",order.reversal].filter(Boolean).join(" · "),"web-review-text");
+  if(order.status==="payment_review")webOrderText(dialog,"p","Check the original payment before accepting or rejecting. Do not charge again.","notice");
+  if(paid&&!data.can_refund&&["pending","refund_review"].includes(order.status))
+    webOrderText(dialog,"p","An authorized user can approve this return here.","sub");
+  const status=webOrderText(dialog,"p","", "web-review-status");status.setAttribute("role","alert");
+  const actions=document.createElement("div");actions.className="bar web-review-actions";dialog.append(actions);
+  const button=(label,fn,secondary=false)=>{
+    const element=webOrderText(actions,"button",label,secondary?"secondary":"");element.type="button";element.onclick=fn;return element;
+  };
+  button("Back to orders",()=>dialog.close("back"),true);
+  const isCurrent=()=>state.tab==="web-orders"&&activeStaff.location===location;
+  async function decide(action){
+    if(dialog.dataset.busy)return;
+    if(!isCurrent()){dialog.close("changed");return;}
+    dialog.dataset.busy="1";card.dataset.busy="1";status.textContent="";
+    for(const element of actions.children)element.disabled=true;
+    const payload={action,reason:""};
+    try{
+      if(action==="reject"){
+        if(paid&&!data.can_refund){
+          const answer=await requestWebReturnApproval(order,webOrderMoney(order.cents));
+          if(!answer)return;
+          Object.assign(payload,answer);
+        }else{
+          payload.reason=decision?.reason||prompt("Why are you rejecting this order?")?.trim();
+          if(!payload.reason)return;
+          if(paid&&!order.reversal&&!confirm("Reject this order and return "+webOrderMoney(order.cents)+" to the original card?"))return;
+        }
+      }
+      if(!isCurrent()){dialog.close("changed");return;}
+      const result=await jpost("/api/web-orders/"+order.source+"/"+order.key,payload);
+      dialog.close("decided");
+      if(!isCurrent())return;
+      if(action==="check")toast("Payment status — "+result.status);
+      if(result.order_id)await openOrder(result.order_id,()=>show("web-orders"),null,{previewTicket:true});
+      else await show("web-orders");
+    }catch(error){
+      toast(error.message,false);
+      if(dialog.isConnected)status.textContent=error.message;
+      else if(isCurrent())await show("web-orders");
+    }finally{
+      if(payload.approval)payload.approval.password="";
+      delete dialog.dataset.busy;delete card.dataset.busy;
+      for(const element of actions.children)element.disabled=false;
+      void pollWebOrders().catch(()=>{});
+    }
+  }
+  if(order.status==="payment_review")button("Check original payment",()=>decide("check"));
+  if(["pending","refund_review"].includes(order.status))button(order.status==="refund_review"?
+    (order.reversal?"Check return":"Retry rejection"):paid?"Reject and return payment":"Reject",()=>decide("reject"),true);
+  if(order.status==="pending")button("Accept and open ticket",()=>decide("accept"));
+  dialog.addEventListener("cancel",event=>{if(dialog.dataset.busy)event.preventDefault();});
+  dialog.addEventListener("close",()=>{
+    dialog.remove();
+    if(webInbox.review===dialog)webInbox.review=null;
+    if((dialog.returnValue==="back"||!dialog.returnValue)&&isCurrent())
+      void renderWebOrders().catch(error=>toast(error.message,false));
+  },{once:true});
+  webInbox.request+=1;webInbox.review=dialog;
+  document.body.append(dialog);dialog.showModal();
+}
 async function renderWebOrders(){
+  const request=++webInbox.request,location=activeStaff.location;
   const data=await jget("/api/web-orders");
-  if(state.tab!=="web-orders")return;
+  if(state.tab!=="web-orders"||activeStaff.location!==location||request!==webInbox.request||webInbox.review?.open)return;
   const view=$("#view");
   const labels={pending:"Awaiting acceptance",accepted:"Accepted",rejected:"Rejected",
     refund_review:"Return needs verification",payment_review:"Payment needs verification"};
@@ -67,58 +240,21 @@ async function renderWebOrders(){
   view.querySelector("[data-refresh]").onclick=()=>show("web-orders");
   const list=view.querySelector("[data-list]");
   if(!rows.length)list.textContent="No orders in this queue.";
-  const money=n=>new Intl.NumberFormat("en-US",{style:"currency",currency:"USD"}).format(n/100);
   for(const r of rows){
-    const d=r.details,paid=r.source==="card",decision=r.decision;
+    const d=r.details||{},paid=r.source==="card",decision=r.decision;
     const card=document.createElement("article");card.className="card";
     const line=(tag,value)=>{const el=document.createElement(tag);el.textContent=value;card.append(el);};
     line("h2",(r.sandbox?"SANDBOX · ":"")+r.key.slice(0,12).toUpperCase()+" · "+labels[r.status]);
     line("p",[r.location,r.created,d.order_type||d.fulfillment,d.delivery_date||d.date,d.pickup_time||d.time].filter(Boolean).join(" · "));
     line("p",[d.sender_name||d.name,d.sender_phone||d.phone,d.sender_email||d.email].filter(Boolean).join(" · "));
     line("p",[d.recipient_name||d.recipient,d.recipient_phone,d.shipping_address||d.address].filter(Boolean).join(" · "));
-    for(const i of d.items||[])line("div",[(i.qty||i.quantity)+" × "+i.name,i.variant,money(i.unit_cents??Math.round(Number(i.price)*100))+" each"].filter(Boolean).join(" · "));
-    if(d.card_message||d.message)line("p","Card message — "+(d.card_message||d.message));
-    if(d.delivery_instructions||d.instructions)line("p",d.delivery_instructions||d.instructions);
-    line("strong",paid?"Card · "+money(r.cents):"Unpaid request · Merchandise "+money(d.subtotal_cents));
+    for(const i of d.items||[])line("div",[(i.qty??i.quantity??"?")+" × "+(i.name||"Product name not saved"),i.variant,i.is_addon===true?"Add-on":""].filter(Boolean).join(" · "));
+    line("strong",paid?"Card · "+webOrderMoney(r.cents):"Unpaid request · Merchandise "+webOrderMoney(d.totals?.subtotal_cents??d.subtotal_cents));
     if(decision)line("p",[decision.reviewer,decision.decided_at,decision.reason,r.approver?"Return approved by "+r.approver:"",r.reversal].filter(Boolean).join(" · "));
     const actions=document.createElement("div");actions.className="bar";card.append(actions);list.append(card);
     const button=(label,fn)=>{const el=document.createElement("button");el.textContent=label;el.onclick=fn;actions.append(el);};
     if(decision?.order_id)button("Open ticket",()=>openOrder(decision.order_id,()=>show("web-orders")));
     if(r.status==="payment_review")line("p","Check the original payment before accepting or rejecting. Do not charge again.");
-    async function decide(action){
-      if(card.dataset.busy)return;
-      card.dataset.busy="1";
-      for(const el of actions.children)el.disabled=true;
-      const payload={action,reason:""};
-      try{
-        if(action==="reject"){
-          if(paid && !data.can_refund){
-            const answer=await requestWebReturnApproval(r,money(r.cents));
-            if(!answer)return;
-            Object.assign(payload,answer);
-          }else{
-            payload.reason=decision?.reason||prompt("Why are you rejecting this order?")?.trim();
-            if(!payload.reason)return;
-            if(paid && !r.reversal && !confirm("Reject this order and return "+money(r.cents)+" to the original card?"))return;
-          }
-        }
-        const result=await jpost("/api/web-orders/"+r.source+"/"+r.key,payload);
-        if(action==="check")toast("Payment status — "+result.status);
-        if(result.order_id)await openOrder(result.order_id,()=>show("web-orders"),null,{previewTicket:true});
-        else await show("web-orders");
-      }catch(error){toast(error.message,false);await show("web-orders");}
-      finally{
-        if(payload.approval)payload.approval.password="";
-        delete card.dataset.busy;
-        for(const el of actions.children)el.disabled=false;
-        void pollWebOrders().catch(()=>{});
-      }
-    }
-    if(r.status==="payment_review")button("Check original payment",()=>decide("check"));
-    if(r.status==="pending")button("Accept and open ticket",()=>decide("accept"));
-    if(["pending","refund_review"].includes(r.status)){
-      button(r.status==="refund_review"?(r.reversal?"Check return":"Retry rejection"):paid?"Reject and return payment":"Reject",()=>decide("reject"));
-      if(paid&&!data.can_refund)line("p","An authorized user can approve this return here.");
-    }
+    button(["accepted","rejected"].includes(r.status)?"View order details":"Review order",()=>openWebOrderReview(r,data,card));
   }
 }

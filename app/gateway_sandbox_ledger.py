@@ -15,7 +15,8 @@ else:
 
 
 async def complete_order(pos, request, body, *, gateway, actor, token=None, expiry=None,
-                         retail_checkout=False, retail_pickup=False, retail_taken=False, ecommerce=False,defer_post=False):
+                         retail_checkout=False, retail_pickup=False, retail_taken=False, ecommerce=False,defer_post=False,billing=None,
+                         pos_checkout=False,on_reserve=None):
     if not getattr(pos, 'cardpointe_sandbox_ledger_enabled', lambda: False)():
         return JSONResponse({'error': 'Sandbox order posting is disabled.'}, 403)
     if not re.fullmatch(r'https://[A-Za-z0-9-]+-uat\.cardconnect\.com/cardconnect/rest/', gateway.base, re.I):
@@ -36,6 +37,24 @@ async def complete_order(pos, request, body, *, gateway, actor, token=None, expi
                     raise ValueError('Payment environment mismatch.')
                 return row
         row = await run_in_threadpool(find)
+        if pos_checkout:
+            if ecommerce:
+                raise ValueError('POS checkout cannot use the website payment scope.')
+            enabled=getattr(pos,'cardpointe_pos_sandbox_enabled',lambda:False)()
+            if not enabled and token is not None:
+                return JSONResponse({'error':'CardPointe sandbox is not enabled for new POS payments.'},403)
+            if row or token is None:
+                def allowed():
+                    user=pos.staff.CURRENT.get()
+                    with closing(pos.get_db()) as db:
+                        return bool(row and user and getattr(pos,'cardpointe_pos_attempt_allowed',lambda *a,**kw:False)(
+                            db,row['id'],checkout_key=key,environment='uat',actor=actor,
+                            location=user.location,register=user.register,kind='register' if retail_checkout else 'order',
+                            allow_pending=enabled and token is not None))
+                if not await run_in_threadpool(allowed):
+                    return JSONResponse({'error':'The original sandbox POS payment could not be verified for recovery.'},403)
+            elif not enabled:
+                return JSONResponse({'error':'CardPointe sandbox is not enabled for new POS payments.'},403)
         if not row or row['status'] != 'posted':
             preflight = await pos.create_order_body(request, deepcopy(body), gateway_preflight=True, **options)
             if isinstance(preflight, Response):
@@ -46,12 +65,20 @@ async def complete_order(pos, request, body, *, gateway, actor, token=None, expi
                 raise ValueError('A verified unpaid checkout is required.')
             def authorize():
                 with closing(pos.get_rw()) as db:
+                    reserve_callback=on_reserve
+                    if pos_checkout:
+                        def reserve_callback(connection,stamp):
+                            if on_reserve is not None:
+                                on_reserve(connection,stamp)
+                            pos.cardpointe_pos_record(connection,preflight,gateway,actor=actor,
+                                kind='register' if retail_checkout else 'order',created_at=stamp,environment='uat')
                     attempt = gateway_attempts.reserve_uat(db, checkout_key=preflight['checkout_key'],
                         merchant=gateway.merchant_id, amount_cents=preflight['amount_cents'],
-                        actor=actor, context_hash=preflight['context_hash'])
+                        actor=actor, context_hash=preflight['context_hash'],on_reserve=reserve_callback)
                     if attempt['status'] == 'pending' and token is not None:
+                        extra = {"billing": billing} if billing is not None else {}
                         return cardpointe_execution.execute(db, gateway, attempt['id'], token=token,
-                            expiry=expiry, environment='uat', ecommerce=ecommerce)
+                            expiry=expiry, environment='uat', ecommerce=ecommerce, **extra)
                     return attempt
             row = await run_in_threadpool(authorize)
         if row['status'] not in ('approved', 'posted'):

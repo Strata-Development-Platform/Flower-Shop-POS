@@ -13,10 +13,10 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import terminal_print_queue, clover_cloud, delivery_routing, financials, order_pricing, payment_types, receivables, staff
+    from . import terminal_print_queue, clover_cloud, clover_display, delivery_routing, financials, order_pricing, payment_types, receivables, staff
     from .request_payloads import json_object
 else:
-    import terminal_print_queue, clover_cloud, delivery_routing, financials, order_pricing, payment_types, receivables, staff
+    import terminal_print_queue, clover_cloud, clover_display, delivery_routing, financials, order_pricing, payment_types, receivables, staff
     from request_payloads import json_object
 
 
@@ -122,16 +122,31 @@ def install(pos):
             time_zone=staff.location_time_zone(db,user.location)
             now=datetime.now(ZoneInfo(time_zone))
             register=db.execute('SELECT name FROM registers WHERE id=?',(user.register,)).fetchone()
+            terminal = (clover_cloud.terminal(user.location,user.register,pos.DB)
+                        if settings.get('clover_register_mode') != 'off' and not pos.DEMO_MODE else None)
             return JSONResponse({'staff':user.name,'staff_id':user.id,'location':user.location,'register':user.register,
                 'register_name':register[0] if register else 'Register','shop_name':settings.get('shop_name') or 'Flower Shop POS',
                 'has_logo':settings.get('has_shop_logo',False),'today':now.date().isoformat(),'time':now.strftime('%H:%M'),
                 'time_zone':time_zone,'order_sounds':pos.order_notifications.ALERT_SOUNDS,
                 'clover_required': settings.get('clover_register_mode') == 'required',
-                'clover_terminal': settings.get('clover_register_mode') != 'off' and bool(clover_cloud.terminal(user.location,user.register,pos.DB)) and not pos.DEMO_MODE,
+                'clover_terminal': bool(terminal),
+                'clover_idle': bool(terminal and terminal.idle_display),
                 'clover_pending': clover_cloud.pending(db,user),
+                'cardpointe_mode': ('sandbox' if pos.cardpointe_pos_sandbox_enabled() else
+                    'production' if pos.cardpointe_pos_production_enabled() or pos.cardpointe_production_enabled() else ''),
+                'cardpointe_allow_external': True,
                 'payment_types':payment_types.choices(db),'delivery_default':settings.get('delivery_default','0'),
                 'delivery_routing':delivery_routing.enabled(settings),'can_discount':user.allows('approvals'),
                 'can_collect':user.allows('collect') or user.admin},headers={'Cache-Control':'private, no-store'})
+
+    @pos.app.post('/api/register/clover/idle')
+    async def retail_clover_idle(request: Request):
+        if denied:=await pos.guard(request): return denied
+        if pos.DEMO_MODE or request.headers.get('origin') != str(request.base_url).rstrip('/'):
+            return fail('Clover requires an authenticated same-origin register.',403)
+        user=staff.CURRENT.get()
+        state = await run_in_threadpool(clover_display.for_register, pos, user.location, user.register)
+        return {'display': state}
 
     @pos.app.get('/api/register/open-accounts')
     async def retail_register_open_accounts(request: Request):
@@ -162,7 +177,7 @@ def install(pos):
             return await run_in_threadpool(preview,pos,await json_object(request,128*1024))
         except (ValueError,ArithmeticError) as exc: return fail(str(exc))
 
-    def checkout_input(raw, *, sandbox=False, clover=False):
+    def checkout_input(raw, *, sandbox=False, clover=False,cardpointe_recovery=None):
         user=staff.CURRENT.get()
         if user.location is None or user.register is None: return fail('Select a selling location and register.',409)
         try:
@@ -178,9 +193,23 @@ def install(pos):
                             "SELECT 1 FROM clover_sales WHERE checkout_key=? AND actor=? AND location=? AND register=?",
                             (raw['request_key'],user.id,user.location,user.register)).fetchone()
                         if not existing: return fail('The Clover processor is no longer selected. Reopen the register.',409)
-                    if not clover and (mode == 'required' or (mode == 'assigned' and clover_cloud.terminal(user.location,user.register,pos.DB))):
-                        return fail('Use the assigned Clover terminal to complete this card sale.',409)
+                    explicit_external = (not clover and not sandbox and raw.get('external_card_confirmed') is True
+                        and raw.get('card_confirmed') is True)
+                    if explicit_external and clover_cloud.pending(db,user):
+                        return fail('Recover the earlier Clover sale before recording another card payment.',409)
+                    if not clover and (mode == 'required' or (mode == 'assigned' and not explicit_external and clover_cloud.terminal(user.location,user.register,pos.DB))):
+                        recoverable=False
+                        if cardpointe_recovery in ('uat','production'):
+                            prior=db.execute('SELECT id FROM gateway_payment_attempts WHERE checkout_key=?',
+                                             (raw['request_key'],)).fetchall()
+                            recoverable=len(prior)==1 and pos.cardpointe_pos_attempt_allowed(db,prior[0][0],
+                                environment=cardpointe_recovery,actor=str(user.id),location=user.location,
+                                register=user.register,kind='register')
+                        if not recoverable:
+                            return fail('Use the assigned Clover terminal to complete this card sale.',409)
                 body=order_body(raw,settings,now)
+                if 'designer' in raw:
+                    body['designer']=raw['designer']
                 method=payment_types.tender_code(raw.get('method'))
                 if method==payment_types.HOUSE:
                     if not body['customer_id']: raise ValueError('Choose a registered customer for a house-account charge.')
@@ -291,12 +320,13 @@ def install(pos):
         payload=await json_object(request,128*1024)
         if set(payload)!={'order','token','expiry'} or not isinstance(payload['order'],dict):
             return fail('Send a test checkout and token.')
-        prepared=checkout_input(payload['order'],sandbox=True)
+        prepared=checkout_input(payload['order'],sandbox=True,
+            cardpointe_recovery='uat' if payload['token'] is None and payload['expiry'] is None else None)
         if isinstance(prepared,Response): return prepared
         body, method, pickup, taken=prepared
         if getattr(pos,'cardpointe_sandbox_ledger_enabled',lambda:False)():
             result=await pos.sandbox_order_submit(request,body,payload['token'],payload['expiry'],
-                retail_checkout=True,retail_pickup=pickup,retail_taken=taken)
+                recovery_body=payload['order'],retail_checkout=True,retail_pickup=pickup,retail_taken=taken)
             if isinstance(result,Response): return result
             result['order'].update(change='0.00',receipt_url=f'/print/{result["order"]["entity_id"]}/receipt')
             return result
@@ -325,7 +355,7 @@ def install(pos):
     @pos.app.post('/api/register/cardpointe/production/preflight')
     async def production_retail_preflight(request: Request):
         if denied:=await pos.guard(request): return denied
-        if denied:=pos.production_payment_guard(request,"sell"): return denied
+        if denied:=pos.production_payment_guard(request,"sell",pos_checkout=True): return denied
         prepared=checkout_input(await json_object(request,128*1024),sandbox=True)
         if isinstance(prepared,Response): return prepared
         body,method,pickup,taken=prepared
@@ -335,11 +365,11 @@ def install(pos):
     @pos.app.post('/api/register/cardpointe/production/submit')
     async def production_retail_payment(request: Request):
         if denied:=await pos.guard(request): return denied
-        if denied:=pos.production_payment_guard(request,"sell"): return denied
+        if denied:=pos.production_payment_guard(request,"sell",pos_checkout=True,require_enabled=False): return denied
         try:
             raw,token,expiry=pos.production_payment_payload(await json_object(request,128*1024))
         except ValueError as exc: return fail(str(exc))
-        prepared=checkout_input(raw,sandbox=True)
+        prepared=checkout_input(raw,sandbox=True,cardpointe_recovery='production' if token is None and expiry is None else None)
         if isinstance(prepared,Response): return prepared
         body,method,pickup,taken=prepared
         result=await pos.production_order_submit(request,body,token,expiry,recovery_body=raw,retail_checkout=True,

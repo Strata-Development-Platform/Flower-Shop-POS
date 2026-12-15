@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:allowBackup="false" android:label="Flower Shop Display"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar.Fullscreen">
+        <activity android:name=".IdleActivity" android:exported="true" android:resizeableActivity="true"
+            android:excludeFromRecents="true" android:noHistory="true">
+            <intent-filter>
+                <action android:name="com.stratadevplatform.flowershop.display.IDLE" />
+                <category android:name="com.clover.cfp.ACTIVITY" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

@@ -1,11 +1,11 @@
 """Create and upgrade POS tables shared by the installer and application."""
 if __package__:
     from . import (address_shortcuts, customer_duplicates, customer_email, delivery_log, imported_payments, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake,
-                   order_refunds, gateway_attempts, gateway_reversals, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_sandbox_cleanup, cardpointe_test_accounts, payment_types, proposal_contracts, proposal_images, staff,
+                   order_refunds, gateway_attempts, gateway_reversals, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout, cardpointe_sandbox_cleanup, cardpointe_test_accounts, payment_types, proposal_contracts, proposal_images, staff,
                    statement_email, storefront, stripe_terminal_actions, terminal_print_queue, timeclock, wire_out)
 else:
     import address_shortcuts, customer_duplicates, customer_email, delivery_log, imported_payments, late_fees, fsn, fsn_orders, fsn_reference, phone_notifications, order_designers, order_intake
-    import order_refunds, gateway_attempts, gateway_reversals, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_sandbox_cleanup, cardpointe_test_accounts, payment_types, proposal_contracts, proposal_images, staff
+    import order_refunds, gateway_attempts, gateway_reversals, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout, cardpointe_sandbox_cleanup, cardpointe_test_accounts, payment_types, proposal_contracts, proposal_images, staff
     import statement_email, storefront, stripe_terminal_actions, terminal_print_queue, timeclock, wire_out
 
 
@@ -123,13 +123,17 @@ def initialize(con):
         "is_draft": "INTEGER NOT NULL DEFAULT 0", "design_notes": "TEXT", "photo_refs": "TEXT",
         "house_account_due_date": "TEXT", "estimated_round_trip_miles": "REAL",
         "address_validated": "INTEGER NOT NULL DEFAULT 0", "pickup_time": "TEXT",
+        "tax_exempt_id": "TEXT",
         "email_receipt_queued": "INTEGER NOT NULL DEFAULT 0", "credit_memo_note": "TEXT", "sender_phone_home": "TEXT", "sender_phone_cell": "TEXT",
     }.items():
         if column not in columns:
             con.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
     for table, definitions in {
-        'catalog': {'stock_status': "TEXT NOT NULL DEFAULT 'untracked'", 'stock_quantity': 'INTEGER', 'disabled': 'INTEGER NOT NULL DEFAULT 0'},
-        'customers': {'phone_home': 'TEXT', 'phone_cell': 'TEXT', 'attention': 'TEXT', 'billing_custom': 'INTEGER'},
+        'catalog': {'stock_status': "TEXT NOT NULL DEFAULT 'untracked'", 'stock_quantity': 'INTEGER', 'disabled': 'INTEGER NOT NULL DEFAULT 0',
+                    'recipe': "TEXT NOT NULL DEFAULT ''"},
+        'order_items': {'recipe': "TEXT NOT NULL DEFAULT ''"},
+        'customers': {'phone_home': 'TEXT', 'phone_cell': 'TEXT', 'attention': 'TEXT', 'billing_custom': 'INTEGER',
+                      'tax_exempt': 'INTEGER NOT NULL DEFAULT 0 CHECK(tax_exempt IN (0,1))', 'tax_exempt_id': 'TEXT'},
         'payments': {key: 'INTEGER' for key in ('cash_received_cents', 'cash_tender_cents', 'cash_change_cents')},
         'proposal_payments': {key: 'INTEGER' for key in ('cash_received_cents', 'cash_tender_cents', 'cash_change_cents')},
     }.items():
@@ -170,6 +174,8 @@ def initialize(con):
     con.execute(gateway_collection_refunds.SCHEMA)
     con.execute(gateway_collection_refunds.BATCH_SCHEMA)
     con.execute(gateway_recovery_drafts.SCHEMA)
+    con.execute(cardpointe_pos_checkout.SCHEMA)
+    con.execute(cardpointe_pos_checkout.TICKET_SCHEMA)
     timeclock.migrate(con)
     terminal_print_queue.migrate(con)
     statement_email.migrate(con)
