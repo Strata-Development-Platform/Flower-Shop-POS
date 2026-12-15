@@ -494,7 +494,7 @@ def receipt_details(pos, db, row):
             "status": state, "sandbox": sandbox, "shop": settings.get("shop_name") or "Flower shop",
             "location": location[0] if location else "",
             "shop_phone": settings.get("shop_phone") or "",
-            "shop_address": "\\n".join(filter(None, (settings.get("shop_addr1"), settings.get("shop_addr2")))),
+            "shop_address": "\n".join(filter(None, (settings.get("shop_addr1"), settings.get("shop_addr2")))),
             "ordered": datetime.fromtimestamp(row["created"], ZoneInfo(staff.location_time_zone(db, row["location_id"]))).isoformat(timespec="minutes"),
             "name": body["customer_name"], "email": body["customer_email"], "phone": body.get("sender_phone") or "",
             "fulfillment": "delivery" if body["order_type"] == "Website / Delivery" else "pickup",
@@ -536,7 +536,7 @@ def receipt_text(receipt):
         rows.append(label + ": " + money(receipt[key]))
     rows.extend(("", "Questions? Contact the shop: " + receipt["shop_phone"],
                  "Thank you for your order!"))
-    return "\\n".join(rows)
+    return "\n".join(rows)
 
 
 def get_receipt(pos, key, secret, *, email=False, client=None):
