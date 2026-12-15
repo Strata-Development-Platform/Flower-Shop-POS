@@ -2609,6 +2609,42 @@ test("editing an event item opens a populated dialog and saves to the existing i
   assert.equal(calls[0].body.qty,"4");
 });
 
+test("Today confirms only checked deliveries once, with their original revisions and displayed day", async () => {
+  const rows = [11,12,13].map(entity_id => ({entity_id,increment_id:"D"+entity_id,status_revision:"revision"+entity_id}));
+  const checks = rows.map(row => ({dataset:{todayCheck:String(row.entity_id)},closest:()=>({classList:{toggle(){}}})}));
+  const all = {}, count = {}, submit = {isConnected:true}, filters = [{disabled:false}];
+  const elements = {"[data-today-all]":all,"[data-today-selected]":count,"[data-today-deliver]":submit};
+  const list = {querySelector:key=>elements[key],querySelectorAll:()=>checks};
+  const calls = [];
+  let approved = false, refreshed = 0;
+  const context = vm.createContext({
+    confirm:message=>{assert.match(message,/2 orders/);assert.doesNotMatch(message,/D12/);return approved;},
+    jpost:async(url,body)=>{calls.push({url,body});return {updated:2};},
+    toast(){},
+  });
+  vm.runInContext(source.slice(source.indexOf("function createOrderSelection()"),source.indexOf("async function renderOrders(")),context);
+  vm.runInContext(readFileSync(path.join(__dirname,"../app/static/workspaces.js"),"utf8"),context);
+  context.bindTodayDeliveries(list,rows,"2026-12-15",filters,()=>{refreshed++;});
+  assert.equal(submit.disabled,true);
+  all.checked=true;all.onchange();
+  assert.ok(checks.every(input=>input.checked));
+  checks[1].checked=false;checks[1].onchange();
+  assert.equal(all.indeterminate,true);
+  assert.equal(count.textContent,"2 of 3 selected");
+  await submit.onclick();
+  assert.equal(calls.length,0);
+  assert.equal(submit.disabled,false);
+  approved=true;
+  await Promise.all([submit.onclick(),submit.onclick()]);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].url,"/api/orders/bulk-status");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].body)),{
+    delivery_day:"2026-12-15",status:"Taken/Delivered",
+    orders:[{entity_id:11,status_revision:"revision11"},{entity_id:13,status_revision:"revision13"}],
+  });
+  assert.equal(refreshed,1);
+});
+
 test("Today shows the scheduled date even when method and time are missing", async () => {
   const list = {querySelectorAll:()=>[]};
   const target = {isConnected:true, querySelectorAll:()=>[],

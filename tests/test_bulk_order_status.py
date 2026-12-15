@@ -151,5 +151,50 @@ class BulkStatusTest(unittest.TestCase):
                 self.owner.post(self.url,json=self.payload(rows))
         self.assertEqual(self.statuses(ids),['Taken/Delivered']*2)
 
+    def test_today_only_offers_open_local_deliveries_and_completes_checked_orders_once(self):
+        ids = self.seed(11)
+        self.seed(1, location=self.pos.branch)
+        with closing(self.main.get_rw()) as db, db:
+            for index, assignment in enumerate((
+                "detail_status='Ready for Delivery'", "detail_status='Out for Delivery'",
+                "order_type='Phone / Pickup'", "channel_suffix='PU-COD'", "order_type='Walk-In / Taken'",
+                "channel_suffix='Wire Out-HA'", "detail_status='Taken/Delivered'", "status='canceled'",
+                "is_draft=1", "detail_status='Completed'",
+            )):
+                db.execute(f"UPDATE orders SET {assignment} WHERE entity_id=?", (ids[index],))
+        user, _, _ = self.pos.add_staff('today-counter', [(1, 'sales')])
+        schedule = '/api/deliveries?date=2026-11-23&all=1&scope=sales'
+        def available():
+            return [r for r in self.pos.get(user, schedule)['rows'] if 'status_revision' in r]
+        rows = available()
+        self.assertEqual([r['entity_id'] for r in rows], [ids[0], ids[1], ids[-1]])
+        body = dict(self.payload(rows[:2], 'Taken/Delivered'), delivery_day='2026-11-23')
+        with patch.object(self.main.fsn_orders, 'queue_delivery') as queue:
+            result = self.pos.post(user, self.url, body)
+            self.assertEqual(result['updated'], 2)
+            self.assertEqual([call.args[1] for call in queue.call_args_list], ids[:2])
+            self.pos.post(user, self.url, body, 409)
+            self.assertEqual(queue.call_count, 2)
+        self.assertEqual([r['entity_id'] for r in available()], [ids[-1]])
+        self.assertEqual(self.statuses(ids[:3]), ['Taken/Delivered', 'Taken/Delivered', 'Order Received'])
+
+    def test_today_rechecks_date_method_and_proof_under_the_write_lock(self):
+        ids = self.seed()
+        body = dict(self.payload(self.selection(), 'Taken/Delivered'), delivery_day='2026-11-23')
+        self.pos.post(self.owner, self.url, dict(body, delivery_day=None), 400)
+        self.pos.post(self.owner, self.url, dict(body, status='Cancelled'), 400)
+        for change in ("delivery_date='2026-11-24'", "delivery_date='2026-11-23',order_type='Phone / Pickup'",
+                       "order_type='Phone / Wire Out'", "order_type='Phone / Delivery',is_draft=1"):
+            with closing(self.main.get_rw()) as db, db:
+                db.execute(f"UPDATE orders SET {change} WHERE entity_id=?", (ids[1],))
+            self.pos.post(self.owner, self.url, body, 409)
+            self.assertEqual(self.statuses(ids), ['Order Received'] * 2)
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET is_draft=0 WHERE entity_id=?", (ids[1],))
+            db.execute("INSERT INTO delivery_log_proof(entity_id,driver_id,delivered_at) VALUES (?,?,?)",
+                       (ids[1], 1, self.main.now_iso()))
+        self.pos.post(self.owner, self.url, body, 409)
+        self.assertEqual(self.statuses(ids), ['Order Received'] * 2)
+
 
 if __name__ == '__main__': unittest.main()

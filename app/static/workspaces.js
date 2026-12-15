@@ -278,6 +278,54 @@ function fulfillmentTimeLabel(clock) {
   return fulfillmentClock.format(new Date(Date.UTC(2000, 0, 1, hour, minute)));
 }
 
+function bindTodayDeliveries(list, rows, day, filters, refresh) {
+  const selection = createOrderSelection();
+  const orders = new Map(rows.map(row => [String(row.entity_id), row]));
+  const checks = [...list.querySelectorAll("[data-today-check]")];
+  const all = list.querySelector("[data-today-all]");
+  const count = list.querySelector("[data-today-selected]");
+  const deliver = list.querySelector("[data-today-deliver]");
+  let busy = false;
+  function sync() {
+    all.checked = selection.size === rows.length;
+    all.indeterminate = selection.size > 0 && !all.checked;
+    all.disabled = busy;
+    count.textContent = `${selection.size} of ${rows.length} selected`;
+    deliver.disabled = busy || !selection.size;
+    for (const check of checks) {
+      check.checked = selection.has(check.dataset.todayCheck);
+      check.disabled = busy;
+      check.closest("tr").classList.toggle("order-selected", check.checked);
+    }
+  }
+  for (const check of checks) check.onchange = () => {
+    selection.select(orders.get(check.dataset.todayCheck), check.checked);
+    sync();
+  };
+  all.onchange = () => { selection.page(rows, all.checked); sync(); };
+  deliver.onclick = async () => {
+    if (busy || !selection.size) return;
+    const chosen = selection.payload();
+    const tickets = chosen.slice(0, 8).map(item => "#" + orders.get(String(item.entity_id)).increment_id);
+    const more = chosen.length > tickets.length ? ` and ${chosen.length - tickets.length} more` : "";
+    if (!confirm(`Mark ${chosen.length} ${chosen.length === 1 ? "order" : "orders"} delivered?\n\n${tickets.join(", ")}${more}\n\nThis completes any assigned stops and queues applicable FSN confirmations.`)) return;
+    busy = true;
+    for (const filter of filters) filter.disabled = true;
+    sync();
+    deliver.textContent = "Updating…";
+    try {
+      const result = await jpost("/api/orders/bulk-status", {
+        orders: chosen, status: "Taken/Delivered", delivery_day: day,
+      });
+      toast(`${result.updated} ${result.updated === 1 ? "order" : "orders"} marked delivered.`);
+    } catch (error) {
+      toast(error.status ? error.message : "Check delivery statuses before retrying. The connection was interrupted.", false);
+    }
+    if (deliver.isConnected) await refresh();
+  };
+  sync();
+}
+
 async function renderToday(initial = "orders", returnTo = null) {
   const day = businessDay(appTimeZone(activeStaff.location));
   $("#view").innerHTML = `${pageHeading("Today", dateLabel(day), actionButton("Print work list", 'id="print-work-list" disabled'))}
@@ -345,21 +393,31 @@ async function renderToday(initial = "orders", returnTo = null) {
     }
     function showGroup(key, follow = false) {
       const [label, rows] = groups[key];
+      const canDeliver = row => row.status_revision && fulfillmentMode(row) === "Delivery";
+      const eligible = rows.filter(canDeliver);
+      const check = row => canDeliver(row)
+        ? `<input type="checkbox" data-today-check="${esc(row.entity_id)}" aria-label="Select delivery ${esc(row.increment_id)}">` : "";
+      const actions = eligible.length ? `<div class="today-delivery-actions" role="group" aria-label="Update deliveries">
+        <label><input type="checkbox" data-today-all> Select all deliveries</label>
+        <span data-today-selected role="status"></span>
+        <button type="button" data-today-deliver disabled>Mark delivered</button>
+      </div>` : "";
       title.textContent = label;
       target.querySelector(".today-queue-count").textContent = `${rows.length} ${rows.length === 1 ? "order" : "orders"}`;
       for (const button of filterButtons) {
         button.setAttribute("aria-pressed", String(button.dataset.todayFilter === key));
         button.setAttribute("aria-controls", "today-work-list");
       }
-      list.innerHTML = rows.length ? `<div class="table-scroll" tabindex="0" role="region" aria-labelledby="today-queue-title"><table class="grid">
+      list.innerHTML = rows.length ? `${actions}<div class="table-scroll" tabindex="0" role="region" aria-labelledby="today-queue-title"><table class="grid">
         <thead><tr><th scope="col">Order</th><th scope="col">Recipient / pickup name</th>
           <th scope="col">Method</th><th scope="col">Fulfillment date / time</th><th scope="col">Status</th></tr></thead>
-        <tbody>${rows.map(row => `<tr><td>${actionButton(esc(row.increment_id), `data-today-order="${esc(row.entity_id)}"`, "text-button")}</td>
+        <tbody>${rows.map(row => `<tr><td><div class="today-ticket">${check(row)}${actionButton(esc(row.increment_id), `data-today-order="${esc(row.entity_id)}"`, "text-button")}</div></td>
           <td>${esc(fulfillmentMode(row) === "Delivery" ? row.recipient_name || row.shipping_name || "—" : row.customer_name || "—")}</td>
           <td>${esc(fulfillmentMode(row))}</td><td class="today-time">${esc(dateLabel(row.delivery_date, "short", "Date not recorded"))}
             <div class="sub">${esc(fulfillmentTimeLabel(row.scheduledTime))}</div></td>
           <td>${statusBadge(row.detail_status)} ${ticketPrintBadge(row)}</td></tr>`).join("")}</tbody></table></div>`
         : '<p class="empty-state">No orders in this group today.</p>';
+      if (eligible.length) bindTodayDeliveries(list, eligible, day, filterButtons, () => renderToday(key));
       for (const button of list.querySelectorAll("[data-today-order]")) {
         button.onclick = () => openItem(button, key);
       }

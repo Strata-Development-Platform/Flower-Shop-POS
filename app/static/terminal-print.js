@@ -210,7 +210,8 @@ const terminalPrint = (() => {
     context.className = "ledger-explanation";
     context.textContent = target.dataset.printContext || "Displayed report page";
     const copy = target.cloneNode(true);
-    copy.querySelectorAll("[data-finance-order],[data-finance-account],[data-invoice-date]").forEach(button => button.replaceWith(document.createTextNode(button.textContent)));
+    copy.querySelectorAll("[data-finance-order],[data-finance-account],[data-invoice-date],[data-today-order]").forEach(button => button.replaceWith(document.createTextNode(button.textContent)));
+    copy.querySelectorAll(".today-delivery-actions").forEach(element => element.remove());
     copy.querySelectorAll("button,input,select,form,nav,script,iframe,dialog,[hidden]").forEach(element => element.remove());
     content.append(header, context, copy);
     const openBrowser = async () => {

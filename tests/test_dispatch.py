@@ -388,6 +388,22 @@ class DispatchTest(unittest.TestCase):
         self.change("return", route=rid, id=2)
         self.assertEqual(self.stops(self.a)["routes"][0]["tickets"], 1)
 
+    def test_today_respects_dispatch_permission_and_finishes_the_entire_route(self):
+        clerk, _, _ = self.f.add_staff("counter-sales", [(1, "sales")])
+        schedule = f"/api/deliveries?date={self.day}&all=1&scope=sales"
+        def selectable(client):
+            return [row for row in self.get(client, schedule)["rows"] if "status_revision" in row]
+        self.create()
+        self.assertEqual([r["entity_id"] for r in selectable(clerk)], [4])
+        rows = [row for row in selectable(self.owner) if row["entity_id"] in (2, 3)]
+        body = {"orders": [{k: r[k] for k in ("entity_id", "status_revision")} for r in rows],
+                "status": "Taken/Delivered", "delivery_day": self.day}
+        self.post(clerk, "/api/orders/bulk-status", body, 409)
+        result = self.post(self.owner, "/api/orders/bulk-status", body)
+        self.assertEqual(result["updated"], 2)
+        self.assertEqual(self.board()["routes"][0]["state"], "closed")
+        self.assertEqual([r["entity_id"] for r in selectable(self.owner)], [4])
+
     def test_cancelled_and_future_tickets_cannot_be_started(self):
         self.create()
         self.act(self.a, "claim")
