@@ -966,6 +966,11 @@ test('tokenizer accepts messages only from its own trusted iframe', options, asy
   await page.addScriptTag({path:'app/static/cardpointe-tokenizer.js'});
   await page.evaluate(()=>{window.received=[];POSCardPointeTokenizer.mount(document.querySelector('#mount'),'example-uat',token=>received.push(token),()=>{});});
   await page.waitForFunction(()=>document.querySelector('#mount iframe'));
+  await Promise.all([
+    page.frameLocator('iframe[src="https://evil.test/"]').locator('title').waitFor({state:'attached'}),
+    page.frameLocator('iframe[src="https://example-uat.cardconnect.com/other"]').locator('title').waitFor({state:'attached'}),
+    page.frameLocator('#mount iframe').locator('title').waitFor({state:'attached'}),
+  ]);
   const message=JSON.stringify({message:'9000000000000000',expiry:'0129'});
   const evil=page.frame({url:'https://evil.test/'}), sibling=page.frame({url:'https://example-uat.cardconnect.com/other'});
   await evil.waitForLoadState();await sibling.waitForLoadState();
