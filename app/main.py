@@ -3109,8 +3109,39 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 quick_ticket.check_contacts(sys.modules[__name__], con, paper_entry)
             # Paper intake records the delivery fee already written on the ticket.
             # Only the private Quick Ticket adapter selects this path.
-            route = None if paper_entry is not None else delivery_routing.checkout_quote(body, settings, SECRET, location=branch_id(), allow_estimate=True, paid_review=web_reviewer is not None)
             draft = None
+            storefront_policy = "storefront_delivery_policy" in body or "storefront_wire_out" in body
+            if storefront_policy:
+                # Only the private storefront adapter may bypass local routing.
+                # Bind every policy value and routing field to its saved quote and
+                # service identity; a staff API request cannot opt itself in.
+                saved_web = con.execute("SELECT * FROM storefront_payment_sessions WHERE request_key=?", (request_key,)).fetchone()
+                raw_checkout = json.dumps(body, sort_keys=True, separators=(",", ":"))
+                if (not saved_web or not (gateway_preflight or (approved_gateway_attempt and web_reviewer))
+                        or body.get("wire_out") is not None
+                        or (saved_web["actor"], saved_web["location_id"], saved_web["register_id"]) != (user.id, branch_id(), user.register)
+                        or saved_web["checkout"] != raw_checkout
+                        or not hmac.compare_digest(saved_web["digest"], hashlib.sha256(raw_checkout.encode()).hexdigest())
+                        or (not gateway_preflight and saved_web["environment"] != gateway_environment)):
+                    raise ValueError("Review the saved storefront payment and delivery policy.")
+                policy = body.get("storefront_delivery_policy")
+                if not isinstance(policy, dict) or type(policy.get("wire_out")) is not bool:
+                    raise ValueError("Storefront delivery policy is unavailable.")
+                if policy["wire_out"]:
+                    draft = body.get("storefront_wire_out")
+                    expected_env = "development" if saved_web["environment"] == "uat" else "production"
+                    if (not isinstance(draft, dict) or set(draft) != {"provider", "environment", "routing", "florist_id", "florist_name", "address", "phone"}
+                            or draft["provider"] != "fsn" or draft["environment"] != expected_env
+                            or draft["routing"] != "auto" or draft["florist_id"] is not None or draft["florist_name"] is not None
+                            or body.get("order_type") != "Website / Wire Out" or body.get("channel_suffix") != "Web-Wire Out"):
+                        raise ValueError("Storefront Wire-Out evidence is unavailable.")
+                    route = None
+                else:
+                    if "storefront_wire_out" in body or body.get("order_type") != "Website / Delivery":
+                        raise ValueError("Storefront delivery evidence is unavailable.")
+                    route = {"round_trip_miles": policy["round_trip_miles"], "charge": body["delivery_charge"], "requires_override": False}
+            else:
+                route = None if paper_entry is not None else delivery_routing.checkout_quote(body, settings, SECRET, location=branch_id(), allow_estimate=True, paid_review=web_reviewer is not None)
             if body.get("wire_out") is not None:
                 if (DEMO_MODE or not str(body.get("order_type") or "").endswith(" / Wire Out")
                         or body.get("channel_suffix") not in ("Wire Out", "Wire Out-HA")):
@@ -3245,12 +3276,13 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 save_version(con, result['entity_id'], staff.actor(), 'retail-checkout')
             if draft:
                 try:
-                    wire_out.save_checkout(sys.modules[__name__], con, result["entity_id"], result["increment_id"], draft)
+                    wire_out.save_checkout(sys.modules[__name__], con, result["entity_id"], result["increment_id"], draft,
+                                           auto_send=not storefront_policy)
                     if body.get('charge_to_house_account'):
                         wire_out.authorize_house_send(sys.modules[__name__],con,result['entity_id'],body.get('wire_house_confirmation'))
                 except ValueError as exc:
                     return JSONResponse({"error": str(exc)}, 400)
-                result["wire_out_queued"] = wire_out.send_authorized(con, result["entity_id"])
+                result["wire_out_queued"] = not storefront_policy and wire_out.send_authorized(con, result["entity_id"])
             if body.get('delivery_fee_override'):
                 audit(con, 'orders', result['entity_id'], 'delivery_fee_override',
                       route['charge'] if route else settings.get('delivery_default'),
