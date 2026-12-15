@@ -75,6 +75,8 @@
     if(!Number.isSafeInteger(quote.amount_cents)||quote.amount_cents<=0)throw new Error("Invalid payment quote.");
     if(Boolean(quote.sandbox)!==Boolean(config.sandbox)||Boolean(quote.sandbox)!==/-uat$/i.test(config.site))
       throw new Error("Payment mode changed. Reload checkout before paying.");
+    if(typeof quote.site!=="string"||quote.site.toLowerCase()!==String(config.site).toLowerCase())
+      throw new Error("Payment configuration changed. Reload checkout before paying.");
     const dialog=document.getElementById("storefront-payment")?.content.querySelector("dialog")?.cloneNode(true);
     if(!dialog)throw new Error("Card entry is unavailable. Reload checkout before paying.");
     const saved={request_key:quote.request_key,secret:quote.secret,submitted:false};
@@ -137,7 +139,7 @@
             token=value;button.disabled=false;change.hidden=false;
             status.textContent="Card ready. Review your total before paying.";
           },()=>{status.textContent="Check your card details and try again.";},
-          {uatCvv:Boolean(quote.sandbox),storefront:true});
+          {requireCvv:true,storefront:true});
         }catch(error){clear();finish(error);}
       }
       change.onclick=enterCard;

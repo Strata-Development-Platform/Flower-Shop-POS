@@ -192,6 +192,56 @@ test("a stale sandbox page cannot open card entry for a live quote or vice versa
   }
 });
 
+test("a stale production gateway site requires a fresh checkout before card entry",async()=>{
+  for(const site of ['other',undefined]){
+    const app=fixture(null,{amount_cents:1000,sandbox:false,site});
+    app.storage.clear();
+    await assert.rejects(app.payment.pay({},{sandbox:false,site:'example'}),/configuration changed/);
+    assert.equal(app.calls.length,1);
+    assert.equal(app.payment.getPending(),null);
+  }
+});
+
+test("website card entry requires hosted CVV in both environments and sends only token and expiry",async()=>{
+  for(const sandbox of [false,true]){
+    const site=sandbox?'example-uat':'example',storage=new Map(),calls=[],mounts=[];
+    const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
+    const sessionStorage={getItem:()=>null,removeItem:()=>{}};
+    const controls=new Map();
+    const dialog={querySelector(selector){
+      if(!controls.has(selector))controls.set(selector,{});
+      return controls.get(selector);
+    },addEventListener(){},showModal(){},close(){},remove(){}};
+    let mounted;
+    const ready=new Promise(resolve=>{mounted=resolve;});
+    const document={getElementById:()=>({content:{querySelector:()=>({cloneNode:()=>dialog})}}),
+      body:{append(){}}};
+    const window={navigator:{locks:lockManager()},POSCardPointeTokenizer:{mount(container,gateway,onToken,onError,options){
+      mounts.push({gateway,options});
+      onToken({token:'9000000000000000',expiry:'1230',cvv:'private-cvv',account:'private-pan'});
+      mounted();return ()=>{};
+    }}};
+    vm.runInNewContext(source,{window,document,sessionStorage,localStorage,fetch:async(url,options)=>{
+      calls.push({url,body:JSON.parse(options.body)});
+      return {ok:true,json:async()=>url.endsWith('/quote')?
+        {request_key:'a'.repeat(32),secret:'b'.repeat(43),sandbox,site,amount_cents:1000,
+          subtotal_cents:1000,delivery_cents:0,fee_cents:0,tax_cents:0}:
+        {status:'awaiting_acceptance',reference:'A'.repeat(12),amount_cents:1000}};
+    }});
+    const paying=window.POSStorefrontPayment.pay({fulfillment:'pickup'},{sandbox,site});
+    await ready;
+    assert.equal(mounts[0].gateway,site);
+    assert.deepEqual(JSON.parse(JSON.stringify(mounts[0].options)),{requireCvv:true,storefront:true});
+    assert.doesNotMatch(JSON.stringify([...storage.values()]),/private-cvv|private-pan|9000000000000000/);
+    await controls.get('[data-pay]').onclick();
+    assert.equal((await paying).status,'awaiting_acceptance');
+    assert.deepEqual(calls[1].body,{request_key:'a'.repeat(32),secret:'b'.repeat(43),
+      token:'9000000000000000',expiry:'1230'});
+    assert.doesNotMatch(JSON.stringify(calls),/private-cvv|private-pan/);
+    assert.equal(storage.size,0);
+  }
+});
+
 test("website review states recover without a second authorization or a ticket number",async()=>{
   for(const status of ["awaiting_acceptance","refund_review","rejected"]){
     const app=fixture({status,reference:"AAAAAAAAAAAA",amount_cents:527});

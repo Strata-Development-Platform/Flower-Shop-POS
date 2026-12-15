@@ -85,12 +85,35 @@ def inbox(pos, alerts):
     return {"rows":rows,"can_refund":order_refunds.can_approve(user),**prefs}
 
 
+def payment_gateway(pos,payments,db,row,attempt):
+    """Select the original gateway for an already-submitted website payment."""
+    if not row or not attempt:
+        raise ValueError("Verify the original website payment before review.")
+    mode=row['environment']
+    if mode=='uat':
+        if payments.environment(pos)!='uat':
+            raise ValueError("The original payment environment is required.")
+        gateway=pos.cardpointe.CardPointe(**payments.sandbox_credentials(pos))
+    elif mode=='production':
+        legacy=getattr(pos,'cardpointe_production_enabled',lambda:False)()
+        website=getattr(pos,'cardpointe_storefront_attempt_allowed',lambda *args,**kwargs:False)(
+            db,attempt['id'],checkout_key=row['request_key'])
+        if not (legacy or website):
+            raise ValueError("The original website merchant and gateway approval are required.")
+        gateway=pos.production_gateway()
+    else:
+        raise ValueError("The original payment environment is required.")
+    if gateway.merchant_id!=attempt['merchant']:
+        raise ValueError("The original payment merchant is required.")
+    return gateway
+
+
 def reject(pos, payments, key, reason, reviewer, session_token, approved):
     # Caller holds the same process-wide credential lock as checkout and acceptance.
     with closing(pos.get_rw()) as db:
         row=db.execute("SELECT * FROM storefront_payment_sessions WHERE request_key=?", (key,)).fetchone()
         operator=staff.session(db,session_token)
-        if (not operator or operator.must_change_password or operator.id!=staff.CURRENT.get().id
+        if (not row or not operator or operator.must_change_password or operator.id!=staff.CURRENT.get().id
                 or not visible(operator,row["location_id"])):
             return payments.fail("Your session changed. Reopen Web Orders.",403)
         authorizer=pos.refund_authorizer(db,replace(operator,location=row["location_id"]),approved)
@@ -101,11 +124,7 @@ def reject(pos, payments, key, reason, reviewer, session_token, approved):
         if not attempt or attempt["status"]!="approved" or not attempt["retrieval_ref"]:
             raise ValueError("Verify the original payment before rejecting.")
         mode=row["environment"]
-        if mode!=payments.environment(pos):
-            raise ValueError("The original payment environment is required.")
-        gateway=pos.cardpointe.CardPointe(**payments.sandbox_credentials(pos)) if mode=="uat" else pos.production_gateway()
-        if gateway.merchant_id!=attempt["merchant"]:
-            raise ValueError("The original payment merchant is required.")
+        gateway=payment_gateway(pos,payments,db,row,attempt)
         with db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("INSERT OR IGNORE INTO web_order_decisions VALUES('card',?,'refund_review',?,?,?,NULL,?)",
@@ -135,13 +154,18 @@ def reject(pos, payments, key, reason, reviewer, session_token, approved):
 def check_payment(pos,payments,key):
     with closing(pos.get_rw()) as db:
         row=db.execute("SELECT * FROM storefront_payment_sessions WHERE request_key=?",(key,)).fetchone()
+        if not row:
+            raise ValueError("Website payment unavailable.")
         attempt=payments.existing(db,row)
         mode=row["environment"]
-        if not attempt or mode!=payments.environment(pos):
-            raise ValueError("Check the original payment environment.")
-        gateway=pos.cardpointe.CardPointe(**payments.sandbox_credentials(pos)) if mode=="uat" else pos.production_gateway()
-        if gateway.merchant_id!=attempt["merchant"]:
-            raise ValueError("Check the original merchant.")
+        if attempt and attempt['status']=='declined' and mode=='production':
+            verified=getattr(pos,'cardpointe_storefront_decline_verified',lambda *args,**kwargs:False)(
+                db,attempt['id'],checkout_key=key)
+            if not verified:
+                raise ValueError("The original decline needs shop review.")
+            payments.release_unstarted_stock(pos,key)
+            return {'status':'declined'}
+        gateway=payment_gateway(pos,payments,db,row,attempt)
         if attempt["status"]=="sending":
             attempt=payments.gateway_attempts.recover_interrupted_sender(db,attempt["id"])
         if attempt["status"] in ("review","uncertain"):
@@ -188,13 +212,7 @@ async def review_card(pos,payments,request,key,action,reason,credentials=None):
                     return payments.fail("A return has started. This order cannot be accepted.")
                 if hashlib.sha256(row["checkout"].encode()).hexdigest()!=row["digest"]:
                     return payments.fail("Checkout evidence changed.")
-                mode=row["environment"]
-                if mode!=payments.environment(pos):
-                    return payments.fail("The original payment environment is required.")
-                merchant=(payments.sandbox_credentials(pos)["merchant_id"] if mode=="uat"
-                          else pos.production_gateway().merchant_id)
-                if merchant!=attempt["merchant"]:
-                    return payments.fail("The original payment merchant is required.")
+                payment_gateway(pos,payments,db,row,attempt)
                 seller=payments.operator(db,row["location_id"],include_hidden=True)
                 if (seller.id,seller.register)!=(row["actor"],row["register_id"]):
                     return payments.fail("The original selling identity and register are required.")

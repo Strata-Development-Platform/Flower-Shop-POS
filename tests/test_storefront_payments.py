@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -17,13 +18,110 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
             from app import inventory_reservations
             inventory_reservations.migrate(db)
         self.user=SimpleNamespace(id=7,location=2,register=3)
-        self.pos=SimpleNamespace(SECRET=b'synthetic-secret',get_rw=self.connect,get_db=self.connect)
+        self.identity={"site":"example","merchant_id":"123"}
+        self.billing={"name":"Synthetic Buyer","address":"1 Billing St","city":"Sample",
+                      "region":"VA","postal":"23181","country":"US"}
+        self.pos=SimpleNamespace(SECRET=b'synthetic-secret',get_rw=self.connect,get_db=self.connect,
+            CARDPOINTE_CONFIG='synthetic',cardpointe_settings=SimpleNamespace(lock=lambda _:nullcontext()),
+            cardpointe_storefront_activation_status=lambda:dict(self.identity),
+            cardpointe_storefront_attempt_allowed=Mock(return_value=True))
         self.enterContext(patch.object(payments,'enabled',return_value=True))
         self.operator=self.enterContext(patch.object(payments,'operator',return_value=self.user))
         self.checkout=self.enterContext(patch.object(payments,'server_checkout',return_value=(
-            {'items':[{'name':'synthetic flowers'}]}, {'subtotal_cents':1000,'tax_cents':0,'amount_cents':1000})))
+            {'items':[{'name':'synthetic flowers'}],'gateway_billing':self.billing},
+            {'subtotal_cents':1000,'tax_cents':0,'amount_cents':1000})))
     def connect(self):
         db=sqlite3.connect(self.path);db.row_factory=sqlite3.Row;return db
+
+    def test_quote_binds_gateway_identity_without_exposing_merchant(self):
+        quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
+        self.assertEqual(quote['site'],'example')
+        self.assertNotIn('merchant_id',quote)
+        self.assertNotIn('gateway_merchant',quote)
+        with self.connect() as db:
+            row=payments.session(db,quote['request_key'],quote['secret'])
+        self.assertEqual((row['gateway_site'],row['gateway_merchant']),('example','123'))
+        self.assertEqual(json.loads(row['checkout'])['gateway_billing'],self.billing)
+
+    def test_quote_rechecks_activation_after_taking_the_credentials_lock(self):
+        with patch.object(payments,'enabled',side_effect=[True,False]):
+            result=payments.create_quote(self.pos,{},'192.0.2.1')
+        self.assertEqual(result.status_code,403)
+        self.checkout.assert_not_called()
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM storefront_payment_sessions').fetchone()[0],0)
+
+    def test_gateway_identity_change_requires_new_quote_before_stock_or_authorization(self):
+        import asyncio
+        self.pos.production_gateway=Mock()
+        for index, change in enumerate(({'site':'other'},{'merchant_id':'456'})):
+            with self.subTest(change=change):
+                self.identity.update(site='example',merchant_id='123')
+                quote=json.loads(payments.create_quote(self.pos,{},f'192.0.2.{index+1}').body)
+                self.identity.update(change)
+                result=asyncio.run(payments.submit(self.pos,None,quote['request_key'],quote['secret'],
+                    '9000000000000000','1230'))
+                self.assertEqual(result.status_code,409)
+                self.assertIn('configuration changed',json.loads(result.body)['error'])
+                renewed=json.loads(payments.create_quote(self.pos,{},f'198.51.100.{index+1}').body)
+                with self.connect() as db:
+                    row=payments.session(db,renewed['request_key'],renewed['secret'])
+                    self.assertEqual((row['gateway_site'],row['gateway_merchant']),
+                                     (self.identity['site'],self.identity['merchant_id']))
+                    self.assertEqual(db.execute('SELECT count(*) FROM gateway_payment_attempts').fetchone()[0],0)
+                    self.assertEqual(db.execute('SELECT count(*) FROM inventory_reservations').fetchone()[0],0)
+        self.pos.production_gateway.assert_not_called()
+
+    def test_old_unbound_quote_cannot_start_a_production_payment(self):
+        import asyncio
+        quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
+        with self.connect() as db:
+            db.execute("UPDATE storefront_payment_sessions SET gateway_site='',gateway_merchant='' WHERE request_key=?",
+                       (quote['request_key'],))
+        self.pos.production_gateway=Mock()
+        result=asyncio.run(payments.submit(self.pos,None,quote['request_key'],quote['secret'],
+            '9000000000000000','1230'))
+        self.assertEqual(result.status_code,409)
+        self.pos.production_gateway.assert_not_called()
+
+    def test_disabled_storefront_recovers_only_an_existing_approved_identity_without_new_token(self):
+        import asyncio
+        quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
+        with self.connect() as db:
+            attempt=gateway_attempts.reserve_production(db,checkout_key=quote['request_key'],merchant='123',
+                amount_cents=1000,actor='7',context_hash='a'*64)
+            gateway_attempts.claim(db,attempt['id'])
+            gateway_attempts.record(db,attempt['id'],status='uncertain')
+            db.execute("UPDATE storefront_payment_sessions SET gateway_site='',gateway_merchant='' WHERE request_key=?",
+                       (quote['request_key'],))
+        gateway=Mock(merchant_id='123')
+        self.pos.production_gateway=Mock(return_value=gateway)
+        self.pos.gateway_production=Mock()
+        with patch.object(payments,'enabled',return_value=False), \
+             patch.object(payments.cardpointe_execution,'reconcile',return_value={**attempt,'status':'approved'}) as reconcile, \
+             patch.object(payments,'read_status',return_value=payments.response({'status':'awaiting_acceptance'})):
+            blocked=asyncio.run(payments.submit(self.pos,None,quote['request_key'],quote['secret'],
+                '9000000000000000','1230'))
+            self.assertEqual(blocked.status_code,403)
+            self.pos.production_gateway.assert_not_called()
+            recovered=asyncio.run(payments.submit(self.pos,None,quote['request_key'],quote['secret'],None,None))
+            self.assertEqual(recovered.status_code,200)
+            reconcile.assert_called_once()
+            self.pos.cardpointe_storefront_attempt_allowed.return_value=False
+            denied=asyncio.run(payments.submit(self.pos,None,quote['request_key'],quote['secret'],None,None))
+            self.assertEqual(denied.status_code,403)
+        gateway.authorize.assert_not_called()
+        self.pos.gateway_production.complete_order.assert_not_called()
+
+    def test_disabled_storefront_cannot_start_from_an_unused_reference(self):
+        import asyncio
+        quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
+        self.pos.production_gateway=Mock()
+        with patch.object(payments,'enabled',return_value=False):
+            for token,expiry in ((None,None),('9000000000000000','1230')):
+                result=asyncio.run(payments.submit(self.pos,None,quote['request_key'],quote['secret'],token,expiry))
+                self.assertEqual(result.status_code,403)
+        self.pos.production_gateway.assert_not_called()
 
     def test_quote_rechecks_product_price_and_stock_before_new_payment(self):
         self.pos.storefront=SimpleNamespace(live_enabled=lambda db: True)
@@ -61,7 +159,7 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
         self.pos.CARDPOINTE_CONFIG='synthetic'
         self.pos.cardpointe_settings=SimpleNamespace(lock=lambda _:nullcontext())
         self.pos.production_gateway=Mock()
-        self.checkout.return_value=({'items':[{'sku':'VASE','variant':'','price':'10.00'}]},
+        self.checkout.return_value=({'items':[{'sku':'VASE','variant':'','price':'10.00'}],'gateway_billing':self.billing},
                                     {'subtotal_cents':1000,'tax_cents':0,'amount_cents':1000})
         quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
         with self.connect() as db:
@@ -97,8 +195,8 @@ class StorefrontPaymentQuoteTests(unittest.TestCase):
         self.pos.financials=financials
         self.pos.CARDPOINTE_CONFIG='synthetic'
         self.pos.cardpointe_settings=SimpleNamespace(lock=lambda _:nullcontext())
-        self.pos.production_gateway=Mock(return_value=SimpleNamespace(merchant_id='merchant'))
-        self.checkout.return_value=({'items':[{'sku':'VASE','variant':'','price':'10.00','qty':1}]},
+        self.pos.production_gateway=Mock(return_value=SimpleNamespace(merchant_id='123'))
+        self.checkout.return_value=({'items':[{'sku':'VASE','variant':'','price':'10.00','qty':1}],'gateway_billing':self.billing},
                                     {'subtotal_cents':1000,'tax_cents':0,'amount_cents':1000})
         quote=json.loads(payments.create_quote(self.pos,{},'192.0.2.1').body)
         with self.connect() as db:

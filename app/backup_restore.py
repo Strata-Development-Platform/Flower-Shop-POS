@@ -328,8 +328,8 @@ def restore_rows(db, archive, entry, details, staff_ids):
     # Older product backups included reference PINs. Accept their schema and discard the PINs.
     columns = [column for column in input_columns if table != "pos_users" or column != "timeclock_pincode"]
     expected = table_columns(db, table)
-    # These additions are nullable evidence fields. Older backups restore them as
-    # unknown; never synthesize phone labels or cash received from payment totals.
+    # These additions have safe unknown defaults. Never synthesize phone labels,
+    # cash received, or the gateway identity of an older website quote.
     additions = {
         'customers': {'phone_home', 'phone_cell', 'attention', 'billing_custom'},
         'orders': {'sender_phone_home', 'sender_phone_cell'},
@@ -337,6 +337,7 @@ def restore_rows(db, archive, entry, details, staff_ids):
         'proposal_payments': {'cash_received_cents', 'cash_tender_cents', 'cash_change_cents'},
         'wire_out_orders': {'house_send_approval', 'recovery_hold', 'cancellation_verification'},
         'standing_orders': {'anchor_day', 'schedule_config', 'schedule_activity'},
+        'storefront_payment_sessions': {'gateway_site', 'gateway_merchant'},
     }
     compatible = set(columns) <= set(expected) and set(expected) - set(columns) <= additions.get(table, set())
     if not compatible:

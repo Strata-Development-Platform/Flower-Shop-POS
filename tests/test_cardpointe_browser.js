@@ -24,6 +24,8 @@ async function cardPointeSettingsPage(t, settings = {}) {
   await page.evaluate(async ({code, settings}) => {
     window.settingsState = {
       environment:'uat', sandbox_ledger_available:true, activation_available:false, activation:{enabled:false},
+      storefront_activation:{enabled:false,merchant_approved:false,activation_available:false,merchant_id:'',site:'',
+        reason:'Save production gateway credentials first.'},
       environments:{
         uat:{configured:true, site:'fts-uat', merchant_id:'111', username:'sandbox-user'},
         production:{configured:false, site:'', merchant_id:'', username:''},
@@ -32,7 +34,8 @@ async function cardPointeSettingsPage(t, settings = {}) {
     window.savedPasswords = {uat:settingsState.environments.uat.configured ? 'sandbox-secret' : '',
       production:settingsState.environments.production.configured ? 'production-secret' : ''};
     window.requests = [];window.getRequests = [];
-    window.modeError = window.saveError = window.testError = '';
+    window.modeError = window.saveError = window.testError = window.activationError = '';
+    window.holdActivation = false;window.activationConnectionChecks = 0;
     window.holdTestEnvironment = window.holdTerminalEnvironment = '';
     window.holdNextConfigRead = false;
     window.esc = value => String(value ?? '').replace(/[&<>"']/g,
@@ -64,6 +67,22 @@ async function cardPointeSettingsPage(t, settings = {}) {
         settingsState.environment = body.environment;
         return {environment:body.environment};
       }
+      if (url === '/api/settings/cardpointe-storefront-activation') {
+        if (holdActivation) {holdActivation=false;await new Promise(resolve=>{window.finishActivation=resolve;});}
+        if (activationError) throw Error(activationError);
+        const saved=settingsState.environments.production;
+        if (body.enabled) {
+          if (settingsState.environment!=='production'||!settingsState.storefront_activation.activation_available||
+              body.merchant_approved!==true||body.confirmation!=='ACTIVATE WEBSITE'||
+              body.site!==saved.site||body.merchant_id!==saved.merchant_id) throw Error('Review the current merchant before activating.');
+          activationConnectionChecks++;
+          if (testError) throw Error(testError);
+        }
+        settingsState.storefront_activation={...settingsState.storefront_activation,enabled:body.enabled,
+          merchant_approved:settingsState.storefront_activation.merchant_approved||body.merchant_approved,
+          site:saved.site,merchant_id:saved.merchant_id,reason:body.enabled?'':'Live website payments are disabled.'};
+        return structuredClone(settingsState.storefront_activation);
+      }
       if (url === '/api/settings/cardpointe-settlement/report') return {transaction_count:0,rows:[]};
       if (url === '/api/settings/cardpointe-funding/report') return {summary:{},bank_difference_cents:null,rows:[],page:body.page,page_size:0,may_have_more:false};
       const match = url.match(/^\/api\/settings\/cardpointe\/(uat|production)(\/test)?$/);
@@ -78,6 +97,8 @@ async function cardPointeSettingsPage(t, settings = {}) {
       if (saveError) throw Error(saveError);
       settingsState.environments[environment] = {configured:true,
         site:environment === 'uat' ? 'fts-uat' : 'fts', merchant_id:body.merchant_id, username:body.username};
+      if (environment==='production') settingsState.storefront_activation={enabled:false,merchant_approved:false,
+        activation_available:true,site:'fts',merchant_id:body.merchant_id,reason:'Live website payments are disabled.'};
       if (body.password) savedPasswords[environment] = body.password;
       return {ok:true};
       function assertSaved() {
@@ -108,6 +129,168 @@ async function fillProductionCredentials(page) {
 async function waitForSettingsStatus(form, message) {
   await form.locator('[data-credential-status]').filter({hasText:message}).waitFor();
 }
+
+function websiteActivationSettings(overrides = {}) {
+  return {environment:'production', activation:{enabled:false},
+    storefront_activation:{enabled:false,merchant_approved:false,activation_available:true,
+      merchant_id:'222',site:'fts',reason:'Website payments are not activated.'},
+    environments:{uat:{configured:true,site:'fts-uat',merchant_id:'111',username:'sandbox-user'},
+      production:{configured:true,site:'fts',merchant_id:'222',username:'production-user'}},...overrides};
+}
+
+test('website activation requires merchant approval and only changes website payment permission', options, async t => {
+  const page = await cardPointeSettingsPage(t, websiteActivationSettings());
+  const enable = page.locator('[data-enable-website-payments]');
+  const disable = page.locator('[data-disable-website-payments]');
+  const approval = page.locator('[data-website-merchant-approved]');
+  const status = page.locator('[data-website-activation-status]');
+  assert.match(await page.locator('[data-website-activation-identity]').textContent(), /Merchant 222.*fts.cardconnect.com/);
+  assert.equal(await enable.isDisabled(), true);
+  await enable.evaluate(button=>button.onclick());
+  assert.equal(await page.evaluate(()=>requests.length), 0);
+  await approval.check();
+  await enable.click();
+  await status.filter({hasText:'Live website payments enabled. No payment was charged by activation.'}).waitFor();
+  assert.equal(await enable.isHidden(), true);
+  assert.equal(await disable.isVisible(), true);
+  assert.equal(await approval.isHidden(), true);
+  const active = await page.evaluate(()=>({requests,settingsState,activationConnectionChecks,savedPasswords}));
+  assert.deepEqual(active.requests,[{url:'/api/settings/cardpointe-storefront-activation',method:'PUT',
+    body:{enabled:true,merchant_approved:true,merchant_id:'222',site:'fts',confirmation:'ACTIVATE WEBSITE'}}]);
+  assert.equal(active.settingsState.storefront_activation.enabled,true);
+  assert.equal(active.settingsState.activation.enabled,false);
+  assert.equal(active.settingsState.environment,'production');
+  assert.equal(active.activationConnectionChecks,1);
+  assert.equal(active.savedPasswords.production,'production-secret');
+  await disable.click();
+  await status.filter({hasText:'Existing payments remain available for review and refunds.'}).waitFor();
+  assert.equal(await enable.isVisible(),true);
+  assert.equal(await enable.isDisabled(),true);
+  assert.equal(await approval.isChecked(),false);
+  assert.deepEqual(await page.evaluate(()=>requests.at(-1)),{url:'/api/settings/cardpointe-storefront-activation',method:'PUT',
+    body:{enabled:false,merchant_approved:false,merchant_id:'222',site:'fts',confirmation:''}});
+  assert.equal(await page.evaluate(()=>activationConnectionChecks),1);
+  assert.equal(await page.evaluate(()=>settingsState.activation.enabled),false);
+});
+
+test('activation failure leaves checkout off and allows a corrected connection retry', options, async t => {
+  const page = await cardPointeSettingsPage(t, websiteActivationSettings());
+  await page.evaluate(()=>{testError='Could not verify the saved production connection. Website payments were not activated.';});
+  await page.locator('[data-website-merchant-approved]').check();
+  await page.locator('[data-enable-website-payments]').click();
+  await page.locator('[data-website-activation-status]').filter({hasText:'Website payments were not activated.'}).waitFor();
+  assert.equal(await page.evaluate(()=>settingsState.storefront_activation.enabled),false);
+  assert.equal(await page.locator('[data-enable-website-payments]').isEnabled(),true);
+  assert.equal(await page.locator('[data-cardpointe-mode]').isEnabled(),true);
+  assert.equal(await page.locator('form[data-env="production"] [type="submit"]').isEnabled(),true);
+  await page.evaluate(()=>{testError='';});
+  await page.locator('[data-enable-website-payments]').click();
+  await page.locator('[data-website-activation-status]').filter({hasText:'Live website payments enabled.'}).waitFor();
+  assert.equal(await page.evaluate(()=>settingsState.storefront_activation.enabled),true);
+  assert.equal(await page.evaluate(()=>activationConnectionChecks),2);
+});
+
+test('activation locks the merchant and checkout controls until the connection check completes', options, async t => {
+  const page = await cardPointeSettingsPage(t, websiteActivationSettings());
+  await page.evaluate(()=>{holdActivation=true;});
+  await page.locator('[data-website-merchant-approved]').check();
+  await page.locator('[data-enable-website-payments]').click();
+  await page.waitForFunction(()=>typeof finishActivation==='function');
+  assert.equal(await page.locator('[data-cardpointe-mode]').isDisabled(),true);
+  assert.equal(await page.locator('[data-save-mode]').isDisabled(),true);
+  assert.equal(await page.locator('[data-website-merchant-approved]').isDisabled(),true);
+  assert.equal(await page.locator('form[data-env="production"]').evaluate(form=>[...form.elements].every(control=>control.disabled)),true);
+  await page.evaluate(async()=>{
+    document.querySelector('[data-enable-website-payments]').onclick();
+    document.querySelector('[data-save-mode]').onclick();
+    await document.querySelector('form[data-env="production"] [data-test]').onclick();
+  });
+  assert.equal(await page.evaluate(()=>requests.length),1);
+  await page.evaluate(()=>finishActivation());
+  await page.locator('[data-website-activation-status]').filter({hasText:'Live website payments enabled.'}).waitFor();
+  assert.equal(await page.locator('[data-cardpointe-mode]').isEnabled(),true);
+  assert.equal(await page.locator('form[data-env="production"] [data-test]').isEnabled(),true);
+});
+
+test('website activation follows the applied environment and respects deployment restrictions', options, async t => {
+  const page = await cardPointeSettingsPage(t, websiteActivationSettings({environment:'uat'}));
+  await page.locator('[data-cardpointe-mode]').selectOption('production');
+  assert.equal(await page.locator('[data-website-merchant-approved]').isDisabled(),true);
+  assert.equal(await page.locator('[data-enable-website-payments]').isDisabled(),true);
+  assert.match(await page.locator('[data-website-activation-summary]').textContent(),/Use Production for checkout/);
+  await page.locator('[data-save-mode]').click();
+  await page.locator('[data-mode-status]').filter({hasText:'Checkout environment changed to Production.'}).waitFor();
+  assert.equal(await page.locator('[data-website-merchant-approved]').isEnabled(),true);
+  await page.evaluate(()=>{
+    settingsState.storefront_activation.activation_available=false;
+    settingsState.storefront_activation.reason="Website payments are disabled by this deployment's production payment setting.";
+    return bindCardPointeSettings(document.querySelector('#settings'));
+  });
+  assert.equal(await page.locator('[data-website-merchant-approved]').isDisabled(),true);
+  assert.match(await page.locator('[data-website-activation-summary]').textContent(),/deployment's production payment setting/);
+  assert.equal(await page.locator('form[data-env="production"] [data-test]').isEnabled(),true);
+  assert.equal(await page.evaluate(()=>requests.some(request=>request.url.includes('activation'))),false);
+});
+
+test('saving a different production merchant requires fresh website approval', options, async t => {
+  const page = await cardPointeSettingsPage(t, websiteActivationSettings());
+  await page.locator('[data-website-merchant-approved]').check();
+  const form = page.locator('form[data-env="production"]');
+  await form.locator('[name="merchant_id"]').fill('333');
+  await form.locator('[name="password"]').fill('new-merchant-secret');
+  await form.locator('[type="submit"]').click();
+  await waitForSettingsStatus(form,'Production credentials saved.');
+  assert.equal(await page.locator('[data-website-merchant-approved]').isChecked(),false);
+  assert.equal(await page.locator('[data-enable-website-payments]').isDisabled(),true);
+  assert.match(await page.locator('[data-website-activation-identity]').textContent(),/Merchant 333/);
+  await page.locator('[data-website-merchant-approved]').check();
+  await page.locator('[data-enable-website-payments]').click();
+  await page.locator('[data-website-activation-status]').filter({hasText:'Live website payments enabled.'}).waitFor();
+  assert.equal(await page.evaluate(()=>requests.at(-1).body.merchant_id),'333');
+});
+
+test('an older sandbox settings refresh cannot hide a completed website activation', options, async t => {
+  const page = await cardPointeSettingsPage(t, websiteActivationSettings());
+  await page.locator('[data-cardpointe-mode]').selectOption('uat');
+  await page.evaluate(()=>{holdNextConfigRead=true;});
+  await page.locator('form[data-env="uat"] [type="submit"]').click();
+  await page.waitForFunction(()=>typeof finishConfigRead==='function');
+  await page.locator('[data-cardpointe-mode]').selectOption('production');
+  await page.locator('[data-website-merchant-approved]').check();
+  await page.locator('[data-enable-website-payments]').click();
+  await page.locator('[data-website-activation-status]').filter({hasText:'Live website payments enabled.'}).waitFor();
+  await page.evaluate(()=>finishConfigRead());
+  await page.waitForFunction(()=>document.querySelector('form[data-env="uat"] [data-credential-status]').textContent.includes('Sandbox credentials saved.'));
+  assert.equal(await page.locator('[data-enable-website-payments]').isHidden(),true);
+  assert.equal(await page.locator('[data-disable-website-payments]').isVisible(),true);
+  assert.match(await page.locator('[data-website-activation-summary]').textContent(),/Live website payments are enabled/);
+  assert.equal(await page.evaluate(()=>activationConnectionChecks),1);
+});
+
+test('an older sandbox refresh cannot replace a newer approved production merchant', options, async t => {
+  const page = await cardPointeSettingsPage(t, websiteActivationSettings());
+  await page.locator('[data-cardpointe-mode]').selectOption('uat');
+  await page.evaluate(()=>{holdNextConfigRead=true;});
+  await page.locator('form[data-env="uat"] [type="submit"]').click();
+  await page.waitForFunction(()=>typeof finishConfigRead==='function');
+  await page.locator('[data-cardpointe-mode]').selectOption('production');
+  const production=page.locator('form[data-env="production"]');
+  await production.locator('[name="merchant_id"]').fill('333');
+  await production.locator('[name="password"]').fill('new-merchant-secret');
+  await production.locator('[type="submit"]').click();
+  await waitForSettingsStatus(production,'Production credentials saved.');
+  await page.locator('[data-website-merchant-approved]').check();
+  await page.locator('[data-enable-website-payments]').click();
+  await page.locator('[data-website-activation-status]').filter({hasText:'Live website payments enabled.'}).waitFor();
+  await page.evaluate(()=>finishConfigRead());
+  await page.waitForFunction(()=>document.querySelector('form[data-env="uat"] [data-credential-status]').textContent.includes('Sandbox credentials saved.'));
+  assert.equal(await production.locator('[name="merchant_id"]').inputValue(),'333');
+  assert.match(await page.locator('[data-website-activation-identity]').textContent(),/Merchant 333/);
+  assert.equal(await page.locator('[data-disable-website-payments]').isVisible(),true);
+  await page.locator('[data-disable-website-payments]').click();
+  await page.locator('[data-website-activation-status]').filter({hasText:'New website payments disabled.'}).waitFor();
+  assert.equal(await page.evaluate(()=>requests.at(-1).body.merchant_id),'333');
+});
 
 test('production credentials save and test independently while sandbox checkout and other drafts are retained', options, async t => {
   const page = await cardPointeSettingsPage(t);
@@ -524,7 +707,7 @@ test('storefront keeps the payment reference if the order confirmation is missin
   await page.evaluate(()=>{
     const key='a'.repeat(32),secret='b'.repeat(43);
     window.fetch=async(url)=>({ok:true,json:async()=>url.endsWith('/quote')?
-      {request_key:key,secret,subtotal_cents:1000,tax_cents:0,delivery_cents:0,fee_cents:0,amount_cents:1000}:
+      {request_key:key,secret,site:'example',subtotal_cents:1000,tax_cents:0,delivery_cents:0,fee_cents:0,amount_cents:1000}:
       {status:'posted',reference:'AAAAAAAAAAAA'}});
     window.POSCardPointeTokenizer={mount:(node,site,done)=>{
       setTimeout(()=>done({token:'9000000000000000',expiry:'0129'}),0);return ()=>{};
@@ -553,7 +736,7 @@ test('storefront sandbox shows quoted totals, supports changing cards and only s
     window.submits=[];
     window.fetch=async(url,options)=>{
       if(url.endsWith('/quote'))return {ok:true,json:async()=>({request_key:'a'.repeat(32),secret:'b'.repeat(43),
-        sandbox:true,subtotal_cents:1000,delivery_cents:500,fee_cents:50,tax_cents:100,amount_cents:1650})};
+        sandbox:true,site:'example-uat',subtotal_cents:1000,delivery_cents:500,fee_cents:50,tax_cents:100,amount_cents:1650})};
       submits.push(JSON.parse(options.body));
       return {ok:true,json:async()=>({status:'awaiting_acceptance',reference:'TESTONLY',amount_cents:1650})};
     };
@@ -783,6 +966,11 @@ test('tokenizer accepts messages only from its own trusted iframe', options, asy
   await page.addScriptTag({path:'app/static/cardpointe-tokenizer.js'});
   await page.evaluate(()=>{window.received=[];POSCardPointeTokenizer.mount(document.querySelector('#mount'),'example-uat',token=>received.push(token),()=>{});});
   await page.waitForFunction(()=>document.querySelector('#mount iframe'));
+  await Promise.all([
+    page.frameLocator('iframe[src="https://evil.test/"]').locator('title').waitFor({state:'attached'}),
+    page.frameLocator('iframe[src="https://example-uat.cardconnect.com/other"]').locator('title').waitFor({state:'attached'}),
+    page.frameLocator('#mount iframe').locator('title').waitFor({state:'attached'}),
+  ]);
   const message=JSON.stringify({message:'9000000000000000',expiry:'0129'});
   const evil=page.frame({url:'https://evil.test/'}), sibling=page.frame({url:'https://example-uat.cardconnect.com/other'});
   await evil.waitForLoadState();await sibling.waitForLoadState();
