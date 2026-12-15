@@ -5573,9 +5573,7 @@ def delivery_month_summary(p):
 
 
 # --- occasion reminders (event ids mapped from the crawl correlation) ---
-EVENT_NAMES = {0: "Not chosen", 1: "Anniversary", 2: "Birthday", 3: "Congratulations",
-               4: "Get Well", 5: "I'm Sorry", 6: "Love and Romance", 7: "Sympathy and Funeral",
-               8: "Thank You", 9: "Graduation", 11: "Thinking Of You", 20: "Holiday", 21: "Other"}
+EVENT_NAMES = order_intake.EVENT_NAMES
 
 
 @app.get("/api/reports/occasion-reminders")
@@ -6132,7 +6130,7 @@ async def shortcuts_all(request: Request):
         addresses = address_shortcuts.list_active(con)
     finally:
         con.close()
-    occasions = sorted((name for event_id, name in EVENT_NAMES.items() if event_id), key=str.casefold)
+    occasions = list(order_intake.OCCASION_CHOICES)
     return {"messages": messages, "products": products, "addresses": addresses, "occasions": occasions}
 
 
