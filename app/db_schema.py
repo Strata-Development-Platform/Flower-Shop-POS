@@ -128,7 +128,9 @@ def initialize(con):
         if column not in columns:
             con.execute(f"ALTER TABLE orders ADD COLUMN {column} {definition}")
     for table, definitions in {
-        'catalog': {'stock_status': "TEXT NOT NULL DEFAULT 'untracked'", 'stock_quantity': 'INTEGER', 'disabled': 'INTEGER NOT NULL DEFAULT 0'},
+        'catalog': {'stock_status': "TEXT NOT NULL DEFAULT 'untracked'", 'stock_quantity': 'INTEGER', 'disabled': 'INTEGER NOT NULL DEFAULT 0',
+                    'recipe': "TEXT NOT NULL DEFAULT ''"},
+        'order_items': {'recipe': "TEXT NOT NULL DEFAULT ''"},
         'customers': {'phone_home': 'TEXT', 'phone_cell': 'TEXT', 'attention': 'TEXT', 'billing_custom': 'INTEGER'},
         'payments': {key: 'INTEGER' for key in ('cash_received_cents', 'cash_tender_cents', 'cash_change_cents')},
         'proposal_payments': {key: 'INTEGER' for key in ('cash_received_cents', 'cash_tender_cents', 'cash_change_cents')},

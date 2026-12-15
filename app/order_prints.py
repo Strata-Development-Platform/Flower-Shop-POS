@@ -50,7 +50,8 @@ def line_amount(item):
     return money(item.get("row_total"))
 
 
-def item_table(items, invoice):
+def item_table(items, invoice, *, include_recipe=None):
+    include_recipe = not invoice if include_recipe is None else include_recipe
     headings = ["Item", "Qty", "Unit price", "Discount", "Line amount"] if invoice else ["Arrangement / item", "Qty"]
     columns = "".join(f'<th scope="col" class="{"item" if index == 0 else "number"}">{heading}</th>'
                       for index, heading in enumerate(headings))
@@ -61,6 +62,8 @@ def item_table(items, invoice):
         name = escape(item.get("name")) or "Item"
         note = " · ".join(escape(value) for value in (item.get("variant"), item.get("category")) if value)
         description = f"<strong>{name}</strong>" + (f"<small>{note}</small>" if note else "")
+        if include_recipe and item.get("recipe"):
+            description += f'<div class="item-recipe"><b>Recipe</b><br>{escape(item["recipe"])}</div>'
         qty = item.get("qty")
         qty = f"{qty:g}" if isinstance(qty, (int, float)) else escape(qty)
         values = [qty]
@@ -145,7 +148,7 @@ def render(order, settings, view, *, show_sender=False, paid_on=None, confirmed_
       <div class="document-heading"><h1>{title}</h1><div class="reference">#{reference}</div>{metadata}</div>
     </header>
     <div class="contacts">{primary}{secondary}</div>
-    {item_table(order["items"], invoice and not cancelled)}
+    {item_table(order["items"], invoice and not cancelled, include_recipe=not invoice)}
     <div class="document-body">{body}</div>"""
     return document(title, view, content, reference=reference, printable=not email_copy)
 

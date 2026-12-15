@@ -142,6 +142,8 @@ def item_row(item, *, fsn_price=None):
     description = field(item.get("name"))
     if item.get("variant"):
         description += f" · {field(item['variant'])}"
+    if item.get("recipe"):
+        description += f'<div class="item-recipe"><b>Recipe</b><br>{card_text(item["recipe"])}</div>'
     if item.get("discount"):
         description += f" <small>Discount {money(item['discount'])}</small>"
     qty = item.get("qty")

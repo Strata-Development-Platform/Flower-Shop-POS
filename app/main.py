@@ -1074,8 +1074,9 @@ def order_detail(eid):
                     out[order_ticket.ACK_FIELD] = acknowledgment
                     out["sympathy_acknowledgment_automatic"] = True
         out["items"] = [dict(r) for r in con.execute(
-            "SELECT line_no,name,variant,category,sku,product_id,qty,price,subtotal,tax,"
+            "SELECT line_no,name,variant,recipe,category,sku,product_id,qty,price,subtotal,tax,"
             "discount,row_total,catalog_price,voided FROM order_items WHERE entity_id=? ORDER BY line_no", (eid,))]
+        out["items"] = fsn_orders.ticket_items(out["items"], out.get("fsn_reference"))
         out["notes"] = [dict(r) for r in con.execute(
             "SELECT ts,kind,text,actor,source FROM notes WHERE entity_id=? ORDER BY source<>'archive',id", (eid,))]
         if __package__:
@@ -1216,7 +1217,8 @@ def catalog_fields(body):
             "price": price,
             "cost": float(order_pricing.amount(cost, "Cost")) if cost is not None and str(cost).strip() else None,
             "category": read_text(body.get("category"), "Category", 120) or None,
-            "stock_status": stock_status, "stock_quantity": quantity}
+            "stock_status": stock_status, "stock_quantity": quantity,
+            **({"recipe": read_text(body.get("recipe"), "Staff recipe", 12000)} if "recipe" in body else {})}
 
 
 @app.post("/api/catalog")
@@ -1247,7 +1249,7 @@ async def save_catalog_product(request, product_row=None):
         con.execute("BEGIN IMMEDIATE")
         old = None
         if product_row is not None:
-            old = con.execute(f"SELECT {CATALOG_FIELDS},disabled FROM catalog WHERE rowid=? AND sku IS ? AND fn_id IS ?",
+            old = con.execute(f"SELECT {CATALOG_FIELDS},disabled,recipe FROM catalog WHERE rowid=? AND sku IS ? AND fn_id IS ?",
                               (product_row, body.get("original_sku"), body.get("original_fn_id"))).fetchone()
             if old is None:
                 return JSONResponse({"error": "This product changed or was deleted. Reload the catalog and try again."}, 409)
@@ -1256,25 +1258,29 @@ async def save_catalog_product(request, product_row=None):
                 key not in expected or expected[key] != old[key] for key in CATALOG_FIELDS.split(",")
             )):
                 return JSONResponse({"error": "This product changed. Reload it before saving."}, 409)
+            if isinstance(expected, dict) and "recipe" in expected and expected["recipe"] != old["recipe"]:
+                return JSONResponse({"error": "The product recipe changed. Reload it before saving."}, 409)
         if con.execute("SELECT 1 FROM catalog WHERE sku=? COLLATE NOCASE AND (? IS NULL OR rowid<>?)",
                        (product["sku"], product_row, product_row)).fetchone():
             return JSONResponse({"error": "A product with this SKU already exists."}, 409)
         product["stock_status"] = product["stock_status"] or (old["stock_status"] if old else "untracked")
         if "stock_quantity" not in body and old:
             product["stock_quantity"] = old["stock_quantity"]
+        if "recipe" not in product:
+            product["recipe"] = old["recipe"] if old else ""
         if old:
             try:
                 inventory_reservations.protect_catalog_change(con, old["sku"], new_sku=product["sku"], quantity=product["stock_quantity"])
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, 409)
-        values = (product["sku"], product["name"], product["price"], product["cost"], product["category"], product["stock_status"], product["stock_quantity"])
+        values = (product["sku"], product["name"], product["price"], product["cost"], product["category"], product["stock_status"], product["stock_quantity"], product["recipe"])
         if old is None:
             product["fn_id"] = "pos-" + uuid4().hex
-            con.execute("INSERT INTO catalog(sku,name,price,cost,category,stock_status,stock_quantity,fn_id) VALUES (?,?,?,?,?,?,?,?)",
+            con.execute("INSERT INTO catalog(sku,name,price,cost,category,stock_status,stock_quantity,recipe,fn_id) VALUES (?,?,?,?,?,?,?,?,?)",
                         (*values, product["fn_id"]))
         else:
             product["fn_id"] = old["fn_id"]
-            con.execute("UPDATE catalog SET sku=?,name=?,price=?,cost=?,category=?,stock_status=?,stock_quantity=? WHERE rowid=?",
+            con.execute("UPDATE catalog SET sku=?,name=?,price=?,cost=?,category=?,stock_status=?,stock_quantity=?,recipe=? WHERE rowid=?",
                         (*values, product_row))
             storefront.catalog_changed(con, old, {**product, "stock_status": "out-of-stock" if old["disabled"] else product["stock_status"]})
         audit(con, "catalog", product["sku"], "product", jdump(dict(old)) if old else None, jdump(product))
@@ -1812,7 +1818,7 @@ async def print_view(eid: int, view: str, request: Request):
             if data.get("sympathy_acknowledgment_automatic"):
                 data.pop(order_ticket.ACK_FIELD, None)
             data["financial"] = {key: data["financial"][key] for key in ("business_date", "kind")}
-            data["items"] = [{key: item[key] for key in ("name", "variant", "qty", "voided")} for item in data["items"]]
+            data["items"] = [{key: item[key] for key in ("name", "variant", "recipe", "qty", "voided")} for item in data["items"]]
         return HTMLResponse(order_ticket.render(data, settings, fsn_details=fsn_details))
     show_sender = view == "workorder" and can_view_sale
     return HTMLResponse(order_prints.render(data, settings, view, show_sender=show_sender, confirmed_paid=bool(paid_invoice), paid_on=paid_invoice["paid_on"] if paid_invoice else None),
@@ -3279,6 +3285,8 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         acknowledgment = order_ticket.acknowledgment_text(body.get(order_ticket.ACK_FIELD))
         if not priced.lines:
             return JSONResponse({"error": "Add at least one item."}, 400)
+        recipes = {line.line_no: proposal_contracts.text(body["items"][line.line_no - 1].get("recipe"), "Item recipe", 12000)
+                   for line in priced.lines}
         expected = {"expected_total": priced.total,
                     "expected_payment_total": (priced.payment_total or order_pricing.ZERO) if paper_entry is None or paper_entry['paid'] else order_pricing.ZERO}
         for key, value in expected.items():
@@ -3446,12 +3454,12 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         item = body["items"][line.line_no - 1]
         con.execute(
             "INSERT INTO order_items(entity_id,line_no,name,variant,category,sku,product_id,"
-            "qty,price,subtotal,tax,discount,row_total,catalog_price,source)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "qty,price,subtotal,tax,discount,row_total,catalog_price,source,recipe)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (eid, line.line_no, item["name"], item.get("variant"), item.get("category"),
              item.get("sku"), str(item["product_id"]) if item.get("product_id") else None,
              float(line.quantity), float(line.price), float(line.subtotal), float(line.tax),
-             float(line.discount), float(line.total), money(item.get("catalog_price")), "clone"))
+             float(line.discount), float(line.total), money(item.get("catalog_price")), "clone", recipes[line.line_no]))
     if recorded_payment is not None:
         payment_row = con.execute("INSERT INTO payments(entity_id,method,amount,raw,note,source,collection_location_id,register_id,check_number,paid_at) VALUES (?,?,?,?,?,'clone',?,?,?,?)",
                     (eid, payment_method, recorded_payment,

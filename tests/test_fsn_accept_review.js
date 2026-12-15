@@ -146,16 +146,48 @@ test('wire-in review separates items, optional delivery and the reported relay s
   const details=a.data.rows[0].details;
   Object.assign(details,{type:'R',items:[{price_cents:3500},{price_cents:1250}],delivery_cents:0,split_percent:'80.00'});
   await a.context.renderFsnOrders();
-  assert.match(a.target.markup,/Items total<\/strong> \$47\.50/);
-  assert.match(a.target.markup,/Delivery fee<\/strong> \$0\.00/);
+  assert.match(a.target.markup,/Items total<\/dt><dd>\$47\.50/);
+  assert.match(a.target.markup,/Delivery fee<\/dt><dd>\$0\.00/);
   assert.match(a.target.markup,/F2F split<\/strong> 80\/20/);
   Object.assign(details,{delivery_cents:null,split_percent:null});
   details.items[1].price_cents=null;
   await a.context.renderFsnOrders();
-  assert.match(a.target.markup,/Items total<\/strong> Not supplied/);
+  assert.match(a.target.markup,/Items total<\/dt><dd>Not supplied/);
   assert.match(a.target.markup,/F2F split<\/strong> Not supplied/);
-  assert.doesNotMatch(a.target.markup,/Delivery fee/);
+  assert.match(a.target.markup,/Delivery fee<\/dt><dd>Not supplied/);
   Object.assign(details,{type:'W',split_percent:'80'});
   await a.context.renderFsnOrders();
   assert.doesNotMatch(a.target.markup,/F2F split/);
+});
+
+test('pending review uses provider tax and total values without estimating missing amounts',async()=>{
+  const a=app(),details=a.data.rows[0].details;
+  Object.assign(details,{type:'W',items:[{name:'Bouquet',price_cents:3500}],delivery_cents:700,
+    taxes:[{label:'State <tax>',cents:210},{label:'Local tax',cents:35}],discount_cents:200,fill_cents:4245});
+  await a.context.renderFsnOrders();
+  assert.match(a.target.markup,/Tax<\/dt><dd>\$2\.45/);
+  assert.match(a.target.markup,/Discount<\/dt><dd>\$2\.00/);
+  assert.match(a.target.markup,/FSN order total<\/dt><dd>\$42\.45/);
+  assert.match(a.target.markup,/State &lt;tax&gt;: \$2\.10/);
+  details.taxes[1].cents=null;details.fill_cents=null;
+  await a.context.renderFsnOrders();
+  assert.match(a.target.markup,/Tax<\/dt><dd>Not supplied/);
+  assert.match(a.target.markup,/FSN order total<\/dt><dd>Not supplied/);
+  details.taxes=[];await a.context.renderFsnOrders();
+  assert.match(a.target.markup,/Tax<\/dt><dd>Not supplied/);
+});
+
+test('website review omits marketing descriptions and wire-in custom design instructions remain visible',async()=>{
+  const a=app(),details=a.data.rows[0].details;
+  Object.assign(details,{type:'W',items:[{name:'Bouquet',description:'Marketing <script>copy</script>',variant:'Deluxe',price_cents:6500},
+    {description:'Marketing fallback',price_cents:1000}]});
+  await a.context.renderFsnOrders();
+  assert.doesNotMatch(a.target.markup,/Marketing|<script>/);
+  assert.match(a.target.markup,/Selected option:<\/strong> Deluxe/);
+  assert.match(a.target.markup,/Product name not supplied/);
+  Object.assign(details,{type:'R',items:[{name:'Custom bouquet',description:'Use pink roses\nNo lilies <please>',price_cents:6500},
+    {description:'Wrapped tulips only',price_cents:1000}]});
+  await a.context.renderFsnOrders();
+  assert.match(a.target.markup,/Use pink roses\nNo lilies &lt;please&gt;/);
+  assert.match(a.target.markup,/Wrapped tulips only/);
 });

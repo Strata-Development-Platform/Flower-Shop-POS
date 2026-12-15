@@ -11,11 +11,11 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import order_notifications, staff, gateway_reversals as reversals, inventory_reservations, order_refunds
+    from . import order_notifications, staff, gateway_reversals as reversals, inventory_reservations, order_refunds, web_order_products
     from .cardpointe import GatewayUncertain
     from .request_payloads import json_object
 else:
-    import order_notifications, staff, gateway_reversals as reversals, inventory_reservations, order_refunds
+    import order_notifications, staff, gateway_reversals as reversals, inventory_reservations, order_refunds, web_order_products
     from cardpointe import GatewayUncertain
     from request_payloads import json_object
 
@@ -73,16 +73,60 @@ def inbox(pos, alerts):
             details = {k:body.get(k) for k in ("sender_name","sender_phone","sender_email","recipient_name",
                        "recipient_phone","shipping_address","delivery_date","pickup_time","order_type",
                        "delivery_instructions","card_message","items","delivery_charge")}
+            if not alerts:
+                details = web_order_products.review_details(db,"card",r["request_key"],body,details,r["amount_cents"])
             add("card",r["request_key"],r["location_id"],state,r["received"],details,
                 r["amount_cents"],r["environment"],r["kind"],r["approver"])
         for r in db.execute("""SELECT s.*,d.status AS decision_state,d.location_id FROM storefront_requests s
                 LEFT JOIN web_order_decisions d ON d.source='request' AND d.request_key=s.request_key
                 WHERE s.status='new' OR (?=0 AND d.status IS NOT NULL) ORDER BY created_at DESC""",(int(alerts),)):
             info=json.loads(r["details"])
+            if not alerts:
+                info=web_order_products.review_details(db,"request",r["request_key"],info,info)
             add("request",r["request_key"],r["location_id"] or info.get("location_id"),
                 r["decision_state"] or "pending",r["created_at"],info)
         prefs = order_notifications.preferences(db) if alerts else {}
     return {"rows":rows,"can_refund":order_refunds.can_approve(user),**prefs}
+
+
+def saved_photo(pos, source, key, line):
+    """Authorize a saved order line before reading its independent photo bytes."""
+    unavailable = lambda: Response(status_code=404, headers={"Cache-Control":"no-store"})
+    if source not in ("card", "request") or not re.fullmatch(r"[a-f0-9]{32}",key) or not 0 <= line < 15:
+        return unavailable()
+    with closing(pos.get_db()) as db:
+        if source == "card":
+            row=db.execute("SELECT * FROM storefront_payment_sessions WHERE request_key=?",(key,)).fetchone()
+            if (not row or not visible(staff.CURRENT.get(),row["location_id"])
+                    or hashlib.sha256(row["checkout"].encode()).hexdigest()!=row["digest"]
+                    or not db.execute("""SELECT 1 FROM gateway_payment_attempts
+                        WHERE checkout_key=? AND provider='cardpointe'
+                        AND status IN ('approved','posted','review','uncertain','sending')""",(key,)).fetchone()):
+                return unavailable()
+            raw=row["checkout"]
+        else:
+            row=db.execute("""SELECT s.details,d.location_id FROM storefront_requests s
+                LEFT JOIN web_order_decisions d ON d.source='request' AND d.request_key=s.request_key
+                WHERE s.request_key=?""",(key,)).fetchone()
+            if not row:
+                return unavailable()
+            raw=row["details"]
+        try:
+            body=json.loads(raw)
+        except (TypeError,ValueError):
+            return unavailable()
+        if not isinstance(body,dict) or (source == "request" and not visible(
+                staff.CURRENT.get(),row["location_id"] or body.get("location_id"))):
+            return unavailable()
+        items=body.get("items")
+        if not isinstance(items,list) or line >= len(items) or not isinstance(items[line],dict):
+            return unavailable()
+        name=web_order_products.photo_name(items[line].get("photo"))
+        photo=db.execute("SELECT mime,data FROM web_order_product_photos WHERE name=?",(name,)).fetchone() if name else None
+        if not web_order_products.valid_photo(photo,name):
+            return unavailable()
+        return Response(photo["data"],media_type=photo["mime"],headers={
+            "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff"})
 
 
 def payment_gateway(pos,payments,db,row,attempt):
@@ -230,6 +274,12 @@ async def review_card(pos,payments,request,key,action,reason,credentials=None):
 
 
 def install(pos,payments):
+    @pos.app.get("/api/web-orders/{source}/{key}/items/{line}/photo")
+    async def web_order_photo(request: Request,source:str,key:str,line:int):
+        if denied:=await pos.guard(request):
+            return denied
+        return await run_in_threadpool(saved_photo,pos,source,key,line)
+
     @pos.app.get("/api/web-orders")
     async def web_order_queue(request: Request, alerts: bool=False, wait: bool=False):
         if denied:=await pos.guard(request):

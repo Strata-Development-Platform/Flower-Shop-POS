@@ -1608,7 +1608,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   $("#page-name").textContent = o.increment_id ? `Order ${o.increment_id}` : "Order";
   if (o.error) { $("#view").innerHTML = `<p class="err">${esc(o.error)}</p>`; return; }
   const items = (o.items || []).map(i => `<tr class="${i.voided ? "voided" : ""}">
-      <td>${esc(i.name)}${i.voided ? " <s>(voided)</s>" : ""}${i.variant ? ` <span class="sub">${esc(i.variant)}</span>` : ""}</td>
+      <td>${esc(i.name)}${i.voided ? " <s>(voided)</s>" : ""}${i.variant ? ` <span class="sub">${esc(i.variant)}</span>` : ""}${i.recipe ? `<div class="fsn-reference-text"><strong>Recipe</strong><br>${esc(i.recipe)}</div>` : ""}</td>
       <td>${esc(i.category || "")}</td><td class="num">${i.qty ?? ""}</td>
       <td class="num">${money(i.price)}</td><td class="num">${money(i.discount)}</td>
       <td class="num">${money(i.row_total)}</td>

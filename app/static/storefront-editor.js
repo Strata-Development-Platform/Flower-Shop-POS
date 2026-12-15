@@ -442,11 +442,13 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
   function productFields(root, row, i) {
     const item = model.catalog[i];
     const values = posEdits.get(item?.id) || {};
-    const shared = item?.id ? `<details><summary>POS name, price and inventory</summary>
+    const shared = item?.id ? `<details><summary>POS name, price, recipe and inventory</summary>
       <p class="sub">These changes apply immediately to the POS and the published website. Save website draft changes first.</p>
       <label>Product name <input data-pos-name value="${esc(values.name ?? item.name ?? "")}"></label>
       <label>SKU <input data-pos-sku value="${esc(values.sku ?? item.sku ?? "")}"></label>
       <label>POS category <input data-pos-category value="${esc(values.category ?? item.category ?? "")}"></label>
+      <label>Staff recipe <textarea data-pos-recipe maxlength="12000" rows="5">${esc(values.recipe ?? item.recipe ?? "")}</textarea></label>
+      <p class="sub">Internal arrangement instructions for web-order review, shop tickets and work orders. Keep sales copy in Product description below. Recipes are not shown on the customer website or invoice.</p>
       <label>Price <input data-pos-price type="number" min="0" step="0.01" value="${esc(values.price ?? item.raw_price ?? "")}"></label>
       <label>Cost <input data-pos-cost type="number" min="0" step="0.01" value="${esc(values.cost ?? item.cost ?? "")}"></label>
       <label>Stock status <select data-pos-status>${[["untracked","Untracked"],["in-stock","In stock"],["out-of-stock","Out of stock"]].map(([value,label]) =>
@@ -874,7 +876,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     }
     const box = event.target.closest("[data-copy-path]");
     if (box) { readCopy(box); return; }
-    const posField = ["name", "sku", "category", "price", "cost", "status", "quantity"].find(key => event.target.hasAttribute(`data-pos-${key}`));
+    const posField = ["name", "sku", "category", "recipe", "price", "cost", "status", "quantity"].find(key => event.target.hasAttribute(`data-pos-${key}`));
     if (posField) {
       const root = event.target.closest("[data-website-item]")?.dataset.websiteItem;
       const item = model.catalog[Number(root?.split(".")[1])];
@@ -1033,11 +1035,12 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       const container = button.closest("details");
       if (!item?.id || !container) return;
       const expected = {fn_id:item.fn_id, sku:item.sku, name:item.name, price:item.raw_price,
-        cost:item.cost, category:item.category, stock_status:item.stock_status, stock_quantity:item.stock_quantity};
+        cost:item.cost, category:item.category, recipe:item.recipe ?? "", stock_status:item.stock_status, stock_quantity:item.stock_quantity};
       const body = {...expected, original_sku:item.sku, original_fn_id:item.fn_id, expected_product:expected,
         name:container.querySelector("[data-pos-name]").value,
         sku:container.querySelector("[data-pos-sku]").value,
         category:container.querySelector("[data-pos-category]").value,
+        recipe:container.querySelector("[data-pos-recipe]").value,
         price:container.querySelector("[data-pos-price]").value,
         cost:container.querySelector("[data-pos-cost]").value,
         stock_status:container.querySelector("[data-pos-status]").value,

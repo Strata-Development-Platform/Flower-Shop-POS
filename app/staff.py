@@ -406,7 +406,7 @@ def location_time_zone(con, location):
 # Unlisted handlers require company administration. The individual order routes
 # also check the record's branch inside the request's database context.
 ROUTES = {
-    "web_order_queue":"sell", "web_order_review":"sell",
+    "web_order_queue":"sell", "web_order_review":"sell", "web_order_photo":"sell",
     "preview_order_removal": "orders", "manage_order_removal": "orders", "get_order_removal": "orders",
     "customer_duplicate_candidates": "admin", "customer_duplicate_action": "admin", "customer_duplicate_history": "admin",
     "retail_register_page": "sell", "retail_register_context": "sell", "retail_register_sku": "sell",
@@ -421,7 +421,7 @@ ROUTES = {
     "phone_push_status": "sell", "phone_push_subscribe": "sell", "phone_push_test": "sell",
     "phone_push_unsubscribe": "authenticated",
     "fsn_inbox": "sell", "fsn_acknowledge": "sell", "fsn_decision": "sell",
-    "fsn_reference_refresh": "orders", "fsn_reference_image": "orders",
+    "fsn_reference_refresh": "orders", "fsn_reference_image": "orders", "fsn_inbox_reference_image": "sell",
     "fsn_florist_search": "sell", "fsn_order_history": "sell",
     "wire_ledger": "company_receivables",
     "late_fee_list": "company_receivables", "late_fee_assess": "company_receivables",

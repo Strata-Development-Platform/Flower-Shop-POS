@@ -577,6 +577,29 @@ tr:has(> .fsn-rejected-status) td:not(.fsn-rejected-status) { text-decoration:li
 .fsn-rejection:not([hidden]), .wire-settlement-form { display: grid; gap: .6rem; }
 .fsn-rejection textarea { display: block; width: min(100%, 36rem); }
 
+.web-order-review { box-sizing:border-box; width:min(58rem,calc(100% - 2rem)); max-height:calc(100dvh - 2rem); overflow:auto; padding:1.25rem; border:1px solid var(--line); border-radius:12px; background:var(--panel); color:var(--fg); }
+.web-order-review::backdrop { background:#14291f69; }
+.web-order-review h2,.web-order-review h3,.web-order-review h4,.web-order-review h5 { margin:.4rem 0; }
+.web-review-parties { display:grid; grid-template-columns:repeat(auto-fit,minmax(11rem,1fr)); gap:1rem; margin:1rem 0; }
+.web-review-parties p { margin:.35rem 0; }
+.web-review-text { white-space:pre-wrap; overflow-wrap:anywhere; }
+.web-review-item { display:grid; grid-template-columns:150px minmax(0,1fr); gap:1.1rem; padding:1rem 0; border-top:1px solid var(--line); }
+.web-review-item img { width:100%; max-height:200px; object-fit:contain; border-radius:8px; background:var(--bg); }
+.web-review-item h4 { font-size:1.1rem; overflow-wrap:anywhere; }
+.web-review-item h5 { font-size:1rem; }
+.web-review-item-amounts { display:flex; flex-wrap:wrap; gap:.65rem 1.5rem; margin:.75rem 0; }
+.web-review-item-amounts dt { color:var(--dim); font-size:.82rem; }
+.web-review-item-amounts dd { margin:.2rem 0; font-weight:650; }
+.web-review-recipe { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:.75rem; margin:.5rem 0; }
+.web-review-totals { max-width:28rem; margin:1rem 0 1rem auto; }
+.web-review-totals dl>div { display:flex; justify-content:space-between; gap:1rem; padding:.35rem 0; }
+.web-review-totals dd { margin:0; text-align:right; font-weight:650; }
+.web-review-totals dl>div:last-child { border-top:1px solid var(--line); margin-top:.35rem; padding-top:.65rem; font-weight:700; }
+.web-review-actions { position:sticky; bottom:-1.25rem; margin:1rem -1.25rem -1.25rem; padding:1rem 1.25rem; border-top:1px solid var(--line); background:var(--panel); }
+.web-review-actions button { min-height:44px; }
+.web-review-status:empty { display:none; }
+@media(max-width:560px) { .web-review-item { grid-template-columns:1fr; } .web-review-photo img { max-height:180px; } .web-review-actions { gap:.5rem; } .web-review-actions button { flex:1 1 auto; } }
+
 .global-search .search-submit { padding: .25rem .5rem; font-size: .8rem; border-radius: .35rem; white-space: nowrap; }
 
 /* Missing checkout data is visible before staff record an external payment. */
