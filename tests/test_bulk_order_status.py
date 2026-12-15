@@ -151,7 +151,7 @@ class BulkStatusTest(unittest.TestCase):
                 self.owner.post(self.url,json=self.payload(rows))
         self.assertEqual(self.statuses(ids),['Taken/Delivered']*2)
 
-    def test_today_only_offers_open_local_deliveries_and_completes_checked_orders_once(self):
+    def test_today_quick_action_only_completes_open_local_deliveries_once(self):
         ids = self.seed(11)
         self.seed(1, location=self.pos.branch)
         with closing(self.main.get_rw()) as db, db:
@@ -165,7 +165,7 @@ class BulkStatusTest(unittest.TestCase):
         user, _, _ = self.pos.add_staff('today-counter', [(1, 'sales')])
         schedule = '/api/deliveries?date=2026-11-23&all=1&scope=sales'
         def available():
-            return [r for r in self.pos.get(user, schedule)['rows'] if 'status_revision' in r]
+            return [r for r in self.pos.get(user, schedule)['rows'] if r.get('can_mark_delivered')]
         rows = available()
         self.assertEqual([r['entity_id'] for r in rows], [ids[0], ids[1], ids[-1]])
         body = dict(self.payload(rows[:2], 'Taken/Delivered'), delivery_day='2026-11-23')
@@ -177,6 +177,75 @@ class BulkStatusTest(unittest.TestCase):
             self.assertEqual(queue.call_count, 2)
         self.assertEqual([r['entity_id'] for r in available()], [ids[-1]])
         self.assertEqual(self.statuses(ids[:3]), ['Taken/Delivered', 'Taken/Delivered', 'Order Received'])
+
+    def test_today_changes_selected_pickups_and_deliveries_on_another_date(self):
+        ids = self.seed(6)
+        with closing(self.main.get_rw()) as db, db:
+            db.executemany("UPDATE orders SET delivery_date='2026-11-24' WHERE entity_id=?", [(eid,) for eid in ids[:-1]])
+            for eid, assignment in zip(ids[1:], ("order_type='Phone / Pickup'", "channel_suffix='PU-HA'",
+                                                 "order_type='Phone / Wire Out'", "is_draft=1")):
+                db.execute(f"UPDATE orders SET {assignment} WHERE entity_id=?", (eid,))
+        clerk, _, _ = self.pos.add_staff('today-status', [(1, 'sales')])
+        schedule = '/api/deliveries?date=2026-11-24&all=1&scope=sales'
+        def available():
+            return [r for r in self.pos.get(clerk, schedule)['rows'] if 'status_revision' in r]
+        rows = available()
+        self.assertEqual([r['entity_id'] for r in rows], ids[:4])
+        self.assertEqual([r['can_mark_delivered'] for r in rows], [True, False, False, False])
+        body = dict(self.payload(rows[:2]), order_day='2026-11-24')
+        self.pos.post(clerk, self.url, dict(body, status='Cancelled'), 403)
+        self.pos.post(clerk, self.url, dict(self.payload(rows, 'Taken/Delivered'), delivery_day='2026-11-24'), 409)
+        self.assertEqual(self.pos.post(clerk, self.url, body)['updated'], 2)
+        self.pos.post(clerk, self.url, body, 409)
+        self.assertEqual(self.statuses(ids), ['In Progress'] * 2 + ['Order Received'] * 4)
+        pickups = dict(self.payload(available()[1:3], 'Taken/Delivered'), order_day='2026-11-24')
+        self.assertEqual(self.pos.post(clerk, self.url, pickups)['updated'], 2)
+        self.assertEqual(self.statuses(ids), ['In Progress'] + ['Taken/Delivered'] * 2 + ['Order Received'] * 3)
+        corrections = dict(self.payload(available()[2:], 'Ready for Delivery'), order_day='2026-11-24')
+        self.assertEqual(self.pos.post(clerk, self.url, corrections)['updated'], 2)
+        self.assertEqual(self.statuses(ids[2:4]), ['Ready for Delivery'] * 2)
+
+    def test_today_general_status_revalidates_the_entire_selection(self):
+        ids = self.seed()
+        body = dict(self.payload(self.selection(), 'Ready for Delivery'), order_day='2026-11-23')
+        for invalid in (None, '', '2026-02-29'):
+            self.pos.post(self.owner, self.url, dict(body, order_day=invalid), 400)
+        self.pos.post(self.owner, self.url, dict(body, delivery_day='2026-11-23', status='Taken/Delivered'), 400)
+        for change in ("delivery_date='2026-11-24'", "delivery_date='2026-11-23',is_draft=1",
+                       "is_draft=0,status='void'"):
+            with closing(self.main.get_rw()) as db, db:
+                db.execute(f"UPDATE orders SET {change} WHERE entity_id=?", (ids[1],))
+            self.pos.post(self.owner, self.url, body, 409)
+            self.assertEqual(self.statuses(ids), ['Order Received'] * 2)
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET status='processing' WHERE entity_id=?", (ids[1],))
+            db.execute("INSERT INTO delivery_log_proof(entity_id,driver_id,delivered_at) VALUES (?,?,?)",
+                       (ids[1], 1, self.main.now_iso()))
+        self.pos.post(self.owner, self.url, body, 409)
+        self.assertEqual(self.statuses(ids), ['Order Received'] * 2)
+        refreshed = self.pos.get(self.owner, '/api/deliveries?date=2026-11-23&all=1&scope=sales')['rows']
+        self.assertFalse(refreshed[1]['can_mark_delivered'])
+        self.assertTrue(refreshed[1]['delivery_recorded'])
+        self.pos.post(self.owner, self.url, dict(self.payload(refreshed), order_day='2026-11-23'))
+        self.assertEqual(self.statuses(ids), ['In Progress'] * 2)
+        with closing(self.main.get_db()) as db:
+            self.assertIsNotNone(db.execute("SELECT * FROM delivery_log_proof WHERE entity_id=?", (ids[1],)).fetchone())
+
+    def test_today_keeps_paper_delivery_separate_from_the_editable_order_status(self):
+        eid = self.seed(1)[0]
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("""INSERT INTO delivery_log_paper(entity_id,location_id,driver_id,created_by,request_key,
+                delivery_day,recorded_at,destination) VALUES (?,1,1,1,'paper','2026-11-23',?,'Garden')""",
+                (eid, self.main.now_iso()))
+        schedule = '/api/deliveries?date=2026-11-23&all=1&scope=sales'
+        row = self.pos.get(self.owner, schedule)['rows'][0]
+        self.assertEqual(row['detail_status'], 'Taken/Delivered')
+        self.assertFalse(row['can_mark_delivered'])
+        self.pos.post(self.owner, self.url, dict(self.payload([row]), order_day='2026-11-23'))
+        changed = self.pos.get(self.owner, schedule)['rows'][0]
+        self.assertEqual(changed['order_status'], 'In Progress')
+        self.assertEqual(changed['detail_status'], 'Taken/Delivered')
+        self.assertTrue(changed['delivery_recorded'])
 
     def test_today_rechecks_date_method_and_proof_under_the_write_lock(self):
         ids = self.seed()

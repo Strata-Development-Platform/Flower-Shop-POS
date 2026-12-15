@@ -392,13 +392,17 @@ class DispatchTest(unittest.TestCase):
         clerk, _, _ = self.f.add_staff("counter-sales", [(1, "sales")])
         schedule = f"/api/deliveries?date={self.day}&all=1&scope=sales"
         def selectable(client):
-            return [row for row in self.get(client, schedule)["rows"] if "status_revision" in row]
+            return [row for row in self.get(client, schedule)["rows"] if row.get("can_mark_delivered")]
         self.create()
         self.assertEqual([r["entity_id"] for r in selectable(clerk)], [4])
         rows = [row for row in selectable(self.owner) if row["entity_id"] in (2, 3)]
         body = {"orders": [{k: r[k] for k in ("entity_id", "status_revision")} for r in rows],
                 "status": "Taken/Delivered", "delivery_day": self.day}
         self.post(clerk, "/api/orders/bulk-status", body, 409)
+        self.post(clerk, "/api/orders/bulk-status", {"orders": body["orders"], "order_day": self.day,
+                                                    "status": "Taken/Delivered"}, 409)
+        routed = [row for row in self.get(clerk, schedule)["rows"] if row["entity_id"] in (2, 3)]
+        self.assertTrue(all("status_revision" in row and not row["can_complete"] for row in routed))
         result = self.post(self.owner, "/api/orders/bulk-status", body)
         self.assertEqual(result["updated"], 2)
         self.assertEqual(self.board()["routes"][0]["state"], "closed")

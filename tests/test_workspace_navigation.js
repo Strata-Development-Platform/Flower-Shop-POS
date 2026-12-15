@@ -2609,32 +2609,44 @@ test("editing an event item opens a populated dialog and saves to the existing i
   assert.equal(calls[0].body.qty,"4");
 });
 
-test("Today confirms only checked deliveries once, with their original revisions and displayed day", async () => {
-  const rows = [11,12,13].map(entity_id => ({entity_id,increment_id:"D"+entity_id,status_revision:"revision"+entity_id}));
+function todaySelectionFixture() {
+  const rows = [11,12,13].map(entity_id => ({entity_id,increment_id:"D"+entity_id,status_revision:"revision"+entity_id,
+    order_type:entity_id === 12 ? "Phone / Pickup" : "Phone / Delivery",can_mark_delivered:entity_id !== 12}));
   const checks = rows.map(row => ({dataset:{todayCheck:String(row.entity_id)},closest:()=>({classList:{toggle(){}}})}));
+  const editors = rows.map(row => ({isConnected:true,dataset:{todayOrderStatus:String(row.entity_id)},options:[{defaultSelected:true},{}]}));
   const all = {}, count = {}, submit = {isConnected:true}, filters = [{disabled:false}];
-  const elements = {"[data-today-all]":all,"[data-today-selected]":count,"[data-today-deliver]":submit};
-  const list = {querySelector:key=>elements[key],querySelectorAll:()=>checks};
-  const calls = [];
-  let approved = false, refreshed = 0;
+  const status = {value:"",options:[{value:"Taken/Delivered"}]}, apply = {isConnected:true};
+  const elements = {"[data-today-all]":all,"[data-today-selected]":count,"[data-today-deliver]":submit,
+    "[data-today-status]":status,"[data-today-apply]":apply};
+  const list = {querySelector:key=>elements[key],querySelectorAll:key=>key==="[data-today-check]"?checks:editors};
+  const calls = [], confirmations = [];
+  const state = {approved:false,refreshed:0};
   const context = vm.createContext({
-    confirm:message=>{assert.match(message,/2 orders/);assert.doesNotMatch(message,/D12/);return approved;},
-    jpost:async(url,body)=>{calls.push({url,body});return {updated:2};},
+    confirm:message=>{confirmations.push(message);return state.approved;},
+    jpost:async(url,body)=>{calls.push({url,body});return {updated:body.orders.length};},
     toast(){},
   });
   vm.runInContext(source.slice(source.indexOf("function createOrderSelection()"),source.indexOf("async function renderOrders(")),context);
   vm.runInContext(readFileSync(path.join(__dirname,"../app/static/workspaces.js"),"utf8"),context);
-  context.bindTodayDeliveries(list,rows,"2026-12-15",filters,()=>{refreshed++;});
+  context.bindTodaySelection(list,rows,"2026-12-15",filters,()=>{state.refreshed++;});
+  return {rows,checks,editors,all,count,submit,filters,status,apply,calls,confirmations,state};
+}
+
+test("Today confirms only checked deliveries once, with their original revisions and displayed day", async () => {
+  const {checks,all,count,submit,calls,confirmations,state} = todaySelectionFixture();
   assert.equal(submit.disabled,true);
   all.checked=true;all.onchange();
   assert.ok(checks.every(input=>input.checked));
+  assert.equal(submit.disabled,true);
   checks[1].checked=false;checks[1].onchange();
   assert.equal(all.indeterminate,true);
   assert.equal(count.textContent,"2 of 3 selected");
   await submit.onclick();
   assert.equal(calls.length,0);
+  assert.match(confirmations[0],/2 orders/);
+  assert.doesNotMatch(confirmations[0],/D12/);
   assert.equal(submit.disabled,false);
-  approved=true;
+  state.approved=true;
   await Promise.all([submit.onclick(),submit.onclick()]);
   assert.equal(calls.length,1);
   assert.equal(calls[0].url,"/api/orders/bulk-status");
@@ -2642,7 +2654,82 @@ test("Today confirms only checked deliveries once, with their original revisions
     delivery_day:"2026-12-15",status:"Taken/Delivered",
     orders:[{entity_id:11,status_revision:"revision11"},{entity_id:13,status_revision:"revision13"}],
   });
-  assert.equal(refreshed,1);
+  assert.equal(state.refreshed,1);
+});
+
+test("Today applies a general status to mixed orders and disables navigation during the update", async () => {
+  const {checks,all,submit,apply,status,calls,confirmations,state,filters,editors,rows} = todaySelectionFixture();
+  rows[2].can_complete=false;
+  all.checked=true;all.onchange();
+  assert.ok(submit.disabled && apply.disabled && status.options[0].disabled);
+  checks[2].checked=false;checks[2].onchange();
+  assert.equal(status.options[0].disabled,false);
+  status.value="In Progress";status.onchange();
+  assert.equal(apply.disabled,false);
+  state.approved=true;
+  await Promise.all([apply.onclick(),apply.onclick()]);
+  assert.equal(calls.length,1);
+  assert.match(confirmations[0],/2 orders.*In Progress/);
+  assert.match(confirmations[0],/December 15, 2026/);
+  assert.ok(filters[0].disabled && editors.every(e=>e.disabled));
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].body)),{
+    order_day:"2026-12-15",status:"In Progress",
+    orders:[{entity_id:11,status_revision:"revision11"},{entity_id:12,status_revision:"revision12"}],
+  });
+  assert.equal(state.refreshed,1);
+});
+
+test("Today inline status always edits just one order, regardless of the checked rows", async () => {
+  const {editors,all,calls,confirmations,state} = todaySelectionFixture();
+  all.checked=true;all.onchange();
+  const editor=editors[1];
+  editor.value="Ready for Delivery";
+  await editor.onchange();
+  assert.equal(calls.length,0);
+  assert.equal(editor.selectedIndex,0);
+  assert.match(confirmations[0],/1 order.*Ready for Delivery/);
+  assert.doesNotMatch(confirmations[0],/D11|D13/);
+  state.approved=true;
+  await editor.onchange();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls[0].body)),{
+    order_day:"2026-12-15",status:"Ready for Delivery",orders:[{entity_id:12,status_revision:"revision12"}],
+  });
+});
+
+test("Today keeps the active group through date navigation, retry, and Today reset", async () => {
+  const calls=[], controls={}, list={querySelectorAll:()=>[]};
+  const title={focus(){}}, pickup={dataset:{todayFilter:"pickups"},setAttribute(){}};
+  const date={validity:{valid:true},stepUp(delta){
+    const value=new Date(this.value+"T00:00Z");
+    value.setUTCDate(value.getUTCDate()+delta);
+    this.value=value.toISOString().slice(0,10);
+  }};
+  const retry={};
+  const target={isConnected:true,querySelectorAll:()=>[pickup],querySelector:key=>({
+    ".today-order-list":list,"#today-queue-title":title,"button":retry,
+  })[key]||{}};
+  controls["#today-content"]=target;
+  controls["#today-date"]=date;
+  let fail=false;
+  const context=vm.createContext({
+    activeStaff:{location:1},esc:String,mayOpen:()=>false,$:key=>controls[key]||={},
+    jget:async url=>{calls.push(url);if(fail)throw Error("Offline");return {rows:[]};},
+  });
+  vm.runInContext(readFileSync(path.join(__dirname,"../app/static/workspaces.js"),"utf8"),context);
+  context.businessDay=()=>"2028-03-01";
+  await context.renderToday();
+  pickup.onclick();
+  await controls["#today-prev"].onclick();
+  assert.match(calls.at(-1),/date=2028-02-29&all=1&scope=sales/);
+  assert.equal(title.textContent,"Pickups");
+  date.value="2028-12-31";await date.onchange();
+  fail=true;await controls["#today-next"].onclick();
+  fail=false;await retry.onclick();
+  assert.match(calls.at(-1),/date=2029-01-01/);
+  assert.equal(title.textContent,"Pickups");
+  await controls["#today-reset"].onclick();
+  assert.match(calls.at(-1),/date=2028-03-01/);
+  assert.equal(title.textContent,"Pickups");
 });
 
 test("Today shows the scheduled date even when method and time are missing", async () => {

@@ -1140,6 +1140,15 @@ function createOrderSelection() {
   };
 }
 
+function orderStatusOptions(current = null, canComplete = true) {
+  const placeholder = current === null ? '<option value="">Choose status</option>'
+    : STATUSES.includes(current) ? "" : `<option value="" selected disabled>${esc(current || "Unassigned")}</option>`;
+  return placeholder + STATUSES.map(status => {
+    const disabled = status === "Cancelled" && !permissions("approvals") || status === "Taken/Delivered" && !canComplete;
+    return `<option${status === current ? " selected" : ""}${disabled ? " disabled" : ""}>${status}</option>`;
+  }).join("");
+}
+
 async function renderOrders(returnTo) {
   const view = $("#view");
   const select = key => {
@@ -1191,8 +1200,7 @@ async function renderOrders(returnTo) {
           <button type="button" class="secondary" id="order-clear-selection" disabled>Clear selection</button>
           <button type="button" class="secondary" id="order-refresh-selection" disabled>Refresh selection</button></div>
         <form id="order-bulk-status-form" class="bar">
-          <label>New status <select id="order-bulk-status"><option value="">Choose status</option>${STATUSES.map(status =>
-            `<option${status === "Cancelled" && !permissions("approvals") ? " disabled" : ""}>${status}</option>`).join("")}</select></label>
+          <label>New status <select id="order-bulk-status">${orderStatusOptions()}</select></label>
           <button type="submit" id="order-apply-status" disabled>Update selected orders</button>
         </form>
         <p class="sub">Select orders on this page, or all matching orders across pages. Changing filters clears the selection.</p>
