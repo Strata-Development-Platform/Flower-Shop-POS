@@ -1762,6 +1762,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
         <div class="heading-actions order-detail-actions">
           <a class="btn primary" target="_blank" rel="noopener" data-print-feedback="order-print-feedback"
             data-print-options-target="order-ticket-printer-options" href="/print/${eid}/ticket?format=current">Print ticket</a>
+          ${completion ? `<a class="btn secondary" target="_blank" rel="noopener" href="/api/delivery-history/report/order/${encodeURIComponent(eid)}">View delivery report</a>` : ""}
           ${canEmailReceipt ? '<button id="btn-email-rcpt" type="button" class="secondary">Email receipt</button>' : ""}
           ${!o.pickup_schedule && o.directions_destination ? '<button id="order-directions" class="secondary" type="button">Directions ↗</button>' : ""}
           <details class="order-action-menu" name="order-actions">
