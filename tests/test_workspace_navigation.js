@@ -2860,3 +2860,32 @@ test("Google Maps links include every destination in order across desktop, mobil
   assert.equal(new URL(long[1].href).searchParams.get("destination"),"ø".repeat(180));
   assert.equal(new URL(context.routeMapLinks(null,["Stop"],4)[0].href).searchParams.has("origin"),false);
 });
+
+test("Take Order preserves a handwritten sympathy acknowledgment until staff restore sender details", () => {
+  const {context} = loadApp();
+  const ack = {value: "", dataset: {}, focus() {}};
+  const occasion = {value: "Funeral"}, reset = {}, section = {};
+  const fields = {"#f-ack": ack, "#f-occasion": occasion, "#f-ack-reset": reset, "#intake-acknowledgment": section};
+  context.document.querySelector = selector => fields[selector];
+  let sender = "Alice";
+  context.intakeSenderContact = () => ({name: sender, address: "10 Main St"});
+  context.bindIntakeAcknowledgment();
+  context.syncIntakeAcknowledgment();
+  assert.equal(section.open, true);
+  assert.equal(ack.value, "Alice\n10 Main St");
+  ack.value = "With sympathy,\nThe Smith family";
+  ack.oninput();
+  sender = "Bob";
+  occasion.value = "Birthday";
+  context.syncIntakeAcknowledgment();
+  occasion.value = "Sympathy";
+  context.syncIntakeAcknowledgment();
+  assert.equal(ack.value, "With sympathy,\nThe Smith family");
+  assert.equal(reset.hidden, false);
+  reset.onclick();
+  assert.equal(ack.value, "Bob\n10 Main St");
+  assert.equal(reset.hidden, true);
+  occasion.value = "Birthday";
+  context.syncIntakeAcknowledgment();
+  assert.equal(ack.value, "");
+});
