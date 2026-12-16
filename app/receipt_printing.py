@@ -175,7 +175,7 @@ table {{width:100%;border-collapse:collapse;margin:3mm 0}}
 .receipt-items th:last-child {{width:27%}} td, th {{padding:.5mm;text-align:left;vertical-align:top}}
 td:last-child,th:last-child {{text-align:right;white-space:nowrap}} thead, .amounts {{border-top:1px dashed #555}}
 .amounts th {{font-weight:normal}} tr {{break-inside:avoid}} @media print {{button {{display:none}}}}
-</style></head><body><button type="button" onclick="window.print()">Print / Save as PDF</button>
+</style></head><body><button class="print-toolbar" type="button" onclick="window.print()">Print / Save as PDF</button>
 <header>{shop_branding.imprint(settings)}</header><main><h1>{title}</h1>{info}{items}
 <table class="amounts"><tbody>{totals}</tbody></table>{footer}</main>
 <footer>Thank you for shopping at<br>{shop_branding.shop_name(settings)}</footer></body></html>"""

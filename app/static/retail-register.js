@@ -159,7 +159,31 @@
   $("cash-given").oninput = () => cashChange();
   function tender() {cashChange();const method=$("payment-method").value;$("cash-given-label").hidden=method!=="cash";$("check-number-label").hidden=method!=="check";$("card-confirmation").hidden=method!=="credit_card_offline" && (method!=="credit_card"||Boolean(context.clover_terminal)||Boolean(context.cardpointe_mode&&context.cardpointe_allow_external));$("house-charge-note").hidden=method!=="house_account";lock();}
   function showSale(result) {
-    completed=true;frozen=null;$("recovery-sale-notice").hidden=true;const area=$("sale-result");area.replaceChildren();area.hidden=false;const p=document.createElement("p");p.textContent=`Sale ${result.increment_id} saved.${Number(result.change)>0?" Change: "+money(result.change):""}`;const receipt=document.createElement("a");receipt.href=result.receipt_url;receipt.target="_blank";receipt.rel="noopener";receipt.textContent="Print receipt";const ticket=document.createElement("a");ticket.href=`/pos?register-ticket=${result.entity_id}`;ticket.textContent="Open ticket";const next=document.createElement("button");next.type="button";next.textContent="New sale";next.onclick=reset;area.append(p,receipt,ticket,next);status(p.textContent);
+    completed = true;
+    frozen = null;
+    $("recovery-sale-notice").hidden = true;
+    const area = $("sale-result");
+    area.hidden = false;
+    const message = document.createElement("p");
+    message.textContent = `Sale ${result.increment_id} saved.${Number(result.change) > 0 ? " Change: " + money(result.change) : ""}`;
+    const receipt = document.createElement("a");
+    receipt.href = result.receipt_url;
+    receipt.target = "_blank";
+    receipt.rel = "noopener";
+    receipt.textContent = "Print receipt";
+    const email = document.createElement("button");
+    email.type = "button";
+    email.textContent = "Email receipt";
+    email.onclick = () => POSCommon.openReceiptEmail(result.entity_id, api);
+    const ticket = document.createElement("a");
+    ticket.href = `/pos?register-ticket=${result.entity_id}`;
+    ticket.textContent = "Open ticket";
+    const next = document.createElement("button");
+    next.type = "button";
+    next.textContent = "New sale";
+    next.onclick = reset;
+    area.replaceChildren(message, receipt, email, ticket, next);
+    status(message.textContent);
   }
   // Only a server-assigned network terminal can opt in. The USB connector handles its own display.
   let displaySession = 0;

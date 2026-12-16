@@ -1,4 +1,4 @@
-"""Email confirmed house-account statements through the shop's saved relay."""
+"""Queue and deliver customer documents through the shop's saved relay."""
 
 import asyncio
 from contextlib import closing, nullcontext
@@ -239,13 +239,22 @@ def prepare_proposal(pos, db, body, settings, relay, override):
     return [contact], messages, ["proposal", pid]
 
 
-def prepare_order_invoice(pos, db, body, settings, relay, override):
+def prepare_order_document(pos, db, body, settings, relay, override):
     eid = body.get("order_id")
-    if type(eid) is not int or body.get("document") != "order_invoice":
-        raise ValueError("Choose an order invoice to email.")
+    kind = body.get("document")
+    receipt = kind == "order_receipt"
+    if type(eid) is not int or kind not in ("order_invoice", "order_receipt"):
+        raise ValueError("Choose an order document to email.")
     order = pos.order_detail(eid)
     if isinstance(order, JSONResponse) or order.get("removed") or order.get("financial", {}).get("kind") == "Cancelled":
-        raise ValueError("This order does not have an available invoice.")
+        raise ValueError("This order does not have an available receipt." if receipt else
+                         "This order does not have an available invoice.")
+    if receipt:
+        finance = order["financial"]
+        if not finance["included"] or finance["kind"] not in pos.receipt_printing.POSTED_KINDS or order.get("is_draft"):
+            raise ValueError("Complete the order before emailing its receipt.")
+        if pos.DEMO_MODE or pos.payment_receipts.is_test_order(db, eid):
+            raise ValueError("Receipts cannot be emailed for test orders.")
     original = str(customer_email.without_placeholder(order.get("receipt_email")) or "").strip()
     email = override or original
     try:
@@ -253,20 +262,29 @@ def prepare_order_invoice(pos, db, body, settings, relay, override):
         reason = None
     except ValueError:
         email, reason = None, "Enter a valid recipient email address."
-    contact = {"account_key": f"order-invoice:{eid}", "name": order.get("customer_name") or "Customer",
+    contact = {"account_key": f"{kind.replace('_', '-')}:{eid}", "name": order.get("customer_name") or "Customer",
                "account_email": original, "email": email, "recipient_editable": True, "reason": reason}
+    if receipt:
+        contact["previous_receipt"] = pos.payment_receipts.previous(db, eid)
     messages = []
     if email:
-        report = receivables.Receivables(db, financials.OrderLedger(db))
-        paid = account_documents.confirmed_paid_invoice(report, eid)
         branding = pos.read_settings(db, branding=True, location=order.get("selling_location_id") or 1)
-        source = pos.order_prints.render(order, branding, "invoice", confirmed_paid=bool(paid),
-                                         paid_on=paid["paid_on"] if paid else None, email_copy=True)
+        if receipt:
+            source = pos.receipt_printing.browser_receipt(branding, order=order)
+            reference = " ".join(str(order["increment_id"]).split())
+            message, _ = customer_message(branding, relay, contact, f"receipt for order #{reference}")
+            filename = f"receipt-{eid}.pdf"
+        else:
+            report = receivables.Receivables(db, financials.OrderLedger(db))
+            paid = account_documents.confirmed_paid_invoice(report, eid)
+            source = pos.order_prints.render(order, branding, "invoice", confirmed_paid=bool(paid),
+                                             paid_on=paid["paid_on"] if paid else None, email_copy=True)
+            message, _ = customer_message(settings, relay, contact, "invoice")
+            filename = f"invoice-{eid}.pdf"
         source = print_documents.printable_html(db, source)
-        message, _ = customer_message(settings, relay, contact, "invoice")
-        print_documents.set_email_document(message, source, f"invoice-{eid}.pdf")
+        print_documents.set_email_document(message, source, filename)
         messages.append((contact, message))
-    return [contact], messages, ["order_invoice", eid]
+    return [contact], messages, [kind, eid]
 
 
 def prepare(pos, db, body, settings, relay):
@@ -275,7 +293,7 @@ def prepare(pos, db, body, settings, relay):
     if "notice" in body and "document" in body:
         raise ValueError("Late-fee notices include an updated account statement.")
     builder = (prepare_proposal if body.get("document") == "proposal" else
-               prepare_order_invoice if body.get("document") == "order_invoice" else
+               prepare_order_document if body.get("document") in ("order_invoice", "order_receipt") else
                prepare_document if "document" in body else prepare_statement)
     override = validate_recipient_email(body["recipient_email"]) if "recipient_email" in body else None
     preview, messages, scope = builder(pos, db, body, settings, relay, override)
@@ -427,6 +445,17 @@ def enqueue(db, request_key, relay, messages):
         ])) for recipient, message in messages))
 
 
+def enqueue_request(pos, db, request_key, user_id, payload, relay, messages, skipped=()):
+    """Record a batch inside the caller's transaction. Delivery happens after commit."""
+    saved = json.dumps({"skipped": list(skipped), "sent": [], "failed": [], "uncertain": [],
+                        "not_attempted": [], "queued": []})
+    db.execute("INSERT INTO statement_email_requests(request_key,staff_id,payload,result) VALUES (?,?,?,?)",
+               (request_key, user_id, payload, saved))
+    enqueue(db, request_key, relay, messages)
+    pos.audit(db, "statement_email_requests", request_key, "queued", None, json.dumps({"count": len(messages)}))
+    return saved
+
+
 def batch_result(db, request_key, saved, *, backup=False):
     result = json.loads(saved)
     batch = db.execute("SELECT issue FROM smtp_email_batches WHERE request_key=?", (request_key,)).fetchone()
@@ -560,6 +589,8 @@ def process(pos, user_id, body, *, send):
                     return JSONResponse({"error": "This email batch started and its outcome is pending or unconfirmed."}, 409)
                 return batch_result(db, request_key, previous["result"])
         settings = pos.read_settings(db)
+        if body.get("document") == "order_receipt" and settings.get("smtp_enabled") != "1":
+            return JSONResponse({"error": "An administrator needs to enable SMTP in Shop settings → Network & email before sending receipts."}, 400)
         try:
             relay, password = configuration(pos, settings)
             preview, messages, digest = prepare(pos, db, body, settings, relay)
@@ -573,12 +604,8 @@ def process(pos, user_id, body, *, send):
             return JSONResponse({"error": "The document or recipient changed. Preview the email again."}, 409)
         if not messages:
             return JSONResponse({"error": "No selected accounts have an eligible email address."}, 400)
-        saved = json.dumps({"skipped": [row["account_key"] for row in preview if row["reason"]],
-                            "sent": [], "failed": [], "uncertain": [], "not_attempted": [], "queued": []})
-        db.execute("INSERT INTO statement_email_requests(request_key,staff_id,payload,result) VALUES (?,?,?,?)",
-                    (request_key, user_id, payload, saved))
-        enqueue(db, request_key, relay, messages)
-        pos.audit(db, "statement_email_requests", request_key, "queued", None, json.dumps({"count": len(messages)}))
+        saved = enqueue_request(pos, db, request_key, user_id, payload, relay, messages,
+                                [row["account_key"] for row in preview if row["reason"]])
     dispatch(pos, request_key)
     with closing(pos.get_db()) as db, db:
         db.execute("BEGIN")
@@ -609,6 +636,7 @@ def migrate(db):
         if name not in columns:
             db.execute(f"ALTER TABLE smtp_email_queue ADD COLUMN {name} {kind} NOT NULL DEFAULT 0")
     db.execute("CREATE INDEX IF NOT EXISTS smtp_email_queue_state ON smtp_email_queue(request_key,state,id)")
+    db.execute("CREATE INDEX IF NOT EXISTS smtp_email_queue_account ON smtp_email_queue(account_key,id)")
 
 
 def install(pos):
@@ -628,6 +656,16 @@ def install(pos):
                 return batch_result(db, request_key, row["result"])
 
         return await run_in_threadpool(read_status)
+
+    @pos.app.post("/api/order/{eid}/email-receipt/{operation}")
+    async def order_receipt_email(eid: int, operation: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        if operation not in ("preview", "send"):
+            return JSONResponse({"error": "Unknown receipt email action."}, 404)
+        body = await json_object(request, STANDARD_JSON_LIMIT)
+        return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id,
+                                       {**body, "document": "order_receipt", "order_id": eid}, send=operation == "send")
 
     @pos.app.post("/api/order/{eid}/email-invoice/preview")
     async def preview_order_invoice_email(eid: int, request: Request):
@@ -666,7 +704,7 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         body = await json_object(request, STANDARD_JSON_LIMIT)
-        if body.get("document") in ("proposal", "order_invoice"):
+        if body.get("document") in ("proposal", "order_invoice", "order_receipt"):
             return JSONResponse({"error": "Use the relevant document email action."}, 400)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=False)
 
@@ -675,6 +713,6 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         body = await json_object(request, STANDARD_JSON_LIMIT)
-        if body.get("document") in ("proposal", "order_invoice"):
+        if body.get("document") in ("proposal", "order_invoice", "order_receipt"):
             return JSONResponse({"error": "Use the relevant document email action."}, 400)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=True)

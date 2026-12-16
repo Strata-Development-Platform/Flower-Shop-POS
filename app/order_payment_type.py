@@ -339,6 +339,10 @@ def correct(pos, eid, body, *, approved_attempt=None, gateway_environment=None):
             db.execute("UPDATE orders SET total_paid=? WHERE entity_id=?", ((entry["paid"] + amount) / 100, eid))
             pos.audit(db, "payments", payment_id, "ticket_payment_received", None,
                       json.dumps({"entity_id": eid, "cents": amount, "method": method, "paid_at": paid_at, "reason": reason.strip(), "check_number": check_number}))
+            if gateway_environment in (None, "production"):
+                pos.payment_receipts.queue(pos, db, event=f"order:{eid}:{payment_id}",
+                    location=staff.CURRENT.get().location, method=method, cents=amount,
+                    reference=f"Order #{order['increment_id']}", customer_id=view["buyer_id"], email=order["customer_email"])
         if method == payment_types.HOUSE:
             # Prove the invoice is billable on the actual account before committing any correction.
             report = receivables.Receivables(db, financials.OrderLedger(db, entity_id=eid))

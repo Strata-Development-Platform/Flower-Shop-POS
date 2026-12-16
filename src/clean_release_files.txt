@@ -75,6 +75,7 @@ app/order_refunds.py
 app/order_removal.py
 app/order_ticket.py
 app/payment_details.py
+app/payment_receipts.py
 app/payment_repair_api.py
 app/payment_type_report.py
 app/payment_types.py

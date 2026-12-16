@@ -55,6 +55,7 @@ test('an unknown save result freezes the sale and retries exactly the same check
   el('cash-given').value='999';await app.checkout();
   assert.equal(calls.length,2);assert.equal(calls[0].body,calls[1].body);
   assert.equal(app.state().completed,true);assert.equal(el('sale-result').hidden,false);
+  assert.equal(el('sale-result').children.filter(child=>child.textContent==='Email receipt').length,1);
   await app.checkout();assert.equal(calls.length,2);
 });
 

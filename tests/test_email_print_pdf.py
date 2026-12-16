@@ -115,6 +115,79 @@ class EmailPrintPdfTest(unittest.TestCase):
         self.assertEqual(other.post(f"/api/proposal/{pid}/email/preview", json={}).status_code, 403)
         self.assertEqual(sales.post(f"/api/proposal/{pid}/email/preview", json={}).status_code, 403)
 
+    def test_receipt_email_matches_print_and_requires_confirmation_for_another_copy(self):
+        eid = self.order(charge_to_house_account=False, payment={"method": "cash", "amount": "26.40"},
+                         recipient_email="gift@example.test")
+        path = f"/api/order/{eid}/email-receipt"
+        with patch.object(self.main.smtp_relay, "connected") as connected:
+            first = self.pos.post(self.owner, path + "/preview", {})
+            self.assertEqual(first["rows"][0]["email"], "buyer@example.test")
+            self.assertIsNone(first["rows"][0]["previous_receipt"])
+            connected.assert_not_called()
+            self.pos.post(self.owner, path + "/preview", {"recipient_email": "invalid"}, 400)
+            body = {"digest": first["digest"], "request_key": "f" * 32}
+            self.pos.post(self.owner, path + "/send", {**body, "recipient_email": "other@example.test"}, 409)
+            result = self.pos.post(self.owner, path + "/send", body)
+            self.assertEqual(result["sent"], [f"order-receipt:{eid}"])
+            self.assertEqual(self.pos.post(self.owner, path + "/send", body), result)
+            self.pos.post(self.owner, path + "/send", {**body, "request_key": "e" * 32}, 409)
+            another = self.pos.post(self.owner, path + "/preview", {})
+            self.assertEqual(another["rows"][0]["previous_receipt"]["state"], "sent")
+            send = connected.return_value.__enter__.return_value.send_message
+            send.assert_called_once()
+            message = send.call_args.args[0]
+        self.assertEqual(message["To"], "buyer@example.test")
+        self.assertNotIn("gift@example.test", message.get_body(("plain",)).get_content())
+        self.assertNotIn("Print / Save as PDF", message.get_body(("html",)).get_content())
+        attachment, data, pdf = self.attachment(message)
+        self.assertEqual(attachment.get_filename(), f"receipt-{eid}.pdf")
+        self.assertIn("Roses & Vase", pdf.pages[0].extract_text())
+        printed = self.owner.get(f"/print/{eid}/receipt")
+        with closing(self.main.get_db()) as db:
+            source = print_documents.printable_html(db, printed.text)
+        self.assert_same_printed_pdf(print_documents.pdf_bytes(source), data)
+
+    def test_receipt_email_one_time_address_and_order_access(self):
+        eid = self.order(new_customer={"name": "Buyer without email"}, recipient_email="gift@example.test")
+        path = f"/api/order/{eid}/email-receipt"
+        other, _, _ = self.pos.add_staff("other-shop", [(self.pos.branch, "sales")])
+        designer, _, _ = self.pos.add_staff("designer", [(1, "designer")])
+        cashier, _, _ = self.pos.add_staff("receipt-sales", [(1, "sales")])
+        for user in (designer, other):
+            for op in ("preview", "send"):
+                self.pos.post(user, path + "/" + op, {}, 403)
+        self.pos.post(self.owner, "/api/receivables/email/preview", {"document": "order_receipt", "order_id": eid}, 400)
+        self.assertIsNone(self.pos.post(cashier, path + "/preview", {})["rows"][0]["email"])
+        scope = {"recipient_email": "other@example.test"}
+        preview = self.pos.post(cashier, path + "/preview", scope)
+        relay = Mock()
+        with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)):
+            self.pos.post(cashier, path + "/send", {**scope, "digest": preview["digest"], "request_key": "a" * 32})
+        message = relay.send_message.call_args.args[0]
+        self.assertEqual(message["To"], "other@example.test")
+        self.assertIn("Balance due", message.get_body(("plain",)).get_content())
+        self.assertFalse(self.pos.get(self.owner, f"/api/order/{eid}")["receipt_email"])
+        self.pos.post(self.owner, "/api/settings", {"smtp_enabled": "0"})
+        self.assertIn("Network & email", self.pos.post(cashier, path + "/preview", {}, 400)["error"])
+        self.pos.post(self.owner, "/api/settings", {"smtp_enabled": "1"})
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE orders SET detail_status='Cancelled' WHERE entity_id=?", (eid,))
+        self.pos.post(self.owner, path + "/preview", scope, 400)
+
+    def test_receipt_preview_warns_about_automatic_delivery_and_blocks_test_orders(self):
+        self.pos.post(self.owner, "/api/settings", {"auto_email_receipts": "1"})
+        eid = self.order(charge_to_house_account=False, payment={"method": "cash", "amount": "10"})
+        path = f"/api/order/{eid}/email-receipt/preview"
+        preview = self.pos.post(self.owner, path, {})
+        self.assertEqual(preview["rows"][0]["previous_receipt"]["state"], "queued")
+        self.assertEqual(len(self.pos.queued_receipts()), 1)
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("""INSERT INTO cardpointe_test_accounts(customer_id,created_by,created_at)
+                          SELECT customer_id,1,'2026-11-02' FROM orders WHERE entity_id=?""", (eid,))
+            db.execute("""INSERT INTO cardpointe_test_account_orders(entity_id,customer_id)
+                          SELECT entity_id,customer_id FROM orders WHERE entity_id=?""", (eid,))
+        self.pos.post(self.owner, path, {}, 400)
+
     def test_order_invoice_email_matches_print_for_unpaid_and_paid_invoices(self):
         relay = Mock()
         path = f"/api/order/{self.eid}/email-invoice"

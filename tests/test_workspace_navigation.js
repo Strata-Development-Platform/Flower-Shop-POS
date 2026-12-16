@@ -534,7 +534,7 @@ test("checkout requires a payment choice and preserves it without a payment amou
     "#f-fulfillment": {value: "Taken"}, "#p-method": {value: ""}, "#p-amount": {value: ""},
     "#f-ddate": {value: "2026-11-20", validity: {valid: true}},
     "#f-suffix": {value: ""}, "#f-delivery": {value: "0"}, "#f-wireoutfee": {value: ""},
-    "#f-tip": {value: ""}, "#checkout-blocker": {}, "#save-order": {}, "#nc-name": {value: "Buyer"},
+    "#f-tip": {value: ""}, "#checkout-blocker": {}, "#save-order": {}, "#save-email-receipt": {}, "#nc-name": {value: "Buyer"},
     "#f-sender": {value: "Buyer"}, "#f-sender-phone": {value: "8035550100"},
     "#f-sender-address-street": {value: "12 Buyer Lane"},
     ...Object.fromEntries(["company", "unit", "city", "state", "postal", "country"].map(key => ["#f-sender-address-" + key, {value: ""}])),
@@ -544,10 +544,12 @@ test("checkout requires a payment choice and preserves it without a payment amou
   context.deliveryApproved = () => true;
   context.setOrderSaveDisabled(false);
   assert.equal(nodes.get("#save-order").disabled, true);
+  assert.equal(nodes.get("#save-email-receipt").disabled, true);
   assert.match(nodes.get("#checkout-blocker").textContent, /Select a payment type/);
   nodes.get("#p-method").value = "cash";
   context.setOrderSaveDisabled(false);
   assert.equal(nodes.get("#save-order").disabled, false);
+  assert.equal(nodes.get("#save-email-receipt").disabled, false);
   nodes.get("#f-ddate").value = "";
   context.setOrderSaveDisabled(false);
   assert.equal(nodes.get("#save-order").disabled, true);
@@ -2481,6 +2483,33 @@ test("order invoice email prepares automatically and retains the request when a 
   assert.deepEqual(calls[1],calls[2]);assert.equal(calls[2].url,"/api/order/8/email-invoice/send");
   assert.match(node("#invoice-email-status").textContent,/Invoice accepted/);
   assert.equal(node("#invoice-email-send").disabled,true);
+});
+
+test("receipt email uses the buyer, warns about an earlier receipt and only sends on confirmation", async () => {
+  const {context} = loadApp(), nodes = new Map(), sent = [];
+  function node(key) {
+    if (!nodes.has(key)) nodes.set(key, {validity:{valid:true}, addEventListener(){}, showModal(){this.open=true;}});
+    return nodes.get(key);
+  }
+  context.document.querySelector = node;
+  context.uniquePaymentKey = () => "1".repeat(32);
+  context.jpost = async (url, body) => {
+    if (url.endsWith("/preview")) return {rows:[{email:"buyer@example.test",previous_receipt:{state:"queued"}}],digest:"checked"};
+    sent.push({url,body});
+    return {sent:["order-receipt:9"]};
+  };
+  context.bindDocumentEmail("receipt-email","/api/order/9/email-receipt","receipt");
+  await node("#receipt-email").onclick();
+  assert.equal(node("#receipt-email-address").value, "buyer@example.test");
+  assert.equal(sent.length, 0);
+  assert.match(node("#receipt-email-status").textContent, /already queued/);
+  const send = node("#receipt-email-send");
+  assert.equal(send.textContent, "Send another copy");
+  await Promise.all([send.onclick(), send.onclick()]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].url, "/api/order/9/email-receipt/send");
+  assert.equal(sent[0].body.digest, "checked");
+  assert.match(node("#receipt-email-status").textContent, /Receipt accepted/);
 });
 
 test("invoice address changes invalidate old previews and never send automatically", async () => {
