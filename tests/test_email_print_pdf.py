@@ -68,6 +68,11 @@ class EmailPrintPdfTest(unittest.TestCase):
     def test_proposal_email_previews_and_sends_the_matching_contract_once(self):
         pid = self.pos.post(self.owner, "/api/proposals", {"type": "wedding", "title": "Sample Wedding",
             "new_customer": {"name": "Fictional Client", "email": "client@example.test"}})["entity_id"]
+        with closing(self.main.get_rw()) as db, db:
+            for title, include in (("Ceremony inspiration", 1), ("Internal design notes", 0)):
+                db.execute("""INSERT INTO proposal_images
+                    (proposal_id,title,caption,include_in_contract,content_type,image) VALUES(?,?,?,?,?,?)""",
+                    (pid, title, "", include, "image/png", self.logo))
         path = f"/api/proposal/{pid}/email"
         first = self.pos.post(self.owner, path + "/preview", {})
         self.assertEqual(first["rows"][0]["email"], "client@example.test")
@@ -83,9 +88,20 @@ class EmailPrintPdfTest(unittest.TestCase):
         relay.send_message.assert_called_once()
         message = relay.send_message.call_args.args[0]
         self.assertEqual(str(message["To"]), "alternate@example.test")
-        _, attachment, _ = self.attachment(message)
-        html = self.owner.get(f"/print/proposal/{pid}/contract").text
-        self.assert_same_printed_pdf(print_documents.pdf_bytes(html), attachment)
+        plain = message.get_body(preferencelist=("plain",)).get_content().strip()
+        self.assertEqual(plain, "Fictional Flower Shop has prepared a proposal for your event. Please see the attached PDF.")
+        self.assertIsNone(message.get_body(preferencelist=("html",)))
+        _, attachment, pdf = self.attachment(message)
+        download = self.owner.get(f"/print/proposal/{pid}/contract?format=pdf")
+        self.assertEqual(download.headers["content-type"], "application/pdf")
+        self.assert_same_printed_pdf(download.content, attachment)
+        self.assertGreaterEqual(len(pdf.pages), 3)  # Wedding cover, contract, and reference photos.
+        self.assertTrue(list(pdf.pages[0].images))
+        self.assertTrue(list(pdf.pages[-1].images))
+        text = " ".join(page.extract_text() for page in pdf.pages)
+        self.assertIn("Ceremony inspiration", text)
+        self.assertNotIn("Internal design notes", text)
+        self.assertNotIn("Print / Save as PDF", text)
         stale = self.pos.post(self.owner, path + "/preview", scope)
         self.assertEqual(self.owner.put(f"/api/proposal/{pid}", json={"title": "Changed proposal"}).status_code, 200)
         self.pos.post(self.owner, path + "/send", {**scope, "digest": stale["digest"], "request_key": "e" * 32}, 409)

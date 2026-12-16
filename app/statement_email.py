@@ -230,8 +230,11 @@ def prepare_proposal(pos, db, body, settings, relay, override):
         branding = pos.read_settings(db, branding=True, location=row["location_id"] or 1)
         images = pos.proposal_images.list_images(db, pid, client=True)
         source = pos.proposal_contracts.render(dict(row), contract, sections, items, branding, images=images)
-        message, _ = customer_message(settings, relay, contact, "proposal")
-        print_documents.set_email_document(message, source, f"proposal-{pid}.pdf")
+        message, shop = customer_message(branding, relay, contact, "proposal")
+        message.set_content(f"{shop} has prepared a proposal for your event. Please see the attached PDF.")
+        message._pos_pdf_source = print_documents.proposal_pdf_source(db, pid, source)
+        message._pos_pdf_filename = f"proposal-{pid}.pdf"
+        message._pos_additional_pdfs = []
         messages.append((contact, message))
     return [contact], messages, ["proposal", pid]
 
@@ -280,6 +283,8 @@ def prepare(pos, db, body, settings, relay):
     signature.update(json.dumps([*scope, preview], sort_keys=True).encode())
     for _, message in messages:
         signature.update(message.as_bytes())
+        if builder is prepare_proposal:
+            signature.update(message._pos_pdf_source.encode())
         for source, filename in getattr(message, "_pos_additional_pdfs", ()):
             signature.update(json.dumps([filename, source]).encode())
         signature.update(b"\0")
