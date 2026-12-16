@@ -11,7 +11,7 @@ else:
     import delivery_log as log, local_time, order_ticket, print_documents, shop_branding, staff
 
 HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'"}
+           "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; frame-src https://www.google.com/maps; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'"}
 
 
 def delete_report(pos, source, record_id):
@@ -153,7 +153,11 @@ def report_html(pos, con, row, *, printable):
     if p:
         coords = f'{p["latitude"]:.6f}, {p["longitude"]:.6f}'
         accuracy = f' ± {p["accuracy"]:g} m' if p["accuracy"] is not None else ' (accuracy unavailable)'
-        position = (f'<p><a target="_blank" rel="noopener noreferrer" href="https://www.google.com/maps/search/?api=1&amp;query={p["latitude"]:.6f},{p["longitude"]:.6f}">{e(coords)}</a>{e(accuracy)}</p>'
+        point = f'{p["latitude"]:.6f},{p["longitude"]:.6f}'
+        map_url = f'https://www.google.com/maps?q={point}&amp;z=19'
+        map_view = (f'<iframe class="gps-map" title="Recorded delivery location map" referrerpolicy="no-referrer" '
+                    f'src="{map_url}&amp;output=embed"></iframe>') if not printable else ''
+        position = (f'{map_view}<p><a target="_blank" rel="noopener noreferrer" href="{map_url}">Open map at {e(coords)}</a>{e(accuracy)}</p>'
                     f'<p>Device position reported {e(label(p["recorded_at"], row["zone"]))}; captured on submission {e(label(p["captured_at"], row["zone"]))} by {e(p["captured_driver"])}.</p>'
                     '<p>This is the device-reported position at submission, not a verified street address.</p>')
     else:
@@ -186,6 +190,7 @@ def report_html(pos, con, row, *, printable):
     button{{padding:.5rem .8rem}}.details-table{{width:100%;table-layout:fixed;border-collapse:collapse}}.details-table td{{width:50%;vertical-align:top;padding:.2rem .5rem .2rem 0}}dl{{margin:0}}
     dt{{font-weight:700;font-size:.9em}}dd{{margin:.1rem 0 0;white-space:pre-wrap;overflow-wrap:anywhere}}
     section{{border:1px solid #bccdc5;padding:.6rem;margin:.5rem 0;border-radius:6px}}section,figure{{break-inside:avoid}}
+    .gps-map{{width:100%;height:280px;border:0}}
     .proofs{{border:0;padding:0}}.proofs table{{width:100%;table-layout:fixed;border-collapse:collapse}}.proofs td{{width:50%;vertical-align:top;padding:0}}.proofs td+td{{padding-left:.7rem}}
     figure{{margin:0;border:1px solid #bccdc5;border-radius:6px;padding:.6rem;min-width:0}}
     .proof-media{{display:flex;align-items:center;justify-content:center;height:160px}}
@@ -199,7 +204,7 @@ def report_html(pos, con, row, *, printable):
       h1{{font-size:16pt}}h2{{font-size:10pt;margin-bottom:2mm}}
       .report-header{{padding-bottom:3mm;margin-bottom:3mm}}.brand{{width:68%;padding-right:4mm}}.report-title{{width:32%}}.brand-table .logo-cell{{width:29mm}}
       .shop-info{{font-size:8pt}}.shop-name{{font-size:11pt}}.shop-logo{{width:26mm;max-height:16mm}}
-      .tools{{margin-bottom:2mm;font-size:8pt}}.print-button,.report-actions{{display:none}}a{{color:inherit}}
+      .tools{{margin-bottom:2mm;font-size:8pt}}.gps-map,.print-button,.report-actions{{display:none}}a{{color:inherit}}
       section{{padding:3mm;margin:2mm 0;border-radius:2mm}}.details-table td{{padding:1mm 4mm 1mm 0}}dd{{white-space:normal}}
       .proofs{{padding:0}}.proofs td+td{{padding-left:4mm}}figure{{padding:3mm;border-radius:2mm}}
       .proof-media{{height:36mm}}figure img{{max-width:100%;max-height:36mm}}.signature img{{max-height:22mm}}
