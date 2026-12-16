@@ -904,13 +904,18 @@ def order_list_query(p):
     return sql, args
 
 
-def order_status_revision(status, detail_status, version):
-    return hashlib.sha256(jdump([status, detail_status, version]).encode()).hexdigest()
+def order_status_revision(status, detail_status, version, delivery_recorded=False):
+    fields = [status, detail_status, version]
+    # A driver can log proof without writing an order version. Require a fresh
+    # Today selection before correcting an order that now has a delivery record.
+    if delivery_recorded:
+        fields.append("delivery recorded")
+    return hashlib.sha256(jdump(fields).encode()).hexdigest()
 
 
 def add_status_revision(row):
     row["status_revision"] = order_status_revision(
-        row.pop("stored_status"), row.pop("stored_detail_status"), row.pop("status_version_id"))
+        row.pop("stored_status"), row.pop("stored_detail_status"), row.pop("status_version_id"), row.get("delivery_recorded"))
 
 
 def order_list(p):
@@ -3926,15 +3931,18 @@ async def bulk_order_status(request: Request):
 
 def change_order_statuses(body):
     selected, new = body.get("orders"), body.get("status")
-    day = body.get("delivery_day")
-    if "delivery_day" in body:
+    # The quick delivery action must still reject pickups and already completed stops.
+    delivery_only = "delivery_day" in body
+    day_key = "delivery_day" if delivery_only else "order_day"
+    day = body.get(day_key)
+    if day_key in body:
         try:
             order_intake.validate_fulfillment_date(day)
         except ValueError:
-            return JSONResponse({"error": "Refresh Today to check the delivery date."}, 400)
-        if new != "Taken/Delivered":
+            return JSONResponse({"error": "Refresh Today to check the fulfillment date."}, 400)
+        if delivery_only and new != "Taken/Delivered":
             return JSONResponse({"error": "Choose Taken/Delivered for this delivery selection."}, 400)
-    if (set(body) - {"delivery_day"} != {"orders", "status"} or not isinstance(new, str)
+    if (set(body) - {day_key} != {"orders", "status"} or not isinstance(new, str)
             or new not in STATUSES_DEFAULT.split("|")):
         return JSONResponse({"error": "Choose a supported order status."}, 400)
     if not isinstance(selected, list) or not 1 <= len(selected) <= BULK_ORDER_LIMIT:
@@ -3950,12 +3958,17 @@ def change_order_statuses(body):
     user = staff.CURRENT.get()
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
+        eligible, recorded = "1", "0"
         if day:
             con.create_function("pos_date", 1, financials.date_text, deterministic=True)
-        eligible = f"({OPEN_DELIVERY_SQL}) AND {DELIVERY_DAY_SQL}=? AND NOT is_draft" if day else "1"
+            recorded = DELIVERY_RECORDED_SQL
+            eligible = f"({TODAY_ORDER_SQL}) AND {DELIVERY_DAY_SQL}=? AND NOT is_draft"
+            if delivery_only:
+                eligible += f" AND ({OPEN_DELIVERY_SQL})"
         rows = []
         for item in selected:
-            row = con.execute(f"""SELECT *,{eligible} AS eligible,coalesce((SELECT max(v.id) FROM order_versions v
+            row = con.execute(f"""SELECT *,{eligible} AS eligible,({recorded}) AS delivery_recorded,
+                coalesce((SELECT max(v.id) FROM order_versions v
                 WHERE v.entity_id=orders.entity_id),0) AS status_version_id FROM orders WHERE entity_id=?
                 AND entity_id NOT IN (SELECT entity_id FROM refunded_order_removals)
                 AND coalesce(order_type,'') <> 'House Account / Late Fee'
@@ -3967,8 +3980,9 @@ def change_order_statuses(body):
                     or user.location is not None and user.location != location
                     or user.location is None and not user.admin):
                 return JSONResponse({"error": "No orders updated. A selected order is unavailable for this role or location. Refresh the selection."}, 403)
-            revision = order_status_revision(row["status"], row["detail_status"], row["status_version_id"])
-            if not row["eligible"] or not hmac.compare_digest(item["status_revision"], revision):
+            revision = order_status_revision(row["status"], row["detail_status"], row["status_version_id"], row["delivery_recorded"])
+            if (not row["eligible"] or delivery_only and row["delivery_recorded"]
+                    or not hmac.compare_digest(item["status_revision"], revision)):
                 return JSONResponse({"error": f"No orders updated. Order {row['increment_id'] or row['entity_id']} changed. Refresh the orders and select them again."}, 409)
             if error := status_change_error(con, row, new, user):
                 return JSONResponse({"error": f"No orders updated. Order {row['increment_id'] or row['entity_id']}: {error[0]}"}, error[1])
@@ -5493,18 +5507,19 @@ DELIVERY_TYPES_SQL = (
 DELIVERY_DAY_SQL = "COALESCE(date(delivery_date), pos_date(delivery_date), pos_date(delivery_date_disp))"
 DELIVERY_TOTAL_SQL = "COALESCE(CASE WHEN source != 'clone' THEN pos_cents(base_grand_total) END, pos_cents(grand_total))"
 DELIVERY_STATUS_SQL = delivery_log.STATUS_SQL
-# Today uses this predicate both for checkboxes and inside the bulk status write lock.
+# Use the same eligibility rules on Today and inside the bulk status write lock.
+TODAY_ORDER_SQL = f"""coalesce(order_type,'') <> 'House Account / Late Fee'
+    AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN ('cancelled','canceled','void','voided')
+    AND NOT EXISTS (SELECT 1 FROM order_removal_requests x WHERE x.entity_id=orders.entity_id AND x.state='pending')"""
+DELIVERY_RECORDED_SQL = f"""{delivery_log.PAPER_LINK}
+    OR EXISTS (SELECT 1 FROM delivery_log_proof p WHERE p.entity_id=orders.entity_id)
+    OR EXISTS (SELECT 1 FROM delivery_assignments a WHERE a.entity_id=orders.entity_id AND a.outcome='delivered')"""
 OPEN_DELIVERY_SQL = f"""({DELIVERY_TYPES_SQL})
     AND lower(trim(coalesce(channel_suffix,''))) NOT GLOB 'pu*'
     AND lower(trim(coalesce(channel_suffix,''))) NOT GLOB 'taken*'
     AND replace(replace(lower(coalesce(channel_suffix,'')), ' ', ''), '-', '') NOT LIKE 'wireout%'
-    AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN
-        ('taken/delivered','taken','delivered','complete','completed','cancelled','canceled','void','voided')
-    AND NOT {delivery_log.PAPER_LINK}
-    AND NOT EXISTS (SELECT 1 FROM delivery_log_proof p WHERE p.entity_id=orders.entity_id)
-    AND NOT EXISTS (SELECT 1 FROM delivery_assignments a WHERE a.entity_id=orders.entity_id AND a.outcome='delivered')
-    AND NOT EXISTS (SELECT 1 FROM order_removal_requests x WHERE x.entity_id=orders.entity_id AND x.state='pending')
-    AND NOT EXISTS (SELECT 1 FROM wire_out_orders w WHERE w.entity_id=orders.entity_id)"""
+    AND NOT EXISTS (SELECT 1 FROM wire_out_orders w WHERE w.entity_id=orders.entity_id)
+    AND lower(trim({DELIVERY_STATUS_SQL})) NOT IN ('taken/delivered','taken','delivered','complete','completed')"""
 DISPLAY_ORDER_STATUS_SQL = (
     f"CASE WHEN {delivery_log.PAPER_LINK} AND lower(trim({DELIVERY_STATUS_SQL})) "
     "NOT IN ('cancelled','canceled','void','voided') THEN 'Taken/Delivered' ELSE detail_status END"
@@ -5573,6 +5588,8 @@ def delivery_schedule(p):
         selectable = counter_view and user.allows("orders") and not DEMO_MODE
         selection_columns = f""", status AS stored_status, orders.detail_status AS stored_detail_status,
             coalesce((SELECT max(v.id) FROM order_versions v WHERE v.entity_id=orders.entity_id),0) AS status_version_id,
+            ({TODAY_ORDER_SQL}) AS editable_order,
+            ({DELIVERY_RECORDED_SQL}) AS delivery_recorded,
             ({OPEN_DELIVERY_SQL}) AS open_delivery,
             (SELECT r.location FROM dispatch_items i JOIN dispatch_routes r ON r.id=i.route
              WHERE i.entity_id=orders.entity_id AND NOT i.done) AS route_location""" if selectable else ""
@@ -5606,11 +5623,17 @@ def delivery_schedule(p):
     total_cents = 0
     for r in rows:
         if selectable:
+            order_status = r["stored_detail_status"] or r["stored_status"] or ""
             add_status_revision(r)
             route = r.pop("route_location")
-            if (not r.pop("open_delivery") or r["is_draft"] or not user.allows("orders", r["selling_location_id"])
-                    or route is not None and not user.allows("dispatch", route)):
+            open_delivery = r.pop("open_delivery")
+            if not r.pop("editable_order") or r["is_draft"] or not user.allows("orders", r["selling_location_id"]):
                 r.pop("status_revision")
+            else:
+                # A paper log can show a completed delivery independently of the editable order status.
+                r["order_status"] = order_status
+                r["can_complete"] = route is None or user.allows("dispatch", route)
+                r["can_mark_delivered"] = bool(open_delivery and r["can_complete"] and not r["delivery_recorded"])
         amount = r.pop("total_cents")
         destination = (r["shipping_addr_raw"] or "").strip() or None
         addr = {"street": destination} if destination else {}

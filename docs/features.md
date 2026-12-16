@@ -25,7 +25,11 @@ From an order, open **Documents & email → Email invoice** to review or change 
 
 ### Update several order statuses at once
 
-In **Today**, check the deliveries you finished or use **Select all deliveries** for the current filter. Review the count, choose **Mark delivered**, and confirm. Switching filters clears the selection. Pickups, wire-outs, completed orders and stops outside your permissions have no checkbox. The POS checks the whole selection again before saving. If an order changed, review the refreshed list and select again. This action completes assigned stops and queues applicable FSN confirmations. Use the driver app to record proof of delivery.
+In **Today**, use the arrows to go back or forward one day, pick a fulfillment date, or choose **Today** to return to the shop’s current date. The list, counts, printout and **Master Delivery List** follow that date. Opening a ticket and going back restores the date and filter.
+
+Use the **Status** menu on a row to change just that order. For several orders, check individual rows or use **Select all** in the current filter, choose a status, then click **Update selected**. Review the date, tickets and status before confirming. Changing dates or filters clears the selection. Pickups, deliveries, walk-ins, wire-outs and completed orders can all be updated. A saved delivery record is shown separately as **Delivery logged** and stays intact when you correct the order status.
+
+For open local deliveries, use **Mark delivered** as a shortcut. Completing a routed delivery requires dispatch access. Completion closes assigned stops and queues applicable FSN confirmations. Use the driver app to record proof. If a selected order changes, moves to another date or gets a new delivery record before you save, the POS stops the entire update. Review the refreshed list and select again.
 
 In **Orders**, check individual rows or use the header checkbox to select the current page. **Select all matching orders** selects the current filtered results across every page. Selections survive sorting, paging and column changes; changing the search or filters clears them. The selected count includes orders on other pages. Uncheck any orders you want to leave out, choose **New status**, then use **Update selected orders** and confirm the count and status.
 

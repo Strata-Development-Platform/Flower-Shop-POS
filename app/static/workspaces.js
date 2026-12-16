@@ -278,20 +278,41 @@ function fulfillmentTimeLabel(clock) {
   return fulfillmentClock.format(new Date(Date.UTC(2000, 0, 1, hour, minute)));
 }
 
-function bindTodayDeliveries(list, rows, day, filters, refresh) {
+function todayOrderStatus(row) {
+  if (!row.status_revision) return statusBadge(row.detail_status);
+  const current = row.order_status ?? row.detail_status ?? "";
+  const recorded = row.delivery_recorded ? '<div class="sub">Delivery logged</div>' : "";
+  return `<div class="today-edit-status">
+    <select data-today-order-status="${esc(row.entity_id)}" aria-label="Status for order ${esc(row.increment_id)}"
+      data-tone="${statusTone(current)}">${orderStatusOptions(current, row.can_complete)}</select>
+    ${statusBadge(current)}${recorded}</div>`;
+}
+
+function bindTodaySelection(list, rows, day, navigation, refresh) {
   const selection = createOrderSelection();
   const orders = new Map(rows.map(row => [String(row.entity_id), row]));
   const checks = [...list.querySelectorAll("[data-today-check]")];
+  const editors = [...list.querySelectorAll("[data-today-order-status]")];
   const all = list.querySelector("[data-today-all]");
   const count = list.querySelector("[data-today-selected]");
+  const status = list.querySelector("[data-today-status]");
+  const complete = [...status.options].find(option => option.value === "Taken/Delivered");
+  const apply = list.querySelector("[data-today-apply]");
   const deliver = list.querySelector("[data-today-deliver]");
+  const canDeliver = row => row.can_mark_delivered && fulfillmentMode(row) === "Delivery";
+  deliver.hidden = !rows.some(canDeliver);
   let busy = false;
   function sync() {
     all.checked = selection.size === rows.length;
     all.indeterminate = selection.size > 0 && !all.checked;
     all.disabled = busy;
     count.textContent = `${selection.size} of ${rows.length} selected`;
-    deliver.disabled = busy || !selection.size;
+    complete.disabled = rows.some(row => selection.has(row.entity_id) && row.can_complete === false);
+    if (complete.disabled && status.value === complete.value) status.value = "";
+    status.disabled = busy;
+    apply.disabled = busy || !selection.size || !status.value;
+    deliver.disabled = busy || !selection.size || rows.some(row => selection.has(row.entity_id) && !canDeliver(row));
+    for (const editor of editors) editor.disabled = busy;
     for (const check of checks) {
       check.checked = selection.has(check.dataset.todayCheck);
       check.disabled = busy;
@@ -302,36 +323,79 @@ function bindTodayDeliveries(list, rows, day, filters, refresh) {
     selection.select(orders.get(check.dataset.todayCheck), check.checked);
     sync();
   };
+  for (const editor of editors) editor.onchange = () => {
+    const row = orders.get(editor.dataset.todayOrderStatus);
+    const next = editor.value;
+    // Keep the saved status visible until confirmation and a successful reload.
+    editor.selectedIndex = [...editor.options].findIndex(option => option.defaultSelected);
+    return update(next, editor, row);
+  };
   all.onchange = () => { selection.page(rows, all.checked); sync(); };
-  deliver.onclick = async () => {
-    if (busy || !selection.size) return;
-    const chosen = selection.payload();
+  status.onchange = sync;
+  apply.onclick = () => update(status.value, apply);
+  deliver.onclick = () => update("Taken/Delivered", deliver);
+  async function update(next, button, row) {
+    if (busy || button.disabled || !next || (!row && !selection.size)) return;
+    const quick = button === deliver;
+    const chosen = row ? [{entity_id: row.entity_id, status_revision: row.status_revision}] : selection.payload();
     const tickets = chosen.slice(0, 8).map(item => "#" + orders.get(String(item.entity_id)).increment_id);
     const more = chosen.length > tickets.length ? ` and ${chosen.length - tickets.length} more` : "";
-    if (!confirm(`Mark ${chosen.length} ${chosen.length === 1 ? "order" : "orders"} delivered?\n\n${tickets.join(", ")}${more}\n\nThis completes any assigned stops and queues applicable FSN confirmations.`)) return;
+    const quantity = `${chosen.length} ${chosen.length === 1 ? "order" : "orders"}`;
+    const action = quick ? `Mark ${quantity} delivered?` : `Change ${quantity} to “${next}”?`;
+    let warning = next === "Taken/Delivered"
+      ? "This completes any assigned stops and queues applicable FSN confirmations."
+      : "If any order has changed, no orders will be updated.";
+    if (chosen.some(item => orders.get(String(item.entity_id)).delivery_recorded)) {
+      warning += "\nSaved delivery records and proof will be kept.";
+    }
+    if (!confirm(`${action}\n${dateLabel(day)}\n\n${tickets.join(", ")}${more}\n\n${warning}`)) return;
     busy = true;
-    for (const filter of filters) filter.disabled = true;
+    for (const control of navigation) control.disabled = true;
     sync();
-    deliver.textContent = "Updating…";
+    if (!row) button.textContent = "Updating…";
     try {
       const result = await jpost("/api/orders/bulk-status", {
-        orders: chosen, status: "Taken/Delivered", delivery_day: day,
+        orders: chosen, status: next, [quick ? "delivery_day" : "order_day"]: day,
       });
-      toast(`${result.updated} ${result.updated === 1 ? "order" : "orders"} marked delivered.`);
+      const changed = `${result.updated} ${result.updated === 1 ? "order" : "orders"}`;
+      toast(quick ? `${changed} marked delivered.` : `${changed} updated to ${next}.` +
+        (result.unchanged ? ` ${result.unchanged} already had that status.` : ""));
     } catch (error) {
-      toast(error.status ? error.message : "Check delivery statuses before retrying. The connection was interrupted.", false);
+      toast(error.status ? error.message : "Check order statuses before retrying. The connection was interrupted.", false);
     }
-    if (deliver.isConnected) await refresh();
-  };
+    if (button.isConnected) await refresh();
+  }
   sync();
 }
 
-async function renderToday(initial = "orders", returnTo = null) {
-  const day = businessDay(appTimeZone(activeStaff.location));
-  $("#view").innerHTML = `${pageHeading("Today", dateLabel(day), actionButton("Print work list", 'id="print-work-list" disabled'))}
-    <div id="today-content"><p class="loading" role="status">Loading today’s orders…</p></div>`;
+async function renderToday(initial = "orders", returnTo = null, selectedDay = null) {
+  const today = businessDay(appTimeZone(activeStaff.location));
+  const day = selectedDay || today;
+  let currentGroup = initial;
+  const actions = `<div class="today-date" role="group" aria-label="Fulfillment date">
+      ${actionButton("←", 'id="today-prev" aria-label="Previous day" title="Previous day"')}
+      <input type="date" id="today-date" aria-label="Fulfillment date" min="0001-01-01" max="9999-12-31" value="${esc(day)}" required>
+      ${actionButton("→", 'id="today-next" aria-label="Next day" title="Next day"')}
+    </div>
+    ${actionButton("Today", 'id="today-reset"')}
+    ${actionButton("Print work list", 'id="print-work-list" disabled')}`;
+  $("#view").innerHTML = `${pageHeading(day === today ? "Today" : "Daily orders", dateLabel(day), actions)}
+    <div id="today-content"><p class="loading" role="status">Loading orders…</p></div>`;
   const target = $("#today-content");
-  $("#print-work-list").onclick = () => terminalPrint.report($("#view"), "Today’s work list");
+  const date = $("#today-date"), prev = $("#today-prev"), next = $("#today-next"), reset = $("#today-reset");
+  function moveDay(offset) {
+    date.value = day;
+    date.stepUp(offset);
+    return date.onchange();
+  }
+  date.onchange = () => {
+    if (!date.validity.valid) date.value = day;
+    if (date.value !== day) return renderToday(currentGroup, null, date.value);
+  };
+  prev.onclick = () => moveDay(-1);
+  next.onclick = () => moveDay(1);
+  reset.onclick = () => renderToday(currentGroup);
+  $("#print-work-list").onclick = () => terminalPrint.report($("#view"), `Work list · ${dateLabel(day, "short")}`);
   try {
     const data = await jget(`/api/deliveries?date=${day}&all=1&scope=sales`);
     if (!target.isConnected) return;
@@ -356,7 +420,7 @@ async function renderToday(initial = "orders", returnTo = null) {
     const countButton = (key, label) => actionButton(
       `<strong>${groups[key][1].length}</strong> ${label}`, `data-today-filter="${key}"`, "text-button"
     );
-    target.innerHTML = `<div class="metric-grid today-metrics" role="group" aria-label="Filter today’s orders">
+    target.innerHTML = `<div class="metric-grid today-metrics" role="group" aria-label="Filter orders for ${dateLabel(day)}">
       ${metric("Orders due", orders.length, "", "orders")}${metric("Deliveries", deliveries.length, "", "deliveries")}
       ${metric("Pickups", pickups.length, "", "pickups")}
       ${metric("Need attention", groups.attention[1].length, groups.attention[1].length ? "warn" : "", "attention")}
@@ -388,19 +452,23 @@ async function renderToday(initial = "orders", returnTo = null) {
       const position = {id, top: window.scrollY, left: list.querySelector(".table-scroll").scrollLeft};
       return openOrder(id, () => {
         setWorkspace("today");
-        return renderToday(key, position);
+        return renderToday(key, position, day);
       }).catch(error => toast(error.message, false));
     }
     function showGroup(key, follow = false) {
+      currentGroup = key;
       const [label, rows] = groups[key];
-      const canDeliver = row => row.status_revision && fulfillmentMode(row) === "Delivery";
-      const eligible = rows.filter(canDeliver);
-      const check = row => canDeliver(row)
-        ? `<input type="checkbox" data-today-check="${esc(row.entity_id)}" aria-label="Select delivery ${esc(row.increment_id)}">` : "";
-      const actions = eligible.length ? `<div class="today-delivery-actions" role="group" aria-label="Update deliveries">
-        <label><input type="checkbox" data-today-all> Select all deliveries</label>
+      const eligible = rows.filter(row => row.status_revision);
+      const check = row => row.status_revision
+        ? `<input type="checkbox" data-today-check="${esc(row.entity_id)}" aria-label="Select order ${esc(row.increment_id)}">` : "";
+      const actions = eligible.length ? `<div class="today-delivery-actions" role="group" aria-label="Update selected orders">
+        <label><input type="checkbox" data-today-all> Select all</label>
         <span data-today-selected role="status"></span>
-        <button type="button" data-today-deliver disabled>Mark delivered</button>
+        <button type="button" class="secondary" data-today-deliver disabled>Mark delivered</button>
+        <div class="today-status">
+          <select data-today-status aria-label="New status">${orderStatusOptions()}</select>
+          <button type="button" data-today-apply disabled>Update selected</button>
+        </div>
       </div>` : "";
       title.textContent = label;
       target.querySelector(".today-queue-count").textContent = `${rows.length} ${rows.length === 1 ? "order" : "orders"}`;
@@ -415,9 +483,10 @@ async function renderToday(initial = "orders", returnTo = null) {
           <td>${esc(fulfillmentMode(row) === "Delivery" ? row.recipient_name || row.shipping_name || "—" : row.customer_name || "—")}</td>
           <td>${esc(fulfillmentMode(row))}</td><td class="today-time">${esc(dateLabel(row.delivery_date, "short", "Date not recorded"))}
             <div class="sub">${esc(fulfillmentTimeLabel(row.scheduledTime))}</div></td>
-          <td>${statusBadge(row.detail_status)} ${ticketPrintBadge(row)}</td></tr>`).join("")}</tbody></table></div>`
-        : '<p class="empty-state">No orders in this group today.</p>';
-      if (eligible.length) bindTodayDeliveries(list, eligible, day, filterButtons, () => renderToday(key));
+          <td>${todayOrderStatus(row)} ${ticketPrintBadge(row)}</td></tr>`).join("")}</tbody></table></div>`
+        : `<p class="empty-state">No orders in this group for ${dateLabel(day, "short")}.</p>`;
+      if (eligible.length) bindTodaySelection(list, eligible, day, [...filterButtons, prev, date, next, reset],
+        () => renderToday(key, null, day));
       for (const button of list.querySelectorAll("[data-today-order]")) {
         button.onclick = () => openItem(button, key);
       }
@@ -437,7 +506,9 @@ async function renderToday(initial = "orders", returnTo = null) {
       window.scrollTo(0, returnTo.top);
     }
   } catch {
-    if (target.isConnected) target.innerHTML = '<p class="err" role="alert">Today’s orders could not be loaded. <button type="button" data-tab="today">Retry</button></p>';
+    if (!target.isConnected) return;
+    target.innerHTML = '<p class="err" role="alert">Orders could not be loaded. <button type="button">Retry</button></p>';
+    target.querySelector("button").onclick = () => renderToday(currentGroup, null, day);
   }
 }
 
