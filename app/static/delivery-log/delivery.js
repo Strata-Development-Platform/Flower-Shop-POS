@@ -463,9 +463,9 @@ async function requireDeliveryLocation() {
     }
     const key = shareKey;
     if (!key) throw new Error(byId("location-status").textContent);
-    const position = latestPosition && Date.now() - latestPosition.timestamp < 30000
-      ? latestPosition
-      : await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, positionOptions));
+    // Permission may have changed since the last location-sharing update.
+    const position = await new Promise((resolve, reject) =>
+      navigator.geolocation.getCurrentPosition(resolve, reject, positionOptions));
     if (!locationEnabled || key !== shareKey || document.hidden) {
       throw new Error("Location sharing paused. Return to the Delivery Log and enable sharing again.");
     }
