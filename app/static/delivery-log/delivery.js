@@ -10,6 +10,7 @@ const ink = signature.getContext("2d");
 let activeStop, proofMode, paperRequest, drawing, signed = false, previewURL, stopRequest = 0;
 let displayedDay = "", displayedStops = "", today = "", driverLocations = [];
 let locationEnabled = false, watch, shareKey, latestPosition, heartbeat, locationVersion = 0, sendingLocation = false;
+let checkedSharingOnOpen = false, locationStart = null;
 let proofSubmitting = false, proofRevision = 0;
 const positionOptions = {enableHighAccuracy: true, maximumAge: 0, timeout: 12000};
 
@@ -172,6 +173,7 @@ function stopCard(stop) {
 }
 
 function loggedOut() {
+  checkedSharingOnOpen = false;
   scheduleRows = [];
   listSelect.replaceChildren(new Option("Master delivery list", ""));
   document.querySelector("dialog[data-route-map]")?.close();
@@ -218,6 +220,13 @@ async function refreshStops({keepMessage = false} = {}) {
     if (request !== stopRequest) return;
     form.hidden = true;
     view.hidden = false;
+    if (!checkedSharingOnOpen && !document.hidden) {
+      checkedSharingOnOpen = true;
+      if (!window.sessionStorage?.getItem("driver-location-paused")) {
+        locationEnabled = true;
+        void startLocation();
+      }
+    }
     byId("driver-name").textContent = data.name;
     today = data.today;
     driverLocations = data.locations;
@@ -254,6 +263,7 @@ form.onsubmit = async event => {
   submit.disabled = true;
   try {
     await api("session", {code: byId("code").value.trim()});
+    window.sessionStorage?.removeItem("driver-location-paused");
     form.reset();
     await refreshStops();
   } catch (error) {
@@ -437,6 +447,7 @@ byId("complete").onsubmit = async event => {
 
 function pauseLocation(text) {
   locationVersion++;
+  locationStart = null;
   if (watch != null) navigator.geolocation.clearWatch(watch);
   watch = null;
   clearInterval(heartbeat);
@@ -462,6 +473,7 @@ async function requireDeliveryLocation() {
       await startLocation();
     }
     const key = shareKey;
+    if (key) window.sessionStorage?.removeItem("driver-location-paused");
     if (!key) throw new Error(byId("location-status").textContent);
     // Permission may have changed since the last location-sharing update.
     const position = await new Promise((resolve, reject) =>
@@ -538,7 +550,17 @@ async function sendLocation() {
   } finally { sendingLocation = false; }
 }
 
-async function startLocation() {
+function startLocation() {
+  if (document.hidden || shareKey) return;
+  if (!locationStart) {
+    const pending = beginLocation();
+    locationStart = pending;
+    pending.finally(() => { if (locationStart === pending) locationStart = null; });
+  }
+  return locationStart;
+}
+
+async function beginLocation() {
   if (!navigator.geolocation || !window.isSecureContext) {
     locationEnabled = false;
     pauseLocation("Location requires an HTTPS connection and a supported phone.");
@@ -577,8 +599,13 @@ async function startLocation() {
 
 byId("share").onclick = () => {
   locationEnabled = !locationEnabled;
-  if (locationEnabled) startLocation();
-  else pauseLocation("Location sharing is off.");
+  if (locationEnabled) {
+    window.sessionStorage?.removeItem("driver-location-paused");
+    startLocation();
+  } else {
+    window.sessionStorage?.setItem("driver-location-paused", "1");
+    pauseLocation("Location sharing is off.");
+  }
 };
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !view.hidden && !dialog.open) refreshStops({keepMessage: true});

@@ -100,8 +100,11 @@ async function renderStoreList(panel,day,shop,previous={}) {
     row.day===day && row.status!=="out for delivery" ? button("Mark ready","ready",row.id) : "";
   target.innerHTML=`<div class="bar"><h2>${esc(shop.name)} · Master Delivery List</h2>${button("Refresh","refresh")}
     ${button("Print master list","master-print")}
-    ${activeStaff.admin ? '<button type="button" class="secondary" data-tab="store-locations">Store addresses</button>' + button("Driver locations","locations") : ""}
+    ${activeStaff.admin ? '<button type="button" class="secondary" data-tab="store-locations">Store addresses</button>' : ""}
     <span role="status" data-update></span></div>
+    ${activeStaff.admin ? `<details data-driver-locations ${previous.locationsOpen ? "open" : ""}><summary>Driver locations</summary>
+      <div data-sharing-drivers>Loading driver locations…</div>
+      ${button("Manage driver access","locations")}</details>` : ""}
     ${data.origin ? `<p><strong>Routes start at</strong> ${esc(data.origin)}</p>` :
       '<p class="notice">Set this store’s street and city under Settings → Store locations. Until then, maps start at the device location and lists use area grouping.</p>'}
     <div class="bar dispatch-counts">
@@ -177,7 +180,7 @@ async function renderStoreList(panel,day,shop,previous={}) {
   const refresh = async (keep=false,scroll=false) => {
     const settings=Object.fromEntries(fields.map(key=>[key,find("[data-"+key+"]").value]));
     await renderStoreList(panel,day,shop,{...settings,onlyReady:find("[data-only-ready]").checked,
-      manual:find("[data-manual]").open,ids:keep?selected():[]});
+      manual:find("[data-manual]").open,locationsOpen:find("[data-driver-locations]")?.open,ids:keep?selected():[]});
     if(scroll) panel.querySelector("[data-lists]")?.scrollIntoView({block:"start"});
   };
   find("[data-target]").onchange=e=>{
@@ -294,26 +297,54 @@ async function renderStoreList(panel,day,shop,previous={}) {
   };
   // Use the existing administrator-only sharing feed. Never include coordinates
   // in printable manifests or send them to a map provider until the owner clicks.
-  async function positions(){
-    if(!target.isConnected || !activeStaff.admin || !active.some(r=>r.driver)) return;
-    try {
-      const current=await jget("/api/admin/delivery-log");
-      for(const card of all("[data-route]")){
-        const route=routes.get(Number(card.dataset.route));
-        const slot=card.querySelector("[data-driver-position]");
-        const driver=current.drivers.find(d=>d.id===route.driver);
-        slot.replaceChildren();
-        if(!driver || route.state==="closed" || driver.latitude==null) continue;
-        const link=document.createElement("a");
-        link.href="https://www.google.com/maps/search/?api=1&query="+encodeURIComponent(driver.latitude+","+driver.longitude);
-        link.target="_blank"; link.rel="noopener noreferrer";
-        link.textContent=(driver.sharing?"Driver sharing now":"Last known driver location")+" · "+dateTimeLabel(driver.recorded_at,true);
-        slot.append(link);
-      }
-    } catch { for(const slot of all("[data-driver-position]")) slot.replaceChildren(); }
-    if(target.isConnected) setTimeout(positions,20000);
+  const locations = find("[data-driver-locations]");
+  let positionTimer, loadingPositions = false;
+  function positionLink(driver) {
+    const link = document.createElement("a");
+    link.href = "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(driver.latitude + "," + driver.longitude);
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = (driver.sharing ? "Driver sharing now" : "Last known driver location") + " · " + dateTimeLabel(driver.recorded_at,true);
+    return link;
   }
-  positions();
+  async function positions() {
+    if (!target.isConnected || !locations || loadingPositions) return;
+    clearTimeout(positionTimer);
+    loadingPositions = true;
+    try {
+      if (document.hidden || panel.hidden || (!locations.open && !active.some(r=>r.driver))) return;
+      const current = await jget("/api/admin/delivery-log");
+      if (!target.isConnected) return;
+      const drivers = new Map(current.drivers.map(driver=>[driver.id,driver]));
+      if (locations.open) {
+        const list = document.createElement("ul");
+        for (const member of data.drivers) {
+          const driver = drivers.get(member.id);
+          const item = document.createElement("li");
+          item.append(member.name + " · ", driver?.latitude != null ? positionLink(driver) : "No location reported");
+          list.append(item);
+        }
+        find("[data-sharing-drivers]").replaceChildren(list.childElementCount ? list : "No drivers at this store.");
+      }
+      for (const card of all("[data-route]")) {
+        const route = routes.get(Number(card.dataset.route));
+        const slot = card.querySelector("[data-driver-position]");
+        const driver = drivers.get(route.driver);
+        slot.replaceChildren();
+        if (route.state !== "closed" && driver?.latitude != null) slot.append(positionLink(driver));
+      }
+    } catch {
+      find("[data-sharing-drivers]").textContent = "Driver locations unavailable. Retrying…";
+      for (const slot of all("[data-driver-position]")) slot.replaceChildren();
+    } finally {
+      loadingPositions = false;
+      if (target.isConnected) positionTimer = setTimeout(positions,20000);
+    }
+  }
+  if (locations) {
+    locations.ontoggle = positions;
+    positions();
+  }
   async function poll(){
     if(!target.isConnected) return;
     try {
