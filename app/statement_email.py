@@ -27,10 +27,10 @@ TEMPORARY_RETRY_DELAYS = (60, 120, 240)
 
 if __package__:
     from .request_payloads import STANDARD_JSON_LIMIT, json_object
-    from . import late_fees, account_documents, customer_email, financials, receivables, smtp_relay, print_documents
+    from . import delivery_reports, late_fees, account_documents, customer_email, financials, receivables, smtp_relay, print_documents
 else:
     from request_payloads import STANDARD_JSON_LIMIT, json_object
-    import late_fees, account_documents, customer_email, financials, receivables, smtp_relay, print_documents
+    import delivery_reports, late_fees, account_documents, customer_email, financials, receivables, smtp_relay, print_documents
 
 
 def configuration(pos, settings):
@@ -239,6 +239,31 @@ def prepare_proposal(pos, db, body, settings, relay, override):
     return [contact], messages, ["proposal", pid]
 
 
+def prepare_delivery_report(pos, db, body, settings, relay, override):
+    row = delivery_reports.record(db, body["source"], body["record_id"])
+    if row is None or not delivery_reports.can_email(row):
+        raise ValueError("A linked order and access to that order are required to email this report.")
+    order = pos.order_detail(row["entity_id"])
+    if isinstance(order, JSONResponse) or order.get("removed"):
+        raise ValueError("The linked order is unavailable.")
+    if override:
+        raise ValueError("Use the customer email saved on the linked order.")
+    try:
+        email = validate_recipient_email(order.get("receipt_email"))
+    except ValueError:
+        raise ValueError("Add a valid email address to the order’s customer record first.") from None
+    source, rid = row["source"], row["record_id"]
+    contact = {"account_key": f"delivery-{source}:{rid}", "email": email, "name": order.get("customer_name") or "Customer",
+               "reason": None}
+    branding = pos.read_settings(db, location=row["location_id"])
+    message, shop = customer_message(branding, relay, contact, "delivery report")
+    message.set_content(f"Your delivery report from {shop} is attached.")
+    message._pos_pdf_source = delivery_reports.report_html(pos, db, row, printable=True)
+    message._pos_pdf_filename = f"delivery-{source}-{rid}.pdf"
+    message._pos_additional_pdfs = []
+    return [contact], [(contact, message)], ["delivery_report", source, rid]
+
+
 def prepare_order_document(pos, db, body, settings, relay, override):
     eid = body.get("order_id")
     kind = body.get("document")
@@ -292,7 +317,8 @@ def prepare(pos, db, body, settings, relay):
         raise ValueError("Unpaid invoice copies can only be included with statements.")
     if "notice" in body and "document" in body:
         raise ValueError("Late-fee notices include an updated account statement.")
-    builder = (prepare_proposal if body.get("document") == "proposal" else
+    builder = (prepare_delivery_report if body.get("document") == "delivery_report" else
+               prepare_proposal if body.get("document") == "proposal" else
                prepare_order_document if body.get("document") in ("order_invoice", "order_receipt") else
                prepare_document if "document" in body else prepare_statement)
     override = validate_recipient_email(body["recipient_email"]) if "recipient_email" in body else None
@@ -301,7 +327,7 @@ def prepare(pos, db, body, settings, relay):
     signature.update(json.dumps([*scope, preview], sort_keys=True).encode())
     for _, message in messages:
         signature.update(message.as_bytes())
-        if builder is prepare_proposal:
+        if builder in (prepare_proposal, prepare_delivery_report):
             signature.update(message._pos_pdf_source.encode())
         for source, filename in getattr(message, "_pos_additional_pdfs", ()):
             signature.update(json.dumps([filename, source]).encode())
@@ -657,6 +683,17 @@ def install(pos):
 
         return await run_in_threadpool(read_status)
 
+    @pos.app.post("/api/delivery-history/report/{source}/{record_id}/email/{operation}")
+    async def delivery_report_email(source: str, record_id: int, operation: str, request: Request):
+        if denied := await pos.guard(request):
+            return denied
+        if source not in ("order", "paper") or operation not in ("preview", "send"):
+            return JSONResponse({"error": "Unknown delivery report action."}, 404)
+        body = await json_object(request, STANDARD_JSON_LIMIT)
+        return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id,
+                                       {**body, "document": "delivery_report", "source": source, "record_id": record_id},
+                                       send=operation == "send")
+
     @pos.app.post("/api/order/{eid}/email-receipt/{operation}")
     async def order_receipt_email(eid: int, operation: str, request: Request):
         if denied := await pos.guard(request):
@@ -704,7 +741,7 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         body = await json_object(request, STANDARD_JSON_LIMIT)
-        if body.get("document") in ("proposal", "order_invoice", "order_receipt"):
+        if body.get("document") in ("proposal", "order_invoice", "order_receipt", "delivery_report"):
             return JSONResponse({"error": "Use the relevant document email action."}, 400)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=False)
 
@@ -713,6 +750,6 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         body = await json_object(request, STANDARD_JSON_LIMIT)
-        if body.get("document") in ("proposal", "order_invoice", "order_receipt"):
+        if body.get("document") in ("proposal", "order_invoice", "order_receipt", "delivery_report"):
             return JSONResponse({"error": "Use the relevant document email action."}, 400)
         return await run_in_threadpool(process, pos, pos.staff.CURRENT.get().id, body, send=True)

@@ -1,5 +1,10 @@
 """Chronological report navigation and audited administrator-only removal."""
+from contextlib import nullcontext
+from io import BytesIO
 from pathlib import Path
+from unittest.mock import Mock, patch
+
+from pypdf import PdfReader
 import unittest
 from uuid import uuid4
 
@@ -16,6 +21,47 @@ class DeliveryReportHistoryTests(unittest.TestCase):
             return db.execute('''INSERT INTO delivery_log_paper(location_id,driver_id,created_by,request_key,
                 delivery_day,delivery_time,recorded_at,destination) VALUES(1,?,?,?,? ,?,'2026-11-20T19:35:00+00:00','Paper recipient')''',
                 (driver,driver,uuid4().hex,day,clock)).lastrowid
+
+    def test_month_counts_pdf_and_customer_report_email(self):
+        url = self.seed_report()
+        with self.main.get_rw() as db:
+            driver = db.execute("SELECT driver_id FROM delivery_log_proof WHERE entity_id=1").fetchone()[0]
+            db.execute("UPDATE customers SET email='buyer@example.test' WHERE customer_id=(SELECT customer_id FROM orders WHERE entity_id=1)")
+            db.execute("UPDATE orders SET customer_email='buyer@example.test' WHERE entity_id=1")
+        paper = self.paper(driver, "2026-11-20")
+        self.paper(driver, "2026-12-01")
+        history = "/api/delivery-history?calendar=true&date="
+        self.assertEqual(self.get(self.owner, history + "2026-11-01")["days"], {"2026-11-20": 2})
+        self.assertEqual(self.get(self.owner, history + "2026-12-01")["days"], {"2026-12-01": 1})
+        self.assertEqual(self.get(self.owner, history + "2026-11-20&q=Taylor")["days"], {"2026-11-20": 1})
+        pdf = self.owner.get(url + "?format=pdf")
+        self.assertEqual(pdf.headers["content-type"], "application/pdf")
+        page = PdfReader(BytesIO(pdf.content)).pages[0]
+        self.assertIn("Taylor Example", page.extract_text())
+        self.assertEqual(len(page.images), 3)
+        self.assertNotIn("Open actual ticket", page.extract_text())
+        self.post(self.owner, "/api/settings", {"smtp_enabled":"1", "smtp_host":"smtp.example.test",
+                                                "smtp_from_address":"shop@example.test"})
+        reader, _, _ = self.add_staff("calendar-reader", [(1, "timeclock_only")])
+        self.post(reader, url + "/email/preview", {}, 403)
+        self.post(self.owner, f"/api/delivery-history/report/paper/{paper}/email/preview", {}, 400)
+        other_shop, _, _ = self.add_staff("other-shop-sales", [(self.branch, "sales")])
+        self.post(other_shop, url + "/email/preview", {}, 400)
+        self.post(self.owner, url + "/email/preview", {"recipient_email":"elsewhere@example.test"}, 400)
+        preview = self.post(self.owner, url + "/email/preview", {})
+        self.assertEqual(preview["rows"][0]["email"], "buyer@example.test")
+        body = {"digest": preview["digest"], "request_key": uuid4().hex}
+        relay = Mock()
+        with patch.object(self.main.smtp_relay, "connected", return_value=nullcontext(relay)):
+            self.assertTrue(self.post(self.owner, url + "/email/send", body)["sent"])
+            self.post(self.owner, url + "/email/send", body)
+        relay.send_message.assert_called_once()
+        message = relay.send_message.call_args.args[0]
+        self.assertEqual(str(message["To"]), "buyer@example.test")
+        attachment, = message.iter_attachments()
+        emailed = PdfReader(BytesIO(attachment.get_content())).pages[0]
+        self.assertEqual(emailed.extract_text(), page.extract_text())
+        self.assertEqual([img.data for img in emailed.images], [img.data for img in page.images])
 
     def test_navigation_spans_dates_and_has_stable_ties_and_no_staff_delete_control(self):
         url=self.seed_report()

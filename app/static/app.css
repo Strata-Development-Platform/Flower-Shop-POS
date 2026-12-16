@@ -838,3 +838,8 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .store-editor::backdrop{background:#14282177}
 .store-editor label{display:block;margin:.45rem 0;overflow-wrap:anywhere}
 .store-editor input:not([type=checkbox]),.store-editor textarea{display:block;width:100%;min-width:0}
+
+.history-calendar-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:.25rem; max-width:38rem; margin:.5rem 0 1rem; text-align:center }
+.history-calendar-grid button { min-width:0; padding:.45rem .15rem; color:inherit; background:transparent; border:1px solid #b8c8bf }
+.history-calendar-grid button[aria-pressed="true"] { outline:2px solid currentColor; outline-offset:-2px }
+.history-calendar-grid b { display:inline-block; margin-left:.15em; padding:0 .35em; border-radius:1em; background:#285840; color:white; font-size:.75em }

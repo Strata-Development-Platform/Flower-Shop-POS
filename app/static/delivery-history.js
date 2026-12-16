@@ -10,6 +10,30 @@ function deliveryHistoryDay(date, offset) {
   return value.toISOString().slice(0, 10);
 }
 
+function deliveryHistoryMonth(day, offset) {
+  const date = new Date(day.slice(0, 7) + "-01T00:00:00Z");
+  date.setUTCMonth(date.getUTCMonth() + offset);
+  return date.toISOString().slice(0, 10);
+}
+
+function historyCalendar(day, days) {
+  const first = deliveryHistoryMonth(day, 0);
+  const month = new Date(first + "T00:00:00Z");
+  const title = month.toLocaleDateString(undefined, {month:"long", year:"numeric", timeZone:"UTC"});
+  const length = Number(deliveryHistoryDay(deliveryHistoryMonth(day, 1), -1).slice(-2));
+  const cells = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].map(d => `<strong>${d}</strong>`);
+  for (let i = 0; i < month.getUTCDay(); i++) cells.push("<span></span>");
+  for (let i = 1; i <= length; i++) {
+    const date = first.slice(0, 8) + String(i).padStart(2, "0");
+    const count = days[date] || 0;
+    cells.push(`<button type="button" data-history-date="${date}" aria-pressed="${date === day}"
+      aria-label="${date}, ${count} deliveries">${i}${count ? `<b>${count}</b>` : ""}</button>`);
+  }
+  return `<div class="bar"><button type="button" data-month="-1" aria-label="Previous month">‹</button>
+    <h3>${esc(title)}</h3><button type="button" data-month="1" aria-label="Next month">›</button></div>
+    <div class="history-calendar-grid">${cells.join("")}</div>`;
+}
+
 window.addEventListener("message", event => {
   if (event.origin !== location.origin || event.data?.type !== "delivery-report-deleted" || state.tab !== "delivery-history") return;
   const form = $("#history-filters");
@@ -30,6 +54,7 @@ async function renderDeliveryHistory(restore = {}) {
       permissions("drive") ? '<a class="btn primary" href="/delivery-log">Open driver screen</a>' : "")}
     <section class="panel">
       <p class="sub">Combined delivery log for all drivers and shop locations. Open a delivery report for the collected details, delivery location, photo, signature, and linked ticket.</p>
+      <section id="history-calendar" aria-label="Monthly delivery calendar"></section>
       <form class="bar" id="history-filters">
         <label>Delivered on <input type="date" name="date"></label>
         <button type="button" class="secondary" id="history-day-back" aria-label="Previous delivery day" title="Previous delivery day">
@@ -56,10 +81,11 @@ async function renderDeliveryHistory(restore = {}) {
   filters.elements.scope.value = restore.scope || "day";
   filters.elements.q.value = restore.q || "";
   filters.elements.date.disabled = filters.elements.scope.value === "unlinked";
+  const calendar = $("#history-calendar");
   let rows = [];
   const load = async () => {
     const version = ++request;
-    const params = new URLSearchParams({page, q: filters.elements.q.value});
+    const params = new URLSearchParams({page, calendar:true, q: filters.elements.q.value});
     if (filters.elements.scope.value === "unlinked") params.set("unlinked", "true");
     if (filters.elements.date.value) params.set("date", filters.elements.date.value);
     body.setAttribute("aria-busy", "true");
@@ -68,6 +94,8 @@ async function renderDeliveryHistory(restore = {}) {
       if (!body.isConnected || version !== request) return;
       today = data.today;
       filters.elements.date.value = data.date;
+      calendar.hidden = filters.elements.scope.value === "unlinked";
+      calendar.innerHTML = calendar.hidden ? "" : historyCalendar(data.date, data.days);
       rows = data.rows;
       body.innerHTML = !rows.length ? '<p class="empty-state">No deliveries match these filters.</p>' :
         `<div class="table-scroll"><table class="grid">
@@ -110,11 +138,19 @@ async function renderDeliveryHistory(restore = {}) {
     } catch (error) {
       if (body.isConnected && version === request) {
         body.innerHTML = `<p class="err">${esc(error.message)}</p>`;
+        calendar.replaceChildren();
         pages.hidden = true;
       }
     } finally {
       if (version === request) body.removeAttribute("aria-busy");
     }
+  };
+  calendar.onclick = event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    filters.elements.date.value = button.dataset.historyDate || deliveryHistoryMonth(filters.elements.date.value, Number(button.dataset.month));
+    page = 1;
+    load();
   };
   filters.onsubmit = event => { event.preventDefault(); page = 1; load(); };
   filters.elements.date.onchange = () => { page = 1; load(); };
