@@ -93,6 +93,13 @@ class DeliveryReportPrintTests(unittest.TestCase):
         self.assertNotIn('src="/api/settings/shop-logo"',report.text)
         self.assertIn('/api/delivery-history/ticket/order/1',report.text)
         self.assertIn('no-store',report.headers['cache-control'])
+        self.assertIn('q=33.490000,-80.860000&amp;z=19&amp;output=embed',report.text)
+        self.assertIn('frame-src https://www.google.com/maps',report.headers['content-security-policy'])
+        pdf = self.owner.get(url + '?format=pdf')
+        self.assertEqual(pdf.headers['content-type'], 'application/pdf')
+        links = [ref.get_object().get('/A', {}).get('/URI', '') for ref in
+                 PdfReader(BytesIO(pdf.content)).pages[0].get('/Annots', [])]
+        self.assertIn('https://www.google.com/maps?q=33.490000,-80.860000&z=19', links)
         self.assert_one_page(report.text,('Example Florist','10 Shop Lane','803-555-0100','orders@example.test',
             'www.example.test','Taylor Example','Alex','33.490000','-80.860000','Delivery photo','Recipient signature','Open actual ticket #500'))
         with self.main.get_db() as db:
