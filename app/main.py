@@ -6008,7 +6008,12 @@ async def print_proposal_contract(pid: int, variant: str, request: Request):
         html = (proposal_contracts.render(proposal, contract, sections, items, settings, images=images)
                 if variant == "contract" else
                 proposal_contracts.render_staff_copy(proposal, contract, sections, items, settings, variant, images=images))
-        return HTMLResponse(html, headers={"Cache-Control": "private, no-store"})
+        download = variant == "contract" and request.query_params.get("format") == "pdf"
+        if download:
+            html = print_documents.proposal_pdf_source(con, pid, html)
+    if download:
+        return await run_in_threadpool(customer_document_response, html, f"proposal-{pid}.pdf", True)
+    return HTMLResponse(html, headers={"Cache-Control": "private, no-store"})
 
 
 # --- live-reference lookups (delivery charges, POS users, shortcuts, campaigns) ---

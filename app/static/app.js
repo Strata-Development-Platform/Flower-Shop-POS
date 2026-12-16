@@ -603,7 +603,7 @@ async function openProposal(pid, initialPanel = "design") {
       <h2 id="p-email-title">Email proposal</h2>
       <p>The proposal will be attached as a PDF.</p>
       <label class="proposal-field">To <input id="p-email-address" type="email" maxlength="254" value="${esc(customer.email || "")}" required></label>
-      <p><a target="_blank" rel="noopener" href="/print/proposal/${pid}/contract">Preview proposal</a></p>
+      <p><a target="_blank" rel="noopener" href="/print/proposal/${pid}/contract?format=pdf">Download proposal PDF</a></p>
       <p id="p-email-status" role="status"></p>
       <div class="proposal-actions">
         <button type="button" id="p-email-send" disabled>Send proposal</button>
