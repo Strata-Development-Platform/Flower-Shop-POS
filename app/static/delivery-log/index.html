@@ -26,33 +26,38 @@
       <button type="submit">Open Delivery Log</button>
     </form>
     <div id="driver-view" hidden>
+      <section class="panel" aria-labelledby="schedule-title">
+        <h2 id="schedule-title">Delivery schedule</h2>
+        <div class="toolbar schedule-actions">
+          <button id="previous-day" type="button" class="secondary">Previous day</button>
+          <input id="delivery-day" type="date" aria-label="Delivery date">
+          <button id="next-day" type="button" class="secondary">Next day</button>
+        </div>
+        <div class="toolbar">
+          <button id="today" type="button" class="secondary">Today</button>
+          <button id="refresh" type="button" class="secondary">Refresh</button>
+        </div>
+        <p id="day-label" class="muted" role="status"></p>
+      </section>
+      <div id="stops">
+        <div id="dispatch-updates" aria-live="polite"></div>
+        <section class="stop-group" aria-labelledby="pending-title">
+          <h2 id="pending-title">Deliveries to complete</h2><div id="pending-stops"></div>
+        </section>
+        <details class="panel">
+          <summary id="delivered-title">Delivered</summary><div id="delivered-stops"></div>
+        </details>
+        <details class="panel" id="route-tools">
+          <summary>Routes</summary>
+          <div id="route-lists" aria-live="polite"></div>
+        </details>
+      </div>
       <section class="panel location">
         <div><h2 id="driver-name"></h2><p id="location-status" role="status">Location sharing is off.</p></div>
         <button id="share" type="button" class="secondary">Share location</button>
         <p class="muted">Keep this screen open to send location updates to the shop.</p>
       </section>
-      <section class="panel" aria-labelledby="schedule-title">
-        <h2 id="schedule-title">Delivery schedule</h2>
-        <label for="delivery-day">Delivery date</label>
-        <input id="delivery-day" type="date">
-        <div class="toolbar schedule-actions">
-          <button id="previous-day" type="button" class="secondary">Previous day</button>
-          <button id="today" type="button" class="secondary">Today</button>
-          <button id="next-day" type="button" class="secondary">Next day</button>
-          <button id="refresh" type="button" class="secondary">Refresh</button>
-        </div>
-        <p id="day-label" class="muted" role="status"></p>
-        <button id="log-paper" type="button">Log paper-ticket delivery</button>
-      </section>
-      <div id="stops">
-        <div id="route-lists" aria-live="polite"></div>
-        <section class="stop-group" aria-labelledby="pending-title">
-          <h2 id="pending-title">Other scheduled deliveries</h2><div id="pending-stops"></div>
-        </section>
-        <section class="stop-group" aria-labelledby="delivered-title">
-          <h2 id="delivered-title">Delivered</h2><div id="delivered-stops"></div>
-        </section>
-      </div>
+      <button id="log-paper" type="button" class="secondary">Log paper-ticket delivery</button>
       <button id="sign-out" type="button" class="secondary">Sign out</button>
     </div>
     <details id="install-help" class="panel">
@@ -83,14 +88,15 @@
         <label for="paper-reference">Paper ticket number or reference <span>(optional)</span></label>
         <input id="paper-reference" maxlength="80" autocomplete="off">
       </div>
-      <div id="proof-details">
+      <details id="proof-details">
+        <summary>Recipient, notes, and mileage (optional)</summary>
         <label for="proof-name">Received by <span>(optional)</span></label>
         <input id="proof-name" maxlength="120" autocomplete="off">
         <label for="proof-note">Delivery note <span>(optional)</span></label>
         <textarea id="proof-note" rows="2" maxlength="500"></textarea>
         <label for="proof-miles">Actual miles for this delivery <span>(optional)</span></label>
         <input id="proof-miles" type="number" inputmode="decimal" min="0" step="0.01">
-      </div>
+      </details>
       <div id="proof-photo-fields">
         <label for="proof-photo">Delivery photo <span>(optional)</span></label>
         <input id="proof-photo" type="file" accept="image/*" capture="environment">

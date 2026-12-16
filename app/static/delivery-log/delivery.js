@@ -74,14 +74,17 @@ function routeButton(label, route, action, id) {
   return button;
 }
 
-function renderRoutes(routes, rows, notices, otherDay) {
+function renderRoutes(routes, notices, otherDay) {
   const root = byId("route-lists");
   root.replaceChildren();
+  const updates = byId("dispatch-updates");
+  updates.replaceChildren();
+  byId("route-tools").hidden = !routes.length && !otherDay;
   for (const notice of notices) {
     const card = node("article", "", "panel stop");
     card.append(node("h3", "Dispatch update"), node("p", notice.message),
       routeButton("Acknowledge", {}, "ack", notice.id));
-    root.append(card);
+    updates.append(card);
   }
   if (otherDay) {
     const jump = node("button", "Open my route for " + otherDay);
@@ -97,7 +100,7 @@ function renderRoutes(routes, rows, notices, otherDay) {
       card.append(node("h3", route.name), node("p", route.location + " · " + route.tickets +
         " remaining · " + route.stops + " destinations"));
       if (route.areas?.length) card.append(node("p", "Delivery ZIP codes · " + route.areas.join(", ")));
-      if (route.blocked) card.append(node("p", "A ticket changed. Contact dispatch before continuing.", "status"));
+      if (route.blocked) card.append(node("p", "Route actions are paused. Available stops are in the delivery list.", "status"));
       const actions = node("div", "", "toolbar");
       if (route.state === "available" && !route.blocked && !mine.length && !otherDay)
         actions.append(routeButton("Claim route", route, "claim"));
@@ -110,7 +113,6 @@ function renderRoutes(routes, rows, notices, otherDay) {
       if (route.state === "started") card.append(node("p", "Out for delivery", "status"));
       card.append(actions);
       root.append(card);
-      for (const row of rows.filter(x => x.route === route.id)) root.append(stopCard(row));
     }
   }
 }
@@ -128,9 +130,8 @@ function stopCard(stop) {
     node("h3", stop.recipient || "Recipient unavailable"),
     node("address", stop.address || "Address unavailable"),
     node("p", status, "status"));
-  if (!delivered && typeof stop.ready === "boolean") {
-    card.append(node("p", stop.out_for_delivery ? "Out for delivery" : stop.ready ? "● Ready to go" : "● Not ready",
-      stop.out_for_delivery ? "muted" : stop.ready ? "status" : "stop-waiting"));
+  if (!delivered && (stop.ready || stop.out_for_delivery)) {
+    card.append(node("p", stop.out_for_delivery ? "Out for delivery" : "Ready to go", "status"));
   }
   if (stop.route) {
     const timing = [stop.earliest && "After " + stop.earliest, stop.deadline && "Arrive by " + stop.deadline,
@@ -153,12 +154,12 @@ function stopCard(stop) {
       actions.append(link);
     }
   }
-  if (!delivered && (!stop.route || stop.started)) {
+  if (!delivered) {
     const button = node("button", "Mark delivered");
     button.type = "button";
     button.onclick = () => openProof(stop);
-    actions.append(button);
-    if (stop.route) actions.append(routeButton("Unable to deliver",
+    actions.prepend(button);
+    if (stop.started) actions.append(routeButton("Unable to deliver",
       {id:stop.route, revision:stop.route_revision}, "attempt", stop.entity_id));
   } else if (stop.can_add_proof) {
     const button = node("button", "Add proof", "secondary");
@@ -214,9 +215,11 @@ async function refreshStops({keepMessage = false} = {}) {
     const rows = JSON.stringify([data.routes, data.rows, data.notices, data.other_route_day]);
     if (rows !== displayedStops) {
       displayedStops = rows;
-      renderRoutes(data.routes || [], data.rows, data.notices || [], data.other_route_day);
-      renderStops("pending-stops", data.rows.filter(stop => !stop.route && stop.outcome !== "delivered"), "No other pending deliveries for this date.");
-      renderStops("delivered-stops", data.rows.filter(stop => stop.outcome === "delivered"), "No completed deliveries for this date.");
+      renderRoutes(data.routes || [], data.notices || [], data.other_route_day);
+      renderStops("pending-stops", data.rows.filter(stop => stop.outcome !== "delivered"), "No pending deliveries for this date.");
+      const delivered = data.rows.filter(stop => stop.outcome === "delivered");
+      byId("delivered-title").textContent = "Delivered (" + delivered.length + ")";
+      renderStops("delivered-stops", delivered, "No completed deliveries for this date.");
     }
     byId("stops").hidden = false;
     if (!keepMessage || day !== data.date) message();
@@ -315,6 +318,7 @@ function openProof(stop, mode = "order") {
   byId("paper-fields").hidden = !paper;
   byId("paper-date").required = byId("paper-destination").required = paper;
   byId("proof-details").hidden = add;
+  byId("proof-details").open = false;
   byId("proof-photo-fields").hidden = add && stop.has_photo;
   byId("signature-box").hidden = add && stop.has_signature;
   byId("proof-title").textContent = paper ? "Log paper-ticket delivery" : add ? "Add delivery proof" : "Mark delivered";
@@ -443,7 +447,9 @@ async function requireDeliveryLocation() {
     }
     const key = shareKey;
     if (!key) throw new Error(byId("location-status").textContent);
-    const position = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, positionOptions));
+    const position = latestPosition && Date.now() - latestPosition.timestamp < 30000
+      ? latestPosition
+      : await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, positionOptions));
     if (!locationEnabled || key !== shareKey || document.hidden) {
       throw new Error("Location sharing paused. Return to the Delivery Log and enable sharing again.");
     }
