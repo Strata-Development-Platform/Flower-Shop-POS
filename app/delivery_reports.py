@@ -6,9 +6,9 @@ from html import escape
 from fastapi.responses import HTMLResponse, Response
 
 if __package__:
-    from . import delivery_log as log, local_time, order_ticket, shop_branding, staff
+    from . import delivery_log as log, local_time, order_ticket, print_documents, shop_branding, staff
 else:
-    import delivery_log as log, local_time, order_ticket, shop_branding, staff
+    import delivery_log as log, local_time, order_ticket, print_documents, shop_branding, staff
 
 HEADERS = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; script-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'"}
@@ -80,18 +80,37 @@ def record(con, source, record_id):
     return result
 
 
-def report(pos, source, record_id):
+def can_email(row):
+    user = staff.CURRENT.get()
+    location = row["selling_location_id"]
+    return (row["entity_id"] is not None and user and user.allows("orders", location)
+            and (user.location == location or user.admin and user.location is None))
+
+
+def report(pos, source, record_id, pdf=False):
     with closing(pos.get_db()) as con:
         con.execute("BEGIN")
         row = record(con, source, record_id)
         if row is None:
             return log.error("Delivery report was not found.", 404)
-        source, record_id = row["source"], row["record_id"]
-        table, key = ("delivery_log_paper", "id") if source == "paper" else ("delivery_log_proof", "entity_id")
-        images = con.execute(f"SELECT photo,signature FROM {table} WHERE {key}=?", (record_id,)).fetchone()
-        browse = navigation(con, source, record_id)
-        settings = pos.read_settings(con, branding=True, location=row['location_id'])
-        logo = shop_branding.read_logo(con)
+        html = report_html(pos, con, row, printable=pdf)
+    if pdf:
+        try:
+            document = print_documents.pdf_bytes(html)
+        except ValueError as exc:
+            return log.error(str(exc), 503)
+        filename = f"delivery-{row['source']}-{row['record_id']}.pdf"
+        return Response(document, media_type="application/pdf", headers={
+            "Cache-Control": "private, no-store", "Content-Disposition": f'inline; filename="{filename}"'})
+    return HTMLResponse(html, headers=HEADERS)
+
+
+def report_html(pos, con, row, *, printable):
+    source, record_id = row["source"], row["record_id"]
+    table, key = ("delivery_log_paper", "id") if source == "paper" else ("delivery_log_proof", "entity_id")
+    images = con.execute(f"SELECT photo,signature FROM {table} WHERE {key}=?", (record_id,)).fetchone()
+    settings = pos.read_settings(con, branding=True, location=row["location_id"])
+    logo = shop_branding.read_logo(con)
     brand = shop_branding.imprint({**settings, 'has_shop_logo': False})
     if logo is not None:
         logo_url = 'data:' + shop_branding.logo_type(logo['data']) + ';base64,' + base64.b64encode(logo['data']).decode()
@@ -144,7 +163,17 @@ def report(pos, source, record_id):
         image = (f'<img alt="{kind}" src="data:{mime};base64,{base64.b64encode(images[index]).decode()}">'
                  if images and images[index] is not None else '<p>Not collected</p>')
         figures += f'<td><figure class="{"signature" if index else "photo"}"><h2>{kind}</h2><div class="proof-media">{image}</div></figure></td>'
-    return HTMLResponse(f'''<!doctype html><html lang="en"><head><meta charset="utf-8">
+    actions = tools = script = ""
+    if not printable:
+        base = f"/api/delivery-history/report/{source}/{record_id}"
+        email = '<button type="button" class="print-button" data-email-report>Email customer</button>' if can_email(row) else ""
+        actions = (f'<div class="report-actions">{navigation(con, source, record_id)}<div>{delete} '
+                   '<a href="/#delivery-history">Delivery Log</a></div></div>'
+                   '<p id="delete-report-result" role="status" aria-live="polite"></p>')
+        tools = (f'<div class="tools"><a class="print-button" href="{base}?format=pdf" target="_blank" rel="noopener">View printable PDF</a>'
+                 f'{email}{ticket}</div><p id="report-email-status" role="status"></p>')
+        script = '<script src="/static/delivery-report.js"></script>'
+    return f'''<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1"><title>Delivery report {e(row['increment_id'] or row['ticket_reference'] or record_id)}</title>
     <style>
     @page{{size:letter portrait;margin:10mm}}
@@ -175,14 +204,13 @@ def report(pos, source, record_id):
       .proofs{{padding:0}}.proofs td+td{{padding-left:4mm}}figure{{padding:3mm;border-radius:2mm}}
       .proof-media{{height:36mm}}figure img{{max-width:100%;max-height:36mm}}.signature img{{max-height:22mm}}
     }}</style></head>
-    <body><main><div class="report-actions">{browse}<div>{delete} <a href="/#delivery-history">Delivery Log</a></div></div>
-    <p id="delete-report-result" role="status" aria-live="polite"></p>
+    <body><main>{actions}
     <header class="report-header"><table class="heading-table"><tr><td class="brand">{brand}</td><td class="report-title">
     <h1>Delivery report</h1><p>{'Order #' + e(row['increment_id']) if row['increment_id'] else 'Paper ticket'}</p><p>{e(source)} delivery #{record_id}</p></td></tr></table></header>
-    <div class="tools"><button class="print-button" onclick="window.print()">Print or save as PDF</button>{ticket}</div>
+    {tools}
     <section><h2>Delivery details</h2>{details}</section>
     <section><h2>Driver-reported delivery location</h2>{position}</section><section class="proofs"><table><tr>{figures}</tr></table></section></main>
-    <script src="/static/delivery-report.js"></script></body></html>''', headers=HEADERS)
+    {script}</body></html>'''
 
 
 def ticket(pos, source, record_id):

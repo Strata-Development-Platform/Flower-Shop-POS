@@ -606,8 +606,9 @@ LEFT JOIN dispatch_items item ON item.entity_id=r.entity_id AND item.done
 LEFT JOIN dispatch_routes route ON route.id=item.route"""
 
 
-def delivery_history(pos, requested_day, unlinked, query, page):
+def delivery_history(pos, requested_day, unlinked, query, page, calendar=False):
     with closing(pos.get_db()) as con:
+        con.execute("BEGIN")
         zones = {row[0]: staff.location_time_zone(con, row[0]) for row in con.execute("SELECT id FROM locations")}
         zone = zones.get(staff.CURRENT.get().location, zones[1])
         today = datetime.now(ZoneInfo(zone)).date().isoformat()
@@ -627,6 +628,11 @@ def delivery_history(pos, requested_day, unlinked, query, page):
                 coalesce(r.address,'') || ' ' || coalesce(r.recipient,'') || ' ' ||
                 coalesce(o.increment_id,'') || ' ' || a.name || ' ' || coalesce(route.name,'')),lower(?))>0""")
             params.append(query)
+        days = {}
+        if calendar and not unlinked:
+            month_filter = ["substr(coalesce(r.delivery_day,log_local_day(r.delivered_at,r.location_id)),1,7)=?", *conditions[1:]]
+            days = dict(con.execute("SELECT log_day,count(*) FROM (" + HISTORY_SQL + " WHERE "
+                                    + " AND ".join(month_filter) + ") GROUP BY log_day", (day[:7], *params[1:])))
         rows = con.execute(HISTORY_SQL + " WHERE " + " AND ".join(conditions) + """
             ORDER BY log_day DESC, coalesce(r.delivery_time,log_local_clock(r.delivered_at,r.location_id),'') DESC,
             r.recorded_at DESC,r.record_id DESC,r.source DESC LIMIT 51 OFFSET ?""", (*params, (page - 1) * 50)).fetchall()
@@ -636,7 +642,7 @@ def delivery_history(pos, requested_day, unlinked, query, page):
             item["delivered_local"] = (paper_time_label(row["delivery_day"], row["delivery_time"]) if row["source"] == "paper"
                                        else local_time.timestamp_label(row["delivered_at"], zones[row["location_id"]]))
             result.append(item)
-    return {"rows": result, "date": day, "today": today, "has_more": len(rows) > 50}
+    return {"rows": result, "date": day, "today": today, "has_more": len(rows) > 50, **({"days": days} if calendar else {})}
 
 
 def history_proof(pos, source, record_id, kind):
@@ -960,10 +966,10 @@ def install(pos):
 
     @app.get("/api/delivery-history")
     async def delivery_history_list(request: Request, date: str | None = None, unlinked: bool = False,
-                                    q: str = "", page: int = 1):
+                                    q: str = "", page: int = 1, calendar: bool = False):
         if denied := await pos.guard(request):
             return denied
-        return await run_in_threadpool(delivery_history, pos, date, unlinked, q.strip()[:120], min(max(page, 1), 100000))
+        return await run_in_threadpool(delivery_history, pos, date, unlinked, q.strip()[:120], min(max(page, 1), 100000), calendar)
 
     @app.get("/api/delivery-history/proof/{source}/{record_id}/{kind}")
     async def delivery_history_proof(source: str, record_id: int, kind: str, request: Request):
@@ -972,14 +978,14 @@ def install(pos):
         return await run_in_threadpool(history_proof, pos, source, record_id, kind)
 
     @app.get("/api/delivery-history/report/{source}/{record_id}")
-    async def delivery_history_report(source: str, record_id: int, request: Request):
+    async def delivery_history_report(source: str, record_id: int, request: Request, format: str = "html"):
         if denied := await pos.guard(request):
             return denied
         if __package__:
             from . import delivery_reports
         else:
             import delivery_reports
-        return await run_in_threadpool(delivery_reports.report, pos, source, record_id)
+        return await run_in_threadpool(delivery_reports.report, pos, source, record_id, format == "pdf")
 
     @app.get("/api/delivery-history/ticket/{source}/{record_id}")
     async def delivery_history_ticket(source: str, record_id: int, request: Request):
