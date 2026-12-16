@@ -350,76 +350,16 @@ function bindProposalCustomerLookup(name, phone, results, select, nameChanged) {
     refresh(input, input.value.trim(), ++revision);
   };
 }
+function documentEmailRequest(url, body) {
+  return body === undefined ? jget(url) : jpost(url, body);
+}
+
 function trackEmailBatch(result, key, isOpen, display) {
-  if (!isOpen()) return;
-  display(result);
-  if (!result.queued?.length) return;
-  setTimeout(async () => {
-    if (!isOpen()) return;
-    let updated = result;
-    try { updated = await jget("/api/email/batches/" + encodeURIComponent(key)); }
-    catch { /* The server continues draining the queue if this tab loses contact. */ }
-    trackEmailBatch(updated, key, isOpen, display);
-  }, 3000);
+  POSCommon.trackEmailBatch(result, key, isOpen, display, documentEmailRequest);
 }
 
 function bindDocumentEmail(prefix, endpoint, label) {
-  const dialog = $("#" + prefix + "-dialog"), address = $("#" + prefix + "-address"), status = $("#" + prefix + "-status");
-  const send = $("#" + prefix + "-send"), close = $("#" + prefix + "-close");
-  let revision = 0, sending = false;
-  let pending;
-  $("#" + prefix).onclick = () => {
-    status.textContent = "";
-    send.disabled = true;
-    dialog.showModal();
-    return prepare(++revision);
-  };
-  address.oninput = () => {
-    const current = ++revision;
-    if (pending) clearTimeout(pending);
-    send.disabled = true;
-    send.onclick = null;
-    status.textContent = "Checking recipient…";
-    pending = setTimeout(() => prepare(current), 300);
-  };
-  async function prepare(current) {
-    if (!dialog.open || current !== revision) return;
-    send.disabled = true;
-    if (!address.validity.valid) {status.textContent = "Enter a valid recipient email address."; return;}
-    const scope = {recipient_email: address.value.trim()};
-    status.textContent = `Preparing ${label}…`;
-    try {
-      const result = await jpost(`${endpoint}/preview`, scope);
-      if (!dialog.open || current !== revision) return;
-      const row = result.rows[0];
-      if (!row || row.reason) {status.textContent = row?.reason || "Cannot prepare this email."; return;}
-      status.textContent = `Ready to send the ${label} to ${row.email}.`;
-      const request_key = uniquePaymentKey();
-      send.disabled = false;
-      send.onclick = async () => {
-        if (sending || current !== revision || !dialog.open) return;
-        sending = true;
-        address.disabled = send.disabled = close.disabled = true;
-        status.textContent = `Sending ${label}…`;
-        try {
-          const outcome = await jpost(`${endpoint}/send`, {...scope, digest: result.digest, request_key});
-          trackEmailBatch(outcome, request_key, () => dialog.open && current === revision, result => {
-            status.textContent = result.queued?.length
-              ? "Email queued. The POS will send it automatically. " + (result.issue || "")
-              : result.sent.length ? `${label === "proposal" ? "Proposal" : "Invoice"} accepted by the email server.`
-              : result.issue || (result.uncertain.length ? "The email server did not confirm delivery; check before retrying." : `The ${label} was not sent.`);
-          });
-          send.disabled = true; close.textContent = "Done";
-        } catch (error) {
-          status.textContent = error.message + " You can retry this same request.";
-          send.textContent = "Retry email"; send.disabled = false;
-        } finally {sending = false; close.disabled = false;}
-      };
-    } catch (error) {if (dialog.open && current === revision) status.textContent = error.message;}
-  }
-  close.onclick = () => dialog.close();
-  dialog.addEventListener("cancel", event => {if (sending) event.preventDefault();});
-  dialog.addEventListener("close", () => {revision++; if (pending) clearTimeout(pending); address.disabled = false; send.disabled = true; send.textContent = `Send ${label}`; close.textContent = "Cancel";});
+  $("#" + prefix).onclick = POSCommon.documentEmailHandler(prefix, endpoint, label, documentEmailRequest, uniquePaymentKey);
 }
 
 function bindProposalEmail(pid) {
@@ -1741,7 +1681,7 @@ function issueOrderRefund(order, onRecorded) {
   dialog.showModal();
 }
 
-async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = null, {previewTicket = false} = {}) {
+async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = null, {previewTicket = false, emailReceipt = false} = {}) {
   const tab = state.tab, page = document.body.dataset.page, request = ++orderDetailRequest;
   const [o, pi] = await Promise.all([
     jget("/api/order/" + eid), jget(`/api/order/${eid}/prints`)]);
@@ -1789,6 +1729,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     .filter(([view]) => pi[view] && (view === "invoice" || !o.fulfillment_location_id || o.fulfillment_location_id === 1))
     .map(([view, label]) => `<a class="btn secondary" target="_blank" rel="noopener" href="/print/${eid}/${view}?format=original">${label}</a>`).join(" ");
   const canPrintReceipt = financial?.included && ["Invoice", "Credit", "Account payment"].includes(financial.kind);
+  const canEmailReceipt = canPrintReceipt && !cancelled && !o.is_draft && !o.removal_pending && permissions("sell");
   const browserReceipt = canPrintReceipt
     ? `<a class="btn secondary" target="_blank" rel="noopener" data-print-feedback="order-print-feedback" href="/print/${eid}/receipt">Receipt / PDF</a>` : "";
   const receiptBtns = canPrintReceipt && (pi.receipt_enabled || terminalPrint.hasReceipt()) ? `
@@ -1821,6 +1762,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
         <div class="heading-actions order-detail-actions">
           <a class="btn primary" target="_blank" rel="noopener" data-print-feedback="order-print-feedback"
             data-print-options-target="order-ticket-printer-options" href="/print/${eid}/ticket?format=current">Print ticket</a>
+          ${canEmailReceipt ? '<button id="btn-email-rcpt" type="button" class="secondary">Email receipt</button>' : ""}
           ${!o.pickup_schedule && o.directions_destination ? '<button id="order-directions" class="secondary" type="button">Directions ↗</button>' : ""}
           <details class="order-action-menu" name="order-actions">
             <summary>Documents &amp; email</summary>
@@ -1829,7 +1771,6 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
               <a class="btn secondary" target="_blank" rel="noopener" data-browser-print href="/print/${eid}/ticket?format=current">Open ticket preview</a>
               ${printBtns} ${browserReceipt} ${receiptBtns} ${originalPrints}
               ${!cancelled && !o.removed ? '<button id="invoice-email" type="button" class="secondary">Email invoice</button>' : ""}
-              ${!o.removed ? `<button id="btn-email-rcpt" class="secondary" title="queue the receipt; follow up manually">Queue receipt email${o.email_receipt_queued ? " ✓" : ""}</button>` : ""}
             </div>
           </details>
           ${!o.removed ? `<details class="order-action-menu" name="order-actions">
@@ -1903,6 +1844,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       <div class="table-scroll"><table class="grid"><thead><tr><th>Product</th><th>Category</th><th>Qty</th><th>Unit price</th><th>Discount</th><th>Line total</th><th aria-label="Actions"></th></tr></thead>
       <tbody>${items || "<tr><td colspan=7>No items recorded.</td></tr>"}</tbody></table></div>
       <table class="totals">${totalsRows}</table>
+      ${o.tax_exempt_id ? `<p>Tax exemption ID <strong>${esc(o.tax_exempt_id)}</strong></p>` : ""}
       ${canEditDesign ? `<form id="order-design-notes">
         <label for="order-design-text">Design notes</label>
         <textarea id="order-design-text" rows="3">${esc(o.design_notes)}</textarea>
@@ -1947,18 +1889,6 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       <div class="proposal-actions">
         <button type="button" id="invoice-email-send" disabled>Send invoice</button>
         <button type="button" id="invoice-email-close" class="secondary">Cancel</button></div>
-    </dialog>
-    <dialog id="receipt-email-dialog" aria-labelledby="receipt-email-title">
-      <h2 id="receipt-email-title">Queue receipt email</h2>
-      <form id="receipt-email-form">
-        <label>To <input name="recipient_email" type="email" maxlength="254" value="${esc(o.receipt_email)}" required autofocus></label>
-        <label>Note (optional) <input name="note"></label>
-        <p class="sub">The receipt is queued for manual follow-up.</p>
-        <div class="bar">
-          <button type="submit">Queue receipt</button>
-          <button type="button" class="secondary" data-receipt-email-close>Cancel</button>
-        </div>
-      </form>
     </dialog>`;
   $("#back").onclick = goBack;
   for (const menu of $$(".order-action-menu")) {
@@ -1987,7 +1917,6 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     for (const button of $$(".void, #btn-credit-memo, #btn-validate, #btn-draft, [data-card-field]")) button.hidden = true;
     for (const option of $("#set-status").options) if (/cancel|void/i.test(option.value)) option.disabled = true;
   }
-  if ($("#btn-email-rcpt")) $("#btn-email-rcpt").hidden = !permissions("sell");
   if ($("#correct-payment-type")) $("#correct-payment-type").onclick = () => openPaymentTypeCorrection(eid, () => openOrder(eid, goBack));
   if ($("#record-ticket-payment")) $("#record-ticket-payment").onclick = () => openPaymentTypeCorrection(eid, () => openOrder(eid, goBack), true);
   if ($("#collect-ticket-payment")) $("#collect-ticket-payment").onclick = () => openAccountCollection(o.billing_account_key,
@@ -2078,24 +2007,10 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     catch (err) { toast(err.message, false); }
   };
   if ($("#invoice-email")) bindDocumentEmail("invoice-email", `/api/order/${eid}/email-invoice`, "invoice");
-  const receiptEmail = $("#receipt-email-dialog"), receiptEmailForm = $("#receipt-email-form");
-  const receiptEmailClose = receiptEmail.querySelector("[data-receipt-email-close]");
-  const receiptEmailSubmit = receiptEmailForm.querySelector("button[type=submit]");
-  if ($("#btn-email-rcpt")) $("#btn-email-rcpt").onclick = () => receiptEmail.showModal();
-  receiptEmailClose.onclick = () => receiptEmail.close();
-  receiptEmail.addEventListener("cancel", event => { if (receiptEmailSubmit.disabled) event.preventDefault(); });
-  receiptEmailForm.onsubmit = async event => {
-    event.preventDefault();
-    const {recipient_email, note} = receiptEmailForm.elements;
-    receiptEmailSubmit.disabled = receiptEmailClose.disabled = true;
-    try {
-      await jpost(`/api/order/${eid}/email-receipt`, {recipient_email: recipient_email.value, note: note.value});
-      receiptEmail.close();
-      toast("email receipt queued — follow up manually");
-      openOrder(eid, goBack);
-    } catch (err) { toast(err.message, false); }
-    finally { receiptEmailSubmit.disabled = receiptEmailClose.disabled = false; }
-  };
+  if (canEmailReceipt) {
+    $("#btn-email-rcpt").onclick = () => POSCommon.openReceiptEmail(eid, documentEmailRequest);
+    if (emailReceipt) $("#btn-email-rcpt").click();
+  }
   if ($("#btn-credit-memo")) $("#btn-credit-memo").onclick = async () => {
     const note = prompt("credit memo note (apply manually if needed):");
     if (!note) return;
@@ -2614,6 +2529,8 @@ async function renderNewOrder() {
       <div class="intake-fields">
         <label id="intake-delivery-charge"><span id="delivery-charge-label">Delivery charge</span>
           <input id="f-delivery" type="number" min="0" step="0.01"></label>
+        <label><span><input id="f-tax-exempt" type="checkbox"> Tax exempt</span></label>
+        <label>Tax exemption ID <input id="f-tax-exempt-id" maxlength="254" disabled></label>
         <div class="intake-wide"><label for="f-order-discount">Discount</label>
           <div class="bar"><input id="f-order-discount" type="number" min="0" step="0.01" placeholder="0.00" aria-label="Order discount">
           <select id="f-order-discount-mode" aria-label="Discount type"><option value="amount">Dollar ($)</option><option value="percent">Percentage (%)</option></select></div>
@@ -2644,6 +2561,7 @@ async function renderNewOrder() {
       <div class="counter-actions">
         <p id="checkout-blocker" class="sub" role="status" hidden></p>
         <button id="save-order" class="primary" type="button" aria-describedby="checkout-blocker" disabled>Complete order</button>
+        <button id="save-email-receipt" class="secondary" type="button" disabled>Complete &amp; email receipt</button>
         <button id="recover-order" class="secondary" type="button">Recover previous card checkout</button>
         <p id="recovery-order-notice" class="notice" role="status" hidden></p>
         ${(["network", "cups"].includes(shopSettings.receipt_mode) || terminalPrint.hasReceipt()) ? '<button id="save-print-receipt" class="secondary" type="button" disabled>Complete &amp; print receipt</button>' : ""}
@@ -2803,6 +2721,18 @@ async function renderNewOrder() {
     $("#f-address-postal").dispatchEvent(new Event("input", {bubbles: true}));
   };
   ["#f-delivery", "#f-wireoutfee", "#f-tip", "#p-amount", "#f-order-discount"].forEach(id => $(id).addEventListener("input", taxPreview));
+  const exempt = $("#f-tax-exempt"), exemptionId = $("#f-tax-exempt-id");
+  exempt.onchange = () => {
+    exempt.dataset.edited = "1";
+    exemptionId.disabled = !exempt.checked;
+    exemptionId.required = exempt.checked;
+    if (exempt.checked) exemptionId.focus();
+    taxPreview();
+  };
+  exemptionId.oninput = () => {
+    exempt.dataset.edited = "1";
+    taxPreview();
+  };
   $("#f-order-discount-mode").addEventListener("change", () => {
     $("#f-order-discount").max = $("#f-order-discount-mode").value === "percent" ? "100" : "";
     taxPreview();
@@ -2829,6 +2759,7 @@ async function renderNewOrder() {
     $("#credit-offline-help").hidden = !offline && $("#p-method").value !== "credit_card";
     $("#p-amount").placeholder = integrated ? "Full balance" : "0.00";
     $("#save-order").textContent = charge ? "Charge to house account" : "Complete order";
+    $("#save-email-receipt").textContent = charge ? "Charge account & email summary" : "Complete & email receipt";
     const printReceipt = $("#save-print-receipt");
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
     $("#p-amount-label").textContent = ($("#p-method").value === "credit_card" || offline)
@@ -2913,6 +2844,7 @@ async function renderNewOrder() {
   $("#f-occasion").addEventListener("change", syncIntakeAcknowledgment);
   if (cust) fillSenderFromBuyer();
   $("#save-order").onclick = () => saveOrder(false);
+  $("#save-email-receipt").onclick = () => saveOrder(false, false, true);
   if(window.POSCardPointeProduction?.recoveryNotice){
     const notice=$("#recovery-order-notice");
     POSCardPointeProduction.recoveryNotice({get:jget},"order").then(message=>{
@@ -3118,6 +3050,13 @@ function fillSenderFromBuyer() {
 function showSelectedCustomer() {
   const selected = $("#cust-picked");
   selected.replaceChildren();
+  const exempt = $("#f-tax-exempt"), exemptionId = $("#f-tax-exempt-id");
+  delete exempt.dataset.edited;
+  exempt.checked = Boolean(cust?.tax_exempt);
+  exemptionId.value = "";
+  exemptionId.placeholder = exempt.checked ? "Saved customer ID" : "";
+  exemptionId.disabled = !exempt.checked;
+  exemptionId.required = exempt.checked;
   loadPreviousCardMessages(cust);
   loadPreviousRecipients(cust);
   loadCommonItems(cust);
@@ -3623,6 +3562,8 @@ function orderPriceInputs() {
   return {
     items: formItems,
     ...(cust?.customer_id ? {customer_id:cust.customer_id} : {}),
+    ...($("#f-tax-exempt")?.dataset.edited ? {order_tax_exemption: $("#f-tax-exempt").checked
+      ? $("#f-tax-exempt-id").value.trim() : null} : {}),
     ...($("#f-order-discount")?.value ? {sale_discount:{mode:$("#f-order-discount-mode").value,value:$("#f-order-discount").value}} : {}),
     channel_suffix: $("#f-suffix").value,
     delivery_charge: $("#f-delivery").value,
@@ -3680,6 +3621,7 @@ function setOrderSaveDisabled(disabled) {
   blocker.hidden = !message;
   const blocked = disabled || Boolean(message) || Boolean(employee?.disabled);
   $("#save-order").disabled = blocked;
+  $("#save-email-receipt").disabled = blocked;
   const printReceipt = $("#save-print-receipt");
   if (printReceipt) printReceipt.disabled = blocked;
 }
@@ -3730,6 +3672,13 @@ function taxPreview() {
       const q = await quoteOrderPayment(inputs, cardMode, jpost);
       if (!el.isConnected || revision !== quoteRevision) return;
       if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
+      if (!$("#f-tax-exempt").dataset.edited) {
+        $("#f-tax-exempt").checked = Boolean(q.tax_exempt);
+        const id = $("#f-tax-exempt-id");
+        id.value = q.tax_exempt_id || "";
+        id.disabled = !q.tax_exempt;
+        id.required = Boolean(q.tax_exempt);
+      }
       orderQuote = q;
       $("#p-cash")?.refreshCash?.();
       showCounterTotal(money(q.grand_total));
@@ -3740,7 +3689,7 @@ function taxPreview() {
         .map(([label, amount]) => `<div><dt>${label === "Tax" ? (q.tax_exempt ? "Tax (exempt)" : `Tax (${esc(q.tax_rate)}%)`) : label}</dt><dd>${money(amount)}</dd></div>`).join("");
       const parts = [];
       if (q.store_credit_cents) parts.push(`Overpayment ${money(q.store_credit_cents / 100)} — confirmation required to keep as store credit`);
-      if (q.tax_exempt) parts.push("Tax-exempt customer account");
+      if (q.tax_exempt) parts.push("Tax-exempt order");
       if (q.delivery_tax) parts.push(`Delivery tax ${money(q.delivery_tax)} included`);
       if (q.credit_card_fee) parts.push(`Credit-card fee (${q.credit_card_fee_rate}%) ${money(q.credit_card_fee)}`);
       if (inputs.charge_to_house_account) {
@@ -3784,7 +3733,7 @@ function drawItems() {
   });
   taxPreview();
 }
-async function saveOrder(printReceipt, sandbox = false) {
+async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
   setOrderSaveDisabled(!orderQuote || savingOrder);
   if (!orderQuote || savingOrder || $("#save-order").disabled) return;
   const status = $("#save-msg");
@@ -3936,7 +3885,7 @@ async function saveOrder(printReceipt, sandbox = false) {
     if (status.isConnected) {
       state.page = 1;
       await show("orders");
-      if (state.tab === "orders") await openOrder(r.entity_id, undefined, receiptFeedback);
+      if (state.tab === "orders") await openOrder(r.entity_id, undefined, receiptFeedback, {emailReceipt});
     }
   } catch (err) {
     if(err.declined)pendingCheckout=null;

@@ -15,6 +15,20 @@ else:
 LOG = logging.getLogger(__name__)
 
 
+def is_test_order(db, eid):
+    return db.execute("""SELECT 1 FROM cardpointe_test_account_orders WHERE entity_id=?
+        UNION ALL SELECT 1 FROM payments p JOIN gateway_payment_attempts g ON g.ledger_key='payments:' || p.id
+          WHERE p.entity_id=? AND g.environment='uat' LIMIT 1""", (eid, eid)).fetchone() is not None
+
+
+def previous(db, eid):
+    """Keep the last receipt in the signed preview so simultaneous sends require a fresh review."""
+    row = db.execute("""SELECT id,state FROM smtp_email_queue
+        WHERE (account_key=? OR account_key GLOB ?) AND state!='failed'
+        ORDER BY id DESC LIMIT 1""", (f"order-receipt:{eid}", f"payment-receipt:order:{eid}:*")).fetchone()
+    return dict(row) if row else None
+
+
 def document(settings, reference, timestamp, method, cents, allocations, credit, fee, fee_tax):
     def money(value):
         return f"${value // 100:,}.{value % 100:02d}"

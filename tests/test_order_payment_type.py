@@ -80,6 +80,24 @@ class OrderPaymentTypeTest(unittest.TestCase):
         with closing(self.main.get_db()) as db:
             self.assertEqual(tuple(db.execute("SELECT tax,tax_exempt_id FROM orders WHERE entity_id=?", (new_eid,)).fetchone()), (0, "EX-00017"))
 
+    def test_order_tax_exemption_is_scoped_to_this_pos_sale(self):
+        self.pos.post(self.owner, "/api/settings", {"tax_rate": "7", "tax_delivery": "1"})
+        body = {"items": [{"name": "Flowers", "price": "10"}], "payment_method": "cash",
+                "delivery_charge": "5", "order_tax_exemption": "  EX-007  "}
+        quote = self.pos.post(self.owner, "/api/orders/quote", body)
+        self.assertEqual((quote["tax_exempt_id"], quote["tax"], quote["grand_total"]), ("EX-007", 0, 15))
+        eid = self.pos.post(self.owner, "/api/orders", {**body, "expected_total": 15})["entity_id"]
+        detail = self.detail(eid)
+        self.assertEqual((detail["tax_exempt_id"], detail["tax"], detail["items"][0]["tax"]), ("EX-007", 0, 0))
+        for value in (" ", "A" * 255, "A\nB", False):
+            invalid = {**body, "order_tax_exemption": value}
+            self.pos.post(self.owner, "/api/orders/quote", invalid, 400)
+            self.pos.post(self.owner, "/api/orders", invalid, 400)
+        taxable = self.pos.post(self.owner, "/api/orders/quote", {**body, "order_tax_exemption": None})
+        self.assertEqual((taxable["tax_exempt_id"], taxable["tax"]), (None, 1.05))
+        with closing(self.main.get_db()) as db, self.assertRaisesRegex(ValueError, "only at the POS"):
+            self.main.checkout_price(body, {}, db)
+
     def test_checkout_rejects_missing_placeholder_unknown_and_conflicting_types(self):
         body = {"items": [{"name": "Arrangement", "price": "10"}], "delivery_charge": 0}
         with closing(self.main.get_db()) as db:

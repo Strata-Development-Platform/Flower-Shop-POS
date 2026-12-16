@@ -14,3 +14,9 @@ body.register-keyboard-open[data-keyboard-zone=manual] .entry-area :is(.contact-
 @media(min-width:701px) and (max-height:700px){.sku-panel>form>label,.manual-panel>.section-heading{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}.manual-panel>.section-heading button{display:none}.panel{padding:5px 8px}.entry-area>fieldset{gap:4px}.sku-panel .input-action{margin-top:0}.contact-grid .selected-contact{font-size:11px;line-height:1.1;margin-top:1px}.contact-grid .section-heading{margin-bottom:2px}.fulfillment-panel .section-heading{margin-bottom:0}.fulfillment-panel #delivery-details{margin-top:3px}.fulfillment-panel #delivery-details button{font-size:13px;padding:4px 6px}.receipt-bottom{max-height:calc(100% - 90px)}}
 
 @media(max-width:700px){.register-header nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));min-width:0}.register-header nav a{text-align:center;min-height:42px}.register-header nav button{white-space:normal}.manual-panel>.section-heading{margin-bottom:.2rem}.manual-panel h1{font-size:16px}}
+#receipt-email-dialog{width:min(32rem,calc(100vw - 1rem));height:auto;overflow:auto;padding:1.2rem}
+#receipt-email-dialog :is(h2,p){margin:0}
+#receipt-email-dialog label{display:grid;gap:.3rem}
+#receipt-email-dialog input{width:100%;min-width:0}
+#receipt-email-dialog .bar{display:flex;flex-wrap:wrap;gap:.5rem}
+#receipt-email-send{background:var(--green);color:white}

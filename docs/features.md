@@ -185,6 +185,8 @@ Use **Staff & locations** to create or disable staff, set passwords, grant locat
 
 Under **Settings → Network & email**, configure the SMTP relay privately and test the connection. The POS uses this relay for statements, invoices, proposals and receipts.
 
+For one order, choose **Complete & email receipt** in Take Order, or **Email receipt** on a saved ticket or the register’s sale confirmation. The POS saves the order first. Check the buyer’s email address, enter a different address for this copy if needed, and choose **Send receipt**. You can preview the itemized PDF before sending. The dialog warns you if an earlier receipt was sent or queued. Canceling leaves the sale intact. This option works with automatic receipts turned off.
+
 To send automatic receipts, enable **Automatically email a receipt when a payment is received** under **Payment receipts** and choose **Save email receipt settings**. This shop-wide option starts off. Each new payment on an order, house account or proposal queues one email with a PDF receipt for the paying customer. Partial payments get their own receipts. A payment covering several invoices lists them together. An unpaid house charge, a backdated entry or a change to a payment method alone does not send a receipt.
 
 The POS skips missing, invalid or ambiguous billing addresses. It never substitutes the flower recipient’s address. Delivery runs in the background under the shop’s email limits. Turning this setting off stops new receipts from entering the queue.

@@ -470,6 +470,7 @@ ROUTES = {
     "api_proposal_detail": "events", "print_proposal_contract": "events", "review_proposal_pricing": "admin",
     "preview_proposal_email": "events", "send_proposal_email": "events",
     "preview_order_invoice_email": "orders", "send_order_invoice_email": "orders",
+    "order_receipt_email": "sell",
     "proposal_image_add": "events", "proposal_image_file": "events",
     "proposal_image_update": "events", "proposal_image_remove": "events",
     "proposal_payments_list": "events", "proposal_payments_add": "event_payments",
