@@ -172,6 +172,8 @@ def valid(ticket, route, fingerprint):
 
 
 def driver_may_log_route(route, driver, routes_only):
+    if route["state"] == "shared":
+        return True
     if route["state"] in ("claimed", "started"):
         return route["driver"] == driver
     return not routes_only and route["driver"] is None and route["state"] in ("draft", "available")
@@ -193,6 +195,8 @@ def can_complete(db, pos, eid, driver):
 
 
 def finish_empty(db, pos, rid, actor):
+    if db.execute("SELECT state FROM dispatch_routes WHERE id=?", (rid,)).fetchone()[0] == "shared":
+        return
     if not db.execute("SELECT 1 FROM dispatch_items WHERE route=? AND NOT done", (rid,)).fetchone():
         db.execute(
             "UPDATE dispatch_routes SET state='closed',finished=?,revision=revision+1 WHERE id=?",
@@ -217,7 +221,8 @@ def board(db, pos, loc, day):
         for r in db.execute(
             """SELECT r.*,a.name driver_name
         FROM dispatch_routes r LEFT JOIN staff_accounts a ON a.id=r.driver
-        WHERE r.location=? AND (r.day=? OR (r.day<? AND r.state!='closed')) ORDER BY r.id""",
+        WHERE r.location=? AND (r.day=? OR (r.day<? AND r.state!='closed' AND (r.state!='shared' OR EXISTS
+            (SELECT 1 FROM dispatch_items i WHERE i.route=r.id AND NOT i.done)))) ORDER BY r.id""",
             (loc, day, day),
         )
     }
@@ -250,7 +255,7 @@ def board(db, pos, loc, day):
         # Production can finish a draft stop without invalidating its planned position.
         row["blocked"] = not item["done"] and (
             not matches_stop(row, route, item["fingerprint"])
-            or (route["state"] == "started") != (row.get("status") == OUT)
+            or (route["state"] != "shared" and (route["state"] == "started") != (row.get("status") == OUT))
         )
         route["items"].append(eid)
     attempts = [
@@ -626,6 +631,41 @@ def manage(db, pos, data, body):
     actor = pos.staff.actor()
     routes = {r["id"]: r for r in data["routes"]}
     rid = body.get("route")
+    if action == "create_list":
+        name = body.get("name")
+        check(isinstance(name, str) and 0 < len(name.strip()) <= 70, "Enter a driver list name up to 70 characters.")
+        name = name.strip()
+        check(name.casefold() != "master delivery list" and
+              all(r["day"] != day or r["name"].casefold() != name.casefold() for r in routes.values()),
+              "Choose a different list name for this day.")
+        list_id = db.execute(
+            "INSERT INTO dispatch_routes(location,day,name,state,created) VALUES(?,?,?,'shared',?)",
+            (loc, day, name, pos.now_iso()),
+        ).lastrowid
+        pos.audit(db, "dispatch_routes", list_id, "name", None, name, actor=actor)
+        return
+    if action == "move_to_list":
+        eid = body.get("id")
+        row = next((r for r in data["rows"] if r["id"] == eid), None)
+        check(type(eid) is int and row and not row["done"] and row.get("day") == day)
+        old = membership(db, eid)
+        check(not old or (old["state"] == "shared" and old["location"] == loc and old["day"] == day))
+        if rid is not None:
+            check(type(rid) is int and rid in routes and routes[rid]["day"] == day and routes[rid]["state"] == "shared")
+            check(row.get("address"), "Add a delivery address before assigning this ticket.")
+        if old and old["id"] == rid:
+            return
+        if old:
+            remove_item(db, pos, old, eid, actor)
+        if rid is not None:
+            db.execute(
+                """INSERT INTO dispatch_items(entity_id,route,position,fingerprint,done)
+                SELECT ?,?,coalesce(max(position),0)+1,?,0 FROM dispatch_items WHERE route=?""",
+                (eid, rid, row["fingerprint"], rid),
+            )
+            db.execute("UPDATE dispatch_routes SET revision=revision+1 WHERE id=?", (rid,))
+            pos.audit(db, "dispatch_routes", rid, "ticket", old["id"] if old else None, eid, actor=actor)
+        return
     if action == "ready":
         check(pos.staff.CURRENT.get().allows("production", loc), "Production access is required.")
         eid = body.get("id")
@@ -751,6 +791,8 @@ def manage(db, pos, data, body):
 
 def driver_view(db, pos, driver, day, rows, locations):
     cards = []
+    lists = []
+    delivered_lists = {}
     assigned = {}
     strict = set()
     for loc in locations:
@@ -760,12 +802,18 @@ def driver_view(db, pos, driver, day, rows, locations):
         scheduled = None
         for r in db.execute(
             """SELECT * FROM dispatch_routes WHERE location=? AND day=?
-                AND (state='available' OR (state='draft' AND ?) OR (driver=? AND state IN ('claimed','started'))) ORDER BY id""",
+                AND (state IN ('shared','available','closed') OR (state='draft' AND ?) OR (driver=? AND state IN ('claimed','started'))) ORDER BY id""",
             (lid, day, lid not in strict, driver),
         ).fetchall():
             items = db.execute(
-                "SELECT * FROM dispatch_items WHERE route=? AND NOT done ORDER BY position", (r["id"],)
+                "SELECT * FROM dispatch_items WHERE route=? ORDER BY position", (r["id"],)
             ).fetchall()
+            if driver_may_log_route(r, driver, lid in strict) or (r["state"] == "closed" and items and
+                    (lid not in strict or r["driver"] == driver)):
+                lists.append(dict(id=r["id"], name=r["name"], location=loc["name"]))
+                delivered_lists.update({item["entity_id"]: r["id"] for item in items if item["done"]})
+            items = [item for item in items if not item["done"]]
+
             if not items:
                 continue
             if scheduled is None:
@@ -788,7 +836,7 @@ def driver_view(db, pos, driver, day, rows, locations):
                 if postal:
                     areas.add(postal)
                 addresses.add(" ".join(ticket["address"].lower().split()))
-            if r["state"] == "draft":
+            if r["state"] in ("draft", "shared", "closed"):
                 continue
             cards.append(
                 dict(
@@ -807,7 +855,7 @@ def driver_view(db, pos, driver, day, rows, locations):
     for row in rows:
         eid = row["entity_id"]
         if row["outcome"] == "delivered":
-            visible.append(row)
+            visible.append(dict(row, list_id=delivered_lists.get(eid)))
         elif eid in assigned:
             route, position, ticket = assigned[eid]
             visible.append(
@@ -842,7 +890,7 @@ def driver_view(db, pos, driver, day, rows, locations):
         AND r.state IN ('claimed','started')""",
         (driver, day),
     ).fetchone()
-    return cards, visible, notices, other[0] if other else None
+    return cards, visible, notices, other[0] if other else None, lists
 
 
 def map_inputs(db, pos, route):

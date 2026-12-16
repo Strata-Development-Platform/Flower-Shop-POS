@@ -172,6 +172,8 @@ function stopCard(stop) {
 }
 
 function loggedOut() {
+  scheduleRows = [];
+  listSelect.replaceChildren(new Option("Master delivery list", ""));
   document.querySelector("dialog[data-route-map]")?.close();
   stopRequest++;
   locationEnabled = false;
@@ -192,6 +194,17 @@ function renderStops(id, stops, empty) {
   byId(id).replaceChildren(...(stops.length ? stops.map(stopCard) : [node("p", empty, "panel muted")]));
 }
 
+const listSelect = byId("driver-list");
+let scheduleRows = [];
+function showList() {
+  const rows = listSelect.value ? scheduleRows.filter(stop => (stop.list_id || stop.route) === Number(listSelect.value)) : scheduleRows;
+  renderStops("pending-stops", rows.filter(stop => stop.outcome !== "delivered"), "No pending deliveries in this list.");
+  const delivered = rows.filter(stop => stop.outcome === "delivered");
+  byId("delivered-title").textContent = "Delivered (" + delivered.length + ")";
+  renderStops("delivered-stops", delivered, "No completed deliveries in this list.");
+}
+listSelect.onchange = showList;
+
 async function refreshStops({keepMessage = false} = {}) {
   const request = ++stopRequest;
   const day = dayInput.value;
@@ -208,18 +221,21 @@ async function refreshStops({keepMessage = false} = {}) {
     byId("driver-name").textContent = data.name;
     today = data.today;
     driverLocations = data.locations;
+    const previousList = displayedDay === data.date ? listSelect.value : "";
     displayedDay = dayInput.value = data.date;
     const label = dayLabel.format(new Date(data.date + "T12:00:00Z"));
     const heading = data.date === data.today ? "Today · " + label : label;
     if (byId("day-label").textContent !== heading) byId("day-label").textContent = heading;
-    const rows = JSON.stringify([data.routes, data.rows, data.notices, data.other_route_day]);
+    const rows = JSON.stringify([data.date, data.lists, data.routes, data.rows, data.notices, data.other_route_day]);
     if (rows !== displayedStops) {
       displayedStops = rows;
       renderRoutes(data.routes || [], data.notices || [], data.other_route_day);
-      renderStops("pending-stops", data.rows.filter(stop => stop.outcome !== "delivered"), "No pending deliveries for this date.");
-      const delivered = data.rows.filter(stop => stop.outcome === "delivered");
-      byId("delivered-title").textContent = "Delivered (" + delivered.length + ")";
-      renderStops("delivered-stops", delivered, "No completed deliveries for this date.");
+      scheduleRows = data.rows;
+      const options = (data.lists || []).map(list =>
+        new Option(data.locations.length > 1 ? list.location + " · " + list.name : list.name, list.id));
+      listSelect.replaceChildren(new Option("Master delivery list", ""), ...options);
+      listSelect.value = options.some(option => option.value === previousList) ? previousList : "";
+      showList();
     }
     byId("stops").hidden = false;
     if (!keepMessage || day !== data.date) message();
@@ -447,9 +463,9 @@ async function requireDeliveryLocation() {
     }
     const key = shareKey;
     if (!key) throw new Error(byId("location-status").textContent);
-    const position = latestPosition && Date.now() - latestPosition.timestamp < 30000
-      ? latestPosition
-      : await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject, positionOptions));
+    // Permission may have changed since the last location-sharing update.
+    const position = await new Promise((resolve, reject) =>
+      navigator.geolocation.getCurrentPosition(resolve, reject, positionOptions));
     if (!locationEnabled || key !== shareKey || document.hidden) {
       throw new Error("Location sharing paused. Return to the Delivery Log and enable sharing again.");
     }
