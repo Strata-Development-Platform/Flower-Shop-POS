@@ -1,5 +1,6 @@
 """Shared printable HTML, formatted email bodies and private PDF attachments."""
 import base64
+from pathlib import Path
 import hashlib
 import re
 from xml.etree import ElementTree as ET
@@ -22,7 +23,7 @@ def serialize(root):
     return "<!doctype html>\n" + ET.tostring(root, encoding="unicode", method="html")
 
 
-def printable_html(db, source):
+def printable_tree(db, source):
     root = parse(source)
     logo = shop_branding.read_logo(db)
     for parent in root.iter():
@@ -34,6 +35,27 @@ def printable_html(db, source):
                 del parent.attrib[name]
         if parent.tag == "img" and parent.get("src") == shop_branding.LOGO_URL:
             parent.set("src", f"data:{logo['mime']};base64," + base64.b64encode(logo["data"]).decode() if logo else "")
+    return root
+
+
+def printable_html(db, source):
+    return serialize(printable_tree(db, source))
+
+
+def proposal_pdf_source(db, pid, source):
+    root = printable_tree(db, source)
+    stylesheet = root.find("./head/link[@href='/static/proposal-contract.css']")
+    stylesheet.tag = "style"
+    stylesheet.attrib.clear()
+    stylesheet.text = (Path(__file__).parent / "static" / "proposal-contract.css").read_text(encoding="utf-8")
+    for img in root.iter("img"):
+        match = re.fullmatch(rf"/api/proposal/{pid}/images/(\d+)", img.get("src", ""))
+        if match:
+            row = db.execute("""SELECT content_type,image FROM proposal_images
+                WHERE proposal_id=? AND id=? AND include_in_contract=1""", (pid, int(match[1]))).fetchone()
+            if row is None:
+                raise ValueError("A proposal photo is unavailable. Reopen the proposal and try again.")
+            img.set("src", f"data:{row['content_type']};base64," + base64.b64encode(row["image"]).decode("ascii"))
     return serialize(root)
 
 
