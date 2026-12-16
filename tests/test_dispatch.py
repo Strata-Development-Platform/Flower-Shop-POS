@@ -77,7 +77,7 @@ class DispatchTest(unittest.TestCase):
         rid = self.create()
         r = self.stops(self.a)["routes"][0]
         self.assertEqual(r["stops"], 1)
-        self.assertEqual([x["entity_id"] for x in self.stops(self.a)["rows"]], [4])
+        self.assertEqual([x["entity_id"] for x in self.stops(self.a)["rows"]], [3, 2, 4])
 
         def claim(c):
             return c.post(
@@ -90,7 +90,7 @@ class DispatchTest(unittest.TestCase):
         winner, other = (self.a, self.b) if outcomes[0] == 200 else (self.b, self.a)
         self.assertEqual([x["entity_id"] for x in self.stops(winner)["rows"]][:2], [3, 2])
         endpoint = self.phone + "/stops/3/delivered"
-        self.post(winner, endpoint, {"route": rid}, 409)
+        self.assertTrue(self.post(winner, endpoint, {"route": rid}, 409)["location_required"])
         self.act(winner, "start")
         self.post(other, endpoint, {"route": rid}, 409)
         self.assertEqual(
@@ -104,6 +104,34 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(board["attempts"][0]["reason"], "Office closed")
         self.assertEqual(next(x for x in board["rows"] if x["id"] == 2)["status"], "ready for delivery")
         self.assertTrue(next(x for x in board["rows"] if x["id"] == 3)["done"])
+
+    def test_driver_logs_one_stop_without_waiting_for_florist_or_starting_route(self):
+        self.change("save", plans=[dict(name="Town", ids=[3, 2])])
+        rid = self.board()["routes"][0]["id"]
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET detail_status='In Progress' WHERE entity_id=2")
+        stop = next(row for row in self.stops(self.a)["rows"] if row["entity_id"] == 2)
+        self.assertFalse(stop["ready"])
+        self.assertFalse(stop["started"])
+        self.assertFalse(self.get(self.a, self.phone + "/stops?date=2026-12-06")["rows"])
+        key = self.f.share_driver_location(self.a)
+        proof = dict(route=rid, date=self.day, location_share_key=key)
+        endpoint = self.phone + "/stops/2/delivered"
+        self.post(self.a, endpoint, dict(proof, date="2026-12-06"), 409)
+        self.post(self.a, endpoint, proof)
+        self.assertTrue(self.post(self.a, endpoint, proof)["already_delivered"])
+        board = self.board()
+        self.assertEqual(board["routes"][0]["state"], "draft")
+        self.assertFalse(next(row for row in board["rows"] if row["id"] == 3)["done"])
+
+        self.change("publish", route=rid)
+        self.act(self.a, "claim")
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET detail_status='Processing' WHERE entity_id=3")
+        self.assertIn(3, [row["entity_id"] for row in self.stops(self.a)["rows"]])
+        self.post(self.b, self.phone + "/stops/3/delivered", proof, 409)
+        self.post(self.a, self.phone + "/stops/3/delivered", proof)
+        self.assertEqual(self.board()["routes"][0]["state"], "closed")
 
     def test_plan_before_ready_then_release_without_rebuilding(self):
         with self.pos.get_rw() as db:
@@ -131,7 +159,7 @@ class DispatchTest(unittest.TestCase):
         self.act(self.a, "start", 409)
         self.change("ready", id=3)
         self.act(self.a, "start")
-        self.assertTrue(all(r["out_for_delivery"] for r in self.stops(self.a)["rows"] if r.get("route")))
+        self.assertTrue(all(r["out_for_delivery"] for r in self.stops(self.a)["rows"] if r.get("route") == rid))
 
     def test_calendar_and_board_keep_legacy_days_and_earlier_ready_stops(self):
         with self.pos.get_rw() as db:

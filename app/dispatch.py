@@ -171,13 +171,18 @@ def valid(ticket, route, fingerprint):
     )
 
 
+def driver_may_log_route(route, driver, routes_only):
+    if route["state"] in ("claimed", "started"):
+        return route["driver"] == driver
+    return not routes_only and route["driver"] is None and route["state"] in ("draft", "available")
+
+
 def can_complete(db, pos, eid, driver):
     route = membership(db, eid)
     if route:
         return (
-            route["driver"] == driver
-            and route["state"] == "started"
-            and valid(tickets(db, pos, route["location"], eid=eid).get(eid), route, route["fingerprint"])
+            driver_may_log_route(route, driver, enabled(db, route["location"]))
+            and matches_stop(tickets(db, pos, route["location"], eid=eid).get(eid), route, route["fingerprint"])
         )
     row = db.execute(
         """SELECT coalesce(fulfillment_location_id,selling_location_id,1),a.driver_id FROM orders
@@ -755,8 +760,8 @@ def driver_view(db, pos, driver, day, rows, locations):
         scheduled = None
         for r in db.execute(
             """SELECT * FROM dispatch_routes WHERE location=? AND day=?
-                AND (state='available' OR (driver=? AND state IN ('claimed','started'))) ORDER BY id""",
-            (lid, day, driver),
+                AND (state='available' OR (state='draft' AND ?) OR (driver=? AND state IN ('claimed','started'))) ORDER BY id""",
+            (lid, day, lid not in strict, driver),
         ).fetchall():
             items = db.execute(
                 "SELECT * FROM dispatch_items WHERE route=? AND NOT done ORDER BY position", (r["id"],)
@@ -768,18 +773,23 @@ def driver_view(db, pos, driver, day, rows, locations):
             addresses = set()
             areas = set()
             blocked = False
+            may_log = driver_may_log_route(r, driver, lid in strict)
             for item in items:
                 eid = item["entity_id"]
                 ticket = scheduled.get(eid)
-                if not valid(ticket, r, item["fingerprint"]):
+                if not matches_stop(ticket, r, item["fingerprint"]):
                     blocked = True
                     continue
+                if may_log:
+                    assigned[eid] = (r, item["position"], ticket)
+                if not valid(ticket, r, item["fingerprint"]):
+                    blocked = True
                 postal = area(ticket["address"])[0]
                 if postal:
                     areas.add(postal)
                 addresses.add(" ".join(ticket["address"].lower().split()))
-                if r["driver"] == driver:
-                    assigned[eid] = (r, item["position"], ticket)
+            if r["state"] == "draft":
+                continue
             cards.append(
                 dict(
                     id=r["id"],

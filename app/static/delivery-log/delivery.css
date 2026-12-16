@@ -19,8 +19,11 @@ main { width: 100%; max-width: 720px; margin: 0 auto; padding: .9rem 1rem max(1r
 .stop p { margin: .35rem 0; }
 .stop-group { margin-bottom: 1rem; }
 .stop-group h2 { margin-bottom: .55rem; }
-.schedule-actions { justify-content: start; }
-.schedule-actions button { flex: 1 1 auto; }
+div.schedule-actions { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; }
+.schedule-actions input { min-width: 0; }
+@media (max-width: 400px) {
+  .schedule-actions button { padding-inline: .45rem; }
+}
 .status { color: #21583e; font-weight: 650; }
 .toolbar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .55rem; margin: .55rem 0; }
 .location { display: grid; grid-template-columns: 1fr auto; align-items: start; gap: .65rem; }
@@ -45,4 +48,3 @@ dialog::backdrop { background: #14291f8c; }
 #remove-photo { margin-top: .5rem; }
 #log-paper { margin-top: .65rem; }
 
-.stop-waiting { color: #a31c23; font-weight: 700; }
