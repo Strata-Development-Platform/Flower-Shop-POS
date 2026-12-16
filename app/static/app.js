@@ -6825,7 +6825,7 @@ async function renderSettings() {
   const byKey = Object.fromEntries(rows.map(row => [row.key, row]));
   const fields = keys => keys.map(key => byKey[key]).filter(Boolean).map(settingField).join("");
   const sectionKeys = new Set([...loginThemeSettingKeys, ...checkoutSettingKeys, ...receiptSettingKeys, ...ticketSettingKeys, ...ticketCardSettingKeys, ...brandingSettingKeys,
-    ...smtpSettingKeys, ...deliverySettingKeys, ...storefrontWireSettingKeys, "access_mode", "card_fee_default", "payment_settings_provider", "clover_register_mode", "fsn_enabled", "fsn_environment",
+    ...smtpSettingKeys, "auto_email_receipts", ...deliverySettingKeys, ...storefrontWireSettingKeys, "access_mode", "card_fee_default", "payment_settings_provider", "clover_register_mode", "fsn_enabled", "fsn_environment",
     ...notificationSettingKeys, "fsn_live_wire_out"]);
   const shopRows = rows.filter(s => s.kind !== "status" && !s.key.startsWith("live_") && !sectionKeys.has(s.key));
   const hasLogo = byKey.shop_logo_configured?.value === "1";
@@ -6956,7 +6956,11 @@ async function renderSettings() {
       <div class="bar"><label>SMTP password or app password <input id="smtp-password" type="password" autocomplete="new-password"></label>
         <button id="smtp-password-save">Save password</button><button id="smtp-password-remove" ${hasSmtpPassword ? "" : "disabled"}>Remove password</button>
         <span class="sub" id="smtp-password-status" role="status">${hasSmtpPassword ? "Password saved for this account" : "No password saved for this account"}</span></div>
-      <p class="sub">Save the SMTP settings and password, then test the connection. The test checks sign-in without sending mail.</p></section></div>
+      <p class="sub">Save the SMTP settings and password, then test the connection. The test checks sign-in without sending mail.</p></section>
+    <section id="payment-receipts"><h3>Payment receipts</h3>
+      ${fields(["auto_email_receipts"])}
+      <p class="sub">Send one receipt to the paying customer for each new payment, including partial payments and payments covering several invoices. Requires an enabled SMTP relay and a valid customer email address.</p>
+      <div class="bar"><button data-save-settings>Save email receipt settings</button></div></section></div>
     <div id="settings-proposals" data-settings-panel="proposals" hidden>
       <section id="proposal-template-settings"><h3>Event contract templates</h3></section></div>
     <div id="settings-backup" data-settings-panel="backup" hidden><section><p role="status">Loading backup options…</p></section></div>

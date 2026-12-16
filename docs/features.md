@@ -183,7 +183,13 @@ Thermal receipts support 58 mm or 80 mm ESC/POS, network or configured CUPS dest
 
 Use **Staff & locations** to create or disable staff, set passwords, grant location roles, and add registers. Staff passwords accept 6–256 characters. Use a longer unique password for accounts with administrative access. New accounts can keep the assigned password by default. Select **Require password change at next sign-in** to issue a temporary password. New and reset passwords default to permanent. Accounts with a pending prompt are marked **password change required**. To remove the prompt without changing the password, select the account, leave the password blank, uncheck the requirement and save. The employee must sign in again. Existing temporary passwords retain their requirement until explicitly cleared. The initial owner setup still requires a password change. Staff can sign in with their username or their optional login email and the same password. Set the address in **Staff & locations** or in **My account → Login email**. Individual staff can also change their password and display preferences. In Settings, configure shop name, logo and contacts, locations and register-specific defaults, printing, designers, checkout taxes and fees, preferences, document templates, mailing, and address services.
 
-SMTP is used for account statement email. Configure credentials privately and use the connection test before sending. Places and Routes keys are separate. Flower Shop Network supports incoming orders and delivery confirmation.
+Under **Settings → Network & email**, configure the SMTP relay privately and test the connection. The POS uses this relay for statements, invoices, proposals and receipts.
+
+To send automatic receipts, enable **Automatically email a receipt when a payment is received** under **Payment receipts** and choose **Save email receipt settings**. This shop-wide option starts off. Each new payment on an order, house account or proposal queues one email with a PDF receipt for the paying customer. Partial payments get their own receipts. A payment covering several invoices lists them together. An unpaid house charge, a backdated entry or a change to a payment method alone does not send a receipt.
+
+The POS skips missing, invalid or ambiguous billing addresses. It never substitutes the flower recipient’s address. Delivery runs in the background under the shop’s email limits. Turning this setting off stops new receipts from entering the queue.
+
+Places and Routes keys are separate. Flower Shop Network supports incoming orders and delivery confirmation.
 
 ### Order notifications
 

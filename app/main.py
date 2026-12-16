@@ -45,7 +45,7 @@ if __package__:
     from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
-                   receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
+                   payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
     from . import login_themes, storefront, storefront_operator, inventory_reservations
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
@@ -91,6 +91,7 @@ else:
     import order_ticket
     import payment_type_report
     import payment_types
+    import payment_receipts
     import clover_cloud
     import gateway_checkout, gateway_attempts, cardpointe_execution
     import cardpointe_settings, cardpointe_sandbox_cleanup, cardpointe_test_accounts
@@ -191,6 +192,7 @@ CHECKOUT_SETTINGS = {
 }
 SETTING_DEFAULTS = {**login_themes.SETTINGS, **CHECKOUT_SETTINGS, **receipt_printing.SETTINGS, **order_ticket.SETTINGS,
                     **shop_branding.SETTINGS, **smtp_relay.SETTINGS, **delivery_routing.SETTINGS, **delivery_routing.STOREFRONT_WIRE_SETTINGS,
+                    "auto_email_receipts": ("0", "Automatically email a receipt when a payment is received", "bool"),
                     "payment_settings_provider": ("cardpointe", "Payment processor", "text"),
                     "clover_register_mode": ("assigned", "Clover register routing", "text"),
                     network_access.KEY: (network_access.default_mode(), "Network access", "text"),
@@ -3251,6 +3253,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
         result = insert_order(con, body, employee=employee,
                               estimated_round_trip_miles=route["round_trip_miles"] if route else None,
                               require_contacts=not retail_pickup, require_full_payment=retail_checkout, paper_entry=paper_entry,
+                              email_receipt=gateway_environment == "production" and not (
+                                  gateway_preflight or clover_preview or is_marked_test),
                               gateway_context=gateway_context)
         if gateway_preflight:
             con.rollback()
@@ -3327,7 +3331,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
 
 
 def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, require_payment_type=True, require_contacts=True,
-                 require_full_payment=False, paper_entry=None, gateway_context=None):
+                 require_full_payment=False, paper_entry=None, gateway_context=None, email_receipt=False):
     st = read_settings(con, location=branch_id())
     pickup = order_intake.is_pickup(body)
     omit_recipient = not pickup and not order_intake.needs_recipient(body)
@@ -3550,6 +3554,11 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     if excess:
         store_credit.post(sys.modules[__name__], con, cid, excess, source_key=f"order:{eid}",
             reference=inc, entity_id=eid, method=payment_method, check_number=check_number)
+    if email_receipt and recorded_payment is not None:
+        payment_receipts.queue(sys.modules[__name__], con, event=f"order:{eid}:{payment_row.lastrowid}",
+            location=branch_id(), method=payment_method, cents=financials.cents(priced.payment_total),
+            reference=f"Order #{inc}", customer_id=cid, email=email, credit=excess,
+            paid_on=paper_entry["payment_day"] if paper_entry else None)
     if body.get("print_receipt"):
         receipt_printing.create_intent(con, eid)
     if acknowledgment:
@@ -4170,7 +4179,7 @@ async def api_settings_set(request: Request):
         if "payment_settings_provider" in body:
             body["clover_register_mode"] = "required" if body["payment_settings_provider"] == "clover" else "off"
         for key in ("tax_delivery", "credit_card_fee_enabled", "tax_credit_card_fee", "receipt_cut", "smtp_enabled", "delivery_distance_enabled", "delivery_zip_enabled",
-                    fsn.SETTING, *order_notifications.TOGGLES, wire_out.LIVE_SETTING):
+                    "auto_email_receipts", fsn.SETTING, *order_notifications.TOGGLES, wire_out.LIVE_SETTING):
             if key in body:
                 body[key] = order_pricing.checkbox(body[key])
         if "delivery_zip_prices" in body:
@@ -4198,6 +4207,8 @@ async def api_settings_set(request: Request):
         before = read_settings(con)
         settings = {**before, **body}
         try:
+            if body.get("auto_email_receipts") == "1" and not statement_email.available(sys.modules[__name__], settings):
+                raise ValueError("Enable and configure the SMTP relay before turning on automatic payment receipts.")
             if receipt_keys:
                 receipt_printing.configuration(settings)
             for keys, validate in ((order_ticket.SETTINGS, order_ticket.validate_settings),
@@ -6951,6 +6962,10 @@ async def proposal_payments_add(pid: int, request: Request):
         if applies:
             total_paid = ((financials.cents(total_paid) or 0) + financials.cents(amount)) / 100
             con.execute("UPDATE proposals SET total_paid_amount = ? WHERE entity_id = ?", (total_paid, pid))
+        payment_receipts.queue(sys.modules[__name__], con, event=f"proposal:{pid}:{cur.lastrowid}",
+            location=row["location_id"] or 1, method=method, cents=financials.cents(amount) + excess,
+            reference=f"Proposal #{pid} · {kind.capitalize()}", customer_id=row["primary_customer_id"],
+            proposal=row, paid_on=paid_on, credit=excess)
     return {"ok": True, "id": cur.lastrowid, "total_paid_amount": total_paid, **cash}
 
 

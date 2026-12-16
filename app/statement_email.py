@@ -1,4 +1,4 @@
-"""Email confirmed house-account statements through the shop's saved relay."""
+"""Queue and deliver customer documents through the shop's saved relay."""
 
 import asyncio
 from contextlib import closing, nullcontext
@@ -422,6 +422,17 @@ def enqueue(db, request_key, relay, messages):
         ])) for recipient, message in messages))
 
 
+def enqueue_request(pos, db, request_key, user_id, payload, relay, messages, skipped=()):
+    """Record a batch inside the caller's transaction. Delivery happens after commit."""
+    saved = json.dumps({"skipped": list(skipped), "sent": [], "failed": [], "uncertain": [],
+                        "not_attempted": [], "queued": []})
+    db.execute("INSERT INTO statement_email_requests(request_key,staff_id,payload,result) VALUES (?,?,?,?)",
+               (request_key, user_id, payload, saved))
+    enqueue(db, request_key, relay, messages)
+    pos.audit(db, "statement_email_requests", request_key, "queued", None, json.dumps({"count": len(messages)}))
+    return saved
+
+
 def batch_result(db, request_key, saved, *, backup=False):
     result = json.loads(saved)
     batch = db.execute("SELECT issue FROM smtp_email_batches WHERE request_key=?", (request_key,)).fetchone()
@@ -568,12 +579,8 @@ def process(pos, user_id, body, *, send):
             return JSONResponse({"error": "The document or recipient changed. Preview the email again."}, 409)
         if not messages:
             return JSONResponse({"error": "No selected accounts have an eligible email address."}, 400)
-        saved = json.dumps({"skipped": [row["account_key"] for row in preview if row["reason"]],
-                            "sent": [], "failed": [], "uncertain": [], "not_attempted": [], "queued": []})
-        db.execute("INSERT INTO statement_email_requests(request_key,staff_id,payload,result) VALUES (?,?,?,?)",
-                    (request_key, user_id, payload, saved))
-        enqueue(db, request_key, relay, messages)
-        pos.audit(db, "statement_email_requests", request_key, "queued", None, json.dumps({"count": len(messages)}))
+        saved = enqueue_request(pos, db, request_key, user_id, payload, relay, messages,
+                                [row["account_key"] for row in preview if row["reason"]])
     dispatch(pos, request_key)
     with closing(pos.get_db()) as db, db:
         db.execute("BEGIN")

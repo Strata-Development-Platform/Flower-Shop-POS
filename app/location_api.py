@@ -841,9 +841,9 @@ def register_collections(app, pos, data, user, audit):
             raise ValueError("Enter a positive payment amount within the supported range.")
         return method, amount
 
-    def account_quote(con, customer_id, method, amount, location, register, check_number=None):
+    def account_quote(con, customer_id, method, amount, location, register, check_number=None, *, report=None):
         payment_types.validate_tender(con, method)
-        account = account_invoices(receivables.Receivables(con, financials.OrderLedger(con)), customer_id)
+        account = account_invoices(report or receivables.Receivables(con, financials.OrderLedger(con)), customer_id)
         if not account:
             return error("Customer account not found.", 404)
         report, key, invoices, totals = account
@@ -1077,7 +1077,8 @@ def register_collections(app, pos, data, user, audit):
                         and getattr(pos,"cardpointe_production_enabled",lambda:False)()):
                     if not pos.cardpointe_activation_status()["allow_external"] or body.get("external_card_confirmed") is not True:
                         return error("Use integrated card processing, or an explicitly permitted completed external payment.",409)
-                quote = account_quote(con, customer_id, method, amount, u.location, u.register, check_number)
+                report = receivables.Receivables(con, financials.OrderLedger(con))
+                quote = account_quote(con, customer_id, method, amount, u.location, u.register, check_number, report=report)
                 if isinstance(quote, JSONResponse):
                     return quote
                 if quote["quote_hash"] != quoted:
@@ -1110,6 +1111,11 @@ def register_collections(app, pos, data, user, audit):
                 if approved_gateway_attempt is not None:
                     gateway_checkout.bind_collection(con,approved_gateway_attempt,key=key,user=u,
                         customer_id=customer_id,quote=quote,environment=gateway_environment)
+                if gateway_environment == "production":
+                    pos.payment_receipts.queue(pos, con, event=f"collection:{ids[0]}", location=u.location,
+                        method=method, cents=quote["total_cents"], reference=f"Account payment #{ids[0]}",
+                        customer_id=quote["credit_customer"], accounts=report.accounts, allocations=quote["allocations"],
+                        credit=quote["store_credit_cents"], fee=quote["fee_cents"], fee_tax=quote["fee_tax_cents"])
             return result
         except (ValueError, LookupError, pos.DecimalException) as exc:
             return error(str(exc))
@@ -1197,7 +1203,8 @@ def register_collections(app, pos, data, user, audit):
                         return error('Use integrated card processing, or an explicitly permitted completed external payment.',409)
                 payment_types.validate_tender(con, method)
                 ledger = financials.OrderLedger(con)
-                invoice = pos.receivables.Receivables(con, ledger).invoice(eid)
+                report = pos.receivables.Receivables(con, ledger)
+                invoice = report.invoice(eid)
                 if not invoice or invoice["open_balance"] is None or not invoice["account_key"]:
                     return error("Only a confirmed open house-account invoice can accept a payment.", 409)
                 excess = max(amount - invoice["open_balance"], 0)
@@ -1219,6 +1226,10 @@ def register_collections(app, pos, data, user, audit):
                     pos.store_credit.post(pos, con, credit_customer, excess, source_key=f"invoice:{collection_id}",
                         reference=invoice["increment_id"], entity_id=eid, method=method, check_number=check_number)
                 con.execute("INSERT INTO collection_receipts(collection_id,status) VALUES(?,'pending')", (collection_id,))
+                pos.payment_receipts.queue(pos, con, event=f"collection:{collection_id}", location=location,
+                    method=method, cents=amount, reference=f"Account payment #{collection_id}", customer_id=credit_customer,
+                    accounts=report.accounts, allocations=[{"entity_id": eid, "increment_id": invoice["increment_id"],
+                                                           "cents": amount - excess}], credit=excess)
         except (ValueError, pos.DecimalException) as exc:
             return error(str(exc))
         return {"ok": True, "collection_id": collection_id, **cash}

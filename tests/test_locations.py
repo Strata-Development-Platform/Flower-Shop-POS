@@ -1127,6 +1127,142 @@ class LocationTest(unittest.TestCase):
         self.assertIsNone(after["statement_email_issue"])
         self.assertEqual(self.get(self.owner, due_url + "&q=updated%40example.test")["rows"], [after])
 
+    def enable_payment_receipts(self):
+        self.post(self.owner, "/api/settings", {"smtp_enabled": "1", "smtp_host": "smtp.example.test",
+                  "smtp_from_address": "shop@example.test", "auto_email_receipts": True})
+
+    def queued_receipts(self):
+        from email import policy
+        from email.parser import BytesParser
+        with self.main.get_db() as db:
+            return [BytesParser(policy=policy.default).parsebytes(row["message"]) for row in db.execute(
+                "SELECT message FROM smtp_email_queue WHERE state='queued' ORDER BY id")]
+
+    def test_automatic_payment_receipt_is_opt_in_and_sends_once_to_buyer_after_commit(self):
+        def toggle():
+            return next(row for row in self.get(self.owner, "/api/settings") if row["key"] == "auto_email_receipts")
+
+        self.assertEqual(toggle()["value"], "0")
+        cashier, _, _ = self.add_staff("receipt-counter", [(1, "sales")])
+        self.post(cashier, "/api/settings", {"auto_email_receipts": "1"}, 403)
+        self.post(self.owner, "/api/settings", {"auto_email_receipts": "maybe"}, 400)
+        self.post(self.owner, "/api/settings", {"auto_email_receipts": True}, 400)
+        self.post(cashier, "/api/staff/register", {"register_id": 1})
+        sale = {"items": [{"name": "Flowers", "price": "30"}], "delivery_charge": "0",
+                "payment": {"method": "cash", "amount": "10.50", "note": "Private note"},
+                "customer_email": "buyer@example.test", "recipient_email": "gift@example.test"}
+        self.post(cashier, "/api/orders", sale)
+        self.enable_payment_receipts()
+        self.assertEqual(toggle()["value"], "1")
+        for missing in ("", "bad", "old@placeholder.example.invalid"):
+            self.post(cashier, "/api/orders", {**sale, "customer_email": missing})
+        self.assertEqual(self.queued_receipts(), [])
+        with patch.object(self.main.smtp_relay, "connected") as connect:
+            sale["request_key"] = "checkout-receipt-replay"
+            order = self.post(cashier, "/api/orders", sale)
+            self.post(cashier, "/api/orders", sale)
+            connect.assert_not_called()
+            self.assertEqual(len(self.queued_receipts()), 1)
+            self.main.statement_email.dispatch(self.main)
+            self.main.statement_email.dispatch(self.main)
+            send = connect.return_value.__enter__.return_value.send_message
+            send.assert_called_once()
+            message = send.call_args.args[0]
+            self.assertEqual(message["To"], "buyer@example.test")
+            body = message.get_body(("plain",)).get_content()
+            self.assertIn(f"Order #{order['increment_id']}", body)
+            self.assertIn("$10.50", body)
+            self.assertNotIn("Private note", body)
+            self.assertNotIn("gift@example.test", body)
+            self.assertTrue(next(message.iter_attachments()).get_payload(decode=True).startswith(b"%PDF"))
+        self.post(self.owner, "/api/settings", {"auto_email_receipts": False})
+        sale.pop("request_key")
+        self.post(cashier, "/api/orders", sale)
+        self.assertEqual(self.queued_receipts(), [])
+
+    def test_payment_receipt_follows_checkout_rollback_and_includes_store_credit(self):
+        self.enable_payment_receipts()
+        sale = {"items": [{"name": "Roses", "price": "10"}], "delivery_charge": "0",
+                "new_customer": {"name": "Credit Buyer", "email": "buyer@example.test"},
+                "payment": {"method": "cash", "amount": "50"}, "allow_store_credit": True,
+                "store_credit_cents": 3930, "request_key": "receipt-rollback-test"}
+        with patch.object(self.main.inventory_reservations, "consume_pos_sale", side_effect=ValueError("Sold out")):
+            self.post(self.owner, "/api/orders", sale, 409)
+        self.assertEqual(self.queued_receipts(), [])
+        self.post(self.owner, "/api/orders", sale)
+        receipt, = self.queued_receipts()
+        body = receipt.get_body(("plain",)).get_content()
+        self.assertIn("Amount received | $50.00", body)
+        self.assertIn("Applied to balance | $10.70", body)
+        self.assertIn("Issued as store credit | $39.30", body)
+
+    def test_one_receipt_per_collection_even_when_payment_covers_two_invoices(self):
+        self.enable_payment_receipts()
+        charge = {"items": [{"name": "Arrangement", "price": "20"}], "delivery_charge": "0",
+                  "order_type": "Walk-In / Taken", "charge_to_house_account": True}
+        first = self.post(self.owner, "/api/orders", {**charge, "new_customer": {
+            "name": "Account Buyer", "email": "account@example.test"}})
+        eid = first["entity_id"]
+        cid = self.get(self.owner, f"/api/order/{eid}")["customer_id"]
+        second = self.post(self.owner, "/api/orders", {**charge, "customer_id": cid})
+        self.assertEqual(self.queued_receipts(), [])
+        partial = {"method": "cash", "amount": "5", "request_key": "partial-receipt-test"}
+        for _ in range(2):
+            self.post(self.owner, f"/api/collections/{eid}", partial)
+        target = f"/api/collections/accounts/{cid}"
+        self.post(self.owner, "/api/location/settings", {"credit_card_fee_enabled": "1", "credit_card_fee_rate": "3"})
+        payment = {"method": "credit_card", "amount": "30", "request_key": "multi-receipt-test"}
+        quote = self.post(self.owner, target + "/quote", payment)
+        for _ in range(2):
+            self.post(self.owner, target, {**payment, "quote_hash": quote["quote_hash"]})
+        single, multiple = self.queued_receipts()
+        self.assertEqual(single["To"], "account@example.test")
+        self.assertIn("$5.00", single.get_body(("plain",)).get_content())
+        self.assertEqual(multiple["To"], "account@example.test")
+        body = multiple.get_body(("plain",)).get_content()
+        for order in (first, second):
+            self.assertIn(f"Invoice #{order['increment_id']}", body)
+        self.assertIn("Amount received | $30.96", body)
+        self.assertIn("Credit card fee | $0.90", body)
+        self.assertIn("Tax on card fee | $0.06", body)
+        self.assertIn("$16.40", body)
+        self.assertIn("$13.60", body)
+
+    def test_ticket_receipt_only_when_payment_received_and_queue_failure_does_not_lose_payment(self):
+        self.enable_payment_receipts()
+        sale = {"items": [{"name": "Flowers", "price": "10"}], "delivery_charge": "0",
+                "new_customer": {"name": "Ticket Buyer", "email": "buyer@example.test"}, "payment_method": "cash"}
+        eid = self.post(self.owner, "/api/orders", sale)["entity_id"]
+        path = f"/api/order/{eid}/payment-type"
+        self.assertEqual(self.queued_receipts(), [])
+        for method, received in (("cash", True), ("check", False)):
+            view = self.get(self.owner, path)
+            self.post(self.owner, path, {"digest": view["digest"], "reason": "Counter sale",
+                                        "method": method, "mark_paid": received})
+        receipt, = self.queued_receipts()
+        self.assertEqual(receipt["To"], "buyer@example.test")
+        self.assertIn("$10.70", receipt.get_body(("plain",)).get_content())
+        with patch.object(self.main.statement_email, "enqueue", side_effect=RuntimeError("Queue unavailable")):
+            with self.assertLogs(self.main.payment_receipts.LOG, level="WARNING"):
+                paid = self.post(self.owner, "/api/orders", {**sale, "payment": {"method": "cash", "amount": 10}})
+        self.assertEqual(self.get(self.owner, f"/api/order/{paid['entity_id']}")["payments"][0]["amount"], 10)
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM statement_email_requests").fetchone()[0], 1)
+
+    def test_proposal_receipt_excludes_backdated_entries_and_retries(self):
+        self.enable_payment_receipts()
+        pid = self.post(self.owner, "/api/proposals", {"type": "event", "title": "Dinner",
+            "new_customer": {"name": "Event Buyer", "email": "event@example.test"},
+            "deposit": {"kind": "deposit", "amount": "100", "apply_to_total": False}})["entity_id"]
+        path = f"/api/proposal/{pid}/payments"
+        deposit = {"kind": "deposit", "amount": "30", "method": "check", "request_id": "today-deposit"}
+        self.post(self.owner, path, {**deposit, "paid_on": "2018-11-10", "request_id": "older-deposit"})
+        self.post(self.owner, path, deposit)
+        self.post(self.owner, path, deposit)
+        receipt, = self.queued_receipts()
+        self.assertEqual(receipt["To"], "event@example.test")
+        self.assertIn(f"Proposal #{pid}", receipt.get_body(("plain",)).get_content())
+
     def test_statement_email_previews_verified_balances_and_sends_each_account_once(self):
         from contextlib import nullcontext
         import smtplib
