@@ -2520,7 +2520,9 @@ async function renderNewOrder() {
       </div>
       <details id="intake-acknowledgment"><summary>Sympathy acknowledgment</summary>
         <label for="f-ack">Acknowledgment text</label>
-        <textarea id="f-ack" rows="4" maxlength="1200"></textarea>
+        <textarea id="f-ack" rows="4" maxlength="1200" aria-describedby="f-ack-help"></textarea>
+        <p id="f-ack-help" class="sub">Sympathy and funeral tickets use the sender’s details unless you enter your own wording.</p>
+        <button id="f-ack-reset" type="button" class="secondary" hidden>Use sender details</button>
       </details>
     </section>
     </div>
@@ -2841,6 +2843,7 @@ async function renderNewOrder() {
   for (const id of ["f-recipient", "f-recipient-phone", ...intakeAddressFields.map(key => "f-address-" + key)]) {
     document.getElementById(id).addEventListener("input", () => setOrderSaveDisabled(!orderQuote || savingOrder));
   }
+  bindIntakeAcknowledgment();
   $("#f-occasion").addEventListener("change", syncIntakeAcknowledgment);
   if (cust) fillSenderFromBuyer();
   $("#save-order").onclick = () => saveOrder(false);
@@ -3018,16 +3021,27 @@ function bindSenderCustomerMatches() {
   controller.refresh();
 }
 
+function bindIntakeAcknowledgment() {
+  const ack = $("#f-ack");
+  ack.oninput = () => {
+    ack.dataset.edited = "1";
+    syncIntakeAcknowledgment();
+  };
+  $("#f-ack-reset").onclick = () => {
+    delete ack.dataset.edited;
+    syncIntakeAcknowledgment();
+    ack.focus();
+  };
+}
+
 function syncIntakeAcknowledgment() {
   const ack = $("#f-ack");
-  const automatic = /\b(sympathy|funeral)\b/i.test($("#f-occasion").value);
-  if (automatic) {
-    ack.value = Object.values(intakeSenderContact()).filter(Boolean).join("\n");
-    $("#intake-acknowledgment").open = true;
-  } else if (ack.readOnly) {
-    ack.value = "";
+  const sympathy = /\b(sympathy|funeral)\b/i.test($("#f-occasion").value);
+  $("#f-ack-reset").hidden = !sympathy || !ack.dataset.edited;
+  if (sympathy) $("#intake-acknowledgment").open = true;
+  if (!ack.dataset.edited) {
+    ack.value = sympathy ? Object.values(intakeSenderContact()).filter(Boolean).join("\n") : "";
   }
-  ack.readOnly = automatic;
 }
 
 function fillSenderFromBuyer() {
