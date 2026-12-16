@@ -1903,6 +1903,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       <div class="table-scroll"><table class="grid"><thead><tr><th>Product</th><th>Category</th><th>Qty</th><th>Unit price</th><th>Discount</th><th>Line total</th><th aria-label="Actions"></th></tr></thead>
       <tbody>${items || "<tr><td colspan=7>No items recorded.</td></tr>"}</tbody></table></div>
       <table class="totals">${totalsRows}</table>
+      ${o.tax_exempt_id ? `<p>Tax exemption ID <strong>${esc(o.tax_exempt_id)}</strong></p>` : ""}
       ${canEditDesign ? `<form id="order-design-notes">
         <label for="order-design-text">Design notes</label>
         <textarea id="order-design-text" rows="3">${esc(o.design_notes)}</textarea>
@@ -2614,6 +2615,8 @@ async function renderNewOrder() {
       <div class="intake-fields">
         <label id="intake-delivery-charge"><span id="delivery-charge-label">Delivery charge</span>
           <input id="f-delivery" type="number" min="0" step="0.01"></label>
+        <label><span><input id="f-tax-exempt" type="checkbox"> Tax exempt</span></label>
+        <label>Tax exemption ID <input id="f-tax-exempt-id" maxlength="254" disabled></label>
         <div class="intake-wide"><label for="f-order-discount">Discount</label>
           <div class="bar"><input id="f-order-discount" type="number" min="0" step="0.01" placeholder="0.00" aria-label="Order discount">
           <select id="f-order-discount-mode" aria-label="Discount type"><option value="amount">Dollar ($)</option><option value="percent">Percentage (%)</option></select></div>
@@ -2803,6 +2806,18 @@ async function renderNewOrder() {
     $("#f-address-postal").dispatchEvent(new Event("input", {bubbles: true}));
   };
   ["#f-delivery", "#f-wireoutfee", "#f-tip", "#p-amount", "#f-order-discount"].forEach(id => $(id).addEventListener("input", taxPreview));
+  const exempt = $("#f-tax-exempt"), exemptionId = $("#f-tax-exempt-id");
+  exempt.onchange = () => {
+    exempt.dataset.edited = "1";
+    exemptionId.disabled = !exempt.checked;
+    exemptionId.required = exempt.checked;
+    if (exempt.checked) exemptionId.focus();
+    taxPreview();
+  };
+  exemptionId.oninput = () => {
+    exempt.dataset.edited = "1";
+    taxPreview();
+  };
   $("#f-order-discount-mode").addEventListener("change", () => {
     $("#f-order-discount").max = $("#f-order-discount-mode").value === "percent" ? "100" : "";
     taxPreview();
@@ -3118,6 +3133,13 @@ function fillSenderFromBuyer() {
 function showSelectedCustomer() {
   const selected = $("#cust-picked");
   selected.replaceChildren();
+  const exempt = $("#f-tax-exempt"), exemptionId = $("#f-tax-exempt-id");
+  delete exempt.dataset.edited;
+  exempt.checked = Boolean(cust?.tax_exempt);
+  exemptionId.value = "";
+  exemptionId.placeholder = exempt.checked ? "Saved customer ID" : "";
+  exemptionId.disabled = !exempt.checked;
+  exemptionId.required = exempt.checked;
   loadPreviousCardMessages(cust);
   loadPreviousRecipients(cust);
   loadCommonItems(cust);
@@ -3623,6 +3645,8 @@ function orderPriceInputs() {
   return {
     items: formItems,
     ...(cust?.customer_id ? {customer_id:cust.customer_id} : {}),
+    ...($("#f-tax-exempt")?.dataset.edited ? {order_tax_exemption: $("#f-tax-exempt").checked
+      ? $("#f-tax-exempt-id").value.trim() : null} : {}),
     ...($("#f-order-discount")?.value ? {sale_discount:{mode:$("#f-order-discount-mode").value,value:$("#f-order-discount").value}} : {}),
     channel_suffix: $("#f-suffix").value,
     delivery_charge: $("#f-delivery").value,
@@ -3730,6 +3754,13 @@ function taxPreview() {
       const q = await quoteOrderPayment(inputs, cardMode, jpost);
       if (!el.isConnected || revision !== quoteRevision) return;
       if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
+      if (!$("#f-tax-exempt").dataset.edited) {
+        $("#f-tax-exempt").checked = Boolean(q.tax_exempt);
+        const id = $("#f-tax-exempt-id");
+        id.value = q.tax_exempt_id || "";
+        id.disabled = !q.tax_exempt;
+        id.required = Boolean(q.tax_exempt);
+      }
       orderQuote = q;
       $("#p-cash")?.refreshCash?.();
       showCounterTotal(money(q.grand_total));
@@ -3740,7 +3771,7 @@ function taxPreview() {
         .map(([label, amount]) => `<div><dt>${label === "Tax" ? (q.tax_exempt ? "Tax (exempt)" : `Tax (${esc(q.tax_rate)}%)`) : label}</dt><dd>${money(amount)}</dd></div>`).join("");
       const parts = [];
       if (q.store_credit_cents) parts.push(`Overpayment ${money(q.store_credit_cents / 100)} — confirmation required to keep as store credit`);
-      if (q.tax_exempt) parts.push("Tax-exempt customer account");
+      if (q.tax_exempt) parts.push("Tax-exempt order");
       if (q.delivery_tax) parts.push(`Delivery tax ${money(q.delivery_tax)} included`);
       if (q.credit_card_fee) parts.push(`Credit-card fee (${q.credit_card_fee_rate}%) ${money(q.credit_card_fee)}`);
       if (inputs.charge_to_house_account) {
