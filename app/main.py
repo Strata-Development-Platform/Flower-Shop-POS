@@ -1988,8 +1988,7 @@ async def index(request: Request):
 # Phase 3 — write model (audit-logged, additive; archived rows preserved)
 # =====================================================================
 def customer_tax_exempt_id(con, customer_id):
-    # Only the selected registered buyer's canonical saved account controls tax.
-    # Guest storefront orders and client-supplied exemption flags never qualify.
+    # Resolve the account default from the canonical buyer.
     if type(customer_id) is str and customer_id.isdecimal():
         customer_id = int(customer_id)
     if type(customer_id) is not int or customer_id <= 0:
@@ -2001,7 +2000,7 @@ def customer_tax_exempt_id(con, customer_id):
     return None
 
 
-def checkout_price(body, settings, con, *, require_payment_type=False):
+def checkout_price(body, settings, con, *, require_payment_type=False, allow_order_exemption=False):
     if not isinstance(body, dict) or not isinstance(body.get("items"), list):
         raise ValueError("Order items must be a list.")
     charge = body.get("charge_to_house_account", False)
@@ -2022,6 +2021,15 @@ def checkout_price(body, settings, con, *, require_payment_type=False):
     p = order_pricing
     tax_rate = p.rate(settings.get("tax_rate", CHECKOUT_SETTINGS["tax_rate"][0]), "Shop sales tax rate")
     exemption_id = customer_tax_exempt_id(con, body.get("customer_id"))
+    if "order_tax_exemption" in body:
+        if not allow_order_exemption:
+            raise ValueError("Order tax overrides are available only at the POS.")
+        exemption_id = body["order_tax_exemption"]
+        if exemption_id is not None:
+            if (not isinstance(exemption_id, str) or len(exemption_id) > 254
+                    or not exemption_id.isprintable() or not exemption_id.strip()):
+                raise ValueError("Enter a tax exemption ID on one line (up to 254 characters).")
+            exemption_id = exemption_id.strip()
     if exemption_id:
         tax_rate = p.ZERO
     fee_rate = p.configured_credit_fee_rate(settings)
@@ -2056,7 +2064,7 @@ async def quote_order(request: Request):
     try:
         settings = read_settings(con, location=branch_id())
         body = await json_object(request, STANDARD_JSON_LIMIT)
-        priced = checkout_price(body, settings, con)
+        priced = checkout_price(body, settings, con, allow_order_exemption=True)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
     finally:
@@ -2068,6 +2076,7 @@ async def quote_order(request: Request):
         "tax": float(priced.tax),
         "tax_rate": float(priced.tax_rate),
         "tax_exempt": bool(priced.tax_exempt_id),
+        "tax_exempt_id": priced.tax_exempt_id,
         "credit_card_fee": float(priced.credit_fee),
         "credit_card_fee_rate": float(priced.credit_fee_rate),
         "before_credit_fee": float(priced.before_credit_fee),
@@ -3226,7 +3235,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                 return JSONResponse({"error":str(exc)},409)
         if clover_sale or gateway_preflight or approved_gateway_attempt is not None:
             try:
-                priced = checkout_price(body, settings, con, require_payment_type=True)
+                priced = checkout_price(body, settings, con, require_payment_type=True,
+                                        allow_order_exemption=not storefront_policy and web_reviewer is None)
                 amount_cents = financials.cents(priced.payment_total)
                 digest = gateway_checkout.context_digest(body, staff_id=user.id, location_id=branch_id(),
                     register_id=user.register, amount_cents=amount_cents)
@@ -3251,7 +3261,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
         result = insert_order(con, body, employee=employee,
                               estimated_round_trip_miles=route["round_trip_miles"] if route else None,
                               require_contacts=not retail_pickup, require_full_payment=retail_checkout, paper_entry=paper_entry,
-                              gateway_context=gateway_context)
+                              gateway_context=gateway_context, allow_order_exemption=not storefront_policy and web_reviewer is None)
         if gateway_preflight:
             con.rollback()
             if isinstance(result, Response):
@@ -3327,12 +3337,13 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
 
 
 def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, require_payment_type=True, require_contacts=True,
-                 require_full_payment=False, paper_entry=None, gateway_context=None):
+                 require_full_payment=False, paper_entry=None, gateway_context=None, allow_order_exemption=False):
     st = read_settings(con, location=branch_id())
     pickup = order_intake.is_pickup(body)
     omit_recipient = not pickup and not order_intake.needs_recipient(body)
     try:
-        priced = checkout_price(body, st, con, require_payment_type=require_payment_type)
+        priced = checkout_price(body, st, con, require_payment_type=require_payment_type,
+                               allow_order_exemption=allow_order_exemption)
         order_intake.validate_fulfillment_date(body.get("delivery_date"))
         user = staff.CURRENT.get()
         if pickup:
