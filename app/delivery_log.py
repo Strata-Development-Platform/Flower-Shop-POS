@@ -890,13 +890,13 @@ def install(pos):
             rows = [stop_view(row, zones[row["location_id"]], driver["id"]) for row in stops]
             locations = driver_locations(con, driver["id"])
             paper = paper_driver_stops(con, driver["id"], day, {stop["entity_id"] for stop in rows}, zones)
-            routes, rows, notices, other_day = dispatch.driver_view(con, pos, driver["id"], day, rows, locations)
+            routes, rows, notices, other_day, lists = dispatch.driver_view(con, pos, driver["id"], day, rows, locations)
             origins = {loc: pos.directions_origin(con, loc) for loc in {row["location_id"] for row in rows}}
             for row in rows:
                 row["directions_origin"] = origins[row["location_id"]]
         rows.sort(key=lambda row: (row["outcome"] == "delivered", row.get("position", 1000000), row["scheduled_time"] or "24:00", row["entity_id"]))
         return {"name": driver["name"], "date": day, "today": today, "rows": rows + paper, "locations": locations, "routes": routes,
-                "notices": notices, "other_route_day": other_day}
+                "lists": lists, "notices": notices, "other_route_day": other_day}
 
     @app.post(ROOT + "/api/stops/{eid}/delivered")
     async def delivery_log_delivered(eid: int, request: Request):

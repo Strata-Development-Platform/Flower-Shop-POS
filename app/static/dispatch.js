@@ -35,13 +35,14 @@ async function renderStoreList(panel,day,shop,previous={}) {
   const all = selector => [...target.querySelectorAll(selector)];
   const rows = new Map(data.rows.map(row => [row.id,row]));
   const routes = new Map(data.routes.map(route => [route.id,route]));
+  const sharedLists = data.routes.filter(r => r.state === "shared" && r.day === day);
   const drafts = data.routes.filter(r => r.state === "draft" && r.day === day);
   const request = body => jpost(endpoint,{day,location:shop.id,revision:data.revision,...body});
   const plannable = row => !row.done && !row.blocked && row.day === day && row.address &&
     row.status !== "out for delivery" && (!row.route || routes.get(row.route)?.state === "draft");
   const button = (label,action,id="",style="secondary") =>
     `<button type="button" class="${style}" data-do="${action}" data-id="${id}">${esc(label)}</button>`;
-  const names = {draft:"Draft",available:"Available",claimed:"Claimed",started:"Out for delivery",closed:"Closed"};
+  const names = {shared:"Driver list",draft:"Draft",available:"Available",claimed:"Claimed",started:"Out for delivery",closed:"Closed"};
   const label = row => row.done ? "Delivered" : row.blocked ? "Changed · check ticket" :
     !row.day ? "Date needed" : !row.address ? "Address needed" :
     row.route ? names[routes.get(row.route)?.state] || "Check original route date" :
@@ -78,7 +79,7 @@ async function renderStoreList(panel,day,shop,previous={}) {
     const count = r.items.filter(id=>!rows.get(id).done).length;
     const addresses = new Set(r.items.map(id=>rows.get(id)).filter(x=>!x.done && x.address).map(x=>x.address.trim().toLowerCase()));
     const waiting=r.items.filter(id=>!rows.get(id).done && (!rows.get(id).ready || rows.get(id).blocked)).length;
-    const held=r.state!=="started" && r.state!=="closed" && waiting>0;
+    const held=r.state!=="shared" && r.state!=="started" && r.state!=="closed" && waiting>0;
     return `<section class="panel dispatch-route" data-route="${r.id}">
       <h3>${esc(r.name)} · ${names[r.state]}</h3>
       <p>${esc(r.driver_name || "No driver")} · ${esc(r.day)} · ${count} remaining · ${addresses.size} destinations</p>
@@ -112,6 +113,10 @@ async function renderStoreList(panel,day,shop,previous={}) {
     ${data.notices.length ? `<section class="panel"><h3>Driver updates</h3>${data.notices.map(n=>`<p><strong>${esc(n.driver_name)} · ${n.acknowledged?"Acknowledged":"Waiting for acknowledgment"}</strong> · ${esc(n.message)}</p>`).join("")}</section>`:""}
     ${data.attempts.length ? `<section class="panel"><h3>Returned deliveries</h3>${data.attempts.map(a=>`<p>${esc(a.name)} · #${esc(rows.get(a.entity_id)?.ticket || a.entity_id)} · ${esc(a.reason)}</p>`).join("")}</section>`:""}
     <section class="panel">
+    <div class="bar">
+      <label>Driver list name <input maxlength="70" data-list-name placeholder="e.g. West side"></label>
+      ${button("Create driver list","create_list","","primary")}
+    </div>
     <div class="bar dispatch-plan">
       <label>Number of lists <input data-number type="number" min="1" max="30" value="1"></label>
       <label>Departure <input data-depart type="time" value="09:00"></label>
@@ -136,7 +141,11 @@ async function renderStoreList(panel,day,shop,previous={}) {
       <td>${ticket(x,true)}</td>
       <td>${x.day && x.day<day && !x.done?"Overdue · ":""}${x.day && x.day!==day ? button(x.day,"day",x.day) : esc(x.day)} ${esc(timing(x))}
         ${!x.route && !x.done && x.day===day ? button("Set timing","window",x.id) : ""}</td>
-      <td>${esc(r?.name || (x.route_day ? "Route on "+x.route_day : "—"))} ${esc(r?.driver_name || data.drivers.find(d=>d.id===x.legacy_driver)?.name)}</td>
+      <td>${esc(r?.name || (x.route_day ? "Route on "+x.route_day : "—"))} ${esc(r?.driver_name || data.drivers.find(d=>d.id===x.legacy_driver)?.name)}
+      ${sharedLists.length && !x.done && x.day===day && x.address && (!x.route || r?.state==="shared" && r.day===day) ?
+        `<div class="bar"><select data-list-for="${x.id}" aria-label="Driver list for ticket ${esc(x.ticket)}">
+        <option value="">Master list only</option>${sharedLists.map(list=>`<option value="${list.id}" ${list.id===x.route?"selected":""}>${esc(list.name)}</option>`).join("")}</select>
+        ${button("Apply","move_to_list",x.id)}</div>` : ""}</td>
       <td>${esc(label(x))} ${readyButton(x)}</td></tr>`;
     }).join("")}</tbody></table></div>
     ${data.rows.length?"":"<p>No deliveries for this date.</p>"}
@@ -148,7 +157,7 @@ async function renderStoreList(panel,day,shop,previous={}) {
     <h2 data-lists>Delivery lists</h2><div class="dispatch-routes">${active.map(routeCard).join("") || "<p>No active routes.</p>"}</div>
     <details><summary>Closed routes</summary>${data.routes.filter(r=>r.state==="closed" && r.items.length).map(routeCard).join("")}</details>
     ${activeStaff.admin ? `<details><summary>Driver access at this location</summary>
-      <p>${data.strict?"Drivers see their routes and existing individual assignments.":"Drivers can also complete unlisted tickets through the original shared log."} Tickets on a route always require its driver.</p>
+      <p>${data.strict?"Drivers see their routes and existing individual assignments.":"Drivers can also complete unlisted tickets through the original shared log."} Named driver lists are shared with drivers at this store.</p>
       ${button(data.strict?"Allow shared unlisted deliveries":"Require routes for unassigned deliveries","strict")}</details>`:""}
     <dialog class="proposal-email-dialog" data-preview aria-label="Delivery planning"></dialog>`;
   const fields=["number","depart","cap","limit","method","filter"];
@@ -189,6 +198,7 @@ async function renderStoreList(panel,day,shop,previous={}) {
     const ids=selected();
     busy=true;b.disabled=true;
     try {
+      if(action==="refresh") return await refresh(true);
       if(action==="select" || action==="clear"){
         for(const box of boxes()){
           const row=rows.get(Number(box.value));
@@ -251,7 +261,11 @@ async function renderStoreList(panel,day,shop,previous={}) {
         if(target.isConnected) preview.showModal();
         return;
       }
-      if(action==="ready"){await request({action,id});}
+      if(action==="create_list"){
+        await request({action,name:find("[data-list-name]").value});
+      } else if(action==="move_to_list"){
+        await request({action,id,route:Number(find('[data-list-for="'+id+'"]').value)||null});
+      } else if(action==="ready"){await request({action,id});}
       else if(action==="save-window"){
         await request({action:"window",id,earliest:find("[data-early]").value,deadline:find("[data-late]").value,
           service:find("[data-service]").valueAsNumber});

@@ -73,6 +73,32 @@ class DispatchTest(unittest.TestCase):
             status,
         )
 
+    def test_shared_driver_lists_move_remove_and_proof(self):
+        self.change("create_list", name="Town")
+        self.change("create_list", name="County")
+        self.change("create_list", 409, name=" town ")
+        town, county = [entry["id"] for entry in self.stops(self.a)["lists"]]
+        self.change("move_to_list", id=2, route=town)
+        self.change("move_to_list", id=2, route=None)
+        self.assertNotIn("route", next(row for row in self.stops(self.b)["rows"] if row["entity_id"] == 2))
+        self.change("move_to_list", id=2, route=town)
+        self.change("move_to_list", id=2, route=county)
+        self.assertEqual([r["items"] for r in self.board()["routes"]], [[], [2]])
+        self.change("strict", value=True)
+        with self.pos.get_rw() as db:
+            db.execute("UPDATE orders SET detail_status='In Progress' WHERE entity_id=2")
+        self.assertEqual(self.stops(self.b)["rows"][0]["route"], county)
+        outsider, _ = self.driver("Elsewhere", 2)
+        self.assertFalse(self.stops(outsider)["lists"])
+        self.assertFalse(self.get(self.b, self.phone + "/stops?date=2026-12-08")["lists"])
+        key = self.f.share_driver_location(self.b)
+        endpoint = self.phone + "/stops/2/delivered"
+        self.post(self.b, endpoint, dict(route=town, date=self.day, location_share_key=key), 409)
+        self.post(self.b, endpoint, dict(route=county, date=self.day, location_share_key=key))
+        completed = next(row for row in self.stops(self.a)["rows"] if row["entity_id"] == 2)
+        self.assertEqual((completed["outcome"], completed["list_id"]), ("delivered", county))
+        self.change("move_to_list", 409, id=2, route=town)
+
     def test_claim_race_start_proof_and_failed_attempt(self):
         rid = self.create()
         r = self.stops(self.a)["routes"][0]
