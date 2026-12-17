@@ -240,3 +240,6 @@ body:has(.storefront-payment[open]) { overflow: hidden; }
   .receipt-print-copy .receipt-lines tr{break-inside:avoid}
   .receipt-print-copy .receipt-totals{break-inside:avoid}
 }
+
+.shop-trail{display:block;margin:1rem 0;color:inherit;font-size:.925rem;overflow-wrap:anywhere}
+.shop-trail a{color:inherit;text-decoration:underline;text-underline-offset:.18em}

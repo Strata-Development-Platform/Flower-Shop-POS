@@ -6,6 +6,8 @@ from io import BytesIO
 from pathlib import Path
 import json
 import os
+import re
+from xml.etree import ElementTree
 from unittest.mock import Mock, patch
 import unittest
 from PIL import Image
@@ -124,6 +126,131 @@ class StorefrontTest(unittest.TestCase):
                 ("public-internal-reference", "VASE", "Garden vase", 55.25, 13.75, "Signature"),
                 ("secret-internal-reference", "PRIVATE", "In-store only", 42, 8.25, "Staff products"),
             ])
+
+    def test_permanent_staff_exclusion_and_verified_domain(self):
+        for client in (self.guest, self.admin):
+            for verb in ("GET", "HEAD"):
+                self.assertIn("noindex", client.request(verb, "/").headers["X-Robots-Tag"])
+        self.enterContext(patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1",
+            "POS_STOREFRONT_DESIGN": "virginia-heritage"}))
+        draft = {"shop": {"name": "Shop", "phone": "5551234", "website_url": "https://old.example.test",
+                          "heritage_layout": "bloom", "footer_link_1": "admin",
+                          "about_html": '<p><a href="/POS/?debug=1">Staff</a>Visit us</p>'},
+                 "redirects": [{"old": "/old.html", "new": "/catalog/"}]}
+        self.api("PUT", body={"revision": 0, "draft": draft})
+        self.api("POST", "/publish", {"revision": 1})
+        self.api("POST", "/activation", {"revision": 2, "enabled": True})
+        origin = "https://flowers.example.test"
+        self.enterContext(patch.dict(os.environ, {"POS_STOREFRONT_ORIGIN": origin,
+            "POS_STOREFRONT_ALIASES": "alias.example.test,old.example.test",
+            "POS_STOREFRONT_GOOGLE_VERIFICATION": "site_token"}))
+        for client in (self.guest, self.admin):
+            for verb in ("GET", "HEAD"):
+                for path in ("/pos", "/pos/", "/POS", "/pos/a?x=1", "/pos?x=1", "/login", "/register",
+                             "/delivery-log", "/print/1/receipt", "/api/orders", "/static/index.html",
+                             "/?register-ticket=1", "/?register-workflow=1", "/?notification=1",
+                             "/checkout/", "/storefront.json", "/api/admin/storefront/preview/"):
+                    result = client.request(verb, path)
+                    self.assertEqual(result.headers.get("X-Robots-Tag"), "noindex, nofollow", (verb, path))
+                    self.assertNotIn('rel="canonical"', result.text)
+        self.assertIn('name="robots" content="noindex, nofollow"', self.admin.get("/pos").text)
+        self.assertIn('name="robots" content="noindex, nofollow"', self.guest.get("/login").text)
+        self.assertIn("site_token", self.guest.get("/").text)
+        self.assertNotIn("site_token", self.api("GET", "/preview/").text)
+        self.assertIn(origin + "/sitemap.xml", self.guest.get("/robots.txt").text)
+        self.assertNotIn("Disallow: /checkout/", self.guest.get("/robots.txt").text)
+        sitemap = ElementTree.fromstring(self.guest.get("/sitemap.xml").content)
+        urls = [node.text for node in sitemap.findall(".//{*}loc")]
+        self.assertIn(origin + "/", urls)
+        self.assertEqual(len(urls), len(set(urls)))
+        for url in urls:
+            self.assertTrue(url.startswith(origin + "/"))
+            page = self.guest.get(url)
+            self.assertEqual(page.status_code, 200)
+            self.assertNotIn("X-Robots-Tag", page.headers)
+            self.assertIn(f'rel="canonical" href="{url}"', page.text)
+            self.assertNotIn('href="/pos"', page.text)
+            self.assertNotIn("/POS/?debug=1", page.text)
+            self.assertNotIn("old.example.test", page.text)
+        alias = "https://alias.example.test"
+        for path in ("/old.html", "/catalog", "/catalog/"):
+            result = self.guest.get(alias + path + "?ref=mail")
+            self.assertEqual(result.status_code, 308)
+            self.assertEqual(result.headers["location"], origin + "/catalog/?ref=mail")
+        self.assertEqual(self.guest.get(alias + "/pos").headers["location"], "/login?next=/pos")
+        self.assertEqual(self.guest.get(alias + "/checkout/").status_code, 200)
+        self.assertEqual(self.guest.get(alias + "/missing").status_code, 404)
+        self.assertIn(origin, self.api("GET", "/check").json()["issues"][0])
+        self.api("POST", "/publish", {"revision": 3}, status=400)
+
+    def test_address_only_update_preserves_unpublished_edits_and_legacy_links(self):
+        self.enterContext(patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}))
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("INSERT OR REPLACE INTO settings(key,value,label,kind) VALUES(?,?,?,?)",
+                       ("shop_website", "https://new.example.test", "Shop website", "text"))
+        draft = {"shop": {"name": "Original", "phone": "5551234", "website_url": "https://old.example.test"},
+                 "redirects": [{"old": "/old.html", "new": "/catalog/"}]}
+        self.api("PUT", body={"revision": 0, "draft": draft})
+        self.api("POST", "/publish", {"revision": 1})
+        self.api("POST", "/activation", {"revision": 2, "enabled": True})
+        draft["shop"]["name"] = "Pending edits"
+        draft["redirects"][0]["new"] = "/products/missing/"
+        model = self.api("PUT", body={"revision": 3, "draft": draft}).json()
+        self.assertTrue(self.api("GET", "/check").json()["issues"])
+        body = {"revision": 4, "target": model["address_target"]}
+        self.api("POST", "/address", body, client=self.guest, status=403)
+        self.api("POST", "/address", dict(body, target="https://untrusted.example.test"), status=400)
+        updated = self.api("POST", "/address", body).json()
+        self.api("POST", "/address", body, status=409)
+        self.assertEqual(updated["published_origin"], "https://new.example.test")
+        self.assertEqual(updated["draft"]["shop"]["name"], "Pending edits")
+        self.assertEqual(updated["draft"]["shop"]["website_url"], updated["published_origin"])
+        self.assertEqual(updated["published_at"], model["published_at"])
+        self.assertTrue(updated["live_enabled"])
+        self.assertIn("Original", self.guest.get("/").text)
+        self.assertEqual(self.guest.get("/old.html").headers["location"], "catalog/")
+        self.assertIn("https://new.example.test/catalog/", self.guest.get("/sitemap.xml").text)
+        self.assertIn("https://new.example.test/sitemap.xml", self.guest.get("/robots.txt").text)
+
+    def test_product_search_details_images_and_call_only_checkout(self):
+        from app import storefront_orders
+        self.insert_products()
+        self.enterContext(patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1"}))
+        upload = BytesIO()
+        Image.new("RGB", (1200, 900), "pink").save(upload, format="PNG")
+        photo = self.admin.post(self.base + "/photos", content=upload.getvalue()).json()["photo"]
+        draft = {"shop": {"name": "Shop", "phone": "5551234", "website_url": "https://flowers.example.test",
+                          "intro": "Welcome to our shop."},
+                 "products": [{"sku": "VASE", "fn_id": "public-internal-reference",
+                               "availability": "available", "photo": photo,
+                               "sizes": [{"name": "Standard", "price": "55.25"}, {"name": "Deluxe", "price": "75"}]},
+                              {"sku": "PRIVATE", "fn_id": "secret-internal-reference", "availability": "call-only",
+                               "checkout_addon": True, "seo_description": "Call our shop."}]}
+        self.api("PUT", body={"revision": 0, "draft": draft})
+        self.api("POST", "/publish", {"revision": 1})
+        self.api("POST", "/activation", {"revision": 2, "enabled": True})
+        html = self.guest.get("/products/garden-vase/").text
+        self.assertIn('aria-label="Breadcrumb"', html)
+        self.assertIn("Standard, Deluxe", html)
+        schema = [json.loads(entry) for entry in re.findall(r'<script type="application/ld\+json">(.*?)</script>', html)]
+        self.assertEqual([row["price"] for row in schema[0]["offers"]], ["55.25", "75.00"])
+        self.assertEqual(schema[1]["itemListElement"][-2]["name"], "Signature")
+        catalog = self.guest.get("/catalog/").text
+        self.assertNotIn('name="description" content="Welcome to our shop."', catalog)
+        for width in (320, 640):
+            self.assertIn(f"?width={width} {width}w", catalog)
+            thumb = self.guest.get(f"/assets/{photo}?width={width}")
+            self.assertEqual(thumb.headers["content-type"], "image/webp")
+            self.assertEqual(Image.open(BytesIO(thumb.content)).size, (width, width * 3 // 4))
+        self.assertEqual(self.guest.get(f"/assets/{photo}?width=9999").headers["content-type"], "image/png")
+        call = self.guest.get("/products/in-store-only/").text
+        self.assertIn('name="description" content="Call our shop."', call)
+        self.assertNotIn("data-storefront-add", call)
+        self.assertNotIn('"offers"', call)
+        data = self.guest.get("/storefront.json").json()
+        self.assertEqual(data["checkout_addon_products"], [])
+        with self.assertRaises(storefront_orders.CheckoutConflict):
+            storefront_orders.catalog_lines([("in-store-only", -1, "", 1, 4200)], data)
 
     def test_website_editor_uses_pos_stock(self):
         self.insert_products()

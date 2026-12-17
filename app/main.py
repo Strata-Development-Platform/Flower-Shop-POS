@@ -1973,7 +1973,7 @@ def warm_house_accounts():
 @app.api_route("/pos/", methods=["GET", "HEAD"], include_in_schema=False)
 async def index(request: Request):
     if storefront.public_request(request):
-        return await storefront.public_page(sys.modules[__name__], "/")
+        return await storefront.public_page(sys.modules[__name__], "/", request)
     redir = await guard(request)
     if redir:
         return redir
@@ -7726,6 +7726,9 @@ payment_repair_api.install(sys.modules[__name__])
 async def browser_protections(request: Request, call_next):
     response = await call_next(request)
     headers = response.headers
+    # Only the public renderer may opt a response into search, including when / serves POS.
+    if not getattr(request.state, "storefront_indexable", False):
+        headers["X-Robots-Tag"] = "noindex, nofollow"
     headers.setdefault("X-Content-Type-Options", "nosniff")
     headers.setdefault("Referrer-Policy", "same-origin")
     if headers.get("content-type", "").startswith("text/html"):

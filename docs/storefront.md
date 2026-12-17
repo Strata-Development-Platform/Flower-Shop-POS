@@ -19,6 +19,25 @@ Open **Settings → Website** in POS. Edit a draft, choose **Save draft**, and r
 
 The POS catalog supplies product names, base prices, SKUs and categories. Publish again after changing prices or catalog details. The bridge generates page links, search titles and descriptions, a sitemap, and structured data. The search and sharing fields are optional. Redirects preserve old links when customers or search engines revisit them.
 
+## Search visibility and public address
+
+In **Settings → Website → Publish**, compare the public address with the HTTPS website in Shop settings. When the published site uses a different address, **Update only the website address** applies the displayed target to the published snapshot and the saved draft in one revision. It preserves the current products, old links, publication time, hosting state and pending edits. Check that the domain actually serves this store over HTTPS first. Save or discard unsaved form changes before using this control.
+
+Hosting operators can pin the origin after verifying DNS, HTTPS and routing for that installation. For example,
+
+```text
+POS_STOREFRONT_ORIGIN=https://flowers.example.com
+POS_STOREFRONT_ALIASES=www.flowers.example.com,flowers.host.example.com
+```
+
+The origin controls the active storefront's canonical, social, structured data and sitemap URLs immediately on restart. Publishing requires the draft to match it. The optional comma-separated hostnames redirect public pages and old links to the primary domain with HTTP 308. Configure only aliases for this store and preserve the original host at the proxy. Staff routes, cart, customer accounts, payments and assets stay on their own host. With no override, the published website address supplies the origin. Set `POS_STOREFRONT_GOOGLE_VERIFICATION` to the Search Console HTML tag's content value to verify the public homepage.
+
+Run **Check saved draft and old links** for duplicate metadata, product and collection issues, missing images and local coverage. Manual search titles and descriptions take precedence. Priced products using the existing confirmation option can still receive orders. **Call only** sends visitors to the shop's phone or email and prevents online purchases, including add-ons. Use **Available** for confirmed stock and verify size prices against the displayed offers.
+
+After a domain change, inspect `/robots.txt`, `/sitemap.xml`, a product and a location on the primary domain. Verify one permanent redirect for each configured public alias. Submit the primary sitemap in Search Console and inspect selected canonicals, excluded staff URLs and broken legacy links. Track clicks and organic orders against a seasonal baseline after 7, 28 and 90 days.
+
+Only public storefront responses can opt into indexing. Keep the application's `X-Robots-Tag` through the reverse proxy, including sign-in redirects, preview, checkout and POS responses when the storefront is off. Keep authentication in place and allow crawlers to read the public sign-in page's exclusion directive. Staff can bookmark `/pos`.
+
 ## Receive website orders
 
 Customers choose a store and pickup or delivery. The cart estimates delivery from the recipient’s address using that store’s delivery rules and shows tax and any card fee. Address suggestions require Google Places. Customers can also type the street, optional unit, city, state and ZIP. **Checkout** opens payment review. For questions, customers can call the published shop phone number.

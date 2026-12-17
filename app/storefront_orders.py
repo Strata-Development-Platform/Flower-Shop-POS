@@ -13,12 +13,14 @@ from starlette.concurrency import run_in_threadpool
 if __package__:
     from . import customer_email, order_intake, staff, inventory_reservations
     from .request_payloads import json_object
+    from .storefront_pages import online_orderable
 else:
     import customer_email
     import order_intake
     import staff
     import inventory_reservations
     from request_payloads import json_object
+    from storefront_pages import online_orderable
 
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS storefront_requests (
@@ -115,7 +117,7 @@ def catalog_lines(items, published):
     result = []
     for slug, index, quoted_variant, quantity, quoted in items:
         product = products.get(slug)
-        if not product or product["availability"] == "sold-out" or product["order_url"]:
+        if not product or not online_orderable(product):
             raise CheckoutConflict("An arrangement in your cart is no longer offered here. Remove it and browse the latest flowers.")
         if index == -1:
             variant, price = "", product["price_cents"]

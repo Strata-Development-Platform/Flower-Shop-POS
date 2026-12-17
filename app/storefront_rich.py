@@ -2,11 +2,17 @@
 from html import escape
 from html.parser import HTMLParser
 import re
-from urllib.parse import urlsplit
+from posixpath import normpath
+from urllib.parse import unquote, urlsplit
 
 BLOCKS = {"p", "div", "h2", "h3", "blockquote", "ul", "ol", "li"}
 TAGS = BLOCKS | {"strong", "em", "u", "s", "a", "b", "i", "strike", "span"}
 ALIGN = {"left", "center", "right"}
+
+
+def pos_link(path):
+    normalized = normpath(unquote(path).replace("\\", "/"))
+    return normalized.lstrip("/").split("/", 1)[0].casefold() == "pos"
 
 
 def safe_link(value):
@@ -14,6 +20,8 @@ def safe_link(value):
         return ""
     try:
         url = urlsplit(value)
+        if pos_link(url.path):
+            return ""
         if url.scheme == "https" and url.hostname and not url.username and not url.password:
             return value
         if url.scheme in ("mailto", "tel") and url.path and not re.search("%0[ad]", value, re.I):

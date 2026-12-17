@@ -201,3 +201,46 @@ test('order size choices keep the shared product identity', () => {
   assert.equal(choices[1].sku, 'VASE');
   assert.equal(choices[1].fn_id, 'pos-vase');
 });
+
+test('published address correction is separate from draft publication', async () => {
+  const browser = await chromium.launch({headless:true, executablePath:process.env.POS_TEST_CHROMIUM, args:['--no-sandbox']});
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<div id="editor"></div>');
+    await page.evaluate(() => {
+      window.esc = value => String(value ?? '');
+      window.dateTimeLabel = () => "Dec 15";
+      const model = {
+        revision:8, has_published:true, live_enabled:true, enabled:true, hosting_available:true,
+        published_origin:'https://old.example.test', address_target:'https://new.example.test',
+        draft:{shop:{website_url:'https://old.example.test'},products:[],collections:[],redirects:[],addon_groups:[]},
+        catalog:[]
+      };
+      window.jget = async () => structuredClone(model);
+      window.requests = [];
+      window.jpost = async (url, body) => {
+        window.requests.push({url, body});
+        model.published_origin = model.draft.shop.website_url = body.target;
+        model.revision++;
+        return structuredClone(model);
+      };
+    });
+    await page.addScriptTag({path:path.resolve('app/static/storefront-editor.js')});
+    await page.evaluate(async () => { await bindStorefrontSettings(document.querySelector('#editor')); });
+    await page.locator('[data-website-tab="publishing"]').click();
+    const address = page.locator('[data-website-address]');
+    await address.waitFor({timeout:3000});
+    page.once('dialog', dialog => dialog.dismiss());
+    await address.click();
+    assert.deepEqual(await page.evaluate(() => window.requests), []);
+    page.once('dialog', dialog => dialog.accept());
+    await address.click();
+    await address.waitFor({state:'hidden', timeout:3000});
+    assert.deepEqual(await page.evaluate(() => window.requests), [
+      {url:'/api/admin/storefront/address', body:{revision:8, target:'https://new.example.test'}}
+    ]);
+    assert.equal(await page.locator('[data-website-value="shop.website_url"]').inputValue(), 'https://new.example.test');
+  } finally {
+    await browser.close();
+  }
+});
