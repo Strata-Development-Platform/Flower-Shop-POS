@@ -134,7 +134,7 @@ class StorefrontTest(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"POS_STOREFRONT_PUBLIC": "1",
             "POS_STOREFRONT_DESIGN": "virginia-heritage"}))
         draft = {"shop": {"name": "Shop", "phone": "5551234", "website_url": "https://old.example.test",
-                          "heritage_layout": "bloom", "footer_link_1": "admin",
+                          "heritage_layout": "bloom", "footer_link_1": "admin", "delivery": "Local delivery",
                           "about_html": '<p><a href="/POS/?debug=1">Staff</a>Visit us</p>'},
                  "redirects": [{"old": "/old.html", "new": "/catalog/"}]}
         self.api("PUT", body={"revision": 0, "draft": draft})
@@ -162,6 +162,8 @@ class StorefrontTest(unittest.TestCase):
         sitemap = ElementTree.fromstring(self.guest.get("/sitemap.xml").content)
         urls = [node.text for node in sitemap.findall(".//{*}loc")]
         self.assertIn(origin + "/", urls)
+        self.assertIn(origin + "/policies/delivery/", urls)
+        descriptions = set()
         self.assertEqual(len(urls), len(set(urls)))
         for url in urls:
             self.assertTrue(url.startswith(origin + "/"))
@@ -172,6 +174,8 @@ class StorefrontTest(unittest.TestCase):
             self.assertNotIn('href="/pos"', page.text)
             self.assertNotIn("/POS/?debug=1", page.text)
             self.assertNotIn("old.example.test", page.text)
+            descriptions.add(re.search(r'<meta name="description" content="(.*?)"', page.text)[1])
+        self.assertEqual(len(descriptions), len(urls))
         alias = "https://alias.example.test"
         for path in ("/old.html", "/catalog", "/catalog/"):
             result = self.guest.get(alias + path + "?ref=mail")

@@ -501,6 +501,9 @@ def metadata(data, section, item, title, description):
         page_title = title if title == name or title == f"About {name}" else f"{title} | {name}"
     if section == "catalog":
         description = f"Browse flowers and arrangements from {name}{local}. Explore collections, sizes and prices."
+    elif section == "delivery":
+        # The policy page also displays shop["delivery"]. Describe the directory separately.
+        description = f"Explore flower delivery areas served by {name}{local}. Find local delivery details and contact the shop."
     if not description:
         if section == "locations":
             address = ", ".join(filter(None, (item["address"], item["city"], item["region"], item["zip"])))
