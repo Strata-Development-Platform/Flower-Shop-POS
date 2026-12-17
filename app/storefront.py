@@ -1,6 +1,8 @@
 """Publish a florist's website from an explicitly selected set of POS data."""
 import base64
 from contextlib import closing
+from functools import lru_cache
+from io import BytesIO
 import hashlib
 import json
 import os
@@ -11,6 +13,7 @@ import unicodedata
 from uuid import uuid4
 from urllib.parse import urlsplit
 
+from PIL import Image
 from fastapi import Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -33,7 +36,7 @@ PHOTO = re.compile(r"[a-f0-9]{32}\.(?:jpg|png|webp)")
 EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp"}
 SLUG = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 PATH = re.compile(r"/[a-zA-Z0-9_-]+(?:[./][a-zA-Z0-9_-]+)*/?")
-AVAILABILITY = {"call": "Call for availability", "available": "Available", "sold-out": "Sold out"}
+AVAILABILITY = {"call": "Confirm availability", "call-only": "Call only", "available": "Available", "sold-out": "Sold out"}
 MAX_DOCUMENT = 8 * 1024 * 1024
 MAX_PHOTOS = 512 * 1024 * 1024
 CHECKOUT_ADDONS_VERSION = 1
@@ -98,7 +101,24 @@ def https_url(source, key, *, website=False):
         valid = False
     if not valid:
         raise ValueError(f"Enter a valid HTTPS address for {key.replace('_', ' ')}.")
-    return value.rstrip("/") if website else value
+    return "https://" + url.hostname if website else value
+
+
+def hosted_origin():
+    """Optional trusted per-installation origin. Never derive canonical URLs from Host."""
+    return https_url({"website_url": os.getenv("POS_STOREFRONT_ORIGIN", "")}, "website_url", website=True)
+
+
+def public_destination(route, data):
+    """Resolve legacy and slash-less links against published routes only."""
+    pages = storefront_pages.routes(data)
+    if route in pages or route in {"/sitemap.xml", "/robots.txt"}:
+        return route
+    old_path = "/" + route.lstrip("/")
+    target = next((row["new"] for row in data["redirects"] if row["old"] == old_path), route + "/")
+    if target in pages:
+        return target
+    return None
 
 
 def slugify(value):
@@ -526,6 +546,9 @@ def catalog_labels(db, draft):
 def snapshot(db, draft, *, publish=False):
     draft = initialize_checkout_addons(draft, db=db)
     shop = draft["shop"]
+    origin = hosted_origin() if publish else ""
+    if origin and shop["website_url"] != origin:
+        raise ValueError("Use the verified hosting address " + origin + " before publishing.")
     if publish and (not shop["name"] or not shop["website_url"]):
         raise ValueError("Add the shop name and public website address before publishing.")
     if publish and not (shop["phone"] or shop["email"] or shop["order_url"]):
@@ -617,10 +640,13 @@ def publication_issues(data):
     for area in data["areas"]:
         if area.get("collection_id") and area["collection_id"] not in visible_ids:
             issues.append(f"Choose a visible collection for {area['name']}.")
+    if not (data["shop"]["phone"] or data["shop"]["email"]) and any(
+            row["availability"] == "call-only" for row in data["products"]):
+        issues.append("Add a phone number or email for call-only products.")
     paths = storefront_pages.routes(data)
     for redirect in data["redirects"]:
         old = redirect["old"]
-        first = old.split("/", 2)[1]
+        first = old.split("/", 2)[1].casefold()
         if (old.rstrip("/") + "/" in paths or old in {"", "/", "/robots.txt", "/sitemap.xml", "/storefront.json"}
                 or first in (POS_PATHS | {"assets", "website-visitor"})
                 or (first == "checkout" and (old.rstrip("/") != "/checkout/cart" or redirect["new"] != "/checkout/"))
@@ -641,6 +667,10 @@ def check_saved(pos):
         shop = draft["shop"]
         if (shop.get("order_history") or shop.get("inquiry_notices")) and not pos.statement_email.available(pos, pos.read_settings(db)):
             warnings.append("Configure SMTP and test delivery before using emailed codes or notices.")
+        contact_origin = shop_origin(db)
+        if not hosted_origin() and contact_origin and contact_origin != shop["website_url"]:
+            warnings.append(f"Check the public website address. Shop settings list {contact_origin}.")
+        warnings.extend(storefront_pages.seo_warnings(data))
         for area in data["areas"]:
             if not area["description"]:
                 warnings.append(f"Add local delivery details for {area['name']}.")
@@ -656,14 +686,25 @@ def check_saved(pos):
                 "issues":issues, "warnings":warnings}
 
 
+def shop_origin(db):
+    """Only suggest the saved shop address when it is a valid HTTPS root."""
+    row = db.execute("SELECT value FROM settings WHERE key='shop_website'").fetchone()
+    try:
+        return https_url({"website_url": row[0] if row else ""}, "website_url", website=True)
+    except ValueError:
+        return ""
+
+
 def model(db, pos):
     revision, draft, published, published_at = state(db, pos)
     hosting = hosting_available(db)
     enabled = activation_enabled(db)
+    origin = hosted_origin()
     return {"revision": revision, "draft": draft, "published_at": published_at, "has_published": bool(published),
             "catalog": catalog_labels(db, draft), "hosting_available": hosting, "enabled": enabled,
             "live_enabled": hosting and enabled,
-            "design": design_label(db)}
+            "published_origin": json.loads(published)["shop"]["website_url"] if published else "",
+            "address_target": origin or shop_origin(db), "verified_origin": origin, "design": design_label(db)}
 
 
 class OutdatedDraft(ValueError):
@@ -682,6 +723,16 @@ def save(pos, body, *, operation="save draft"):
             db.execute("DELETE FROM storefront_codes")
             published = serialized(snapshot(db, draft, publish=True))
             published_at = pos.now_iso()
+        elif operation == "address":
+            target = hosted_origin() or shop_origin(db)
+            if not published or not target or body.get("target") != target:
+                raise ValueError("Check the shop website address and reload Website settings.")
+            # A full publish would also publish unrelated edits and refresh the catalog.
+            draft = json.loads(db.execute("SELECT draft FROM storefront WHERE id=1").fetchone()[0])
+            live = json.loads(published)
+            live["shop"]["website_url"] = target
+            draft["shop"]["website_url"] = target
+            published = serialized(live)
         elif operation == "unpublish":
             published = published_at = None
             set_activation(db, False)
@@ -770,16 +821,28 @@ def pos_home(request):
 
 def public_request(request):
     path = request.url.path
-    return (request.state.storefront_live and path.split("/", 2)[1] not in POS_PATHS
+    return (request.state.storefront_live and path.lstrip("/").split("/", 1)[0].casefold() not in POS_PATHS
             and not (path == "/" and POS_QUERY.intersection(request.query_params)))
 
 
-def photo_response(db, name):
+@lru_cache(maxsize=12)
+def card_thumbnail(data, width):
+    # Originals are already sanitized and size limited at upload.
+    with Image.open(BytesIO(data)) as original:
+        original.thumbnail((width, width * 2), Image.Resampling.LANCZOS)
+        output = BytesIO()
+        original.save(output, format="WEBP", quality=82)
+        return output.getvalue()
+
+
+def photo_response(db, name, width=""):
     if not PHOTO.fullmatch(name):
         return Response(status_code=404)
     found = db.execute("SELECT mime,data FROM storefront_photos WHERE name=?", (name,)).fetchone()
     if not found or found["mime"] not in EXTENSIONS:
         return Response(status_code=404)
+    if width in storefront_pages.CARD_WIDTHS:
+        return Response(card_thumbnail(found["data"], int(width)), media_type="image/webp")
     return Response(found["data"], media_type=found["mime"])
 
 
@@ -806,7 +869,7 @@ def apply_live_inventory(db, data):
     return data
 
 
-def file_response(pos, route, *, draft=False, query=""):
+def file_response(pos, route, *, draft=False, query="", host="", width=""):
     with closing(pos.get_db()) as db, db:
         db.execute("BEGIN")
         if draft:
@@ -822,6 +885,14 @@ def file_response(pos, route, *, draft=False, query=""):
             if not row or not row["published"] or not live_enabled(db):
                 return Response(status_code=404)
             data = initialize_checkout_addons(json.loads(row["published"]))
+            origin = hosted_origin()
+            if origin:
+                data["shop"]["website_url"] = origin
+                aliases = {name.strip().lower() for name in os.getenv("POS_STOREFRONT_ALIASES", "").split(",") if name.strip()}
+                if host in aliases and host != urlsplit(origin).hostname:
+                    target = public_destination(route, data)
+                    if target and target not in storefront_pages.PRIVATE_PAGES:
+                        return RedirectResponse(origin + target + ("?" + query if query else ""), status_code=308)
         if route in (storefront_pages.FAVICON, storefront_pages.TOUCH_ICON):
             # The public website can be reachable while the POS /static paths are LAN-only.
             icon = pos.APP / "static" / route.removeprefix("/assets/")
@@ -830,7 +901,7 @@ def file_response(pos, route, *, draft=False, query=""):
             name = route.removeprefix("/assets/")
             if name not in photo_names(data):
                 return Response(status_code=404)
-            response = photo_response(db, name)
+            response = photo_response(db, name, width)
         elif route == "/assets/cart.js" and not draft:
             response = Response(storefront_orders.ASSET.read_text(encoding="utf-8"), media_type="text/javascript")
         elif route in ("/assets/cardpointe-tokenizer.js","/assets/storefront-payment.js") and not draft:
@@ -849,16 +920,14 @@ def file_response(pos, route, *, draft=False, query=""):
                 content, mime = rendered
                 response = Response(content, media_type=mime)
             elif not draft:
-                pages = storefront_pages.routes(data)
-                # Some old sitemaps linked to products with two leading slashes.
-                # Only look up saved mappings. Never use input as a redirect host.
-                old_path = "/" + route.lstrip("/")
-                destination = next((row["new"] for row in data["redirects"] if row["old"] == old_path), route + "/")
-                if destination not in pages:
+                destination = public_destination(route, data)
+                if not destination:
                     return Response(status_code=404)
                 directory = route if route.endswith("/") else route.rsplit("/", 1)[0] + "/"
-                response = RedirectResponse(destination if route.startswith("//") else
-                                            storefront_pages.relative(directory, destination), status_code=308)
+                target = destination if route.startswith("//") else storefront_pages.relative(directory, destination)
+                response = RedirectResponse(target + ("?" + query if query else ""), status_code=308)
+                if destination in storefront_pages.PRIVATE_PAGES:
+                    response.headers["X-Robots-Tag"] = "noindex, nofollow"
             else:
                 return Response(status_code=404)
         response.headers["Cache-Control"] = "private, no-store"
@@ -877,7 +946,7 @@ def file_response(pos, route, *, draft=False, query=""):
                     response.headers["Content-Security-Policy"]+="; frame-src https://"+site+".cardconnect.com"
             except (ValueError,OSError,KeyError):
                 pass
-        if draft or route in ("/checkout/", "/customer/account/"):
+        if draft or route in storefront_pages.PRIVATE_PAGES:
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
         return response
 
@@ -932,6 +1001,12 @@ def install(pos):
             return forbidden()
         return await action(save, pos, await json_object(request, MAX_DOCUMENT))
 
+    @app.post(base + "/address")
+    async def update_storefront_address(request: Request):
+        if denied():
+            return forbidden()
+        return await action(save, pos, await json_object(request), operation="address")
+
     @app.post(base + "/publish")
     async def publish_storefront(request: Request):
         if denied():
@@ -964,8 +1039,8 @@ def install(pos):
         return await action(read_photo)
 
     @app.get(base + "/preview/{path:path}")
-    async def preview_storefront(path: str, q: str = ""):
-        return await action(file_response, pos, "/" + path, draft=True, query=q)
+    async def preview_storefront(path: str, q: str = "", width: str = ""):
+        return await action(file_response, pos, "/" + path, draft=True, query=q, width=width)
 
 def install_public(pos):
     app = pos.app
@@ -974,12 +1049,17 @@ def install_public(pos):
     async def public_storefront(path: str, request: Request):
         if not public_request(request):
             return Response(status_code=404)
-        return await public_page(pos, "/" + path)
+        return await public_page(pos, "/" + path, request)
 
 
-async def public_page(pos, path):
+async def public_page(pos, path, request):
     try:
-        return await run_in_threadpool(file_response, pos, path)
+        response = await run_in_threadpool(file_response, pos, path, host=request.url.hostname,
+                                           query=request.url.query, width=request.query_params.get("width", ""))
+        request.state.storefront_indexable = (
+            response.status_code in (200, 308) and "X-Robots-Tag" not in response.headers
+        )
+        return response
     except ValueError:
         return Response("The website is temporarily unavailable.", 503, media_type="text/plain")
 

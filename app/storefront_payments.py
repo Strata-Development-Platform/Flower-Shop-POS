@@ -278,7 +278,7 @@ def quote_matches_catalog(pos, db, body, *, exclude_hold=None):
     products = {item["sku"]: item for item in published["products"] if item.get("sku")}
     for line in body.get("items", []):
         product = products.get(line.get("sku"))
-        if not product or product["availability"] == "sold-out" or product["order_url"]:
+        if not product or not storefront_orders.online_orderable(product):
             return False
         variant = line.get("variant") or ""
         cents = pos.financials.cents(line.get("price"))

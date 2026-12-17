@@ -116,6 +116,8 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     save.disabled = busy || !model || !dirty;
     const publish = panel.querySelector("[data-website-publish]");
     if (publish) publish.disabled = busy || dirty;
+    const address = panel.querySelector("[data-website-address]");
+    if (address) address.disabled = busy || dirty;
     const unpublish = panel.querySelector("[data-website-unpublish]");
     if (unpublish) unpublish.disabled = busy || dirty || !model.has_published;
     const activation = panel.querySelector("[data-website-activation]");
@@ -193,7 +195,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     const categories = selected.map(id => draft.collections.find(category => category.id === id)?.name).filter(Boolean);
     const categoryText = categories.join(", ") || row.collection || "No category selected";
     const status = row.listed === false ? "Hidden from website" : "Shown on website";
-    const availability = {available:"Available", "sold-out":"Sold out", call:"Call for availability"}[row.availability] || "Call for availability";
+    const availability = {available:"Available", "sold-out":"Sold out", call:"Confirm availability", "call-only":"Call only"}[row.availability] || "Call for availability";
     const photo = row.photo ? `<img loading="lazy" class="website-product-card-photo" src="${endpoint}/photos/${encodeURIComponent(row.photo)}" alt="">` :
       '<span class="website-product-card-placeholder">No photo</span>';
     return `<span class="website-product-card">${photo}<span class="website-product-card-info">
@@ -350,7 +352,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       <p>Choose links in display order. Automatic links follow the pages and services available. Select Hide to remove a link.</p>
       ${Array.from({length:10},(_,i) => select("footer_link_"+(i+1),"Resource "+(i+1),
         [["","Automatic"],["off","Hide"],["cart","Shopping Cart"],["sitemap","Sitemap"],["search","Search"],
-         ["admin","Admin"],["history","Customer orders"],...destinations]) +
+         ["history","Customer orders"],...destinations]) +
          field("shop.footer_label_"+(i+1),"Optional resource label "+(i+1))).join("")}
       </details>
       ${field("shop.footer_hours_title","Hours heading",{placeholder:"Store Hours"})}
@@ -463,7 +465,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       ${textFields(root, [["title", "Website name (optional)"], ["subtitle", "Short caption"],
         ["description", "Product description", {area:true}], ["collection", "Primary category", {list:"website-collection-names"}],
         ["additional_collections", "Additional categories (one per line)", {area:true}],
-        ["availability", "Availability", {options:[["call","Call for availability"], ["available","Available"], ["sold-out","Sold out"]]}],
+        ["availability", "Availability", {options:[["call","Online orders · Confirm availability"], ["call-only","Call only · No online orders"], ["available","Available"], ["sold-out","Sold out"]]}],
         ["order_url", "Product ordering link (optional)", {type:"url"}]])}
       ${categoryChoices(root, row)}
       <div class="bar">${field(`${root}.listed`, "Show on the website", {type:"checkbox"})}
@@ -542,6 +544,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       if (!item) notes.push("POS product unavailable");
       if (row.listed === false) notes.push("Hidden from website");
       if (item?.stock_status === "out-of-stock" || item?.stock_quantity === 0) notes.push("Out of stock");
+      else if (row.availability === "call-only") notes.push("Call only");
       else if (row.availability === "sold-out") notes.push("Sold out");
       if (row.order_url) notes.push("Uses an external ordering link");
       return `<div class="bar">${checkoutAddonField(`products.${i}`, `${title}${row.sku ? ` · ${row.sku}` : ""}`)}
@@ -705,6 +708,11 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     return `<h4>Publish your website</h4>
       ${field("shop.website_url", "Public website address", {type:"url", placeholder:"https://www.yourflowershop.com"})}
       <p class="sub">Use the address customers will visit. We create page links, search descriptions, and a sitemap automatically.</p>
+      ${model.verified_origin ? `<p class="sub">Verified hosting address: ${esc(model.verified_origin)}</p>` : ""}
+      ${model.has_published && model.address_target && model.address_target !== model.published_origin
+        ? `<p>Published address: ${esc(model.published_origin)}</p>
+           <button type="button" class="secondary" data-website-address>Update only the website address to ${esc(model.address_target)}</button>`
+        : ""}
       <button type="button" data-check-site>Check saved draft and old links</button><div data-check-result role="status"></div>
       <p class="sub" data-save-hint hidden>Save your changes before publishing.</p>
       <div class="bar"><button type="button" data-website-publish>Publish saved draft</button>
@@ -844,10 +852,13 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     try {
       const revision = model.revision;
       const activation = action === "enable" || action === "disable";
+      const payload = {revision};
+      if (activation) payload.enabled = action === "enable";
+      if (action === "address") payload.target = model.address_target;
       const next = action === "save"
         ? await jpost(endpoint, {revision, draft}, "PUT")
         : await jpost(`${endpoint}/${activation ? "activation" : action}`,
-          activation ? {revision, enabled:action === "enable"} : {revision});
+          payload);
       model = next;
       if (JSON.stringify(draft) === snapshot) {
         draft = next.draft;
@@ -857,6 +868,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       status.textContent = dirty ? "Saved. You have more unsaved changes." :
         ({save:"Draft saved. Preview it before publishing.",
           publish:model.live_enabled ? "Live website updated." : "Website published. Enable the hosted storefront when you’re ready to go live.",
+          address:"Website address updated for the published site and draft.",
           unpublish:"Website unpublished.",
           enable:"Storefront enabled. Staff can open the POS at /pos.",
           disable:"Storefront turned off. The POS is back at the usual address."})[action];
@@ -1116,6 +1128,10 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     } else if (clearWebPhoto) {
       set(`${clearWebPhoto}.photo`, "");
       changed(); draw(clearWebPhoto);
+    } else if (button.matches("[data-website-address]")) {
+      if (confirm(`Use ${model.address_target} for the published site and saved draft? Other draft changes will stay unpublished.`)) {
+        commit("address");
+      }
     } else if (button.matches("[data-website-publish]")) {
       commit("publish");
     } else if (button.matches("[data-website-activation]")) {
