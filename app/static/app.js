@@ -98,6 +98,7 @@ const WORKSPACE_RENDERERS = {
   deliveries: () => renderDeliveries(),
   standing: () => renderStandingOrders(),
   new: () => renderNewOrder(),
+  drafts: () => renderDraftOrders(),
   customers: () => renderCustomers(),
   search: () => renderGlobalSearch($("#q").value.trim()),
   billing: () => renderBilling(),
@@ -144,6 +145,7 @@ async function show(tab) {
   if (tab === "collections" && typeof pendingCollection !== "undefined" && !pendingCollection &&
       (typeof retailWorkflowMode === "undefined" || !retailWorkflowMode) && mayOpen("ledger-receivables")) tab = "ledger-receivables";
   if (!mayOpen(tab)) return;
+  if (activeIntakeDraft && !await leaveIntakeDraft()) return;
   if (state.tab === "settings" && settingsPanel === "notifications") stopOrderPreview();
   orderDetailRequest++;
   state.tab = tab;
@@ -1682,6 +1684,7 @@ function issueOrderRefund(order, onRecorded) {
 }
 
 async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = null, {previewTicket = false, emailReceipt = false} = {}) {
+  if (activeIntakeDraft && !await leaveIntakeDraft()) return;
   const tab = state.tab, page = document.body.dataset.page, request = ++orderDetailRequest;
   const [o, pi] = await Promise.all([
     jget("/api/order/" + eid), jget(`/api/order/${eid}/prints`)]);
@@ -2396,6 +2399,110 @@ function intakeAddressInputs(prefix, party) {
     ${field("city", "City", 80)}${field("state", "State or province", 60)}${field("postal", "ZIP or postal code", 24)}
     ${field("country", "Country", 60)}</div>`;
 }
+// Never store payment amounts, card/check details, authorization or approval tokens.
+const intakeDraftFields = ["f-request","f-fulfillment","f-ddate","f-pickup-time","f-fsn","f-suffix",
+  "intake-designer","f-sender","f-sender-phone","f-sender-attention","f-sender-email",
+  "f-phone-home","f-phone-cell","f-recipient","f-recipient-phone","f-recipient-email",
+  "f-address-type","f-occasion","f-instructions","f-card","f-ack","f-delivery","f-wireoutfee",
+  "f-tip","f-tax-exempt-id","f-order-discount","f-order-discount-mode",
+  ...["f-address","f-sender-address"].flatMap(prefix => intakeAddressFields.map(key => prefix+"-"+key))];
+const intakeDraftItemFields = ["name","qty","price","discount","sku","product_id","category","variant","recipe"];
+let activeIntakeDraft = null, resumeIntakeDraft = null;
+
+function intakeDraftSnapshot() {
+  const fields = Object.fromEntries(intakeDraftFields.map(id => [id, String($("#"+id)?.value ?? "")]));
+  return {fields, items:formItems.map(item=>Object.fromEntries(intakeDraftItemFields
+      .filter(key=>item[key]!==undefined).map(key=>[key,item[key]]))),
+    customer_id:Number(cust?.customer_id)||null,
+    tax_exempt:Boolean($("#f-tax-exempt")?.checked), tax_edited:Boolean($("#f-tax-exempt")?.dataset?.edited),
+    ack_edited:Boolean($("#f-ack")?.dataset?.edited), delivery_fee_override:deliveryFeeOverride};
+}
+
+function attachIntakeDraft(root, saved = null) {
+  const status = $("#intake-draft-status");
+  const control = {root,key:saved?.draft_id||uniquePaymentKey(),revision:saved?.revision||0,
+    saved:JSON.stringify(intakeDraftSnapshot()), pending:null, stopped:false};
+  activeIntakeDraft = control;
+  const dirty = () => JSON.stringify(intakeDraftSnapshot())!==control.saved;
+  const display = message => {if(root.isConnected) status.textContent=message;};
+  control.flush = async (force=false) => {
+    if(control.stopped || !root.isConnected) return true;
+    if(control.pending) {
+      if(!await control.pending) return false;
+      return control.flush(force);
+    }
+    const payload = intakeDraftSnapshot(), encoded = JSON.stringify(payload);
+    if(control.saved===encoded && !force) return true;
+    display("Saving draft…");
+    const work = async () => {
+      try {
+        const result = await jpost("/api/order-drafts/"+control.key,{revision:control.revision,payload},"PUT");
+        control.key=result.draft_id; control.revision=result.revision; control.saved=encoded;
+        display("Draft saved"); return true;
+      } catch(error) {
+        display("Draft not saved: "+error.message); return false;
+      }
+    };
+    control.pending=work();
+    try {return await control.pending;} finally {control.pending=null;}
+  };
+  control.tick=setInterval(()=>{if(!root.isConnected) stopIntakeDraft(control);else if(!savingOrder && dirty()) void control.flush();},500);
+  control.unload=event=>{if(!control.stopped && root.isConnected && (dirty()||control.pending||savingOrder)){
+    event.preventDefault();event.returnValue="";
+  }};
+  window.addEventListener("beforeunload",control.unload);
+  display(saved?"Draft restored. Review payment and delivery routing before completing.":"Unfinished orders save automatically.");
+}
+
+function stopIntakeDraft(control=activeIntakeDraft) {
+  if(!control)return;
+  control.stopped=true;clearInterval(control.tick);
+  window.removeEventListener("beforeunload",control.unload);
+  if(activeIntakeDraft===control)activeIntakeDraft=null;
+}
+
+async function leaveIntakeDraft() {
+  const control=activeIntakeDraft;
+  if(!control)return true;
+  if(savingOrder){toast("Wait for checkout to finish before leaving this order.",false);return false;}
+  do {
+    if(!await control.flush()){toast("The draft could not be saved. Stay on this order and retry.",false);return false;}
+  } while(control.root.isConnected && control.saved!==JSON.stringify(intakeDraftSnapshot()));
+  stopIntakeDraft(control);
+  return true;
+}
+
+async function renderDraftOrders() {
+  $("#view").innerHTML=`${pageHeading("Draft Orders","Unfinished orders saved for you at this store.",
+     actionButton("Start a new order",'data-tab="new"',"primary"))}<section class="panel" id="draft-order-list">Loading drafts…</section>`;
+  const target=$("#draft-order-list");
+  const data=await jget("/api/order-drafts");
+  if(!target.isConnected)return;
+  const rows=data.rows||[];
+  target.innerHTML=rows.length?`<div class="table-scroll"><table class="grid"><thead><tr><th>Sender</th><th>Fulfillment</th>
+    <th>Items</th><th>Employee / store</th><th>Last saved</th><th>Actions</th></tr></thead><tbody>
+    ${rows.map(row=>`<tr><td>${esc(row.customer_name||"Unfinished order")}</td><td>${esc(row.fulfillment)}<div class="sub">${esc(row.fulfillment_date)}</div></td>
+      <td>${esc(row.item_count)}</td><td>${esc(row.employee_name)}<div class="sub">${esc(row.location_name)}</div></td>
+      <td>${esc(dateTimeLabel(row.updated_at))}</td><td>${row.payment_pending?
+      '<span class="pill" data-tone="alert">Recover previous card checkout</span>':
+      `<button type="button" data-resume-draft="${esc(row.draft_id)}">Resume</button> <button type="button" class="secondary" data-delete-draft="${esc(row.draft_id)}">Delete</button>`}</td></tr>`).join("")}
+    </tbody></table></div>`:'<p class="empty-state">No unfinished orders at this store.</p>';
+  for(const button of target.querySelectorAll("[data-resume-draft]")) button.onclick=async()=>{
+    button.disabled=true;
+    try {const result=await jget("/api/order-drafts/"+button.dataset.resumeDraft);
+      if(!target.isConnected)return;
+      resumeIntakeDraft=result;await show("new");
+    }catch(error){toast(error.message,false);}finally{button.disabled=false;}
+  };
+  for(const button of target.querySelectorAll("[data-delete-draft]")) button.onclick=async()=>{
+    if(!confirm("Delete this unfinished order? No completed tickets or payments will be changed."))return;
+    button.disabled=true;
+    const row=rows.find(row=>row.draft_id===button.dataset.deleteDraft);
+    try {await jpost("/api/order-drafts/"+row.draft_id+"/delete",{revision:row.revision});if(target.isConnected)await renderDraftOrders();}
+    catch(error){toast(error.message,false);}finally{button.disabled=false;}
+  };
+}
+
 async function renderNewOrder() {
   await terminalPrint.refresh();
   if (state.tab !== "new") return;
@@ -2407,6 +2514,13 @@ async function renderNewOrder() {
     jget("/api/wire-out/providers").catch(() => ({rows: []})),
   ]);
   if (state.tab !== "new") return;
+  const restored = resumeIntakeDraft;
+  resumeIntakeDraft=null;
+  formItems.length=0; cust=null; pendingCheckout=null;
+  if(restored?.payload.customer_id) {
+    cust=await jget("/api/customer/"+restored.payload.customer_id+"/profile");
+    if(state.tab!=="new")return;
+  }
   shopSettings = Object.fromEntries(settings.map(setting => [setting.key, setting.value]));
   deliveryRoute = null;
   deliveryFeeOverride = false;
@@ -2415,7 +2529,8 @@ async function renderNewOrder() {
   deliveryRevision++;
   clearTimeout(deliveryTimer);
   $("#view").innerHTML = `
-    ${pageHeading("Take Order")}
+    ${pageHeading("Take Order","",actionButton("Draft Orders",'data-tab="drafts"'))}
+    <p id="intake-draft-status" class="sub" role="status"></p>
     <div class="counter-intake">
     <div class="counter-fields">
     <section class="panel" aria-labelledby="intake-fulfillment-title">
@@ -2857,6 +2972,7 @@ async function renderNewOrder() {
   }
   $("#recover-order").onclick = async () => {
     if (savingOrder || !window.POSCardPointeProduction) return;
+    if(activeIntakeDraft && !await activeIntakeDraft.flush()) return;
     const button = $("#recover-order"), status = $("#save-msg");
     savingOrder = true; button.disabled = true; setOrderSaveDisabled(true);
     status.classList.remove("err"); status.textContent = "Checking previous checkout…";
@@ -2865,6 +2981,7 @@ async function renderNewOrder() {
       if (payment.cancelled) { status.textContent = "Recovery cancelled."; return; }
       if (!payment.result?.ok) throw new Error("The saved checkout could not be completed. Ask an administrator to review it.");
       toast(`Recovered order ${payment.result.increment_id}`);
+      stopIntakeDraft();
       formItems.length = 0; cust = null; pendingCheckout = null;
       await show("orders");
       if (state.tab === "orders") await openOrder(payment.result.entity_id);
@@ -2897,7 +3014,30 @@ async function renderNewOrder() {
   const printReceipt = $("#save-print-receipt");
   if (printReceipt) printReceipt.onclick = () => saveOrder(true);
   showSelectedCustomer();
+  if(restored){
+    const {fields,items,tax_exempt,tax_edited,ack_edited,delivery_fee_override}=restored.payload;
+    for(const [id,value] of Object.entries(fields)){
+      const input=$("#"+id);if(input)input.value=value;
+    }
+    syncFulfillment();
+    // Sync resets non-local charges; restore draft prices after the UI updates.
+    for(const id of ["f-delivery","f-wireoutfee"])if(id in fields)$("#"+id).value=fields[id];
+    $("#f-tax-exempt").checked=tax_exempt;
+    $("#f-tax-exempt-id").disabled=!tax_exempt;
+    $("#f-tax-exempt-id").required=tax_exempt;
+    if(tax_edited)$("#f-tax-exempt").dataset.edited="1";
+    if(ack_edited)$("#f-ack").dataset.edited="1";
+    for(const type of ["home","cell"])$("#f-phone-"+type+"-label").hidden=!$("#f-phone-"+type).value;
+    deliveryFeeOverride=delivery_fee_override;syncDeliveryFeeOverride();
+    formItems.push(...items);
+    if(fulfillment.value==="Wire Out" && wireOutIntake){
+      wirePanel.querySelector("[data-wire-provider-select]").value="";
+      wireOutIntake.changedAddress();
+    }
+    syncIntakeAcknowledgment();senderMatchController()?.refresh();queueDeliveryMileage();
+  }
   drawItems();
+  attachIntakeDraft($(".counter-intake"),restored);
   const card = $("#f-card");
   const shortcuts = await jget("/api/shortcuts").catch(() => ({messages: []}));
   if (!card.isConnected) return;
@@ -3577,7 +3717,7 @@ function orderPriceInputs() {
   return {
     items: formItems,
     ...(cust?.customer_id ? {customer_id:cust.customer_id} : {}),
-    ...($("#f-tax-exempt")?.dataset.edited ? {order_tax_exemption: $("#f-tax-exempt").checked
+    ...($("#f-tax-exempt")?.dataset?.edited ? {order_tax_exemption: $("#f-tax-exempt").checked
       ? $("#f-tax-exempt-id").value.trim() : null} : {}),
     ...($("#f-order-discount")?.value ? {sale_discount:{mode:$("#f-order-discount-mode").value,value:$("#f-order-discount").value}} : {}),
     channel_suffix: $("#f-suffix").value,
@@ -3733,9 +3873,9 @@ function drawItems() {
   $("#item-rows").innerHTML = formItems.map((it, i) => `
     <tr><td><input data-i="${i}" data-k="name" aria-label="Item ${i + 1} description" value="${esc(it.name)}" style="width:100%" placeholder="Arrangement description">
     ${it.variant ? `<div class="sub">${esc(it.variant)}</div>` : ""}</td>
-    <td><input data-i="${i}" data-k="qty" aria-label="Item ${i + 1} quantity" type="number" step="any" value="${it.qty ?? 1}" size="4" class="num"></td>
-    <td><input data-i="${i}" data-k="price" aria-label="Item ${i + 1} price" type="number" step="0.01" value="${it.price ?? ""}" size="7" class="num"></td>
-    <td><input data-i="${i}" data-k="discount" aria-label="Item ${i + 1} discount" type="number" step="0.01" value="${it.discount ?? ""}" size="6" class="num"></td>
+    <td><input data-i="${i}" data-k="qty" aria-label="Item ${i + 1} quantity" type="number" step="any" value="${esc(it.qty ?? 1)}" size="4" class="num"></td>
+    <td><input data-i="${i}" data-k="price" aria-label="Item ${i + 1} price" type="number" step="0.01" value="${esc(it.price ?? "")}" size="7" class="num"></td>
+    <td><input data-i="${i}" data-k="discount" aria-label="Item ${i + 1} discount" type="number" step="0.01" value="${esc(it.discount ?? "")}" size="6" class="num"></td>
     <td class="num" data-line-total="${i + 1}">—</td>
     <td><button class="mini" type="button" data-del="${i}" aria-label="Remove item ${i + 1}">✕</button></td></tr>`).join("");
   $("#item-rows").querySelectorAll("input").forEach(inp => inp.oninput = () => {
@@ -3823,8 +3963,20 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     body.wire_house_confirmation=confirmation;
   }
   const offlineCard = $("#p-method").value === "credit_card_offline";
+  const draft=activeIntakeDraft;
+  if(draft) {
+    savingOrder=true;setOrderSaveDisabled(true);
+    try {
+      const before=JSON.stringify(intakeDraftSnapshot());
+      if(!await draft.flush(true))throw new Error("Save the draft before completing checkout.");
+      if(JSON.stringify(intakeDraftSnapshot())!==before || orderQuote!==quoteSnapshot)
+        throw new Error("The order changed while saving the draft. Review it and try again.");
+      if(!sandbox)body.order_draft_revision=draft.revision;
+    }catch(error){status.textContent=error.message;savingOrder=false;taxPreview();return;}
+    savingOrder=false;
+  }
   const confirmedFingerprint=JSON.stringify({...body, offlineCard});
-  if (pendingCheckout?.fingerprint !== confirmedFingerprint) pendingCheckout = {fingerprint:confirmedFingerprint, key: uniquePaymentKey()};
+  if (pendingCheckout?.fingerprint !== confirmedFingerprint) pendingCheckout = {fingerprint:confirmedFingerprint, key: (!sandbox && draft?.key) || uniquePaymentKey()};
   body.request_key = pendingCheckout.key;
   savingOrder = true;
   status.textContent = "Saving order…";
@@ -3862,6 +4014,7 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
       if (result?.external) externalSandboxPayment = true;
       else if (result?.order_saved && result.order?.ok) {
         toast(`Sandbox test order ${result.order.increment_id} saved`);
+        stopIntakeDraft();
         formItems.length = 0; cust = null; pendingCheckout = null;
         await show("orders");
         if (state.tab === "orders") await openOrder(result.order.entity_id);
@@ -3887,6 +4040,7 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     if (typeof retailWireOutSaved === "function") retailWireOutSaved(r);
     toast(r.wire_out_queued ? `${body.charge_to_house_account ? 'Charged to House Account' : 'Paid'} · Order ${r.increment_id} queued to send through FSN`
       : body.charge_to_house_account ? `Charged to House Account · Order ${r.increment_id}` : `Saved as ${r.increment_id}${cashChangeText(r)}`);
+    stopIntakeDraft();
     formItems.length = 0; cust = null; pendingCheckout = null;
     let receiptFeedback = null;
     if (printReceipt) {
@@ -7473,6 +7627,7 @@ $("#global-search").addEventListener("submit", event => {
   if (query.length >= 1) renderGlobalSearch(query);
 });
 async function renderGlobalSearch(q, returnTo, options = {}) {
+  if (activeIntakeDraft && !await leaveIntakeDraft()) return;
   state.tab = "search";
   setWorkspace("search");
   setMenu(false);

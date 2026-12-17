@@ -142,6 +142,11 @@ def initialize(con):
             if key not in existing:
                 con.execute(f'ALTER TABLE {table} ADD COLUMN {key} {definition}')
     staff.migrate(con)
+    if __package__:
+        from . import order_drafts
+    else:
+        import order_drafts
+    con.execute(order_drafts.SCHEMA)
     con.execute(customer_duplicates.SCHEMA)
     con.execute(customer_duplicates.CONTACT_SCHEMA)
     vendor_billing.migrate(con)

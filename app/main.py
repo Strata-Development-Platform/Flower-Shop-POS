@@ -44,12 +44,13 @@ if __package__:
     from . import clover_cloud, order_notifications
     from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
-    from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
+    from . import (order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
     from . import login_themes, storefront, storefront_operator, inventory_reservations
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
 else:
+    import order_drafts
     import customer_duplicates
     import cash_tender
     import customer_updates
@@ -2560,6 +2561,7 @@ async def sandbox_order_submit(request,body,token,expiry,*,recovery_body=None,**
             kind='register' if options.get('retail_checkout') else 'order'
             body,recovery_body=freeze_cardpointe_pos_checkout(body,recovery_body,kind,user)
             def save_draft(db,stamp):
+                order_drafts.checkout(db,body['request_key'],body.get("order_draft_revision"),user)
                 gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(user.id),
                     location=user.location,register=user.register,kind=kind,
                     body=recovery_body if kind=='register' else body,created_at=stamp)
@@ -2666,6 +2668,7 @@ async def production_order_submit(request,body,token,expiry,*,recovery_body=None
             kind='register' if options.get('retail_checkout') else 'order'
             body,recovery_body=freeze_cardpointe_pos_checkout(body,recovery_body,kind,u)
             def save_draft(db,stamp):
+                order_drafts.checkout(db,body['request_key'],body.get("order_draft_revision"),u)
                 saved=recovery_body if kind=='register' else body
                 gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(u.id),
                     location=u.location,register=u.register,kind=kind,body=saved,created_at=stamp)
@@ -3042,6 +3045,64 @@ async def cardpointe_attempt_status(attempt_id: str, request: Request):
                             headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/order-drafts")
+async def order_draft_list(request: Request):
+    if denied := await guard(request):
+        return denied
+    user = staff.CURRENT.get()
+    if user.location is None:
+        return JSONResponse({"error": "Select a selling location."}, 400)
+    with closing(get_db()) as con:
+        return {"rows": order_drafts.list_for(con,user)}
+
+
+@app.get("/api/order-drafts/{draft_id}")
+async def order_draft_read(draft_id: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    try:
+        with closing(get_db()) as con:
+            return order_drafts.read(con,draft_id,staff.CURRENT.get())
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)},404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)},409)
+
+
+@app.put("/api/order-drafts/{draft_id}")
+async def order_draft_save(draft_id: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    user = staff.CURRENT.get()
+    if user.location is None:
+        return JSONResponse({"error": "Select a selling location."},400)
+    body=await json_object(request, 150*1024)
+    try:
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            return order_drafts.save(con,draft_id,user,body.get("revision"),body.get("payload"),now_iso())
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)},404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)},409)
+
+
+@app.post("/api/order-drafts/{draft_id}/delete")
+async def order_draft_delete(draft_id: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    body=await json_object(request)
+    try:
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            order_drafts.delete(con,draft_id,staff.CURRENT.get(),body.get("revision"))
+            return {"ok":True}
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)},404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)},409)
+
+
 @app.post("/api/orders")
 async def create_order(request: Request):
     redir = await guard(request)
@@ -3141,6 +3202,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             if active and not gateway_preflight and approved_gateway_attempt != active[0]:
                 return JSONResponse({'error': 'Resolve the existing electronic payment before completing checkout.'}, 409)
         try:
+            order_drafts.checkout(con, request_key, body.get("order_draft_revision"), user)
             settings = read_settings(con, location=branch_id())
             if paper_entry is not None:
                 quick_ticket.check_contacts(sys.modules[__name__], con, paper_entry)
@@ -3336,6 +3398,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                     audit(con,"storefront_payment_sessions",request_key,"accepted",None,result["entity_id"],actor=web_reviewer)
                 con.execute("INSERT INTO checkout_requests VALUES(?,?,?,?,?,?)",
                             (request_key,user.id,branch_id(),user.register,payload_hash,json.dumps(result)))
+                if body.get("order_draft_revision") is not None:
+                    con.execute("UPDATE order_intake_drafts SET deleted=1,payload='{}' WHERE draft_id=?",(request_key,))
             con.commit()
         return result
 

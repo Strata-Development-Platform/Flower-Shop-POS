@@ -446,6 +446,7 @@ ROUTES = {
     "production_payment_context":"authenticated", "production_order_preflight":"sell", "production_order_payment":"sell",
     "production_retail_preflight":"sell", "production_retail_payment":"sell",
     "production_collection_preflight":"collect", "production_collection_payment":"collect",
+    "order_draft_list": "sell", "order_draft_read": "sell", "order_draft_save": "sell", "order_draft_delete": "sell",
     "quote_order": "sell", "quote_delivery": "sell", "create_order": "sell", "cardpointe_order_preflight": "sell", "cardpointe_attempt_status": "sell", "order_address_lookup": "sell",
     "order_status_selection": "orders", "bulk_order_status": "orders",
     "set_status": "orders", "add_note": "orders", "correct_order": "approvals",

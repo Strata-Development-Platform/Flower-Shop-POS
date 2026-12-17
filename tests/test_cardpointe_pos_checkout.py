@@ -386,6 +386,23 @@ class PosCheckoutActivationTests(PosCheckoutFixture):
 
 
 class PosCheckoutSaleTests(PosCheckoutFixture):
+    def test_resumed_order_draft_posts_card_exactly_once(self):
+        self.activate()
+        key=uuid4().hex
+        draft={"fields":{"f-sender":"Fixture Sender"},"items":[{"name":"Counter flowers","qty":1,"price":"10"}],
+            "customer_id":None,"tax_exempt":False,"tax_edited":False,"ack_edited":False,"delivery_fee_override":False}
+        saved=self.owner.put("/api/order-drafts/"+key,json={"revision":0,"payload":draft})
+        self.assertEqual(saved.status_code,200,saved.text)
+        body=self.order(request_key=key,order_draft_revision=saved.json()["revision"])
+        first=self.submit(body)
+        self.assertEqual(first.status_code,200,first.text)
+        retry=self.submit(body,token=False)
+        self.assertEqual(retry.status_code,200,retry.text)
+        self.assertEqual(first.json(),retry.json())
+        self.gateway.authorize.assert_called_once()
+        self.assertEqual(self.owner.get("/api/order-drafts").json()["rows"],[])
+        self.assertEqual(self.owner.get("/api/order-drafts/"+key).status_code,404)
+
     def test_both_sale_screens_post_exact_fee_tax_and_stock_once(self):
         self.activate()
         self.post("/api/settings", {"credit_card_fee_enabled": "1", "credit_card_fee_rate": "3", "tax_credit_card_fee": "1"})

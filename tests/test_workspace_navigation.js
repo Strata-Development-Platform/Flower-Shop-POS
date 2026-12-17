@@ -2889,3 +2889,44 @@ test("Take Order preserves a handwritten sympathy acknowledgment until staff res
   context.syncIntakeAcknowledgment();
   assert.equal(ack.value, "");
 });
+
+test("order draft autosave persists only allowed fields and flushes before leaving", async () => {
+  const {context}=loadApp();
+  const status={}, controls={"#intake-draft-status":status,"#f-sender":{value:"Buyer"},"#f-recipient":{value:"Recipient"},
+    "#p-amount":{value:"50"},"#p-check-number":{value:"987"},"#f-tax-exempt":{checked:false,dataset:{}},"#f-ack":{value:"",dataset:{}}};
+  context.document.querySelector=key=>controls[key]||null;
+  context.uniquePaymentKey=()=>"a".repeat(32);
+  context.setInterval=fn=>{context.tick=fn;return 1;};
+  context.clearInterval=()=>{};
+  context.window={addEventListener(){},removeEventListener(){}};
+  const calls=[];
+  context.jpost=async(url,body,method)=>{calls.push({url,body:JSON.parse(JSON.stringify(body)),method});
+    return {draft_id:"a".repeat(32),revision:calls.length};};
+  vm.runInContext('formItems.push({name:"Roses",qty:1,price:"25",token:"do-not-store"});',context);
+  const root={isConnected:true};
+  context.attachIntakeDraft(root);
+  controls["#f-sender"].value="Updated buyer";
+  assert.equal(await context.leaveIntakeDraft(),true);
+  assert.equal(calls.length,1);
+  assert.equal(calls[0].method,"PUT");
+  assert.equal(calls[0].body.payload.fields["f-sender"],"Updated buyer");
+  assert.deepEqual(calls[0].body.payload.items,[{name:"Roses",qty:1,price:"25"}]);
+  assert.equal(calls[0].body.payload.fields["p-amount"],undefined);
+  assert.equal(calls[0].body.payload.fields["p-check-number"],undefined);
+  assert.equal(vm.runInContext("activeIntakeDraft",context),null);
+});
+
+test("failed autosave keeps current form open instead of silently losing it",async()=>{
+  const {context}=loadApp();
+  const status={},sender={value:"Initial"};
+  context.document.querySelector=key=>key==="#intake-draft-status"?status:key==="#f-sender"?sender:null;
+  context.uniquePaymentKey=()=>"b".repeat(32);context.setInterval=()=>1;context.clearInterval=()=>{};
+  context.window={addEventListener(){},removeEventListener(){}};context.toast=()=>{};
+  context.jpost=async()=>{throw Error("Offline")};
+  context.attachIntakeDraft({isConnected:true});sender.value="Changed";
+  assert.equal(await context.leaveIntakeDraft(),false);
+  assert.match(status.textContent,/Draft not saved: Offline/);
+  assert.ok(vm.runInContext("activeIntakeDraft",context));
+  context.jpost=async()=>({draft_id:"b".repeat(32),revision:1});
+  assert.equal(await context.leaveIntakeDraft(),true);
+});
