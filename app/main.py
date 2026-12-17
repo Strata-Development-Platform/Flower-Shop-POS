@@ -2017,6 +2017,8 @@ def checkout_price(body, settings, con, *, require_payment_type=False, allow_ord
     if charge and payment is not None:
         raise ValueError("Remove the payment before charging this order to a house account.")
     method = payment_types.checkout_method(con, body, required=require_payment_type)
+    if method == payment_types.COD and not allow_order_exemption:
+        raise ValueError("COD is available only for staff Take Order.")
     payment_types.check_number(body.get("check_number"), method)
     if isinstance(payment, dict):
         payment = {**payment, "method": method}
@@ -3379,6 +3381,10 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     payment = body.get("payment") or {}
     payment_method = payment_types.checkout_method(con, body, required=require_payment_type)
     payment_label = payment_types.label(con, payment_method)
+    if payment_method == payment_types.COD and (charge or require_full_payment or paper_entry is not None or
+            not str(body.get("order_type") or "").lower().endswith(("delivery","pickup","pick up")) or body.get("wire_out") or
+            str(body.get("channel_suffix") or "").lower().startswith("fsn-")):
+        return JSONResponse({"error":"COD is available only for local delivery and pickup orders."},400)
     check_number = payment_types.check_number(body.get("check_number"), payment_method)
     collect = paper_entry is None or paper_entry['paid']
     recorded_payment = float(priced.payment_total) if collect and priced.payment_total is not None else None
@@ -5584,6 +5590,31 @@ def mileage_report(params):
 def delivery_draft_column(con):
     # Older deployed archives predate the draft flag. Their orders are published.
     return "is_draft" if any(row["name"] == "is_draft" for row in con.execute("PRAGMA table_info(orders)")) else "0"
+
+
+@app.get("/api/cod-orders")
+async def outstanding_cod_orders(request: Request):
+    if denied := await guard(request):
+        return denied
+    user=staff.CURRENT.get()
+    if user.location is None:
+        return JSONResponse({"error":"Select a selling location."},400)
+    def load():
+        with closing(get_db()) as con:
+            records=[dict(row) for row in con.execute("""SELECT entity_id,increment_id,customer_name,delivery_date
+                FROM orders WHERE payment_method='cod' AND source='clone' AND NOT is_draft
+                AND coalesce(selling_location_id,1)=? ORDER BY delivery_date,entity_id""",(user.location,))]
+            ledger=financials.OrderLedger(con,entity_ids=[row["entity_id"] for row in records])
+            rows=[]
+            for row in records:
+                entry=ledger.entries.get(row["entity_id"])
+                if not entry or not entry["included"] or entry["kind"]!="Invoice" or entry["house"] or entry.get("removed"):
+                    continue
+                if entry["due"] is None or entry["due"]>0:
+                    rows.append({**row,"due_cents":entry["due"],"total_cents":entry["invoice_total"],
+                                 "review":bool(entry["flags"] or entry["due"] is None)})
+            return {"rows":rows,"total_cents":sum(row["due_cents"] or 0 for row in rows)}
+    return await run_in_threadpool(load)
 
 
 @app.get("/api/deliveries")

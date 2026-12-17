@@ -9,6 +9,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS payment_types (
     active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
 )"""
 HOUSE = "house_account"
+COD = "cod"
 STANDARD = {"cash": "Cash", "credit_card": "Credit", "check": "Check", HOUSE: "House Account"}
 ALIASES = {
     "cash": "cash", "check": "check", "cheque": "check", "check / money order": "check", "checkmo": "check",
@@ -49,6 +50,8 @@ def custom_code(name):
 
 def identity(label):
     name = archive_label(label)
+    if name.casefold() in {"cod", "cash on delivery", "cash on delivery (cod)"}:
+        return COD, "COD"
     if name == "store_credit":
         return "store_credit", "Store credit"
     if not name or name.casefold() in {"online", "unclassified", "multiple"}:
@@ -139,6 +142,10 @@ def checkout_method(db, body, *, required=False):
         raise ValueError("Select a payment type before completing the order.")
     if method == HOUSE:
         raise ValueError("Use Charge to House Account to bill a customer account.")
+    if method == COD:
+        if payment is not None or "ha" in str(body.get("channel_suffix") or "").lower().split("-"):
+            raise ValueError("COD is unpaid and cannot be charged to a house account.")
+        return COD
     if method not in STANDARD and not db.execute(
             "SELECT 1 FROM payment_types WHERE code=? AND active", (method,)).fetchone():
         raise ValueError("Select an available payment type before completing the order.")
@@ -148,6 +155,8 @@ def checkout_method(db, body, *, required=False):
 def label(db, code):
     if code is None:
         return None
+    if code == COD:
+        return "COD"
     if code in STANDARD:
         return STANDARD[code]
     row = db.execute("SELECT name FROM payment_types WHERE code=?", (code,)).fetchone()

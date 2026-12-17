@@ -91,6 +91,7 @@ $("#menu-scrim").onclick = () => { setMenu(false); $("#menu-toggle").focus(); };
 const WORKSPACE_RENDERERS = {
   today: () => renderToday(),
   orders: () => renderOrders(),
+  "cod-orders": () => renderCODOrders(),
   "web-orders": () => renderWebOrders(),
   "fsn-orders": () => renderFsnOrders(),
   "fsn-florists": () => renderFsnFlorists(),
@@ -1856,12 +1857,12 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     ${!o.removed && !o.removal_pending ? `<section class="panel" aria-labelledby="ticket-financial-actions"><h3 id="ticket-financial-actions">Payment and correction actions</h3><p class="sub">Record payment, refund money, or correct evidence using the named action. Status changes do not record a refund.</p><div class="bar"><button id="btn-issue-refund" type="button" class="secondary">Issue refund…</button><button id="btn-credit-memo" class="secondary" title="Reference note; does not issue a cash refund">Record credit memo note</button></div></section>` : ""}
     ${permissions("sell") && !cancelled && !o.removed && !o.removal_pending ? `<section id="ticket-payment-type"><div class="bar">
       <span>Payment type: <strong>${esc(financial?.house_account_due_date ? "House Account" : !o.payment_method || o.payment_method === "recorded" ? "Not selected" : o.payment_method_print || o.payment_method)}</strong></span>
-      <button id="correct-payment-type" type="button" class="secondary">Correct payment type</button>
+      ${o.payment_method==="cod"?"":'<button id="correct-payment-type" type="button" class="secondary">Correct payment type</button>'}
       ${o.source === "clone" && !o.is_draft && !financial?.house && financial?.due > 0 && !financial?.flags?.length ?
         '<button id="record-ticket-payment" type="button">Record payment / Mark paid</button>' : ""}
       ${financial?.house && financial?.due > 0 && o.billing_account_key && permissions("collect") ?
         '<button id="collect-ticket-payment" type="button">Apply account payment</button>' : ""}
-      </div>${financial?.house ? `<p class="sub">Billed to ${esc(o.billing_account_name || "customer account")}
+      </div>${o.payment_method==="cod"?`<p class="sub">${financial?.due>0?"COD payment pending · "+money(financial.due):"COD paid"}</p>`:""}${financial?.house ? `<p class="sub">Billed to ${esc(o.billing_account_name || "customer account")}
         ${o.billing_review_reason ? ` · ${esc(o.billing_review_reason)}` : ` · Statement balance for this ticket: ${money(financial.due)}`}</p>` : ""}</section>` : ""}
     ${permissions("balance_review") && financial?.house && financial.included && financial.kind === "Invoice" && financial.invoice_total > 0
       ? '<section><details id="receivable-review"><summary>Verify accounts receivable balance</summary><div id="receivable-review-body"></div></details></section>' : ""}
@@ -2166,6 +2167,21 @@ function editOrderText(button, eid, field, value, refresh) {
   };
 }
 
+async function renderCODOrders() {
+  $("#view").innerHTML=`${pageHeading("Outstanding COD orders","Collect unpaid pickup and delivery orders without a house account.")}
+    <section class="panel" id="cod-list"><p>Loading COD orders…</p></section>`;
+  const target=$("#cod-list"),data=await jget("/api/cod-orders");
+  if(!target.isConnected)return;
+  target.innerHTML=`<h2>Outstanding balance: ${money(data.total_cents/100)}</h2>`+
+    (data.rows.length?`<div class="table-scroll"><table class="grid"><thead><tr><th>Order</th><th>Sender</th><th>Fulfillment date</th><th>Balance</th><th>Action</th></tr></thead><tbody>
+    ${data.rows.map(row=>`<tr><td>${esc(row.increment_id)}</td><td>${esc(row.customer_name||"—")}</td>
+    <td>${esc(dateLabel(row.delivery_date))}</td><td>${row.due_cents==null?"Review":money(row.due_cents/100)}</td>
+    <td><button type="button" data-cod-order="${esc(row.entity_id)}">${row.review?"Review ticket":"View / collect"}</button></td></tr>`).join("")}</tbody></table></div>`:
+    '<p class="empty-state">No outstanding COD orders at this store.</p>');
+  for(const button of target.querySelectorAll("[data-cod-order]"))
+    button.onclick=()=>openOrder(button.dataset.codOrder,()=>show("cod-orders"));
+}
+
 function paymentOptions(types, includeHouse = false, orderMode = "") {
   return types.rows.filter(row => includeHouse || row.code !== "house_account").map(({code, name}) => {
     if (code === "credit_card" && orderMode && types.order_card_allow_external) {
@@ -2178,7 +2194,7 @@ function paymentOptions(types, includeHouse = false, orderMode = "") {
       : code === "credit_card" && types.credit_mode === "offline" ? "Credit (Offline / Terminal)"
       : code === "house_account" ? "House Account (Net 30)" : name;
     return `<option value="${esc(code)}">${esc(label)}</option>`;
-  }).join("");
+  }).join("")+(includeHouse && types.cod_order?'<option value="cod">Cash on Delivery (COD)</option>':"");
 }
 
 async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
@@ -2210,7 +2226,7 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
         if (saving) return;
         saving = true; resume.disabled = true;
         try {
-          const body = {request_key:prior.reference,digest:prior.digest,reason:prior.reason};
+          const body = {request_key:prior.reference,digest:prior.digest,reason:prior.reason,...(data.cod?{received_cents:prior.amount_cents}:{})};
           const result = prior.status === "pending"
             ? await existingTicketCardEntry(eid,data.card_processor,prior.amount_cents,body)
             : await jpost(`/api/order/${eid}/payment-type/card`,{...body,token:null,expiry:null});
@@ -2225,19 +2241,20 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       dialog.querySelector('[role="status"]').textContent = data.blocked;
       return;
     }
-    dialog.innerHTML = `<h2 id="payment-type-title">Correct payment type</h2>
+    dialog.innerHTML = `<h2 id="payment-type-title">${data.cod?"Collect COD payment":"Correct payment type"}</h2>
       <form><label>Payment type <select name="method" required><option value="">Select payment type</option>
         ${paymentOptions({...data.types,order_card_allow_external:true}, true, data.card_processor ? (data.card_processor.mode==="uat"?"sandbox":"production") : "")}</select></label>
         ${checkNumberField("ticket-check-number")}
         <p class="sub">Recorded amounts, tax, fees and payment dates are preserved.</p>
         ${data.has_payment ? "" : '<p class="notice">No payment has been recorded. Selecting a type does not mark this ticket paid.</p>'}
         ${data.can_mark_paid ? `<label data-payment-received><input type="checkbox" name="mark_paid" ${receivePayment && !data.wire_issue ? "checked" : ""} ${data.wire_issue ? "disabled" : ""}>
-          Payment received — mark paid (${money(data.due_cents / 100)})</label>
-          <p class="sub" data-payment-help>Records the remaining balance as received at this register now. Confirm that payment was received; this does not charge a card.</p>` : ""}
+          Payment received (${money(data.due_cents / 100)} remaining)</label>
+          ${data.cod?`<label>Amount received <input name="cod_amount" type="number" min="0.01" max="${data.due_cents/100}" step="0.01" required value="${(data.due_cents/100).toFixed(2)}"></label>`:""}
+          <p class="sub" data-payment-help>Records the selected amount as received at this register now. Confirm that payment was received; this does not charge a card.</p>` : ""}
         <p class="sub" data-house-help hidden>Bill ${money(data.due_cents / 100)} to ${esc(data.buyer_name || "the linked customer")}’s House Account, due 30 days from the ticket date. This remains unpaid until an account payment is collected.</p>
         ${data.wire_issue ? `<p class="checkout-requirements" role="alert"><strong>Complete Wire-Out details before recording payment</strong><br>${esc(data.wire_issue)}</p>` : ""}
         ${data.can_mark_paid ? cashTenderFields("ticket-cash") : ""}
-        <label>Correction reason <textarea name="reason" maxlength="500" required></textarea></label>
+        <label>${data.cod?"Payment note":"Correction reason"} <textarea name="reason" maxlength="500" required>${data.cod?"COD payment received":""}</textarea></label>
         <p role="status" class="err"></p><div class="bar"><button type="submit">Save payment type</button>
           <button type="button" data-close class="secondary">Cancel</button></div></form>`;
     const form = dialog.querySelector("form"), picker = form.elements.method;
@@ -2245,7 +2262,10 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
     form.elements.check_number.value = data.check_number || "";
     bindCheckNumber(picker, form.elements.check_number);
     const cashInput = form.elements.cash_received;
-    const refreshCash = cashInput ? bindCashTender(picker, cashInput, () => data.due_cents / 100) : null;
+    const paymentAmount=()=>data.cod?Number(form.elements.cod_amount.value):data.due_cents/100;
+    if(data.cod && form.elements.mark_paid) {form.elements.mark_paid.checked=true;form.elements.mark_paid.closest("label").hidden=true;}
+    const refreshCash = cashInput ? bindCashTender(picker, cashInput, paymentAmount) : null;
+    form.elements.cod_amount?.addEventListener("input",()=>refreshCash?.());
     const refreshPaymentCash = () => {
       refreshCash?.();
       if (cashInput && !form.elements.mark_paid?.checked) {cashInput.closest('label').hidden = true;cashInput.disabled = true;cashInput.setCustomValidity('');}
@@ -2256,13 +2276,13 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
     picker.onchange = () => {
       const house = picker.value === "house_account";
       dialog.querySelector("[data-house-help]").hidden = !house;
-      for (const element of dialog.querySelectorAll("[data-payment-received],[data-payment-help]")) element.hidden = house;
+      for (const element of dialog.querySelectorAll("[data-payment-received],[data-payment-help]")) element.hidden = house || (data.cod && element.matches("[data-payment-received]"));
       if (house && form.elements.mark_paid) form.elements.mark_paid.checked = false;
       if (data.card_processor) {
         const integrated = picker.value === "credit_card";
         if (integrated && form.elements.mark_paid) form.elements.mark_paid.checked = true;
         const help = dialog.querySelector("[data-payment-help]");
-        if (help) help.textContent = integrated ? "Charge the verified remaining balance securely with CardPointe. No previous payment is charged again." :
+        if (help) help.textContent = integrated ? "Charge the selected amount securely with CardPointe. No previous payment is charged again." :
           "Confirm payment has already been received. This does not charge a card.";
         const submit = form.querySelector('button[type="submit"]');
         if (submit) submit.textContent = integrated ? "Charge with CardPointe" : "Save payment type";
@@ -2284,27 +2304,29 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       const status = form.querySelector('[role="status"]');
       status.textContent = "Saving payment type…";
       try {
-        const cashData = form.elements.mark_paid?.checked ? cashPaymentData(picker.value, cashInput, data.due_cents / 100) : {};
+        const amountCents=Math.round(paymentAmount()*100);
+        const cashData = form.elements.mark_paid?.checked ? cashPaymentData(picker.value, cashInput, paymentAmount()) : {};
         const integrated = Boolean(data.card_processor && picker.value === "credit_card");
         const method = picker.value === "credit_card_offline" ? "credit_card" : picker.value;
         const markPaid = Boolean(form.elements.mark_paid?.checked);
         let result;
         if (integrated) {
           if (!markPaid) throw new Error("Select payment received to charge the reviewed balance.");
-          result = await existingTicketCardEntry(eid,data.card_processor,data.due_cents,
-            {request_key:uniquePaymentKey(),digest:data.digest,reason:form.elements.reason.value.trim()});
+          result = await existingTicketCardEntry(eid,data.card_processor,amountCents,
+            {request_key:uniquePaymentKey(),digest:data.digest,reason:form.elements.reason.value.trim(),...(data.cod?{received_cents:amountCents}:{})});
           if (!result) return;
         } else {
           const external = method === "credit_card" && markPaid;
-          if (external && !confirm("Confirm this exact remaining balance was already paid on your external terminal. No new charge will be made.")) return;
+          if (external && !confirm("Confirm this payment was already received on your external terminal. No new charge will be made.")) return;
           result = await jpost(`/api/order/${eid}/payment-type`, {...cashData, method,
             check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
             reason: form.elements.reason.value, digest: data.digest, mark_paid: markPaid,
+            ...(data.cod?{received_cents:amountCents}:{}),
             ...(external ? {external_card_confirmed:true} : {}),
             ...(wireHouseConfirmation ? {wire_house_confirmation:wireHouseConfirmation} : {})});
         }
         dialog.close();
-        toast(result.wire_out_queued ? `Charged to ${result.buyer_name}’s House Account · Wire-Out queued to send` : result.marked_paid ? "Payment recorded · ticket paid" + cashChangeText(result) : result.house_charged ?
+        toast(data.cod && result.payment_recorded && !result.marked_paid ? "COD payment recorded · "+money(result.remaining_cents/100)+" remaining" : result.wire_out_queued ? `Charged to ${result.buyer_name}’s House Account · Wire-Out queued to send` : result.marked_paid ? "Payment recorded · ticket paid" + cashChangeText(result) : result.house_charged ?
           `Charged to ${result.buyer_name}’s House Account statement` : "Payment type corrected");
         await onSaved();
       } catch (error) {
@@ -2552,13 +2574,14 @@ async function renderNewOrder() {
         <h3>Payment</h3>
         <div id="checkout-required-fields" class="checkout-requirements" role="status" hidden></div>
         <p id="wire-auto-send-help" class="notice" hidden>After full payment, or confirmation of a House Account charge and send, this order queues for FSN automatically. Complete all highlighted routing fields first. This does not charge a card.</p>
-        <label>Payment type <select id="p-method" data-card-mode="${esc(types.order_card_mode || "")}" required><option value="" selected disabled>Select payment type</option>${paymentOptions(types, true, types.order_card_mode)}</select></label>
+        <label>Payment type <select id="p-method" data-card-mode="${esc(types.order_card_mode || "")}" required><option value="" selected disabled>Select payment type</option>${paymentOptions({...types,cod_order:true}, true, types.order_card_mode)}</select></label>
         ${checkNumberField("p-check-number")}
         <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
         ${cashTenderFields("p-cash")}
         <button id="use-full-balance" class="text-button" type="button" disabled>Use full balance</button>
         <p id="credit-offline-help" class="sub" hidden>Run the card on your terminal, then record the approved amount here.</p>
+        <p id="cod-payment-help" class="notice" hidden>Save this order unpaid. Collect payment directly from its ticket or Outstanding COD Orders.</p>
         <p id="house-charge-help" class="sub" hidden>The full total goes on the buyer’s house account and is due in 30 days.</p>
       </div>
       <div class="counter-actions">
@@ -2751,8 +2774,11 @@ async function renderNewOrder() {
   };
   $("#p-method").addEventListener("change", () => {
     const charge = chargingHouseAccount();
-    $("#p-amount-field").hidden = charge;
-    $("#use-full-balance").hidden = charge;
+    const cod=$("#p-method").value==="cod";
+    $("#p-amount-field").hidden = charge||cod;
+    $("#use-full-balance").hidden = charge||cod;
+    $("#cod-payment-help").hidden=!cod;
+    if(cod)$("#p-amount").value="";
     $("#house-charge-help").hidden = !charge;
     const integrated = $("#p-method").value === "credit_card" && types.order_card_mode;
     const offline = $("#p-method").value === "credit_card_offline";
@@ -2761,9 +2787,11 @@ async function renderNewOrder() {
       : "Run the card on your terminal, then record the approved amount here.";
     $("#credit-offline-help").hidden = !offline && $("#p-method").value !== "credit_card";
     $("#p-amount").placeholder = integrated ? "Full balance" : "0.00";
-    $("#save-order").textContent = charge ? "Charge to house account" : "Complete order";
+    $("#save-order").textContent = charge ? "Charge to house account" : cod ? "Save COD order" : "Complete order";
     $("#save-email-receipt").textContent = charge ? "Charge account & email summary" : "Complete & email receipt";
     const printReceipt = $("#save-print-receipt");
+    $("#save-email-receipt").hidden=cod;
+    if(printReceipt)printReceipt.hidden=cod;
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
     $("#p-amount-label").textContent = ($("#p-method").value === "credit_card" || offline)
       ? (integrated ? "Credit payment before fee (blank pays full balance)" : "Credit payment before fee") : "Payment amount (optional)";
@@ -3587,7 +3615,7 @@ function orderPriceInputs() {
     tips: $("#f-tip").value,
     payment_method: method,
     check_number: method === "check" ? $("#p-check-number").value.trim() : null,
-    payment: !charge && amount ? {method, amount} : null,
+    payment: !charge && method!=="cod" && amount ? {method, amount} : null,
     ...(charge ? {charge_to_house_account: true} : {}),
   };
 }

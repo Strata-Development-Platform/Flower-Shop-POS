@@ -223,6 +223,26 @@ class ExistingTicketCardTests(PosCheckoutFixture):
         return {"request_key": uuid4().hex, "digest": view["digest"],
                 "reason": "Customer paid existing ticket", "token": self.token, "expiry": "1230"}
 
+    def test_cod_partial_card_receipt_and_replay(self):
+        body = self.order(order_type="Walk-In / Pickup", pickup_time="12:00")
+        for key in ("payment", "expected_total", "expected_payment_total"):
+            body.pop(key)
+        body["payment_method"] = "cod"
+        eid = self.post("/api/orders", body)["entity_id"]
+        self.activate()
+        due = self.preview_ticket(eid)["due_cents"]
+        payment = self.charge_body(eid)
+        payment["received_cents"] = 300
+        url = f"/api/order/{eid}/payment-type/card"
+        result = self.post(url, payment)
+        self.assertFalse(result["marked_paid"])
+        self.assertEqual(result["remaining_cents"], due - 300)
+        replay = self.post(url, payment)
+        self.assertTrue(replay["replayed"])
+        self.assertFalse(replay["marked_paid"])
+        self.assertEqual(replay["remaining_cents"], due - 300)
+        self.gateway.authorize.assert_called_once()
+
     def test_original_ticket_is_paid_once_and_refund_links_to_original_charge(self):
         eid = self.unpaid()
         self.activate()

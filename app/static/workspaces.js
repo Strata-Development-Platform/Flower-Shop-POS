@@ -5,6 +5,7 @@ const WORKSPACES = {
   today: ["garden", "Daily work", "Today"],
   "web-orders": ["garden", "Daily work", "Web Orders"],
   orders: ["garden", "Daily work", "Orders"],
+  "cod-orders": ["counter", "Counter", "Outstanding COD"],
   "fsn-orders": ["wire", "Wire Services", "Flower Shop Network"],
   "fsn-florists": ["wire", "Wire Services", "Find florists"],
   "fsn-history": ["wire", "Wire Services", "Order history"],

@@ -14,6 +14,37 @@ from fastapi.testclient import TestClient
 
 
 class LocationTest(unittest.TestCase):
+    def test_cod_order_partial_receipts_and_outstanding_balance(self):
+        self.post(self.owner, "/api/staff/register", {"register_id": 1})
+        body = {"items": [{"name": "Roses", "price": "30", "qty": 1}],
+                "delivery_charge": "0", "payment_method": "cod", "order_type": "Phone / Delivery"}
+        eid = self.post(self.owner, "/api/orders", body)["entity_id"]
+        url = f"/api/order/{eid}/payment-type"
+        view = self.get(self.owner, url)
+        self.assertTrue(view["cod"])
+        due = view["due_cents"]
+        self.assertGreater(due, 1000)
+        outstanding = self.get(self.owner, "/api/cod-orders")
+        self.assertEqual(outstanding["total_cents"], due)
+        payload = {"digest": view["digest"], "method": "cash", "reason": "COD deposit",
+                   "mark_paid": True, "received_cents": 1000}
+        result = self.post(self.owner, url, payload)
+        self.assertFalse(result["marked_paid"])
+        self.assertEqual(result["remaining_cents"], due - 1000)
+        self.post(self.owner, url, payload, status=409)
+        view = self.get(self.owner, url)
+        payload.update(digest=view["digest"], received_cents=due, method="check", check_number="123")
+        self.post(self.owner, url, payload, status=400)
+        payload["received_cents"] = due - 1000
+        self.assertTrue(self.post(self.owner, url, payload)["marked_paid"])
+        self.assertEqual(self.get(self.owner, "/api/cod-orders")["rows"], [])
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT payment_method FROM orders WHERE entity_id=?", (eid,)).fetchone()[0], "cod")
+            self.assertEqual([row[0] for row in db.execute("SELECT method FROM payments WHERE entity_id=? ORDER BY id", (eid,))], ["cash", "check"])
+            ledger = self.main.financials.OrderLedger(db, entity_id=eid).entries[eid]
+            self.assertFalse(ledger["house"])
+            self.assertEqual(ledger["due"], 0)
+
     def test_standing_restart_preserves_history_and_reprices_future_drafts(self):
         from app import standing
         url = "/api/standing-orders"

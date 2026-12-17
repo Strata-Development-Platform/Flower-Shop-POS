@@ -16,7 +16,7 @@ const staffRoles = {
 };
 const tabPermissions = {
   "web-orders": "sell", "fsn-orders": "sell", "fsn-florists": "sell", "fsn-history": "sell", "wire-ledger": "companyReports",
-  today: "orders", orders: "orders", standing: "standing", customers: "account_history",
+  today: "orders", orders: "orders", "cod-orders":"sell", standing: "standing", customers: "account_history",
   catalog: "catalog", new: "sell", deliveries: "dispatch", pipeline: "events",
   proposals: "events", "event-calendar": "events", ledger: "reports", reports: "reports",
   "ledger-tax": "reports", "ledger-house": "reports", "ledger-house-invoices": "reports", "ledger-aging": "reports", "ledger-receivables": "companyReports",
@@ -41,7 +41,7 @@ function mayOpen(tab) {
   if (permission === "any") return true;
   if (permission === "accountActions") return activeStaff.location != null && ["collect","refund_collection","write_off"].some(permissions);
   if (permission === "catalog") return ["sell", "production", "events"].some(permissions);
-  if (activeStaff.location == null && ["new","collections","branch-settings"].includes(tab)) return false;
+  if (activeStaff.location == null && ["new","cod-orders","collections","branch-settings"].includes(tab)) return false;
   return permissions(permission);
 }
 
