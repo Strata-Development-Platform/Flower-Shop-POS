@@ -302,6 +302,12 @@ function fulfillmentTimeLabel(clock) {
   return fulfillmentClock.format(new Date(Date.UTC(2000, 0, 1, hour, minute)));
 }
 
+function todayOrderCompleted(row) {
+  // Use the effective fulfillment status, including deliveries recorded on paper.
+  const status = String(row.detail_status || "").trim();
+  return /^(taken|delivered|taken\s*\/\s*delivered|delivered\s*\/\s*taken|completed?)$/i.test(status);
+}
+
 function todayOrderStatus(row) {
   if (!row.status_revision) return statusBadge(row.detail_status);
   const current = row.order_status ?? row.detail_status ?? "";
@@ -424,13 +430,14 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
     const data = await jget(`/api/deliveries?date=${day}&all=1&scope=sales`);
     if (!target.isConnected) return;
     const orders = data.rows.filter(row => !row.is_draft && !/cancel|void/i.test(row.detail_status || ""))
-      .map(row => ({...row, scheduledTime: fulfillmentTime(row)}))
-      .sort((a, b) => (a.scheduledTime || "24:00").localeCompare(b.scheduledTime || "24:00"));
+      .map(row => ({...row, scheduledTime: fulfillmentTime(row), completed: todayOrderCompleted(row)}))
+      .sort((a, b) => Number(a.completed) - Number(b.completed) ||
+        (a.scheduledTime || "24:00").localeCompare(b.scheduledTime || "24:00"));
     const deliveries = orders.filter(row => fulfillmentMode(row) === "Delivery");
     const pickups = orders.filter(row => fulfillmentMode(row) === "Pickup");
     const pickupLocations = pickupLocationOptions(pickups);
     if (!pickupLocations.some(([id]) => id === pickupLocation)) pickupLocation = "";
-    const pending = orders.filter(row => !/taken|delivered|complete/i.test(row.detail_status || ""));
+    const pending = orders.filter(row => !row.completed);
     const needsAddress = row => fulfillmentMode(row) === "Delivery" && !row.directions_destination?.trim();
     const needsPickupTime = row => fulfillmentMode(row) === "Pickup" && !row.scheduledTime;
     const groups = {
@@ -514,7 +521,9 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
         </div>
       </div>` : "";
       title.textContent = label;
-      target.querySelector(".today-queue-count").textContent = `${rows.length} ${rows.length === 1 ? "order" : "orders"}`;
+      const completed = rows.filter(row => row.completed).length;
+      target.querySelector(".today-queue-count").textContent =
+        `${rows.length} ${rows.length === 1 ? "order" : "orders"}` + (completed ? ` · ${completed} completed` : "");
       for (const button of filterButtons) {
         button.setAttribute("aria-pressed", String(button.dataset.todayFilter === key));
         button.setAttribute("aria-controls", "today-work-list");
@@ -522,7 +531,8 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
       list.innerHTML = rows.length ? `${actions}<div class="table-scroll" tabindex="0" role="region" aria-labelledby="today-queue-title"><table class="grid">
         <thead><tr><th scope="col">Order</th><th scope="col">Recipient / pickup name</th>
           <th scope="col">Method</th><th scope="col">Fulfillment date / time</th><th scope="col">Address / pickup store</th><th scope="col">Instructions</th><th scope="col">Status</th></tr></thead>
-        <tbody>${rows.map(row => `<tr><td><div class="today-ticket">${check(row)}${actionButton(esc(row.increment_id), `data-today-order="${esc(row.entity_id)}"`, "text-button")}</div></td>
+        <tbody>${rows.map(row => `<tr><td><div class="today-ticket">${check(row)}${actionButton(esc(row.increment_id), `data-today-order="${esc(row.entity_id)}"`, "text-button")}</div>
+          ${row.completed ? '<span class="pill" data-tone="good"><span aria-hidden="true">✓</span> Completed</span>' : ""}</td>
           <td>${esc(fulfillmentMode(row) === "Delivery" ? row.recipient_name || row.shipping_name || "—" : row.customer_name || "—")}</td>
           <td>${esc(fulfillmentMode(row))}</td><td class="today-time">${esc(dateLabel(row.delivery_date, "weekday", "Date not recorded"))}
             <div class="sub">${esc(fulfillmentTimeLabel(row.scheduledTime))}</div></td>
