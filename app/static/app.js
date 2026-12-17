@@ -91,6 +91,7 @@ $("#menu-scrim").onclick = () => { setMenu(false); $("#menu-toggle").focus(); };
 const WORKSPACE_RENDERERS = {
   today: () => renderToday(),
   orders: () => renderOrders(),
+  "cod-orders": () => renderCODOrders(),
   "web-orders": () => renderWebOrders(),
   "fsn-orders": () => renderFsnOrders(),
   "fsn-florists": () => renderFsnFlorists(),
@@ -98,6 +99,7 @@ const WORKSPACE_RENDERERS = {
   deliveries: () => renderDeliveries(),
   standing: () => renderStandingOrders(),
   new: () => renderNewOrder(),
+  drafts: () => renderDraftOrders(),
   customers: () => renderCustomers(),
   search: () => renderGlobalSearch($("#q").value.trim()),
   billing: () => renderBilling(),
@@ -144,6 +146,7 @@ async function show(tab) {
   if (tab === "collections" && typeof pendingCollection !== "undefined" && !pendingCollection &&
       (typeof retailWorkflowMode === "undefined" || !retailWorkflowMode) && mayOpen("ledger-receivables")) tab = "ledger-receivables";
   if (!mayOpen(tab)) return;
+  if (activeIntakeDraft && !await leaveIntakeDraft()) return;
   if (state.tab === "settings" && settingsPanel === "notifications") stopOrderPreview();
   orderDetailRequest++;
   state.tab = tab;
@@ -1682,6 +1685,7 @@ function issueOrderRefund(order, onRecorded) {
 }
 
 async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = null, {previewTicket = false, emailReceipt = false} = {}) {
+  if (activeIntakeDraft && !await leaveIntakeDraft()) return;
   const tab = state.tab, page = document.body.dataset.page, request = ++orderDetailRequest;
   const [o, pi] = await Promise.all([
     jget("/api/order/" + eid), jget(`/api/order/${eid}/prints`)]);
@@ -1709,7 +1713,8 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
   const orderFlags = (financial?.flags || []).filter(flag => !resolvedFlags.includes(flag));
   const accountingReview = !cancelled && mayOpen("ledger") && (orderFlags.length || resolvedFlags.length);
   const paymentSummary = o.removal_receipt ? '<section><h3>Reversed order</h3><p>The original sale and its dated reversal remain in Accounting. This ticket has no amount due.</p></section>' : cancelled ? `<section><h3>Canceled ticket</h3>
-    <p class="sub">Retained in order history. Excluded from financial totals.</p></section>` : financial?.kind === "Wire service order" ? wireOrderPaymentSummary(financial) : financial ? `<section><h3>Billing and payments</h3>
+    <p class="sub">Retained in order history. Excluded from financial totals.</p></section>` : financial?.kind === "Wire service order" ? wireOrderPaymentSummary(financial) : financial?.kind === "Shop write-off" ?
+      `<section><h3>Shop write-off</h3><p>Internal arrangement valued at <strong>${money(financial.invoice_total-financial.tax)}</strong> before estimated tax. No payment received and no amount due.</p></section>` : financial ? `<section><h3>Billing and payments</h3>
     <div class="bar"><span>${esc(financial.record_type || financial.kind)}</span>${!o.removed && financial.invoice_total > 0 && financial.due === 0 && !financial.refund && !financial.written_off ? "<strong>Paid</strong>" : ""}<span>Invoiced <b>${money(financial.invoice_total) || "—"}</b></span>
       <span>Recorded paid <b>${money(financial.paid) || "Unknown"}</b></span>
       <span>Refunds <b>${money(financial.refund) || "—"}</b></span>
@@ -1722,7 +1727,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     <div class="bar"><label for="order-customer-search">Find the customer profile</label>
       <input id="order-customer-search" type="search"></div><div id="order-customer-results"></div>
     </details></section>` : "";
-  const printBtns = (cancelled ? [] : [["invoice", "Print invoice"], ["workorder", "Print work order"]])
+  const printBtns = (cancelled ? [] : o.payment_method==="write_off" ? [["workorder","Print work order"]] : [["invoice", "Print invoice"], ["workorder", "Print work order"]])
     .map(([view, label]) =>
       `<a class="btn secondary" target="_blank" rel="noopener" data-print-feedback="order-print-feedback" href="/print/${eid}/${view}">${label}</a>`).join(" ");
   const originalPrints = [["invoice", "Original invoice"], ["workorder", "Original work order"], ["ticket", "Original ticket"]]
@@ -1771,7 +1776,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
               <div id="order-ticket-printer-options" hidden></div>
               <a class="btn secondary" target="_blank" rel="noopener" data-browser-print href="/print/${eid}/ticket?format=current">Open ticket preview</a>
               ${printBtns} ${browserReceipt} ${receiptBtns} ${originalPrints}
-              ${!cancelled && !o.removed ? '<button id="invoice-email" type="button" class="secondary">Email invoice</button>' : ""}
+              ${!cancelled && !o.removed && o.payment_method!=="write_off" ? '<button id="invoice-email" type="button" class="secondary">Email invoice</button>' : ""}
             </div>
           </details>
           ${!o.removed ? `<details class="order-action-menu" name="order-actions">
@@ -1856,12 +1861,12 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     ${!o.removed && !o.removal_pending ? `<section class="panel" aria-labelledby="ticket-financial-actions"><h3 id="ticket-financial-actions">Payment and correction actions</h3><p class="sub">Record payment, refund money, or correct evidence using the named action. Status changes do not record a refund.</p><div class="bar"><button id="btn-issue-refund" type="button" class="secondary">Issue refund…</button><button id="btn-credit-memo" class="secondary" title="Reference note; does not issue a cash refund">Record credit memo note</button></div></section>` : ""}
     ${permissions("sell") && !cancelled && !o.removed && !o.removal_pending ? `<section id="ticket-payment-type"><div class="bar">
       <span>Payment type: <strong>${esc(financial?.house_account_due_date ? "House Account" : !o.payment_method || o.payment_method === "recorded" ? "Not selected" : o.payment_method_print || o.payment_method)}</strong></span>
-      <button id="correct-payment-type" type="button" class="secondary">Correct payment type</button>
+      ${["cod","write_off"].includes(o.payment_method)?"":'<button id="correct-payment-type" type="button" class="secondary">Correct payment type</button>'}
       ${o.source === "clone" && !o.is_draft && !financial?.house && financial?.due > 0 && !financial?.flags?.length ?
         '<button id="record-ticket-payment" type="button">Record payment / Mark paid</button>' : ""}
       ${financial?.house && financial?.due > 0 && o.billing_account_key && permissions("collect") ?
         '<button id="collect-ticket-payment" type="button">Apply account payment</button>' : ""}
-      </div>${financial?.house ? `<p class="sub">Billed to ${esc(o.billing_account_name || "customer account")}
+      </div>${o.payment_method==="cod"?`<p class="sub">${financial?.due>0?"COD payment pending · "+money(financial.due):"COD paid"}</p>`:o.payment_method==="write_off"?'<p class="sub">Shop write-off — no payment received.</p>':""}${financial?.house ? `<p class="sub">Billed to ${esc(o.billing_account_name || "customer account")}
         ${o.billing_review_reason ? ` · ${esc(o.billing_review_reason)}` : ` · Statement balance for this ticket: ${money(financial.due)}`}</p>` : ""}</section>` : ""}
     ${permissions("balance_review") && financial?.house && financial.included && financial.kind === "Invoice" && financial.invoice_total > 0
       ? '<section><details id="receivable-review"><summary>Verify accounts receivable balance</summary><div id="receivable-review-body"></div></details></section>' : ""}
@@ -2166,6 +2171,21 @@ function editOrderText(button, eid, field, value, refresh) {
   };
 }
 
+async function renderCODOrders() {
+  $("#view").innerHTML=`${pageHeading("Outstanding COD orders","Collect unpaid pickup and delivery orders without a house account.")}
+    <section class="panel" id="cod-list"><p>Loading COD orders…</p></section>`;
+  const target=$("#cod-list"),data=await jget("/api/cod-orders");
+  if(!target.isConnected)return;
+  target.innerHTML=`<h2>Outstanding balance: ${money(data.total_cents/100)}</h2>`+
+    (data.rows.length?`<div class="table-scroll"><table class="grid"><thead><tr><th>Order</th><th>Sender</th><th>Fulfillment date</th><th>Balance</th><th>Action</th></tr></thead><tbody>
+    ${data.rows.map(row=>`<tr><td>${esc(row.increment_id)}</td><td>${esc(row.customer_name||"—")}</td>
+    <td>${esc(dateLabel(row.delivery_date))}</td><td>${row.due_cents==null?"Review":money(row.due_cents/100)}</td>
+    <td><button type="button" data-cod-order="${esc(row.entity_id)}">${row.review?"Review ticket":"View / collect"}</button></td></tr>`).join("")}</tbody></table></div>`:
+    '<p class="empty-state">No outstanding COD orders at this store.</p>');
+  for(const button of target.querySelectorAll("[data-cod-order]"))
+    button.onclick=()=>openOrder(button.dataset.codOrder,()=>show("cod-orders"));
+}
+
 function paymentOptions(types, includeHouse = false, orderMode = "") {
   return types.rows.filter(row => includeHouse || row.code !== "house_account").map(({code, name}) => {
     if (code === "credit_card" && orderMode && types.order_card_allow_external) {
@@ -2178,7 +2198,7 @@ function paymentOptions(types, includeHouse = false, orderMode = "") {
       : code === "credit_card" && types.credit_mode === "offline" ? "Credit (Offline / Terminal)"
       : code === "house_account" ? "House Account (Net 30)" : name;
     return `<option value="${esc(code)}">${esc(label)}</option>`;
-  }).join("");
+  }).join("")+(includeHouse && types.cod_order?'<option value="cod">Cash on Delivery (COD)</option>':"");
 }
 
 async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
@@ -2210,7 +2230,7 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
         if (saving) return;
         saving = true; resume.disabled = true;
         try {
-          const body = {request_key:prior.reference,digest:prior.digest,reason:prior.reason};
+          const body = {request_key:prior.reference,digest:prior.digest,reason:prior.reason,...(data.cod?{received_cents:prior.amount_cents}:{})};
           const result = prior.status === "pending"
             ? await existingTicketCardEntry(eid,data.card_processor,prior.amount_cents,body)
             : await jpost(`/api/order/${eid}/payment-type/card`,{...body,token:null,expiry:null});
@@ -2225,19 +2245,20 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       dialog.querySelector('[role="status"]').textContent = data.blocked;
       return;
     }
-    dialog.innerHTML = `<h2 id="payment-type-title">Correct payment type</h2>
+    dialog.innerHTML = `<h2 id="payment-type-title">${data.cod?"Collect COD payment":"Correct payment type"}</h2>
       <form><label>Payment type <select name="method" required><option value="">Select payment type</option>
         ${paymentOptions({...data.types,order_card_allow_external:true}, true, data.card_processor ? (data.card_processor.mode==="uat"?"sandbox":"production") : "")}</select></label>
         ${checkNumberField("ticket-check-number")}
         <p class="sub">Recorded amounts, tax, fees and payment dates are preserved.</p>
         ${data.has_payment ? "" : '<p class="notice">No payment has been recorded. Selecting a type does not mark this ticket paid.</p>'}
         ${data.can_mark_paid ? `<label data-payment-received><input type="checkbox" name="mark_paid" ${receivePayment && !data.wire_issue ? "checked" : ""} ${data.wire_issue ? "disabled" : ""}>
-          Payment received — mark paid (${money(data.due_cents / 100)})</label>
-          <p class="sub" data-payment-help>Records the remaining balance as received at this register now. Confirm that payment was received; this does not charge a card.</p>` : ""}
+          Payment received (${money(data.due_cents / 100)} remaining)</label>
+          ${data.cod?`<label>Amount received <input name="cod_amount" type="number" min="0.01" max="${data.due_cents/100}" step="0.01" required value="${(data.due_cents/100).toFixed(2)}"></label>`:""}
+          <p class="sub" data-payment-help>Records the selected amount as received at this register now. Confirm that payment was received; this does not charge a card.</p>` : ""}
         <p class="sub" data-house-help hidden>Bill ${money(data.due_cents / 100)} to ${esc(data.buyer_name || "the linked customer")}’s House Account, due 30 days from the ticket date. This remains unpaid until an account payment is collected.</p>
         ${data.wire_issue ? `<p class="checkout-requirements" role="alert"><strong>Complete Wire-Out details before recording payment</strong><br>${esc(data.wire_issue)}</p>` : ""}
         ${data.can_mark_paid ? cashTenderFields("ticket-cash") : ""}
-        <label>Correction reason <textarea name="reason" maxlength="500" required></textarea></label>
+        <label>${data.cod?"Payment note":"Correction reason"} <textarea name="reason" maxlength="500" required>${data.cod?"COD payment received":""}</textarea></label>
         <p role="status" class="err"></p><div class="bar"><button type="submit">Save payment type</button>
           <button type="button" data-close class="secondary">Cancel</button></div></form>`;
     const form = dialog.querySelector("form"), picker = form.elements.method;
@@ -2245,7 +2266,10 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
     form.elements.check_number.value = data.check_number || "";
     bindCheckNumber(picker, form.elements.check_number);
     const cashInput = form.elements.cash_received;
-    const refreshCash = cashInput ? bindCashTender(picker, cashInput, () => data.due_cents / 100) : null;
+    const paymentAmount=()=>data.cod?Number(form.elements.cod_amount.value):data.due_cents/100;
+    if(data.cod && form.elements.mark_paid) {form.elements.mark_paid.checked=true;form.elements.mark_paid.closest("label").hidden=true;}
+    const refreshCash = cashInput ? bindCashTender(picker, cashInput, paymentAmount) : null;
+    form.elements.cod_amount?.addEventListener("input",()=>refreshCash?.());
     const refreshPaymentCash = () => {
       refreshCash?.();
       if (cashInput && !form.elements.mark_paid?.checked) {cashInput.closest('label').hidden = true;cashInput.disabled = true;cashInput.setCustomValidity('');}
@@ -2256,13 +2280,13 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
     picker.onchange = () => {
       const house = picker.value === "house_account";
       dialog.querySelector("[data-house-help]").hidden = !house;
-      for (const element of dialog.querySelectorAll("[data-payment-received],[data-payment-help]")) element.hidden = house;
+      for (const element of dialog.querySelectorAll("[data-payment-received],[data-payment-help]")) element.hidden = house || (data.cod && element.matches("[data-payment-received]"));
       if (house && form.elements.mark_paid) form.elements.mark_paid.checked = false;
       if (data.card_processor) {
         const integrated = picker.value === "credit_card";
         if (integrated && form.elements.mark_paid) form.elements.mark_paid.checked = true;
         const help = dialog.querySelector("[data-payment-help]");
-        if (help) help.textContent = integrated ? "Charge the verified remaining balance securely with CardPointe. No previous payment is charged again." :
+        if (help) help.textContent = integrated ? "Charge the selected amount securely with CardPointe. No previous payment is charged again." :
           "Confirm payment has already been received. This does not charge a card.";
         const submit = form.querySelector('button[type="submit"]');
         if (submit) submit.textContent = integrated ? "Charge with CardPointe" : "Save payment type";
@@ -2284,27 +2308,29 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
       const status = form.querySelector('[role="status"]');
       status.textContent = "Saving payment type…";
       try {
-        const cashData = form.elements.mark_paid?.checked ? cashPaymentData(picker.value, cashInput, data.due_cents / 100) : {};
+        const amountCents=Math.round(paymentAmount()*100);
+        const cashData = form.elements.mark_paid?.checked ? cashPaymentData(picker.value, cashInput, paymentAmount()) : {};
         const integrated = Boolean(data.card_processor && picker.value === "credit_card");
         const method = picker.value === "credit_card_offline" ? "credit_card" : picker.value;
         const markPaid = Boolean(form.elements.mark_paid?.checked);
         let result;
         if (integrated) {
           if (!markPaid) throw new Error("Select payment received to charge the reviewed balance.");
-          result = await existingTicketCardEntry(eid,data.card_processor,data.due_cents,
-            {request_key:uniquePaymentKey(),digest:data.digest,reason:form.elements.reason.value.trim()});
+          result = await existingTicketCardEntry(eid,data.card_processor,amountCents,
+            {request_key:uniquePaymentKey(),digest:data.digest,reason:form.elements.reason.value.trim(),...(data.cod?{received_cents:amountCents}:{})});
           if (!result) return;
         } else {
           const external = method === "credit_card" && markPaid;
-          if (external && !confirm("Confirm this exact remaining balance was already paid on your external terminal. No new charge will be made.")) return;
+          if (external && !confirm("Confirm this payment was already received on your external terminal. No new charge will be made.")) return;
           result = await jpost(`/api/order/${eid}/payment-type`, {...cashData, method,
             check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
             reason: form.elements.reason.value, digest: data.digest, mark_paid: markPaid,
+            ...(data.cod?{received_cents:amountCents}:{}),
             ...(external ? {external_card_confirmed:true} : {}),
             ...(wireHouseConfirmation ? {wire_house_confirmation:wireHouseConfirmation} : {})});
         }
         dialog.close();
-        toast(result.wire_out_queued ? `Charged to ${result.buyer_name}’s House Account · Wire-Out queued to send` : result.marked_paid ? "Payment recorded · ticket paid" + cashChangeText(result) : result.house_charged ?
+        toast(data.cod && result.payment_recorded && !result.marked_paid ? "COD payment recorded · "+money(result.remaining_cents/100)+" remaining" : result.wire_out_queued ? `Charged to ${result.buyer_name}’s House Account · Wire-Out queued to send` : result.marked_paid ? "Payment recorded · ticket paid" + cashChangeText(result) : result.house_charged ?
           `Charged to ${result.buyer_name}’s House Account statement` : "Payment type corrected");
         await onSaved();
       } catch (error) {
@@ -2396,6 +2422,110 @@ function intakeAddressInputs(prefix, party) {
     ${field("city", "City", 80)}${field("state", "State or province", 60)}${field("postal", "ZIP or postal code", 24)}
     ${field("country", "Country", 60)}</div>`;
 }
+// Never store payment amounts, card/check details, authorization or approval tokens.
+const intakeDraftFields = ["f-request","f-fulfillment","f-ddate","f-pickup-time","f-fsn","f-suffix",
+  "intake-designer","f-sender","f-sender-phone","f-sender-attention","f-sender-email",
+  "f-phone-home","f-phone-cell","f-recipient","f-recipient-phone","f-recipient-email",
+  "f-address-type","f-occasion","f-instructions","f-card","f-ack","f-delivery","f-wireoutfee",
+  "f-tip","f-tax-exempt-id","f-order-discount","f-order-discount-mode","write-off-category","write-off-reason",
+  ...["f-address","f-sender-address"].flatMap(prefix => intakeAddressFields.map(key => prefix+"-"+key))];
+const intakeDraftItemFields = ["name","qty","price","discount","sku","product_id","category","variant","recipe"];
+let activeIntakeDraft = null, resumeIntakeDraft = null;
+
+function intakeDraftSnapshot() {
+  const fields = Object.fromEntries(intakeDraftFields.map(id => [id, String($("#"+id)?.value ?? "")]));
+  return {fields, items:formItems.map(item=>Object.fromEntries(intakeDraftItemFields
+      .filter(key=>item[key]!==undefined).map(key=>[key,item[key]]))),
+    customer_id:Number(cust?.customer_id)||null,
+    tax_exempt:Boolean($("#f-tax-exempt")?.checked), tax_edited:Boolean($("#f-tax-exempt")?.dataset?.edited),
+    ack_edited:Boolean($("#f-ack")?.dataset?.edited), delivery_fee_override:deliveryFeeOverride};
+}
+
+function attachIntakeDraft(root, saved = null) {
+  const status = $("#intake-draft-status");
+  const control = {root,key:saved?.draft_id||uniquePaymentKey(),revision:saved?.revision||0,
+    saved:JSON.stringify(intakeDraftSnapshot()), pending:null, stopped:false};
+  activeIntakeDraft = control;
+  const dirty = () => JSON.stringify(intakeDraftSnapshot())!==control.saved;
+  const display = message => {if(root.isConnected) status.textContent=message;};
+  control.flush = async (force=false) => {
+    if(control.stopped || !root.isConnected) return true;
+    if(control.pending) {
+      if(!await control.pending) return false;
+      return control.flush(force);
+    }
+    const payload = intakeDraftSnapshot(), encoded = JSON.stringify(payload);
+    if(control.saved===encoded && !force) return true;
+    display("Saving draft…");
+    const work = async () => {
+      try {
+        const result = await jpost("/api/order-drafts/"+control.key,{revision:control.revision,payload},"PUT");
+        control.key=result.draft_id; control.revision=result.revision; control.saved=encoded;
+        display("Draft saved"); return true;
+      } catch(error) {
+        display("Draft not saved: "+error.message); return false;
+      }
+    };
+    control.pending=work();
+    try {return await control.pending;} finally {control.pending=null;}
+  };
+  control.tick=setInterval(()=>{if(!root.isConnected) stopIntakeDraft(control);else if(!savingOrder && dirty()) void control.flush();},500);
+  control.unload=event=>{if(!control.stopped && root.isConnected && (dirty()||control.pending||savingOrder)){
+    event.preventDefault();event.returnValue="";
+  }};
+  window.addEventListener("beforeunload",control.unload);
+  display(saved?"Draft restored. Review payment and delivery routing before completing.":"Unfinished orders save automatically.");
+}
+
+function stopIntakeDraft(control=activeIntakeDraft) {
+  if(!control)return;
+  control.stopped=true;clearInterval(control.tick);
+  window.removeEventListener("beforeunload",control.unload);
+  if(activeIntakeDraft===control)activeIntakeDraft=null;
+}
+
+async function leaveIntakeDraft() {
+  const control=activeIntakeDraft;
+  if(!control)return true;
+  if(savingOrder){toast("Wait for checkout to finish before leaving this order.",false);return false;}
+  do {
+    if(!await control.flush()){toast("The draft could not be saved. Stay on this order and retry.",false);return false;}
+  } while(control.root.isConnected && control.saved!==JSON.stringify(intakeDraftSnapshot()));
+  stopIntakeDraft(control);
+  return true;
+}
+
+async function renderDraftOrders() {
+  $("#view").innerHTML=`${pageHeading("Draft Orders","Unfinished orders saved for you at this store.",
+     actionButton("Start a new order",'data-tab="new"',"primary"))}<section class="panel" id="draft-order-list">Loading drafts…</section>`;
+  const target=$("#draft-order-list");
+  const data=await jget("/api/order-drafts");
+  if(!target.isConnected)return;
+  const rows=data.rows||[];
+  target.innerHTML=rows.length?`<div class="table-scroll"><table class="grid"><thead><tr><th>Sender</th><th>Fulfillment</th>
+    <th>Items</th><th>Employee / store</th><th>Last saved</th><th>Actions</th></tr></thead><tbody>
+    ${rows.map(row=>`<tr><td>${esc(row.customer_name||"Unfinished order")}</td><td>${esc(row.fulfillment)}<div class="sub">${esc(row.fulfillment_date)}</div></td>
+      <td>${esc(row.item_count)}</td><td>${esc(row.employee_name)}<div class="sub">${esc(row.location_name)}</div></td>
+      <td>${esc(dateTimeLabel(row.updated_at))}</td><td>${row.payment_pending?
+      '<span class="pill" data-tone="alert">Recover previous card checkout</span>':
+      `<button type="button" data-resume-draft="${esc(row.draft_id)}">Resume</button> <button type="button" class="secondary" data-delete-draft="${esc(row.draft_id)}">Delete</button>`}</td></tr>`).join("")}
+    </tbody></table></div>`:'<p class="empty-state">No unfinished orders at this store.</p>';
+  for(const button of target.querySelectorAll("[data-resume-draft]")) button.onclick=async()=>{
+    button.disabled=true;
+    try {const result=await jget("/api/order-drafts/"+button.dataset.resumeDraft);
+      if(!target.isConnected)return;
+      resumeIntakeDraft=result;await show("new");
+    }catch(error){toast(error.message,false);}finally{button.disabled=false;}
+  };
+  for(const button of target.querySelectorAll("[data-delete-draft]")) button.onclick=async()=>{
+    if(!confirm("Delete this unfinished order? No completed tickets or payments will be changed."))return;
+    button.disabled=true;
+    const row=rows.find(row=>row.draft_id===button.dataset.deleteDraft);
+    try {await jpost("/api/order-drafts/"+row.draft_id+"/delete",{revision:row.revision});if(target.isConnected)await renderDraftOrders();}
+    catch(error){toast(error.message,false);}finally{button.disabled=false;}
+  };
+}
+
 async function renderNewOrder() {
   await terminalPrint.refresh();
   if (state.tab !== "new") return;
@@ -2407,6 +2537,13 @@ async function renderNewOrder() {
     jget("/api/wire-out/providers").catch(() => ({rows: []})),
   ]);
   if (state.tab !== "new") return;
+  const restored = resumeIntakeDraft;
+  resumeIntakeDraft=null;
+  formItems.length=0; cust=null; pendingCheckout=null;
+  if(restored?.payload.customer_id) {
+    cust=await jget("/api/customer/"+restored.payload.customer_id+"/profile");
+    if(state.tab!=="new")return;
+  }
   shopSettings = Object.fromEntries(settings.map(setting => [setting.key, setting.value]));
   deliveryRoute = null;
   deliveryFeeOverride = false;
@@ -2415,7 +2552,8 @@ async function renderNewOrder() {
   deliveryRevision++;
   clearTimeout(deliveryTimer);
   $("#view").innerHTML = `
-    ${pageHeading("Take Order")}
+    ${pageHeading("Take Order","",actionButton("Draft Orders",'data-tab="drafts"'))}
+    <p id="intake-draft-status" class="sub" role="status"></p>
     <div class="counter-intake">
     <div class="counter-fields">
     <section class="panel" aria-labelledby="intake-fulfillment-title">
@@ -2552,13 +2690,21 @@ async function renderNewOrder() {
         <h3>Payment</h3>
         <div id="checkout-required-fields" class="checkout-requirements" role="status" hidden></div>
         <p id="wire-auto-send-help" class="notice" hidden>After full payment, or confirmation of a House Account charge and send, this order queues for FSN automatically. Complete all highlighted routing fields first. This does not charge a card.</p>
-        <label>Payment type <select id="p-method" data-card-mode="${esc(types.order_card_mode || "")}" required><option value="" selected disabled>Select payment type</option>${paymentOptions(types, true, types.order_card_mode)}</select></label>
+        <label>Payment type <select id="p-method" data-card-mode="${esc(types.order_card_mode || "")}" required><option value="" selected disabled>Select payment type</option>${paymentOptions({...types,cod_order:true}, true, types.order_card_mode)}${permissions("write_off")?'<option value="write_off">Write Off</option>':""}</select></label>
         ${checkNumberField("p-check-number")}
         <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
         ${cashTenderFields("p-cash")}
         <button id="use-full-balance" class="text-button" type="button" disabled>Use full balance</button>
         <p id="credit-offline-help" class="sub" hidden>Run the card on your terminal, then record the approved amount here.</p>
+        <p id="cod-payment-help" class="notice" hidden>Save this order unpaid. Collect payment directly from its ticket or Outstanding COD Orders.</p>
+        <div id="write-off-fields" hidden>
+          <p class="notice">Record a shop-funded arrangement without collecting money or charging a customer account.</p>
+          <label>Write-off category <select id="write-off-category"><option value="">Choose category</option>
+            <option value="complimentary">Complimentary arrangement</option><option value="promotion">Promotion</option>
+            <option value="donation">Donation</option><option value="internal">Internal use</option><option value="other">Other</option>
+          </select></label><label>Reason <input id="write-off-reason" maxlength="500" placeholder="Why the shop is funding this arrangement"></label>
+        </div>
         <p id="house-charge-help" class="sub" hidden>The full total goes on the buyer’s house account and is due in 30 days.</p>
       </div>
       <div class="counter-actions">
@@ -2751,8 +2897,13 @@ async function renderNewOrder() {
   };
   $("#p-method").addEventListener("change", () => {
     const charge = chargingHouseAccount();
-    $("#p-amount-field").hidden = charge;
-    $("#use-full-balance").hidden = charge;
+    const cod=$("#p-method").value==="cod";
+    const writeOff=$("#p-method").value==="write_off";
+    $("#write-off-fields").hidden=!writeOff;
+    $("#p-amount-field").hidden = charge||cod||writeOff;
+    $("#use-full-balance").hidden = charge||cod||writeOff;
+    $("#cod-payment-help").hidden=!cod;
+    if(cod||writeOff)$("#p-amount").value="";
     $("#house-charge-help").hidden = !charge;
     const integrated = $("#p-method").value === "credit_card" && types.order_card_mode;
     const offline = $("#p-method").value === "credit_card_offline";
@@ -2761,14 +2912,18 @@ async function renderNewOrder() {
       : "Run the card on your terminal, then record the approved amount here.";
     $("#credit-offline-help").hidden = !offline && $("#p-method").value !== "credit_card";
     $("#p-amount").placeholder = integrated ? "Full balance" : "0.00";
-    $("#save-order").textContent = charge ? "Charge to house account" : "Complete order";
+    $("#save-order").textContent = charge ? "Charge to house account" : cod ? "Save COD order" : writeOff ? "Record write-off" : "Complete order";
     $("#save-email-receipt").textContent = charge ? "Charge account & email summary" : "Complete & email receipt";
     const printReceipt = $("#save-print-receipt");
+    $("#save-email-receipt").hidden=cod||writeOff;
+    if(printReceipt)printReceipt.hidden=cod||writeOff;
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
     $("#p-amount-label").textContent = ($("#p-method").value === "credit_card" || offline)
       ? (integrated ? "Credit payment before fee (blank pays full balance)" : "Credit payment before fee") : "Payment amount (optional)";
     taxPreview();
   });
+  $("#write-off-category").addEventListener("change", taxPreview);
+  $("#write-off-reason").addEventListener("input", taxPreview);
   $("#use-full-balance").onclick = () => {
     if (!orderQuote) return;
     $("#p-amount").value = orderQuote.before_credit_fee.toFixed(2);
@@ -2857,6 +3012,7 @@ async function renderNewOrder() {
   }
   $("#recover-order").onclick = async () => {
     if (savingOrder || !window.POSCardPointeProduction) return;
+    if(activeIntakeDraft && !await activeIntakeDraft.flush()) return;
     const button = $("#recover-order"), status = $("#save-msg");
     savingOrder = true; button.disabled = true; setOrderSaveDisabled(true);
     status.classList.remove("err"); status.textContent = "Checking previous checkout…";
@@ -2865,6 +3021,7 @@ async function renderNewOrder() {
       if (payment.cancelled) { status.textContent = "Recovery cancelled."; return; }
       if (!payment.result?.ok) throw new Error("The saved checkout could not be completed. Ask an administrator to review it.");
       toast(`Recovered order ${payment.result.increment_id}`);
+      stopIntakeDraft();
       formItems.length = 0; cust = null; pendingCheckout = null;
       await show("orders");
       if (state.tab === "orders") await openOrder(payment.result.entity_id);
@@ -2897,7 +3054,30 @@ async function renderNewOrder() {
   const printReceipt = $("#save-print-receipt");
   if (printReceipt) printReceipt.onclick = () => saveOrder(true);
   showSelectedCustomer();
+  if(restored){
+    const {fields,items,tax_exempt,tax_edited,ack_edited,delivery_fee_override}=restored.payload;
+    for(const [id,value] of Object.entries(fields)){
+      const input=$("#"+id);if(input)input.value=value;
+    }
+    syncFulfillment();
+    // Sync resets non-local charges; restore draft prices after the UI updates.
+    for(const id of ["f-delivery","f-wireoutfee"])if(id in fields)$("#"+id).value=fields[id];
+    $("#f-tax-exempt").checked=tax_exempt;
+    $("#f-tax-exempt-id").disabled=!tax_exempt;
+    $("#f-tax-exempt-id").required=tax_exempt;
+    if(tax_edited)$("#f-tax-exempt").dataset.edited="1";
+    if(ack_edited)$("#f-ack").dataset.edited="1";
+    for(const type of ["home","cell"])$("#f-phone-"+type+"-label").hidden=!$("#f-phone-"+type).value;
+    deliveryFeeOverride=delivery_fee_override;syncDeliveryFeeOverride();
+    formItems.push(...items);
+    if(fulfillment.value==="Wire Out" && wireOutIntake){
+      wirePanel.querySelector("[data-wire-provider-select]").value="";
+      wireOutIntake.changedAddress();
+    }
+    syncIntakeAcknowledgment();senderMatchController()?.refresh();queueDeliveryMileage();
+  }
   drawItems();
+  attachIntakeDraft($(".counter-intake"),restored);
   const card = $("#f-card");
   const shortcuts = await jget("/api/shortcuts").catch(() => ({messages: []}));
   if (!card.isConnected) return;
@@ -3577,7 +3757,7 @@ function orderPriceInputs() {
   return {
     items: formItems,
     ...(cust?.customer_id ? {customer_id:cust.customer_id} : {}),
-    ...($("#f-tax-exempt")?.dataset.edited ? {order_tax_exemption: $("#f-tax-exempt").checked
+    ...($("#f-tax-exempt")?.dataset?.edited ? {order_tax_exemption: $("#f-tax-exempt").checked
       ? $("#f-tax-exempt-id").value.trim() : null} : {}),
     ...($("#f-order-discount")?.value ? {sale_discount:{mode:$("#f-order-discount-mode").value,value:$("#f-order-discount").value}} : {}),
     channel_suffix: $("#f-suffix").value,
@@ -3586,8 +3766,9 @@ function orderPriceInputs() {
     wire_out_fee: $("#f-fulfillment").value === "Wire Out" ? $("#f-wireoutfee").value : "0",
     tips: $("#f-tip").value,
     payment_method: method,
+    ...(method === "write_off" ? {write_off_category: $("#write-off-category").value,write_off_reason: $("#write-off-reason").value.trim()} : {}),
     check_number: method === "check" ? $("#p-check-number").value.trim() : null,
-    payment: !charge && amount ? {method, amount} : null,
+    payment: !charge && !["cod","write_off"].includes(method) && amount ? {method, amount} : null,
     ...(charge ? {charge_to_house_account: true} : {}),
   };
 }
@@ -3620,6 +3801,8 @@ function setOrderSaveDisabled(disabled) {
     else if (!$("#f-ddate").value || !$("#f-ddate").validity.valid) message = "Enter a valid fulfillment date.";
     else if (pickupIncomplete) message = "Enter both a pickup date and a pickup time.";
     else if (!$("#p-method").value) message = "Select a payment type before completing the order.";
+    else if ($("#p-method").value==="write_off" && (!$("#write-off-category").value || !$("#write-off-reason").value.trim())) message = "Choose a write-off category and enter the reason.";
+    else if ($("#p-method").value==="write_off" && $("#f-fulfillment").value==="Wire Out") message = "Shop write-offs are available only for local arrangements.";
     else if (houseChargeNeedsBuyer()) message = "Select a buyer account or enter the sender’s name.";
     else if (senderMatchController()?.issue()) message = senderMatchController().issue();
     else if (missingFields.length) message = "Complete the highlighted fields before recording payment.";
@@ -3701,8 +3884,9 @@ function taxPreview() {
         ["Delivery", Number(inputs.delivery_charge)], ["Wire service fee", Number(inputs.wire_out_fee)],
         ["Tip", Number(inputs.tips)], ["Tax", q.tax], ["Credit-card fee", q.credit_card_fee]];
       $("#counter-amounts").innerHTML = breakdown.filter(([label, amount]) => label === "Subtotal" || label === "Tax" || amount)
-        .map(([label, amount]) => `<div><dt>${label === "Tax" ? (q.tax_exempt ? "Tax (exempt)" : `Tax (${esc(q.tax_rate)}%)`) : label}</dt><dd>${money(amount)}</dd></div>`).join("");
+        .map(([label, amount]) => `<div><dt>${label === "Tax" ? (inputs.payment_method === "write_off" ? "Estimated tax (reference only)" : q.tax_exempt ? "Tax (exempt)" : `Tax (${esc(q.tax_rate)}%)`) : label}</dt><dd>${money(amount)}</dd></div>`).join("");
       const parts = [];
+      if (inputs.payment_method === "write_off") parts.push(`Shop write-off value before estimated tax ${money(q.grand_total-q.tax)} · No money due or received`);
       if (q.store_credit_cents) parts.push(`Overpayment ${money(q.store_credit_cents / 100)} — confirmation required to keep as store credit`);
       if (q.tax_exempt) parts.push("Tax-exempt order");
       if (q.delivery_tax) parts.push(`Delivery tax ${money(q.delivery_tax)} included`);
@@ -3733,9 +3917,9 @@ function drawItems() {
   $("#item-rows").innerHTML = formItems.map((it, i) => `
     <tr><td><input data-i="${i}" data-k="name" aria-label="Item ${i + 1} description" value="${esc(it.name)}" style="width:100%" placeholder="Arrangement description">
     ${it.variant ? `<div class="sub">${esc(it.variant)}</div>` : ""}</td>
-    <td><input data-i="${i}" data-k="qty" aria-label="Item ${i + 1} quantity" type="number" step="any" value="${it.qty ?? 1}" size="4" class="num"></td>
-    <td><input data-i="${i}" data-k="price" aria-label="Item ${i + 1} price" type="number" step="0.01" value="${it.price ?? ""}" size="7" class="num"></td>
-    <td><input data-i="${i}" data-k="discount" aria-label="Item ${i + 1} discount" type="number" step="0.01" value="${it.discount ?? ""}" size="6" class="num"></td>
+    <td><input data-i="${i}" data-k="qty" aria-label="Item ${i + 1} quantity" type="number" step="any" value="${esc(it.qty ?? 1)}" size="4" class="num"></td>
+    <td><input data-i="${i}" data-k="price" aria-label="Item ${i + 1} price" type="number" step="0.01" value="${esc(it.price ?? "")}" size="7" class="num"></td>
+    <td><input data-i="${i}" data-k="discount" aria-label="Item ${i + 1} discount" type="number" step="0.01" value="${esc(it.discount ?? "")}" size="6" class="num"></td>
     <td class="num" data-line-total="${i + 1}">—</td>
     <td><button class="mini" type="button" data-del="${i}" aria-label="Remove item ${i + 1}">✕</button></td></tr>`).join("");
   $("#item-rows").querySelectorAll("input").forEach(inp => inp.oninput = () => {
@@ -3823,8 +4007,20 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     body.wire_house_confirmation=confirmation;
   }
   const offlineCard = $("#p-method").value === "credit_card_offline";
+  const draft=activeIntakeDraft;
+  if(draft) {
+    savingOrder=true;setOrderSaveDisabled(true);
+    try {
+      const before=JSON.stringify(intakeDraftSnapshot());
+      if(!await draft.flush(true))throw new Error("Save the draft before completing checkout.");
+      if(JSON.stringify(intakeDraftSnapshot())!==before || orderQuote!==quoteSnapshot)
+        throw new Error("The order changed while saving the draft. Review it and try again.");
+      if(!sandbox)body.order_draft_revision=draft.revision;
+    }catch(error){status.textContent=error.message;savingOrder=false;taxPreview();return;}
+    savingOrder=false;
+  }
   const confirmedFingerprint=JSON.stringify({...body, offlineCard});
-  if (pendingCheckout?.fingerprint !== confirmedFingerprint) pendingCheckout = {fingerprint:confirmedFingerprint, key: uniquePaymentKey()};
+  if (pendingCheckout?.fingerprint !== confirmedFingerprint) pendingCheckout = {fingerprint:confirmedFingerprint, key: (!sandbox && draft?.key) || uniquePaymentKey()};
   body.request_key = pendingCheckout.key;
   savingOrder = true;
   status.textContent = "Saving order…";
@@ -3862,6 +4058,7 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
       if (result?.external) externalSandboxPayment = true;
       else if (result?.order_saved && result.order?.ok) {
         toast(`Sandbox test order ${result.order.increment_id} saved`);
+        stopIntakeDraft();
         formItems.length = 0; cust = null; pendingCheckout = null;
         await show("orders");
         if (state.tab === "orders") await openOrder(result.order.entity_id);
@@ -3887,6 +4084,7 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     if (typeof retailWireOutSaved === "function") retailWireOutSaved(r);
     toast(r.wire_out_queued ? `${body.charge_to_house_account ? 'Charged to House Account' : 'Paid'} · Order ${r.increment_id} queued to send through FSN`
       : body.charge_to_house_account ? `Charged to House Account · Order ${r.increment_id}` : `Saved as ${r.increment_id}${cashChangeText(r)}`);
+    stopIntakeDraft();
     formItems.length = 0; cust = null; pendingCheckout = null;
     let receiptFeedback = null;
     if (printReceipt) {
@@ -4780,12 +4978,12 @@ const REPORT_TYPES = [
   ["by-product", "Products"], ["by-category", "Categories"], ["by-item", "Line items"], ["by-employee", "Employees"],
   ["accounts-receivable", "House accounts due"], ["flagged-for-review", "Flagged for Review"],
   ["house-account", "House invoices"], ["house-account-activity", "House-account activity"],
-  ["wire-out", "Wire-out"], ["cancelled-tickets", "Canceled tickets"], ["reconciliation", "Reconciliation"],
+  ["wire-out", "Wire-out"], ["shop-write-offs", "Shop write-offs"], ["cancelled-tickets", "Canceled tickets"], ["reconciliation", "Reconciliation"],
   ["occasion-reminders", "Occasion reminders"], ["mileage", "Mileage"],
 ];
 const selectedStatements = new Set();
 const reportState = {type: "pos-summary", from: "", to: "", page: 1, receivableView: "open", arAccountQuery: "", arQuery: "", arFrom: "", arTo: "",
-  issueStatus: "pending", issueQuery: "", paymentReview: "pending", arSort: "open_balance", arDir: "DESC"};
+  issueStatus: "pending", issueQuery: "", paymentReview: "pending", arSort: "open_balance", arDir: "DESC", writeOffCategory: ""};
 const COMPANY_REPORTS = new Set(["accounts-receivable", "flagged-for-review", "imported-payments"]);
 
 const TOTAL_COLUMNS = [
@@ -4852,7 +5050,7 @@ async function renderReports() {
       activeStaff.company_reports && ["flagged-for-review","imported-payments"].includes(reportState.type) ? "Company" : activeStaff.location == null ? "All authorized locations" : activeStaff.locations.find(loc => loc.id === activeStaff.location)?.name || "Active location"))}</p>
     <section class="finance-controls">
       ${houseAccounts || reviewing ? "" : `<nav class="bar" aria-label="Report sections">${[["Sales & operations", ["pos-summary", "daily-sales", "invoices", "by-product", "by-category", "by-item", "by-employee", "sales-tax", "wire-out", "occasion-reminders", "mileage"]],
-        ["Payments & balances", ["payment-types", "refunds-voids", "ar-aging", "accounts-receivable", "house-account", "house-account-activity"]],
+        ["Payments & balances", ["payment-types", "shop-write-offs", "refunds-voids", "ar-aging", "accounts-receivable", "house-account", "house-account-activity"]],
         ["Historical records & review", ["summary", "payments", "imported-payments", "cancelled-tickets", "flagged-for-review", "reconciliation"]]].map(([group, keys]) =>
           `<div class="report-group"><h3>${group}</h3><div class="bar">${REPORT_TYPES.filter(([key]) => keys.includes(key) && (!COMPANY_REPORTS.has(key) || activeStaff.company_reports)).map(([key, label]) =>
             `<button class="tab ${reportState.type === key ? "active" : ""}" data-rt="${key}" aria-pressed="${reportState.type === key}">${label}</button>`).join("")}</div></div>`).join("")}</nav>`}
@@ -4882,6 +5080,9 @@ async function renderReports() {
         <button type="submit">Apply dates</button><button type="button" id="clear-report-dates">All dates</button>
         <div class="bar" aria-label="Quick report dates">${[["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["month", "This month"], ["year", "This year"]].map(([key,label]) => `<button type="button" class="secondary" data-report-period="${key}">${label}</button>`).join("")}</div>
       </form>`}
+      ${reportState.type === "shop-write-offs" ? `<div class="bar">
+        <label>Write-off category <select id="write-off-report-category">${[["","All categories"],["complimentary","Complimentary arrangement"],["promotion","Promotion"],["donation","Donation"],["internal","Internal use"],["other","Other"]].map(([value,label])=>`<option value="${value}" ${reportState.writeOffCategory===value?"selected":""}>${label}</option>`).join("")}</select></label>
+        <button type="button" id="export-write-offs" class="secondary">Export CSV</button></div>` : ""}
       ${reportState.type === "flagged-for-review" ? `<nav class="bar" aria-label="Payment review status">
         ${[["pending", "Pending review"], ["resolved", "Resolved review"]].map(([id, label]) =>
           `<button class="tab" data-payment-review="${id}" aria-pressed="${reportState.paymentReview === id}">${label}</button>`).join("")}
@@ -4955,6 +5156,24 @@ async function renderReports() {
     }
   }
   else { query.set("from", reportState.from); query.set("to", reportState.to); }
+  if(type==="shop-write-offs") {
+    query.set("category", reportState.writeOffCategory);
+    $("#write-off-report-category").onchange = event => {
+      reportState.writeOffCategory=event.target.value;reportState.page=1;renderReports();
+    };
+    $("#export-write-offs").onclick = async event => {
+      const button=event.currentTarget;button.disabled=true;
+      try {
+        const exportQuery=new URLSearchParams(query);exportQuery.set("export","csv");
+        const response=await fetch("/api/reports/shop-write-offs?"+exportQuery,{headers:staffLocationHeaders()});
+        if(!response.ok || !response.headers.get("content-type")?.includes("text/csv"))throw Error("Write-off export unavailable.");
+        const url=URL.createObjectURL(await response.blob());
+        const link=document.createElement("a");link.href=url;link.download="shop-write-offs.csv";link.click();
+        setTimeout(()=>URL.revokeObjectURL(url),1000);
+      } catch(error) {toast(error.message,false);}
+      finally {button.disabled=false;}
+    };
+  }
   if (type === "flagged-for-review") query.set("review_status", reportState.paymentReview);
   if (type === "reconciliation") {
     query.set("issue_status", reportState.issueStatus);
@@ -7473,6 +7692,7 @@ $("#global-search").addEventListener("submit", event => {
   if (query.length >= 1) renderGlobalSearch(query);
 });
 async function renderGlobalSearch(q, returnTo, options = {}) {
+  if (activeIntakeDraft && !await leaveIntakeDraft()) return;
   state.tab = "search";
   setWorkspace("search");
   setMenu(false);

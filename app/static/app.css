@@ -124,6 +124,8 @@ button.workspace-metric:hover { background:var(--soft); }
 .today-order-list input[type="checkbox"] { flex:none; width:1.5rem; height:1.5rem; margin:0; accent-color:var(--acc); cursor:pointer; }
 .today-order-list .grid tr.order-selected { background:var(--hover); box-shadow:inset 3px 0 var(--acc); }
 .today-time { font-variant-numeric:tabular-nums; }
+#today-pickup-filter { display:flex; align-items:center; flex-wrap:wrap; gap:.45rem; margin:.5rem 0; }
+.today-destination,.today-instructions { min-width:8rem; }
 .today-layout .text-button[aria-pressed="true"] { text-decoration:underline; text-underline-offset:.22em; }
 .side-stack { display:grid; gap:.85rem; }
 .workspace main .delivery-summary { background:var(--soft); }
@@ -571,6 +573,8 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
   .today-ticket .text-button { min-height:36px; white-space:normal; }
   .today-ticket { min-width:0; }
   .today-time .sub { display:inline; margin-left:.5rem; }
+  .today-destination,.today-instructions { min-width:0; }
+  .today-destination::before,.today-instructions::before { content:attr(data-label) ": "; color:var(--dim); font-weight:600; }
 }
 @media screen {
   :root[data-text-size="115"] { font-size:115%; --text-scale:1.15; }
@@ -609,7 +613,7 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
   #d-sheet .grid tr { break-inside:avoid; }
   #today-work-list .text-button { color:#111; }
   #today-work-list .panel-heading > button { display:none; }
-  .today-delivery-actions, .today-edit-status select, .today-order-list [data-today-check] { display:none !important; }
+  .today-delivery-actions, .today-edit-status select, .today-order-list [data-today-check], #today-pickup-filter { display:none !important; }
   .today-order-list .grid tr.order-selected { background:none; box-shadow:none; }
   .today-order-list .table-scroll { overflow:visible; }
   .today-order-list .grid { min-width:0; }

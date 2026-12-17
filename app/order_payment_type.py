@@ -23,10 +23,13 @@ def snapshot(db, eid):
     blocked = None
     if not order:
         raise ValueError("Order not found.")
+    cod = order["payment_method"] == payment_types.COD
     if order["source"] != "clone":
         blocked = "Imported payment evidence must be corrected through Accounting review."
-    elif gateway_checkout.linked_order(db, eid):
+    elif not cod and gateway_checkout.linked_order(db, eid):
         blocked = "Gateway-linked payments cannot be reclassified. Review the processor transaction first."
+    elif order["payment_method"] == payment_types.WRITE_OFF:
+        blocked = "Shop write-offs are non-cash order classifications. Review the original audit record."
     elif order["payment_method"] == "fsn-provider":
         blocked = "FSN processes this order’s payment. Review it in the Wire Service ledger."
     elif order_refunds.removed(db, eid) or financials.is_cancelled(order["status"], order["detail_status"]):
@@ -34,7 +37,7 @@ def snapshot(db, eid):
     elif financials.is_house({**dict(order), "payment_method": "cash", "payment_method_print": "Cash",
                              "house_account_due_date": None}):
         blocked = "House-account ticket references require Accounting review before changing billing."
-    elif len(payments) > 1 or any(row["source"] != "clone" for row in payments):
+    elif (not cod and len(payments) > 1) or any(row["source"] != "clone" for row in payments):
         blocked = "This ticket has multiple or imported payments. Review the individual payments in Accounting."
     elif any(financials.cents(row["amount"]) is None or financials.cents(row["amount"]) < 0 for row in payments):
         blocked = "This ticket’s payment amount needs Accounting review before its type can change."
@@ -51,14 +54,14 @@ def snapshot(db, eid):
     has_buyer = bool(buyer is not None and db.execute("SELECT 1 FROM customers WHERE customer_id=?", (buyer,)).fetchone())
     positive_payment = any((financials.cents(row["amount"]) or 0) > 0 for row in payments)
     header_paid = financials.cents(order["total_paid"])
-    allow_house = not order["is_draft"] and has_buyer and not positive_payment and header_paid in (None, 0) and (
+    allow_house = not cod and not order["is_draft"] and has_buyer and not positive_payment and header_paid in (None, 0) and (
         (financials.cents(order["grand_total"]) or 0) > 0)
     buyer_row = db.execute("SELECT name FROM customers WHERE customer_id=?", (buyer,)).fetchone() if has_buyer else None
     ledger = financials.OrderLedger(db, entity_id=eid)
     entry = ledger.entries[eid]
     payable = (not blocked and not order["is_draft"] and not entry["house"] and entry["kind"] == "Invoice" and entry["included"]
                and not entry["flags"] and entry["due"] is not None and entry["due"] > 0)
-    return order, payments, {"digest": digest, "blocked": blocked,
+    return order, payments, {"digest": digest, "blocked": blocked, "cod":cod,
         "can_mark_paid": bool(payable), "due_cents": entry["due"],
         "buyer_name": buyer_row["name"] if buyer_row else None,
         "account_key": customer_accounts.account_key(buyer) if has_buyer else None,
@@ -95,6 +98,15 @@ def card_context(eid, body, user, amount):
         staff_id=user.id, location_id=user.location, register_id=user.register, amount_cents=amount)
 
 
+def receipt_amount(view, body):
+    amount=body.get("received_cents")
+    if amount is None:
+        return view["due_cents"]
+    if not view["cod"] or type(amount) is not int or not 0<amount<=view["due_cents"]:
+        raise ValueError("Enter a positive COD payment no greater than the remaining balance.")
+    return amount
+
+
 def card_balance(pos, db, eid, body, mode, user):
     order, _, view = snapshot(db, eid)
     if view["blocked"] or not view["can_mark_paid"] or view["digest"] != body["digest"]:
@@ -114,7 +126,7 @@ def card_balance(pos, db, eid, body, mode, user):
     if mode == "production" and test_order:
         raise ValueError("Do not charge a real card on a sandbox ticket.")
     payment_types.validate_tender(db, "credit_card")
-    return view["due_cents"]
+    return receipt_amount(view,body)
 
 
 def processor_view(pos, db, eid, view, user):
@@ -144,7 +156,7 @@ def processor_view(pos, db, eid, view, user):
 
 
 def charge_card(pos, eid, payload):
-    if set(payload) != {"request_key", "digest", "reason", "token", "expiry"}:
+    if set(payload) - {"received_cents"} != {"request_key", "digest", "reason", "token", "expiry"}:
         return JSONResponse({"error": "Send a reviewed ticket and hosted card token."}, 400)
     key, digest, reason, token, expiry = (payload[k] for k in ("request_key", "digest", "reason", "token", "expiry"))
     if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key)
@@ -156,6 +168,7 @@ def charge_card(pos, eid, payload):
             or not isinstance(expiry, str) or not re.fullmatch(r"(0[1-9]|1[0-2])[0-9]{2}", expiry)):
         return JSONResponse({"error": "Use secure hosted card entry."}, 400)
     body = {"request_key": key, "digest": digest, "reason": reason.strip()}
+    if "received_cents" in payload: body["received_cents"]=payload["received_cents"]
     user = staff.CURRENT.get()
     try:
         with pos.cardpointe_settings.lock(pos.CARDPOINTE_CONFIG):
@@ -168,6 +181,8 @@ def charge_card(pos, eid, payload):
                 if attempt:
                     if tuple(saved[k] for k in ("entity_id", "digest", "reason")) != (eid, digest, reason.strip()):
                         raise ValueError("This payment reference belongs to a different ticket or review.")
+                    if "received_cents" in body and body["received_cents"]!=attempt["amount_cents"]:
+                        raise ValueError("The amount differs from the original card payment.")
                     mode = attempt["environment"]
                     if attempt["status"] == "declined":
                         return JSONResponse({"error": "Card declined. Review the ticket before retrying.",
@@ -179,6 +194,10 @@ def charge_card(pos, eid, payload):
                     if attempt["context_hash"] != card_context(eid, body, user, attempt["amount_cents"]):
                         raise ValueError("Original ticket payment context differs.")
                     if attempt["status"] == "posted":
+                        _, _, current = snapshot(db, eid)
+                        if current["cod"]:
+                            return {"ok": True, "marked_paid": current["due_cents"] == 0, "replayed": True,
+                                    "payment_recorded": True, "remaining_cents": current["due_cents"]}
                         return {"ok": True, "marked_paid": True, "replayed": True}
                 else:
                     mode = card_mode(pos)
@@ -250,6 +269,8 @@ def correct(pos, eid, body, *, approved_attempt=None, gateway_environment=None):
             return JSONResponse({"error": "This ticket changed. Reload it before correcting the payment type."}, 409)
         try:
             method = payment_types.tender_code(body.get("method"))
+            if method in (payment_types.COD, payment_types.WRITE_OFF):
+                raise ValueError("Select an actual tender; this is a non-payment order classification.")
             check_number = payment_types.check_number(body.get("check_number"), method)
             if method == payment_types.HOUSE:
                 if not view["allow_house"]:
@@ -258,9 +279,16 @@ def correct(pos, eid, body, *, approved_attempt=None, gateway_environment=None):
                 method = payment_types.checkout_method(db, {"payment_method": method}, required=True)
         except ValueError as exc:
             return JSONResponse({"error": str(exc)}, 400)
+        if view["cod"] and not mark_paid:
+            return JSONResponse({"error":"Collect a payment without changing the COD order classification."},409)
         if mark_paid:
-            if method == payment_types.HOUSE or not view["can_mark_paid"]:
+            if method in (payment_types.HOUSE,payment_types.COD) or not view["can_mark_paid"]:
                 return JSONResponse({"error": "Only a confirmed unpaid sale can be marked paid. Collect house-account payments from House accounts due using Apply payment."}, 409)
+            try:
+                amount=receipt_amount(view,body)
+                payment_types.validate_tender(db,method)
+            except ValueError as exc:
+                return JSONResponse({"error":str(exc)},400)
             if approved_attempt:
                 if method != "credit_card" or not prior or prior["attempt_id"] != approved_attempt:
                     raise ValueError("Verified original card attempt required.")
@@ -286,7 +314,7 @@ def correct(pos, eid, body, *, approved_attempt=None, gateway_environment=None):
         cash = {}
         if mark_paid:
             try:
-                cash = pos.cash_tender.quote(method, view['due_cents'], body.get('cash_received'))
+                cash = pos.cash_tender.quote(method, amount, body.get('cash_received'))
                 pos.wire_out.payment_check(pos, db, eid)
             except ValueError as exc:
                 return JSONResponse({"error": str(exc)}, 400)
@@ -310,21 +338,21 @@ def correct(pos, eid, body, *, approved_attempt=None, gateway_environment=None):
         before = {"method": order["payment_method"], "label": order["payment_method_print"],
                   "house_account_due_date": order["house_account_due_date"]}
         # Preserve payment IDs, amounts, original evidence and collection dates/registers.
-        if method != payment_types.HOUSE and not approved_attempt:
+        if not view["cod"] and method != payment_types.HOUSE and not approved_attempt:
             for payment in payments:
                 reference = check_number if "check_number" in body and not mark_paid else payment["check_number"]
                 db.execute("UPDATE payments SET method=?,check_number=? WHERE id=?", (method, reference, payment["id"]))
                 if reference != payment["check_number"]:
                     pos.audit(db, "payments", payment["id"], "check_number", payment["check_number"], reference)
                 pos.audit(db, "payments", payment["id"], "method", payment["method"], method)
-        db.execute("UPDATE orders SET payment_method=?,payment_method_print=?,house_account_due_date=? WHERE entity_id=?",
-                   (method, label, due, eid))
+        if not view["cod"]:
+            db.execute("UPDATE orders SET payment_method=?,payment_method_print=?,house_account_due_date=? WHERE entity_id=?",
+                       (method, label, due, eid))
         if method == payment_types.HOUSE and order["customer_id"] != view["buyer_id"]:
             db.execute("UPDATE orders SET customer_id=? WHERE entity_id=?", (view["buyer_id"], eid))
             pos.audit(db, "orders", eid, "customer_id", order["customer_id"], view["buyer_id"])
         if mark_paid:
             entry = financials.OrderLedger(db, entity_id=eid).entries[eid]
-            amount = view["due_cents"]
             paid_at = pos.now_iso()
             payment_id = db.execute("""INSERT INTO payments(entity_id,method,amount,note,source,collection_location_id,register_id,paid_at,check_number)
                 VALUES (?,?,?,?,'clone',?,?,?,?)""", (eid, method, amount / 100, reason.strip(),
@@ -361,12 +389,13 @@ def correct(pos, eid, body, *, approved_attempt=None, gateway_environment=None):
                 "check_number" not in body or payment["check_number"] == check_number for payment in payments):
             return {"ok": True, "unchanged": True, "account_key": view["account_key"], "buyer_name": view["buyer_name"],
                     "house_charged": method == payment_types.HOUSE,"wire_out_queued":wire_queued}
-        after = {"method": method, "label": label, "house_account_due_date": due, "reason": reason.strip()}
+        after = {"method": order["payment_method"] if view["cod"] else method, "label": order["payment_method_print"] if view["cod"] else label, "house_account_due_date": due, "reason": reason.strip()}
         pos.audit(db, "orders", eid, "payment_type_correction", json.dumps(before), json.dumps(after))
         db.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,'clone')",
                    (eid, pos.now_iso(), "Payment type correction", f"{label}: {reason.strip()}", staff.actor()))
         pos.save_version(db, eid, staff.actor(), "payment_type_correction")
-    return {"ok": True, **cash, "marked_paid": mark_paid, "house_charged": method == payment_types.HOUSE,
+    return {"ok": True, **cash, "marked_paid": mark_paid and (not view["cod"] or amount==view["due_cents"]),
+            "payment_recorded": mark_paid, "remaining_cents":view["due_cents"]-amount if mark_paid else view["due_cents"], "house_charged": method == payment_types.HOUSE,
             "buyer_name": view["buyer_name"], "account_key": view["account_key"],"wire_out_queued":wire_queued}
 
 

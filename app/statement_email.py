@@ -271,7 +271,7 @@ def prepare_order_document(pos, db, body, settings, relay, override):
     if type(eid) is not int or kind not in ("order_invoice", "order_receipt"):
         raise ValueError("Choose an order document to email.")
     order = pos.order_detail(eid)
-    if isinstance(order, JSONResponse) or order.get("removed") or order.get("financial", {}).get("kind") == "Cancelled":
+    if isinstance(order, JSONResponse) or order.get("removed") or order.get("financial", {}).get("kind") in ("Cancelled", "Shop write-off"):
         raise ValueError("This order does not have an available receipt." if receipt else
                          "This order does not have an available invoice.")
     if receipt:

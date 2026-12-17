@@ -166,7 +166,7 @@ class StaffRecoveryContextTests(unittest.IsolatedAsyncioTestCase):
             hook=complete.await_args.kwargs['on_reserve']
             self.assertTrue(callable(hook))
             db=sqlite3.connect(':memory:');self.addCleanup(db.close)
-            db.execute(drafts.SCHEMA);db.execute('BEGIN IMMEDIATE');hook(db,'2026-12-03')
+            db.execute(drafts.SCHEMA);db.execute(main.order_drafts.SCHEMA);db.execute('BEGIN IMMEDIATE');hook(db,'2026-12-03')
             self.assertEqual(drafts.get(db,main.SECRET,key=body['request_key'],actor='1',location=2,register=3)['body'],body)
             raw={'request_key':'staff-register-001','sender':{'name':'Synthetic register'},
                  'designer':None,'delivery_date':'2026-12-03','pickup_time':'12:00'}

@@ -9,6 +9,10 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS payment_types (
     active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
 )"""
 HOUSE = "house_account"
+COD = "cod"
+WRITE_OFF = "write_off"
+WRITE_OFF_CATEGORIES = {"complimentary": "Complimentary arrangement", "promotion": "Promotion",
+                        "donation": "Donation", "internal": "Internal use", "other": "Other"}
 STANDARD = {"cash": "Cash", "credit_card": "Credit", "check": "Check", HOUSE: "House Account"}
 ALIASES = {
     "cash": "cash", "check": "check", "cheque": "check", "check / money order": "check", "checkmo": "check",
@@ -49,6 +53,10 @@ def custom_code(name):
 
 def identity(label):
     name = archive_label(label)
+    if name.casefold() in {"cod", "cash on delivery", "cash on delivery (cod)"}:
+        return COD, "COD"
+    if name.casefold() in {"write_off", "write off", "write-off", "writeoff"}:
+        return WRITE_OFF, "Write Off"
     if name == "store_credit":
         return "store_credit", "Store credit"
     if not name or name.casefold() in {"online", "unclassified", "multiple"}:
@@ -116,6 +124,8 @@ def validate_tender(db, code):
         return
     if code in LEGACY:
         return
+    if code in {COD, WRITE_OFF}:
+        raise ValueError("This order classification is not money received.")
     if code == HOUSE:
         raise ValueError("Choose a payment received. Use House Account to bill a customer at checkout.")
     if not db.execute("SELECT 1 FROM payment_types WHERE code=? AND active", (code,)).fetchone():
@@ -139,6 +149,14 @@ def checkout_method(db, body, *, required=False):
         raise ValueError("Select a payment type before completing the order.")
     if method == HOUSE:
         raise ValueError("Use Charge to House Account to bill a customer account.")
+    if method == WRITE_OFF:
+        if payment is not None or "ha" in str(body.get("channel_suffix") or "").lower().split("-"):
+            raise ValueError("Write-off orders cannot accept a payment or charge a house account.")
+        return WRITE_OFF
+    if method == COD:
+        if payment is not None or "ha" in str(body.get("channel_suffix") or "").lower().split("-"):
+            raise ValueError("COD is unpaid and cannot be charged to a house account.")
+        return COD
     if method not in STANDARD and not db.execute(
             "SELECT 1 FROM payment_types WHERE code=? AND active", (method,)).fetchone():
         raise ValueError("Select an available payment type before completing the order.")
@@ -148,7 +166,20 @@ def checkout_method(db, body, *, required=False):
 def label(db, code):
     if code is None:
         return None
+    if code == WRITE_OFF:
+        return "Write Off"
+    if code == COD:
+        return "COD"
     if code in STANDARD:
         return STANDARD[code]
     row = db.execute("SELECT name FROM payment_types WHERE code=?", (code,)).fetchone()
     return row["name"] if row else identity(code)[1]
+
+def write_off_details(body):
+    category = body.get("write_off_category")
+    reason = body.get("write_off_reason")
+    if not isinstance(category, str) or category not in WRITE_OFF_CATEGORIES:
+        raise ValueError("Choose a write-off category.")
+    if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 500 or not reason.strip().isprintable():
+        raise ValueError("Enter a one-line write-off reason (up to 500 characters).")
+    return WRITE_OFF_CATEGORIES[category], reason.strip()

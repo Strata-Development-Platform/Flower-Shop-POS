@@ -14,6 +14,82 @@ from fastapi.testclient import TestClient
 
 
 class LocationTest(unittest.TestCase):
+    def test_shop_write_off_is_authorized_audited_and_not_money_received(self):
+        self.post(self.owner, "/api/staff/register", {"register_id": 1})
+        baseline = self.get(self.owner, "/api/reports/pos-summary")["metrics"]
+        sales, _, _ = self.add_staff("writeoff-sales", [(1, "sales")])
+        body = {"items": [{"name": "Shop gift", "price": "30", "qty": 1}],
+                "order_type": "Phone / Delivery", "delivery_charge": "0", "payment_method": "write_off",
+                "write_off_category": "complimentary", "write_off_reason": "Shop-funded sympathy arrangement"}
+        self.post(sales, "/api/orders", body, 403)
+        self.post(self.owner, "/api/orders", {**body, "write_off_reason": ""}, 400)
+        self.post(self.owner, "/api/orders", {**body, "write_off_category": "invalid"}, 400)
+        self.post(self.owner, "/api/orders", {**body, "payment": {"method":"write_off","amount":"30"}}, 400)
+        self.post(self.owner, "/api/orders", {**body, "charge_to_house_account":True}, 400)
+        self.post(self.owner, "/api/orders", {**body, "print_receipt":True}, 400)
+        saved = self.post(self.owner, "/api/orders", {**body, "request_key":"writeoff-order-test"})
+        eid = saved["entity_id"]
+        order = self.get(self.owner, f"/api/order/{eid}")
+        self.assertEqual(order["payment_method"], "write_off")
+        self.assertEqual(order["financial"]["kind"], "Shop write-off")
+        self.assertEqual(order["financial"]["paid"], 0)
+        self.assertEqual(order["financial"]["due"], 0)
+        self.assertFalse(order["financial"]["house"])
+        self.assertEqual(self.post(self.owner, "/api/orders", {**body, "request_key":"writeoff-order-test"})["entity_id"], eid)
+        self.post(self.owner, f"/api/order/{eid}/email-receipt", {}, 409)
+        self.get(self.owner, f"/print/{eid}/invoice", 409)
+        self.assertEqual(self.get(self.owner, "/api/reports/pos-summary")["metrics"], baseline)
+        report = self.get(self.owner, "/api/reports/shop-write-offs")
+        self.assertEqual(report["metrics"][0]["value"], 30)
+        self.assertEqual(report["rows"][0]["entity_id"], eid)
+        self.assertIn("Shop-funded", report["rows"][0]["write_off_reason"])
+        self.assertEqual(self.get(self.owner, "/api/reports/shop-write-offs?category=promotion")["rows"], [])
+        csv_report = self.owner.get("/api/reports/shop-write-offs?category=complimentary&export=csv")
+        self.assertEqual(csv_report.status_code, 200)
+        self.assertIn("text/csv", csv_report.headers["content-type"])
+        self.assertIn("Shop-funded sympathy arrangement", csv_report.text)
+        self.assertIn("Retail value before tax", csv_report.text)
+        preview = self.get(self.owner, f"/api/order/{eid}/payment-type")
+        self.assertTrue(preview["blocked"])
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM payments WHERE entity_id=?", (eid,)).fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM audit_log WHERE tbl='orders' AND row_id=? AND field='shop_write_off'", (eid,)).fetchone()[0], 1)
+        self.post(self.owner, f"/api/order/{eid}/status", {"status":"Cancelled"})
+        report = self.get(self.owner, "/api/reports/shop-write-offs")
+        self.assertEqual(report["metrics"][0]["value"], 0)
+        self.assertEqual(report["rows"][0]["write_off_status"], "Cancelled")
+
+    def test_cod_order_partial_receipts_and_outstanding_balance(self):
+        self.post(self.owner, "/api/staff/register", {"register_id": 1})
+        body = {"items": [{"name": "Roses", "price": "30", "qty": 1}],
+                "delivery_charge": "0", "payment_method": "cod", "order_type": "Phone / Delivery"}
+        eid = self.post(self.owner, "/api/orders", body)["entity_id"]
+        url = f"/api/order/{eid}/payment-type"
+        view = self.get(self.owner, url)
+        self.assertTrue(view["cod"])
+        due = view["due_cents"]
+        self.assertGreater(due, 1000)
+        outstanding = self.get(self.owner, "/api/cod-orders")
+        self.assertEqual(outstanding["total_cents"], due)
+        payload = {"digest": view["digest"], "method": "cash", "reason": "COD deposit",
+                   "mark_paid": True, "received_cents": 1000}
+        result = self.post(self.owner, url, payload)
+        self.assertFalse(result["marked_paid"])
+        self.assertEqual(result["remaining_cents"], due - 1000)
+        self.post(self.owner, url, payload, status=409)
+        view = self.get(self.owner, url)
+        payload.update(digest=view["digest"], received_cents=due, method="check", check_number="123")
+        self.post(self.owner, url, payload, status=400)
+        payload["received_cents"] = due - 1000
+        self.assertTrue(self.post(self.owner, url, payload)["marked_paid"])
+        self.assertEqual(self.get(self.owner, "/api/cod-orders")["rows"], [])
+        with self.main.get_db() as db:
+            self.assertEqual(db.execute("SELECT payment_method FROM orders WHERE entity_id=?", (eid,)).fetchone()[0], "cod")
+            self.assertEqual([row[0] for row in db.execute("SELECT method FROM payments WHERE entity_id=? ORDER BY id", (eid,))], ["cash", "check"])
+            ledger = self.main.financials.OrderLedger(db, entity_id=eid).entries[eid]
+            self.assertFalse(ledger["house"])
+            self.assertEqual(ledger["due"], 0)
+
     def test_standing_restart_preserves_history_and_reprices_future_drafts(self):
         from app import standing
         url = "/api/standing-orders"
@@ -953,6 +1029,51 @@ class LocationTest(unittest.TestCase):
                                                        "request_key": "invoice-expansion-paid"})
         self.get(collector, endpoint, 404)
 
+    def test_manual_account_payment_allocates_exact_selected_invoices(self):
+        self.post(self.owner, "/api/staff/register", {"register_id": 1})
+        body = {"items": [{"name": "Flowers", "price": "20"}], "delivery_charge": "0",
+                "order_type": "Walk-In / Taken", "charge_to_house_account": True}
+        first = self.post(self.owner, "/api/orders", {**body, "new_customer": {"name": "Selected buyer"}})
+        customer = self.get(self.owner, f"/api/order/{first['entity_id']}")["customer_id"]
+        second = self.post(self.owner, "/api/orders", {**body, "customer_id": customer})
+        third = self.post(self.owner, "/api/orders", {**body, "customer_id": customer})
+        other = self.post(self.owner, "/api/orders", {**body, "new_customer": {"name": "Unrelated buyer"}})
+        endpoint = f"/api/collections/accounts/{customer}"
+        a, b, c, d = [row["entity_id"] for row in (first, second, third, other)]
+        def allocation(eid, cents):
+            return {"entity_id": eid, "cents": cents}
+        payment = {"method": "check", "amount": "15", "check_number": "12345",
+                   "invoice_allocations": [allocation(b, 1000), allocation(c, 500)]}
+        for bad in ([allocation(d, 1500)], [allocation(b, 1000), allocation(b, 500)],
+                    [allocation(b, 1501)], [allocation(b, 2500)], []):
+            self.post(self.owner, endpoint + "/quote", {**payment, "invoice_allocations": bad}, 409)
+        self.post(self.owner, endpoint + "/quote", {**payment, "invoice_allocations": [allocation(b, -1)]}, 400)
+        quote = self.post(self.owner, endpoint + "/quote", payment)
+        self.assertTrue(quote["manual_allocation"])
+        self.assertEqual([(row["entity_id"], row["cents"]) for row in quote["allocations"]], [(b, 1000), (c, 500)])
+        pending = {**payment, "quote_hash": quote["quote_hash"], "request_key": "manual-apply-12345"}
+        self.post(self.owner, endpoint, {**pending, "invoice_allocations": [allocation(a, 1500)]}, 409)
+        saved = self.post(self.owner, endpoint, pending)
+        self.assertTrue(saved["ok"])
+        self.assertTrue(self.post(self.owner, endpoint, pending)["replayed"])
+        self.post(self.owner, endpoint, {**pending, "invoice_allocations": [allocation(a,1500)]}, 409)
+        balances = {r["entity_id"]: r["open_balance"] for r in self.get(self.owner, endpoint)["rows"]}
+        self.assertEqual(balances, {a: 21.40, b: 11.40, c: 16.40})
+        with self.main.get_db() as con:
+            self.assertEqual([tuple(row) for row in con.execute("SELECT entity_id,cents,method FROM invoice_collections ORDER BY id")],
+                             [(b, 1000, "check"), (c, 500, "check")])
+        card = {"amount": "5", "method": "credit_card", "invoice_allocations": [allocation(c, 500)]}
+        quote = self.post(self.owner, endpoint + "/quote", card)
+        self.assertEqual(quote["allocations"][0]["entity_id"], c)
+        card_request = {**card, "quote_hash": quote["quote_hash"], "request_key": "manual-card-12345"}
+        with patch.object(self.main, "production_payment_guard", return_value=None):
+            preflight = self.post(self.owner, endpoint + "/cardpointe/production/preflight", card_request)
+            self.assertEqual(preflight["amount_cents"], quote["total_cents"])
+            self.post(self.owner, endpoint + "/cardpointe/production/preflight",
+                      {**card_request, "invoice_allocations": [allocation(a,500)]}, 409)
+        self.post(self.owner, endpoint, card_request)
+        self.assertEqual(self.get(self.owner, endpoint)["rows"][-1]["open_balance"], 11.40)
+
     def test_regular_staff_collects_account_payment_oldest_first_with_configured_fee(self):
         collector, _, _ = self.add_staff("account-collector", [(1, "sales"), (1, "collect")])
         sales, _, _ = self.add_staff("account-sales", [(1, "sales")])
@@ -1648,6 +1769,19 @@ class LocationTest(unittest.TestCase):
         self.assertEqual(self.owner.put(code_route, json={"code": None}).status_code, 200)
         self.get(phone, root + "/stops", 401)
         self.assertEqual(len(self.get(self.owner, admin)["deliveries"]), 1)
+
+    def test_today_pickup_names_follow_fulfillment_location_not_selling_location(self):
+        with self.main.get_rw() as con:
+            con.execute("UPDATE orders SET delivery_date=?,order_type=?,selling_location_id=1,fulfillment_location_id=?,delivery_instructions=? WHERE entity_id=1",
+                        ("2026-12-17", "In-Store Pickup", self.branch, "Pickup at West Shop"))
+        self.post(self.owner, "/api/staff/location", {"location_id": 1})
+        rows = self.get(self.owner, "/api/deliveries?date=2026-12-17&all=1&scope=sales")["rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["fulfillment_location_id"], self.branch)
+        self.assertEqual(rows[0]["fulfillment_location_name"], "West Shop")
+        self.assertEqual(rows[0]["delivery_instructions"], "Pickup at West Shop")
+        self.post(self.owner, "/api/staff/location", {"location_id": self.branch})
+        self.assertEqual(self.get(self.owner, "/api/deliveries?date=2026-12-17&all=1&scope=sales")["rows"], [])
 
     def test_shared_delivery_schedule_respects_location_and_posts_only_first_completion(self):
         import base64
@@ -2773,6 +2907,80 @@ class LocationTest(unittest.TestCase):
             db.execute("INSERT INTO customers(customer_id,name,shipping_raw) VALUES (92,'Other','3379 Columbia Orangeburg Georgia 29118')")
             venue = next(row for row in address_shortcuts.list_active(db) if row["entity_id"] == 91)
             self.assertNotIn("region", venue)
+
+    def test_intake_draft_is_scoped_and_completed_only_once(self):
+        key="a"*32
+        path="/api/order-drafts/"+key
+        payload=dict(fields={"f-sender":"Draft Buyer","f-card":"Thank you","f-fulfillment":"Pickup"},
+            items=[{"name":"Roses","qty":1,"price":"30"}],customer_id=None,tax_exempt=False,
+            tax_edited=False,ack_edited=False,delivery_fee_override=False)
+        self.post(self.owner,"/api/staff/register",{"register_id":1})
+        with self.main.get_db() as db:
+            counts=tuple(db.execute("SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments)").fetchone())
+        def save(draft, revision, expect=200):
+            response=self.owner.put(path,json={"revision":revision,"payload":draft})
+            self.assertEqual(response.status_code,expect,response.text)
+            return response.json()
+        self.assertEqual(save(payload,0)["revision"],1)
+        self.assertEqual(save(payload,0)["revision"],1)
+        self.assertEqual(self.get(self.owner,path)["payload"],payload)
+        self.assertEqual(self.get(self.owner,"/api/order-drafts")["rows"][0]["customer_name"],"Draft Buyer")
+        with self.main.get_db() as db:
+            self.assertEqual(tuple(db.execute("SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments)").fetchone()),counts)
+        other,_,_=self.add_staff("draft-other",[(1,"sales")])
+        self.get(other,path,404)
+        self.assertEqual(self.get(other,"/api/order-drafts")["rows"],[])
+        self.post(self.owner,"/api/staff/location",{"location_id":self.branch})
+        self.get(self.owner,path,404)
+        self.post(self.owner,"/api/staff/location",{"location_id":1})
+        save({**payload,"fields":{**payload["fields"],"p-check-number":"123"}},1,409)
+        changed={**payload,"fields":{**payload["fields"],"f-card":"Updated message"}}
+        self.assertEqual(save(changed,1)["revision"],2)
+        save(payload,1,409)
+        self.post(self.owner,"/api/staff/register",{"register_id":1})
+        checkout={"items":[{"name":"Roses","price":"30"}],"delivery_charge":"0",
+            "payment":{"method":"cash","amount":20},"request_key":key,"order_draft_revision":2}
+        result=self.post(self.owner,"/api/orders",checkout)
+        self.assertEqual(self.post(self.owner,"/api/orders",checkout)["entity_id"],result["entity_id"])
+        self.assertEqual(self.get(self.owner,"/api/order-drafts")["rows"],[])
+        self.get(self.owner,path,404)
+        save(changed,2,409)
+        with self.main.get_db() as db:
+            self.assertEqual(tuple(db.execute("SELECT (SELECT count(*) FROM orders),(SELECT count(*) FROM payments)").fetchone()),(counts[0]+1,counts[1]+1))
+
+    def test_intake_draft_locks_pending_payment_and_rotates_only_confirmed_decline(self):
+        from app import gateway_attempts
+        key="c"*32
+        path="/api/order-drafts/"+key
+        payload=dict(fields={"f-sender":"Pending Card"},items=[],customer_id=None,tax_exempt=False,
+            tax_edited=False,ack_edited=False,delivery_fee_override=False)
+        self.assertEqual(self.owner.put(path,json={"revision":0,"payload":payload}).status_code,200)
+        with self.main.get_rw() as db:
+            attempt=gateway_attempts.reserve_production(db,checkout_key=key,merchant="123",amount_cents=1000,
+                actor="1",context_hash="f"*64)
+        self.get(self.owner,path,409)
+        self.assertEqual(self.owner.put(path,json={"revision":1,"payload":payload}).status_code,409)
+        self.post(self.owner,path+"/delete",{"revision":1},409)
+        self.assertTrue(self.get(self.owner,"/api/order-drafts")["rows"][0]["payment_pending"])
+        with self.main.get_rw() as db:
+            db.execute("UPDATE gateway_payment_attempts SET status='declined' WHERE id=?",(attempt["id"],))
+        result=self.owner.put(path,json={"revision":1,"payload":payload})
+        self.assertEqual(result.status_code,200,result.text)
+        new_key=result.json()["draft_id"]
+        self.assertNotEqual(new_key,key)
+        self.get(self.owner,path,404)
+        self.assertEqual(self.get(self.owner,"/api/order-drafts/"+new_key)["payload"],payload)
+
+    def test_intake_draft_deletion_rejects_stale_browser(self):
+        key="b"*32
+        path="/api/order-drafts/"+key
+        payload=dict(fields={"f-sender":"Unfinished"},items=[],customer_id=None,tax_exempt=False,
+            tax_edited=False,ack_edited=False,delivery_fee_override=False)
+        self.assertEqual(self.owner.put(path,json={"revision":0,"payload":payload}).status_code,200)
+        self.post(self.owner,path+"/delete",{"revision":1})
+        self.get(self.owner,path,404)
+        self.assertEqual(self.owner.put(path,json={"revision":0,"payload":payload}).status_code,404)
+        self.assertEqual(self.get(self.owner,"/api/order-drafts")["rows"],[])
 
     def test_custom_tenders_flow_through_checkout_collections_and_reports(self):
         path = "/api/settings/payment-types"
