@@ -2972,3 +2972,41 @@ test("failed autosave keeps current form open instead of silently losing it",asy
   context.jpost=async()=>({draft_id:"b".repeat(32),revision:1});
   assert.equal(await context.leaveIntakeDraft(),true);
 });
+
+test("Today keeps active orders first and labels completed orders within each filtered list", async () => {
+  const list = {querySelectorAll: () => []}, count = {}, controls = {};
+  const target = controls["#today-content"] = {
+    isConnected: true, querySelectorAll: () => [],
+    querySelector: key => ({".today-order-list": list, ".today-queue-count": count})[key] || {},
+  };
+  const order = (id, detail_status, time, store) => ({
+    entity_id: id, increment_id: String(id), detail_status, delivery_date: "2026-12-17",
+    order_type: store ? "Pickup" : "Delivery", fulfillment_location_id: store,
+    pickup_time: store && time, scheduled_delivery: time && `2026-12-17 ${time}`,
+  });
+  const rows = [
+    {...order(1, "Taken/Delivered", "08:30"), order_status: "Ready for Delivery", delivery_recorded: 1},
+    order(2, "Taken", "09:00", 2), order(3, "Out for Delivery", "15:00"),
+    order(4, "In Progress", "14:00", 2), order(5, "Delivered", "08:00"),
+    order(6, "Incomplete"), order(7, "Not delivered", "13:00"), order(8, "Complete", "", 1),
+    order(9, "Cancelled"), {...order(10, "Taken", "", 2), is_draft: true},
+  ];
+  const context = vm.createContext({activeStaff: {location: 1}, esc: String, mayOpen: () => false,
+    $: key => controls[key] ||= {}, jget: async () => ({rows})});
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/workspaces.js"), "utf8"), context);
+  async function check(group, active, completed, store = "") {
+    await context.renderToday(group, null, "2026-12-17", store);
+    assert.doesNotMatch(target.innerHTML, /Orders could not be loaded/);
+    const tickets = [...list.innerHTML.matchAll(/data-today-order="(\d+)"(.*?)<\/td>/gs)];
+    assert.deepEqual(tickets.map(match => Number(match[1])), [...active, ...completed]);
+    assert.deepEqual(tickets.filter(match => match[2].includes("Completed")).map(match => Number(match[1])), completed);
+    assert.equal(count.textContent, `${tickets.length} orders` + (completed.length ? ` · ${completed.length} completed` : ""));
+  }
+  await check("orders", [7, 4, 3, 6], [5, 1, 2, 8]);
+  await check("deliveries", [7, 3, 6], [5, 1]);
+  await check("pickups", [4], [2], "2");
+  await check("attention", [7, 3, 6], []);
+  rows[1].detail_status = "In Progress";
+  rows[3].detail_status = "Completed";
+  await check("pickups", [2], [4], "2");
+});
