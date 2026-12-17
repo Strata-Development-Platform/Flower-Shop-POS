@@ -841,7 +841,7 @@ def register_collections(app, pos, data, user, audit):
             raise ValueError("Enter a positive payment amount within the supported range.")
         return method, amount
 
-    def account_quote(con, customer_id, method, amount, location, register, check_number=None, *, report=None):
+    def account_quote(con, customer_id, method, amount, location, register, check_number=None, *, report=None, invoice_allocations=None):
         payment_types.validate_tender(con, method)
         account = account_invoices(report or receivables.Receivables(con, financials.OrderLedger(con)), customer_id)
         if not account:
@@ -859,6 +859,25 @@ def register_collections(app, pos, data, user, audit):
         if method == pos.store_credit.METHOD and amount > available_credit:
             return error("Payment exceeds the customer's available store credit.", 409)
         applied = amount - excess
+        selected = None
+        if invoice_allocations is not None:
+            # Exact cents are authoritative, and the quote hash binds the selected
+            # invoice IDs, amounts, and the current account-wide ledger state.
+            if not isinstance(invoice_allocations, list) or not invoice_allocations or len(invoice_allocations) > len(invoices):
+                return error("Choose one or more open invoices for this account.", 409)
+            balances = {row["entity_id"]: row["open_balance"] for row in invoices}
+            selected = {}
+            for allocation in invoice_allocations:
+                if not isinstance(allocation, dict) or set(allocation) != {"entity_id", "cents"}:
+                    return error("Enter valid invoice allocations.", 400)
+                eid, cents = allocation["entity_id"], allocation["cents"]
+                if type(eid) is not int or type(cents) is not int or cents <= 0:
+                    return error("Enter positive invoice amounts in cents.", 400)
+                if eid in selected or eid not in balances or cents > balances[eid]:
+                    return error("Selected invoice is duplicated, unavailable, or exceeds its open balance.", 409)
+                selected[eid] = cents
+            if sum(selected.values()) != applied:
+                return error("Invoice allocations must equal the amount applied. Store credit is available only after all payable invoices are covered.", 409)
         settings = pos.read_settings(con, location=location, register=register)
         fee_rate = order_pricing.configured_credit_fee_rate(settings) if method == "credit_card" else order_pricing.ZERO
         tax_card_fee = method == "credit_card" and order_pricing.configured_credit_fee_tax(settings)
@@ -868,7 +887,9 @@ def register_collections(app, pos, data, user, audit):
             if invoice["open_balance"] <= 0:
                 continue
             eid = invoice["entity_id"]
-            principal = min(remaining, invoice["open_balance"])
+            principal = selected.get(eid, 0) if selected is not None else min(remaining, invoice["open_balance"])
+            if not principal:
+                continue
             fee_part = fee * (applied - remaining + principal) // applied - fee * (applied - remaining) // applied
             remaining -= principal
             fee_tax = 0
@@ -895,6 +916,8 @@ def register_collections(app, pos, data, user, audit):
                   "applied_cents": applied, "store_credit_cents": excess, "credit_customer": credit_customer,
                   "available_credit_cents": available_credit,
                   "allocations": allocations}
+        if selected is not None:
+            result["manual_allocation"] = True
         evidence = (customer_id, key, location, register, method, str(fee_rate), tax_card_fee, result,
                     [(row["entity_id"], row["revision"], row["open_balance"]) for row in invoices])
         return {**result, "quote_hash": sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()}
@@ -914,7 +937,8 @@ def register_collections(app, pos, data, user, audit):
             def quote():
                 with closing(pos.get_db()) as con, con:
                     con.execute("BEGIN")
-                    return account_quote(con, customer_id, method, amount, u.location, u.register, check_number)
+                    return account_quote(con, customer_id, method, amount, u.location, u.register, check_number,
+                                         invoice_allocations=body.get("invoice_allocations"))
             return await run_in_threadpool(quote)
         except (ValueError, pos.DecimalException) as exc:
             return error(str(exc))
@@ -931,7 +955,8 @@ def register_collections(app, pos, data, user, audit):
                 return error("Select an active collecting register.")
             if con.execute("SELECT 1 FROM account_collection_requests WHERE request_key=?", (key,)).fetchone():
                 return error("Collection already recorded.",409)
-            quote = account_quote(con,customer_id,method,amount,u.location,u.register)
+            quote = account_quote(con,customer_id,method,amount,u.location,u.register,
+                                  invoice_allocations=body.get("invoice_allocations"))
             if isinstance(quote,JSONResponse):
                 return quote
             if quote["quote_hash"] != body.get("quote_hash"):
@@ -1062,6 +1087,13 @@ def register_collections(app, pos, data, user, audit):
                     if tuple(previous[field] for field in fields) != fingerprint:
                         return error("This collection reference is already in use.", 409)
                     response = json.loads(previous["response"])
+                    if response.get("manual_allocation"):
+                        expected = [{"entity_id": row["entity_id"], "cents": row["cents"]} for row in response["allocations"]]
+                        supplied = body.get("invoice_allocations")
+                        if not isinstance(supplied, list) or len(supplied) != len(expected) or any(row not in supplied for row in expected):
+                            return error("This collection reference is already in use.", 409)
+                    elif body.get("invoice_allocations") is not None:
+                        return error("This collection reference is already in use.", 409)
                     pos.store_credit.confirmed(body, response.get("store_credit_cents", 0))
                     cash = pos.cash_tender.quote(method, response['total_cents'], body.get('cash_received')) if response.get('cash_received_cents') is not None or body.get('cash_received') not in (None, '') else {}
                     if any(response.get(field) != cash.get(field) for field in pos.cash_tender.FIELDS) or response.get("check_number") != check_number:
@@ -1078,7 +1110,8 @@ def register_collections(app, pos, data, user, audit):
                     if not pos.cardpointe_activation_status()["allow_external"] or body.get("external_card_confirmed") is not True:
                         return error("Use integrated card processing, or an explicitly permitted completed external payment.",409)
                 report = receivables.Receivables(con, financials.OrderLedger(con))
-                quote = account_quote(con, customer_id, method, amount, u.location, u.register, check_number, report=report)
+                quote = account_quote(con, customer_id, method, amount, u.location, u.register, check_number, report=report,
+                                      invoice_allocations=body.get("invoice_allocations"))
                 if isinstance(quote, JSONResponse):
                     return quote
                 if quote["quote_hash"] != quoted:

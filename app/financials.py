@@ -16,6 +16,7 @@ SHOP_TIME = ZoneInfo("America/New_York")
 ARCHIVE_EXPORTS = ("report_daily_sales", "report_sales", "report_sales_tax")
 CANCELLED = {"canceled", "cancelled", "void", "voided", "rejected", "declined", "fsn rejected", "order rejected"}
 WIRE_ORDER = "Wire service order"
+SHOP_WRITE_OFF = "Shop write-off"
 LEGACY_CAPTURE = re.compile(r"\bcaptured\s+amount\s+of\s+(-?\$?[\d,.]+)", re.I)
 CAPTURE = re.compile(r"\bcaptured\s+amount\s+of\s+(-?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?!\d|[.,]\d)", re.I)
 CAPTURED_MONEY = r"\$(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?!\d)"
@@ -34,7 +35,7 @@ MONEY_FIELDS = {
     "grid_total", "captured_total", "joined_report_total", "billed", "credits", "payments",
     "refunds", "reported_refund", "known_due", "net_invoiced", "net_payments", "price", "line_total", "open_balance",
     "matched_export_total", "distinct_invoice_total", "export_difference", "late_fees", "collected", "written_off",
-    "collection_fee_tax",
+    "collection_fee_tax", "write_off_value",
 }
 
 
@@ -198,6 +199,8 @@ def order_kind(order, lines, gross):
         return "Draft"
     if order["source"] == "clone" and order.get("payment_method") == "fsn-provider":
         return WIRE_ORDER
+    if order["source"] == "clone" and order.get("payment_method") == "write_off":
+        return SHOP_WRITE_OFF
     if lines and all(line["voided"] for line in lines):
         return "Voided"
     if any(line["voided"] for line in lines):
@@ -537,7 +540,7 @@ class OrderLedger:
             "payment_source": payment_source, "refund": refund, "header_paid": header_paid,
             "tender_paid": tender_paid, "grid_total": grid, "captured_total": captured,
             "joined_report_total": joined,
-            "due": max(gross - paid, 0) if kind == "Invoice" and paid is not None and not payment_conflict else None,
+            "due": 0 if kind == SHOP_WRITE_OFF and paid == 0 else max(gross - paid, 0) if kind == "Invoice" and paid is not None and not payment_conflict else None,
             "house": is_house(order), "house_account_due_date": order.get("house_account_due_date"),
             "wire_out": is_wire_out(order), "customer_id": order["customer_id"],
             "customer_name": order["customer_name"], "order_type": order["order_type"],

@@ -15,7 +15,7 @@ if __package__:
     from .order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from .quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
     from .db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
-    from . import storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts, cardpointe_pos_checkout, web_order_products
+    from . import order_drafts, storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts, cardpointe_pos_checkout, web_order_products
 else:
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
@@ -31,9 +31,10 @@ else:
     from order_removal import SCHEMA as ORDER_REMOVAL_SCHEMA
     from quick_ticket import SCHEMA as QUICK_TICKET_SCHEMA
     from db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
-    import storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts, cardpointe_pos_checkout, web_order_products
+    import order_drafts, storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts, cardpointe_pos_checkout, web_order_products
 
 OPTIONAL = {
+    "order_intake_drafts": order_drafts.SCHEMA,
     'cardpointe_test_accounts': cardpointe_test_accounts.SCHEMA,
     'cardpointe_test_account_orders': cardpointe_test_accounts.ORDER_SCHEMA,
     "storefront_inquiries": storefront.storefront_visitors.INQUIRIES,

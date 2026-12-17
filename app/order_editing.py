@@ -37,7 +37,9 @@ def snapshot(pos, db, eid):
         blocked = "Finish verifying the FSN send before editing this order."
     money_reason = None
     house = financials.is_house(order) and str(order.get("order_type") or "").strip().casefold() not in financials.ACCOUNT_PAYMENT_TYPES
-    if order["payment_method"] == "fsn-provider" or wire and wire["state"] != "ready":
+    if order["payment_method"] == "write_off":
+        money_reason = "The authorized shop write-off value is locked; use Accounting review for corrections."
+    elif order["payment_method"] == "fsn-provider" or wire and wire["state"] != "ready":
         money_reason = "Provider-confirmed amounts are locked. These text changes update the POS copy only."
     elif not house:
         if order["source"] != "clone":

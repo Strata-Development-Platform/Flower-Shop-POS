@@ -9,6 +9,7 @@ audit-logged with version snapshots; archived values never destroyed.
 import asyncio
 import base64
 import gzip
+import csv
 import hashlib
 import hmac
 import html as _html
@@ -44,12 +45,13 @@ if __package__:
     from . import clover_cloud, order_notifications
     from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
-    from . import (customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
+    from . import (order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
     from . import login_themes, storefront, storefront_operator, inventory_reservations
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
 else:
+    import order_drafts
     import customer_duplicates
     import cash_tender
     import customer_updates
@@ -1802,6 +1804,8 @@ async def print_view(eid: int, view: str, request: Request):
     data = await run_in_threadpool(order_detail, eid)
     if isinstance(data, Response):
         return data
+    if view == "invoice" and data.get("payment_method") == payment_types.WRITE_OFF:
+        return JSONResponse({"error": "Shop write-offs are internal records, not customer invoices. Print the ticket or work order."}, 409)
     location_field = "selling_location_id" if view == "invoice" else "fulfillment_location_id"
     can_view_sale = staff.CURRENT.get().allows("orders", data["selling_location_id"] or 1)
     fsn_details = None
@@ -2017,6 +2021,13 @@ def checkout_price(body, settings, con, *, require_payment_type=False, allow_ord
     if charge and payment is not None:
         raise ValueError("Remove the payment before charging this order to a house account.")
     method = payment_types.checkout_method(con, body, required=require_payment_type)
+    if method == payment_types.WRITE_OFF:
+        operator = staff.CURRENT.get()
+        if not allow_order_exemption or operator is None or not operator.allows("write_off"):
+            raise ValueError("Write-off orders require authorized staff Take Order.")
+        payment_types.write_off_details(body)
+    if method == payment_types.COD and not allow_order_exemption:
+        raise ValueError("COD is available only for staff Take Order.")
     payment_types.check_number(body.get("check_number"), method)
     if isinstance(payment, dict):
         payment = {**payment, "method": method}
@@ -2560,6 +2571,7 @@ async def sandbox_order_submit(request,body,token,expiry,*,recovery_body=None,**
             kind='register' if options.get('retail_checkout') else 'order'
             body,recovery_body=freeze_cardpointe_pos_checkout(body,recovery_body,kind,user)
             def save_draft(db,stamp):
+                order_drafts.checkout(db,body['request_key'],body.get("order_draft_revision"),user)
                 gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(user.id),
                     location=user.location,register=user.register,kind=kind,
                     body=recovery_body if kind=='register' else body,created_at=stamp)
@@ -2666,6 +2678,7 @@ async def production_order_submit(request,body,token,expiry,*,recovery_body=None
             kind='register' if options.get('retail_checkout') else 'order'
             body,recovery_body=freeze_cardpointe_pos_checkout(body,recovery_body,kind,u)
             def save_draft(db,stamp):
+                order_drafts.checkout(db,body['request_key'],body.get("order_draft_revision"),u)
                 saved=recovery_body if kind=='register' else body
                 gateway_recovery_drafts.put(db,SECRET,key=body['request_key'],actor=str(u.id),
                     location=u.location,register=u.register,kind=kind,body=saved,created_at=stamp)
@@ -3042,6 +3055,64 @@ async def cardpointe_attempt_status(attempt_id: str, request: Request):
                             headers={"Cache-Control": "no-store"})
 
 
+@app.get("/api/order-drafts")
+async def order_draft_list(request: Request):
+    if denied := await guard(request):
+        return denied
+    user = staff.CURRENT.get()
+    if user.location is None:
+        return JSONResponse({"error": "Select a selling location."}, 400)
+    with closing(get_db()) as con:
+        return {"rows": order_drafts.list_for(con,user)}
+
+
+@app.get("/api/order-drafts/{draft_id}")
+async def order_draft_read(draft_id: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    try:
+        with closing(get_db()) as con:
+            return order_drafts.read(con,draft_id,staff.CURRENT.get())
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)},404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)},409)
+
+
+@app.put("/api/order-drafts/{draft_id}")
+async def order_draft_save(draft_id: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    user = staff.CURRENT.get()
+    if user.location is None:
+        return JSONResponse({"error": "Select a selling location."},400)
+    body=await json_object(request, 150*1024)
+    try:
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            return order_drafts.save(con,draft_id,user,body.get("revision"),body.get("payload"),now_iso())
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)},404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)},409)
+
+
+@app.post("/api/order-drafts/{draft_id}/delete")
+async def order_draft_delete(draft_id: str, request: Request):
+    if denied := await guard(request):
+        return denied
+    body=await json_object(request)
+    try:
+        with closing(get_rw()) as con, con:
+            con.execute("BEGIN IMMEDIATE")
+            order_drafts.delete(con,draft_id,staff.CURRENT.get(),body.get("revision"))
+            return {"ok":True}
+    except LookupError as exc:
+        return JSONResponse({"error": str(exc)},404)
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)},409)
+
+
 @app.post("/api/orders")
 async def create_order(request: Request):
     redir = await guard(request)
@@ -3061,6 +3132,11 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
     if branch_id() is None:
         return JSONResponse({"error": "Select a selling location."}, 400)
     user = staff.CURRENT.get()
+    if body.get("payment_method") == payment_types.WRITE_OFF:
+        if not user.allows("write_off"):
+            return JSONResponse({"error": "A staff member with write-off permission must record this order."}, 403)
+        if retail_checkout or paper_entry is not None or web_reviewer is not None or body.get("print_receipt"):
+            return JSONResponse({"error": "Write-off orders use staff Take Order and do not issue payment receipts."}, 400)
     if type(body.get('delivery_fee_override', False)) is not bool:
         return JSONResponse({'error':'Choose whether to override the delivery fee.'},400)
     if "employee_id" in body and not user.admin:
@@ -3141,6 +3217,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
             if active and not gateway_preflight and approved_gateway_attempt != active[0]:
                 return JSONResponse({'error': 'Resolve the existing electronic payment before completing checkout.'}, 409)
         try:
+            order_drafts.checkout(con, request_key, body.get("order_draft_revision"), user)
             settings = read_settings(con, location=branch_id())
             if paper_entry is not None:
                 quick_ticket.check_contacts(sys.modules[__name__], con, paper_entry)
@@ -3336,6 +3413,8 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                     audit(con,"storefront_payment_sessions",request_key,"accepted",None,result["entity_id"],actor=web_reviewer)
                 con.execute("INSERT INTO checkout_requests VALUES(?,?,?,?,?,?)",
                             (request_key,user.id,branch_id(),user.register,payload_hash,json.dumps(result)))
+                if body.get("order_draft_revision") is not None:
+                    con.execute("UPDATE order_intake_drafts SET deleted=1,payload='{}' WHERE draft_id=?",(request_key,))
             con.commit()
         return result
 
@@ -3379,6 +3458,17 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     payment = body.get("payment") or {}
     payment_method = payment_types.checkout_method(con, body, required=require_payment_type)
     payment_label = payment_types.label(con, payment_method)
+    write_off = payment_method == payment_types.WRITE_OFF
+    if write_off and (charge or require_full_payment or paper_entry is not None or gateway_context is not None or
+            body.get("wire_out") or financials.is_wire_out(body) or body.get("fsn_number") or
+            str(body.get("channel_suffix") or "").casefold().startswith("fsn-") or body.get("print_receipt") or
+            not str(body.get("order_type") or "").lower().endswith(("delivery", "pickup", "pick up", "taken")) or
+            priced.tips or priced.wire_fee or priced.total <= order_pricing.ZERO):
+        return JSONResponse({"error": "Write-off orders must be local arrangements with a positive value, no tip, wire fee, payment or payment receipt."}, 400)
+    if payment_method == payment_types.COD and (charge or require_full_payment or paper_entry is not None or
+            not str(body.get("order_type") or "").lower().endswith(("delivery","pickup","pick up")) or body.get("wire_out") or
+            str(body.get("channel_suffix") or "").lower().startswith("fsn-")):
+        return JSONResponse({"error":"COD is available only for local delivery and pickup orders."},400)
     check_number = payment_types.check_number(body.get("check_number"), payment_method)
     collect = paper_entry is None or paper_entry['paid']
     recorded_payment = float(priced.payment_total) if collect and priced.payment_total is not None else None
@@ -3581,6 +3671,14 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     audit(con, "orders", eid, "increment_id", None, inc)
     audit(con, "orders", eid, "detail_status", None, status0)
     audit(con, "orders", eid, "grand_total", None, grand)
+    if write_off:
+        category, reason = payment_types.write_off_details(body)
+        con.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,?)",
+                    (eid, entered_at, "Shop write-off", category + ": " + reason, staff.actor(), "clone"))
+        audit(con, "orders", eid, "shop_write_off", None, json.dumps({
+            "category": category, "reason": reason, "order_value_cents": financials.cents(priced.total),
+            "pre_tax_value_cents": financials.cents(priced.total - priced.tax),
+            "tax_estimate_cents": financials.cents(priced.tax), "location_id": user.location, "staff_id": user.id}))
     if employee and "employee_id" in body:
         audit(con, "orders", eid, "employee", None, employee)
     if due_date:
@@ -3885,6 +3983,10 @@ async def delete_order(eid: int, request: Request):
 
 
 def status_change_error(con, row, new, user):
+    if row["payment_method"] == payment_types.WRITE_OFF and (
+            financials.is_cancelled(row["status"], row["detail_status"]) or new.casefold() in financials.CANCELLED
+    ) and not user.allows("write_off"):
+        return "A staff member with write-off permission must approve cancellation or reopening.", 403
     if new.casefold() in fsn_orders.DELIVERED:
         route = delivery_log.dispatch.membership(con, row["entity_id"])
         if route and not user.allows("dispatch", route["location"]):
@@ -5277,8 +5379,11 @@ async def queue_email_receipt(eid: int, request: Request):
             return JSONResponse({"error": str(exc)}, 400)
     con = get_rw()
     try:
-        if con.execute("SELECT 1 FROM orders WHERE entity_id=?", (eid,)).fetchone() is None:
+        order = con.execute("SELECT payment_method FROM orders WHERE entity_id=?", (eid,)).fetchone()
+        if order is None:
             return JSONResponse({"error": "not found"}, 404)
+        if order["payment_method"] == payment_types.WRITE_OFF:
+            return JSONResponse({"error": "Shop write-offs do not have a payment receipt."}, 409)
         con.execute("UPDATE orders SET email_receipt_queued=1 WHERE entity_id=?", (eid,))
         audit(con, "orders", eid, "email_receipt_queued", 0, 1)
         if recipient_email:
@@ -5586,6 +5691,31 @@ def delivery_draft_column(con):
     return "is_draft" if any(row["name"] == "is_draft" for row in con.execute("PRAGMA table_info(orders)")) else "0"
 
 
+@app.get("/api/cod-orders")
+async def outstanding_cod_orders(request: Request):
+    if denied := await guard(request):
+        return denied
+    user=staff.CURRENT.get()
+    if user.location is None:
+        return JSONResponse({"error":"Select a selling location."},400)
+    def load():
+        with closing(get_db()) as con:
+            records=[dict(row) for row in con.execute("""SELECT entity_id,increment_id,customer_name,delivery_date
+                FROM orders WHERE payment_method='cod' AND source='clone' AND NOT is_draft
+                AND coalesce(selling_location_id,1)=? ORDER BY delivery_date,entity_id""",(user.location,))]
+            ledger=financials.OrderLedger(con,entity_ids=[row["entity_id"] for row in records])
+            rows=[]
+            for row in records:
+                entry=ledger.entries.get(row["entity_id"])
+                if not entry or not entry["included"] or entry["kind"]!="Invoice" or entry["house"] or entry.get("removed"):
+                    continue
+                if entry["due"] is None or entry["due"]>0:
+                    rows.append({**row,"due_cents":entry["due"],"total_cents":entry["invoice_total"],
+                                 "review":bool(entry["flags"] or entry["due"] is None)})
+            return {"rows":rows,"total_cents":sum(row["due_cents"] or 0 for row in rows)}
+    return await run_in_threadpool(load)
+
+
 @app.get("/api/deliveries")
 async def deliveries_day(request: Request):
     redir = await guard(request)
@@ -5621,6 +5751,7 @@ def delivery_schedule(p):
                       pickup_time, orders.delivery_date AS scheduled_delivery,
                       customer_name, customer_email, shipping_name, recipient_text, recipient_lines, recipient_email,
                       shipping_addr_raw, shipping_information, coalesce(fulfillment_location_id,selling_location_id,1) AS fulfillment_location_id,
+                      (SELECT name FROM locations WHERE id=coalesce(orders.fulfillment_location_id,orders.selling_location_id,1)) AS fulfillment_location_name,
                       coalesce(selling_location_id,1) AS selling_location_id, delivery_instructions,
                       coalesce((SELECT driver_id FROM delivery_log_paper p WHERE p.entity_id=orders.entity_id),
                           (SELECT driver_id FROM delivery_assignments d WHERE d.entity_id=orders.entity_id),
@@ -7428,7 +7559,7 @@ async def gallery_images_sort(gid: int, request: Request):
 # ------------------------------------------------------ financial reporting --
 FINANCIAL_REPORTS = pos_reports.REPORTS | {"summary", "daily-sales", "invoices", "by-product", "by-category", "by-item", "by-employee",
                      "house-account", "house-account-activity", "wire-out", "payments", "payment-types", "sales-tax",
-                     "reconciliation", "accounts-receivable", "imported-payments", "flagged-for-review", "cancelled-tickets"}
+                     "reconciliation", "accounts-receivable", "imported-payments", "flagged-for-review", "cancelled-tickets", "shop-write-offs"}
 
 
 def _financial_report(name, params):
@@ -7459,7 +7590,7 @@ def _financial_report(name, params):
         elif name == "recorded-activity":
             ledger = None
         elif name in {"pos-summary", "refunds-voids", "daily-sales", "sales-tax", "summary",
-                      "invoices", "cancelled-tickets", "by-product", "by-category", "by-item",
+                      "invoices", "cancelled-tickets", "shop-write-offs", "by-product", "by-category", "by-item",
                       "by-employee", "wire-out", "house-account"}:
             ledger = CUSTOMER_DIRECTORY.period_ledger(db, start, end)
         else:
@@ -7477,6 +7608,53 @@ def _financial_report(name, params):
         rows = ledger.selection(start, end)
         if staff.CURRENT.get() and branch_id() is not None:
             rows = [row for row in rows if row["selling_location_id"] == branch_id()]
+        if name == "shop-write-offs":
+            category = params.get("category")
+            if category and category not in payment_types.WRITE_OFF_CATEGORIES:
+                return JSONResponse({"error": "Choose a valid write-off category."}, 400)
+            category_label = payment_types.WRITE_OFF_CATEGORIES.get(category)
+            locations = dict(db.execute("SELECT id,name FROM locations"))
+            raw = {order["entity_id"]: order for order in ledger.raw_orders
+                   if order["source"] == "clone" and order["payment_method"] == payment_types.WRITE_OFF}
+            records = []
+            for row in rows:
+                if row["entity_id"] not in raw or row.get("order_reversal"):
+                    continue
+                evidence = db.execute("SELECT text,actor FROM notes WHERE entity_id=? AND kind='Shop write-off' AND source='clone' ORDER BY id LIMIT 1",
+                                      (row["entity_id"],)).fetchone()
+                reason = evidence["text"] if evidence else "Review: missing reason"
+                if category_label and not reason.startswith(category_label + ": "):
+                    continue
+                records.append({**row, "write_off_reason": reason,
+                                "location_name": locations.get(row["selling_location_id"], "Unknown"),
+                                "write_off_actor": evidence["actor"] if evidence else None,
+                                "write_off_value": (row["invoice_total"] or 0) - (row["tax"] or 0),
+                                "write_off_status": "Recorded" if row["kind"] == financials.SHOP_WRITE_OFF else row["kind"]})
+            active = [row for row in records if row["kind"] == financials.SHOP_WRITE_OFF and row["included"]]
+            columns = [["business_date", "Date", "date"], ["increment_id", "Order", "order"],
+                       ["location_name", "Store"], ["customer_name", "Sender"], ["write_off_reason", "Category / reason"],
+                       ["write_off_actor", "Authorized by"], ["write_off_value", "Retail value before tax", "money"],
+                       ["tax", "Estimated tax", "money"], ["write_off_status", "Status"]]
+            if params.get("export") == "csv":
+                output = io.StringIO(newline="")
+                writer = csv.writer(output)
+                writer.writerow([column[1] for column in columns])
+                def safe_cell(value):
+                    # Protect accounting spreadsheet users from formulas in order notes and names.
+                    if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r", "\n")):
+                        return "'" + value
+                    return value
+                for row in records:
+                    public = financials.public_money(row)
+                    writer.writerow([safe_cell(public.get(column[0])) for column in columns])
+                return Response(output.getvalue(), media_type="text/csv",
+                                headers={"Content-Disposition": 'attachment; filename="shop-write-offs.csv"', "Cache-Control": "no-store"})
+            return {"standard_pos": True, "title": "Shop write-offs",
+                    "basis": "Internal arrangement order values before estimated tax; not payments or proof of a tax deduction. Canceled orders are listed but excluded from the active total.",
+                    "metrics": [{"label": "Active write-off value before tax", "value": sum(row["write_off_value"] for row in active)/100, "kind": "money"},
+                                {"label": "Active write-off orders", "value": len(active), "kind": "num"}],
+                    "columns": columns,
+                    **financials.page_rows(records, params)}
         if name == "cancelled-tickets":
             return financials.page_rows([financials.ledger_record(row) for row in rows if row["kind"] == "Cancelled" or row.get('order_reversal')], params)
         if name == "summary":
