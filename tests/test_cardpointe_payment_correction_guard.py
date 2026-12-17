@@ -12,7 +12,7 @@ class CardCorrectionGuardTests(unittest.TestCase):
             order_removal=SimpleNamespace(pending=lambda *_:False),
             cardpointe_environment=lambda:mode,cardpointe_production_enabled=lambda:enabled,
             cardpointe_activation_status=lambda:{'allow_external':external})
-        view={'blocked':None,'digest':'reviewed','can_mark_paid':True}
+        view={'blocked':None,'digest':'reviewed','can_mark_paid':True,'cod':False,'due_cents':1000}
         body={'reason':'Test','mark_paid':True,'method':'credit_card','digest':'reviewed',
               'external_card_confirmed':confirmed}
         with patch.object(order_payment_type,'snapshot',return_value=({},[],view)), \
