@@ -515,6 +515,36 @@ def _apply_detail(record, detail):
             record["addresses"].append({"kind": kind, "raw": raw, **parse_address(raw)})
 
 
+# Floranext item grids commonly store custom arrangements as a generic
+# placeholder line ("Item") followed by the real arrangement text.  A
+# placeholder-only cell carries no meaningful name; when description lines
+# follow, the first one becomes the name and the rest are kept as production
+# notes so nothing in the source cell is discarded.
+_ITEM_NAME_PLACEHOLDERS = frozenset({"item"})
+
+
+def _product_name_and_notes(product):
+    """Split a Floranext product cell into a meaningful name and notes.
+
+    Cells are frequently stored as ``Item\n<description>`` (placeholder on
+    the first line, the real arrangement text after).  The first meaningful
+    line becomes the name; a leading generic placeholder such as ``Item`` is
+    dropped so the actual arrangement description is used.  Every remaining
+    line is returned as notes (newline-joined) so descriptions, design
+    instructions and variation text survive the migration.  Lines are
+    stripped; blank lines carry no content and are dropped.
+    """
+    lines = [line.strip() for line in str(product or "").splitlines()]
+    lines = [line for line in lines if line]
+    if not lines:
+        return None, ""
+    if lines[0].casefold() in _ITEM_NAME_PLACEHOLDERS:
+        if len(lines) > 1:
+            return lines[1], "\n".join(lines[2:])
+        return None, ""
+    return lines[0], "\n".join(lines[1:])
+
+
 def _item_rows(rows_, headers):
     def col(*names):
         for name in names:
@@ -542,7 +572,7 @@ def _item_rows(rows_, headers):
             return row[index]
 
         product = str(get("product") or "")
-        name = product.split("\n")[0].strip() or None
+        name, notes = _product_name_and_notes(product)
         match = re.search(r"ID:\s*([A-Za-z0-9_-]+)", product)
         sku = match.group(1) if match else None
         variant = "Standard" if "Standard" in product else None
@@ -553,6 +583,7 @@ def _item_rows(rows_, headers):
                 "variant": variant,
                 "category": text(get("category")),
                 "sku": sku,
+                "recipe": notes,
                 "qty": money2(get("qty")),
                 "price": money2(get("price")),
                 "subtotal": money2(get("subtotal")),
