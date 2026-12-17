@@ -183,6 +183,7 @@ function businessDay(timeZone = "America/New_York") {
 const displayDates = {
   short: new Intl.DateTimeFormat("en-US", {dateStyle: "medium", timeZone: "UTC"}),
   full: new Intl.DateTimeFormat("en-US", {dateStyle: "full", timeZone: "UTC"}),
+  weekday: new Intl.DateTimeFormat("en-US", {weekday: "long", year: "numeric", month: "short", day: "numeric", timeZone: "UTC"}),
   localTime: new Intl.DateTimeFormat("en-US", {dateStyle: "medium", timeStyle: "short", timeZone: "UTC"}),
 };
 function dateLabel(value, style = "full", fallback = "—") {
@@ -228,6 +229,27 @@ function fulfillmentMode(order) {
   if (/^taken$/i.test(suffix) || /\btaken$/i.test(type)) return "Taken";
   if (/delivery|standing order/i.test(type)) return "Delivery";
   return type || "Method not recorded";
+}
+
+function pickupStoreName(row) {
+  return row.fulfillment_location_name ||
+    (row.fulfillment_location_id ? `Store #${row.fulfillment_location_id}` : "Store not recorded");
+}
+
+function todayFulfillmentDestination(row) {
+  if (fulfillmentMode(row) === "Pickup") return pickupStoreName(row);
+  if (fulfillmentMode(row) === "Delivery")
+    return row.display_address || row.directions_destination || "Address needed";
+  return "—";
+}
+
+function pickupLocationOptions(rows) {
+  const locations = new Map();
+  for (const row of rows) {
+    const key = String(row.fulfillment_location_id ?? "unknown");
+    locations.set(key, pickupStoreName(row));
+  }
+  return [...locations].sort((a, b) => a[1].localeCompare(b[1]));
 }
 
 function statusTone(status) {
@@ -368,7 +390,7 @@ function bindTodaySelection(list, rows, day, navigation, refresh) {
   sync();
 }
 
-async function renderToday(initial = "orders", returnTo = null, selectedDay = null) {
+async function renderToday(initial = "orders", returnTo = null, selectedDay = null, pickupLocation = "") {
   const today = businessDay(appTimeZone(activeStaff.location));
   const day = selectedDay || today;
   let currentGroup = initial;
@@ -390,11 +412,11 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
   }
   date.onchange = () => {
     if (!date.validity.valid) date.value = day;
-    if (date.value !== day) return renderToday(currentGroup, null, date.value);
+    if (date.value !== day) return renderToday(currentGroup, null, date.value, pickupLocation);
   };
   prev.onclick = () => moveDay(-1);
   next.onclick = () => moveDay(1);
-  reset.onclick = () => renderToday(currentGroup);
+  reset.onclick = () => renderToday(currentGroup, null, null, pickupLocation);
   $("#print-work-list").onclick = () => terminalPrint.report($("#view"), `Work list · ${dateLabel(day, "short")}`);
   try {
     const data = await jget(`/api/deliveries?date=${day}&all=1&scope=sales`);
@@ -404,6 +426,8 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
       .sort((a, b) => (a.scheduledTime || "24:00").localeCompare(b.scheduledTime || "24:00"));
     const deliveries = orders.filter(row => fulfillmentMode(row) === "Delivery");
     const pickups = orders.filter(row => fulfillmentMode(row) === "Pickup");
+    const pickupLocations = pickupLocationOptions(pickups);
+    if (!pickupLocations.some(([id]) => id === pickupLocation)) pickupLocation = "";
     const pending = orders.filter(row => !/taken|delivered|complete/i.test(row.detail_status || ""));
     const needsAddress = row => fulfillmentMode(row) === "Delivery" && !row.directions_destination?.trim();
     const needsPickupTime = row => fulfillmentMode(row) === "Pickup" && !row.scheduledTime;
@@ -429,6 +453,12 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
         <section id="today-work-list" class="panel" aria-labelledby="today-queue-title">
           <div class="panel-heading"><div><h2 id="today-queue-title" tabindex="-1"></h2><p class="today-queue-count sub" role="status"></p></div>
             ${actionButton("Order history", 'data-tab="orders"', "text-button")}</div>
+          <label id="today-pickup-filter" hidden>Pickup store
+            <select aria-label="Pickup store" id="today-pickup-location">
+              <option value="">All pickup stores</option>
+              ${pickupLocations.map(([id, name]) => `<option value="${esc(id)}">${esc(name)}</option>`).join("")}
+            </select>
+          </label>
           <div class="today-order-list"></div>
         </section>
         <div class="side-stack">
@@ -447,17 +477,28 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
     const title = target.querySelector("#today-queue-title");
     const list = target.querySelector(".today-order-list");
     const filterButtons = target.querySelectorAll("[data-today-filter]");
+    const pickupFilter = target.querySelector("#today-pickup-filter");
+    const pickupSelect = target.querySelector("#today-pickup-location");
+    pickupSelect.value = pickupLocation;
+    pickupSelect.onchange = () => {
+      pickupLocation = pickupSelect.value;
+      showGroup("pickups");
+    };
     function openItem(button, key) {
       const id = button.dataset.todayOrder;
       const position = {id, top: window.scrollY, left: list.querySelector(".table-scroll").scrollLeft};
       return openOrder(id, () => {
         setWorkspace("today");
-        return renderToday(key, position, day);
+        return renderToday(key, position, day, pickupLocation);
       }).catch(error => toast(error.message, false));
     }
     function showGroup(key, follow = false) {
       currentGroup = key;
-      const [label, rows] = groups[key];
+      const [label, groupRows] = groups[key];
+      pickupFilter.hidden = key !== "pickups";
+      const rows = key === "pickups" && pickupLocation
+        ? groupRows.filter(row => String(row.fulfillment_location_id ?? "unknown") === pickupLocation)
+        : groupRows;
       const eligible = rows.filter(row => row.status_revision);
       const check = row => row.status_revision
         ? `<input type="checkbox" data-today-check="${esc(row.entity_id)}" aria-label="Select order ${esc(row.increment_id)}">` : "";
@@ -478,15 +519,17 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
       }
       list.innerHTML = rows.length ? `${actions}<div class="table-scroll" tabindex="0" role="region" aria-labelledby="today-queue-title"><table class="grid">
         <thead><tr><th scope="col">Order</th><th scope="col">Recipient / pickup name</th>
-          <th scope="col">Method</th><th scope="col">Fulfillment date / time</th><th scope="col">Status</th></tr></thead>
+          <th scope="col">Method</th><th scope="col">Fulfillment date / time</th><th scope="col">Address / pickup store</th><th scope="col">Instructions</th><th scope="col">Status</th></tr></thead>
         <tbody>${rows.map(row => `<tr><td><div class="today-ticket">${check(row)}${actionButton(esc(row.increment_id), `data-today-order="${esc(row.entity_id)}"`, "text-button")}</div></td>
           <td>${esc(fulfillmentMode(row) === "Delivery" ? row.recipient_name || row.shipping_name || "—" : row.customer_name || "—")}</td>
-          <td>${esc(fulfillmentMode(row))}</td><td class="today-time">${esc(dateLabel(row.delivery_date, "short", "Date not recorded"))}
+          <td>${esc(fulfillmentMode(row))}</td><td class="today-time">${esc(dateLabel(row.delivery_date, "weekday", "Date not recorded"))}
             <div class="sub">${esc(fulfillmentTimeLabel(row.scheduledTime))}</div></td>
+          <td class="contact-lines today-destination" data-label="${fulfillmentMode(row) === "Pickup" ? "Pickup store" : "Address"}">${esc(todayFulfillmentDestination(row))}</td>
+          <td class="contact-lines today-instructions" data-label="Instructions">${esc(row.delivery_instructions || "—")}</td>
           <td>${todayOrderStatus(row)} ${ticketPrintBadge(row)}</td></tr>`).join("")}</tbody></table></div>`
         : `<p class="empty-state">No orders in this group for ${dateLabel(day, "short")}.</p>`;
-      if (eligible.length) bindTodaySelection(list, eligible, day, [...filterButtons, prev, date, next, reset],
-        () => renderToday(key, null, day));
+      if (eligible.length) bindTodaySelection(list, eligible, day, [...filterButtons, prev, date, next, reset, pickupSelect],
+        () => renderToday(key, null, day, pickupLocation));
       for (const button of list.querySelectorAll("[data-today-order]")) {
         button.onclick = () => openItem(button, key);
       }
@@ -508,7 +551,7 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
   } catch {
     if (!target.isConnected) return;
     target.innerHTML = '<p class="err" role="alert">Orders could not be loaded. <button type="button">Retry</button></p>';
-    target.querySelector("button").onclick = () => renderToday(currentGroup, null, day);
+    target.querySelector("button").onclick = () => renderToday(currentGroup, null, day, pickupLocation);
   }
 }
 

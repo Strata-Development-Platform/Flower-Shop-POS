@@ -2889,3 +2889,45 @@ test("Take Order preserves a handwritten sympathy acknowledgment until staff res
   context.syncIntakeAcknowledgment();
   assert.equal(ack.value, "");
 });
+
+test("Today displays weekday, delivery address and instructions, and filters pickups by fulfillment store", async () => {
+  const list = {querySelectorAll:()=>[]}, title={focus(){}}, filter={}, select={};
+  const pickup={dataset:{todayFilter:"pickups"},setAttribute(){}};
+  const delivery={dataset:{todayFilter:"deliveries"},setAttribute(){}};
+  const target={isConnected:true,querySelectorAll:()=>[pickup,delivery],querySelector:key=>({
+    ".today-order-list":list,"#today-queue-title":title,"#today-pickup-filter":filter,
+    "#today-pickup-location":select,
+  })[key]||{}};
+  const controls={"#today-content":target};
+  const rows=[
+    {entity_id:101,increment_id:"D101",delivery_date:"2026-12-17",order_type:"Delivery",
+      display_address:"12 Main St\nWest Point, VA 23181",delivery_instructions:"Call <before> arrival"},
+    {entity_id:102,increment_id:"P102",delivery_date:"2026-12-17",order_type:"Pickup",
+      fulfillment_location_id:2,fulfillment_location_name:"West Point",delivery_instructions:"Pickup after 2 PM"},
+    {entity_id:103,increment_id:"P103",delivery_date:"2026-12-17",order_type:"Pickup",
+      fulfillment_location_id:1,fulfillment_location_name:"King William",delivery_instructions:"Front counter"},
+    {entity_id:104,increment_id:"P104",delivery_date:"2026-12-17",order_type:"Pickup",
+      fulfillment_location_id:2,fulfillment_location_name:"West Point",is_draft:true},
+  ];
+  const esc=v=>String(v??"").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;");
+  const context=vm.createContext({activeStaff:{location:1},esc,mayOpen:()=>false,
+    $:key=>controls[key]||={},jget:async()=>({rows})});
+  vm.runInContext(readFileSync(path.join(__dirname,"../app/static/workspaces.js"),"utf8"),context);
+  await context.renderToday("orders",null,"2026-12-17");
+  assert.match(list.innerHTML,/Thursday, Dec 17, 2026/);
+  assert.match(list.innerHTML,/12 Main St\s+West Point, VA 23181/);
+  assert.match(list.innerHTML,/Call &lt;before&gt; arrival/);
+  assert.match(list.innerHTML,/Pickup after 2 PM/);
+  assert.equal(filter.hidden,true);
+  assert.match(target.innerHTML,/<option value="2">West Point<\/option>/);
+  assert.match(target.innerHTML,/<option value="1">King William<\/option>/);
+  pickup.onclick();
+  assert.equal(filter.hidden,false);
+  assert.match(list.innerHTML,/P102/);assert.match(list.innerHTML,/P103/);
+  assert.doesNotMatch(list.innerHTML,/D101|P104/);
+  select.value="2";select.onchange();
+  assert.match(list.innerHTML,/P102/);assert.doesNotMatch(list.innerHTML,/P103/);
+  delivery.onclick();assert.equal(filter.hidden,true);assert.match(list.innerHTML,/D101/);
+  pickup.onclick();assert.match(list.innerHTML,/P102/);assert.doesNotMatch(list.innerHTML,/P103/);
+  select.value="";select.onchange();assert.match(list.innerHTML,/P102/);assert.match(list.innerHTML,/P103/);
+});

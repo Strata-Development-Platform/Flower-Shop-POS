@@ -5621,6 +5621,7 @@ def delivery_schedule(p):
                       pickup_time, orders.delivery_date AS scheduled_delivery,
                       customer_name, customer_email, shipping_name, recipient_text, recipient_lines, recipient_email,
                       shipping_addr_raw, shipping_information, coalesce(fulfillment_location_id,selling_location_id,1) AS fulfillment_location_id,
+                      (SELECT name FROM locations WHERE id=coalesce(orders.fulfillment_location_id,orders.selling_location_id,1)) AS fulfillment_location_name,
                       coalesce(selling_location_id,1) AS selling_location_id, delivery_instructions,
                       coalesce((SELECT driver_id FROM delivery_log_paper p WHERE p.entity_id=orders.entity_id),
                           (SELECT driver_id FROM delivery_assignments d WHERE d.entity_id=orders.entity_id),

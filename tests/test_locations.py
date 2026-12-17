@@ -1649,6 +1649,19 @@ class LocationTest(unittest.TestCase):
         self.get(phone, root + "/stops", 401)
         self.assertEqual(len(self.get(self.owner, admin)["deliveries"]), 1)
 
+    def test_today_pickup_names_follow_fulfillment_location_not_selling_location(self):
+        with self.main.get_rw() as con:
+            con.execute("UPDATE orders SET delivery_date=?,order_type=?,selling_location_id=1,fulfillment_location_id=?,delivery_instructions=? WHERE entity_id=1",
+                        ("2026-12-17", "In-Store Pickup", self.branch, "Pickup at West Shop"))
+        self.post(self.owner, "/api/staff/location", {"location_id": 1})
+        rows = self.get(self.owner, "/api/deliveries?date=2026-12-17&all=1&scope=sales")["rows"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["fulfillment_location_id"], self.branch)
+        self.assertEqual(rows[0]["fulfillment_location_name"], "West Shop")
+        self.assertEqual(rows[0]["delivery_instructions"], "Pickup at West Shop")
+        self.post(self.owner, "/api/staff/location", {"location_id": self.branch})
+        self.assertEqual(self.get(self.owner, "/api/deliveries?date=2026-12-17&all=1&scope=sales")["rows"], [])
+
     def test_shared_delivery_schedule_respects_location_and_posts_only_first_completion(self):
         import base64
         from concurrent.futures import ThreadPoolExecutor
