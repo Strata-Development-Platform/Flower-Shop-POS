@@ -953,6 +953,44 @@ class LocationTest(unittest.TestCase):
                                                        "request_key": "invoice-expansion-paid"})
         self.get(collector, endpoint, 404)
 
+    def test_manual_account_payment_allocates_exact_selected_invoices(self):
+        self.post(self.owner, "/api/staff/register", {"register_id": 1})
+        body = {"items": [{"name": "Flowers", "price": "20"}], "delivery_charge": "0",
+                "order_type": "Walk-In / Taken", "charge_to_house_account": True}
+        first = self.post(self.owner, "/api/orders", {**body, "new_customer": {"name": "Selected buyer"}})
+        customer = self.get(self.owner, f"/api/order/{first['entity_id']}")["customer_id"]
+        second = self.post(self.owner, "/api/orders", {**body, "customer_id": customer})
+        third = self.post(self.owner, "/api/orders", {**body, "customer_id": customer})
+        other = self.post(self.owner, "/api/orders", {**body, "new_customer": {"name": "Unrelated buyer"}})
+        endpoint = f"/api/collections/accounts/{customer}"
+        a, b, c, d = [row["entity_id"] for row in (first, second, third, other)]
+        def allocation(eid, cents):
+            return {"entity_id": eid, "cents": cents}
+        payment = {"method": "check", "amount": "15", "check_number": "12345",
+                   "invoice_allocations": [allocation(b, 1000), allocation(c, 500)]}
+        for bad in ([allocation(d, 1500)], [allocation(b, 1000), allocation(b, 500)],
+                    [allocation(b, 1501)], [allocation(b, 2500)], []):
+            self.post(self.owner, endpoint + "/quote", {**payment, "invoice_allocations": bad}, 409)
+        self.post(self.owner, endpoint + "/quote", {**payment, "invoice_allocations": [allocation(b, -1)]}, 400)
+        quote = self.post(self.owner, endpoint + "/quote", payment)
+        self.assertTrue(quote["manual_allocation"])
+        self.assertEqual([(row["entity_id"], row["cents"]) for row in quote["allocations"]], [(b, 1000), (c, 500)])
+        pending = {**payment, "quote_hash": quote["quote_hash"], "request_key": "manual-apply-12345"}
+        self.post(self.owner, endpoint, {**pending, "invoice_allocations": [allocation(a, 1500)]}, 409)
+        saved = self.post(self.owner, endpoint, pending)
+        self.assertTrue(saved["ok"])
+        self.assertTrue(self.post(self.owner, endpoint, pending)["replayed"])
+        balances = {r["entity_id"]: r["open_balance"] for r in self.get(self.owner, endpoint)["rows"]}
+        self.assertEqual(balances, {a: 21.40, b: 11.40, c: 16.40})
+        with self.main.get_db() as con:
+            self.assertEqual([tuple(row) for row in con.execute("SELECT entity_id,cents,method FROM invoice_collections ORDER BY id")],
+                             [(b, 1000, "check"), (c, 500, "check")])
+        card = {"amount": "5", "method": "credit_card", "invoice_allocations": [allocation(c, 500)]}
+        quote = self.post(self.owner, endpoint + "/quote", card)
+        self.assertEqual(quote["allocations"][0]["entity_id"], c)
+        self.post(self.owner, endpoint, {**card, "quote_hash": quote["quote_hash"], "request_key": "manual-card-12345"})
+        self.assertEqual(self.get(self.owner, endpoint)["rows"][-1]["open_balance"], 11.40)
+
     def test_regular_staff_collects_account_payment_oldest_first_with_configured_fee(self):
         collector, _, _ = self.add_staff("account-collector", [(1, "sales"), (1, "collect")])
         sales, _, _ = self.add_staff("account-sales", [(1, "sales")])

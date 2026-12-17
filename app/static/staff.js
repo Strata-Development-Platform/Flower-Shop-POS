@@ -682,6 +682,15 @@ function openAccountCollection(key, goBack, backLabel) {
   return show("collections");
 }
 
+// Each manually allocated amount is transmitted in integer cents. Blank rows
+// are not selected; the server verifies the total and each current balance.
+function collectionAllocationPayload(form) {
+  if (form.elements.allocation_mode?.value !== "manual") return null;
+  return Array.from(form.querySelectorAll("[data-allocate-invoice]"))
+    .filter(input => input.value.trim() !== "" && Number(input.value) !== 0)
+    .map(input => ({entity_id: Number(input.dataset.allocateInvoice), cents: Math.round(Number(input.value) * 100)}));
+}
+
 async function renderCollection() {
   const shortcut = pendingCollection;
   const inRegister = typeof retailWorkflowMode !== "undefined" && retailWorkflowMode === "house-payment";
@@ -734,6 +743,12 @@ async function renderCollection() {
           <form id="account-payment" class="bar">
             <label>Payment type <select name="method">${options}${store_credit_balance > 0 ? '<option value="store_credit">Store credit</option>' : ""}</select></label>${checkNumberField("account-check-number")}
             <label>Payment amount (before fees) <input name="amount" type="number" inputmode="decimal" min=".01" step=".01" required></label>
+            <label>Apply payment to <select name="allocation_mode"><option value="oldest">Oldest invoices first</option><option value="manual">Specific invoices</option></select></label>
+            <div data-manual-allocation hidden><p>Enter the amount to apply to each invoice. Leave other invoices blank.</p>
+              ${rows.map(row => `<label>Invoice ${esc(row.increment_id)} — ${money(row.open_balance)} due
+                <input data-allocate-invoice="${row.entity_id}" type="number" inputmode="decimal" min="0" max="${row.open_balance.toFixed(2)}" step=".01" disabled></label>`).join("")}
+              <button type="button" class="secondary" data-use-allocations>Use allocated total as payment amount</button>
+            </div>
             ${cashTenderFields("account-cash")}
             <button type="button" data-pay-full class="secondary">Use full invoice balance</button><button type="submit">Review payment</button>
           </form><div id="account-card-total" class="collection-card-total" role="status" hidden></div>
@@ -817,8 +832,22 @@ async function renderCollection() {
     }
     let revision = 0, pendingPayment;
     const invalidate = () => { ++revision; review.replaceChildren(); };
+    const manual = form.querySelector("[data-manual-allocation]");
+    const syncAllocationMode = () => {
+      const active = form.elements.allocation_mode.value === "manual";
+      manual.hidden = !active;
+      for (const input of manual.querySelectorAll("[data-allocate-invoice]")) input.disabled = !active;
+      form.querySelector("[data-pay-full]").hidden = active;
+    };
     form.oninput = invalidate;
     form.onchange = invalidate;
+    form.elements.allocation_mode.addEventListener("change", syncAllocationMode);
+    syncAllocationMode();
+    form.querySelector("[data-use-allocations]").onclick = () => {
+      form.elements.amount.value = (collectionAllocationPayload(form).reduce((sum, row) => sum + row.cents, 0) / 100).toFixed(2);
+      form.elements.cash_received.refreshCash();
+      invalidate();
+    };
     form.querySelector("[data-pay-full]").onclick = () => {
       form.elements.amount.value = balance.toFixed(2);
       form.elements.cash_received.refreshCash();
@@ -828,6 +857,9 @@ async function renderCollection() {
       event.preventDefault();
       const current = ++revision;
       const payment = Object.fromEntries(new FormData(form));
+      const allocations = collectionAllocationPayload(form);
+      delete payment.allocation_mode;
+      if (allocations !== null) payment.invoice_allocations = allocations;
       submit.disabled = true;
       review.textContent = "Calculating payment…";
       try {
@@ -843,7 +875,7 @@ async function renderCollection() {
           <dt>Total to collect</dt><dd><strong>${money(quote.total_cents / 100)}</strong></dd>
           ${payment.method === "cash" ? `<dt>Cash received</dt><dd>${money(payment.cash_received)}</dd><dt>Change expected</dt><dd>${money(Number(payment.cash_received) - quote.total_cents / 100)}</dd>` : ""}
           <dt>Due after payment</dt><dd>${money(quote.balance_cents / 100)}</dd></dl>
-          <p>Applies oldest first to ${quote.allocations.map(row =>
+          <p>${quote.manual_allocation ? "Applies to selected invoices" : "Applies oldest first"}: ${quote.allocations.map(row =>
             `${esc(row.increment_id)} (${money(row.cents / 100)})`).join(", ")}.</p>
           ${payment.method === "credit_card" && types.credit_mode === "offline"
             ? '<p class="sub">Process the total on the card terminal before recording the payment.</p>' : ""}
@@ -872,6 +904,7 @@ async function renderCollection() {
               } finally {
                 paymentInProgress = false; test.disabled = false; button.disabled = false;
                 for (const input of form.elements) input.disabled = false;
+                syncAllocationMode();
                 form.elements.cash_received.refreshCash();
               }
             };
@@ -915,6 +948,7 @@ async function renderCollection() {
           } finally {
             paymentInProgress = false;
             for (const input of form.elements) input.disabled = false;
+            syncAllocationMode();
             form.elements.cash_received.refreshCash();
           }
         };

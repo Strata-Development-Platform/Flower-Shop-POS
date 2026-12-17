@@ -160,3 +160,17 @@ test("house accounts due replaces duplicate collection menus without removing pa
   assert.equal(context.mayNavigate('ledger-receivables'),false);
   assert.equal(context.mayNavigate('collections'),false);
 });
+
+test("manual allocation sends selected invoice amounts in cents and leaves default allocation unchanged", () => {
+  const context = app();
+  const form = {elements:{allocation_mode:{value:"oldest"}}, querySelectorAll() {return [
+    {value:"", dataset:{allocateInvoice:"101"}},
+    {value:"10.25", dataset:{allocateInvoice:"102"}},
+    {value:"0", dataset:{allocateInvoice:"103"}},
+    {value:"0.01", dataset:{allocateInvoice:"104"}}
+  ];}};
+  assert.equal(context.collectionAllocationPayload(form), null);
+  form.elements.allocation_mode.value = "manual";
+  assert.deepEqual(JSON.parse(JSON.stringify(context.collectionAllocationPayload(form))),
+    [{entity_id:102,cents:1025},{entity_id:104,cents:1}]);
+});
