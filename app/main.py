@@ -2046,6 +2046,13 @@ def checkout_price(body, settings, con, *, require_payment_type=False, allow_ord
     if exemption_id:
         tax_rate = p.ZERO
     fee_rate = p.configured_credit_fee_rate(settings)
+    waive_fee = body.get("waive_credit_card_fee", False)
+    if type(waive_fee) is not bool:
+        raise ValueError("Choose whether to waive the credit-card fee.")
+    if waive_fee:
+        if not allow_order_exemption or method != "credit_card" or staff.CURRENT.get() is None:
+            raise ValueError("Only staff credit-card checkouts can waive the fee.")
+        fee_rate = p.ZERO
     wire_default = None
     if "Wire Out" in str(body.get("channel_suffix") or ""):
         wire_default = settings.get("live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount")
@@ -2092,6 +2099,7 @@ async def quote_order(request: Request):
         "tax_exempt_id": priced.tax_exempt_id,
         "credit_card_fee": float(priced.credit_fee),
         "credit_card_fee_rate": float(priced.credit_fee_rate),
+        "can_waive_card_fee": order_pricing.configured_credit_fee_rate(settings) > 0,
         "before_credit_fee": float(priced.before_credit_fee),
         "grand_total": float(priced.total),
         "payment_total": float(priced.payment_total) if priced.payment_total is not None else None,
@@ -3426,8 +3434,12 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     pickup = order_intake.is_pickup(body)
     omit_recipient = not pickup and not order_intake.needs_recipient(body)
     try:
-        priced = checkout_price(body, st, con, require_payment_type=require_payment_type,
-                               allow_order_exemption=allow_order_exemption)
+        # Only the private Quick Ticket adapter can supply transcribed amounts.
+        if paper_entry is not None:
+            priced = paper_entry["price"]
+        else:
+            priced = checkout_price(body, st, con, require_payment_type=require_payment_type,
+                                    allow_order_exemption=allow_order_exemption)
         order_intake.validate_fulfillment_date(body.get("delivery_date"))
         user = staff.CURRENT.get()
         if pickup:
@@ -3445,8 +3457,6 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         for key, value in expected.items():
             if key in body and order_pricing.amount(body[key], "Quoted total") != value:
                 return JSONResponse({"error": "Totals changed. Review the updated quote before saving."}, 409)
-        if paper_entry is not None and body.get('payment') and order_pricing.amount(body['payment'].get('amount'), 'Payment before fee') != priced.before_credit_fee:
-            return JSONResponse({'error': 'Totals changed. Refresh the paper ticket before saving.'}, 409)
         if (require_full_payment or paper_entry is not None and paper_entry['paid']) and not body.get('charge_to_house_account'):
             if priced.payment_total != priced.total:
                 return JSONResponse({'error':'Record the full payment before completing this retail sale.'},400)
@@ -3618,7 +3628,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         "wire_out_fee": float(priced.wire_fee) or None, "tips": float(priced.tips) or None,
         "subtotal": float(priced.subtotal), "delivery_charge": float(priced.delivery),
         "pos_discount": -float(priced.discount) if priced.discount else None,
-        "cc_fee": float(priced.credit_fee) or None, "tax": float(priced.tax), "report_tax_rate": str(priced.tax_rate),
+        "cc_fee": float(priced.credit_fee) or None, "tax": float(priced.tax), "report_tax_rate": None if paper_entry is not None else str(priced.tax_rate),
         "tax_exempt_id": priced.tax_exempt_id,
         "grand_total": grand, "base_grand_total": grand,
         "total_paid": total_paid,
@@ -3628,14 +3638,16 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     con.execute(INSERT_ORDER_SQL, [data.get(c) for c in ORDER_COLS])
     for line in priced.lines:
         item = body["items"][line.line_no - 1]
+        unpriced = paper_entry is not None and line.line_no in paper_entry["unpriced"]
         con.execute(
             "INSERT INTO order_items(entity_id,line_no,name,variant,category,sku,product_id,"
             "qty,price,subtotal,tax,discount,row_total,catalog_price,source,recipe)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (eid, line.line_no, item["name"], item.get("variant"), item.get("category"),
              item.get("sku"), str(item["product_id"]) if item.get("product_id") else None,
-             float(line.quantity), float(line.price), float(line.subtotal), float(line.tax),
-             float(line.discount), float(line.total), money(item.get("catalog_price")), "clone", recipes[line.line_no]))
+             float(line.quantity), None if unpriced else float(line.price), None if unpriced else float(line.subtotal),
+             None if paper_entry is not None else float(line.tax), float(line.discount),
+             None if unpriced else float(line.total), money(item.get("catalog_price")), "clone", recipes[line.line_no]))
     if recorded_payment is not None:
         payment_row = con.execute("INSERT INTO payments(entity_id,method,amount,raw,note,source,collection_location_id,register_id,check_number,paid_at) VALUES (?,?,?,?,?,'clone',?,?,?,?)",
                     (eid, payment_method, recorded_payment,
@@ -3671,6 +3683,8 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     audit(con, "orders", eid, "increment_id", None, inc)
     audit(con, "orders", eid, "detail_status", None, status0)
     audit(con, "orders", eid, "grand_total", None, grand)
+    if body.get("waive_credit_card_fee") and recorded_payment and order_pricing.configured_credit_fee_rate(st):
+        audit(con, "orders", eid, "credit_card_fee_waived", None, "1")
     if write_off:
         category, reason = payment_types.write_off_details(body)
         con.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,?)",

@@ -30,9 +30,11 @@
     $("pickup-time").value = `${hour}:${minute}`;
   }
   function editSchedule() { automaticSchedule = false; }
+  const cardTender = () => ["credit_card","credit_card_offline"].includes($("payment-method").value);
   function draft() {
     refreshDefaultSchedule();
-    return {items:items.map(x => ({...x})), customer_id:customer?.customer_id ?? null, sender:contact("sender"), recipient:contact("recipient"), fulfillment:mode(), delivery_date:$("fulfillment-date").value, pickup_time:$("pickup-time").value, delivery_charge:$("delivery-fee").value, delivery_fee_override:mode()==="delivery" && deliveryFeeOverride, delivery_route_quote:routeToken, delivery_instructions:$("delivery-instructions").value};
+    return {...(cardTender() && $("waive-fee").checked ? {waive_credit_card_fee:true} : {}),
+      items:items.map(x => ({...x})), customer_id:customer?.customer_id ?? null, sender:contact("sender"), recipient:contact("recipient"), fulfillment:mode(), delivery_date:$("fulfillment-date").value, pickup_time:$("pickup-time").value, delivery_charge:$("delivery-fee").value, delivery_fee_override:mode()==="delivery" && deliveryFeeOverride, delivery_route_quote:routeToken, delivery_instructions:$("delivery-instructions").value};
   }
   function locked() { return busy || frozen !== null || completed; }
   function lock() {
@@ -79,7 +81,10 @@
     for (const [id,key] of [["subtotal","subtotal"],["discount","discount"],["tax","tax"],["delivery","delivery_charge"],["total","base_total"],["credit-total","credit_total"]]) $("receipt-"+id).textContent = value ? money(q[key]) : items.length ? "—" : "$0.00";
     $("receipt-discount-row").hidden = !Number(q.discount);
     $("receipt-delivery-row").hidden = mode() !== "delivery";
-    $("card-fee-note").textContent = Number(q.credit_card_fee) ? `Card total includes ${money(q.credit_card_fee)} fee${Number(q.credit_tax) ? " and "+money(q.credit_tax)+" fee tax" : ""}.` : "Card payments are recorded after completion on your payment terminal.";
+    if (value && !q.can_waive_card_fee) $("waive-fee").checked = false;
+    $("waive-fee-field").hidden = !cardTender() || !q.can_waive_card_fee;
+    $("card-fee-note").textContent = !value ? "" : cardTender() && $("waive-fee").checked ?
+      "Card fee waived for this sale." : Number(q.credit_card_fee) ? `Card total includes ${money(q.credit_card_fee)} fee${Number(q.credit_tax) ? " and "+money(q.credit_tax)+" fee tax" : ""}.` : "Card payments are recorded after completion on your payment terminal.";
     document.querySelectorAll("[data-line-total]").forEach(el => el.textContent = value ? money(q.line_totals[Number(el.dataset.lineTotal)+1]) : "—");
   }
   function renderItems() {
@@ -138,6 +143,7 @@
     }catch(e){status(e.message,true);}finally{$("catalog-more").disabled=false;}
   }
   function reset() {
+    $("waive-fee").checked=false;
     items=[];customer=null;quote=null;routeToken=null;deliveryFeeOverride=false;frozen=null;completed=false;revision++;
     for(const role of ["sender","recipient"])for(const key of ["name","phone","address","email"])$(`${role}-${key}`).value="";
     $("customer-picked").textContent="Walk-in customer";$("clear-customer").hidden=true;$("previous-recipient-label").hidden=true;
@@ -324,7 +330,20 @@
       for(const id of ["fulfillment-date","pickup-time","delivery-fee","delivery-instructions"])$(id).onchange=changed;
       for(const id of ["fulfillment-date","pickup-time"])$(id).oninput=editSchedule;
       $("calculate-delivery").onclick=async()=>{const destination=contact("recipient").address;deliveryFeeOverride=false;try{const result=await api("/api/delivery/quote",{address:destination});if(destination!==contact("recipient").address)return;routeToken=result.token;if(!deliveryFeeOverride && result.charge!=null)$("delivery-fee").value=result.charge;$("delivery-status").textContent=result.warning||`Delivery fee ${money(result.charge)}`;changed();}catch(e){routeToken=null;status(e.message,true);}};
-      $("payment-method").onchange=tender;$("complete-sale").onclick=checkout;
+      $("waive-fee").onchange=()=>{
+        $("card-confirmed").checked=false;
+        changed();
+      };
+      $("payment-method").onchange=()=>{
+        $("card-confirmed").checked=false;
+        if ($("waive-fee").checked) {
+          $("waive-fee").checked=false;
+          changed();
+        }
+        totals(quote);
+        tender();
+      };
+      $("complete-sale").onclick=checkout;
       if(window.POSCardPointeProduction?.recoveryNotice){
         POSCardPointeProduction.recoveryNotice({get:api},"register").then(message=>{
           if(message&&!completed){$("recovery-sale-notice").textContent=message;$("recovery-sale-notice").hidden=false;}

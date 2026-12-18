@@ -35,12 +35,13 @@ class QuickTicketTest(unittest.TestCase):
             'sender': {'name': 'Quick Buyer', 'street': '10 Buyer Road', 'city': 'Orangeburg', 'state': 'SC', 'zip': '29115', 'phone': '8035550101', 'email': 'buyer@example.test'},
             'recipient': {'name': 'Quick Recipient', 'street': '20 Recipient Road', 'city': 'Orangeburg', 'state': 'SC', 'zip': '29115', 'phone': '8035550102', 'email': 'recipient@example.test'},
             'items': [{'name': 'Custom flowers', 'qty': '2', 'price': '10', 'discount': '0'}],
+            'subtotal':'20.00', 'tax':'1.40', 'credit_fee':'0', 'total':'21.40',
             'occasion': 'Birthday', 'card_message': 'Happy birthday!\nLove, everyone', 'paper_number': 'P-123', **fields}
 
     def payload(self, raw):
         q = self.post('/api/quick-ticket/quote', raw)
         return {**raw, 'expected_total': q['total'], 'expected_payment_total': q['payment_total'],
-            'payment_base': q['payment_base'], 'request_key': uuid4().hex}
+            'request_key': uuid4().hex}
 
     def detail(self, eid):
         return self.get(f'/api/order/{eid}')
@@ -88,19 +89,42 @@ class QuickTicketTest(unittest.TestCase):
         recipient = self.get(f'/api/collections/accounts/{first["recipient_id"]}')
         self.assertEqual(recipient['open_balance'], 0)
 
-    def test_credit_fee_is_quoted_and_saved_once_even_when_not_collected_yet(self):
+    def test_manual_card_amounts_are_saved_once_even_when_not_collected_yet(self):
         self.post('/api/settings', {'credit_card_fee_enabled': '1', 'credit_card_fee_rate': '3'})
         for paid in (False, True):
             with self.subTest(paid=paid):
                 raw = self.draft(method='credit_card', payment_state='paid' if paid else 'unpaid', payment_confirmed=paid,
+                    subtotal='20.00', tax='1.18', credit_fee='0.31', total='21.49',
                     paper_number=f'CARD-{paid}', sender={'name':f'Buyer {paid}','street':'Buyer '+str(paid),'phone':'8035550'+('111' if paid else '222')},
                     recipient={'name':f'Recipient {paid}','street':'Recipient '+str(paid),'phone':'8035550'+('333' if paid else '444')})
                 body = self.payload(raw)
                 saved = self.post('/api/quick-ticket/checkout', body)
                 detail = self.detail(saved['entity_id'])
-                self.assertEqual((detail['cc_fee'], detail['tax'], detail['grand_total']), (.64, 1.44, 22.08))
+                self.assertEqual((detail['cc_fee'], detail['tax'], detail['grand_total']), (.31, 1.18, 21.49))
                 self.assertEqual(len(detail['payments']), 1 if paid else 0)
-                self.assertEqual(detail['financial']['due'], 0 if paid else 22.08)
+                self.assertEqual(detail['financial']['due'], 0 if paid else 21.49)
+
+    def test_paper_totals_survive_rate_changes_and_do_not_require_item_prices(self):
+        raw = self.draft(items=[{'name': 'Arrangement'}], method='credit_card',
+                         payment_state='paid', payment_confirmed=True,
+                         subtotal='34.00', tax='1.13', credit_fee='0', total='35.12')
+        with patch.object(self.main, 'checkout_price', side_effect=AssertionError('Repriced paper ticket')):
+            body = self.payload(raw)
+            self.post('/api/settings', {'credit_card_fee_enabled':'1','credit_card_fee_rate':'3','tax_rate':'10'})
+            saved = self.post('/api/quick-ticket/checkout', body)
+        detail = self.detail(saved['entity_id'])
+        self.assertEqual((detail['subtotal'], detail['tax'], detail['cc_fee'] or 0, detail['grand_total']),
+                         (34, 1.13, 0, 35.12))
+        self.assertEqual(detail['financial']['paid'], 35.12)
+        self.post('/api/quick-ticket/checkout', {**body, 'tax':'1.12'}, 409)
+
+    def test_missing_or_invalid_paper_amounts_do_not_post(self):
+        before = self.counts()
+        body = self.payload(self.draft())
+        for field in ('subtotal', 'tax', 'credit_fee', 'total'):
+            for value in (None, '', -1, '0.001', 'NaN', True):
+                self.post('/api/quick-ticket/checkout', {**body, field:value}, 400)
+        self.assertEqual(self.counts(), before)
 
     def test_order_and_payment_dates_are_recorded_independently(self):
         day = date.fromisoformat(self.today)
@@ -190,7 +214,7 @@ class QuickTicketTest(unittest.TestCase):
         self.owner, _, _ = self.fixture.add_staff('paper-ticket-seller', [(1, 'sales')])
         self.post('/api/staff/register', {'register_id': 1})
         raw = self.draft(delivery_charge='4.25', method='credit_card', payment_state='paid', payment_confirmed=True,
-                         delivery_route_quote='expired-or-invalid-route')
+                         credit_fee='0.12', total='25.77', delivery_route_quote='expired-or-invalid-route')
         with patch.object(self.main.delivery_routing, 'checkout_quote', side_effect=AssertionError('Paper intake must not validate routes')):
             q = self.post('/api/quick-ticket/quote', raw)
             self.assertFalse(q['delivery_pending'])

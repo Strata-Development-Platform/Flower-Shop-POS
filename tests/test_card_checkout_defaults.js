@@ -66,3 +66,14 @@ test("Check gateway distinguishes a recorded reversal from fresh confirmation",a
   assert.match(status.textContent,/Voided — Verified/);
   assert.doesNotMatch(status.textContent,/unconfirmed/);
 });
+
+test("integrated full-balance quotes keep the per-sale waiver in both requests", async () => {
+  const inputs = {...blank, waive_credit_card_fee:true};
+  const calls = [];
+  const quoteResult = await quote(inputs, "production", async (_, body) => {
+    calls.push(body);
+    return {before_credit_fee:107,grand_total:107,payment_total:body.payment ? 107 : null};
+  });
+  assert.deepEqual(calls.map(body=>body.waive_credit_card_fee), [true,true]);
+  assert.equal(quoteResult.defaultCardPayment.amount,"107.00");
+});

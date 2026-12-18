@@ -48,6 +48,22 @@ class CreditCardFeeTaxTest(unittest.TestCase):
         self.assertEqual(after['payments'],before['payments'])
         self.assertEqual(self.pos.post(self.owner,'/api/orders/quote',body)['grand_total'],110.43)
 
+    def test_one_sale_waiver_removes_only_fee_and_fee_tax(self):
+        raw = {'payment_method':'credit_card', 'delivery_charge':0, 'items':[{'name':'Flowers','price':'100'}],
+               'payment':{'method':'credit_card','amount':'107'}}
+        waived = {**raw, 'waive_credit_card_fee':True}
+        quote = self.pos.post(self.owner, '/api/orders/quote', waived)
+        self.assertTrue(quote['can_waive_card_fee'])
+        self.assertEqual((quote['tax'], quote['credit_card_fee'], quote['grand_total'], quote['payment_total']),
+                         (7, 0, 107, 107))
+        saved = self.pos.post(self.owner, '/api/orders', {**waived, 'expected_total':107, 'expected_payment_total':107,
+            'new_customer':{'name':'Waiver Buyer','email':'waiver@example.test'}})
+        detail = self.pos.get(self.owner, f"/api/order/{saved['entity_id']}")
+        self.assertEqual((detail['cc_fee'] or 0, detail['tax'], detail['financial']['paid']), (0,7,107))
+        self.assertEqual(self.pos.post(self.owner, '/api/orders/quote', raw)['grand_total'], 110.43)
+        self.pos.post(self.owner, '/api/orders/quote', {**raw, 'waive_credit_card_fee':'false'}, 400)
+        self.pos.post(self.owner, '/api/orders/quote', {**waived, 'payment_method':'cash', 'payment':None}, 400)
+
     def test_collection_toggle_requotes_preserves_principal_and_keeps_recorded_fee_tax(self):
         saved=self.pos.post(self.owner,'/api/orders',{'payment_method':'house_account','charge_to_house_account':True,
             'items':[{'name':'House flowers','price':'100'}],'delivery_charge':0,
