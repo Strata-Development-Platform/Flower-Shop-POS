@@ -531,7 +531,7 @@ test("mileage lookup sends structured postal fields and retains the full printab
 test("checkout requires a payment choice and preserves it without a payment amount", () => {
   const {context} = loadApp();
   const nodes = new Map(Object.entries({
-    "#f-fulfillment": {value: "Taken"}, "#p-method": {value: ""}, "#p-amount": {value: ""},
+    "#f-fulfillment": {value: "Taken"}, "#p-method": {value: ""}, "#p-amount": {value: ""}, "#p-waive-fee": {checked:false},
     "#f-ddate": {value: "2026-11-20", validity: {valid: true}},
     "#f-suffix": {value: ""}, "#f-delivery": {value: "0"}, "#f-wireoutfee": {value: ""},
     "#f-tip": {value: ""}, "#checkout-blocker": {}, "#save-order": {}, "#save-email-receipt": {}, "#nc-name": {value: "Buyer"},
@@ -2614,11 +2614,13 @@ test("Today is the default even when wire service is available, with permission 
 });
 
 test("editing an event item opens a populated dialog and saves to the existing item", async () => {
-  const {context} = loadApp(), edit = {dataset:{iid:"9"},isConnected:true,getBoundingClientRect:()=>({top:100})};
+  const {context} = loadApp(), edit = {dataset:{iid:"9"},closest:()=>null,classList:{contains:()=>false},isConnected:true,getBoundingClientRect:()=>({top:100})};
   const controls = {}, fields = {namedItem:key=>fields[key],item:{},description:{},qty:{},price:{}};
   const form = {elements:fields,querySelector:key=>controls[key] ||= {}};
   const dialog = {setAttribute(){},querySelector:()=>form,showModal(){this.open=true;},close(){this.open=false;}};
-  const sections = {querySelectorAll:key=>key===".pi-edit"?[edit]:[],append(node){assert.equal(node,dialog);}};
+  const recipe={lines:[],notes:"Internal",rates:{floral:"1.00",supply:"1.00",labor:"0.00"}};
+  context.window={ProposalComponents:{bindRecipe:()=>()=>recipe}};
+  const sections = {querySelectorAll:key=>key===".pi-edit, .pi-build"?[edit]:[],append(node){assert.equal(node,dialog);}};
   context.document.querySelector = key => key==="#p-sections"?sections:key==="#p-section-add"?{}:null;
   context.document.querySelectorAll = () => [];
   context.document.createElement = tag => {assert.equal(tag,"dialog");return dialog;};
@@ -2636,6 +2638,22 @@ test("editing an event item opens a populated dialog and saves to the existing i
   assert.equal(calls.length,1);
   assert.equal(calls[0].url,"/api/proposal/7/items/9");
   assert.equal(calls[0].body.qty,"4");
+  assert.equal(calls[0].body.recipe,recipe);
+});
+
+test("component prices use per-line rounding, separate markups and percentage labor", () => {
+  const window={};
+  vm.runInNewContext(readFileSync(path.join(__dirname,"../app/static/proposal-components.js"),"utf8"),{window});
+  const {guideline}=window.ProposalComponents;
+  const rates={floral:"3.50",supply:"2.00",labor:"25.00"};
+  const rose={type:"Floral",qty:"1",cost:"1.20"};
+  assert.equal(guideline([rose],rates).total,525);
+  const mixed=guideline([rose,{type:"Supply",qty:"0.50",cost:"2.01"}],rates);
+  assert.equal(mixed.supply,101);
+  assert.equal(mixed.supplies,202);
+  assert.equal(mixed.labor,156);
+  assert.equal(mixed.total,778);
+  assert.equal(guideline([{...rose,cost:"0"}],rates).total,0);
 });
 
 function todaySelectionFixture() {

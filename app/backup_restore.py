@@ -33,7 +33,7 @@ CATEGORIES = {
                 collection_receipts store_credit_entries checkout_refunds refunded_order_removals order_removal_requests order_removal_returns order_reversals customer_account_links customer_order_links customer_merge_history customer_contact_versions receivable_reviews
                 imported_payment_activity imported_payment_snapshot payment_detail_repairs imported_late_fees imported_late_fee_snapshot
                 imported_order_ids imported_customer_ids deleted_imported_orders order_acknowledgments standing_orders order_taker_preferences
-                order_designers pos_users proposals proposal_sections proposal_items proposal_images proposal_payments
+                order_designers pos_users proposals proposal_sections proposal_items proposal_item_recipes proposal_images proposal_payments
                 proposal_contracts dispatch_windows dispatch_settings dispatch_routes dispatch_items dispatch_attempts dispatch_notices delivery_assignments delivery_log_proof delivery_log_paper delivery_log_delivery_locations delivery_log_report_removals fsn_orders fsn_settlements fsn_order_references fsn_product_images fsn_inbox_images
                 wire_out_orders statement_email_requests gift_cards gift_card_redemptions gift_card_issues storefront_inquiries storefront_history storefront_requests web_order_decisions web_order_product_photos storefront_payment_sessions stripe_test_storefront_sessions
                 time_schedules time_profiles time_profile_terms time_rates time_jobs time_cards time_breaks
@@ -43,8 +43,8 @@ CATEGORIES = {
                 "catalog inventory_reservations inventory_reservation_lines inventory_consumed_items shortcut_addresses shortcut_messages shortcut_products".split()),
     "settings": ("Shop settings", "Checkout and delivery defaults, FSN tokens, payment types and terminal printer profiles.",
                  "settings late_fee_policy payment_types terminal_print_profiles delivery_charge_zip delivery_charge_distance fsn_tokens".split()),
-    "branding": ("Branding and templates", "Shop logo, contact details, ticket layout, proposal templates and custom archive CSS.",
-                 "shop_print_logo proposal_templates".split()),
+    "branding": ("Branding and templates", "Shop logo, contact details, ticket layout, proposal templates, flowers and supplies, and custom archive CSS.",
+                 "shop_print_logo proposal_templates proposal_components".split()),
     "galleries": ("Galleries and images", "Gallery descriptions, ordering and image files.",
                   "galleries gallery_images".split()),
     "reference": ("Website and reference content", "Website drafts, published pages and photos, campaigns, feedback and reporting categories.",
