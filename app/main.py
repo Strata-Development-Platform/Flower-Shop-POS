@@ -5985,6 +5985,7 @@ async def proposal_component_list(request: Request):
     with closing(get_db()) as con:
         data = proposal_components.catalog(con)
         return {**data, "revision": proposal_components.revision(data),
+                "can_administer": staff.CURRENT.get().admin,
                 "shop": read_settings(con, branding=True).get("shop_name") or "Flower Shop POS"}
 
 
@@ -5993,6 +5994,9 @@ async def proposal_component_manage(request: Request):
     if denied := await guard(request):
         return denied
     body = await json_object(request, STANDARD_JSON_LIMIT)
+    # Only individual component changes are delegated to event staff.
+    if not staff.CURRENT.get().admin and body.get("action") not in ("add", "edit", "remove"):
+        return JSONResponse({"error": "This catalog action requires an administrator."}, 403)
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
         data = proposal_components.catalog(con)
@@ -6010,7 +6014,8 @@ async def proposal_component_manage(request: Request):
             con.execute(proposal_components.CATALOG)
             con.execute("INSERT INTO proposal_components VALUES (1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
                         (proposal_components.encode(data),))
-            audit(con, "proposal_components", body.get("id") or 1, body["action"], old, new)
+            target = data["components"][-1]["id"] if body["action"] == "add" else body.get("id") or 1
+            audit(con, "proposal_components", target, body["action"], old, new)
         return {"ok": True, "revision": new}
 
 

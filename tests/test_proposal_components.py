@@ -62,14 +62,42 @@ class ComponentsTest(unittest.TestCase):
     def test_permissions_and_stale_changes(self):
         clerk, _, _ = self.pos.add_staff("salesonly", [(1,"sales")])
         self.pos.get(clerk,self.url,403)
-        designer, _, _ = self.pos.add_staff("eventsuser", [(1,"events")])
-        self.pos.get(designer,self.url)
-        self.pos.post(designer,self.url,{},403)
         previous = self.catalog()["revision"]
+        self.pos.post(clerk, self.url, {"action":"add", "revision":previous, "component":self.entry}, 403)
+        designer, _, _ = self.pos.add_staff("eventsuser", [(1,"events")])
+        self.assertFalse(self.pos.get(designer,self.url)["can_administer"])
+        self.assertTrue(self.catalog()["can_administer"])
+        for action in ("preview", "import", "rates", "unexpected"):
+            self.pos.post(designer, self.url, {"action": action, "revision":previous, "confirmed": True,
+                                               "rates":self.recipe["rates"]}, 403)
         self.change("add",component=self.entry)
+        key = self.catalog()["components"][0]["id"]
+        self.pos.post(designer, self.url, {"action":"remove", "id":key, "revision":previous}, 409)
         self.change("rates",409,revision=previous,rates=pc.DEFAULTS)
         self.change("rates",rates=self.recipe["rates"])
         self.assertEqual(self.catalog()["rates"],self.recipe["rates"])
+
+    def test_events_user_manages_components_and_varieties_in_both_lists(self):
+        user, _, _ = self.pos.add_staff("eventeditor", [(1, "events")])
+
+        def edit(action, **changes):
+            revision = self.pos.get(user, self.url)["revision"]
+            self.pos.post(user, self.url, {"action":action, "revision":revision, **changes})
+            return self.catalog()["components"]
+
+        for kind, name in (("Floral","Rose"), ("Supply","Ribbon")):
+            row = dict(self.entry, type=kind, name=name)
+            key = edit("add", component=row)[0]["id"]
+            other = {"label":"Blue", "cost":"2.45", "description":"Extra"}
+            row["variations"] = [*row["variations"], other]
+            self.assertEqual(edit("edit", id=key, component=row), [dict(row, id=key)])
+            row.update(name=name+" premium", variations=[dict(other, cost="3.55")])
+            self.assertEqual(edit("edit", id=key, component=row), [dict(row, id=key)])
+            self.assertEqual(edit("remove", id=key), [])
+            with closing(self.pos.main.get_db()) as db:
+                actions = db.execute("SELECT field FROM audit_log WHERE tbl='proposal_components' "
+                                     "AND row_id=? ORDER BY rowid", (key,)).fetchall()
+                self.assertEqual([x[0] for x in actions], ["add","edit","edit","remove"])
 
     def test_import_preview_preserves_duplicates_and_blank_labels(self):
         second = dict(self.entry,variations=[{"label":"","cost":"0.00"}])

@@ -223,14 +223,14 @@ async function renderProposals() {
       <select id="p-type"><option value="">type: all</option></select>
       <input id="p-q" placeholder="search title / person / location…" value="${esc(propState.q)}" style="flex:1">
       <span id="p-meta" class="sub"></span>
-      ${activeStaff?.admin ? '<button type="button" class="secondary" id="p-manage-components">Flowers/Supplies</button>' : ""}
+      <button type="button" class="secondary" id="p-manage-components">Flowers/Supplies</button>
     </div>
     <div id="p-body"><section class="sub">loading…</section></div>`;
   $("#p-status").onchange = () => { propState.status = $("#p-status").value; drawProposals(); };
   $("#p-type").onchange = () => { propState.type = $("#p-type").value; drawProposals(); };
   $("#p-q").oninput = debounce(e => { propState.q = e.target.value; drawProposals(); }, 300);
   $("#p-new").onclick = renderNewProposal;
-  if ($("#p-manage-components")) $("#p-manage-components").onclick = () => window.ProposalComponents.manage();
+  $("#p-manage-components").onclick = () => window.ProposalComponents.manage();
   await drawProposals();
 }
 async function drawProposals() {

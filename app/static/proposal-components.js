@@ -56,10 +56,10 @@ window.ProposalComponents = (() => {
     q.onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();list.querySelector(".pc-result")?.click();}};
     refresh();
   }
-  function editComponent(record, save) {
+  function editComponent(record, save, kind) {
     const d=modal(record ? "Manage component" : "Add component");
     const root=d.querySelector(".pc-body");
-    const c=record || {name:"",type:"Floral",cost_for_all:"0.00",variations:[{label:"Standard",description:"",cost:"0.00"}]};
+    const c=record || {name:"",type:kind || "Floral",cost_for_all:"0.00",variations:[{label:"Standard",description:"",cost:"0.00"}]};
     root.innerHTML=`<form><div class="pc-basic"><label>Name<input required maxlength="240" name="component" value="${esc(c.name)}"></label>
       <label>Type<select name="kind"><option>Floral</option><option>Supply</option></select></label></div>
       <div class="pc-actions">${field("Cost for all ($)","all",c.cost_for_all)}
@@ -108,55 +108,73 @@ window.ProposalComponents = (() => {
         cost_for_all:f.querySelector('[data-field="all"]').value,variations}});
     };
     if(record) f.querySelector(".pc-delete").onclick=()=>{
-      if(confirm("Remove this catalog entry? Existing recipes keep their saved details.")) submit({action:"remove",id:c.id});
+      if(confirm(`Remove “${c.name}” from the shared ${c.type} list? Existing recipes keep their saved details.`)) submit({action:"remove",id:c.id});
     };
   }
-  async function manage() {
+  async function manage({type="",onChange}={}) {
     const d=modal("Flowers/Supplies");
     const root=d.querySelector(".pc-body");
     async function load() {
-      root.textContent="Loading catalog…";
       const data=await jget(endpoint);
+      const query=root.querySelector('input[type="search"]')?.value || "";
+      const category=root.querySelector(".pc-filter select")?.value ?? type;
       root.innerHTML=`<p class="sub">${esc(data.shop)} · ${data.components.length} components · ${data.components.reduce((n,c)=>n+c.variations.length,0)} varieties</p>
-        <div class="pc-actions"><button class="pc-add">+ Add component</button><button class="secondary pc-import">Import Floranext list</button>
-          <input hidden type="file" accept=".json,application/json"><button class="secondary pc-export">Export list</button></div>
-        <p class="pc-message" role="status"></p><details><summary>Guideline pricing defaults</summary>
-        <form>${rateFields(data.rates)}<p class="sub">Applies to new recipes only. Labor is a percentage of marked-up materials.</p>
-        <button>Save defaults</button></form></details>${filterBar("Search names, varieties and descriptions")}`;
+        <div class="pc-actions"><button class="pc-add">+ Add component</button></div>
+        <p class="pc-message" role="status">Changes here update the shared catalog. Saved recipes keep their details.</p>
+        ${filterBar("Search names, varieties and descriptions")}`;
       const msg=root.querySelector(".pc-message");
       const post=body=>jpost(endpoint,{...body,revision:data.revision});
-      const save=async body=>{await post(body);await load();root.querySelector(".pc-message").textContent="Catalog saved.";};
-      root.querySelector(".pc-add").onclick=()=>editComponent(null,save);
-      root.querySelector("form").onsubmit=async e=>{
-        e.preventDefault();
-        try {await save({action:"rates",rates:rateValues(root)});}catch(err){msg.textContent=err.message;}
+      const save=async body=>{
+        await post(body);
+        const updated=await load();
+        onChange?.(updated);
+        root.querySelector(".pc-message").textContent="Catalog saved.";
       };
-      root.querySelector(".pc-export").onclick=()=>{
-        const a=document.createElement("a");
-        const components=data.components.map(({type,name,cost_for_all,variations})=>({type,name,cost_for_all,variations}));
-        a.href=URL.createObjectURL(new Blob([JSON.stringify({format,shop:data.shop,components},null,2)],{type:"application/json"}));
-        a.download="Flowers-and-Supplies.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
-      };
-      const file=root.querySelector('[type="file"]');
-      root.querySelector(".pc-import").onclick=()=>file.click();
-      file.onchange=async()=>{
-        const source=file.files[0];if(!source)return;
-        file.value="";
-        try {
-          if(source.size>8000000)throw Error("Select a JSON file under 8 MB.");
-          const pkg=JSON.parse(await source.text());
-          const p=await post({action:"preview",package:pkg});
-          const info=`From ${p.shop} to ${data.shop}\nAdd ${p.add} components with ${p.variations} varieties. Skip ${p.unchanged} exact matches.\n${p.overlaps.length} repeated names will stay separate. Existing entries and event prices will be preserved.`;
-          msg.textContent=info;
-          if(p.add && confirm(info+"\n\nImport into this shop?")) await save({action:"import",package:pkg,confirmed:true});
-        }catch(e){msg.textContent=e.message;}
-      };
+      const kind=root.querySelector(".pc-filter select");
+      kind.value=category;
+      root.querySelector('input[type="search"]').value=query;
+      root.querySelector(".pc-add").onclick=()=>editComponent(null,save,kind.value);
+      if(data.can_administer) bindAdmin(root,data,msg,post,save);
       const entries=data.components.map(c=>({...c,search:[c.name,...c.variations.flatMap(v=>[v.label,v.description])].join(" ").toLowerCase()}));
       bindFilter(root,entries,c=>`<span><strong>${esc(c.name)}</strong> · ${esc(c.type)}
         <small>${esc(c.variations.map(title).join(", "))}</small></span><b>Manage</b>`,c=>editComponent(c,save));
+      return data;
     }
+    root.textContent="Loading catalog…";
     try {await load();}catch(e){root.textContent=e.message;}
   }
+  function bindAdmin(root,data,msg,post,save) {
+    root.querySelector(".pc-actions").insertAdjacentHTML("beforeend",`<button class="secondary pc-import">Import Floranext list</button>
+      <input hidden type="file" accept=".json,application/json"><button class="secondary pc-export">Export list</button>`);
+    msg.insertAdjacentHTML("afterend",`<details><summary>Guideline pricing defaults</summary>
+      <form>${rateFields(data.rates)}<p class="sub">Applies to new recipes only. Labor is a percentage of marked-up materials.</p>
+      <button>Save defaults</button></form></details>`);
+    root.querySelector("form").onsubmit=async e=>{
+      e.preventDefault();
+      try {await save({action:"rates",rates:rateValues(root)});}catch(err){msg.textContent=err.message;}
+    };
+    root.querySelector(".pc-export").onclick=()=>{
+      const a=document.createElement("a");
+      const components=data.components.map(({type,name,cost_for_all,variations})=>({type,name,cost_for_all,variations}));
+      a.href=URL.createObjectURL(new Blob([JSON.stringify({format,shop:data.shop,components},null,2)],{type:"application/json"}));
+      a.download="Flowers-and-Supplies.json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+    };
+    const file=root.querySelector('[type="file"]');
+    root.querySelector(".pc-import").onclick=()=>file.click();
+    file.onchange=async()=>{
+      const source=file.files[0];if(!source)return;
+      file.value="";
+      try {
+        if(source.size>8000000)throw Error("Select a JSON file under 8 MB.");
+        const pkg=JSON.parse(await source.text());
+        const p=await post({action:"preview",package:pkg});
+        const info=`From ${p.shop} to ${data.shop}\nAdd ${p.add} components with ${p.variations} varieties. Skip ${p.unchanged} exact matches.\n${p.overlaps.length} repeated names will stay separate. Existing entries and event prices will be preserved.`;
+        msg.textContent=info;
+        if(p.add && confirm(info+"\n\nImport into this shop?")) await save({action:"import",package:pkg,confirmed:true});
+      }catch(e){msg.textContent=e.message;}
+    };
+  }
+
   // Calculate in cents and hundredths of a unit, rounding each displayed amount once.
   const hundredths = n=>Math.round(Number(n)*100);
   function guideline(lines,rates) {
@@ -179,6 +197,7 @@ window.ProposalComponents = (() => {
     const preset=previous?.rates||{floral:"1",supply:"1",labor:"0"};
     root.innerHTML=`<label>Design notes · staff only<textarea rows="2" maxlength="8000" class="pc-notes">${esc(previous?.notes||"")}</textarea></label>
       <details ${expanded||lines.length?"open":""}><summary>Flowers/Supplies <span class="pc-count"></span></summary>
+      <div class="pc-actions"><button type="button" class="secondary pc-manage" disabled>Manage list</button></div>
       <div class="pc-picker">${filterBar("Search flowers, supplies or varieties")}</div>
       <p class="sub pc-status" role="status">Use quantities for one item. Zero costs are shown as entered.</p>
       <div class="pc-lines"></div>
@@ -224,25 +243,37 @@ window.ProposalComponents = (() => {
           }
         }
         initialized=true;
-        const entries=data.components.flatMap(c=>c.variations.map((v,i)=>({
-          name:c.name,type:c.type,key:c.id+"-"+i,label:v.label,cost:v.cost,description:v.description,
-          search:[c.name,v.label,v.description].join(" ").toLowerCase()
-        })));
-        if(!entries.length)status.textContent="Ask an administrator to add flowers and supplies in Settings → Proposals.";
-        bindFilter($(".pc-picker"),entries,v=>`<span><strong>${esc(v.name)}</strong> · ${esc(title(v))}
-          <small>${esc(v.type)} ${esc(v.description)}</small></span><b>+ ${dollar(hundredths(v.cost))}</b>`,v=>{
-          const {search,...snapshot}=v;
-          const same=lines.find(x=>x.key===v.key && x.name===v.name && x.label===v.label && x.description===v.description && x.type===v.type);
-          if(same)same.qty=(Number(same.qty)+1).toFixed(2);
-          else lines.push({...snapshot,qty:"1"});
-          draw();
-          status.textContent=`Added ${v.name} · ${title(v)}. Quantities are per item.`;
-        });
-        refresh();
+        populate(data);
+        $(".pc-manage").disabled=false;
       } catch(e) {
         loaded=false;status.textContent=e.message+" Close and reopen Flowers/Supplies to retry.";
       }
     }
+    function populate(data) {
+      const entries=data.components.flatMap(c=>c.variations.map((v,i)=>({
+        name:c.name,type:c.type,key:c.id+"-"+i,label:v.label,cost:v.cost,description:v.description,
+        search:[c.name,v.label,v.description].join(" ").toLowerCase()
+      })));
+      status.textContent=entries.length ? "Use quantities for one item. Zero costs are shown as entered." :
+        "Choose Manage list to add the first flower or supply.";
+      bindFilter($(".pc-picker"),entries,v=>`<span><strong>${esc(v.name)}</strong> · ${esc(title(v))}
+        <small>${esc(v.type)} ${esc(v.description)}</small></span><b>+ ${dollar(hundredths(v.cost))}</b>`,v=>{
+        const {search,...snapshot}=v;
+        const same=lines.find(x=>x.key===v.key && x.name===v.name && x.label===v.label && x.description===v.description && x.type===v.type);
+        if(same)same.qty=(Number(same.qty)+1).toFixed(2);
+        else lines.push({...snapshot,qty:"1"});
+        draw();
+        status.textContent=`Added ${v.name} · ${title(v)}. Quantities are per item.`;
+      });
+      refresh();
+    }
+    $(".pc-manage").onclick=()=>manage({
+      type:$(".pc-picker select").value,
+      onChange:data=>{
+        populate(data);
+        status.textContent="Catalog updated. Your current recipe is unchanged.";
+      }
+    });
     panel.ontoggle=loadPicker;
     loadPicker();
     return ()=>lines.length||notes.value.trim()?value():null;

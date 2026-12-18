@@ -2,7 +2,11 @@
 
 ## Set up the shared catalog
 
-An administrator can open **Events → Flowers/Supplies** or **Settings → Proposals → Manage flowers and supplies**. Add a component, choose Floral or Supply, and enter its varieties, descriptions and costs. Use **Apply to all varieties** only when all the costs should be the same. Each row keeps its own cost until you apply a change.
+Anyone with **Event proposals** access can open **Events → Flowers/Supplies**. Choose **Add component** or select an existing entry to edit or remove it. Choose Floral or Supply, then add, edit or remove varieties and their descriptions and costs. Keep at least one variety per component. Use **Apply to all varieties** only when all the costs should be the same.
+
+Changes affect the shared shop catalog. Removing a component requires confirmation and leaves previously saved recipes intact. While working on an arrangement, open **Manage list** in the flower picker. Close the catalog to continue with your draft and search the refreshed list.
+
+Administrators can also open **Settings → Proposals → Manage flowers and supplies**. Import, export and the shop's pricing defaults are admin controls.
 
 **Import Floranext list** accepts a prepared JSON file. Check the source and destination shops in the preview. Exact matches are skipped, including the number of copies already present. Different records with the same name remain separate. A changed source record adds a separate entry. Review repeated names and remove obsolete entries manually. Export the current catalog before a major change. Exported lists contain costs and should stay private.
 
