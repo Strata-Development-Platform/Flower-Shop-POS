@@ -2989,20 +2989,26 @@ test("Today keeps active orders first and labels completed orders within each fi
     order(2, "Taken", "09:00", 2), order(3, "Out for Delivery", "15:00"),
     order(4, "In Progress", "14:00", 2), order(5, "Delivered", "08:00"),
     order(6, "Incomplete"), order(7, "Not delivered", "13:00"), order(8, "Complete", "", 1),
-    order(9, "Cancelled"), {...order(10, "Taken", "", 2), is_draft: true},
+    {...order(9, "Cancelled", "07:00"), status_revision: "stale"}, {...order(10, "Taken", "", 2), is_draft: true},
+    order(11, " CANCELED ", "06:30", 2), order(12, "Void"), order(13, "Voided"),
   ];
   const context = vm.createContext({activeStaff: {location: 1}, esc: String, mayOpen: () => false,
     $: key => controls[key] ||= {}, jget: async () => ({rows})});
   vm.runInContext(readFileSync(path.join(__dirname, "../app/static/workspaces.js"), "utf8"), context);
-  async function check(group, active, completed, store = "") {
+  async function check(group, active, completed, store = "", cancelled = []) {
     await context.renderToday(group, null, "2026-12-17", store);
     assert.doesNotMatch(target.innerHTML, /Orders could not be loaded/);
     const tickets = [...list.innerHTML.matchAll(/data-today-order="(\d+)"(.*?)<\/td>/gs)];
-    assert.deepEqual(tickets.map(match => Number(match[1])), [...active, ...completed]);
+    assert.deepEqual(tickets.map(match => Number(match[1])), [...active, ...completed, ...cancelled]);
+    const shaded = [...list.innerHTML.matchAll(/<tr class="today-closed">[^]*?data-today-order="(\d+)"/g)];
+    assert.deepEqual(shaded.map(match => Number(match[1])), [...completed, ...cancelled]);
+    assert.doesNotMatch(list.innerHTML, /data-today-(check|order-status)="9"/);
+    assert.equal((list.innerHTML.match(/data-tone="alert">Cancelled/g) || []).length, cancelled.length);
     assert.deepEqual(tickets.filter(match => match[2].includes("Completed")).map(match => Number(match[1])), completed);
-    assert.equal(count.textContent, `${tickets.length} orders` + (completed.length ? ` · ${completed.length} completed` : ""));
+    assert.equal(count.textContent, `${tickets.length} orders` + (completed.length ? ` · ${completed.length} completed` : "") +
+      (cancelled.length ? ` · ${cancelled.length} cancelled` : ""));
   }
-  await check("orders", [7, 4, 3, 6], [5, 1, 2, 8]);
+  await check("orders", [7, 4, 3, 6], [5, 1, 2, 8], "", [11, 9]);
   await check("deliveries", [7, 3, 6], [5, 1]);
   await check("pickups", [4], [2], "2");
   await check("attention", [7, 3, 6], []);
@@ -3037,11 +3043,15 @@ test("Today keeps order actions in view and reserves a compact right column for 
         entity_id: 1, increment_id: "SAMPLE-123456789-FSN-Web", order_type: "Delivery", status_revision: 1,
         can_mark_delivered: true, recipient_name: "Example recipient", delivery_date: "2026-12-18",
         display_address: "Example Avenue, Suite 111", delivery_instructions: "LongInstruction".repeat(8)
-      }]});
+      }, {entity_id: 2, increment_id: "SAMPLE-2", detail_status: "Taken/Delivered"},
+         {entity_id: 3, increment_id: "SAMPLE-3", detail_status: "Cancelled"}]});
       renderToday().then(() => {
         const list = $(".today-order-list"), scroll = $(".table-scroll"), side = $(".side-stack");
         const check = (ok, label) => { if (!ok) throw new Error(label); };
         const rect = element => element.getBoundingClientRect();
+        const [open, done, cancelled] = document.querySelectorAll(".today-order-list tbody tr");
+        const color = el => getComputedStyle(el).backgroundColor;
+        check(color(open) !== color(done) && color(done) === color(cancelled), "closed row shading");
         const row = $(".today-layout"), gap = parseFloat(getComputedStyle(row).columnGap);
         const formerWidth = (row.clientWidth - gap) / 3.15;
         check(rect(side).left > rect(list).right && Math.abs(side.clientWidth - formerWidth * 0.7) < 1, "sidebar");

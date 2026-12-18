@@ -309,6 +309,7 @@ function todayOrderCompleted(row) {
 }
 
 function todayOrderStatus(row) {
+  if (row.cancelled) return statusBadge("Cancelled");
   if (!row.status_revision) return statusBadge(row.detail_status);
   const current = row.order_status ?? row.detail_status ?? "";
   const recorded = row.delivery_recorded ? '<div class="sub">Delivery logged</div>' : "";
@@ -429,15 +430,18 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
   try {
     const data = await jget(`/api/deliveries?date=${day}&all=1&scope=sales`);
     if (!target.isConnected) return;
-    const orders = data.rows.filter(row => !row.is_draft && !/cancel|void/i.test(row.detail_status || ""))
-      .map(row => ({...row, scheduledTime: fulfillmentTime(row), completed: todayOrderCompleted(row)}))
-      .sort((a, b) => Number(a.completed) - Number(b.completed) ||
+    const orders = data.rows.filter(row => !row.is_draft && !/void/i.test(row.detail_status || ""))
+      .map(row => ({...row, scheduledTime: fulfillmentTime(row), completed: todayOrderCompleted(row),
+        cancelled: /^cancell?ed$/i.test(String(row.detail_status || "").trim())}))
+      .sort((a, b) => Number(a.cancelled) - Number(b.cancelled) || Number(a.completed) - Number(b.completed) ||
         (a.scheduledTime || "24:00").localeCompare(b.scheduledTime || "24:00"));
-    const deliveries = orders.filter(row => fulfillmentMode(row) === "Delivery");
-    const pickups = orders.filter(row => fulfillmentMode(row) === "Pickup");
+    // Cancelled tickets remain visible for reference only in Orders due.
+    const current = orders.filter(row => !row.cancelled);
+    const deliveries = current.filter(row => fulfillmentMode(row) === "Delivery");
+    const pickups = current.filter(row => fulfillmentMode(row) === "Pickup");
     const pickupLocations = pickupLocationOptions(pickups);
     if (!pickupLocations.some(([id]) => id === pickupLocation)) pickupLocation = "";
-    const pending = orders.filter(row => !row.completed);
+    const pending = current.filter(row => !row.completed);
     const needsAddress = row => fulfillmentMode(row) === "Delivery" && !row.directions_destination?.trim();
     const needsPickupTime = row => fulfillmentMode(row) === "Pickup" && !row.scheduledTime;
     const groups = {
@@ -508,8 +512,9 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
       const rows = key === "pickups" && pickupLocation
         ? groupRows.filter(row => String(row.fulfillment_location_id ?? "unknown") === pickupLocation)
         : groupRows;
-      const eligible = rows.filter(row => row.status_revision);
-      const check = row => row.status_revision
+      const editable = row => !row.cancelled && row.status_revision;
+      const eligible = rows.filter(editable);
+      const check = row => editable(row)
         ? `<input type="checkbox" data-today-check="${esc(row.entity_id)}" aria-label="Select order ${esc(row.increment_id)}">` : "";
       const actions = eligible.length ? `<div class="today-delivery-actions" role="group" aria-label="Update selected orders">
         <label><input type="checkbox" data-today-all> Select all</label>
@@ -522,8 +527,10 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
       </div>` : "";
       title.textContent = label;
       const completed = rows.filter(row => row.completed).length;
+      const cancelled = rows.filter(row => row.cancelled).length;
       target.querySelector(".today-queue-count").textContent =
-        `${rows.length} ${rows.length === 1 ? "order" : "orders"}` + (completed ? ` · ${completed} completed` : "");
+        `${rows.length} ${rows.length === 1 ? "order" : "orders"}` +
+        (completed ? ` · ${completed} completed` : "") + (cancelled ? ` · ${cancelled} cancelled` : "");
       for (const button of filterButtons) {
         button.setAttribute("aria-pressed", String(button.dataset.todayFilter === key));
         button.setAttribute("aria-controls", "today-work-list");
@@ -531,7 +538,8 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
       list.innerHTML = rows.length ? `${actions}<div class="table-scroll" tabindex="0" role="region" aria-labelledby="today-queue-title"><table class="grid">
         <thead><tr><th scope="col">Order</th><th scope="col">Recipient / pickup name</th>
           <th scope="col">Method</th><th scope="col">Fulfillment date / time</th><th scope="col">Address / pickup store</th><th scope="col">Instructions</th><th scope="col">Status</th></tr></thead>
-        <tbody>${rows.map(row => `<tr><td><div class="today-ticket">${check(row)}${actionButton(esc(row.increment_id), `data-today-order="${esc(row.entity_id)}"`, "text-button")}</div>
+        <tbody>${rows.map(row => `<tr${row.completed || row.cancelled ? ' class="today-closed"' : ""}>
+          <td><div class="today-ticket">${check(row)}${actionButton(esc(row.increment_id), `data-today-order="${esc(row.entity_id)}"`, "text-button")}</div>
           ${row.completed ? '<span class="pill" data-tone="good"><span aria-hidden="true">✓</span> Completed</span>' : ""}</td>
           <td>${esc(fulfillmentMode(row) === "Delivery" ? row.recipient_name || row.shipping_name || "—" : row.customer_name || "—")}</td>
           <td>${esc(fulfillmentMode(row))}</td><td class="today-time">${esc(dateLabel(row.delivery_date, "weekday", "Date not recorded"))}

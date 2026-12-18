@@ -560,6 +560,7 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 @media screen {
   #today-content { container:today / inline-size; }
   .today-edit-status .pill { display:none; }
+  .today-order-list .grid tr.today-closed:not(.order-selected) { background:var(--soft); }
   .today-ticket { min-width:0; }
   .today-ticket .text-button { white-space:normal; overflow-wrap:anywhere; }
   .today-status { min-width:0; }
