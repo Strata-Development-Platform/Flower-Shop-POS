@@ -44,6 +44,13 @@ dialog { width: min(96vw, 520px); max-height: 92dvh; border: 1px solid #a7bbad; 
 dialog::backdrop { background: #14291f8c; }
 #signature-box { margin: .75rem 0; }
 #signature { display: block; width: 100%; aspect-ratio: 750 / 270; border: 1px solid #a7bbad; border-radius: 7px; background: #fff; touch-action: none; margin: .5rem 0; }
+#proof-photo-fields { min-width: 0; border: 0; margin: .85rem 0; padding: 0; }
+#proof-photo-fields legend { padding: 0; font-weight: 600; }
+.photo-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .45rem; }
+.photo-actions button { flex: 1 1 auto; }
+#camera-view { display: block; width: 100%; max-height: 42vh; object-fit: contain; background: #11231c; border-radius: 8px; }
+#photo-status { margin-top: .4rem; font-size: .92rem; }
+#photo-status.error { color: #9a271e; }
 #photo-preview { display: block; width: auto; max-width: 100%; max-height: 160px; margin-top: .5rem; border-radius: 7px; }
 #remove-photo { margin-top: .5rem; }
 #log-paper { margin-top: .65rem; }

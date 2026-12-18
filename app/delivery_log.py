@@ -254,12 +254,19 @@ def driver_stops(con, pos, driver_id, *, day=None, eid=None):
     return rows, zones
 
 
+RECIPIENT_PHONE = re.compile(
+    r"(?:(?:phone|tel|telephone|mobile|home|cell)\s*:\s*)?(" + print_contacts.PHONE_NUMBER +
+    r")(?:\s*[-–]\s*[^\d]+)?", re.IGNORECASE | re.ASCII)
+
+
 def stop_view(row, zone, driver_id):
     row = dict(row)
     status = row.pop("dispatch_status", "")
     row["ready"] = status in dispatch.READY
     row["out_for_delivery"] = status == dispatch.OUT
     row["recipient"] = "\n".join(print_contacts.identity_lines(row, "recipient")) or None
+    channels = print_contacts.order_contact(row, "recipient").channels
+    row["recipient_phone"] = next((match[1] for line in channels if (match := RECIPIENT_PHONE.fullmatch(line))), None)
     row["address"] = "\n".join(print_contacts.postal_lines(row.pop("shipping_addr_raw"))) or None
     _, clock = scheduled_delivery(row.pop("schedule"), zone)
     display_day, display_clock = scheduled_delivery(row.pop("schedule_display"), zone)

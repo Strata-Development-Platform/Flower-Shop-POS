@@ -1688,6 +1688,7 @@ class LocationTest(unittest.TestCase):
         with self.main.get_rw() as con:
             con.execute("""UPDATE orders SET shipping_name='Taylor Example',
                 shipping_addr_raw='55 Venue Avenue,Example,SC,29115',delivery_date='2026-11-13',
+                sender_text='Sender\n803-555-0101',recipient_text='Taylor Example\nFax: 803-555-0102',
                 order_type='Phone / Delivery',estimated_round_trip_miles=11.5 WHERE entity_id=1""")
             con.execute("INSERT INTO orders(entity_id,increment_id,detail_status,shipping_addr_raw,order_type)"
                         " VALUES (2,'501','Ready for Delivery','Other address','Phone / Delivery')")
@@ -1704,6 +1705,14 @@ class LocationTest(unittest.TestCase):
         self.assertEqual([row["entity_id"] for row in stops], [1])
         self.assertEqual(stops[0]["address"], "55 Venue Avenue\nExample, SC 29115")
         self.assertNotIn("customer_email", stops[0])
+        self.assertIsNone(stops[0]["recipient_phone"])
+        with self.main.get_rw() as con:
+            con.execute("""UPDATE orders SET recipient_text='Taylor Example\nMobile: (803) 555-0103 ext. 42'
+                           WHERE entity_id=1""")
+        updated = self.get(phone, schedule)["rows"][0]
+        self.assertEqual(updated["recipient_phone"], "(803) 555-0103 ext. 42")
+        self.assertNotIn("recipient_text", updated)
+        self.assertNotIn("sender_text", updated)
         self.post(phone, root + "/stops/2/delivered", {}, 404)
         self.post(phone, root + "/stops/1/delivered", {"photo": "invalid"}, 400)
         for invalid in (-1, "NaN", "1.001", True):

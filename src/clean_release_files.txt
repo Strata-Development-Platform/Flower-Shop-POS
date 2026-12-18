@@ -122,6 +122,7 @@ app/static/delivery-log/icon-192.png
 app/static/delivery-log/icon-512.png
 app/static/delivery-log/index.html
 app/static/delivery-log/manifest.webmanifest
+app/static/delivery-log/photo.js
 app/static/delivery-proof.js
 app/static/delivery-report.js
 app/static/flower-shop-pos-64.png

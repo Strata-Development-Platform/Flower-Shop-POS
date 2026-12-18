@@ -1063,6 +1063,7 @@ test("driver proof requires location permission and rechecks it before submissio
   function element() {
     const events = {};
     return {value: "", hidden: false, disabled: false, open: false, files: [], classList: {toggle() {}},
+      children: [], append(...items) { this.children.push(...items); }, prepend(child) { this.children.unshift(child); },
       addEventListener(name, handler) { events[name] = handler; },
       getContext: () => ({fillRect() {}}), querySelector: () => element(),
       reset() {}, replaceChildren() {}, removeAttribute() {},
@@ -1085,7 +1086,6 @@ test("driver proof requires location permission and rechecks it before submissio
       },
     }},
     setInterval: () => 1, clearInterval() {},
-    encodeDeliveryImage: async () => null,
     URL: {revokeObjectURL() {}},
     fetch: async (url, options = {}) => {
       const body = options.body ? JSON.parse(options.body) : null;
@@ -1099,7 +1099,12 @@ test("driver proof requires location permission and rechecks it before submissio
       return {ok: true, json: async () => result};
     },
   });
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/delivery-log/photo.js"), "utf8"), context);
   vm.runInContext(driverSource, context, {filename: "delivery.js"});
+  const call = context.stopCard({recipient_phone: "+1 (803) 555-0103 ext. 42"}).children.find(el => el.href);
+  assert.equal(call.textContent, "Call +1 (803) 555-0103 ext. 42");
+  assert.equal(call.href, "tel:+18035550103;ext=42");
+  assert.equal(context.stopCard({sender_phone: "8035550101"}).children.some(el => el.href), false);
   context.openProof({entity_id: 42, delivery_date: "2026-11-18", recipient: "Recipient"});
   assert.equal(get("save-proof").disabled, true);
   await get("proof-enable-location").onclick();
@@ -1110,6 +1115,14 @@ test("driver proof requires location permission and rechecks it before submissio
   await get("proof-enable-location").onclick();
   assert.equal(get("save-proof").disabled, false);
   assert.equal(get("proof-enable-location").hidden, true);
+  get("gallery-photo").files = [new Blob(["not a photo"])];
+  await get("gallery-photo").onchange();
+  await get("proof-enable-location").onclick();
+  assert.equal(get("save-proof").disabled, true);
+  await get("complete").onsubmit({preventDefault() {}});
+  assert.equal(requests.some(item => item.url.endsWith("/delivered")), false);
+  get("remove-photo").onclick();
+  assert.equal(get("save-proof").disabled, false);
   permission = false;
   await get("complete").onsubmit({preventDefault() {}});
   assert.equal(get("save-proof").disabled, true);
