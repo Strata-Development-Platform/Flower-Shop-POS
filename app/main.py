@@ -556,11 +556,11 @@ async def staff_context(request: Request, call_next):
             return JSONResponse({"error": "Submit this request from the POS."}, 403)
     if storefront.public_request(request):
         return await call_next(request)
-    driver_log = request.url.path == delivery_log.ROOT or request.url.path.startswith(delivery_log.ROOT + "/")
+    standalone = request.url.path.split("/", 2)[1] in ("delivery-log", "timeclock")
     def prepare():
         with _migration_lock:
             initialize_locations(DB)
-        return None if driver_log else current_staff(request.cookies.get(COOKIE))
+        return None if standalone else current_staff(request.cookies.get(COOKIE))
     user = await run_in_threadpool(prepare)
     token = staff.CURRENT.set(user)
     try:
@@ -604,6 +604,8 @@ async def enforce_access_mode(request: Request, call_next):
     access_allowed = on_lan if mode == network_access.LAN_HTTP else over_https
     if (request.url.path == delivery_log.ROOT or request.url.path.startswith(delivery_log.ROOT + "/")) and not over_https:
         return PlainTextResponse("Open the Delivery Log using its HTTPS address.", 403)
+    if (request.url.path == "/timeclock" or request.url.path.startswith("/timeclock/")) and not over_https:
+        return PlainTextResponse("Open Timeclock using its HTTPS address.", 403)
     # Before a mode is saved, only the setup page can cross the default policy.
     setup_route = request.url.path == NETWORK_SETUP_PATH
     landing_page = request.method == "GET" and request.url.path in ("/", "/pos", "/pos/", "/login")

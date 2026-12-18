@@ -61,6 +61,7 @@ app/local_time.py
 app/location_api.py
 app/login_themes.py
 app/main.py
+app/mobile_timeclock.py
 app/network_access.py
 app/order_designers.py
 app/order_editing.py
@@ -182,6 +183,11 @@ app/static/storefront-payment.js
 app/static/storefront.css
 app/static/terminal-print.js
 app/static/timeclock.js
+app/static/timeclock/clock.css
+app/static/timeclock/clock.js
+app/static/timeclock/index.html
+app/static/timeclock/manifest.webmanifest
+app/static/timeclock/worker.js
 app/static/vendor-billing.js
 app/static/vendor/zxing-browser.min.js
 app/static/vendor/zxing-notices.txt

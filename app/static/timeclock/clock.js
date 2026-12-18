@@ -1,0 +1,216 @@
+"use strict";
+
+const el = id => document.getElementById(id);
+const labels = {in: "Clock in", out: "Clock out", break_paid: "Start paid break",
+  break_unpaid: "Start unpaid break", break_end: "End break", transfer_in: "Transfer in"};
+const states = {off: "Off the clock", working: "Clocked in", on_break: "On break"};
+let auth, setup, pending, timer, deadline, busy = false, generation = 0;
+
+function updateClock() {
+  const now = new Date();
+  el("now").textContent = now.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+  el("today").textContent = now.toLocaleDateString([], {weekday: "long", month: "long", day: "numeric"});
+}
+updateClock();
+setInterval(updateClock, 1000);
+
+function timestamp(seconds, timeZone) {
+  return new Date(seconds * 1000).toLocaleString([], {
+    timeZone, month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short"
+  });
+}
+
+function message(text = "", error = false) {
+  const output = el("feedback");
+  output.hidden = !text;
+  output.textContent = text;
+  output.classList.toggle("error", error);
+  if (text) output.focus();
+}
+
+async function request(operation, data) {
+  const response = await fetch("/timeclock/api/" + operation, {
+    method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(data),
+    cache: "no-store", redirect: "error", signal: AbortSignal.timeout?.(15000)
+  });
+  const result = await response.json();
+  if (!response.ok) throw Object.assign(new Error(result.error || "Could not complete the request."), {status: response.status});
+  return result;
+}
+
+function showSetup(nonce) {
+  setup = nonce;
+  el("heading").textContent = setup ? "Create your password" : "Sign in";
+  el("username").readOnly = Boolean(setup);
+  el("current").hidden = el("hint").hidden = Boolean(setup);
+  el("setup").disabled = el("setup").hidden = el("back").hidden = !setup;
+  el("verify").textContent = setup ? "Create password" : "Verify credentials";
+  if (setup) requestAnimationFrame(() => el("new-password").focus());
+}
+
+function reset() {
+  generation++;
+  clearTimeout(timer);
+  auth = pending = deadline = null;
+  el("login").reset();
+  el("shift").hidden = true;
+  el("login").hidden = false;
+  el("installation").hidden = Boolean(navigator.standalone);
+  el("hours").open = false;
+  el("invoice").value = "";
+  for (const id of ["worker", "state", "last", "days", "total", "actions", "location", "job"]) el(id).replaceChildren();
+  showSetup(null);
+  message();
+  lock(false);
+}
+
+function signOut() {
+  if (auth && !pending) request("cancel", {nonce: auth.nonce}).catch(() => {});
+  reset();
+}
+el("exit").onclick = signOut;
+el("back").onclick = reset;
+window.addEventListener("pagehide", reset);
+document.addEventListener("visibilitychange", () => {
+  if (deadline && Date.now() >= deadline) expire();
+});
+
+function expire() {
+  const uncertain = Boolean(pending);
+  signOut();
+  message(uncertain ? "Sign in and check your last punch before trying again." : "Session expired. Please sign in again.", true);
+}
+
+function lock(value) {
+  busy = value;
+  for (const id of ["verify", "back", "exit", "username", "password", "new-password", "confirm-password"]) el(id).disabled = busy;
+  el("location").disabled = busy || Boolean(pending) || auth?.locations.length === 1;
+  el("job").disabled = el("invoice").disabled = busy || Boolean(pending);
+  for (const button of el("actions").children) {
+    button.disabled = busy || Boolean(pending && pending.action !== button.value);
+    button.textContent = pending?.action === button.value ? (busy ? "Saving…" : "Retry same punch") : labels[button.value];
+  }
+}
+
+function hours(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  return Math.floor(minutes / 60) + "h " + String(minutes % 60).padStart(2, "0") + "m";
+}
+
+function showShift(data) {
+  auth = data;
+  deadline = Date.now() + auth.expires_in * 1000;
+  timer = setTimeout(expire, auth.expires_in * 1000);
+  el("login").reset();
+  el("login").hidden = el("installation").hidden = true;
+  el("shift").hidden = false;
+  el("worker").textContent = auth.worker;
+  el("state").textContent = states[auth.status];
+  const last = auth.last_punch;
+  el("last").textContent = last ? "Last punch · " + labels[last.action] + " · " +
+    timestamp(last.at, last.display_zone) + " · " + last.location : "No previous punches";
+  if (auth.locations.length > 1) el("location").add(new Option("Choose a location", ""));
+  for (const loc of auth.locations) el("location").add(new Option(loc.name, loc.id));
+  el("job-label").hidden = !auth.actions.includes("in") || !auth.jobs.length;
+  el("job").add(new Option("No job selected", ""));
+  for (const job of auth.jobs) el("job").add(new Option(job, job));
+  el("invoice-label").hidden = !auth.actions.includes("in") || auth.relationship !== "contractor";
+  for (const action of auth.actions) {
+    const button = document.createElement("button");
+    button.value = action;
+    button.textContent = labels[action];
+    if (action.startsWith("break_") && action !== "break_end") button.className = "secondary";
+    el("actions").append(button);
+  }
+  el("total").textContent = hours(auth.week.paid);
+  for (const day of auth.week.days) {
+    const label = document.createElement("dt"), value = document.createElement("dd");
+    label.textContent = day.label;
+    value.textContent = hours(day.paid);
+    el("days").append(label, value);
+  }
+  window.scrollTo(0, 0);
+}
+
+el("login").onsubmit = async event => {
+  event.preventDefault();
+  if (busy || auth) return;
+  const current = generation;
+  const data = {username: el("username").value.trim(), password: el("password").value};
+  if (setup) {
+    data.nonce = setup;
+    data.new_password = el("new-password").value;
+    data.confirm_password = el("confirm-password").value;
+    if (data.new_password !== data.confirm_password) return message("The two passwords must match.", true);
+  }
+  el("password").value = el("new-password").value = el("confirm-password").value = "";
+  lock(true);
+  message();
+  try {
+    const result = await request("verify", data);
+    if (current !== generation) return;
+    if (result.setup) {
+      el("username").value = data.username;
+      showSetup(result.nonce);
+    } else {
+      showShift(result);
+      if (setup) message("Timeclock password created. Choose a shift action below.");
+    }
+  } catch (error) {
+    if (current !== generation) return;
+    if (setup && error.status !== 400) reset();
+    message(error.status ? error.message : "Could not verify. Check your connection and sign in again.", true);
+  } finally {
+    if (current === generation) lock(false);
+  }
+};
+
+el("punch").onsubmit = async event => {
+  event.preventDefault();
+  if (busy || !auth || !event.submitter) return;
+  if (Date.now() >= deadline) return expire();
+  const current = generation;
+  if (!pending) pending = {nonce: auth.nonce, request_key: crypto.randomUUID(), action: event.submitter.value,
+    location: Number(el("location").value), job: el("job").value, invoice: el("invoice").value.trim()};
+  const loc = auth.locations.find(item => item.id === pending.location);
+  message();
+  lock(true);
+  try {
+    const result = await request("punch", pending);
+    if (current !== generation) return;
+    if (result.action !== pending.action || !result.at) throw new Error();
+    reset();
+    message(labels[result.action] + " saved · " + timestamp(result.at, loc.display_zone) + " · " + loc.name);
+  } catch (error) {
+    if (current !== generation) return;
+    if (error.status && error.status < 500) {
+      pending = null;
+      if (error.status !== 400) reset();
+      message(error.message, true);
+    } else {
+      message("No confirmation received. Check your connection and retry the same punch.", true);
+    }
+  } finally {
+    if (current === generation) lock(false);
+  }
+};
+
+if (navigator.standalone) el("installation").hidden = true;
+let installPrompt;
+window.addEventListener("beforeinstallprompt", event => {
+  event.preventDefault();
+  installPrompt = event;
+  el("install").hidden = false;
+});
+el("install").onclick = async () => {
+  if (!installPrompt) return;
+  const prompt = installPrompt;
+  installPrompt = null;
+  el("install").hidden = true;
+  await prompt.prompt();
+};
+if ("serviceWorker" in navigator && location.pathname === "/timeclock") {
+  navigator.serviceWorker.register("/timeclock/worker.js", {scope: "/timeclock"}).catch(() => {
+    el("install").hidden = true;
+  });
+}

@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#123f37">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Timeclock">
+  <title>Timeclock · Flower Shop POS</title>
+  <link rel="icon" href="/static/flower-shop-pos-64.png">
+  <link rel="apple-touch-icon" href="/static/flower-shop-pos-192.png">
+  <link rel="manifest" href="/timeclock/manifest.webmanifest">
+  <link rel="stylesheet" href="/static/credits-footer.css">
+  <link rel="stylesheet" href="/static/timeclock/clock.css">
+  <script src="/static/timeclock/clock.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg aria-hidden="true" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round">
+        <circle cx="20" cy="20" r="17"/><path d="M20 10v11l7 4"/>
+      </svg>
+      <h1>Timeclock</h1>
+      <span>Flower Shop POS</span>
+    </div>
+    <div class="clock"><time id="now"></time><p id="today"></p></div>
+  </header>
+  <main>
+    <p role="status" id="feedback" tabindex="-1" hidden></p>
+    <form class="panel" id="login" method="post" action="/timeclock/api/verify">
+      <h2 id="heading">Sign in</h2>
+      <label>Username<input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="100"></label>
+      <label id="current">Timeclock password<input id="password" type="password" autocomplete="current-password" maxlength="256" aria-describedby="hint"></label>
+      <p id="hint">First time? Leave the password blank and tap Verify credentials to create one.</p>
+      <fieldset id="setup" hidden disabled>
+        <legend>Choose a password just for Timeclock.</legend>
+        <label>New Timeclock password<input id="new-password" type="password" autocomplete="new-password" required minlength="8" maxlength="256"></label>
+        <small>Use at least 8 characters.</small>
+        <label>Confirm password<input id="confirm-password" type="password" autocomplete="new-password" required minlength="8" maxlength="256"></label>
+      </fieldset>
+      <button id="verify" type="submit">Verify credentials</button>
+      <button class="secondary" id="back" type="button" hidden>Back to sign in</button>
+    </form>
+    <section class="panel" id="shift" hidden>
+      <div class="row"><h2 id="worker"></h2><span id="state"></span></div>
+      <p id="last"></p>
+      <form id="punch">
+        <label>Work location<select id="location" required></select></label>
+        <label id="job-label" hidden>Job or project<select id="job"></select></label>
+        <label id="invoice-label" hidden>Invoice reference<input id="invoice" maxlength="120"></label>
+        <div id="actions"></div>
+      </form>
+      <details id="hours"><summary>This week <span id="total"></span></summary><dl id="days"></dl></details>
+      <button type="button" class="secondary" id="exit">Sign out</button>
+      <p class="privacy">For privacy, you’ll sign out after one action or 90 seconds.</p>
+    </section>
+    <div id="installation">
+      <button type="button" class="secondary" id="install" hidden>Install Timeclock</button>
+      <details><summary>Install on your phone</summary>
+        <p><strong>iPhone</strong> Open in Safari, tap Share, then Add to Home Screen. Turn on Open as Web App if offered.</p>
+        <p><strong>Android</strong> In Chrome, open the menu and choose Add to Home screen or Install app.</p>
+        <p>Stay online to clock in or out. Wait for confirmation that your punch was saved.</p>
+      </details>
+    </div>
+    <noscript>Enable JavaScript to use Timeclock.</noscript>
+  </main>
+  <!-- site-credits -->
+</body>
+</html>

@@ -338,6 +338,7 @@ async function renderMyTimeclock() {
     timePanel("Current shift", `<p><strong>${esc(data.worker)}</strong> · ${esc(timeStatuses[data.status])}
       ${data.started ? ` · Started ${esc(timeLocal(data.started, data.open_display_zone))} · ${timeHours(Math.max(0,data.now - data.started))} elapsed` : ""}</p>
       <div class="bar"><button id="my-clock">${clockAction}</button>
+      <a class="btn secondary" href="/timeclock" target="_blank" rel="noopener">Open Timeclock app</a>
       ${data.started && data.locations.some(loc => loc.id !== data.open_location) && data.status !== "on_break" ?
         `<label>Transfer to <select id="my-time-location">${timeOptions(data.locations.filter(loc => loc.id !== data.open_location))}</select></label>
         <button id="my-time-transfer">Transfer active shift</button>` : ""}</div>`) +
@@ -671,6 +672,22 @@ async function renderTimeWorkers(root, refresh) {
       const schedule = data.schedules.find(s => s.id === item.schedule);
       return [esc(timeTypes[item.relationship]),esc(timeBasis[item.basis]),esc(schedule?.name),esc(timeLocal(item.effective))];
     }),"No scheduled profile changes.") : "")));
+  if (person) {
+    root.insertAdjacentHTML("beforeend", timePanel("Timeclock app", `
+      <p>${worker.app_configured ? "Timeclock password set." : "No Timeclock password yet. Verify the username with a blank password to create one."}</p>
+      <div class="bar"><a href="/timeclock" class="btn secondary" target="_blank" rel="noopener">Open Timeclock app</a>
+      ${worker.app_configured ? '<button class="secondary" id="reset-clock-password">Reset Timeclock password</button>' : ""}</div>`));
+    const reset = root.querySelector("#reset-clock-password");
+    if (reset) reset.onclick = async () => {
+      if (!confirm("Clear the Timeclock password for " + worker.name + "? Anyone with this username can set it until the worker signs in. Their POS password stays the same.")) return;
+      reset.disabled = true;
+      try {
+        await timeApi("reset_app_password", {worker: worker.id});
+        await refresh();
+      } catch (error) { toast(error.message, false); }
+      finally { reset.disabled = false; }
+    };
+  }
   if (person) root.insertAdjacentHTML("beforeend", timePanel("Pay rates",
     timeForm("rate", `<label>Rate unit <select name="unit">${timeMapOptions({hour:"Hourly",annual:"Annual salary",period:"Salary per period",job:"Flat job fee"})}</select></label>
       <label>Amount <input name="amount" inputmode="decimal" maxlength="15" required></label>
