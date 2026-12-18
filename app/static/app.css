@@ -566,12 +566,25 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
   .today-status { min-width:0; }
   .today-delivery-actions button { max-width:100%; overflow-wrap:anywhere; }
   .today-order-list { container:today-list / inline-size; }
+  #today-content .side-stack .panel { padding:.75rem; }
+  #today-content .side-stack h2 { font-size:1.05rem; }
+  #today-content .side-stack .bar, #today-content .attention-list {
+    display:grid; gap:.125rem; margin:.25rem 0 0; padding:0; list-style:none;
+  }
+  #today-content .attention-list li { margin:0; }
+  #today-content .side-stack .text-button {
+    min-height:2.5rem; font-size:.9375rem; overflow-wrap:anywhere;
+  }
+  #today-content .side-stack strong {
+    display:inline-block; min-width:1.5em; margin-right:.25rem; text-align:center;
+    font-variant-numeric:tabular-nums; background:var(--panel); border:1px solid var(--line); border-radius:.4rem;
+  }
+  #today-master-list { width:100%; margin-top:.25rem; border-top-color:var(--line); border-radius:0; }
 }
-/* Give Today’s summaries 2/9 of the usable row, 70% of their former share. */
+/* Fit the longest shortcut and give all remaining space to Orders due. */
 @container today (min-width:52rem) {
-  .today-layout { grid-template-columns:minmax(0,3.5fr) minmax(13rem,1fr); }
-  .side-stack .panel { padding:.85rem; }
-  .side-stack .text-button { max-width:100%; overflow-wrap:anywhere; }
+  .today-layout { grid-template-columns:minmax(0,1fr) max-content; }
+  .side-stack :is(h2, .text-button) { white-space:nowrap; }
 }
 @container today (width < 52rem) {
   .today-layout { grid-template-columns:minmax(0,1fr); }
@@ -620,7 +633,7 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 }
 @container today-list (38rem < width < 65rem) {
   .today-order-list .grid tr {
-    grid-template-columns:repeat(2,minmax(0,1fr)) 12rem;
+    grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) 12rem;
     grid-template-areas:"ticket method status" "recipient time status" "destination instructions instructions";
     gap:.3rem 1rem; padding-block:.8rem;
   }

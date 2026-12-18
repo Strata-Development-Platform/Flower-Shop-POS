@@ -476,12 +476,12 @@ async function renderToday(initial = "orders", returnTo = null, selectedDay = nu
         </section>
         <div class="side-stack">
           <section class="panel delivery-summary"><h2>Delivery run</h2>
-            <div class="bar">${countButton("ready", "ready")} ${countButton("enRoute", "out for delivery")}</div>
+            <div class="bar">${countButton("ready", "Ready")} ${countButton("enRoute", "Out for delivery")}</div>
             ${mayOpen("deliveries") ? actionButton("Master Delivery List", 'id="today-master-list"', "text-button") : ""}
           </section>
           <section class="panel"><h2>Needs attention</h2>
-            <ul class="attention-list"><li>${countButton("addresses", "missing an address")}</li>
-              <li>${countButton("pickupTimes", "missing a pickup time")}</li></ul>
+            <ul class="attention-list"><li>${countButton("addresses", "No address")}</li>
+              <li>${countButton("pickupTimes", "No pickup time")}</li></ul>
           </section>
         </div>
       </div>`;
