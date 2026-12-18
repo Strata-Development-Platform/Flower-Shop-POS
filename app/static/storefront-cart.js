@@ -468,6 +468,7 @@
       }
       field(info, "Order reference", receipt.reference);
       field(info, "POS order number", receipt.order_number);
+      if (receipt.card_label) field(info, "Payment", receipt.card_label);
       field(info, "Order placed", receipt.ordered.replace("T", " "));
       field(info, "Store", receipt.location);
       field(info, "Customer", receipt.name);

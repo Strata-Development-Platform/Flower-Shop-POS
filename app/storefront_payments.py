@@ -524,7 +524,8 @@ def receipt_details(pos, db, row):
     settings = pos.read_settings(db, location=row["location_id"])
     location = db.execute("SELECT name FROM locations WHERE id=?", (row["location_id"],)).fetchone()
     sandbox = row["environment"] == "uat"
-    return {"reference": row["request_key"][:12].upper(), "order_number": number,
+    card = gateway_attempts.card_display.attempt_label(db, attempt["id"])
+    return {**({"card_label": card} if card else {}), "reference": row["request_key"][:12].upper(), "order_number": number,
             "status": state, "sandbox": sandbox, "shop": settings.get("shop_name") or "Flower shop",
             "location": location[0] if location else "",
             "shop_phone": settings.get("shop_phone") or "",
@@ -550,6 +551,8 @@ def receipt_text(receipt):
         rows.append("Order: " + receipt["order_number"])
     rows.append("Payment approved; awaiting shop acceptance." if receipt["status"] == "awaiting_acceptance"
                 else "Original payment recorded; subsequent adjustments are not reflected here.")
+    if receipt.get("card_label"):
+        rows.append(receipt["card_label"])
     rows.extend(("Order placed: " + receipt["ordered"], "Store: " + receipt["location"],
                  "Customer: " + receipt["name"], "Email: " + receipt["email"], "Phone: " + receipt["phone"],
                  receipt["fulfillment"].title() + ": " + receipt["date"] + " " + receipt["time"]))

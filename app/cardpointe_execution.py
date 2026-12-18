@@ -117,13 +117,14 @@ def execute(db, gateway, attempt_id, *, token, environment, expiry=None, receipt
         status, verified_ref = classify_inquiry(evidence,{**row,"retrieval_ref":ref},details)
         if status == "review":
             log.warning("CardPointe attempt=%s authorization %s verification %s", attempt_id, response_summary(response), details[0])
-        return attempts.record(db,attempt_id,status=status,retrieval_ref=verified_ref or ref)
+        card = attempts.card_display.cardpointe(evidence, response, token=token, expiry=expiry)
+        return attempts.record(db,attempt_id,status=status,retrieval_ref=verified_ref or ref,card=card)
     except GatewayUncertain as exc:
         log.warning("CardPointe attempt=%s %s %s", attempt_id, stage,
                     getattr(exc, "diagnostic", "Gateway result unavailable."))
         return attempts.record(db,attempt_id,status="uncertain",retrieval_ref=ref)
 
-def inquiry_evidence(gateway, row, *, environment, diagnostics=None, inspect_void=False):
+def inquiry_evidence(gateway, row, *, environment, diagnostics=None, inspect_void=False, cards=None):
     """Read-only inquiry; never authorize, capture, or update a local attempt.
     A missing or ambiguous response is not proof of a decline.
     """
@@ -143,7 +144,10 @@ def inquiry_evidence(gateway, row, *, environment, diagnostics=None, inspect_voi
                         diagnostics.append(f"Gateway returned {len(response)} matching transactions. Expected one.")
                     return "review", None
                 response = response[0]
-        return classify_inquiry(response, row, diagnostics, inspect_void=inspect_void)
+        result = classify_inquiry(response, row, diagnostics, inspect_void=inspect_void)
+        if cards is not None and result[0] == "approved":
+            cards.append(attempts.card_display.cardpointe(response))
+        return result
     except GatewayUncertain as exc:
         if diagnostics is not None:
             diagnostics.append(getattr(exc, "diagnostic", "Gateway result unavailable."))
@@ -188,7 +192,8 @@ def reconcile(db, gateway, attempt_id, *, environment):
     row = attempts.get(db,attempt_id)
     if row["status"] not in ("uncertain","review"):
         raise ValueError("Only uncertain or review attempts may be reconciled.")
-    status,ref = inquiry_evidence(gateway,row,environment=environment)
+    cards = []
+    status,ref = inquiry_evidence(gateway,row,environment=environment,cards=cards)
     if status not in ("approved","declined") or not ref:
         return row
     with attempts.transaction(db):
@@ -197,6 +202,8 @@ def reconcile(db, gateway, attempt_id, *, environment):
             raise ValueError("Attempt changed during inquiry.")
         db.execute("""UPDATE gateway_payment_attempts SET status=?,retrieval_ref=?,updated_at=?
                       WHERE id=?""",(status,ref,attempts.now(),attempt_id))
+        if status == "approved" and cards:
+            attempts.card_display.save(db, attempt_id, cards[0])
         return attempts.get(db,attempt_id)
 
 def execute_terminal(db, gateway, terminal, hsn, attempt_id, *, environment="uat"):
@@ -218,8 +225,10 @@ def execute_terminal(db, gateway, terminal, hsn, attempt_id, *, environment="uat
             ref=reference(response)
             if not ref or response.get("merchid")!=row["merchant"]:
                 return attempts.record(db,attempt_id,status="review")
-            status,verified_ref=classify_inquiry(gateway.inquire(ref),{**row,"retrieval_ref":ref})
-            return attempts.record(db,attempt_id,status=status,retrieval_ref=verified_ref or ref)
+            evidence = gateway.inquire(ref)
+            status,verified_ref=classify_inquiry(evidence,{**row,"retrieval_ref":ref})
+            card = attempts.card_display.cardpointe(evidence, response)
+            return attempts.record(db,attempt_id,status=status,retrieval_ref=verified_ref or ref,card=card)
         except GatewayUncertain:
             return attempts.record(db,attempt_id,status="uncertain",retrieval_ref=ref)
     finally:
