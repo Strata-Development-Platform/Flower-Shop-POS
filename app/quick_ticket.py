@@ -1,4 +1,4 @@
-"""Paper-style ticket intake; pricing and ledger writes remain in shared checkout."""
+"""Transcribe paper amounts and use shared checkout for ledger writes."""
 from contextlib import closing
 from datetime import date, datetime, time, timezone
 import json
@@ -57,6 +57,39 @@ def profile(raw):
     return result, cid
 
 
+def paper_amount(value, label):
+    # A transcription must never silently round a handwritten amount.
+    if not re.fullmatch(r"(?:[0-9]{1,10}(?:\.[0-9]{0,2})?|\.[0-9]{1,2})", str(value).strip()):
+        raise ValueError(f"Enter {label} in dollars and cents, using 0 if none.")
+    return order_pricing.amount(value, label)
+
+
+def paper_price(raw, body, paid):
+    p = order_pricing
+    subtotal = paper_amount(raw.get("subtotal"), "subtotal")
+    tax = paper_amount(raw.get("tax"), "tax")
+    fee = paper_amount(raw.get("credit_fee"), "card fee")
+    total = paper_amount(raw.get("total"), "total charged")
+    delivery = paper_amount(body["delivery_charge"], "delivery charge")
+    if body.get("charge_to_house_account") and not total:
+        raise ValueError("A house-account charge requires a positive total.")
+    # Unit prices, if supplied, are for item history only. They never set or
+    # adjust any of the four paper totals. No tax rate or fee rate is inferred.
+    lines = []
+    for n, item in enumerate(body["items"], 1):
+        qty = p.amount(item["qty"], "Quantity")
+        price = paper_amount(item["price"], "unit price")
+        discount = paper_amount(item["discount"], "item discount")
+        extended = p.cents(qty * price)
+        if discount > extended:
+            raise ValueError("Item discount exceeds its price.")
+        lines.append(p.LinePrice(n, qty, price, extended, discount, p.ZERO))
+    return p.OrderPrice(lines=lines, subtotal=subtotal, discount=sum((x.discount for x in lines), p.ZERO),
+        delivery=delivery, delivery_tax=p.ZERO, wire_fee=p.ZERO, tips=p.ZERO,
+        credit_fee=fee, credit_fee_rate=p.ZERO, tax_rate=p.ZERO, tax=tax,
+        before_credit_fee=total, total=total, payment_total=total if paid else None)
+
+
 def prepare(pos, db, raw, *, strict=False):
     user = staff.CURRENT.get()
     zone = ZoneInfo(staff.location_time_zone(db, user.location))
@@ -95,6 +128,16 @@ def prepare(pos, db, raw, *, strict=False):
         'delivery_date': fulfillment_day,
         'delivery_fee_override': raw.get('fulfillment') == 'delivery',
         'delivery_route_quote': None}
+    adapted['delivery_charge'] = raw.get('delivery_charge', '0')
+    # Some paper slips have descriptions but no itemized pricing.
+    unpriced = set()
+    if isinstance(raw.get('items'), list):
+        adapted['items'] = []
+        for n, item in enumerate(raw['items'], 1):
+            if isinstance(item, dict) and item.get('price') in ('', None):
+                unpriced.add(n)
+                item = {**item, 'price': '0'}
+            adapted['items'].append(item)
     body = retail_register.order_body(adapted, settings, now)
     body['pickup_time'] = raw.get('pickup_time') if raw.get('fulfillment') == 'pickup' else None
     # Pickup recipient contact is optional and saved on the ordinary ticket.
@@ -115,14 +158,11 @@ def prepare(pos, db, raw, *, strict=False):
             raise ValueError('Add at least one description item.')
     if method == payment_types.HOUSE:
         body['charge_to_house_account'] = True
-    base = pos.checkout_price(body, settings, db)
-    if method != payment_types.HOUSE:
-        # Quote the whole selected card tender, even on an unpaid paper ticket.
-        # The private checkout context suppresses the collection in that case.
-        body['payment'] = {'method': method, 'amount': str(order_pricing.amount(raw.get('payment_base', base.total), 'Payment before fee'))}
-    priced = pos.checkout_price(body, settings, db)
+    payment_types.check_number(body.get('check_number'), method)
+    priced = paper_price(raw, body, payment_state == 'paid')
     payment_day = None
     if payment_state == 'paid':
+        body['payment'] = {'method': method, 'amount': str(priced.total)}
         payment_day = day(raw.get('payment_date') or order_day, 'payment date', today)
         if payment_day < order_day:
             raise ValueError('Payment date cannot precede the order date.')
@@ -131,7 +171,7 @@ def prepare(pos, db, raw, *, strict=False):
         if method == 'cash':
             body['cash_received'] = raw.get('cash_received')
     paper_number = text(raw.get('paper_number'), 'paper ticket number', 80) or None
-    entry = {'order_day': order_day, 'payment_day': payment_day, 'paper_number': paper_number,
+    entry = {'price': priced, 'unpriced': unpriced, 'order_day': order_day, 'payment_day': payment_day, 'paper_number': paper_number,
         'order_at': datetime.combine(date.fromisoformat(order_day), time(12), zone).astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'),
         'payment_at': datetime.combine(date.fromisoformat(payment_day), time(12), zone).astimezone(timezone.utc).isoformat() if payment_day else None,
         'paid': payment_state == 'paid', 'payment_state': payment_state, 'contacts': contacts,
@@ -148,6 +188,9 @@ def prepare(pos, db, raw, *, strict=False):
     # Include the paper evidence in the normal checkout fingerprint. HTTP retry
     # replays the original result before any new matching or duplicate checks.
     body['_quick_ticket'] = {key: raw.get(key) for key in ('order_date', 'payment_date', 'payment_state', 'payment_confirmed', 'paper_number', 'sender', 'recipient')}
+    body['_quick_ticket']['amounts'] = {key: str(getattr(priced, key))
+        for key in ('subtotal', 'delivery', 'tax', 'credit_fee', 'total')}
+    body['_quick_ticket']['unpriced'] = sorted(unpriced)
     for key in ('expected_total', 'expected_payment_total', 'request_key'):
         if key in raw:
             body[key] = raw[key]
@@ -186,6 +229,7 @@ def finish(pos, db, body, result, entry):
          entry['order_day'], entry['payment_day'], entry['payment_state'], pos.now_iso()))
     evidence = {key: entry[key] for key in ('paper_number', 'order_day', 'payment_day', 'payment_state')}
     evidence['recipient_id'] = rid
+    evidence['amounts'] = body['_quick_ticket']['amounts']
     pos.audit(db, 'orders', result['entity_id'], 'quick_ticket_entry', None, json.dumps(evidence))
     db.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES(?,?,'Note',?,?,'clone')",
         (result['entity_id'], pos.now_iso(), 'Paper ticket entry' + (': ' + entry['paper_number'] if entry['paper_number'] else ''), staff.actor()))
@@ -208,8 +252,8 @@ def quote(pos, raw):
                 matches[role] = customer_accounts.possible_matches(accounts, fields)
         return {'subtotal': str(priced.subtotal), 'discount': str(priced.discount), 'tax': str(priced.tax),
             'delivery': str(priced.delivery), 'credit_fee': str(priced.credit_fee), 'total': str(priced.total),
-            'payment_total': str(priced.payment_total or 0) if entry['paid'] else '0', 'payment_base': str(priced.before_credit_fee),
-            'line_totals': {line.line_no: str(line.net) for line in priced.lines}, 'matches': matches, 'updates': updates,
+            'payment_total': str(priced.payment_total or 0) if entry['paid'] else '0',
+            'matches': matches, 'updates': updates,
             'delivery_pending': False}
 
 
@@ -233,8 +277,8 @@ def install(pos):
         try:
             if not isinstance(raw.get('request_key'), str) or not re.fullmatch(r'[A-Za-z0-9_-]{16,80}', raw['request_key']):
                 raise ValueError('Use a valid ticket save reference.')
-            if not all(key in raw for key in ('expected_total', 'expected_payment_total', 'payment_base')):
-                raise ValueError('Refresh the ticket totals before saving.')
+            if not all(key in raw for key in ('expected_total', 'expected_payment_total')):
+                raise ValueError('Review the paper amounts before saving.')
             with closing(pos.get_db()) as db:
                 body, entry, _, _ = prepare(pos, db, raw, strict=True)
             return await pos.create_order_body(request, body, paper_entry=entry)

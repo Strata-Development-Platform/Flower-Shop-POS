@@ -2692,6 +2692,7 @@ async function renderNewOrder() {
         <p id="wire-auto-send-help" class="notice" hidden>After full payment, or confirmation of a House Account charge and send, this order queues for FSN automatically. Complete all highlighted routing fields first. This does not charge a card.</p>
         <label>Payment type <select id="p-method" data-card-mode="${esc(types.order_card_mode || "")}" required><option value="" selected disabled>Select payment type</option>${paymentOptions({...types,cod_order:true}, true, types.order_card_mode)}${permissions("write_off")?'<option value="write_off">Write Off</option>':""}</select></label>
         ${checkNumberField("p-check-number")}
+        <label id="p-waive-fee-field" hidden><span><input id="p-waive-fee" type="checkbox" autocomplete="off"> Waive card fee for this sale</span></label>
         <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
         ${cashTenderFields("p-cash")}
@@ -2895,7 +2896,10 @@ async function renderNewOrder() {
     $("#f-phone-" + type).focus();
     event.target.value = "";
   };
+  $("#p-waive-fee").addEventListener("change", taxPreview);
   $("#p-method").addEventListener("change", () => {
+    $("#p-waive-fee-field").hidden = true;
+    $("#p-waive-fee").checked = false;
     const charge = chargingHouseAccount();
     const cod=$("#p-method").value==="cod";
     const writeOff=$("#p-method").value==="write_off";
@@ -3766,6 +3770,7 @@ function orderPriceInputs() {
     wire_out_fee: $("#f-fulfillment").value === "Wire Out" ? $("#f-wireoutfee").value : "0",
     tips: $("#f-tip").value,
     payment_method: method,
+    ...(method === "credit_card" && $("#p-waive-fee")?.checked ? {waive_credit_card_fee:true} : {}),
     ...(method === "write_off" ? {write_off_category: $("#write-off-category").value,write_off_reason: $("#write-off-reason").value.trim()} : {}),
     check_number: method === "check" ? $("#p-check-number").value.trim() : null,
     payment: !charge && !["cod","write_off"].includes(method) && amount ? {method, amount} : null,
@@ -3789,6 +3794,7 @@ function requiredContactIssue() {
   return "";
 }
 function setOrderSaveDisabled(disabled) {
+  $("#p-waive-fee").disabled = savingOrder;
   syncWireOutReadiness();
   wireOutIntake?.refresh();
   const missingFields = highlightCheckoutRequirements();
@@ -3877,6 +3883,8 @@ function taxPreview() {
         id.disabled = !q.tax_exempt;
         id.required = Boolean(q.tax_exempt);
       }
+      $("#p-waive-fee-field").hidden = inputs.payment_method !== "credit_card" || !q.can_waive_card_fee;
+      if (!q.can_waive_card_fee) $("#p-waive-fee").checked = false;
       orderQuote = q;
       $("#p-cash")?.refreshCash?.();
       showCounterTotal(money(q.grand_total));
@@ -3890,6 +3898,7 @@ function taxPreview() {
       if (q.store_credit_cents) parts.push(`Overpayment ${money(q.store_credit_cents / 100)} — confirmation required to keep as store credit`);
       if (q.tax_exempt) parts.push("Tax-exempt order");
       if (q.delivery_tax) parts.push(`Delivery tax ${money(q.delivery_tax)} included`);
+      if (inputs.waive_credit_card_fee && q.can_waive_card_fee) parts.push("Card fee waived");
       if (q.credit_card_fee) parts.push(`Credit-card fee (${q.credit_card_fee_rate}%) ${money(q.credit_card_fee)}`);
       if (inputs.charge_to_house_account) {
         if (!houseChargeNeedsBuyer()) parts.push(`House account charge ${money(q.house_account_charge)}`);

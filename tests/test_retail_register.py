@@ -187,6 +187,17 @@ class RetailRegisterTest(RegisterFixture, unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) FROM payments WHERE entity_id=?',
                                         (saved['entity_id'],)).fetchone()[0], 1)
 
+    def test_card_fee_waiver_requotes_and_resets(self):
+        self.setup_register()
+        self.post(self.owner, '/api/settings', {'credit_card_fee_enabled':'1','credit_card_fee_rate':'3'})
+        cart = self.cart(waive_credit_card_fee=True)
+        body = self.payload(cart, 'credit_card')
+        self.assertEqual(body['expected_total'], '21.40')
+        self.post(self.owner, '/api/register/checkout', {**body, 'waive_credit_card_fee':False}, 409)
+        saved = self.post(self.owner, '/api/register/checkout', body)
+        self.assertEqual(saved['grand_total'], 21.4)
+        self.assertGreater(Decimal(self.payload(method='credit_card')['expected_total']), Decimal('21.40'))
+
     def test_card_fee_and_tax_match_saved_payment_and_check_reference(self):
         self.setup_register()
         self.post(self.owner,'/api/settings',{'credit_card_fee_enabled':'1','credit_card_fee_rate':'3'})

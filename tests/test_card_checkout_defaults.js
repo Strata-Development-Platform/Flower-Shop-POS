@@ -66,3 +66,32 @@ test("Check gateway distinguishes a recorded reversal from fresh confirmation",a
   assert.match(status.textContent,/Voided — Verified/);
   assert.doesNotMatch(status.textContent,/unconfirmed/);
 });
+
+test("integrated full-balance quotes keep the per-sale waiver in both requests", async () => {
+  const inputs = {...blank, waive_credit_card_fee:true};
+  const calls = [];
+  const quoteResult = await quote(inputs, "production", async (_, body) => {
+    calls.push(body);
+    return {before_credit_fee:107,grand_total:107,payment_total:body.payment ? 107 : null};
+  });
+  assert.deepEqual(calls.map(body=>body.waive_credit_card_fee), [true,true]);
+  assert.equal(quoteResult.defaultCardPayment.amount,"107.00");
+});
+
+test("Take Order sends a waiver only for a checked card tender", () => {
+  const method = {value:"credit_card"}, waiver = {checked:false};
+  const fields = {"#p-method":method, "#p-waive-fee":waiver};
+  const inputs = extract("function orderPriceInputs(", "function requiredContactIssue(", {
+    $:id=>fields[id] || {value:""}, formItems:[], cust:null,
+    deliveryFeeOverride:false, chargingHouseAccount:()=>false
+  });
+  assert.equal(inputs().waive_credit_card_fee, undefined);
+  waiver.checked = true;
+  for (const tender of ["credit_card", "credit_card_offline"]) {
+    method.value = tender;
+    assert.equal(inputs().payment_method, "credit_card");
+    assert.equal(inputs().waive_credit_card_fee, true);
+  }
+  method.value = "cash";
+  assert.equal(inputs().waive_credit_card_fee, undefined);
+});
