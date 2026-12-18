@@ -633,7 +633,7 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
 }
 @container today-list (38rem < width < 65rem) {
   .today-order-list .grid tr {
-    grid-template-columns:repeat(2,minmax(0,1fr)) 12rem;
+    grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) 12rem;
     grid-template-areas:"ticket method status" "recipient time status" "destination instructions instructions";
     gap:.3rem 1rem; padding-block:.8rem;
   }
