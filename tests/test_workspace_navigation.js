@@ -3010,3 +3010,57 @@ test("Today keeps active orders first and labels completed orders within each fi
   rows[3].detail_status = "Completed";
   await check("pickups", [2], [4], "2");
 });
+
+test("Today keeps order actions in view and reserves a compact right column for summaries", t => {
+  const {execFileSync, spawnSync} = require("node:child_process");
+  const {mkdtempSync, rmSync, writeFileSync} = require("node:fs");
+  const {tmpdir} = require("node:os");
+  const {pathToFileURL} = require("node:url");
+  const chrome = [process.env.POS_TEST_CHROMIUM, "google-chrome", "chromium", "chromium-browser"]
+    .find(bin => bin && spawnSync(bin, ["--version"]).status === 0);
+  if (process.env.GITHUB_ACTIONS && process.env.RUNNER_OS === "Linux") assert.ok(chrome, "Chrome missing from runner");
+  if (!chrome) return t.skip("Chrome or Chromium required for layout checks");
+  const dir = mkdtempSync(path.join(tmpdir(), "today-layout-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, "today.html");
+  const asset = name => pathToFileURL(path.join(__dirname, "../app/static", name)).href;
+  writeFileSync(file, `<!doctype html><meta charset="utf-8">
+    <link rel="stylesheet" href="${asset("app.css")}">
+    <body data-page="today">
+    <div class="pos-shell"><aside class="sidebar"></aside><div class="workspace"><main id="view"></main></div></div>
+    <script src="${asset("workspaces.js")}"></script>
+    <script>
+      const $ = selector => document.querySelector(selector), activeStaff = {}, esc = String, mayOpen = () => true;
+      const createOrderSelection = () => new Set();
+      const orderStatusOptions = () => '<option>Ready for Delivery</option><option>Taken/Delivered</option>';
+      const jget = async () => ({rows: [{
+        entity_id: 1, increment_id: "SAMPLE-123456789-FSN-Web", order_type: "Delivery", status_revision: 1,
+        can_mark_delivered: true, recipient_name: "Example recipient", delivery_date: "2026-12-18",
+        display_address: "Example Avenue, Suite 111", delivery_instructions: "LongInstruction".repeat(8)
+      }]});
+      renderToday().then(() => {
+        const list = $(".today-order-list"), scroll = $(".table-scroll"), side = $(".side-stack");
+        const check = (ok, label) => { if (!ok) throw new Error(label); };
+        const rect = element => element.getBoundingClientRect();
+        const row = $(".today-layout"), gap = parseFloat(getComputedStyle(row).columnGap);
+        const formerWidth = (row.clientWidth - gap) / 3.15;
+        check(rect(side).left > rect(list).right && Math.abs(side.clientWidth - formerWidth * 0.7) < 1, "sidebar");
+        for (const scale of [100, 115, 130, 150]) {
+          document.documentElement.dataset.textSize = scale;
+          for (const width of [1056, 1480, 945, 832, 831, 645, 420, 320]) {
+            $("#today-content").style.width = width + "px";
+            check(scroll.scrollWidth <= scroll.clientWidth + 1, "overflow " + width + "/" + scale);
+            for (const el of list.querySelectorAll("button, select")) {
+              check(rect(el).width && rect(el).left >= rect(list).left - 1 &&
+                rect(el).right <= rect(list).right + 1, "control " + width + "/" + scale);
+            }
+          }
+        }
+        document.body.textContent = "passed";
+      }).catch(error => document.body.textContent = "failed " + error.message);
+    </script>`);
+  const html = execFileSync(chrome, ["--headless", "--disable-gpu", "--disable-background-networking",
+    "--user-data-dir=" + dir, "--window-size=1363,936", "--dump-dom", pathToFileURL(file).href],
+    {encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"]});
+  assert.match(html, />passed<\/body>/, html.match(/failed [^<]+/)?.[0] || "Today layout did not render");
+});
