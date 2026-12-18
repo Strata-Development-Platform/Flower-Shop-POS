@@ -3039,26 +3039,44 @@ test("Today keeps order actions in view and reserves a compact right column for 
       const $ = selector => document.querySelector(selector), activeStaff = {}, esc = String, mayOpen = () => true;
       const createOrderSelection = () => new Set();
       const orderStatusOptions = () => '<option>Ready for Delivery</option><option>Taken/Delivered</option>';
-      const jget = async () => ({rows: [{
-        entity_id: 1, increment_id: "SAMPLE-123456789-FSN-Web", order_type: "Delivery", status_revision: 1,
-        can_mark_delivered: true, recipient_name: "Example recipient", delivery_date: "2026-12-18",
-        display_address: "Example Avenue, Suite 111", delivery_instructions: "LongInstruction".repeat(8)
-      }, {entity_id: 2, increment_id: "SAMPLE-2", detail_status: "Taken/Delivered"},
-         {entity_id: 3, increment_id: "SAMPLE-3", detail_status: "Cancelled"}]});
+      const jget = async () => ({rows: [
+        {entity_id: 3, increment_id: "SAMPLE-3", detail_status: "Cancelled"},
+        {entity_id: 2, increment_id: "SAMPLE-2", detail_status: "Taken/Delivered", scheduled_delivery: "2026-12-18 08:00"},
+        {
+          entity_id: 1, increment_id: "SAMPLE-123456789-FSN-Web", order_type: "Delivery", status_revision: 1,
+          can_mark_delivered: true, recipient_name: "Example recipient", delivery_date: "2026-12-18",
+          display_address: "Example Avenue, Suite 111", delivery_instructions: "LongInstruction".repeat(8)
+        }
+      ]});
       renderToday().then(() => {
         const list = $(".today-order-list"), scroll = $(".table-scroll"), side = $(".side-stack");
         const check = (ok, label) => { if (!ok) throw new Error(label); };
         const rect = element => element.getBoundingClientRect();
         const [open, done, cancelled] = document.querySelectorAll(".today-order-list tbody tr");
+        check(open.querySelector('[data-today-order="1"]') && done.querySelector('[data-today-order="2"]') &&
+          cancelled.querySelector('[data-today-order="3"]'), "active, completed, cancelled sequence");
         const color = el => getComputedStyle(el).backgroundColor;
         check(color(open) !== color(done) && color(done) === color(cancelled), "closed row shading");
-        const row = $(".today-layout"), gap = parseFloat(getComputedStyle(row).columnGap);
-        const formerWidth = (row.clientWidth - gap) / 3.15;
-        check(rect(side).left > rect(list).right && Math.abs(side.clientWidth - formerWidth * 0.7) < 1, "sidebar");
+        const oneLine = el => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return rect(range).height < 1.6 * parseFloat(getComputedStyle(el).lineHeight);
+        };
+        check(rect(side).left > rect(list).right && side.clientWidth <= 205 && list.clientWidth >= 800, "sidebar");
+        document.title = "Today widths " + side.clientWidth + " sidebar / " + list.clientWidth + " list";
+        check(oneLine(open.querySelector("[data-today-order]")), "ticket number wrapped");
+        for (const badge of side.querySelectorAll("strong")) badge.textContent = "123";
         for (const scale of [100, 115, 130, 150]) {
           document.documentElement.dataset.textSize = scale;
           for (const width of [1056, 1480, 945, 832, 831, 645, 420, 320]) {
             $("#today-content").style.width = width + "px";
+            if (width >= 832 * scale / 100) {
+              check(rect(side).left > rect(list).right, "summaries moved");
+              for (const el of side.querySelectorAll("h2, button")) {
+                check(oneLine(el) && el.scrollWidth <= el.clientWidth + 1 &&
+                  rect(el).right <= rect(side).right, "summary label " + el.textContent);
+              }
+            }
             check(scroll.scrollWidth <= scroll.clientWidth + 1, "overflow " + width + "/" + scale);
             for (const el of list.querySelectorAll("button, select")) {
               check(rect(el).width && rect(el).left >= rect(list).left - 1 &&
@@ -3072,5 +3090,6 @@ test("Today keeps order actions in view and reserves a compact right column for 
   const html = execFileSync(chrome, ["--headless", "--disable-gpu", "--disable-background-networking",
     "--user-data-dir=" + dir, "--window-size=1363,936", "--dump-dom", pathToFileURL(file).href],
     {encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"]});
+  t.diagnostic(html.match(/<title>(Today widths [^<]+)/)?.[1] || "No width measurements");
   assert.match(html, />passed<\/body>/, html.match(/failed [^<]+/)?.[0] || "Today layout did not render");
 });
