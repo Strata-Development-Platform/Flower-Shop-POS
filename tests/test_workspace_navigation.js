@@ -2613,6 +2613,23 @@ test("Today is the default even when wire service is available, with permission 
   assert.deepEqual(opened,["today","orders","web-orders"]);
 });
 
+test("event staff can open Flowers/Supplies from the proposal list without admin access", async () => {
+  const {context} = loadApp(), nodes = new Map();
+  let opened = 0;
+  context.activeStaff = {admin:false, permissions:["events"]};
+  context.window = {ProposalComponents:{manage(){opened++;}}};
+  context.document.querySelector = key => {
+    if (!nodes.has(key)) nodes.set(key,{});
+    return nodes.get(key);
+  };
+  context.actionButton = context.pageHeading = () => "";
+  context.drawProposals = async () => {};
+  await context.renderProposals();
+  assert.match(nodes.get("#view").innerHTML,/id="p-manage-components">Flowers\/Supplies/);
+  nodes.get("#p-manage-components").onclick();
+  assert.equal(opened, 1);
+});
+
 test("editing an event item opens a populated dialog and saves to the existing item", async () => {
   const {context} = loadApp(), edit = {dataset:{iid:"9"},closest:()=>null,classList:{contains:()=>false},isConnected:true,getBoundingClientRect:()=>({top:100})};
   const controls = {}, fields = {namedItem:key=>fields[key],item:{},description:{},qty:{},price:{}};
