@@ -7,9 +7,9 @@ import logging
 from zoneinfo import ZoneInfo
 
 if __package__:
-    from . import local_time, payment_types, print_documents, shop_branding, statement_email
+    from . import card_display, local_time, payment_types, print_documents, shop_branding, statement_email
 else:
-    import local_time, payment_types, print_documents, shop_branding, statement_email
+    import card_display, local_time, payment_types, print_documents, shop_branding, statement_email
 
 
 LOG = logging.getLogger(__name__)
@@ -90,8 +90,12 @@ def queue(pos, db, *, event, location, method, cents, reference, customer_id=Non
         relay, _ = statement_email.configuration(pos, settings)
         contact = {"account_key": key, "email": email}
         message, _ = statement_email.customer_message(settings, relay, contact, "payment receipt")
+        method_label = payment_types.label(db, method)
+        card = card_display.event_label(db, event)
+        if card:
+            method_label += " · " + card
         source = document(settings, reference, local_time.timestamp_label(now, settings["time_zone"]),
-                          payment_types.label(db, method), cents, allocations, credit, fee, fee_tax)
+                          method_label, cents, allocations, credit, fee, fee_tax)
         print_documents.set_email_document(message, print_documents.printable_html(db, source),
                                            f"payment-receipt-{event.replace(':', '-')}.pdf")
         statement_email.enqueue_request(pos, db, key, pos.staff.CURRENT.get().id, sha256(key.encode()).hexdigest(),

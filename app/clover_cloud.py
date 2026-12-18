@@ -10,9 +10,9 @@ from contextlib import closing
 from pathlib import Path
 
 if __package__:
-    from . import inventory_reservations, clover_usb
+    from . import card_display, inventory_reservations, clover_usb
 else:
-    import inventory_reservations, clover_usb
+    import card_display, inventory_reservations, clover_usb
 
 
 class StockUnavailable(ValueError):
@@ -72,6 +72,7 @@ def installed(db):
 
 
 def schema(db):
+    db.execute(card_display.CLOVER_SCHEMA)
     db.execute("""CREATE TABLE IF NOT EXISTS clover_sales (
         checkout_key TEXT PRIMARY KEY, external_id TEXT NOT NULL UNIQUE, actor INTEGER NOT NULL,
         location INTEGER NOT NULL, register INTEGER NOT NULL, environment TEXT NOT NULL,
@@ -145,13 +146,15 @@ def exchange(config, sale, new):
         conn.request("POST" if new else "GET", path, body, headers)
         response = conn.getresponse()
         if new and response.status in (400,401,415,501):
-            return "rejected", None
+            return "rejected", None, None
         if new and response.status == 209:
-            return "declined", None
+            return "declined", None, None
         if response.status != 200:
-            return "pending", None
+            return "pending", None, None
         data = json.loads(response.read(512 * 1024))
-    return outcome(data, sale)
+    state, reference = outcome(data, sale)
+    card = data["payment"].get("cardTransaction") if state == "approved" else None
+    return state, reference, card.get("last4") if isinstance(card, dict) else None
 
 
 def outcome(data, sale):
@@ -189,10 +192,12 @@ def transact(get_rw, user, config, quote, raw, device_hash=None):
                 return "rejected"
             return sale["state"]
     if sale["state"] == "pending":
-        state, reference = exchange(config, sale, new)
+        state, reference, last = exchange(config, sale, new)
         with closing(get_rw()) as db, db:
             update = db.execute("UPDATE clover_sales SET state=?, provider_id=? WHERE checkout_key=? AND state='pending'",
                        (state, reference, sale["checkout_key"]))
+            if update.rowcount and state == "approved":
+                card_display.save_clover(db, sale, last)
             if update.rowcount and state in ("declined","rejected"):
                 key = sale["checkout_key"]
                 hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?",("card:"+key,)).fetchone()
@@ -210,10 +215,12 @@ def validate(db, quote, user):
 
 
 def link(db, key, entity):
-    row = db.execute("""SELECT p.id FROM payments p JOIN clover_sales c
+    row = db.execute("""SELECT p.id,c.external_id FROM payments p JOIN clover_sales c
         ON c.checkout_key=? AND c.location=p.collection_location_id AND c.register=p.register_id
         WHERE p.entity_id=? AND p.method='credit_card' AND round(p.amount*100)=c.cents
         AND c.state='approved'""",(key,entity)).fetchall()
     if len(row) != 1:
         raise ValueError("Clover approval does not match the recorded payment.")
+    db.execute("UPDATE clover_card_display SET payment_id=? WHERE external_id=? AND payment_id IS NULL",
+               (row[0][0], row[0][1]))
     db.execute("UPDATE clover_sales SET state='posted',payment_id=?,draft='{}' WHERE checkout_key=?", (row[0][0],key))

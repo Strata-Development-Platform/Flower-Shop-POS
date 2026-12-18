@@ -7,6 +7,7 @@ app/backup_api.py
 app/backup_restore.py
 app/backup_schema.py
 app/build_revision.py
+app/card_display.py
 app/cardpointe.py
 app/cardpointe_activation.py
 app/cardpointe_execution.py

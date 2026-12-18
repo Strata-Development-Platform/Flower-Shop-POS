@@ -215,6 +215,8 @@ def reconcile(db,gateway,*,attempt_id,actor):
             raise ValueError('Payment outcome conflicts with existing evidence.')
         db.execute('UPDATE gateway_payment_attempts SET status=?,updated_at=? WHERE id=?',
                    ('approved' if outcome=='approved' else 'declined',attempts.now(),attempt_id))
+        if outcome == 'approved' and row['status'] != 'approved':
+            attempts.card_display.save(db, attempt_id, attempts.card_display.stripe(evidence))
         db.execute("UPDATE stripe_test_reader_actions SET status='verified',updated_at=? WHERE attempt_id=?",
                    (attempts.now(),attempt_id))
         return get(db,attempt_id)

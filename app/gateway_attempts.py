@@ -8,6 +8,11 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
+if __package__:
+    from . import card_display
+else:
+    import card_display
+
 SCHEMA = """CREATE TABLE IF NOT EXISTS gateway_payment_attempts (
     id TEXT PRIMARY KEY, checkout_key TEXT NOT NULL,
     provider TEXT NOT NULL, merchant TEXT NOT NULL, environment TEXT NOT NULL
@@ -35,6 +40,8 @@ class StaffPaymentUnresolved(ValueError):
 
 def initialize(db):
     db.execute(SCHEMA)
+    db.execute(card_display.SCHEMA)
+    db.execute(card_display.CLOVER_SCHEMA)
     db.execute(ACTIVE_INDEX)
     db.execute(STAFF_PENDING_INDEX)
 
@@ -93,7 +100,7 @@ def claim(db, attempt_id):
         return db.execute("""UPDATE gateway_payment_attempts SET status='sending',updated_at=?
             WHERE id=? AND status='pending'""", (now(),attempt_id)).rowcount == 1
 
-def record(db, attempt_id, *, status, retrieval_ref=None):
+def record(db, attempt_id, *, status, retrieval_ref=None, card=None):
     """Trusted provider adapter supplies normalized, verified evidence only.
     No raw responses, tokens, card numbers or credentials are accepted.
     Reconciliation must not run concurrently with a live sender.
@@ -113,6 +120,8 @@ def record(db, attempt_id, *, status, retrieval_ref=None):
             raise ValueError("Conflicting retrieval reference.")
         db.execute("""UPDATE gateway_payment_attempts SET status=?, retrieval_ref=COALESCE(?,retrieval_ref),
                    updated_at=? WHERE id=?""",(status,retrieval_ref,now(),attempt_id))
+        if status == "approved":
+            card_display.save(db, attempt_id, card)
         return get(db,attempt_id)
 
 def post_in_transaction(db, attempt_id, *, ledger_writer):

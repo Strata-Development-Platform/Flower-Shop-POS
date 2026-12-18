@@ -1097,6 +1097,12 @@ def order_detail(eid):
             import payment_details
         out["payments"] = [payment_details.decorate_payment(con, {**row, "method_label": payment_types.label(con, row["method"])}) for row in con.execute(
             "SELECT id,method,amount,raw,note,paid_at,check_number,cash_received_cents,cash_tender_cents,cash_change_cents FROM payments WHERE entity_id=? ORDER BY id", (eid,))]
+        cards = gateway_attempts.card_display.payment_labels(con, eid)
+        if cards:
+            out["card_labels"] = list(dict.fromkeys(cards.values()))
+            for payment in out["payments"]:
+                if payment["id"] in cards:
+                    payment["method_label"] += " · " + cards[payment["id"]]
         out["checkout_refundable"] = []
         out["removed"] = removed
         out["removal_pending"] = order_removal.pending(con,eid)
@@ -1142,11 +1148,13 @@ async def order_audit(eid: int, request: Request):
         a = [dict(r) for r in con.execute(
             "SELECT at,actor,tbl,row_id,field,old,new FROM audit_log WHERE tbl='orders' AND row_id=? ORDER BY id DESC",
             (str(eid),))]
+        user = staff.CURRENT.get()
+        a[:0] = gateway_attempts.card_display.audit_rows(con, eid, admin=bool(user and user.admin))
         v = [dict(r) for r in con.execute(
             "SELECT at,actor,kind FROM order_versions WHERE entity_id=? ORDER BY id DESC", (eid,))]
     finally:
         con.close()
-    return {"audit": a, "versions": v}
+    return JSONResponse({"audit": a, "versions": v}, headers={"Cache-Control": "private, no-store"})
 
 
 @app.get("/api/billing")
@@ -1825,7 +1833,7 @@ async def print_view(eid: int, view: str, request: Request):
     if view == "ticket":
         if not can_view_sale:
             for key in ("subtotal", "tax", "grand_total", "delivery_charge", "total_paid", "pos_discount",
-                        "wire_out_fee", "cc_fee", "tips", "payment_method", "payment_method_print",
+                        "wire_out_fee", "cc_fee", "tips", "payment_method", "payment_method_print", "card_labels",
                         "billing_addr_raw", "billing_name", "billing_company", "customer_name", "customer_email",
                         "sender_lines", "sender_text", "sender_email", "tax_exempt_id"):
                 data.pop(key, None)
@@ -3353,6 +3361,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                               require_contacts=not retail_pickup, require_full_payment=retail_checkout, paper_entry=paper_entry,
                               email_receipt=gateway_environment == "production" and not (
                                   gateway_preflight or clover_preview or is_marked_test),
+                              clover_key=request_key if clover_sale else None,
                               gateway_context=gateway_context, allow_order_exemption=not storefront_policy and web_reviewer is None)
         if gateway_preflight:
             con.rollback()
@@ -3392,11 +3401,6 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                     quick_ticket.finish(sys.modules[__name__], con, body, result, paper_entry)
                 except ValueError as exc:
                     return JSONResponse({'error': str(exc)}, 409)
-            if clover_sale:
-                try:
-                    clover_cloud.link(con,request_key,result["entity_id"])
-                except ValueError as exc:
-                    return JSONResponse({"error":str(exc)},409)
             if retail_taken:
                 previous = con.execute('SELECT detail_status FROM orders WHERE entity_id=?', (result['entity_id'],)).fetchone()[0]
                 con.execute("UPDATE orders SET detail_status='Taken/Delivered' WHERE entity_id=?", (result['entity_id'],))
@@ -3432,7 +3436,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
 
 def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, require_payment_type=True, require_contacts=True,
                  require_full_payment=False, paper_entry=None, gateway_context=None, allow_order_exemption=False,
-                 email_receipt=False):
+                 email_receipt=False, clover_key=None):
     st = read_settings(con, location=branch_id())
     pickup = order_intake.is_pickup(body)
     omit_recipient = not pickup and not order_intake.needs_recipient(body)
@@ -3668,6 +3672,11 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
                 amount_cents=financials.cents(priced.payment_total), environment=gateway_context['environment'])
         except (ValueError, LookupError, sqlite3.IntegrityError):
             return JSONResponse({'error': 'Approved payment could not be linked; recover the existing attempt before retrying.'}, 409)
+    if clover_key is not None:
+        try:
+            clover_cloud.link(con, clover_key, eid)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 409)
     if excess:
         store_credit.post(sys.modules[__name__], con, cid, excess, source_key=f"order:{eid}",
             reference=inc, entity_id=eid, method=payment_method, check_number=check_number)

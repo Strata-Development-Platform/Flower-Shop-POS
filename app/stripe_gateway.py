@@ -185,7 +185,7 @@ class StripeTestGateway:
     def retrieve_intent(self, intent_id):
         if not isinstance(intent_id,str) or not re.fullmatch(r'pi_[A-Za-z0-9]{8,128}',intent_id):
             raise ValueError('Invalid Stripe payment reference.')
-        return self._request('payment_intents/'+intent_id)
+        return self._request('payment_intents/'+intent_id+'?expand%5B%5D=latest_charge')
 
     def retrieve_reader(self, reader_id):
         if not isinstance(reader_id,str) or not re.fullmatch(r'tmr_[A-Za-z0-9]{8,128}',reader_id):

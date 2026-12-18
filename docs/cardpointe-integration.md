@@ -69,6 +69,10 @@ This setting controls hosted card entry for Take Order and Retail Register. It d
 
 The POS stores provider, environment, merchant, amount, actor, transaction reference, checkout fingerprint, normalized status and ledger linkage. It does not intentionally persist raw card data, CVV, tokens or raw processor response payloads. Gateway/terminal credentials and activation records are deployment-local files with restrictive permissions; protect and back them up separately using the deployment's secret-management procedure.
 
+For newly approved card payments, the POS also retains the last four digits and the expiration month and year when available. It links them to the verified payment attempt. Customer receipts, invoices, and the payment section of a ticket show only **Card ending 0012**. The order audit view adds **expires 08/2029** for administrators. General audit logs, order responses, and customer documents omit the expiration. The POS leaves missing details blank for offline payments and older orders.
+
+Records backups include these fields. Restrict database and backup access to authorized operators and protect copies in transit and at rest. Upgrading creates the display tables without retrieving past card details or changing any balances.
+
 Production attempts and reversals are retained to prevent duplicate charges or refunds. Generic records restore is blocked if it would overwrite existing production or unresolved gateway evidence. Restored in-flight transactions require reconciliation; never assume that restoring an earlier database reverses a processor transaction.
 
 Settlement batch reports compare local sale/refund references and amounts to the processor's reported batch transactions. Funding reports redact bank/routing/card numbers, report processor totals and allow an operator to compare an independently observed bank deposit amount. They are read-only; neither proves bank receipt or posts accounting adjustments.
