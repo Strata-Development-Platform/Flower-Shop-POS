@@ -527,7 +527,6 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
   #display-settings { grid-column:3; }
   .workspace-controls { grid-column:1 / -1; grid-row:3; }
   #d-board { grid-template-columns:1fr; }
-  body[data-page="today"] .today-layout { grid-template-columns:1fr; }
 }
 @media (max-width:760px) {
   .pos-shell { display:block; }
@@ -552,29 +551,86 @@ details summary { cursor:pointer; color:var(--acc2); padding:.4rem 0; }
   .dispatch-lanes { grid-template-columns:repeat(auto-fit,minmax(min(100%,147px),1fr)); }
 }
 @media screen and (max-width:760px) {
+  body[data-page="today"] .heading-actions { width:100%; }
   .today-date { width:100%; }
+  .today-date button { padding-inline:.25rem; }
+  .today-metrics .workspace-metric { padding:.75rem; overflow-wrap:anywhere; }
   .today-date input { flex:1; }
 }
 @media screen {
+  #today-content { container:today / inline-size; }
   .today-edit-status .pill { display:none; }
+  .today-order-list .grid tr.today-closed:not(.order-selected) { background:var(--soft); }
+  .today-ticket { min-width:0; }
+  .today-ticket .text-button { white-space:normal; overflow-wrap:anywhere; }
+  .today-status { min-width:0; }
+  .today-delivery-actions button { max-width:100%; overflow-wrap:anywhere; }
   .today-order-list { container:today-list / inline-size; }
+}
+/* Give Today’s summaries 2/9 of the usable row, 70% of their former share. */
+@container today (min-width:52rem) {
+  .today-layout { grid-template-columns:minmax(0,3.5fr) minmax(13rem,1fr); }
+  .side-stack .panel { padding:.85rem; }
+  .side-stack .text-button { max-width:100%; overflow-wrap:anywhere; }
+}
+@container today (width < 52rem) {
+  .today-layout { grid-template-columns:minmax(0,1fr); }
+}
+@container today (max-width:15rem) {
+  .today-metrics { grid-template-columns:1fr; }
+  .today-metrics .workspace-metric { display:flex; align-items:center; justify-content:space-between; min-height:0; }
+  #today-work-list { padding:.5rem; }
+}
+@container today-list (min-width:48rem) {
+  .today-status { flex:1 1 22rem; }
+}
+@container today-list (min-width:65rem) {
+  .today-order-list table.grid { table-layout:fixed; }
+  .today-order-list .grid :is(th,td) { padding-inline:.4rem; }
+  .today-order-list .grid th:first-child { width:12rem; }
+  .today-order-list .grid th:nth-child(3) { width:5.5rem; }
+  .today-order-list .grid th:nth-child(4) { width:8rem; }
+  .today-order-list .grid th:last-child { width:12rem; }
 }
 @container today-list (max-width:38rem) {
   .today-delivery-actions button { width:100%; }
   .today-delivery-actions span { margin:0 0 0 auto; }
-  .today-edit-status select { min-height:44px; }
+}
+@container today-list (width < 65rem) {
+  .today-edit-status select { min-height:44px; width:100%; }
+  .today-order-list table.grid { font-size:.95rem; }
   .today-order-list table.grid, .today-order-list .grid tbody { display:block; }
   .today-order-list .grid thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
   .today-order-list .grid tr { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
     gap:.2rem .45rem; border-bottom:1px solid var(--line); padding:.55rem .7rem; }
   .today-order-list .grid td { padding:0; border:0; grid-column:1/-1; }
-  .today-order-list .grid td:first-child { grid-column:1; }
-  .today-order-list .grid td:nth-child(3) { grid-row:1; grid-column:2; color:var(--dim); }
-  .today-ticket .text-button { min-height:36px; white-space:normal; }
-  .today-ticket { min-width:0; }
+  .today-order-list .grid td:nth-child(3) { color:var(--dim); }
+  .today-ticket .text-button { min-height:36px; }
   .today-time .sub { display:inline; margin-left:.5rem; }
   .today-destination,.today-instructions { min-width:0; }
   .today-destination::before,.today-instructions::before { content:attr(data-label) ": "; color:var(--dim); font-weight:600; }
+}
+@container today-list (max-width:19rem) {
+  .today-order-list .grid tr, .today-delivery-actions { padding-inline:.2rem; }
+  .today-status select, .today-edit-status select { padding-inline:.2rem; }
+}
+@container today-list (19rem < width <= 38rem) {
+  .today-order-list .grid td:first-child { grid-column:1; }
+  .today-order-list .grid td:nth-child(3) { grid-row:1; grid-column:2; }
+}
+@container today-list (38rem < width < 65rem) {
+  .today-order-list .grid tr {
+    grid-template-columns:repeat(2,minmax(0,1fr)) 12rem;
+    grid-template-areas:"ticket method status" "recipient time status" "destination instructions instructions";
+    gap:.3rem 1rem; padding-block:.8rem;
+  }
+  .today-order-list .grid td:first-child { grid-area:ticket; }
+  .today-order-list .grid td:nth-child(2) { grid-area:recipient; font-weight:600; }
+  .today-order-list .grid td:nth-child(3) { grid-area:method; font-weight:600; }
+  .today-order-list .grid .today-time { grid-area:time; }
+  .today-order-list .grid .today-destination { grid-area:destination; align-self:start; }
+  .today-order-list .grid .today-instructions { grid-area:instructions; align-self:start; }
+  .today-order-list .grid td:last-child { grid-area:status; }
 }
 @media screen {
   :root[data-text-size="115"] { font-size:115%; --text-scale:1.15; }
