@@ -370,16 +370,17 @@ function openProof(stop, mode = "order") {
   proofPhoto.reset();
   clearSignature();
   dialog.showModal();
-  byId("save-proof").disabled = true;
+  syncProofSave();
   byId("proof-enable-location").hidden = false;
-  byId("proof-location-status").textContent = "Enable location sharing before submitting delivery proof.";
+  byId("proof-enable-location").disabled = false;
+  byId("proof-location-status").textContent = "Location is off. Enable sharing or save without a location.";
   if (locationEnabled) void checkProofLocation();
 }
 byId("log-paper").onclick = () => openProof(null, "paper");
 
 const proofPhoto = bindDeliveryPhoto(byId, syncProofSave);
 function syncProofSave() {
-  byId("save-proof").disabled = proofSubmitting || proofPhoto.blocked || !byId("proof-enable-location").hidden;
+  byId("save-proof").disabled = proofSubmitting || proofPhoto.blocked;
 }
 
 dialog.addEventListener("close", () => {
@@ -401,9 +402,7 @@ byId("complete").onsubmit = async event => {
   byId("proof-error").textContent = "";
   try {
     const photo = await proofPhoto.payload();
-    const locationShareKey = await requireDeliveryLocation();
     const data = {date: activeStop?.delivery_date, recipient: byId("proof-name").value.trim(), note: byId("proof-note").value.trim(), photo,
-      location_share_key: locationShareKey,
       actual_miles: byId("proof-miles").value,
       signature: signed ? signature.toDataURL("image/png").split(",")[1] : null};
     let endpoint;
@@ -419,17 +418,29 @@ byId("complete").onsubmit = async event => {
       data.route = activeStop.route;
       endpoint = "stops/" + activeStop.entity_id + "/delivered";
     }
-    const result = await api(endpoint, data);
+    let result;
+    if (byId("proof-enable-location").hidden) {
+      try {
+        const key = await requireDeliveryLocation();
+        result = await api(endpoint, {...data, location_share_key: key});
+      } catch (error) {
+        // Only offer a second request after a definite location rejection.
+        if (!error.locationRequired) throw error;
+        byId("proof-enable-location").hidden = false;
+        byId("proof-location-status").textContent = error.message;
+      }
+    }
+    if (result === undefined) {
+      const action = proofMode === "add" ? "Save proof" : "Record this delivery";
+      if (!window.confirm(action + " without a current GPS location? Choose Cancel to try location again.")) return;
+      result = await api(endpoint, {...data, without_location: true});
+    }
     if (proofMode === "paper") dayInput.value = data.date;
     dialog.close();
     message(result.already_delivered ? "This stop was already marked delivered." :
       proofMode === "add" ? "Delivery proof saved." : "Delivery recorded.");
   } catch (error) {
     byId("proof-error").textContent = error.message;
-    if (error.locationRequired) {
-      byId("proof-enable-location").hidden = false;
-      byId("proof-location-status").textContent = error.message;
-    }
   } finally {
     proofSubmitting = false;
     cancel.disabled = false;
@@ -450,7 +461,6 @@ function pauseLocation(text) {
   byId("location-status").textContent = text;
   byId("share").textContent = locationEnabled ? "Stop sharing" : "Share location";
   if (dialog.open) {
-    byId("save-proof").disabled = true;
     byId("proof-enable-location").hidden = false;
     byId("proof-location-status").textContent = text;
   }
@@ -477,12 +487,13 @@ async function requireDeliveryLocation() {
     const {latitude, longitude, accuracy} = position.coords;
     await api("location", {action: "update", share_key: key, latitude, longitude, accuracy});
     if (!locationEnabled || key !== shareKey || document.hidden) {
-      throw new Error("Location sharing stopped. Enable sharing again before submitting proof.");
+      throw new Error("Location sharing stopped. You can try again or save without a location.");
     }
     latestPosition = position;
     byId("location-status").textContent = "Sharing location with the shop.";
     return key;
   } catch (error) {
+    if (error.status === 401 || error.status === 403) throw error;
     let message = error.message;
     if (error.code === 1) {
       message = "Allow location access in your browser and phone settings, then retry.";
@@ -510,12 +521,11 @@ async function checkProofLocation() {
     byId("proof-location-status").textContent = "Location sharing enabled. Ready to submit delivery proof.";
   } catch (error) {
     if (revision === proofRevision && dialog.open) {
-      byId("save-proof").disabled = true;
       button.hidden = false;
       byId("proof-location-status").textContent = error.message;
     }
   } finally {
-    button.disabled = false;
+    if (revision === proofRevision) button.disabled = false;
   }
 }
 byId("proof-enable-location").onclick = checkProofLocation;

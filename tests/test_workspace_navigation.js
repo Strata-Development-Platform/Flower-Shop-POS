@@ -1055,11 +1055,11 @@ test("browser ticket confirmation can be disabled there and restored from a prev
 });
 
 
-test("driver proof requires location permission and rechecks it before submission", async () => {
+test("driver proof prompts on missing GPS and only omits it after confirmation", async () => {
   const driverSource = readFileSync(path.join(__dirname, "../app/static/delivery-log/delivery.js"), "utf8")
     .replace(/\nrefreshStops\(\);\s*$/, "\n");
   const nodes = new Map(), requests = [];
-  let permission = false;
+  let permission = false, proceed = false, prompts = 0, rejectPosition = false;
   function element() {
     const events = {};
     return {value: "", hidden: false, disabled: false, open: false, files: [], classList: {toggle() {}},
@@ -1076,7 +1076,7 @@ test("driver proof requires location permission and rechecks it before submissio
   }
   const context = vm.createContext({
     document: {hidden: false, getElementById: get, addEventListener() {}, createElement: element},
-    window: {isSecureContext: true, addEventListener() {}, matchMedia: () => ({matches: false})},
+    window: {confirm() { prompts++; return proceed; }, isSecureContext: true, addEventListener() {}, matchMedia: () => ({matches: false})},
     navigator: {geolocation: {
       watchPosition: () => 1, clearWatch() {},
       getCurrentPosition(resolve, reject, options) {
@@ -1092,7 +1092,10 @@ test("driver proof requires location permission and rechecks it before submissio
       requests.push({url, body});
       let result = {ok: true};
       if (url.endsWith("/location") && body.action === "start") result.share_key = "fixture-location-share";
-      if (url.includes("/stops/42/delivered")) assert.equal(body.location_share_key, "fixture-location-share");
+      if (url.includes("/stops/42/delivered") && !body.without_location) {
+        assert.equal(body.location_share_key, "fixture-location-share");
+        if (rejectPosition) return {ok: false, status: 409, json: async () => ({location_required: true})};
+      }
       if (url.includes("/api/stops") && !options.method) {
         result = {name: "Driver", today: "2026-11-18", date: "2026-11-18", rows: [], locations: []};
       }
@@ -1106,9 +1109,9 @@ test("driver proof requires location permission and rechecks it before submissio
   assert.equal(call.href, "tel:+18035550103;ext=42");
   assert.equal(context.stopCard({sender_phone: "8035550101"}).children.some(el => el.href), false);
   context.openProof({entity_id: 42, delivery_date: "2026-11-18", recipient: "Recipient"});
-  assert.equal(get("save-proof").disabled, true);
+  assert.equal(get("save-proof").disabled, false);
   await get("proof-enable-location").onclick();
-  assert.equal(get("save-proof").disabled, true);
+  assert.equal(get("save-proof").disabled, false);
   assert.match(get("proof-location-status").textContent, /Allow location access/);
 
   permission = true;
@@ -1125,13 +1128,34 @@ test("driver proof requires location permission and rechecks it before submissio
   assert.equal(get("save-proof").disabled, false);
   permission = false;
   await get("complete").onsubmit({preventDefault() {}});
-  assert.equal(get("save-proof").disabled, true);
+  assert.equal(get("save-proof").disabled, false);
   assert.equal(requests.some(item => item.url.endsWith("/delivered")), false);
 
+  assert.equal(prompts, 1);
+  assert.equal(get("proof").open, true);
+  proceed = true;
+  get("proof-note").value = "Desk";
+  await get("complete").onsubmit({preventDefault() {}});
+  const fallback = requests.find(item => item.url.endsWith("/delivered")).body;
+  assert.equal(fallback.without_location, true);
+  assert.equal(fallback.note, "Desk");
+  assert.equal("location_share_key" in fallback, false);
+  assert.equal(prompts, 2);
+
   permission = true;
+  context.openProof({entity_id: 42, delivery_date: "2026-11-18"});
   await get("proof-enable-location").onclick();
   await get("complete").onsubmit({preventDefault() {}});
-  assert.equal(requests.filter(item => item.url.endsWith("/delivered")).length, 1);
+  assert.equal(requests.filter(item => item.url.endsWith("/delivered")).length, 2);
+  assert.equal(prompts, 2);
+  rejectPosition = true;
+  context.openProof({entity_id: 42, delivery_date: "2026-11-18"});
+  await get("proof-enable-location").onclick();
+  await get("complete").onsubmit({preventDefault() {}});
+  assert.equal(prompts, 3);
+  const retry = requests.filter(item => item.url.endsWith("/delivered")).at(-1).body;
+  assert.equal(retry.without_location, true);
+  assert.equal("location_share_key" in retry, false);
 });
 
 
