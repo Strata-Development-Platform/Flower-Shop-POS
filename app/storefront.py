@@ -42,7 +42,7 @@ MAX_PHOTOS = 512 * 1024 * 1024
 CHECKOUT_ADDONS_VERSION = 1
 ACTIVATION_KEY = "storefront_live"
 POS_PATHS = {"pos", "api", "static", "register", "login", "logout", "password",
-             "setup", "print", "delivery-log", "pos-sw.js", "demo"}
+             "setup", "print", "delivery-log", "timeclock", "pos-sw.js", "demo"}
 POS_QUERY = {"register-ticket", "register-workflow", "notification"}
 
 SHOP_FIELDS = {

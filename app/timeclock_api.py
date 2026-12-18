@@ -52,9 +52,9 @@ def worker_locations(db, worker):
     return [{**loc, "display_zone": staff.location_time_zone(db, loc["id"])} for loc in locations]
 
 
-def worker_at(db, worker, location):
+def worker_at(db, worker, location, *, mobile=False):
     p = profile(db, worker)
-    if not p["enabled"] or not p["active"] or p["must_change_password"]:
+    if not p["enabled"] or not p["active"] or (p["must_change_password"] and not mobile):
         raise tc.TimeError("Timeclock access is unavailable for this worker.", 403)
     if location not in {branch["id"] for branch in worker_locations(db, worker)}:
         raise tc.TimeError("This worker does not have timeclock access at this location.", 403)
@@ -136,8 +136,8 @@ def create_card(db, p, location, started, ended, job, invoice):
     return tc.row(db, "SELECT * FROM time_cards WHERE id=?", (card,))
 
 
-def punch(db, worker, location, data, now, *, allow_transfer=False, host=None):
-    p = worker_at(db, worker, location)
+def punch(db, worker, location, data, now, *, allow_transfer=False, host=None, mobile=False):
+    p = worker_at(db, worker, location, mobile=mobile)
     action = data.get("action")
     if action not in status(db, worker, location, allow_transfer=allow_transfer)["actions"]:
         raise tc.TimeError("This action is no longer available. Check your current shift.", 409)
@@ -585,7 +585,7 @@ def close_period(db, user, data, now):
     return {"id": p["id"], "missing_rates": sorted(missing)}
 
 
-def terminal_week(db, worker, schedule, now):
+def terminal_week(db, worker, schedule, now, *, compact=False):
     """Only the verified worker's hours belong on a shared terminal."""
     zone = schedule["zone"]
     first = timeclock_review.monday(tc.local_time(now, zone).date())
@@ -597,6 +597,11 @@ def terminal_week(db, worker, schedule, now):
         card["breaks"] = tc.card_breaks(db, card["id"])
     args = first.isoformat(), last.isoformat(), zone, now
     grid = timeclock_grid.grids(cards, *args, start, end, [worker])
+    if compact:
+        week = grid[0]
+        row = week["rows"][0]
+        return {"paid": row["paid"], "zone": zone, "days": [
+            {"label": day["label"], "paid": cell["paid"]} for day, cell in zip(week["days"], row["cells"])]}
     totals = timeclock_review.summaries(db, [worker], *args)
     return timeclock_grid.render(grid, totals)
 
@@ -735,12 +740,36 @@ def review_correction(db, user, data, now):
     return {"id": rid, "status": outcome}
 
 
+def redeem_punch(db, auth, data, now, host, *, mobile=False):
+    location = tc.integer(data.get("location"), "location") if mobile else auth["location"]
+    request_key = tc.plain(data.get("request_key"), "punch request", 100)
+    fields = [data.get("action"), data.get("job", ""), data.get("invoice", "")]
+    if mobile:
+        fields.append(location)
+    fingerprint = staff.digest(json.dumps(fields, sort_keys=True))
+    if (auth["result"] and auth["expires"] + 300 > now and auth["request_key"] == request_key
+            and auth["fingerprint"] == fingerprint):
+        return json.loads(auth["result"])
+    if auth["result"] or auth["expires"] <= now:
+        raise tc.TimeError("Timeclock authorization expired. Verify your credentials again.", 403)
+    query = ("SELECT password_hash FROM time_app_credentials WHERE worker=?" if mobile else
+             "SELECT password_hash FROM staff_accounts WHERE id=?")
+    account = tc.row(db, query, (auth["worker"],))
+    if not account or not account["password_hash"] or staff.digest(account["password_hash"]) != auth["credential"]:
+        raise tc.TimeError("Worker credentials changed. Verify again.", 403)
+    result = punch(db, auth["worker"], location, data, now, host=host, mobile=mobile)
+    db.execute("UPDATE time_challenges SET request_key=?,fingerprint=?,result=? WHERE digest=?",
+               (request_key, fingerprint, json.dumps(result), auth["digest"]))
+    return result
+
+
 def install(pos):
     if __package__:
-        from . import payroll
+        from . import payroll, mobile_timeclock
     else:
-        import payroll
+        import payroll, mobile_timeclock
     payroll.install(pos)
+    mobile_timeclock.install(pos)
 
     @pos.app.api_route("/api/timeclock/{operation}", methods=["GET", "POST"])
     async def timeclock_request(operation: str, request: Request):
@@ -802,7 +831,9 @@ def dispatch(pos, operation, method, data, user, token, client):
             if not user.admin:
                 raise tc.TimeError("Timeclock administration is required.", 403)
             if operation == "settings":
-                accounts = tc.rows(db, "SELECT id,name,username,active FROM staff_accounts ORDER BY name,id")
+                accounts = tc.rows(db, """SELECT a.id,a.name,a.username,a.active,
+                        c.password_hash IS NOT NULL AS app_configured
+                        FROM staff_accounts a LEFT JOIN time_app_credentials c ON c.worker=a.id ORDER BY a.name,a.id""")
                 return {"staff": [{**account, "clock_locations": worker_locations(db, account["id"])} for account in accounts],
                         "locations": tc.rows(db, "SELECT id,name,active FROM locations ORDER BY name,id"),
                         "profiles": [{key: value for key, value in profile(db, worker, now).items()
@@ -885,20 +916,7 @@ def dispatch(pos, operation, method, data, user, token, client):
                 return {"ok": True}
             if not auth or auth["location"] != current.location or auth["register"] != current.register:
                 raise tc.TimeError("Verify your credentials at this terminal again.", 403)
-            request_key = tc.plain(data.get("request_key"), "punch request", 100)
-            fingerprint = staff.digest(json.dumps([data.get("action"), data.get("job", ""), data.get("invoice", "")], sort_keys=True))
-            if (auth["result"] and auth["expires"] + 300 > now and auth["request_key"] == request_key
-                    and auth["fingerprint"] == fingerprint):
-                return json.loads(auth["result"])
-            if auth["result"] or auth["expires"] <= now:
-                raise tc.TimeError("Timeclock authorization expired. Verify your credentials again.", 403)
-            account = tc.row(db, "SELECT password_hash FROM staff_accounts WHERE id=?", (auth["worker"],))
-            if not account or staff.digest(account["password_hash"]) != auth["credential"]:
-                raise tc.TimeError("Worker credentials changed. Verify again.", 403)
-            result = punch(db, auth["worker"], auth["location"], data, now, host={"staff": user.id, "register": current.register})
-            db.execute("UPDATE time_challenges SET request_key=?,fingerprint=?,result=? WHERE digest=?",
-                       (request_key, fingerprint, json.dumps(result), hashed))
-            return result
+            return redeem_punch(db, auth, data, now, {"staff": user.id, "register": current.register})
     elif operation == "transfer":
         with transaction(pos) as db:
             location = tc.integer(data.get("location"), "location")
@@ -961,7 +979,7 @@ def dispatch(pos, operation, method, data, user, token, client):
                 except tc.TimeError as exc:
                     skipped.append({"id": item.get("id"), "reason": str(exc)})
             return {"approved": approved, "skipped": skipped}
-    elif operation in ("schedule_preview", "schedule", "profile", "rate", "job", "branch", "break_policy", "period", "close", "reopen"):
+    elif operation in ("reset_app_password", "schedule_preview", "schedule", "profile", "rate", "job", "branch", "break_policy", "period", "close", "reopen"):
         if not user.admin:
             raise tc.TimeError("Timeclock administration is required.", 403)
         if operation == "schedule_preview":
@@ -972,6 +990,12 @@ def dispatch(pos, operation, method, data, user, token, client):
 
 
 def administration(db, user, operation, data, now):
+    if operation == "reset_app_password":
+        worker = tc.integer(data.get("worker"), "worker")
+        db.execute("DELETE FROM time_app_credentials WHERE worker=?", (worker,))
+        db.execute("DELETE FROM time_challenges WHERE worker=? AND (host LIKE 'mobile:%' OR host LIKE 'setup:%')", (worker,))
+        tc.history(db, user.id, "clock_app_password_reset", now, after={"worker": worker})
+        return {"ok": True}
     if operation == "break_policy":
         if user.company_role != "owner":
             raise tc.TimeError("Only the owner can change break options.", 403)

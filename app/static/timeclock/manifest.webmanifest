@@ -1,0 +1,14 @@
+{
+  "id": "/timeclock",
+  "name": "Flower Shop POS Timeclock",
+  "short_name": "Timeclock",
+  "start_url": "/timeclock",
+  "scope": "/timeclock",
+  "display": "standalone",
+  "background_color": "#f4f5ef",
+  "theme_color": "#123f37",
+  "icons": [
+    {"src": "/static/flower-shop-pos-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/static/flower-shop-pos-512.png", "sizes": "512x512", "type": "image/png"}
+  ]
+}

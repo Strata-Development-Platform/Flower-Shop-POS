@@ -67,6 +67,9 @@ SCHEMA = (
         id INTEGER PRIMARY KEY, card INTEGER REFERENCES time_cards(id),
         actor INTEGER NOT NULL, action TEXT NOT NULL, happened INTEGER NOT NULL,
         before_data TEXT, after_data TEXT, reason TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS time_app_credentials (
+        worker INTEGER PRIMARY KEY REFERENCES staff_accounts(id) ON DELETE CASCADE,
+        password_hash TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS time_challenges (
         digest TEXT PRIMARY KEY, host TEXT NOT NULL, worker INTEGER NOT NULL,
         location INTEGER NOT NULL, register INTEGER, credential TEXT NOT NULL,
