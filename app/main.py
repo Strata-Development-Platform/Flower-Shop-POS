@@ -45,7 +45,7 @@ if __package__:
     from . import clover_cloud, order_notifications
     from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
-    from . import (order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
+    from . import (proposal_components, order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
     from . import login_themes, storefront, storefront_operator, inventory_reservations
@@ -103,6 +103,7 @@ else:
     import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     import print_contacts
     import proposal_contracts
+    import proposal_components
     import proposal_images
     import reconciliation
     import receipt_printing
@@ -5977,6 +5978,42 @@ def proposal_contract(con, row):
             "customer": proposal_customer(dict(profile) if profile else {}, name)}
 
 
+@app.get("/api/proposal-components")
+async def proposal_component_list(request: Request):
+    if denied := await guard(request):
+        return denied
+    with closing(get_db()) as con:
+        data = proposal_components.catalog(con)
+        return {**data, "revision": proposal_components.revision(data),
+                "shop": read_settings(con, branding=True).get("shop_name") or "Flower Shop POS"}
+
+
+@app.post("/api/proposal-components")
+async def proposal_component_manage(request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        data = proposal_components.catalog(con)
+        old = proposal_components.revision(data)
+        if body.get("revision") != old:
+            return JSONResponse({"error": "Catalog changed. Reopen Flowers/Supplies and review again."}, 409)
+        try:
+            preview = proposal_components.change(data, body)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        if preview is not None:
+            return preview
+        new = proposal_components.revision(data)
+        if old != new:
+            con.execute(proposal_components.CATALOG)
+            con.execute("INSERT INTO proposal_components VALUES (1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                        (proposal_components.encode(data),))
+            audit(con, "proposal_components", body.get("id") or 1, body["action"], old, new)
+        return {"ok": True, "revision": new}
+
+
 @app.get("/api/proposal-templates")
 async def api_proposal_templates(request: Request):
     redir = await guard(request)
@@ -7395,6 +7432,7 @@ def read_proposal_items(con, pid):
     items = [dict(row) for row in con.execute(
         f"SELECT id,section_id,name,qty,price,row_total,sort,{description} FROM proposal_items "
         "WHERE proposal_id=? ORDER BY section_id,sort,id", (pid,))]
+    proposal_components.attach(con, pid, items)
     return sections, items
 
 
@@ -7454,6 +7492,7 @@ async def proposal_items_add(pid: int, request: Request):
     try:
         name = proposal_contracts.text(body.get("name"), "Item name", 240, required=True)
         description = proposal_contracts.text(body.get("description"), "Item description", 4000)
+        recipe = proposal_components.recipe(body.get("recipe"))
         qty, price, row_total = proposal_contracts.item_amounts(body.get("qty"), body.get("price"))
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
@@ -7476,6 +7515,8 @@ async def proposal_items_add(pid: int, request: Request):
         con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
                     (now_iso(), staff.actor(), "proposal_items", str(cur.lastrowid), "item", None,
                      f"{name} / {qty} x {price}"))
+        if recipe:
+            proposal_components.save_recipe(con, cur.lastrowid, recipe)
         if error := recalculate_item_pricing(con, pid):
             return error
         con.commit()
@@ -7497,6 +7538,24 @@ async def proposal_items_update(pid: int, iid: int, request: Request):
         row = con.execute("SELECT * FROM proposal_items WHERE id = ? AND proposal_id = ?", (iid, pid)).fetchone()
         if row is None:
             return JSONResponse({"error": "not found"}, 404)
+        try:
+            recipe = proposal_components.recipe(body.get("recipe"))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        if "recipe" in body:
+            current = [{"id": iid}]
+            proposal_components.attach(con, pid, current)
+            previous = current[0].get("recipe")
+            if previous != body.get("previous_recipe"):
+                return JSONResponse({"error": "Recipe has changed. Reopen the item before saving."}, 409)
+            if recipe != previous:
+                proposal_components.save_recipe(con, iid, recipe)
+                audit(con, "proposal_items", iid, "recipe", proposal_components.revision(previous),
+                      proposal_components.revision(recipe))
+            # A production recipe alone never rewrites a quoted line or its original rounding.
+            if not body.keys() & {"section_id", "name", "description", "qty", "price"}:
+                con.commit()
+                return {"ok": True, "row_total": row["row_total"]}
         try:
             name = proposal_contracts.text(body.get("name", row["name"]), "Item name", 240, required=True)
             description = proposal_contracts.text(body.get("description", row["description"]), "Item description", 4000)
@@ -7527,6 +7586,9 @@ async def proposal_items_delete(pid: int, iid: int, request: Request):
     try:
         con.execute("BEGIN IMMEDIATE")
         db_schema.ensure_proposal_items(con)
+        if proposal_components.exists(con, "proposal_item_recipes"):
+            con.execute("DELETE FROM proposal_item_recipes WHERE item_id=? AND EXISTS "
+                        "(SELECT 1 FROM proposal_items WHERE id=? AND proposal_id=?)", (iid, iid, pid))
         deleted = con.execute("DELETE FROM proposal_items WHERE id = ? AND proposal_id = ?", (iid, pid))
         if not deleted.rowcount:
             return JSONResponse({"error": "Proposal item not found."}, 404)

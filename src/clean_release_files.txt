@@ -85,6 +85,7 @@ app/phone_notifications.py
 app/pos_reports.py
 app/print_contacts.py
 app/print_documents.py
+app/proposal_components.py
 app/proposal_contracts.py
 app/proposal_images.py
 app/quick_ticket.py
@@ -159,6 +160,8 @@ app/static/pos-sw.js
 app/static/pos-touch-keyboard.css
 app/static/pos-touch-keyboard.js
 app/static/pos.webmanifest
+app/static/proposal-components.css
+app/static/proposal-components.js
 app/static/proposal-contract.css
 app/static/quick-ticket.css
 app/static/quick-ticket.js
@@ -219,6 +222,7 @@ docs/login-themes.md
 docs/order-removal-refund-plan.md
 docs/payment-detail-repair.md
 docs/payroll.md
+docs/proposal-components.md
 docs/quick-ticket-entry.md
 docs/clover-register.md
 docs/retail-register.md
@@ -231,6 +235,7 @@ migration-tools/README.md
 migration-tools/floranext/AGENTS.md
 migration-tools/floranext/README.md
 migration-tools/floranext/migrate.py
+migration-tools/floranext/proposal_components_export.py
 migration-tools/floranext/specifications/Floranext-Data-Inventory-2026-11-20.csv
 migration-tools/floranext/specifications/Floranext-Evidence-Register-2026-11-20.csv
 migration-tools/floranext/specifications/Floranext-Field-Discovery-2026-11-20.csv
