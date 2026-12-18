@@ -160,10 +160,9 @@ def prepare(pos, db, raw, *, strict=False):
         body['charge_to_house_account'] = True
     payment_types.check_number(body.get('check_number'), method)
     priced = paper_price(raw, body, payment_state == 'paid')
-    if payment_state == 'paid':
-        body['payment'] = {'method': method, 'amount': str(priced.total)}
     payment_day = None
     if payment_state == 'paid':
+        body['payment'] = {'method': method, 'amount': str(priced.total)}
         payment_day = day(raw.get('payment_date') or order_day, 'payment date', today)
         if payment_day < order_day:
             raise ValueError('Payment date cannot precede the order date.')

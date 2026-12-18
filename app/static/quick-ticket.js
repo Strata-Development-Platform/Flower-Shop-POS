@@ -130,6 +130,7 @@ async function openQuickTicketEntry() {
   el('payment_date').addEventListener('change',()=>{el('payment_date').dataset.edited='true';});
   function deliveryField() {
     el('delivery_charge').disabled=el('fulfillment').value==='pickup';
+    el('delivery_charge').parentElement.hidden=el('delivery_charge').disabled;
   }
   for(const input of form.querySelectorAll('input[name=fulfillment]'))input.addEventListener('change',deliveryField);
   form.addEventListener('input',event=>{if(locked())return;changed();});
