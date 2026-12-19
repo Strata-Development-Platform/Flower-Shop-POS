@@ -243,3 +243,9 @@ body:has(.storefront-payment[open]) { overflow: hidden; }
 
 .shop-trail{display:block;margin:1rem 0;color:inherit;font-size:.925rem;overflow-wrap:anywhere}
 .shop-trail a{color:inherit;text-decoration:underline;text-underline-offset:.18em}
+
+.catalog-search {margin-block:1.25rem}
+.catalog-search .filter-fields > * {min-width:0;max-width:100%}
+.catalog-pages {display:flex;gap:.5rem;align-items:center;justify-content:center;flex-wrap:wrap;margin-block:2rem}
+.catalog-pages > * {padding:.55rem .85rem}
+.catalog-pages [aria-current] {border:1px solid currentColor;border-radius:.3rem}
