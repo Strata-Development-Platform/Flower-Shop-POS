@@ -78,6 +78,18 @@ test('POS product management edits the same hidden website product', async () =>
     await page.evaluate(async () => { window.editor = await bindStorefrontSettings(document.querySelector('#editor'), window.product); });
     assert.equal(await page.getByRole('checkbox', {name:'Offer as a checkout add-on',exact:true}).isChecked(), false);
     assert.equal(await page.evaluate(() => window.editor.hasUnsaved()), false);
+    await page.evaluate(async () => {
+      window.state.draft.products[0].sizes = [{name:'Small',price:'35'}, {name:'Large',price:'70'}];
+      window.editor = await bindStorefrontSettings(document.querySelector('#editor'), window.product);
+    });
+    await page.getByText('Sizes and prices', {exact:true}).click();
+    const pictured = page.getByRole('checkbox', {name:'Pictured size'});
+    await pictured.nth(0).check();
+    await pictured.nth(1).check();
+    assert.equal(await pictured.nth(0).isChecked(), false);
+    await page.locator('[data-website-save]').click();
+    await page.waitForFunction(() => window.state.revision === 5);
+    assert.deepEqual(await page.evaluate(() => window.state.draft.products[0].sizes.map(s => s.pictured)), [false,true]);
   } finally { await browser.close(); }
 });
 

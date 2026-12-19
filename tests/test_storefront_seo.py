@@ -45,6 +45,61 @@ class SeoTest(unittest.TestCase):
             self.assertIn("noindex", result.headers["x-robots-tag"], path)
             self.assertIn("no-store", result.headers["cache-control"], path)
 
+    def test_extended_pictured_labels_and_manual_selection(self):
+        from app import storefront_pages as pages, storefront_orders as orders
+        sizes = [{"name":"Half Dozen — 6 roses","price":"75.00"},
+                 {"name":"As Shown — 12 roses","price":"100.00"}]
+        item = {"sizes":sizes, "price_cents":7500}
+        self.assertEqual(pages.listing_price(item),
+                         "From $75.00 · Half Dozen — 6 roses · As shown $100.00 · 12 roses")
+        sizes[1]["name"] = "Deluxe (As Shown)"
+        self.assertTrue(pages.listing_price(item).endswith("As shown $100.00 · Deluxe"))
+        sizes.append({"name":"Large as shown", "price":"150.00"})
+        self.assertIsNone(pages.pictured_choice(item, pages.price_choices(item)))
+        sizes.append({"name":"Premium","price":"200.00","pictured":True})
+        self.draft["products"] = [{"sku":"SKU0","fn_id":"0","availability":"available","sizes":sizes}]
+        self.publish()
+        data = self.client.get("/storefront.json").json()
+        self.assertIn("As shown $200.00 · Premium", self.client.get("/catalog/").text)
+        lines = orders.catalog_lines([("flower-0",3,"Premium",1,20000)], data)
+        self.assertEqual(lines[0]["unit_cents"], 20000)
+        for bad in (True, "yes"):
+            sizes[1]["pictured"] = bad
+            self.api("PUT", body={"revision":3,"draft":self.draft}, status=400)
+
+    def test_optional_hide_sold_out_and_checkout_recheck(self):
+        from app import storefront_orders as orders
+        self.draft["shop"]["hide_sold_out"] = True
+        self.draft["products"] = [{"sku":"SKU0","fn_id":"0","availability":"available","addon_skus":"SKU1"},
+                                  {"sku":"SKU1","fn_id":"1","availability":"available","checkout_addon":True}]
+        self.draft["redirects"] = [{"old":"/legacy.html","new":"/products/flower-1/"}]
+        self.publish(2)
+        lines = [{"sku":"SKU1","quantity":500}]
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=-1,stock_status='untracked' WHERE sku='SKU1'")
+            orders.validate_stock(db, lines)
+            db.execute("UPDATE catalog SET disabled=1 WHERE sku='SKU1'")
+            with self.assertRaises(orders.CheckoutConflict):
+                orders.validate_stock(db, lines)
+        public = self.client.get("/storefront.json").json()
+        self.assertEqual(len(public["products"]), 1)
+        self.assertEqual(public["products"][0]["addon_products"], [])
+        self.assertEqual(public["checkout_addon_products"], [])
+        for path in ("/sitemap.xml","/catalog/","/sitemap/","/products/flower-0/"):
+            self.assertNotIn("products/flower-1/", self.client.get(path).text)
+        for path in ("/products/flower-1/","/legacy.html"):
+            r = self.client.get(path + "?src=old", follow_redirects=False)
+            self.assertEqual(r.status_code, 307)
+            self.assertTrue(r.headers["location"].endswith("catalog/?src=old"))
+            self.assertIn("no-store", r.headers["cache-control"])
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET disabled=0,stock_status='out-of-stock' WHERE sku='SKU1'")
+            with self.assertRaises(orders.CheckoutConflict):
+                orders.validate_stock(db, lines)
+            db.execute("UPDATE catalog SET stock_status='untracked' WHERE sku='SKU1'")
+        self.assertEqual(len(self.client.get("/storefront.json").json()["products"]), 2)
+        self.assertIn("Add to cart", self.client.get("/products/flower-1/").text)
+
     def test_prices_and_gallery(self):
         import json
         import re
@@ -84,6 +139,12 @@ class SeoTest(unittest.TestCase):
         with closing(self.main.get_rw()) as db, db:
             db.execute("DELETE FROM storefront_image_sizes")
         self.publish()
+        home = self.client.get("/").text
+        self.assertIn(path.lstrip("/") + "?width=320", home)
+        self.assertIn(path + "?width=640", home)
+        self.assertIn('bloom.webp" width="1877" height="838"', home)
+        for asset in ("site.css", "theme.css", "cart.js"):
+            self.assertIn(asset + "?v=", home)
         detail = self.client.get("/products/flower-0/")
         self.assertIn('width="900" height="600"', detail.text)
         self.assertIn('fetchpriority="high"', detail.text)

@@ -218,6 +218,10 @@ def normalize(db, data, *, previous=None):
         shop[key] = source.get(key, False)
         if type(shop[key]) is not bool:
             raise ValueError("Check the website contact and order history settings.")
+    if type(source.get("hide_sold_out", False)) is not bool:
+        raise ValueError("Check the sold-out product display setting.")
+    if source.get("hide_sold_out"):
+        shop["hide_sold_out"] = True
     if shop["inquiry_notices"]:
         storefront_visitors.email_of(shop)
     shop["portfolio_url"] = https_url(source, "portfolio_url")
@@ -276,7 +280,11 @@ def normalize(db, data, *, previous=None):
                     cents = financials.cents(clean_text(size, "price", 20))
                     if not label or cents is None or not 0 <= cents <= 100_000_000:
                         raise ValueError(f"Enter a name and valid price for each size of {name}.")
-                    entry["sizes"].append({"name": label, "price": f"{cents // 100}.{cents % 100:02d}"})
+                    pictured = size.get("pictured", False)
+                    if type(pictured) is not bool or (pictured and any(s.get("pictured") for s in entry["sizes"])):
+                        raise ValueError(f"Select only one pictured size for {name}.")
+                    entry["sizes"].append({"name": label, "price": f"{cents // 100}.{cents % 100:02d}",
+                                           **({"pictured": True} if pictured else {})})
             else:
                 name = entry.get("name") or entry.get("title")
                 if not name:
@@ -422,7 +430,7 @@ def catalog_changed(db, old, product):
                 continue
             item["sku"] = current
             item["price_cents"] = financials.cents(product["price"])
-            if product.get("stock_status") == "out-of-stock" or product.get("stock_quantity") == 0:
+            if product.get("disabled") or product.get("stock_status") == "out-of-stock" or product.get("stock_quantity") == 0:
                 if item.get("availability") != "sold-out":
                     item["catalog_previous_availability"] = item["availability"]
                     item["availability"] = "sold-out"
@@ -545,7 +553,8 @@ def catalog_labels(db, draft):
         row = catalog_product(db, item)
         labels.append(None if row is None else {"id": row["id"], "fn_id": row["fn_id"], "name": row["name"], "price": financials.cents(row["price"]), "sku": row["sku"],
             "raw_price": row["price"], "cost": row["cost"], "category": row["category"],
-            "stock_status": row["stock_status"], "stock_quantity": row["stock_quantity"], "recipe": row["recipe"]})
+            "disabled": bool(row["disabled"]), "stock_status": row["stock_status"],
+            "stock_quantity": row["stock_quantity"], "recipe": row["recipe"]})
     return labels
 
 
@@ -940,6 +949,21 @@ def apply_live_inventory(db, data):
     return data
 
 
+def filter_unavailable(data):
+    """Filter a request-local snapshot only. A release or restock can restore all links."""
+    if not data["shop"].get("hide_sold_out"):
+        return set()
+    hidden = {p["slug"] for p in data["products"] if p["availability"] == "sold-out"}
+    if not hidden:
+        return set()
+    data["products"] = [p for p in data["products"] if p["slug"] not in hidden]
+    for item in data["products"]:
+        item["addon_products"] = [s for s in item.get("addon_products", []) if s not in hidden]
+    data["checkout_addon_products"] = [s for s in data.get("checkout_addon_products", []) if s not in hidden]
+    paths = {"/products/" + slug + "/" for slug in hidden}
+    return paths | {r["old"] for r in data["redirects"] if r["new"] in paths}
+
+
 def file_response(pos, route, *, draft=False, query="", host="", width=""):
     with closing(pos.get_db()) as db, db:
         db.execute("BEGIN")
@@ -981,6 +1005,13 @@ def file_response(pos, route, *, draft=False, query="", host="", width=""):
                 data["checkout_addon_products"] = [
                     item["slug"] for item in storefront_pages.checkout_addon_candidates(data)
                 ]
+            unavailable = filter_unavailable(data)
+            if route in unavailable or route.rstrip("/") + "/" in unavailable:
+                # Never permanently redirect a temporarily held item.
+                directory = route if route.endswith("/") else route.rsplit("/", 1)[0] + "/"
+                target = storefront_pages.relative(directory, "/catalog/")
+                return RedirectResponse(target + ("?" + query if query else ""), status_code=307,
+                                        headers={"Cache-Control": "private, no-store"})
             if route == "/sitemap.xml":
                 history = page_history(db)
                 # Live holds, stock updates and changed domains can invalidate a publish date.
