@@ -193,7 +193,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     const title = row.title || item?.name || row.catalogName || row.sku || "Product";
     const price = item?.price == null ? "Price not set" :
       new Intl.NumberFormat("en-US", {style:"currency", currency:"USD"}).format(item.price / 100);
-    const stock = !item ? "POS product unavailable" : item.stock_status === "out-of-stock" ? "Out of stock" :
+    const stock = !item ? "POS product unavailable" : item.disabled ? "Disabled in POS" : item.stock_status === "out-of-stock" ? "Out of stock" :
       item.stock_quantity == null || item.stock_quantity === -1 ? "Unlimited" : `${item.stock_quantity} on hand`;
     const selected = row.category_ids || legacyCategoryIds(row);
     const categories = selected.map(id => draft.collections.find(category => category.id === id)?.name).filter(Boolean);
@@ -218,6 +218,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       const key = `${path}.${i}`;
       const title = row.title || row.name || row.caption || (kind === "products" ? model.catalog[i]?.name || row.sku : row.old) || `${titles[kind]} ${i + 1}`;
       if (kind === "sizes") return `<div class="bar">${field(`${key}.name`, "Size name")}${field(`${key}.price`, "Price", {type:"number"})}
+        ${field(`${key}.pictured`, "Pictured size", {type:"checkbox"})}
         <button type="button" class="secondary" data-web-delete="${key}">Remove size</button></div>`;
       return `<details class="website-item${kind === "products" ? " website-product-item" : ""}"${values.length === 1 ? " open" : ""} data-website-item="${esc(key)}">
         <summary>${kind === "products" ? productCard(row, model.catalog[i]) : esc(title)}</summary>
@@ -387,6 +388,8 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       <label>${get("shop.logo") ? "Replace logo" : "Upload logo"} <input type="file" accept="image/jpeg,image/png,image/webp" data-web-logo></label></div>
       <h5>Homepage photo</h5>${photoFields("shop")}
       <h5>Customer services</h5>
+      ${field("shop.hide_sold_out", "Hide sold-out items on the website", {type:"checkbox"})}
+      <p class="sub">Hide unavailable items from listings, suggestions and the sitemap. Their links temporarily lead to the catalog. POS stock and holds still apply.</p>
       ${field("shop.contact_form", "Accept messages on Contact & hours", {type:"checkbox"})}
       ${field("shop.consultations", "Accept wedding and event consultations", {type:"checkbox"})}
       ${field("shop.inquiry_notices", "Email new inquiry notices to the public shop email using the POS relay", {type:"checkbox"})}
@@ -546,6 +549,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       const title = row.title || item?.name || row.catalogName || row.sku || "Product";
       const notes = [item?.price == null ? row.sizes?.length ? "Uses size prices" : "Price not set" : currency.format(item.price / 100)];
       if (!item) notes.push("POS product unavailable");
+      if (item?.disabled) notes.push("Disabled in POS");
       if (row.listed === false) notes.push("Hidden from website");
       if (item?.stock_status === "out-of-stock" || item?.stock_quantity === 0) notes.push("Out of stock");
       else if (row.availability === "call-only") notes.push("Call only");
@@ -987,6 +991,15 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     const path = event.target.dataset.websiteValue;
     if (!path) return;
     set(path, event.target.type === "checkbox" ? event.target.checked : event.target.value);
+    if (path.endsWith(".pictured") && event.target.checked) {
+      const list = path.split(".").slice(0, 3).join(".");
+      for (const box of fields.querySelectorAll('input[data-website-value$=".pictured"]')) {
+        if (box !== event.target && box.dataset.websiteValue.startsWith(list + ".")) {
+          set(box.dataset.websiteValue, false);
+          box.checked = false;
+        }
+      }
+    }
     if (/^products\.\d+\.(collection|additional_collections)$/.test(path)) {
       delete get(path.slice(0, path.lastIndexOf('.'))).category_ids;
     }

@@ -73,7 +73,8 @@ def validate(directory):
                     raise ValueError(f"{path}: preview must not load a shopping script.")
                 assets = [] if preview else (["/assets/cardpointe-tokenizer.js", "/assets/storefront-payment.js"]
                                                if section == "checkout" else []) + ["/assets/cart.js"]
-                expected_scripts = [storefront_pages.relative(path, asset) for asset in assets]
+                expected_scripts = [storefront_pages.cart_url(path) if asset == "/assets/cart.js"
+                                    else storefront_pages.relative(path, asset) for asset in assets]
                 if parser.scripts != expected_scripts:
                     raise ValueError(f"{path}: unexpected shared shopping scripts.")
         return theme.label, len(paths)

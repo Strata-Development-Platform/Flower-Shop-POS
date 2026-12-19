@@ -3,6 +3,7 @@ from datetime import date
 from functools import cache
 from html import escape
 import json
+from hashlib import sha256
 import os
 from pathlib import Path
 from posixpath import relpath
@@ -121,7 +122,7 @@ def page_intro(copy, media, *, bloom, actions=""):
 
 
 PHOTO_TAG = re.compile(
-    r"""<img\b[^<>]*?\bsrc=["'](?:\.\.?/|/)*assets/([a-f0-9]{32}\.(?:jpg|png|webp))["'][^<>]*>""", re.I)
+    r"""<img\b[^<>]*?\bsrc=["'](?:\.\.?/|/)*assets/([a-f0-9]{32}\.(?:jpg|png|webp))(?:\?width=(?:320|640))?["'][^<>]*>""", re.I)
 
 
 def size_photos(html, db, data):
@@ -506,6 +507,16 @@ def price_choices(item):
     return sizes
 
 
+AS_SHOWN = re.compile(r"\bas[ \t-]+shown\b", re.I)
+
+
+def pictured_choice(item, choices):
+    """Prefer the florist's explicit size, otherwise recognize one unambiguous label."""
+    marked = [c for c in choices if c[0] >= 0 and item["sizes"][c[0]].get("pictured")]
+    matches = marked or [c for c in choices if AS_SHOWN.search(c[1])]
+    return matches[0] if len(matches) == 1 else None
+
+
 def listing_price(item):
     """Display the least expensive actual option without changing checkout indexes."""
     choices = price_choices(item)
@@ -515,10 +526,15 @@ def listing_price(item):
     if all(amount == cents for _, _, amount in choices):
         return price(cents)
     result = f"From {price(cents)} · {label or 'Standard'}"
-    shown = next((amount for _, name, amount in choices
-                  if name.strip().casefold() == "as shown" and amount != cents), None)
-    if shown is not None:
-        result += f" · As shown {price(shown)}"
+    shown = pictured_choice(item, choices)
+    if shown and shown[2] != cents:
+        label = re.sub(r"(?i)\(as[ \t-]+shown\)", "", shown[1])
+        label = AS_SHOWN.sub("", label).strip(" —–-·,")
+        if label.startswith("(") and label.endswith(")"):
+            label = label[1:-1].strip()
+        result += f" · As shown {price(shown[2])}"
+        if label:
+            result += " · " + label
     return result
 
 
@@ -701,6 +717,8 @@ def metadata(data, section, item, title, description):
             description = f"{page_title}. Explore flowers from {name}{local}."
     if section == "areas" and len(page_title) > 65:
         page_title = title
+        if len(title) > 65:
+            page_title = item["name"] + " | Flower delivery"
     if section == "products" and not item.get("seo_description") and len(price_choices(item)) > 1:
         description = search_description(f"{listing_price(item)}. {description}")
     return meta.get("seo_title") or page_title, meta.get("seo_description") or search_description(description)
@@ -749,6 +767,9 @@ def search_records(data):
                     compare("delivery instructions apart from the destination", re.sub(r"\b[0-9]{5}\b", "{zip}", normalized))
             if section == "products":
                 compare("product name", name)
+                if (sum(bool(AS_SHOWN.search(size["name"])) for size in row["sizes"]) > 1
+                        and not any(size.get("pictured") for size in row["sizes"])):
+                    messages.append("Multiple sizes say As shown. Select one pictured size to show its price.")
                 if not row.get("photo"):
                     messages.append(f"Add a photo for {name} so shoppers can see the arrangement.")
                 if not any(belongs_to_category(row, group) for group in data["collections"]):
@@ -1144,6 +1165,17 @@ def design_label(design):
         raise
 
 
+def asset_url(path, name, content):
+    """Keep references fresh when a proxy extends the browser cache lifetime."""
+    digest = sha256(content.encode("utf-8")).hexdigest()[:16]
+    return relative(path, "/assets/" + name) + "?v=" + digest
+
+
+def cart_url(path):
+    cart = STYLE.with_name("storefront-cart.js").read_text(encoding="utf-8")
+    return asset_url(path, "cart.js", cart)
+
+
 def render(data, path, *, preview=False, design="garden", builtin_only=False, query=""):
     theme = None
     if not builtin_only:
@@ -1158,8 +1190,10 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
     shop = data["shop"]
     base = outside(shop["website_url"]).rstrip("/")
     pages = routes(data)
+    def core_css():
+        return STYLE.read_text(encoding="utf-8") + ("" if theme else DESIGNS[design]["style"])
     if path == "/assets/site.css":
-        return STYLE.read_text(encoding="utf-8") + ("" if theme else DESIGNS[design]["style"]), "text/css"
+        return core_css(), "text/css"
     if path == "/assets/theme.css":
         return (theme.css(), "text/css") if theme else None
     if path == "/storefront.json":
@@ -1199,6 +1233,8 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
     if base and indexable:
         image_name = meta.get("photo") or shop.get("photo") or shop.get("logo") or ""
         image_url = base + "/assets/" + image_name if ASSET.fullmatch(image_name) else ""
+        if image_url and (not meta.get("photo") or section == "home"):
+            image_url += "?width=640"
         tags = {"og:type": "website", "og:site_name": shop["name"], "og:title": title,
                 "og:description": description, "og:image": image_url, "twitter:card": "summary",
                 "twitter:title": title, "twitter:description": description, "twitter:image": image_url}
@@ -1230,7 +1266,9 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
     announcement = f'<div class="announcement">{esc(shop["announcement"])}</div>' if shop["announcement"] else ""
     preview_note = '<div class="preview">Website preview</div>' if preview else ""
     data_markup = structured(data, path, section, item) + trail_schema if indexable else ""
-    scripts = "" if preview else f'<script defer src="{esc(relative(path, "/assets/cart.js"))}"></script>'
+    scripts = ""
+    if not preview:
+        scripts = f'<script defer src="{esc(cart_url(path))}"></script>'
     if not preview and path=="/checkout/":
         scripts="".join(f'<script defer src="{esc(relative(path, asset))}"></script>' for asset in ("/assets/cardpointe-tokenizer.js","/assets/storefront-payment.js"))+scripts
     layout = None
@@ -1315,14 +1353,14 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
 <nav aria-label="Policies and social links">{" ".join(notices)}</nav></footer>"""
     else:
         layout = preview_note + announcement + layout
-    theme_style = f'<link rel="stylesheet" href="{esc(relative(path, "/assets/theme.css"))}">' if theme else ""
+    theme_style = f'<link rel="stylesheet" href="{esc(asset_url(path, "theme.css", theme.css()))}">' if theme else ""
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description)}">
 <link rel="icon" type="image/png" sizes="64x64" href="{esc(relative(path, FAVICON))}">
 <link rel="apple-touch-icon" sizes="192x192" href="{esc(relative(path, TOUCH_ICON))}">
 {'<meta name="robots" content="noindex, nofollow">' if not indexable else ''}
-{verify_tag}{canonical}{social}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{theme_style}{data_markup}{scripts}</head>
+{verify_tag}{canonical}{social}<link rel="stylesheet" href="{esc(asset_url(path, "site.css", core_css()))}">{theme_style}{data_markup}{scripts}</head>
 <body data-storefront-design="{esc(design)}">{layout}</body></html>""", "text/html"
 
 

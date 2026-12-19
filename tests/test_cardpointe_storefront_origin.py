@@ -77,8 +77,8 @@ class StorefrontSubmitOriginTests(unittest.TestCase):
             with connect() as db:
                 payments.migrate(db)
                 gateway_attempts.initialize(db)
-                db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT)")
-                db.execute("INSERT INTO catalog VALUES('FLOWERS',3,'in-stock')")
+                db.execute("CREATE TABLE catalog(sku TEXT PRIMARY KEY,stock_quantity INTEGER,stock_status TEXT,disabled INTEGER DEFAULT 0)")
+                db.execute("INSERT INTO catalog VALUES('FLOWERS',3,'in-stock',0)")
                 inventory_reservations.migrate(db)
                 db.execute("CREATE TABLE storefront(id INTEGER PRIMARY KEY,published TEXT)")
                 db.execute("INSERT INTO storefront VALUES(1,?)", (json.dumps({'products':[{'sku':'FLOWERS','availability':'available','order_url':'','price_cents':100,'sizes':[]}]}),))

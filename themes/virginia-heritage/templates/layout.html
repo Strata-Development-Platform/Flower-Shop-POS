@@ -12,7 +12,7 @@
 {% endmacro %}
 <a class="skip" href="#content">Skip to content</a>
 <header id="page-top" class="bloom-head palette-{{ shop.bloom_palette|default('') }}">
-  <a class="bloom-logo" href="{{ urls.home }}">{% if shop.logo_url %}<img src="{{ shop.logo_url }}" alt="{{ shop.name }}">{% else %}{{ shop.name }}{% endif %}</a>
+  <a class="bloom-logo" href="{{ urls.home }}">{% if shop.logo_url %}<img src="{{ shop.logo_url }}?width=320" alt="{{ shop.name }}">{% else %}{{ shop.name }}{% endif %}</a>
   <div class="bloom-tools">
     <div class="places">{% for location in locations[:2] %}<a href="{{ location.url }}">{{ location.city or location.name }}</a>{% endfor %}</div>
     {% if shop.phone %}<a class="bloom-phone" href="tel:{{ shop.phone|replace(' ','')|replace('(','')|replace(')','') }}">
@@ -39,7 +39,7 @@
     {% endif %}
   </article>
   <aside>
-    <img src="{{ flowers }}" alt="" loading="lazy">
+    <img src="{{ flowers }}"{% if flowers == theme.asset_base ~ 'bloom.webp' %} width="1877" height="838"{% endif %} alt="" loading="lazy">
     <h2>Contact the shop</h2>
     {% if shop.phone %}<a href="tel:{{ shop.phone|replace(' ', '')|replace('(', '')|replace(')', '') }}">{{ shop.phone }}</a>{% endif %}
     {% if shop.email %}<a href="mailto:{{ shop.email }}">{{ shop.email }}</a>{% endif %}
@@ -47,7 +47,7 @@
   </aside>
   {% else %}
   {{ content }}
-  {% if section == 'consultation' %}<img src="{{ flowers }}" alt="" class="bp-flowers">{% endif %}
+  {% if section == 'consultation' %}<img src="{{ flowers }}"{% if flowers == theme.asset_base ~ 'bloom.webp' %} width="1877" height="838"{% endif %} alt="" class="bp-flowers">{% endif %}
   {% if section == 'about' and locations %}
   <nav aria-label="Visit our shops" class="bp-shops">
     {% for place in locations %}<a href="{{ place.url }}">{{ place.name }} <span aria-hidden="true">→</span></a>{% endfor %}
@@ -127,7 +127,7 @@
       {% for location in locations[:2] %}<a href="{{ location.url }}">{{ location.city or location.name }}</a>{% endfor %}
     </div>
     <a class="identity" href="{{ urls.home }}">
-      {% if shop.logo_url %}<img src="{{ shop.logo_url }}" alt="{{ shop.name }}">{% else %}{{ shop.name }}{% endif %}
+      {% if shop.logo_url %}<img src="{{ shop.logo_url }}?width=320" alt="{{ shop.name }}">{% else %}{{ shop.name }}{% endif %}
     </a>
     <div class="actions">
       {% if shop.phone %}<a href="tel:{{ shop.phone|replace(' ', '')|replace('(', '')|replace(')', '') }}">{{ shop.phone }}</a>{% endif %}
