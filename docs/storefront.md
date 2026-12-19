@@ -201,3 +201,9 @@ The selected layout uses the shared product, cart, order and payment services. T
 * **Website → Locations & delivery** controls each Google map. Choose the store page alone, the store and matching delivery town, or no map. Town matching uses city and state. Adjust zoom or enter a more precise address or coordinates. An explicit directions link takes priority for the directions button. Verify both the pin and route in preview. Loading a map contacts Google with the public location query.
 * **Website → Pages & policies** provides visual editing for About, custom pages and policies. The delivery introduction is under **Locations & delivery**. Select text and use the toolbar for headings, emphasis, lists, quotes, alignment and links. Use existing photo and gallery fields for images. Pasting retains supported formatting. Plain text stays available for search, summaries and older themes.
 * Save the draft and review the preview before publishing content changes. Installing this version updates the shared layout of existing Bloom publications, including the default footer and signup. Store maps also appear on existing location and matching town pages.
+
+### Public search regression audit
+
+From a source checkout with httpx installed, run
+`python tools/audit_storefront.py https://flowers.example.com --alias https://www.flowers.example.com > before.json`.
+Use only domains you manage. The tool requests the public sitemap, robots, public HTML and sample HEAD responses at a paced rate. No authentication or automatic redirects. Pass `--expected public-paths.txt` with one canonical public path per line from the approved catalog to catch missing products, and `--before before.json` on the next run for a comparison. A nonzero result requires review. Keep staff, payment, and customer checks in the disposable integration suite.

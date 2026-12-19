@@ -147,7 +147,7 @@ class StorefrontTest(unittest.TestCase):
         for client in (self.guest, self.admin):
             for verb in ("GET", "HEAD"):
                 for path in ("/pos", "/pos/", "/POS", "/pos/a?x=1", "/pos?x=1", "/login", "/register",
-                             "/delivery-log", "/print/1/receipt", "/api/orders", "/static/index.html",
+                             "/delivery-log", "/timeclock", "/timeclock/", "/customer/account/", "/api/admin/storefront", "/print/1/receipt", "/api/orders", "/static/index.html",
                              "/?register-ticket=1", "/?register-workflow=1", "/?notification=1",
                              "/checkout/", "/storefront.json", "/api/admin/storefront/preview/"):
                     result = client.request(verb, path)
