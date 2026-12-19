@@ -74,6 +74,10 @@ LIMITS = {"locations": 20, "areas": 250, "collections": 250, "pages": 40, "produ
 def migrate(db):
     db.execute(STATE_SCHEMA)
     db.execute(PHOTO_SCHEMA)
+    # Derived metadata can be rebuilt after a restore. Keep existing photo backups compatible.
+    db.execute("""CREATE TABLE IF NOT EXISTS storefront_image_sizes (
+        name TEXT PRIMARY KEY, width INTEGER NOT NULL, height INTEGER NOT NULL)""")
+    backfill_image_sizes(db)
     storefront_orders.migrate(db)
     storefront_visitors.migrate(db)
 
@@ -721,6 +725,7 @@ def save(pos, body, *, operation="save draft"):
             if draft["shop"].get("order_history") and not pos.statement_email.available(pos, pos.read_settings(db)):
                 raise ValueError("Configure the SMTP relay before enabling customer order history.")
             db.execute("DELETE FROM storefront_codes")
+            backfill_image_sizes(db)
             published = serialized(snapshot(db, draft, publish=True))
             published_at = pos.now_iso()
         elif operation == "address":
@@ -758,11 +763,34 @@ def save(pos, body, *, operation="save draft"):
         return model(db, pos)
 
 
+def remember_image_size(db, name, payload):
+    try:
+        with Image.open(BytesIO(payload)) as image:
+            width, height = image.size
+    except (OSError, ValueError, Image.DecompressionBombError):
+        width = height = 0
+    db.execute("INSERT OR REPLACE INTO storefront_image_sizes VALUES (?,?,?)", (name, width, height))
+
+
+def backfill_image_sizes(db):
+    """Read legacy images in bounded batches at migration or publication, never on a GET."""
+    db.execute("DELETE FROM storefront_image_sizes WHERE name NOT IN (SELECT name FROM storefront_photos)")
+    while True:
+        names = db.execute("""SELECT name FROM storefront_photos WHERE name NOT IN
+            (SELECT name FROM storefront_image_sizes) LIMIT 64""").fetchall()
+        if not names:
+            return
+        for (name,) in names:
+            payload = db.execute("SELECT data FROM storefront_photos WHERE name=?", (name,)).fetchone()[0]
+            remember_image_size(db, name, payload)
+
+
 def upload(pos, payload):
     mime, data = proposal_images.clean_image(base64.b64encode(payload).decode("ascii"))
     name = f"{hashlib.sha256(data).hexdigest()[:32]}.{EXTENSIONS[mime]}"
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
+        remember_image_size(db, name, data)
         if db.execute("SELECT 1 FROM storefront_photos WHERE name=?", (name,)).fetchone():
             return {"photo": name}
         _, draft, published, _ = state(db, pos)
@@ -918,6 +946,8 @@ def file_response(pos, route, *, draft=False, query="", host="", width=""):
             rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db))
             if rendered:
                 content, mime = rendered
+                if mime == "text/html":
+                    content = storefront_pages.size_photos(content, db, data)
                 response = Response(content, media_type=mime)
             elif not draft:
                 destination = public_destination(route, data)
@@ -930,7 +960,16 @@ def file_response(pos, route, *, draft=False, query="", host="", width=""):
                     response.headers["X-Robots-Tag"] = "noindex, nofollow"
             else:
                 return Response(status_code=404)
-        response.headers["Cache-Control"] = "private, no-store"
+        cache = "private, no-store"
+        if not draft and response.status_code == 200:
+            # Only the published, allowlisted photo branch and known non-payment assets.
+            # Keep a short removal window, including when theme or catalog assignments change.
+            if route.startswith("/assets/") and PHOTO.fullmatch(route[8:]) and width in ("", *storefront_pages.CARD_WIDTHS):
+                cache = "public, max-age=300, must-revalidate"
+            elif route in {"/assets/site.css", "/assets/theme.css", "/assets/cart.js", storefront_pages.FAVICON,
+                           storefront_pages.TOUCH_ICON} or route.startswith("/assets/theme/"):
+                cache = "public, max-age=60, must-revalidate"
+        response.headers["Cache-Control"] = cache
         response.headers["Content-Security-Policy"] = ("default-src 'none'; img-src 'self'; style-src 'self'; "
                                                        "script-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
         if route.startswith(("/locations/", "/delivery/")) and b' data-store-map>' in response.body:

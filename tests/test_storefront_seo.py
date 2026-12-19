@@ -69,3 +69,33 @@ class SeoTest(unittest.TestCase):
         self.assertNotIn('"offers"', markup)
         self.assertIn('"image":["https://', markup)
         self.assertTrue(storefront_pages.online_orderable(item))
+
+    def test_image_cache_and_dimensions(self):
+        from io import BytesIO
+        from PIL import Image
+        from app import storefront
+        buf = BytesIO()
+        Image.new("RGB", (900, 600), "red").save(buf, format="PNG")
+        photo = storefront.upload(self.main, buf.getvalue())["photo"]
+        self.draft["shop"]["logo"] = photo
+        self.draft["products"] = [{"sku":"SKU0","fn_id":"0","photo":photo}]
+        path = "/assets/" + photo
+        self.assertEqual(self.client.get(path).status_code, 404)
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("DELETE FROM storefront_image_sizes")
+        self.publish()
+        detail = self.client.get("/products/flower-0/")
+        self.assertIn('width="900" height="600"', detail.text)
+        self.assertIn('fetchpriority="high"', detail.text)
+        for suffix in ("", "?width=320", "?width=640"):
+            r = self.client.get(path + suffix)
+            self.assertIn("public, max-age=300", r.headers["cache-control"])
+            self.assertEqual(Image.open(BytesIO(r.content)).width, int(suffix[7:] or "900"))
+        for url in ("/assets/site.css", "/assets/theme.css", "/assets/cart.js"):
+            self.assertIn("public, max-age=60", self.client.head(url).headers["cache-control"])
+        for url in ("/", "/assets/storefront-payment.js", "/assets/cardpointe-tokenizer.js",
+                    "/storefront.json", "/checkout/", path+"?width=bogus"):
+            self.assertIn("no-store", self.client.get(url).headers["cache-control"])
+        self.assertIn("no-store", self.api("GET", "/preview" + path).headers["cache-control"])
+        self.api("POST", "/unpublish", {"revision":3})
+        self.assertEqual(self.client.get(path).status_code, 404)

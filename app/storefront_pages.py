@@ -120,18 +120,44 @@ def page_intro(copy, media, *, bloom, actions=""):
     return f'<div class="page-intro">{copy}{buttons}</div>{media}'
 
 
+PHOTO_TAG = re.compile(
+    r"""<img\b[^<>]*?\bsrc=["'](?:\.\.?/|/)*assets/([a-f0-9]{32}\.(?:jpg|png|webp))["'][^<>]*>""", re.I)
+
+
+def size_photos(html, db, data):
+    """Cover theme templates as well as core images, without exposing unpublished filenames."""
+    names = set(PHOTO_TAG.findall(html))
+    if not names:
+        return html
+    sizes = {name: (w, h) for name, w, h in db.execute(
+        "SELECT name,width,height FROM storefront_image_sizes WHERE width>0 AND height>0") if name in names}
+
+    def resize(match):
+        tag, name = match[0], match[1]
+        extra = ""
+        if name in sizes and not re.search(r"\s(?:width|height)=", tag, re.I):
+            w, h = sizes[name]
+            extra += f' width="{w}" height="{h}"'
+        if not re.search(r"\s(?:loading|fetchpriority)=", tag, re.I) and name != data["shop"].get("logo"):
+            extra += ' loading="lazy"'
+        return tag[:-1].rstrip("/") + extra + ">"
+    return PHOTO_TAG.sub(resize, html)
+
+
 def image(path, item, *, lazy=True, card=False):
     name = item.get("photo", "")
     if not ASSET.fullmatch(name):
         return ""
-    loading = ' loading="lazy"' if lazy else ""
+    loading = ' loading="lazy"' if lazy else ' loading="eager"'
+    if not lazy and (path == "/" or path.startswith("/products/")):
+        loading += ' fetchpriority="high"'
     url = esc(relative(path, "/assets/" + name))
     responsive = ""
     if card:
         candidates = ", ".join(f"{url}?width={width} {width}w" for width in CARD_WIDTHS)
         responsive = (f' width="320" height="320" srcset="{candidates}" '
                       'sizes="(max-width: 600px) 95vw, (max-width: 900px) 48vw, 320px"')
-    return f'<img src="{url}"{responsive} alt="{esc(item.get("photo_alt") or item.get("title"))}"{loading} decoding="async">'
+    return f'<img src="{url}"{responsive} alt="{esc(item.get("photo_alt") or item.get("title") or item.get("caption") or item.get("name"))}"{loading} decoding="async">'
 
 
 def gallery(path, page):
