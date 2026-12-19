@@ -63,6 +63,8 @@ def snapshot(db, area, target):
             rows(db, "orders", "entity_id=?", target)
             + rows(db, "addresses", "owner_kind='order' AND owner_id=?", target)
             + rows(db, "order_items", "entity_id=?", target)
+            + (rows(db, "imported_order_cards", "entity_id=?", target)
+               if table_exists(db, "imported_order_cards") else [])
             + rows(db, "imported_order_ids", "entity_id=? OR source_id=?", target, target)
             + rows(db, "customer_order_links", "entity_id=?", target)
         )

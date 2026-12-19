@@ -146,15 +146,17 @@ def exchange(config, sale, new):
         conn.request("POST" if new else "GET", path, body, headers)
         response = conn.getresponse()
         if new and response.status in (400,401,415,501):
-            return "rejected", None, None
+            return "rejected", None, None, None
         if new and response.status == 209:
-            return "declined", None, None
+            return "declined", None, None, None
         if response.status != 200:
-            return "pending", None, None
+            return "pending", None, None, None
         data = json.loads(response.read(512 * 1024))
     state, reference = outcome(data, sale)
     card = data["payment"].get("cardTransaction") if state == "approved" else None
-    return state, reference, card.get("last4") if isinstance(card, dict) else None
+    if not isinstance(card, dict):
+        return state, reference, None, None
+    return state, reference, card.get("last4"), card_display.brand(card.get("cardType"))
 
 
 def outcome(data, sale):
@@ -192,12 +194,12 @@ def transact(get_rw, user, config, quote, raw, device_hash=None):
                 return "rejected"
             return sale["state"]
     if sale["state"] == "pending":
-        state, reference, last = exchange(config, sale, new)
+        state, reference, last, network = exchange(config, sale, new)
         with closing(get_rw()) as db, db:
             update = db.execute("UPDATE clover_sales SET state=?, provider_id=? WHERE checkout_key=? AND state='pending'",
                        (state, reference, sale["checkout_key"]))
             if update.rowcount and state == "approved":
-                card_display.save_clover(db, sale, last)
+                card_display.save_clover(db, sale, last, network)
             if update.rowcount and state in ("declined","rejected"):
                 key = sale["checkout_key"]
                 hold = db.execute("SELECT state FROM inventory_reservations WHERE request_key=?",("card:"+key,)).fetchone()

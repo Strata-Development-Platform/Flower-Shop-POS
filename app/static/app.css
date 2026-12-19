@@ -277,6 +277,15 @@ body[data-page="customer-detail"] .breadcrumbs strong { min-width:0; max-width:1
   body[data-page="customer-detail"] .workspace-controls { grid-column:1 / -1; grid-row:3; }
   body[data-page="customer-detail"] #display-settings { grid-column:3; }
 }
+.internal-card-heading {display:flex; align-items:baseline; gap:.45rem 1rem; flex-wrap:wrap; justify-content:space-between}
+.internal-card-heading h3 {margin:0}
+.internal-card + .internal-card {border-top:1px solid var(--line); margin-top:1rem; padding-top:1rem}
+.internal-card dl {display:flex; flex-wrap:wrap; gap:.75rem 1.5rem; margin:.6rem 0 0}
+.internal-card dl div {min-width:0; flex:1 1 9rem}
+.internal-card dl div:nth-child(2) {flex-basis:14rem}
+.internal-card dt {color:var(--dim); font-size:.85em}
+.internal-card dd {margin:.2rem 0 0; font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+@media print {#internal-cards, .internal-card-audit {display:none !important}}
 .note { border-top:1px solid var(--line); padding:.48rem 0; }
 .note .who { color:var(--dim); font-size:.78rem; display:block; }
 .big { font-weight:700; }

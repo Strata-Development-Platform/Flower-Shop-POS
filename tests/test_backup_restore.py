@@ -68,6 +68,7 @@ with closing(main.get_rw()) as db, db:
     db.execute("INSERT INTO inventory_consumed_items VALUES('pos:123','sample-sku','inventory-test-token',1)")
     db.execute("UPDATE standing_orders SET frequency='monthly', next_date='2027-02-28', anchor_day=31")
     db.execute("UPDATE orders SET source='archive' WHERE entity_id=9")
+    db.execute("INSERT INTO imported_order_cards(entity_id,last_four,brand,expiry) VALUES(9,'0024','Visa','0531')")
     db.execute(backup_schema.OPTIONAL["imported_customer_ids"])
     db.execute("INSERT INTO imported_customer_ids SELECT 301, min(customer_id) FROM customers")
     db.execute("INSERT INTO pos_users(entity_id,name,timeclock_pincode) VALUES (20,'Imported worker','legacy-pin')")
@@ -219,6 +220,7 @@ with closing(main.get_db()) as db:
     assert db.execute("SELECT route FROM dispatch_items WHERE entity_id=9").fetchone()[0] == 1
     assert db.execute("PRAGMA foreign_key_check").fetchone() is None
     assert db.execute("SELECT count(*) FROM orders").fetchone()[0] == 9
+    assert tuple(db.execute("SELECT last_four,brand,expiry FROM imported_order_cards WHERE entity_id=9").fetchone()) == ('0024','Visa','0531')
     assert db.execute("SELECT count(*) FROM imported_payment_activity").fetchone()[0] == 2
     assert db.execute("SELECT source_id FROM imported_customer_ids").fetchone()[0] == 301
     assert db.execute("SELECT timeclock_pincode FROM pos_users WHERE entity_id=20").fetchone()[0] is None
