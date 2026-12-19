@@ -460,6 +460,7 @@ async def app_lifespan(_app):
     phone_alerts = asyncio.create_task(phone_notifications.run(sys.modules[__name__]))
     outbound_orders = asyncio.create_task(wire_out.run(sys.modules[__name__]))
     late_fee_worker = asyncio.create_task(late_fees.run(sys.modules[__name__]))
+    review_worker = asyncio.create_task(storefront.storefront_marketing.run(sys.modules[__name__]))
     email_worker = asyncio.create_task(statement_email.run(sys.modules[__name__]))
     try:
         yield
@@ -470,6 +471,7 @@ async def app_lifespan(_app):
         outbound_orders.cancel()
         late_fee_worker.cancel()
         email_worker.cancel()
+        review_worker.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
         with suppress(asyncio.CancelledError):
@@ -482,6 +484,8 @@ async def app_lifespan(_app):
             await late_fee_worker
         with suppress(asyncio.CancelledError):
             await email_worker
+        with suppress(asyncio.CancelledError):
+            await review_worker
         await run_in_threadpool(CUSTOMER_DIRECTORY.close)
         await run_in_threadpool(CUSTOMER_CONTACTS.close)
 
@@ -1777,6 +1781,7 @@ async def print_view(eid: int, view: str, request: Request):
             return JSONResponse({"error": "A receipt requires a posted order or account payment."}, 409)
         with closing(get_db()) as con:
             settings = read_settings(con, branding=True, location=order["selling_location_id"] or 1)
+            settings["review_qr_url"] = storefront.storefront_marketing.receipt_url(con, order)
         return HTMLResponse(receipt_printing.browser_receipt(settings, order=order),
                             headers={"Cache-Control": "private, no-store"})
     if view not in _PRINT_VIEWS:
@@ -1937,6 +1942,7 @@ def dispatch_receipt(eid, kind):
             (eid,),
         ).fetchone() is not None
         logo = shop_branding.read_logo(con)
+        settings["review_qr_url"] = storefront.storefront_marketing.receipt_url(con, order)
         payload = receipt_printing.format_receipt(printer, settings, order, copy=kind == "copy", cash_drawer=cash,
                                                  logo=logo["data"] if logo else None)
         if checkout:
@@ -3435,6 +3441,9 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                       str(order_pricing.amount(body.get('delivery_charge'), 'Delivery charge')))
             if route and route["requires_override"]:
                 audit(con, "orders", result["entity_id"], "delivery_area_override", None, route["override_reason"])
+            if (not DEMO_MODE and not is_marked_test and gateway_environment == "production"
+                    and not draft and (web_reviewer is not None or body.get("pos_review_consent"))):
+                storefront.storefront_marketing.on_sale(con, result["entity_id"], request_key, body, web_reviewer is not None)
             if request_key:
                 if web_reviewer is not None:
                     con.execute("INSERT INTO web_order_decisions VALUES(?,?,?,?,?,?,?,?)",
@@ -4283,6 +4292,11 @@ async def api_settings_get(request: Request):
                        "receipt_mode", "tax_rate", "tax_delivery",
                        "live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount"}
             effective = read_settings(con, location=branch_id(), register=user.register)
+            if not DEMO_MODE and storefront.live_enabled(con):
+                data = storefront.storefront_marketing.published(con)
+                if storefront.storefront_marketing.branch(data, branch_id()):
+                    visible.add("review_channels")
+                    effective["review_channels"] = ",".join(k for k in ("email", "sms") if data["shop"].get("review_" + k))
             return [{"key": key, "value": effective.get(key, SETTING_DEFAULTS.get(key, ("",))[0])}
                     for key in sorted(visible)] + [
                         {"key": "delivery_routing_configured", "value": "1" if google_keys.source(GOOGLE_KEYS_DIR, "routes") != "missing" else "0"},

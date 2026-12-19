@@ -80,11 +80,69 @@ function mergeWebsiteAreas(text, areas, redirects) {
   return {additions,links};
 }
 
+// Import editorial content only. Keep private configuration, products and redirects out of the file.
+async function localStorefrontDraft(draft, pack, upload) {
+  if (!draft.shop.website_url || pack?.format !== "local-florist-v1" || pack.origin !== draft.shop.website_url)
+    throw new Error("Choose a local profile for this exact website address.");
+  const next = JSON.parse(JSON.stringify(draft)), pictures = [];
+  function copy(row, input, allowed) {
+    for (const key of allowed.split(" ")) {
+      if (!Object.hasOwn(input, key)) continue;
+      if (typeof input[key] !== "string") throw new Error("Expected plain text in the local profile.");
+      row[key] = input[key];
+    }
+  }
+  copy(next.shop, pack.shop, "local_intro local_links headline intro bloom_heading bloom_button seo_title seo_description");
+  if (pack.shop.campaign_tracking === true) next.shop.campaign_tracking = true;
+  for (const section of ["locations", "areas", "pages"]) {
+    const rows = pack[section] || [];
+    if (!Array.isArray(rows) || rows.length > 100 || new Set(rows.map(x => x.slug)).size !== rows.length)
+      throw new Error("Check the local profile entries.");
+    for (const input of rows) {
+      if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(input.slug || "")) throw new Error("Check the page link endings.");
+      let row = next[section].find(x => x.slug === input.slug);
+      if (section === "pages" && !row) {
+        row = {slug:input.slug, gallery:[], link_url:"", link_label:"", photo:"", photo_alt:"", seo_title:"", seo_description:""};
+        next.pages.push(row);
+      }
+      if (!row || (section === "locations" && (row.zip !== input.zip || row.address !== input.address)))
+        throw new Error("Check the website entry for " + input.slug + " before importing.");
+      copy(row, input, "description seo_title seo_description");
+      if (section === "locations") {
+        copy(row, input, "weekly_hours delivery_slug");
+        if (input.pictures?.length) {
+          if (input.pictures.length > 6) throw new Error("Use up to six photos per shop.");
+          pictures.push([row, input.pictures]);
+        }
+      } else if (section === "areas") {
+        copy(row, input, "collection_id zips questions local_links");
+      } else {
+        if (row.title && row.title !== input.title) throw new Error("Another page uses " + input.slug);
+        copy(row, input, "title local_links");
+        if (Object.hasOwn(input, "description")) delete row.description_html;
+      }
+    }
+  }
+  for (const [place, photos] of pictures) {
+    const result = [];
+    for (const photo of photos) {
+      if (!photo.alt || typeof photo.alt !== "string" || typeof photo.webp !== "string")
+        throw new Error("Check shop photos and descriptions.");
+      const blob = new Blob([Uint8Array.from(atob(photo.webp), c => c.charCodeAt(0))], {type:"image/webp"});
+      result.push({photo:await upload(blob), photo_alt:photo.alt});
+    }
+    Object.assign(place, result[0]);
+    const known = new Set((place.gallery || []).map(row => row.photo));
+    place.gallery = [...(place.gallery || []), ...result.slice(1).filter(row => !known.has(row.photo))];
+  }
+  return next;
+}
+
 async function bindStorefrontSettings(panel, focusProduct = null) {
   const endpoint = "/api/admin/storefront";
   const tabs = [["shop", "Shop details"], ["delivery", "Locations & delivery"], ["catalog", "Products"], ["categories", "Categories"],
     ["addons", "Website add-ons"], ["frontpage", "Front page products"],
-    ["content", "Pages & policies"], ["inbox", "Inquiries"], ["orders", "Website orders"], ["publishing", "Publish"]];
+    ["content", "Pages & policies"], ["inbox", "Inquiries"], ["orders", "Website orders"], ["marketing", "Marketing"], ["publishing", "Publish"]];
   let current = focusProduct ? "catalog" : "shop", model, draft, dirty = false, busy = false;
   const posEdits = new Map();
   let search = "", catalogPage = 1, lookupVersion = 0, addonSearch = "";
@@ -379,6 +437,108 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       </details>`;
   }
 
+  function showMarketing() {
+    const towns = draft.areas.filter(a => a.kind === "town" && a.slug);
+    const choices = towns.map(a => `<option value="${esc(a.slug)}">${esc(a.name)}</option>`).join("");
+    const stores = [["","No review link"], ...(model.review_stores || []).map(r => [String(r.id),r.name])];
+    return `<div class="website-marketing">
+      <h4>Local search and orders</h4>
+      <p>Set up local shopping under Shop details. Match each location to a delivery town under Locations &amp; delivery.</p>
+      <section><h5>Campaign links</h5>
+      ${field("shop.campaign_tracking","Remember campaign labels in this browser tab for 30 minutes", {type:"checkbox"})}
+      <p class="sub">Only recognized campaign names and sources are recorded with online quotes. No advertising scripts or visitor IDs. Save and publish to activate.</p>
+      <div class="cols"><label>Delivery town<select data-market-town>${choices}</select></label>
+      <label>Audience<select data-market-channel>
+        <option value="local">Google Ads · Nearby shoppers</option>
+        <option value="delivery">Google Ads · Out-of-town senders</option>
+        <option value="brand">Google Ads · Shop name</option>
+        <option value="maps">Google Business Profile</option>
+        <option value="partner">Local partner</option>
+      </select></label></div>
+      <label>Destination link<input readonly data-market-url></label><p class="sub" data-market-tip></p></section>
+      <section><h5>Review invitations</h5>
+      <p>Choose the POS location that sells each order. Paste the review link from the verified Google Business Profile. Leave unmapped shops blank. A request goes to the consenting buyer after pickup or delivery, at most once per contact in 30 days. Funeral and sympathy orders are excluded.</p>
+      ${draft.locations.map((place,i) => `<h6>${esc(place.name)}</h6>` + textFields("locations."+i, [
+        ["review_store","Selling location",{options:stores}],["review_url","Google review link",{type:"url",placeholder:"https://g.page/r/…/review"}]])).join("")}
+      ${field("shop.review_delay", "Hours after fulfillment (1–168)",{placeholder:"24"})}
+      ${field("shop.review_qr","Add a Google review QR code to POS sales receipts",{type:"checkbox"})}
+      ${field("shop.review_email","Allow a buyer to request one email using the shop mail relay",{type:"checkbox"})}
+      ${field("shop.review_sms","Allow a buyer to request one text message using Twilio",{type:"checkbox"})}
+      <p data-provider-status class="sub"></p>
+      <p class="sub">Publishing enables the selected options. Ensure consent and provider settings are in place first. A claimed or unconfirmed message will never be retried automatically.</p></section>
+      <section><h5>Marketing report</h5><div data-market-report role="status">Loading orders…</div></section>
+      <section><h5>Search visibility</h5>
+      <p><a href="https://search.google.com/search-console/" target="_blank" rel="noopener">Search Console</a> ·
+      <a href="https://ads.google.com/" target="_blank" rel="noopener">Google Ads</a> ·
+      <a href="https://analytics.google.com/" target="_blank" rel="noopener">Analytics</a></p>
+      <p>Paste the first five columns from a Search Console Queries spreadsheet, including query, clicks, impressions, CTR and position. This comparison stays in this tab.</p>
+      <textarea data-query-import rows="3" aria-label="Search Console query rows"></textarea><div data-query-result></div>
+      </section></div>`;
+  }
+
+  function marketingLink() {
+    const town = fields.querySelector("[data-market-town]").value;
+    const kind = fields.querySelector("[data-market-channel]").value;
+    const place = draft.locations.find(p => town && p.delivery_slug === town);
+    const [source, medium, tip] = {
+      local:["google","cpc","Target people in or regularly in your delivery area. Use local florist and flower delivery searches."],
+      delivery:["google","cpc","Reach senders outside the area. Include the town and state in each keyword."],
+      brand:["google","cpc","Use your real business name and send shoppers to the homepage."],
+      maps:["google","maps","Use the matching shop page on the verified Business Profile."],
+      partner:["partner","referral","Share with a local venue or community partner."]
+    }[kind];
+    const base = draft.shop.website_url, url = fields.querySelector("[data-market-url]");
+    const valid = base && (kind === "brand" || (town && (kind !== "maps" || place?.slug)));
+    const path = kind === "brand" ? "/" : kind === "maps" ? "/locations/"+place?.slug+"/" : "/delivery/"+town+"/";
+    url.value = valid ? base + path + "?" + new URLSearchParams({utm_source:source,utm_medium:medium,
+      utm_campaign:kind === "brand" ? "brand" : town+"-"+kind}) : "";
+    fields.querySelector("[data-market-tip]").textContent = valid ? tip : "Save the website address, delivery town and matching shop first.";
+  }
+
+  function searchVisibility(text) {
+    const terms = draft.areas.filter(a => a.kind === "town").map(a => a.name.toLowerCase()).filter(Boolean);
+    const rows = text.slice(0,200000).split(/\r?\n/).map(s => s.split("\t")).filter(r =>
+      r.length >= 5 && /^\d/.test(r[1]) && terms.some(t => r[0].toLowerCase().includes(t)));
+    fields.querySelector("[data-query-result]").innerHTML = rows.length ?
+      `<p>${rows.length} queries mention a delivery town. Showing up to 50 in export order.</p>
+       <table><thead><tr><th>Query</th><th>Clicks</th><th>Impressions</th><th>CTR</th><th>Position</th></tr></thead>
+       <tbody>${rows.slice(0,50).map(r => "<tr>"+r.slice(0,5).map(x=>"<td>"+esc(x)+"</td>").join("")+"</tr>").join("")}</tbody></table>` :
+       "<p>No matching town queries. Paste tab-separated rows from a spreadsheet.</p>";
+  }
+
+  async function loadMarketing() {
+    const report = fields.querySelector("[data-market-report]");
+    marketingLink();
+    fields.querySelectorAll("[data-market-town],[data-market-channel]").forEach(el => el.onchange = marketingLink);
+    fields.querySelector("[data-market-url]").onclick = event => event.target.select();
+    fields.querySelector("[data-query-import]").oninput = event => searchVisibility(event.target.value);
+    try {
+      const data = await jget(endpoint + "/marketing");
+      if (!report.isConnected) return;
+      fields.querySelector("[data-provider-status]").textContent = data.sms_ready ?
+        "Twilio settings present. Delivery has not been tested here." : "Twilio is not configured. Leave text messages off.";
+      report.innerHTML = `<p>Last 30 days of accepted online card orders by quote date. Sales include taxes and fees less recorded refunds on completed orders. Canceled, reversed and sandbox orders are excluded.</p>
+        <table><thead><tr><th>Source / medium / campaign</th><th>Accepted</th><th>Completed</th><th>Sales</th></tr></thead><tbody>
+        ${data.sales.map(r => `<tr><td>${esc(r.label)}</td><td>${r.accepted}</td><td>${r.completed}</td><td>$${(r.net_cents/100).toFixed(2)}</td></tr>`).join("") ||
+          '<tr><td colspan="4">No accepted online orders in this period.</td></tr>'}</tbody></table>
+        <h5>Recent review invitations</h5><p class="sub">Latest 100. Submitted means the mail or text provider accepted the message.</p>
+        <table><thead><tr><th>Order</th><th>Channel</th><th>Status</th><th>Scheduled or updated</th></tr></thead><tbody>
+        ${data.history.map(r => `<tr><td>${esc(r.reference)}</td><td>${esc(r.channel)}</td><td>${esc(r.state)}</td><td>${new Date((r.state === "scheduled" ? r.due : r.updated)*1000).toLocaleString()}</td></tr>`).join("") ||
+          '<tr><td colspan="4">No review invitations yet.</td></tr>'}</tbody></table>`;
+    } catch (error) { report.textContent = error.message; }
+  }
+
+
+  function localFields() {
+    return `<details><summary>Local shopping and delivery</summary>
+       <label>Import a local profile (.json) <input type="file" accept=".json" data-local-import></label>
+       <p class="sub">Applies matching shop copy, location photos, delivery information, guides and optional first-party campaign tracking in the editor. Review before saving. Products and checkout options stay unchanged.</p>
+       <p>Connect each location to its delivery town in Locations &amp; delivery. Add a headline below to show the shop photos and ordering links.</p>
+       ${field("shop.local_intro","Local shopping headline")}
+       ${field("shop.local_links","Local guides, one label | /website-path/ per line",{area:true})}
+       </details>`;
+  }
+
   function showShop() {
     return `<h4>Shop details</h4>${heritageFields()}${textFields("shop", [
       ["name", "Shop name"], ["phone", "Public phone"], ["email", "Public email", {type:"email"}],
@@ -388,6 +548,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       <label>${get("shop.logo") ? "Replace logo" : "Upload logo"} <input type="file" accept="image/jpeg,image/png,image/webp" data-web-logo></label></div>
       <h5>Homepage photo</h5>${photoFields("shop")}
       <h5>Customer services</h5>
+      ${localFields()}
       ${field("shop.hide_sold_out", "Hide sold-out items on the website", {type:"checkbox"})}
       <p class="sub">Hide unavailable items from listings, suggestions and the sitemap. Their links temporarily lead to the catalog. POS stock and holds still apply.</p>
       ${field("shop.contact_form", "Accept messages on Contact & hours", {type:"checkbox"})}
@@ -415,7 +576,11 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
         ["map_mode", "Interactive Google map", {options:[["","Store and matching delivery town"],["store","Store page only"],["off","Hide map"]]}],
         ["map_query", "Map pin override", {placeholder:"Optional address or latitude, longitude. Defaults to the store address."}],
         ["map_zoom", "Map zoom", {options:[["","Street (default)"],["12","Town"],["14","Neighborhood"],["16","Street"],["18","Building"]]}],
-        ["description", "What visitors should know", {area:true}]]) + searchPreview(root, "location"),
+        ["description", "What visitors should know", {area:true}],
+        ["delivery_slug","Link to a delivery town",{options:[["","No link"],...draft.areas.filter(a => (!a.kind || a.kind === "town") && a.slug).map(a => [a.slug, a.name])]}],
+        ["profile_url","Public business profile URL",{type:"url"}],
+        ["weekly_hours","Search hours to match regular hours, one per line (Mo 09:00-17:00). Leave blank for call-ahead.",{area:true}]])
+      + photoFields(root) + galleryEditor(root) + searchPreview(root, "location"),
       "Add each storefront or pickup location with its own hours and contact details.")}
       <h4>Delivery areas</h4>${richField("shop.delivery", "Delivery instructions and policy")}
       <label>Import delivery pages and old links from a tab-separated file with columns kind, name, region, slug and old
@@ -423,7 +588,9 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       ${rowList("areas", "areas", root => textFields(root, [["name", "Town, facility or ZIP code"], ["region", "State"],
         ["kind", "Directory section", {options:[["town","Towns and communities"],["facility","Facilities and venues"],["zip","ZIP codes"]]}],
         ["collection_id", "Arrangements to feature here", {options:[["","Homepage selections"], ...draft.collections.map(c => [c.id, c.name])]}],
-        ["zips", "ZIP codes served"], ["description", "Delivery details for this area", {area:true}]]) + searchPreview(root, "delivery area"),
+        ["zips", "ZIP codes served"], ["description", "Delivery details for this area", {area:true}],
+        ["questions","Local questions, one question | answer per line",{area:true}],
+        ["local_links","Related links, one label | /website-path/ per line",{area:true}]]) + searchPreview(root, "delivery area"),
         "Add the communities you deliver to. Include specific local details for each area.")}`;
   }
 
@@ -705,6 +872,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       ${rowList("pages", "pages", root => textFields(root, [
         ["title", "Page title"], ["link_url", "Button link (optional)", {type:"url"}],
         ["link_label", "Button label (optional)"],
+        ["local_links", "Related links, one label | /website-path/ per line", {area:true}],
       ]) + richField(root + ".description", "Page text") + field(root + ".consultation_link", "Show a consultation button when consultations are enabled", {type:"checkbox"}) +
         photoFields(root) + galleryEditor(root) +
         searchPreview(root, "page text"), "Add pages for weddings, your team, or other shop services.")}
@@ -870,13 +1038,14 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     const openRows = new Set([...fields.querySelectorAll("[data-website-item][open]")].map(el => el.dataset.websiteItem));
     panel.querySelectorAll("[data-website-tab]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.websiteTab === current)));
     fields.innerHTML = focusProduct ? showFocusedProduct() : ({shop:showShop, delivery:showDelivery, catalog:showCatalog, categories:showCategories, addons:showAddons, frontpage:showFrontPage, content:showPages,
-      inbox:showInbox, orders:showOrders, publishing:showPublish})[current]();
+      marketing:showMarketing, inbox:showInbox, orders:showOrders, publishing:showPublish})[current]();
     for (const item of fields.querySelectorAll("[data-website-item]")) {
       if (openRows.has(item.dataset.websiteItem) || item.dataset.websiteItem === focusPath ||
           focusPath?.startsWith?.(item.dataset.websiteItem + ".")) item.open = true;
       if (item.classList.contains("website-product-item")) expandProduct(item);
     }
     if (current === "publishing") showReview();
+    if (current === "marketing") loadMarketing();
     if (current === "inbox") loadInbox();
     if (current === "catalog") lookupCatalog();
     if (current === "addons") renderCheckoutAddons();
@@ -1017,6 +1186,28 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     changed();
   };
   fields.onchange = async event => {
+    if (event.target.matches("[data-local-import]") && event.target.files.length) {
+      if (busy) return;
+      const file = event.target.files[0], before = JSON.stringify(draft);
+      busy = true;
+      updateActions();
+      try {
+        if (file.size > 8 * 1024 * 1024) throw new Error("Use a local profile under 8 MB.");
+        const updated = await localStorefrontDraft(draft, JSON.parse(await file.text()), async blob => {
+          const response = await fetch(endpoint + "/photos", {method:"POST", body:blob, headers:staffLocationHeaders()});
+          const result = await response.json();
+          if (!response.ok || !result.photo) throw new Error(result.error || "Check your shop photos.");
+          return result.photo;
+        });
+        if (JSON.stringify(draft) !== before) throw new Error("The draft changed during import. Try again.");
+        draft = updated;
+        changed();
+        draw();
+        status.textContent = "Local profile loaded. Review the locations and guides, then save and preview.";
+      } catch (error) { status.textContent = error.message; }
+      finally { busy = false; event.target.value = ""; updateActions(); }
+      return;
+    }
     if (event.target.matches("[data-import-areas]") && event.target.files.length) {
       try {
         const {additions,links} = mergeWebsiteAreas(await event.target.files[0].text(), draft.areas, draft.redirects);

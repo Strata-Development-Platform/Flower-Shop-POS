@@ -216,6 +216,34 @@
     });
   }
 
+  // Keep a short-lived source in this tab only. No referrer URLs or click identifiers.
+  const campaignKey = "flower-shop-source";
+  function campaignTags() {
+    try {
+      if (document.body?.dataset?.campaignTracking !== "on") return null;
+      const query = new URLSearchParams(location.search);
+      let source = query.get("utm_source"), medium = query.get("utm_medium");
+      if (query.has("gclid")) { source = "google"; medium = "cpc"; }
+      if (!source && document.referrer) {
+        const host = new URL(document.referrer).hostname;
+        if (host !== location.hostname && /^(www\.)?(google|bing)\.com$/.test(host)) {
+          source = host.includes("google") ? "google" : "bing";
+          medium = "organic";
+        }
+      }
+      if (["google/cpc","google/maps","google/organic","bing/organic","partner/referral",
+           "instagram/social","facebook/social"].includes(source + "/" + medium)) {
+        const tag = query.get("utm_campaign") || "";
+        const campaign = /^(brand|[a-z0-9-]{1,120}-(local|maps|delivery|partner))$/.test(tag) ? tag : "";
+        sessionStorage.setItem(campaignKey, JSON.stringify({source,medium,campaign,at:Date.now()}));
+      }
+      const saved = JSON.parse(sessionStorage.getItem(campaignKey) || "null");
+      if (saved && Date.now() - saved.at < 1800000)
+        return {source:saved.source, medium:saved.medium, campaign:saved.campaign};
+    } catch (_) { /* Storage is optional. */ }
+    return null;
+  }
+  const tags = campaignTags();
   const storageKey = "flower-shop-cart";
   const checkout = document.querySelector("[data-storefront-checkout]");
   let cart;
@@ -547,7 +575,7 @@
   function completePayment(result){
     finished=true;cart=[];
     showCount([]);
-    try{sessionStorage.removeItem(storageKey);}catch(_){}
+    try{sessionStorage.removeItem(storageKey); sessionStorage.removeItem(campaignKey);}catch(_){}
     if(["awaiting_acceptance","refund_review","rejected"].includes(result.status)){
       const message={
         awaiting_acceptance:"Payment approved. Your order is waiting for shop acceptance.",
@@ -658,6 +686,7 @@
         if(result?.reference)completePayment(result);
         else { status.textContent="Previous quote released. Review a new payment."; resetEstimate(); }
       }else{
+        if (tags) raw.campaign_tags = tags;
         const result=await payment.pay(raw,online);
         if(result?.reference)completePayment(result);
         else status.textContent="Payment cancelled; no charge submitted.";

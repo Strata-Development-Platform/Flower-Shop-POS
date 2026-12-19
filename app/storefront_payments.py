@@ -20,10 +20,12 @@ from fastapi.responses import JSONResponse,Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from . import storefront_marketing
     from . import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions, web_order_products
     from .request_payloads import json_object
     from .cardpointe import GatewayUncertain, validate_billing
 else:
+    import storefront_marketing
     import staff, gateway_attempts, cardpointe_execution, web_orders, storefront_orders, order_pricing, inventory_reservations, address_suggestions, web_order_products
     from request_payloads import json_object
     from cardpointe import GatewayUncertain, validate_billing
@@ -44,6 +46,7 @@ class SubmitRateLimited(Exception):
 
 def migrate(db):
     db.execute(SCHEMA)
+    storefront_marketing.migrate(db)
     db.execute(web_orders.SCHEMA)
     web_order_products.migrate(db)
     # All sessions issued before sandbox support were production quotes.
@@ -406,6 +409,8 @@ def create_quote(pos,raw,client):
                     digest,checkout,amount_cents,environment,gateway_site,gateway_merchant) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                    (key,hashlib.sha256(secret.encode()).hexdigest(),client_hash,now,now+900,
                     u.id,u.location,u.register,digest,frozen,totals["amount_cents"],mode,identity["site"],identity["merchant_id"]))
+        if mode == "production" and not body.get("storefront_wire_out"):
+            storefront_marketing.capture(db, raw, key, u.location, now)
         return response({"request_key":key,"secret":secret,"expires":now+900,"sandbox":mode=="uat",
                          "site":identity["site"],**totals, **({"wire_out": True, "wire_fee_cents": totals.get("wire_fee_cents", 0)} if body.get("storefront_wire_out") else {})})
 

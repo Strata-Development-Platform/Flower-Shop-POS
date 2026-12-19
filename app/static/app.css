@@ -927,3 +927,9 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .history-calendar-grid button { min-width:0; padding:.45rem .15rem; color:inherit; background:transparent; border:1px solid #b8c8bf }
 .history-calendar-grid button[aria-pressed="true"] { outline:2px solid currentColor; outline-offset:-2px }
 .history-calendar-grid b { display:inline-block; margin-left:.15em; padding:0 .35em; border-radius:1em; background:#285840; color:white; font-size:.75em }
+
+.website-marketing section {margin:14px 0;padding:16px;border:1px solid var(--line,#d5deda);border-radius:12px;overflow:auto}
+.website-marketing h5,.website-marketing h6 {margin:10px 0;font-size:1rem}
+.website-marketing table {width:100%;font-variant-numeric:tabular-nums}
+.website-marketing td,.website-marketing th {padding:.55rem;text-align:left;border-bottom:1px solid var(--line,#ddd)}
+.website-marketing textarea,.website-marketing [data-market-url] {width:100%}
