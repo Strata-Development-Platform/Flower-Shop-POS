@@ -95,6 +95,28 @@ def printable(value):
     return "".join(c if c.isprintable() else " " for c in str(value or ""))
 
 
+def review_code(settings):
+    """Render locally, including a quiet zone, without external image services."""
+    url = settings.get("review_qr_url")
+    if not url:
+        return b""
+    import segno
+    buf = BytesIO()
+    segno.make_qr(url, error="m").save(buf, kind="png", scale=4, border=4)
+    return buf.getvalue()
+
+
+def qr_commands(settings):
+    code = review_code(settings)
+    if not code:
+        return b""
+    with Image.open(BytesIO(code)) as image:
+        bitmap = ImageOps.invert(image.convert("L")).convert("1")
+        size = ((bitmap.width + 7) // 8).to_bytes(2, "little") + bitmap.height.to_bytes(2, "little")
+        return (b"\x1ba\x01Share your experience on Google\n\x1dv0\x00" + size +
+                bitmap.tobytes() + b"\n\n\n\x1ba\x00")
+
+
 def browser_receipt(settings, *, order=None, activity=None):
     def e(value):
         return escape(str(value if value is not None else ""))
@@ -165,6 +187,10 @@ def browser_receipt(settings, *, order=None, activity=None):
     footer = f"<p>Paid by {e(method)}</p>" if method and (activity is not None or (cents(finance["paid"]) or 0) > 0) else ""
     if order:
         footer += "".join(f"<p>{e(label)}</p>" for label in order.get("card_labels", ()))
+        if code := review_code(settings):
+            from base64 import b64encode
+            footer += ('<p>Share your experience on Google<br><img alt="Review QR code" width="140" '
+                       f'src="data:image/png;base64,{b64encode(code).decode()}"></p>')
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>
 @page {{margin: 3mm}} * {{box-sizing:border-box}}
@@ -302,6 +328,8 @@ def format_receipt(printer, settings, order=None, *, copy=False, cash_drawer=Fal
     lines.append("-" * width)
     add("Thank you", center=True)
     payload = b"\x1b@\x1bt\x00" + logo_commands(logo, width) + ("\n".join(lines) + "\n\n\n\n").encode("cp437", "replace")
+    if order:
+        payload += qr_commands(settings)
     if printer.cut:
         payload += b"\x1d\x56\x42\x03"
     if cash_drawer and not copy and order is not None and printer.drawer in DRAWER_PINS:

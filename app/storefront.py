@@ -19,9 +19,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
+    from . import storefront_marketing
     from . import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from .request_payloads import bounded_body, json_object
 else:
+    import storefront_marketing
     import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from request_payloads import bounded_body, json_object
 
@@ -56,16 +58,17 @@ SHOP_FIELDS = {
     **{f"bloom_tile_{n}": 300 for n in range(1, 5)},
     **{f"bloom_section_{n}": 20 for n in range(1, 6)},
     **{f"bloom_{key}_title": 100 for key in ("collections", "selection", "story", "visit")},
+    "local_intro": 240, "local_links": 1000,
     "name": 100, "headline": 120, "intro": 2000, "announcement": 200, "phone": 40, "email": 254,
     "about": 7000, "delivery": 7000, "substitutions": 7000, "returns": 7000, "privacy": 7000,
     "seo_title": 120, "seo_description": 300, "photo_alt": 220,
 }
 ENTRY_FIELDS = {
-    "locations": {"name": 100, "address": 200, "city": 100, "region": 80, "zip": 16, "phone": 40,
+    "locations": {"photo_alt": 220, "delivery_slug": 120, "weekly_hours": 240, "name": 100, "address": 200, "city": 100, "region": 80, "zip": 16, "phone": 40,
                   "hours": 600, "special_hours": 600, "description": 3000},
-    "areas": {"name": 100, "region": 80, "zips": 250, "description": 4000},
+    "areas": {"questions": 2400, "local_links": 1000, "name": 100, "region": 80, "zips": 250, "description": 4000},
     "collections": {"name": 100, "description": 4000, "parent": 100, "photo_alt": 220},
-    "pages": {"title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
+    "pages": {"local_links": 1000, "title": 120, "description": 10000, "photo_alt": 220, "link_label": 80},
     "products": {"title": 160, "description": 5000, "photo_alt": 220, "collection": 100, "additional_collections": 2000, "addon_skus": 2000, "addon_label": 80, "addon_group": 80, "subtitle": 120},
 }
 LIMITS = {"locations": 20, "areas": 250, "collections": 250, "pages": 40, "products": 3000, "redirects": 3000}
@@ -224,6 +227,15 @@ def normalize(db, data, *, previous=None):
         shop["hide_sold_out"] = True
     if shop["inquiry_notices"]:
         storefront_visitors.email_of(shop)
+    for flag in ("review_email", "review_sms", "review_qr", "campaign_tracking"):
+        if type(source.get(flag, False)) is not bool:
+            raise ValueError("Check the marketing options.")
+        if source.get(flag):
+            shop[flag] = True
+    delay = clean_text(source, "review_delay", 3) or "24"
+    if not re.fullmatch("[0-9]{1,3}", delay) or not 1 <= int(delay) <= 168:
+        raise ValueError("Choose a review delay between 1 and 168 hours.")
+    shop["review_delay"] = delay
     shop["portfolio_url"] = https_url(source, "portfolio_url")
     shop["gallery"] = gallery_rows(source)
     shop["photo"] = photo(source)
@@ -312,6 +324,20 @@ def normalize(db, data, *, previous=None):
                         raise ValueError("Choose a delivery area type.")
                     entry["collection_id"] = clean_text(item, "collection_id", 80)
                 if section == "locations":
+                    entry["gallery"] = gallery_rows(item)
+                    entry["profile_url"] = https_url(item, "profile_url")
+                    entry["review_url"] = https_url(item, "review_url")
+                    entry["review_store"] = clean_text(item, "review_store", 16)
+                    if entry["review_url"] and not storefront_marketing.review_url(entry["review_url"]):
+                        raise ValueError("Use the Google review link from your Business Profile.")
+                    if entry["review_store"]:
+                        store = entry["review_store"]
+                        if not re.fullmatch("[1-9][0-9]{0,14}", store) or store in selected or not db.execute(
+                                "SELECT 1 FROM locations WHERE id=? AND active=1", (store,)).fetchone():
+                            raise ValueError("Choose a distinct active POS location for each review link.")
+                        selected.add(store)
+                    if entry["weekly_hours"]:
+                        storefront_pages.weekly_hours(entry["weekly_hours"])
                     entry["map_mode"] = clean_text(item, "map_mode", 12)
                     entry["map_query"] = clean_text(item, "map_query", 240)
                     entry["map_zoom"] = clean_text(item, "map_zoom", 2)
@@ -322,6 +348,19 @@ def normalize(db, data, *, previous=None):
                 entry["photo"] = photo(item)
             entry["slug"] = unique_slug(item, name, used, section.rstrip("s"))
             result[section].append(entry)
+    towns = {a["slug"] for a in result["areas"] if a["kind"] == "town"}
+    for place in result["locations"]:
+        if place["delivery_slug"] and place["delivery_slug"] not in towns:
+            raise ValueError("Choose a current delivery town for " + place["name"] + ".")
+    for row in (shop, *result["areas"], *result["pages"]):
+        for line in row["local_links"].splitlines():
+            label, _, destination = line.partition("|")
+            if not label.strip() or not PATH.fullmatch(destination.strip()):
+                raise ValueError("Use one link per line with a label | /website-path/.")
+        for line in row.get("questions", "").splitlines():
+            q, _, answer = line.partition("|")
+            if not q.strip() or not answer.strip():
+                raise ValueError("Enter one question | answer per line.")
     result["addon_groups"] = []
     group_names = set()
     for group in rows(data, "addon_groups", 40):
@@ -392,8 +431,8 @@ def normalize(db, data, *, previous=None):
 
 
 def photo_names(data):
-    names = {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"], *data.get("collections", [])) if entry.get("photo")}
-    names.update(picture["photo"] for page in (data["shop"], *data["pages"], *data["products"]) for picture in page.get("gallery", [])
+    names = {entry["photo"] for entry in (data["shop"], *data["products"], *data["pages"], *data.get("collections", []), *data.get("locations", [])) if entry.get("photo")}
+    names.update(picture["photo"] for page in (data["shop"], *data["pages"], *data["products"], *data.get("locations", [])) for picture in page.get("gallery", [])
                  if picture.get("photo"))
     if data["shop"].get("logo"):
         names.add(data["shop"]["logo"])
@@ -651,7 +690,14 @@ def snapshot(db, draft, *, publish=False):
 
 def publication_issues(data):
     issues = []
+    if any(data["shop"].get(k) for k in ("review_email", "review_sms", "review_qr")) and not any(
+            p.get("review_store") and p.get("review_url") for p in data["locations"]):
+        issues.append("Match at least one Google review link to a selling location.")
     visible_ids = {c.get("id") for c in data["collections"]}
+    if data["shop"].get("review_sms") and not storefront_marketing.sms_ready():
+        issues.append("Configure the Twilio review sender before enabling SMS.")
+    if (data["shop"].get("review_email") or data["shop"].get("review_sms")) and not hosted_origin():
+        issues.append("Verify the storefront origin before enabling review invitations.")
     for area in data["areas"]:
         if area.get("collection_id") and area["collection_id"] not in visible_ids:
             issues.append(f"Choose a visible collection for {area['name']}.")
@@ -659,6 +705,11 @@ def publication_issues(data):
             row["availability"] == "call-only" for row in data["products"]):
         issues.append("Add a phone number or email for call-only products.")
     paths = storefront_pages.routes(data)
+    for row in (data["shop"], *data["areas"], *data["pages"]):
+        for entry in row.get("local_links", "").splitlines():
+            target = entry.partition("|")[2].strip()
+            if target not in paths or target in storefront_pages.PRIVATE_PAGES:
+                issues.append(f"Choose a public website page for the local link {target}.")
     for redirect in data["redirects"]:
         old = redirect["old"]
         first = old.split("/", 2)[1].casefold()
@@ -713,6 +764,7 @@ def model(db, pos):
     enabled = activation_enabled(db)
     origin = hosted_origin()
     return {"revision": revision, "draft": draft, "published_at": published_at, "has_published": bool(published),
+            "review_stores": storefront_orders.locations(db, include_hidden=True),
             "catalog": catalog_labels(db, draft), "hosting_available": hosting, "enabled": enabled,
             "live_enabled": hosting and enabled,
             "published_origin": json.loads(published)["shop"]["website_url"] if published else "",
@@ -738,7 +790,8 @@ def page_fingerprints(data):
             categories = [groups.get(key) for key in row.get("category_ids", [])]
             yield path, digest([common, products[row["slug"]], dependencies, categories])
         elif section in ("locations", "areas", "pages"):
-            yield path, digest([common, row])
+            branches = [loc for loc in data["locations"] if section == "areas" and loc.get("delivery_slug") == row["slug"]]
+            yield path, digest([common, row, branches] if branches else [common, row])
         elif section == "policy":
             yield path, digest([common, shop[row], shop.get(row + "_html")])
 
@@ -1075,6 +1128,7 @@ def install(pos):
     base = "/api/admin/storefront"
     storefront_orders.install(pos, sys.modules[__name__])
     storefront_visitors.install(pos, sys.modules[__name__])
+    storefront_marketing.install(pos, sys.modules[__name__])
     storefront_payments.install(pos, sys.modules[__name__])
 
     def denied():
@@ -1105,6 +1159,10 @@ def install(pos):
     @app.get(base)
     async def storefront_editor():
         return await action(read_model)
+
+    @app.get(base + "/marketing")
+    async def marketing_report():
+        return await action(storefront_marketing.report, pos)
 
     @app.get(base + "/check")
     async def check_storefront():

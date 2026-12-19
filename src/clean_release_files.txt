@@ -199,6 +199,7 @@ app/static/workspaces.js
 app/store_credit.py
 app/storefront.py
 app/storefront_operator.py
+app/storefront_marketing.py
 app/storefront_orders.py
 app/storefront_pages.py
 app/storefront_rich.py

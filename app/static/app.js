@@ -2644,6 +2644,11 @@ async function renderNewOrder() {
           <label>Sender phone (required) <input id="f-sender-phone" type="tel" required></label>
           <label>Attn <input id="f-sender-attention" maxlength="254" placeholder="Person or department"></label>
           <label>Sender email <input id="f-sender-email" type="email"></label>
+          ${shopSettings.review_channels ? `<label>Buyer consent for one review request
+            <select id="f-review-consent"><option value="">No request</option>
+              ${shopSettings.review_channels.includes("email") ? '<option value="email">Buyer requested email</option>' : ""}
+              ${shopSettings.review_channels.includes("sms") ? '<option value="sms">Buyer requested text to sender phone</option>' : ""}
+            </select></label>` : ""}
           <label>Add another phone number<select id="f-add-phone"><option value="">Choose phone type…</option><option value="home">Home</option><option value="cell">Cell</option></select></label>
           <label id="f-phone-home-label" hidden>Home phone<input id="f-phone-home" type="tel" maxlength="100"></label>
           <label id="f-phone-cell-label" hidden>Cell phone<input id="f-phone-cell" type="tel" maxlength="100"></label></div>
@@ -3064,6 +3069,11 @@ async function renderNewOrder() {
   }
   bindIntakeAcknowledgment();
   $("#f-occasion").addEventListener("change", syncIntakeAcknowledgment);
+  for (const id of ["f-sender-email", "f-sender-phone", "f-sender"]) {
+    $("#"+id).addEventListener("input", () => {
+      if ($("#f-review-consent")) $("#f-review-consent").value = "";
+    });
+  }
   if (cust) fillSenderFromBuyer();
   $("#save-order").onclick = () => saveOrder(false);
   $("#save-email-receipt").onclick = () => saveOrder(false, false, true);
@@ -3296,6 +3306,7 @@ function fillSenderFromBuyer() {
     {company: cust?.company, ...(cust?.billing_custom ? {} : profileAddressFields(cust))}));
   $("#f-sender-phone").value = cust?.phone || "";
   $("#f-sender-email").value = cust?.email || "";
+  if ($("#f-review-consent")) $("#f-review-consent").value = "";
   for (const type of ["home", "cell"]) {
     const input = $("#f-phone-" + type);
     if (input) {input.value = cust?.["phone_" + type] || ""; $("#f-phone-" + type + "-label").hidden = !input.value;}
@@ -4051,6 +4062,7 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     sender_phone_home: $("#f-phone-home").value.trim(),
     sender_phone_cell: $("#f-phone-cell").value.trim(),
     sender_email: $("#f-sender-email").value.trim() || null,
+    ...($("#f-review-consent")?.value ? {pos_review_consent:$("#f-review-consent").value} : {}),
     recipient_name: recipient || null,
     recipient_phone: needsRecipient ? $("#f-recipient-phone").value.trim() : null,
     shipping_address: address || null,

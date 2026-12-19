@@ -8,6 +8,7 @@
   <div><h1>{{ shop.bloom_heading|default('') or 'Let Love Bloom' }}</h1>
     <a href="{{ bloom.target }}">{{ shop.bloom_button|default('') or 'Shop Flowers' }}</a></div>
 </section>
+{{ bloom.local_home|default('') }}
 <details class="bloom-directory"><summary>Browse all collections</summary>{{ collection_menu }}</details>
 {% else %}
 <section class="welcome{% if not shop.photo_url and not photo %} plain{% endif %}">

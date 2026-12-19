@@ -221,3 +221,9 @@ footer.bloom-footer {display:block;width:100%;margin:4rem 0 0;padding:0;backgrou
   .bf-grid>section+section {border-left:0}
   .bf-top {position:static;display:block;margin-top:1rem}
 }
+
+.bloom-hero:has(+.local-home) h1 {font-size:clamp(2.35rem,4.25vw,5rem);max-width:9em;margin-inline:auto;text-wrap:balance}
+.bloom-hero:has(+.local-home):after {background:linear-gradient(90deg,#08130edb,#140f0b88 42%,transparent 80%)}
+@media(max-width:700px){
+  .bloom-hero:has(+.local-home):after {background:linear-gradient(transparent 12%,#0a160eb5 58%,#0a160ee8)}
+}
