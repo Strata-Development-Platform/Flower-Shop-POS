@@ -334,7 +334,7 @@ def searchable(path, data):
 def product_card(path, row, attrs=""):
     return (f'<article class="product-card"{attrs}><a href="{esc(relative(path, url_for("products", row)))}">'
             f'{image(path, row, card=True)}<div><h3>{esc(row["title"])}</h3>'
-            f'<p>{esc(price(row["price_cents"]))}{" · Sold out" if row["availability"] == "sold-out" else ""}</p></div></a></article>')
+            f'<p>{esc(listing_price(row))}{" · Sold out" if row["availability"] == "sold-out" else ""}</p></div></a></article>')
 
 
 def directory(path, data, *, indexed=False):
@@ -409,6 +409,27 @@ def price_choices(item):
     return sizes
 
 
+def listing_price(item):
+    """Display the least expensive actual option without changing checkout indexes."""
+    choices = price_choices(item)
+    if not choices:
+        return price(None)
+    _, label, cents = min(choices, key=lambda option: option[2])
+    if all(amount == cents for _, _, amount in choices):
+        return price(cents)
+    result = f"From {price(cents)} · {label or 'Standard'}"
+    shown = next((amount for _, name, amount in choices
+                  if name.strip().casefold() == "as shown" and amount != cents), None)
+    if shown is not None:
+        result += f" · As shown {price(shown)}"
+    return result
+
+
+def availability_text(item):
+    return {"available": "Available", "sold-out": "Sold out", "call-only": "Contact the shop to order",
+            "call": "Order subject to availability" if online_orderable(item) else "Call for availability"}[item["availability"]]
+
+
 def purchase_options(item):
     return "".join(f'<option value="{idx}" data-variant="{esc(label)}" data-cents="{cents}">'
                    f'{esc(label or "Standard")} · {esc(price(cents))}</option>' for idx, label, cents in price_choices(item))
@@ -429,8 +450,13 @@ def shop_action(shop, item, preview, products=()):
         f'<label><input type="checkbox" data-storefront-addon data-product="{esc(row["slug"])}" '
         f'data-name="{esc(row["title"])}" data-cents="{row["price_cents"]}"> '
         f'{esc(row["title"])} · {esc(price(row["price_cents"]))}</label>' for row in addons) + "</fieldset>") if addons else ""
+    selected = ""
+    choices = price_choices(item)
+    if len(choices) > 1:
+        _, label, amount = choices[0]
+        selected = f'<output data-selected-price aria-live="polite">{esc(label or "Standard")} · {price(amount)}</output>'
     return (f'<form data-storefront-add data-product="{esc(item["slug"])}" data-name="{esc(item["title"])}">'
-            f'<label>Size <select name="size">{purchase_options(item)}</select></label>'
+            f'<label>Size <select name="size">{purchase_options(item)}</select></label>{selected}'
             + extras +
             '<label>Quantity <input name="quantity" type="number" min="1" max="25" value="1" required></label>'
             '<button class="button" type="submit">Add to cart</button>'
@@ -455,8 +481,10 @@ def structured(data, path, section, item):
                  "url": base + path, "description": item["description"]}
         if item["sku"]:
             value["sku"] = item["sku"]
-        if item["photo"]:
-            value["image"] = base + "/assets/" + item["photo"]
+        photos = [item.get("photo")] + [row.get("photo") for row in item.get("gallery", [])]
+        images = [base + "/assets/" + name for name in dict.fromkeys(photos) if ASSET.fullmatch(name or "")]
+        if images:
+            value["image"] = images[0] if len(images) == 1 else images
         if item["availability"] in ("available", "sold-out") and not item["order_url"]:
             stock = "InStock" if item["availability"] == "available" else "OutOfStock"
             offers = [{"@type": "Offer", "priceCurrency": "USD", "price": f"{cents / 100:.2f}",
@@ -775,10 +803,8 @@ def content(data, path, section, item, *, preview=False, bloom=False):
                 + collection_tree(path, data["collections"], category_key(item)) + products(path, rows))
     if section == "products":
         sizes = "".join(f'<li>{esc(row["name"])} <strong>${esc(row["price"])}</strong></li>' for row in item["sizes"])
-        availability = {"available": "Available", "sold-out": "Sold out", "call-only": "Contact the shop to order",
-                        "call": "Order subject to availability" if online_orderable(item) else "Call for availability"}
         body = (f'<article class="product-detail">{image(path, item, lazy=False)}<div>{heading(item["title"], item["subtitle"])}'
-                f'<p class="price">{esc(price(item["price_cents"]))}</p><p>{esc(availability[item["availability"]])}</p>'
+                f'<p class="price">{esc(listing_price(item))}</p><p>{esc(availability_text(item))}</p>'
                 f'{paragraphs(item["description"])}' + (f'<h2>Sizes</h2><ul class="sizes">{sizes}</ul>' if sizes else "") +
                 f'{shop_action(shop, item, preview, data["products"])}</div></article>')
         return item["title"], item["description"], body + gallery(path, item)
@@ -948,6 +974,8 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
     indexable = not preview and path not in PRIVATE_PAGES
     trail, trail_schema = breadcrumbs(data, section, item, path, title, base if indexable else "")
     title, description = metadata(data, section, item, title, description)
+    if section == "products" and not item.get("seo_description") and len(price_choices(item)) > 1:
+        description = search_description(f"{listing_price(item)}. {description}")
     verification = os.getenv("POS_STOREFRONT_GOOGLE_VERIFICATION", "") if indexable and section == "home" else ""
     verify_tag = f'<meta name="google-site-verification" content="{esc(verification)}">' if verification else ""
     canonical = (f'<link rel="canonical" href="{esc(base + path)}"><meta property="og:url" content="{esc(base + path)}">'
@@ -991,7 +1019,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False):
                     **({"map_directions": directions_url(row)} if prefix == "locations" else {}),
                     **({"category_keys": [category_key(c) for c in data['collections'] if belongs_to_category(row, c)]} if prefix == "products" else {}),
                     **({"category_key": category_key(row), "parent_key": category_parent(row)} if prefix == "collections" else {}),
-                    **({"price_label": price(row["price_cents"])} if prefix == "products" else {})}
+                    **({"price_label": listing_price(row), "availability_text": availability_text(row)} if prefix == "products" else {})}
         public_products = [public_row(row, "products") for row in data["products"]]
         urls = {key: relative(path, target) for key, target in
                 {"home": "/", "catalog": "/catalog/", "delivery": "/delivery/", "contact": "/contact/",

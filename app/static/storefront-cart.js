@@ -247,6 +247,15 @@
   };
 
   for (const form of document.querySelectorAll("[data-storefront-add]")) {
+    const selectedPrice = form.querySelector("[data-selected-price]");
+    if (selectedPrice && form.elements.size.addEventListener) {
+      const displayPrice = () => {
+        selectedPrice.textContent = form.elements.size.selectedOptions[0]?.textContent || "";
+      };
+      form.elements.size.addEventListener("change", displayPrice);
+      window.addEventListener("pageshow", displayPrice);
+      displayPrice();
+    }
     form.onsubmit = event => {
       event.preventDefault();
       const message = form.querySelector("[data-cart-message]");
