@@ -207,3 +207,7 @@ The selected layout uses the shared product, cart, order and payment services. T
 From a source checkout with httpx installed, run
 `python tools/audit_storefront.py https://flowers.example.com --alias https://www.flowers.example.com > before.json`.
 Use only domains you manage. The tool requests the public sitemap, robots, public HTML and sample HEAD responses at a paced rate. No authentication or automatic redirects. Pass `--expected public-paths.txt` with one canonical public path per line from the approved catalog to catch missing products, and `--before before.json` on the next run for a comparison. A nonzero result requires review. Keep staff, payment, and customer checks in the disposable integration suite.
+
+### Public asset caching
+
+The cache key must include the shop hostname, path and full query string (especially width). Allow up to five minutes for published photographs and one minute for site styles, theme assets and cart JavaScript. Purge affected CDN entries at release, theme changes and urgent photo removal. A browser may retain a previously public photo until its five minutes expire. Use only public images. Keep HTML, API responses, previews, private JSON and checkout/payment routes outside edge caching. Preserve the application headers. Recheck mobile layout and repeat transfers with browser developer tools.
