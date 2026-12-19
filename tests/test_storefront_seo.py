@@ -44,3 +44,28 @@ class SeoTest(unittest.TestCase):
             result = self.client.get(path)
             self.assertIn("noindex", result.headers["x-robots-tag"], path)
             self.assertIn("no-store", result.headers["cache-control"], path)
+
+    def test_prices_and_gallery(self):
+        import json
+        import re
+        from app import storefront_orders, storefront_pages
+        self.draft["products"] = [{"sku":"SKU0", "fn_id":"0", "availability":"available",
+                                   "sizes":[{"name":"As Shown","price":"20"},
+                                            {"name":"Half Dozen","price":"10"}]}]
+        self.publish()
+        detail = self.client.get("/products/flower-0/").text
+        for page in (detail, self.client.get("/catalog/").text):
+            self.assertIn("From $10.00 · Half Dozen · As shown $20.00", page)
+        self.assertIn('data-selected-price aria-live="polite">As Shown · $20.00', detail)
+        schema = json.loads(re.search(r'<script type="application/ld\+json">(.*?)</script>', detail)[1])
+        self.assertEqual([o["price"] for o in schema["offers"]], ["20.00", "10.00"])
+        data = self.client.get("/storefront.json").json()
+        for index, label, cents in ((0,"As Shown",2000), (1,"Half Dozen",1000)):
+            lines = storefront_orders.catalog_lines([("flower-0",index,label,1,cents)], data)
+            self.assertEqual(lines[0]["unit_cents"], cents)
+        item = data["products"][0]
+        item.update(availability="call", photo="a"*32+".jpg", gallery=[{"photo":"b"*32+".png"}])
+        markup = storefront_pages.structured(data, "/products/flower-0/", "products", item)
+        self.assertNotIn('"offers"', markup)
+        self.assertIn('"image":["https://', markup)
+        self.assertTrue(storefront_pages.online_orderable(item))

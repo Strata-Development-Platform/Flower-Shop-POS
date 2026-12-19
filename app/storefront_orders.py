@@ -13,14 +13,14 @@ from starlette.concurrency import run_in_threadpool
 if __package__:
     from . import customer_email, order_intake, staff, inventory_reservations
     from .request_payloads import json_object
-    from .storefront_pages import online_orderable
+    from .storefront_pages import online_orderable, price_choices
 else:
     import customer_email
     import order_intake
     import staff
     import inventory_reservations
     from request_payloads import json_object
-    from storefront_pages import online_orderable
+    from storefront_pages import online_orderable, price_choices
 
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS storefront_requests (
@@ -121,11 +121,11 @@ def catalog_lines(items, published):
             raise CheckoutConflict("An arrangement in your cart is no longer offered here. Remove it and browse the latest flowers.")
         if index == -1:
             variant, price = "", product["price_cents"]
-        elif index < len(product["sizes"]):
-            size = product["sizes"][index]
-            variant, price = size["name"], int(size["price"].replace(".", ""))
         else:
-            raise CheckoutConflict("A size in your cart has changed. Remove it and add the current arrangement.")
+            choice = next((row for row in price_choices(product) if row[0] == index), None)
+            if choice is None:
+                raise CheckoutConflict("A size in your cart has changed. Remove it and add the current arrangement.")
+            _, variant, price = choice
         if variant != quoted_variant:
             raise CheckoutConflict("A size in your cart has changed. Remove it and add the current arrangement.")
         if price is None or price != quoted:
