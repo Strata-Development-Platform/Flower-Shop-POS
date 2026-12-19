@@ -40,8 +40,7 @@ class StaffPaymentUnresolved(ValueError):
 
 def initialize(db):
     db.execute(SCHEMA)
-    db.execute(card_display.SCHEMA)
-    db.execute(card_display.CLOVER_SCHEMA)
+    card_display.initialize(db)
     db.execute(ACTIVE_INDEX)
     db.execute(STAFF_PENDING_INDEX)
 

@@ -66,7 +66,7 @@ class RetailRegisterTest(RegisterFixture, unittest.TestCase):
         path = '/api/register/clover/sale'
         origin = {'origin':str(self.owner.base_url).rstrip('/')}
         with patch.object(clover,'terminal',return_value=config), patch.object(clover,'exchange',
-                side_effect=[TimeoutError(),('approved','ABCD123456789','0014')]) as exchange:
+                side_effect=[TimeoutError(),('approved','ABCD123456789','0014','Visa')]) as exchange:
             self.assertEqual(self.owner.post(path,json=body,headers=origin).status_code,503)
             self.assertEqual(self.get(self.owner,'/api/register/context')['clover_pending']['request_key'],body['request_key'])
             sale = self.owner.post(path,json=body,headers=origin)
@@ -80,6 +80,8 @@ class RetailRegisterTest(RegisterFixture, unittest.TestCase):
             self.assertEqual(db.execute("SELECT state FROM clover_sales").fetchone()[0],'posted')
         printed = self.owner.get(f"/print/{sale.json()['entity_id']}/receipt")
         self.assertIn("Card ending 0014", printed.text)
+        card = self.get(self.owner, f"/api/order/{sale.json()['entity_id']}/audit")["audit"][0]["card"]
+        self.assertEqual(card, {"type": "Visa", "number": "xxxx-xxxx-xxxx-0014", "expiration": None, "source": "POS"})
 
     def test_paired_usb_connector_register_sale(self):
         from unittest.mock import patch

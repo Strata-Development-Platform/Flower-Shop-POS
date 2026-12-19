@@ -14,7 +14,7 @@ shop-added rows survive.
 from __future__ import annotations
 
 from . import ownership as own
-from .core import require, table_columns, table_exists, upsert
+from .core import card_display, require, table_columns, table_exists, upsert
 
 
 def _filtered(db, table, values):
@@ -122,11 +122,16 @@ def write_orders(db, records, cfg, progress=None):
         values = dict(record)
         notes = values.pop("notes", [])
         items = values.pop("items", [])
+        card = values.pop("imported_card", None)
+        values.pop("card_review", None)
         addresses = values.pop("addresses", [])
         values.pop("report", None)
         values.pop("base", None)
         values["source"] = source_value
         action = _record_change(db, "orders", ["entity_id"], values)
+        if card:
+            require(card_display().save_imported(db, record["entity_id"], card),
+                    "Conflicting historical card details. Review the source order.")
         counts[action] += 1
         if table_exists(db, "imported_order_numbers") and record.get("increment_id"):
             # Historical reference: the original Floranext order number is kept

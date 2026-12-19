@@ -71,6 +71,10 @@ The POS stores provider, environment, merchant, amount, actor, transaction refer
 
 For newly approved card payments, the POS also retains the last four digits and the expiration month and year when available. It links them to the verified payment attempt. Customer receipts, invoices, and the payment section of a ticket show only **Card ending 0012**. The order audit view adds **expires 08/2029** for administrators. General audit logs, order responses, and customer documents omit the expiration. The POS leaves missing details blank for offline payments and older orders.
 
+Administrators can open an internal order and look under Payment history for the card type, masked number and expiration date. Each posted card payment has its own entry. Brand information comes from the processor. Older entries and providers that omit a field show it as unavailable. The POS never guesses the brand from a token or the last four digits.
+
+The operational Floranext importer accepts explicitly labeled **Card Type**, **Credit Card Number** and **Expiration Date** values from an order detail table or a structured credit_card object. Supply only a masked number such as xxxx-xxxx-xxxx-0012 and dates in MM/YYYY format. Never include full card numbers or security codes in migration files. Imported card details are labeled Floranext order and remain separate from posted POS payments. Review the order_cards_for_review list in the coverage report for rejected or ambiguous fields.
+
 Records backups include these fields. Restrict database and backup access to authorized operators and protect copies in transit and at rest. Upgrading creates the display tables without retrieving past card details or changing any balances.
 
 Production attempts and reversals are retained to prevent duplicate charges or refunds. Generic records restore is blocked if it would overwrite existing production or unresolved gateway evidence. Restored in-flight transactions require reconciliation; never assume that restoring an earlier database reverses a processor transaction.

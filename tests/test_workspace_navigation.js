@@ -267,6 +267,22 @@ function loadApp() {
   return {context, view, fsnControls};
 }
 
+test("internal card details separate payments, show missing data and clear stale values", () => {
+  const {context} = loadApp(), panel = {hidden:true, innerHTML:""};
+  context.renderInternalCards(panel, [
+    {row_id:"10", card:{source:"POS", type:"MasterCard", number:"xxxx-xxxx-xxxx-0001", expiration:"08/2033"}},
+    {row_id:"11", card:{source:"Floranext", type:"Visa", number:"xxxx-xxxx-xxxx-0022", expiration:null}},
+  ]);
+  assert.equal(panel.hidden, false);
+  for (const text of ["Card Type", "Credit Card Number", "Expiration Date", "MasterCard",
+    "xxxx-xxxx-xxxx-0001", "08/2033", "Floranext order", "Visa", "Unavailable"]) {
+    assert.ok(panel.innerHTML.includes(text), text);
+  }
+  context.renderInternalCards(panel, [{card:{number:"4".repeat(16)}}, {field:"Payment card"}]);
+  assert.equal(panel.hidden, true);
+  assert.equal(panel.innerHTML, "");
+});
+
 function loadWireAddressControls() {
   const {context} = loadApp();
   vm.runInContext(readFileSync(path.join(__dirname, "../app/static/wire-out.js"), "utf8"), context);

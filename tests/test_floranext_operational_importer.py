@@ -281,6 +281,53 @@ class OperationalImporterTest(unittest.TestCase):
         finally:
             con.close()
 
+    def test_imported_card_is_order_evidence_only_and_replay_safe(self):
+        from app import card_display, db_schema
+        with sqlite3.connect(self.db) as db:
+            db.row_factory = sqlite3.Row
+            db_schema.initialize(db)
+        block = {"headers": ["Label", "Value"], "rows": [
+            ["Card Type:", "MasterCard"], ["Credit Card Number:", "xxxx-xxxx-xxxx-0042"],
+            ["Expiration Date:", "07/2031"], ["CVV:", "never-record"]]}
+        detail = {"entity_id": 1002, "tables": [block]}
+        (self.bundle / "order-details.jsonl").write_text(json.dumps(detail))
+        for _ in range(2):
+            code, out = self.apply("--resume")
+            self.assertEqual(code, 0, out)
+            self.assertNotIn("0042", out)
+            self.assertNotIn("07/2031", out)
+        self.assertEqual(self.verify()[0], 0)
+        with sqlite3.connect(self.db) as db:
+            self.assertEqual(db.execute("SELECT entity_id,brand,last_four,expiry FROM imported_order_cards").fetchall(),
+                             [(1002, "MasterCard", "0042", "0731")])
+            self.assertEqual(len(db.execute("SELECT * FROM payments").fetchall()), 3)
+            self.assertEqual(card_display.payment_labels(db, 1002), {})
+            self.assertEqual(list(card_display.audit_rows(db, 1002, admin=False)), [])
+            card = next(card_display.audit_rows(db, 1002, admin=True))["card"]
+            self.assertEqual(card, {"type": "MasterCard", "number": "xxxx-xxxx-xxxx-0042",
+                                    "expiration": "07/2031", "source": "Floranext"})
+            self.assertNotIn("never-record", "\n".join(db.iterdump()))
+            db.execute("UPDATE imported_order_cards SET last_four='5555'")
+        self.assertNotEqual(self.verify()[0], 0)
+
+    def test_card_block_does_not_accept_raw_numbers_or_mix_cards(self):
+        record = {}
+        sources._order_card(record, {"credit_card": {"credit_card_number": "4"*16, "expiration_date": "01/2031"}})
+        self.assertEqual(record, {"card_review": True})
+        record = {}
+        sources._order_card(record, {"tables": [
+            {"rows": [["Credit Card Number", "xxxx-xxxx-xxxx-1234"]]},
+            {"rows": [["Credit Card Number", "xxxx-xxxx-xxxx-9999"]]}]})
+        self.assertEqual(record, {"card_review": True})
+        record = {"payment_method_print": "Credit Card\nCard Type: VISA\nCredit Card Number: ****-****-****-0007\nExpiration Date: 13/2031"}
+        sources._order_card(record, {})
+        self.assertEqual(record["payment_method_print"], "Credit Card")
+        self.assertEqual(record["imported_card"], ("0007", None, "Visa"))
+        self.assertTrue(record["card_review"])
+        raw = {"payment_method": "Credit Card\nCredit Card Number: " + "4"*16 + "\nExpiration Date: 12/2032"}
+        sources._order_card(raw, {})
+        self.assertEqual(raw, {"payment_method": "credit_card", "card_review": True})
+
     def test_plan_counts_without_writing(self):
         code, out = self.run_cli(
             "import-plan",

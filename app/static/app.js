@@ -1704,6 +1704,20 @@ function issueOrderRefund(order, onRecorded) {
   dialog.showModal();
 }
 
+function renderInternalCards(panel, rows) {
+  if (!panel) return;
+  const cards = rows.filter(row => /^xxxx-xxxx-xxxx-[0-9]{4}$/.test(row.card?.number));
+  panel.hidden = !cards.length;
+  panel.innerHTML = cards.map(({card, row_id}) => {
+    const source = card.source === "Floranext" ? "Floranext order" : "Payment #" + row_id;
+    return '<div class="internal-card"><div class="internal-card-heading"><h3>Credit Card</h3>' +
+      `<span class="sub">${esc(source)}</span></div><dl>` +
+      `<div><dt>Card Type</dt><dd>${esc(card.type || "Unavailable")}</dd></div>` +
+      `<div><dt>Credit Card Number</dt><dd>${esc(card.number)}</dd></div>` +
+      `<div><dt>Expiration Date</dt><dd>${esc(card.expiration || "Unavailable")}</dd></div></dl></div>`;
+  }).join("");
+}
+
 async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = null, {previewTicket = false, emailReceipt = false} = {}) {
   if (activeIntakeDraft && !await leaveIntakeDraft()) return;
   const tab = state.tab, page = document.body.dataset.page, request = ++orderDetailRequest;
@@ -1892,6 +1906,7 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
       ? '<section><details id="receivable-review"><summary>Verify accounts receivable balance</summary><div id="receivable-review-body"></div></details></section>' : ""}
     ${accountLink}
     ${pays ? `<section><h3>Payment history</h3>${pays}${o.store_credit_issued ? `<p><strong>Store credit issued ${money(o.store_credit_issued)}</strong></p>` : ""}</section>` : ""}
+    <section id="internal-cards" aria-label="Internal card details" hidden></section>
     <section><h3>Add note</h3>
       <div class="bar"><input id="new-note" placeholder="Internal note…" aria-label="Internal note" style="flex:1">
       <button id="save-note">Save note</button></div>
@@ -2092,10 +2107,12 @@ async function openOrder(eid, goBack = () => show("orders"), receiptFeedback = n
     catch (err) { toast(err.message, false); }
   });
   const auditPanel = $("#audit");
+  const cardPanel = $("#internal-cards");
   jget(`/api/order/${eid}/audit`).then(d => {
     if (!auditPanel.isConnected) return;
+    renderInternalCards(cardPanel, d.audit || []);
     auditPanel.innerHTML = (d.audit || []).map(a =>
-      `<div class="note"><span class="who">${esc(dateTimeLabel(a.at, true, o.selling_location_id ?? 1))} · ${esc(a.actor)} · ${esc(a.tbl)}</span>` +
+      `<div class="note${a.card ? " internal-card-audit" : ""}"><span class="who">${esc(dateTimeLabel(a.at, true, o.selling_location_id ?? 1))} · ${esc(a.actor)} · ${esc(a.tbl)}</span>` +
       `${esc(a.field)}: ${esc((a.old ?? "—").toString().slice(0, 40))} → ${esc((a.new ?? "").toString().slice(0, 60))}</div>`).join("")
       || "No changes recorded.";
   }).catch(() => {
