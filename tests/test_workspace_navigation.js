@@ -1193,6 +1193,32 @@ test("standard POS report renders its financial basis and numeric totals", () =>
   assert.match(html, /No matching records/);
 });
 
+test("card search preserves leading zeroes and can narrow global results to card matches", async () => {
+  const {context, view} = loadApp();
+  context.activeStaff = {admin: false};
+  assert.equal(context.cardSearchToggle("0012"), "");
+  context.activeStaff.admin = true;
+  for (const text of ["012", "00012", "card:12", "x0012"]) assert.equal(context.cardSearchToggle(text), "");
+  context.URLSearchParams = URLSearchParams;
+  context.pageHeading = title => title;
+  context.dateTimeLabel = () => "Nov 19";
+  const toggle = {dataset: {cardQuery: "card:0012"}};
+  view.firstElementChild = {isConnected: true};
+  view.querySelectorAll = selector => selector === "[data-card-query]" ? [toggle] : [];
+  const requests = [];
+  context.jget = async url => {
+    requests.push(new URLSearchParams(url.split("?")[1]).get("q"));
+    return {customers: [], products: [], orders: [{entity_id: 42, increment_id: "501", grand_total: 20, card_match: true}]};
+  };
+  await context.renderGlobalSearch("0012");
+  assert.match(view.innerHTML, /data-card-query="card:0012">Card matches only/);
+  assert.match(view.innerHTML, />Card match</);
+  await toggle.onclick();
+  assert.deepEqual(requests, ["0012", "card:0012"]);
+  assert.match(view.innerHTML, /data-card-query="0012">Include text matches/);
+  assert.match(view.innerHTML, /data-search-group="customers" hidden/);
+});
+
 test("global search groups customers and orders, pages independently and restores the order's search", async () => {
   const {context, view} = loadApp();
   context.URLSearchParams = URLSearchParams;
@@ -1553,6 +1579,8 @@ test("Orders default columns include Recipient and hide Taken by and Designer", 
   const row = {entity_id: 42, increment_id: "1042", customer_name: "Buyer", recipient_name: "Recipient <Family>",
     employee: "Hidden Employee", designer: "Hidden Designer", grand_total: 12, detail_status: "Received"};
   const html = context.orderResultTable([row]);
+  assert.doesNotMatch(html, />Card match</);
+  assert.match(context.orderResultTable([{...row, card_match: true}]), />Card match</);
   assert.match(html, /data-sort="recipient"/);
   assert.match(html, /Recipient &lt;Family&gt;/);
   assert.doesNotMatch(html, /Taken by|Designer|Hidden Employee|Hidden Designer/);
@@ -2077,6 +2105,25 @@ test('Orders page preserves selection through pagination, selects all matches an
   assert.equal(f.posts[0].body.orders.some(o=>o.entity_id===51),false);
   assert.equal(f.get('#order-selection-count').textContent,'0 selected');
   assert.match(f.get('#order-bulk-feedback').textContent,/124 orders updated/);
+});
+
+test('narrowing Orders to a card clears the previous mixed selection and keeps leading zeroes', async () => {
+  const f = bulkOrdersFixture();
+  f.context.activeStaff = {admin: true};
+  await f.context.renderOrders();
+  const filters = f.get('#order-active-filters');
+  const toggle = {dataset: {cardQuery: 'card:0012'}};
+  filters.querySelectorAll = () => [toggle];
+  f.fields.q.value = '0012';
+  f.get('#order-filters').onsubmit({preventDefault() {}});
+  await bulkTick();
+  assert.match(filters.innerHTML, /data-card-query="card:0012"/);
+  f.header.checked = true;
+  f.header.onchange();
+  await toggle.onclick();
+  assert.equal(f.fields.q.value, 'card:0012');
+  assert.match(filters.innerHTML, /data-card-query="0012"/);
+  assert.equal(f.get('#order-selection-count').textContent, '0 selected');
 });
 
 test('filter changes discard stale select-all responses and clear the selected scope',async()=>{

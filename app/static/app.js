@@ -1126,7 +1126,8 @@ async function renderOrders(returnTo) {
     <form id="order-filters" aria-label="Filter orders">
       <div class="order-filter-fields">
         <label class="order-search-field">Find orders <input type="search" name="q" maxlength="200" value="${esc(state.q)}"
-          placeholder="Order number, customer, recipient or card message"></label>
+          placeholder="Order number, customer, recipient or card message">
+          ${canSearchCards() ? '<span class="sub">Enter the last 4 digits of a card, or use <strong>card:1234</strong> for card matches only.</span>' : ""}</label>
         ${select("status")}${select("type")}
         <label>Order date from <input type="date" name="date_from" value="${esc(state.filters.date_from)}"></label>
         <label>Order date through <input type="date" name="date_to" value="${esc(state.filters.date_to)}"></label>
@@ -1322,8 +1323,13 @@ async function renderOrders(returnTo) {
       const display = fields[key].type === "date" ? dateLabel(value, "short") : value;
       return `<button type="button" class="secondary" data-remove-order-filter="${key}"
         aria-label="Remove ${label} filter ${esc(display)}">${label} · ${esc(display)} <span aria-hidden="true">×</span></button>`;
-    }).join("");
+    }).join("") + cardSearchToggle(state.q);
     for (const button of activeFilters.querySelectorAll("button")) button.onclick = () => {
+      if (button.dataset.cardQuery) {
+        fields.q.value = state.q = button.dataset.cardQuery;
+        state.page = 1;
+        return loadOrders();
+      }
       const key = button.dataset.removeOrderFilter;
       fields[key].value = "";
       if (key === "q") state.q = "";
@@ -1510,6 +1516,22 @@ function bindSearchCustomerReferences(container, goBack) {
   };
 }
 
+function canSearchCards() {
+  return typeof activeStaff !== "undefined" && activeStaff?.admin;
+}
+
+function cardSearchToggle(query) {
+  if (!canSearchCards()) return "";
+  const match = /^(card:\s*)?([0-9]{4})$/i.exec((query || "").trim());
+  if (!match) return "";
+  const next = match[1] ? match[2] : "card:" + match[2];
+  return `<button type="button" class="secondary" data-card-query="${next}">${match[1] ? "Include text matches" : "Card matches only"}</button>`;
+}
+
+function cardMatchBadge(order) {
+  return order.card_match ? ' <span class="pill" data-tone="active">Card match</span>' : "";
+}
+
 function orderResultTable(rows, preferences, selection) {
   const columns = visibleOrderColumns(preferences);
   const headings = columns.map(key => {
@@ -1524,7 +1546,7 @@ function orderResultTable(rows, preferences, selection) {
       .filter(([key]) => row["has_" + key]).map(([, label]) => `<span class="print">${label}</span>`).join("");
     const reference = row.increment_id || row.entity_id;
     const cells = {
-      order: `<button type="button" class="text-button" data-open-order="${row.entity_id}" aria-label="Open order ${esc(reference)}">${esc(reference)}</button>`,
+      order: `<button type="button" class="text-button" data-open-order="${row.entity_id}" aria-label="Open order ${esc(reference)}">${esc(reference)}</button>${cardMatchBadge(row)}`,
       customer: searchCustomerReference(row) + (row.customer_email ? `<div class="sub">${esc(row.customer_email)}</div>` : ""),
       recipient: esc(row.recipient_name || "—"), status: wireOrderStatus(row),
       delivery: esc(dateLabel(row.delivery_date, "short")),
@@ -7759,7 +7781,7 @@ async function renderGlobalSearch(q, returnTo, options = {}) {
   }
   if (!target.isConnected) return;
   const orderRows = d.orders.map(o => `<tr data-eid="${o.entity_id}">
-      <td class="num"><button type="button" class="text-button" aria-label="Open order ${esc(o.increment_id)}">${esc(o.increment_id)}</button></td><td>${esc(o.detail_status)}</td>
+      <td class="num"><button type="button" class="text-button" aria-label="Open order ${esc(o.increment_id)}">${esc(o.increment_id)}</button>${cardMatchBadge(o)}</td><td>${esc(o.detail_status)}</td>
       <td>${esc(dateTimeLabel(o.created_at, o.source === "clone", o.selling_location_id ?? 1))}</td><td class="num">${financeMoney(o.grand_total)}</td>
       <td>${searchCustomerReference(o)}</td><td class="sub">${esc([o.snippet, o.items_summary].filter(Boolean).join(" · "))}</td></tr>`).join("");
   const canOpenCustomers = mayOpen("customers");
@@ -7773,11 +7795,11 @@ async function renderGlobalSearch(q, returnTo, options = {}) {
   const orderMeta = d.order_results || {total: d.orders.length, page: 1, page_size: 20};
   const customerMeta = d.customer_results || {total: d.customers.length, page: 1, page_size: 20};
   const currentOptions = {...options, ordersPage: orderMeta.page, customersPage: customerMeta.page};
-  const scope = options.scope || "all";
+  const scope = options.scope || (/^card:/i.test(q) ? "orders" : "all");
   $("#view").innerHTML = `
     ${pageHeading(`Search: “${esc(q)}”`)}
     <nav class="bar" aria-label="Search result types">${[["all", "All results"], ["customers", `Customers (${customerMeta.total})`], ["orders", `Orders (${orderMeta.total})`]].map(([kind,label]) =>
-      `<button type="button" class="tab${scope === kind ? " active" : ""}" data-search-scope="${kind}" aria-pressed="${scope === kind}">${esc(label)}</button>`).join("")}</nav>
+      `<button type="button" class="tab${scope === kind ? " active" : ""}" data-search-scope="${kind}" aria-pressed="${scope === kind}">${esc(label)}</button>`).join("")}${cardSearchToggle(q)}</nav>
     <section data-search-group="customers" ${scope === "orders" ? "hidden" : ""}><h3>Customers (${customerMeta.total})</h3>
       ${custRows ? searchTable(["Customer", "Company", "Email", "Phone", "Address"], custRows) : `<p class="sub">${d.can_search_customers === false ? "Customer search is not available for this role." : "No matching customers."}</p>`}
       ${searchResultPager("customers", customerMeta)}</section>
@@ -7785,6 +7807,10 @@ async function renderGlobalSearch(q, returnTo, options = {}) {
       ${orderRows ? searchTable(["Order", "Status", "Order date", "Total", "Customer", "Recipient / order details"], orderRows) : `<p class="sub">${d.can_search_orders === false ? "Order search is not available for this role." : "No matching orders."}</p>`}
       ${searchResultPager("orders", orderMeta)}</section>
     ${prodRows ? `<section data-search-group="catalog" ${scope !== "all" ? "hidden" : ""}><h3>Catalog matches</h3>${searchTable(["Product", "SKU", "Category", "Price"], prodRows)}</section>` : ""}`;
+  $("#view").querySelectorAll("[data-card-query]").forEach(button => button.onclick = () => {
+    $("#q").value = button.dataset.cardQuery;
+    return renderGlobalSearch(button.dataset.cardQuery);
+  });
   $("#view").querySelectorAll("[data-search-scope]").forEach(button => button.onclick = () => {
     currentOptions.scope = button.dataset.searchScope;
     $("#view").querySelectorAll("[data-search-group]").forEach(group => {
