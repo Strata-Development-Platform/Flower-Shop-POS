@@ -128,6 +128,10 @@ class SeoTest(unittest.TestCase):
         self.assertEqual([n.text for n in photos], [self.origin+"/assets/"+p for p in (main, extra)])
         for n in photos:
             self.assertEqual(self.client.get(n.text).status_code, 200)
+        report = audit(self.origin, lambda url, method="GET": self.client.request(method, url))
+        self.assertEqual(report["images"], 2)
+        self.assertEqual(report["sitemap_pages"], len(before))
+        self.assertEqual(report["errors"], [])
         self.assertNotIn("/checkout/", before)
         self.assertNotIn("_modified", self.client.get("/storefront.json").json())
         html = self.client.get(path).text
@@ -166,6 +170,45 @@ class SeoTest(unittest.TestCase):
         self.assertEqual(listing["url"], crumbs["itemListElement"][-1]["item"])
         self.assertEqual([i["position"] for i in listing["mainEntity"]["itemListElement"]], [49])
         self.assertEqual(schema("/catalog/?q=flowers"), [])
+        report = audit(self.origin, lambda url, method="GET": self.client.request(method, url))
+        self.assertIn("/catalog/?page=2", report["pages"])
+        self.assertEqual(report["errors"], [])
+
+    def test_draft_review_compares_real_snippets_and_keeps_manual_copy(self):
+        import html
+        self.draft["areas"] = [{"name":town, "region":"VA",
+            "description":f"Call the shop to schedule a delivery in {town} before the service begins."}
+            for town in ("Ashland", "Aylett")]
+        self.draft["products"] = [{"sku":"SKU0", "fn_id":"0", "listed":False},
+                                  {"sku":"SKU1", "fn_id":"1", "seo_title":"Handpicked roses"}]
+        self.publish(2)
+        self.draft["products"][1]["seo_title"] = "Roses & lilies by hand"
+        self.draft["areas"].append({"name":"A particularly long facility name and medical center", "kind":"facility"})
+        self.api("PUT", body={"revision":3,"draft":self.draft})
+        report = self.api("GET", "/check").json()
+        self.assertEqual(report["revision"], 4)
+        self.assertEqual(report["issues"], [])
+        rows = {r["path"]:r for r in report["review"]}
+        self.assertNotIn("/products/flower-0/", rows)
+        product = rows["/products/flower-1/"]
+        self.assertEqual(product["status"], "Changed")
+        self.assertEqual(product["index"], 1)
+        self.assertEqual(product["published"]["title"], "Handpicked roses")
+        self.assertEqual(product["snippet"]["title"], "Roses & lilies by hand")
+        self.assertIn("<title>"+html.escape(product["snippet"]["title"])+"</title>",
+                      self.api("GET","/preview"+product["path"]).text)
+        self.assertIn("apart from the destination", " ".join(rows["/delivery/aylett/"]["messages"]))
+        long = next(row for path, row in rows.items() if "facility" in path)
+        self.assertIn("medical center", long["snippet"]["title"])
+        self.assertNotIn(" | Sample", long["snippet"]["title"])
+        self.assertNotIn("review", self.client.get("/storefront.json").json())
+        self.api("POST", "/publish", {"revision":4})
+        self.assertIn("Roses &amp; lilies by hand", self.client.get(product["path"]).text)
+        self.draft["products"][1]["listed"] = False
+        self.api("PUT", body={"revision":5,"draft":self.draft})
+        removed = next(r for r in self.api("GET","/check").json()["review"] if r["path"] == product["path"])
+        self.assertEqual(removed["status"], "Removed")
+        self.assertIn("old links", removed["messages"][0])
 
     def test_full_catalog_search(self):
         self.publish(493)

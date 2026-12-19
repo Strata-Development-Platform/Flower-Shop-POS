@@ -114,6 +114,8 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
     panel.querySelector("[data-live-label]").textContent = !model ? "" :
       model.live_enabled ? "Storefront live" : "Storefront off";
     save.disabled = busy || !model || !dirty;
+    const check = panel.querySelector("[data-check-site]");
+    if (check) check.disabled = busy || dirty;
     const publish = panel.querySelector("[data-website-publish]");
     if (publish) publish.disabled = busy || dirty;
     const address = panel.querySelector("[data-website-address]");
@@ -128,6 +130,8 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
 
   function changed() {
     dirty = true;
+    review = null;
+    fields.querySelector("[data-check-result]")?.replaceChildren();
     status.textContent = "Unsaved changes";
     updateActions();
   }
@@ -704,6 +708,68 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       ${richField("shop.returns","Returns and satisfaction guarantee")}${richField("shop.privacy","Privacy")}`;
   }
 
+  let review = null, reviewPage = 0;
+  const sections = {shop:"shop", products:"catalog", collections:"categories", pages:"content", areas:"delivery", locations:"delivery"};
+
+  function showReview() {
+    const target = fields.querySelector("[data-check-result]");
+    if (!target || !review || dirty) return;
+    const list = rows => rows.length ? "<ul>" + rows.map(value => "<li>" + esc(value) + "</li>").join("") + "</ul>" : "";
+    const snippet = (label, value) => value ? `<div><strong>${label}</strong><p>${esc(value.title)}<br>${esc(value.description)}</p></div>` : "";
+    const start = reviewPage * 12;
+    const rows = review.review;
+    const buttons = `<div class="bar">
+      <button type="button" class="secondary" data-review-page="-1" ${start ? "" : "disabled"}>Previous</button>
+      <span>${start+1}–${Math.min(start+12, rows.length)} of ${rows.length}</span>
+      <button type="button" class="secondary" data-review-page="1" ${start+12 < rows.length ? "" : "disabled"}>Next</button>
+    </div>`;
+    target.innerHTML = `<p>Saved draft · ${review.pages} pages · ${review.links} old links. This checks local destinations only.</p>
+      ${review.issues.length ? "<strong>Fix before publishing</strong>" + list(review.issues) : ""}
+      ${list(review.general)}
+      <h4>Search and sharing review</h4>
+      <p class="sub">Compare saved changes with the published copy. Search engines may use different wording. Suggestions are optional.</p>
+      ${rows.length > 12 ? buttons : ""}
+      ${rows.slice(start, start+12).map((row, i) => `<article class="website-item">
+        <h5>${esc(row.name)} · ${esc(row.status)}</h5><p class="sub">${esc(row.path)}</p>
+        <div class="cols">${snippet("Published", row.published)}${snippet("Saved draft", row.snippet)}</div>
+        ${row.messages.length ? "<strong>Review</strong>" + list(row.messages) : ""}
+        ${row.suggestions.length ? "<strong>Suggestions</strong>" + list(row.suggestions) : ""}
+        ${row.snippet ? `<div class="bar">
+          ${row.section === "shop" || Number.isInteger(row.index) ? `<button type="button" data-review-edit="${start+i}">Edit this page</button>` : ""}
+          <a target="_blank" rel="noopener" href="${endpoint}/preview${esc(row.path)}">Preview saved page</a>
+        </div>` : ""}
+      </article>`).join("") || "<p>No page changes or suggestions.</p>"}
+      ${rows.length > 12 ? buttons : ""}`;
+  }
+
+  async function checkDraft(publishing) {
+    const target = fields.querySelector("[data-check-result]");
+    if (dirty || busy || !target) return;
+    busy = true;
+    updateActions();
+    target.textContent = "Checking the saved draft…";
+    let proceed = false;
+    try {
+      const result = await jget(endpoint + "/check");
+      if (!target.isConnected || dirty) return;
+      if (result.revision !== model.revision) throw new Error("The saved draft changed. Reload Website settings to review it.");
+      review = result;
+      reviewPage = 0;
+      showReview();
+      if (publishing && !result.issues.length) {
+        const changed = result.review.filter(row => ["New","Changed","Removed"].includes(row.status)).length;
+        const flagged = result.review.filter(row => row.messages.length || row.suggestions.length).length;
+        proceed = confirm(`Publish the saved draft?\n\nNew, changed or removed search previews: ${changed}\nPages with optional advice: ${flagged}\nOther reminders: ${result.general.length}\n\nChoose Cancel to review the details.`);
+      }
+    } catch (error) {
+      target.textContent = error.message;
+    } finally {
+      busy = false;
+      updateActions();
+    }
+    if (proceed && !dirty) await commit("publish");
+  }
+
   function showPublish() {
     return `<h4>Publish your website</h4>
       ${field("shop.website_url", "Public website address", {type:"url", placeholder:"https://www.yourflowershop.com"})}
@@ -806,6 +872,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
           focusPath?.startsWith?.(item.dataset.websiteItem + ".")) item.open = true;
       if (item.classList.contains("website-product-item")) expandProduct(item);
     }
+    if (current === "publishing") showReview();
     if (current === "inbox") loadInbox();
     if (current === "catalog") lookupCatalog();
     if (current === "addons") renderCheckoutAddons();
@@ -859,6 +926,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
         ? await jpost(endpoint, {revision, draft}, "PUT")
         : await jpost(`${endpoint}/${activation ? "activation" : action}`,
           payload);
+      review = null;
       model = next;
       if (JSON.stringify(draft) === snapshot) {
         draft = next.draft;
@@ -1078,16 +1146,24 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
       }
       return;
     }
-    if (button.matches("[data-check-site]")) {
-      const target = fields.querySelector("[data-check-result]");
-      target.textContent = "Checking the last saved draft…";
-      try {
-        const result = await jget(endpoint + "/check");
-        const list = rows => "<ul>" + rows.map(value => "<li>" + esc(value) + "</li>").join("") + "</ul>";
-        target.innerHTML = `<p>Saved draft · ${result.pages} pages · ${result.links} old links. This checks local destinations only.</p>
-          <strong>Issues to fix (${result.issues.length})</strong>${list(result.issues)}
-          <details><summary>Content to review (${result.warnings.length})</summary>${list(result.warnings)}</details>`;
-      } catch (error) { target.textContent = error.message; }
+    if (button.matches("[data-check-site]")) return checkDraft(false);
+    if (button.hasAttribute("data-review-page") && review && !dirty) {
+      reviewPage += Number(button.dataset.reviewPage);
+      showReview();
+      fields.querySelector("[data-check-result]").scrollIntoView({block:"start"});
+      return;
+    }
+    if (button.hasAttribute("data-review-edit") && review && !dirty) {
+      const row = review.review[Number(button.dataset.reviewEdit)];
+      current = sections[row.section];
+      const root = row.section === "shop" ? "shop" : `${row.section}.${row.index}`;
+      draw(root);
+      const item = fields.querySelector(`[data-website-item="${root}"]`);
+      const control = (item || fields).querySelector(`[data-website-value="${root}.seo_title"]`);
+      const details = control?.closest("details");
+      if (details) details.open = true;
+      control?.focus({preventScroll:true});
+      (item || control || fields).scrollIntoView({block:"start"});
       return;
     }
     if (button.matches("[data-withdraw]")) {
@@ -1133,7 +1209,7 @@ async function bindStorefrontSettings(panel, focusProduct = null) {
         commit("address");
       }
     } else if (button.matches("[data-website-publish]")) {
-      commit("publish");
+      await checkDraft(true);
     } else if (button.matches("[data-website-activation]")) {
       if (model.enabled && confirm("Turn off the hosted storefront? Public catalog and checkout will close.")) {
         commit("disable");

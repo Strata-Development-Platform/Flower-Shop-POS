@@ -699,32 +699,90 @@ def metadata(data, section, item, title, description):
             description = f"Request a wedding or event consultation with {name}{local}."
         else:
             description = f"{page_title}. Explore flowers from {name}{local}."
+    if section == "areas" and len(page_title) > 65:
+        page_title = title
+    if section == "products" and not item.get("seo_description") and len(price_choices(item)) > 1:
+        description = search_description(f"{listing_price(item)}. {description}")
     return meta.get("seo_title") or page_title, meta.get("seo_description") or search_description(description)
 
 
-def seo_warnings(data):
+def search_records(data):
+    """Build the same snippets as render(), without rendering every page or loading a theme."""
     seen = {}
-    for section in PREFIXES:
-        for row in data[section]:
-            path = url_for(section, row)
-            name = row.get("name") or row.get("title")
-            title = "Flower delivery to " + ", ".join(filter(None, (name, row["region"]))) if section == "areas" else name
-            values = metadata(data, section, row, title, row["description"])
-            for label, text in zip(("title", "description"), values):
+    records = {}
+    for section in ("shop", *PREFIXES):
+        for row in ([data["shop"]] if section == "shop" else data[section]):
+            name = row.get("title") or row.get("name")
+            if section == "shop":
+                path = "/"
+                values = metadata(data, "home", None, row.get("headline") or name, row["intro"])
+            else:
+                path = url_for(section, row)
+                title = "Flower delivery to " + ", ".join(filter(None, (name, row["region"]))) if section == "areas" else name
+                values = metadata(data, section, row, title, row["description"])
+            messages, suggestions = [], []
+            records[path] = {"section": section, "path": path, "name": name,
+                             "snippet": dict(zip(("title", "description"), values)),
+                             "messages": messages, "suggestions": suggestions}
+            def compare(label, text):
                 key = (label, " ".join(text.casefold().split()))
-                if key in seen:
-                    yield f"{path} repeats the search {label} for {seen[key]}."
-                else:
-                    seen[key] = path
-            if section == "areas" and row["description"] and len(row["description"].split()) < 12:
-                yield f"Check delivery coverage and add specific local details for {name}."
+                if not key[1]:
+                    return
+                other = seen.setdefault(key, path)
+                if path != other:
+                    messages.append(f"Same {label} as {other}. Check what makes each page distinct.")
+
+            compare("search title", values[0])
+            compare("search description", values[1])
+            if len(values[0]) > 65:
+                suggestions.append(f"Long title ({len(values[0])} characters). Put identifying details first.")
+            if len(values[1]) > 160:
+                suggestions.append("A long description may be shortened in search results.")
+            elif len(values[1]) < 50:
+                suggestions.append("A short description leaves room for more helpful details.")
+            if section == "areas":
+                details = row["description"]
+                if len(details.split()) < 12:
+                    messages.append(f"Check coverage and add specific local delivery details for {name}.")
+                if details:
+                    normalized = re.sub(re.escape(name), "{place}", details, flags=re.I)
+                    compare("delivery instructions apart from the destination", re.sub(r"\b[0-9]{5}\b", "{zip}", normalized))
             if section == "products":
+                compare("product name", name)
+                if not row.get("photo"):
+                    messages.append(f"Add a photo for {name} so shoppers can see the arrangement.")
                 if not any(belongs_to_category(row, group) for group in data["collections"]):
-                    yield f"{name} has no visible collection. Check its catalog links."
+                    messages.append(f"{name} has no visible collection. Check its catalog links.")
                 if row["availability"] == "available" and not row["order_url"] and not price_choices(row):
-                    yield f"Check the online price for {name}."
+                    messages.append(f"Check the online price for {name}.")
                 if row.get("checkout_addon") and not online_orderable(row):
-                    yield f"{name} cannot currently be purchased as a checkout add-on."
+                    messages.append(f"{name} cannot currently be purchased as a checkout add-on.")
+                if len(row["description"].split()) < 6:
+                    suggestions.append("Describe the flowers, colors or size to help shoppers compare arrangements.")
+    return records
+
+
+def search_review(data, published, draft):
+    previous = search_records(published) if published else {}
+    indices = {url_for(section, row): i for section in PREFIXES for i, row in enumerate(draft[section])}
+    result = []
+    for path, row in search_records(data).items():
+        prior = previous.pop(path, None)
+        hints = row["messages"] or row["suggestions"]
+        changed = not prior or prior["snippet"] != row["snippet"]
+        if not hints and not changed and not (prior["messages"] or prior["suggestions"]):
+            continue
+        status = "New" if not prior else "Changed" if changed else "Existing"
+        if prior and not hints and (prior["messages"] or prior["suggestions"]):
+            status = "Resolved"
+        result.append({**row, "index": indices.get(path), "status": status,
+                       "published": prior["snippet"] if prior else None})
+    for path, row in previous.items():
+        redirected = any(entry["old"] == path for entry in data["redirects"])
+        result.append({**row, "status": "Removed", "index": None, "published": row["snippet"], "snippet": None,
+                       "messages": [] if redirected else ["This page will disappear. Check its old links before publishing."],
+                       "suggestions": []})
+    return sorted(result, key=lambda row: (not row["messages"], row["status"] == "Existing", not row["suggestions"]))
 
 
 def breadcrumbs(data, section, item, path, title, base):
@@ -1130,8 +1188,6 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
     indexable = not preview and not filtered and path not in PRIVATE_PAGES
     trail, trail_schema = breadcrumbs(data, section, item, path, title, base if indexable else "")
     title, description = metadata(data, section, item, title, description)
-    if section == "products" and not item.get("seo_description") and len(price_choices(item)) > 1:
-        description = search_description(f"{listing_price(item)}. {description}")
     if number > 1:
         title += f" · Page {number}"
         description = search_description(f"Page {number}. {description}")

@@ -13,6 +13,8 @@ import httpx
 PUBLIC = re.compile(r"/(?:(?:catalog|contact|delivery|about|request-a-consultation|sitemap)/|"
                     r"(?:products|collections|locations|pages|policies|delivery)/[a-z0-9_-]+/)?")
 NS = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+IMAGE = "{http://www.google.com/schemas/sitemap-image/1.1}"
+PHOTO = re.compile(r"/assets/[a-f0-9]{32}\.(?:jpg|png|webp)")
 
 
 class Page(HTMLParser):
@@ -69,15 +71,28 @@ def audit(origin, fetch, expected=(), aliases=()):
     if "Sitemap: " + origin + "/sitemap.xml" not in fetch(origin + "/robots.txt").text.splitlines():
         errors.append("robots sitemap mismatch")
     root = ElementTree.fromstring(fetch(origin + "/sitemap.xml").content)
+    pending, queued, images = [], set(), set()
     for entry in root.findall(NS + "url"):
         url = entry.findtext(NS + "loc", "")
         path = urlsplit(url).path
         if not PUBLIC.fullmatch(path) or url != origin + path:
             errors.append("foreign, private or noncanonical sitemap entry")
             continue
-        if path in rows:
+        if path in queued:
             errors.append("duplicate " + path)
             continue
+        queued.add(path)
+        pending.append(path)
+        for image in entry.findall(IMAGE + "image"):
+            location = image.findtext(IMAGE + "loc", "")
+            photo = urlsplit(location).path
+            if not PHOTO.fullmatch(photo) or location != origin + photo:
+                errors.append("check sitemap photo for " + path)
+            else:
+                images.add(photo)
+    # Follow numbered links only on approved listing paths. Never follow arbitrary queries.
+    for path in pending:
+        url = origin + path
         result = fetch(url)
         page = Page()
         if result.status_code == 200 and "noindex" not in result.headers.get("x-robots-tag", ""):
@@ -91,11 +106,21 @@ def audit(origin, fetch, expected=(), aliases=()):
             dest = urlsplit(urljoin(url, href))
             if dest.netloc == urlsplit(origin).netloc and PUBLIC.fullmatch(dest.path):
                 links.add(dest.path)
+                if (dest.path in queued and dest.path.startswith(("/catalog/", "/collections/"))
+                        and re.fullmatch(r"page=(?:[2-9]|[1-5][0-9]|6[0-3])", dest.query)):
+                    numbered = dest.path + "?" + dest.query
+                    if numbered not in queued:
+                        queued.add(numbered)
+                        pending.append(numbered)
         rows[path] = {k: fields.get(k) for k in ("title", "description", "canonical", "h1", "robots")}
         rows[path].update(status=result.status_code, size=len(result.content),
                           cache=result.headers.get("cache-control"), types=sorted(page.types),
                           images=len(page.images), missing_dimensions=sum(
                               not (a.get("width") and a.get("height")) for a in page.images))
+    for path in sorted(images):
+        response = fetch(origin + path, method="HEAD")
+        if response.status_code != 200 or not response.headers.get("content-type", "").startswith("image/"):
+            errors.append("unavailable sitemap photo " + path)
     if "/" not in rows:
         errors.append("missing homepage")
     for path in sorted((set(expected) | links) - rows.keys()):
@@ -110,7 +135,8 @@ def audit(origin, fetch, expected=(), aliases=()):
             result = fetch(alias + path, method="HEAD")
             if result.status_code != 308 or result.headers.get("location") != origin + path:
                 errors.append("check alias " + alias + path)
-    return {"origin": origin, "errors": errors, "pages": rows}
+    return {"origin": origin, "errors": errors, "pages": rows, "images": len(images),
+            "sitemap_pages": len(root.findall(NS + "url"))}
 
 
 def public_origin(value):
