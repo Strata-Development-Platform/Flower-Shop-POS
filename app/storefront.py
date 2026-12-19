@@ -77,6 +77,8 @@ def migrate(db):
     # Derived metadata can be rebuilt after a restore. Keep existing photo backups compatible.
     db.execute("""CREATE TABLE IF NOT EXISTS storefront_image_sizes (
         name TEXT PRIMARY KEY, width INTEGER NOT NULL, height INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS storefront_page_history (
+        path TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, modified TEXT)""")
     backfill_image_sizes(db)
     storefront_orders.migrate(db)
     storefront_visitors.migrate(db)
@@ -715,6 +717,47 @@ class OutdatedDraft(ValueError):
     pass
 
 
+def page_fingerprints(data):
+    """Track detail pages only. Site-wide lists depend on changing stock and ordering."""
+    def digest(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+
+    shop = data["shop"]
+    common = {key: shop.get(key) for key in ("name", "website_url", "phone", "email", "order_url")}
+    products = {row["slug"]: digest(row) for row in data["products"]}
+    groups = {row.get("id"): (row["name"], row["slug"]) for row in data["collections"] if row.get("id")}
+    for path, (section, row) in storefront_pages.routes(data).items():
+        if section == "products":
+            dependencies = [products.get(slug) for slug in row.get("addon_products", [])]
+            categories = [groups.get(key) for key in row.get("category_ids", [])]
+            yield path, digest([common, products[row["slug"]], dependencies, categories])
+        elif section in ("locations", "areas", "pages"):
+            yield path, digest([common, row])
+        elif section == "policy":
+            yield path, digest([common, shop[row], shop.get(row + "_html")])
+
+
+def page_history(db):
+    return {path: (fingerprint, modified) for path, fingerprint, modified in
+            db.execute("SELECT path,fingerprint,modified FROM storefront_page_history")}
+
+
+def record_page_changes(db, live, previous, timestamp):
+    # A pre-upgrade or restored snapshot has no reliable per-page dates.
+    history = page_history(db)
+    before = dict(page_fingerprints(json.loads(previous))) if previous else {}
+    db.execute("DELETE FROM storefront_page_history")
+    changes = []
+    for path, fingerprint in page_fingerprints(live):
+        saved, modified = history.get(path, (None, None))
+        if before.get(path) != fingerprint:
+            modified = timestamp
+        elif saved != fingerprint:
+            modified = None
+        changes.append((path, fingerprint, modified))
+    db.executemany("INSERT INTO storefront_page_history VALUES (?,?,?)", changes)
+
+
 def save(pos, body, *, operation="save draft"):
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
@@ -726,8 +769,10 @@ def save(pos, body, *, operation="save draft"):
                 raise ValueError("Configure the SMTP relay before enabling customer order history.")
             db.execute("DELETE FROM storefront_codes")
             backfill_image_sizes(db)
-            published = serialized(snapshot(db, draft, publish=True))
+            live = snapshot(db, draft, publish=True)
             published_at = pos.now_iso()
+            record_page_changes(db, live, published, published_at)
+            published = serialized(live)
         elif operation == "address":
             target = hosted_origin() or shop_origin(db)
             if not published or not target or body.get("target") != target:
@@ -739,6 +784,7 @@ def save(pos, body, *, operation="save draft"):
             draft["shop"]["website_url"] = target
             published = serialized(live)
         elif operation == "unpublish":
+            db.execute("DELETE FROM storefront_page_history")
             published = published_at = None
             set_activation(db, False)
         elif operation == "activation":
@@ -938,6 +984,11 @@ def file_response(pos, route, *, draft=False, query="", host="", width=""):
                 data["checkout_addon_products"] = [
                     item["slug"] for item in storefront_pages.checkout_addon_candidates(data)
                 ]
+            if route == "/sitemap.xml":
+                history = page_history(db)
+                # Live holds, stock updates and changed domains can invalidate a publish date.
+                data["_modified"] = {path: history[path][1] for path, digest in page_fingerprints(data)
+                                     if path in history and history[path][0] == digest}
             rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db), query=query)
             if rendered:
                 content, mime = rendered
