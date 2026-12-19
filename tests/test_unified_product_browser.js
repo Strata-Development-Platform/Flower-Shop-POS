@@ -244,3 +244,55 @@ test('published address correction is separate from draft publication', async ()
     await browser.close();
   }
 });
+
+test('website review opens the right editor, rejects stale checks and keeps advice optional', async t => {
+  const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM, args:['--no-sandbox']});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(5000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.setContent('<div id="editor"></div>');
+  await page.evaluate(() => {
+    window.esc = value => String(value ?? '').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+    window.dateTimeLabel = () => 'Today';
+    window.publishes = 0;
+    window.checkRevision = 4;
+    const state = {revision:4, draft:{shop:{}, products:[], collections:[], locations:[], pages:[], redirects:[],
+      areas:Array.from({length:13}, (_, i) => ({name:'Town '+i}))}, catalog:[]};
+    const review = state.draft.areas.map(({name}, index) => ({name, index, path:'/delivery/town-'+index+'/',
+      section:'areas', status:'Changed', messages:['Add local details'], suggestions:[],
+      published:{title:'Old', description:'Before'}, snippet:{title:'<b>New</b>', description:'After'}}));
+    window.jget = async url => url.endsWith('/check')
+      ? {revision:window.checkRevision, review, general:[], issues:[], pages:20, links:0}
+      : structuredClone(state);
+    window.jpost = async (url, body) => {
+      if (!url.endsWith('/publish') || body.revision !== 4) throw Error('Unexpected write');
+      window.publishes++;
+      return {...state, revision:5};
+    };
+  });
+  await page.addScriptTag({path:path.resolve('app/static/storefront-editor.js')});
+  await page.evaluate(async () => { await bindStorefrontSettings(document.querySelector('#editor')); });
+  const publish = page.locator('[data-website-tab="publishing"]');
+  await publish.click();
+  await page.locator('[data-check-site]').click();
+  await page.locator('[data-review-page="1"]').first().click();
+  assert.equal(await page.locator('[data-check-result] b').count(), 0);
+  assert.match(await page.locator('[data-check-result]').textContent(), /<b>New<\/b>/);
+  await page.locator('[data-review-edit="12"]').click();
+  assert.ok(await page.locator('[data-website-value="areas.12.seo_title"]').isVisible());
+  await publish.click();
+  await page.evaluate(() => window.checkRevision++);
+  await page.locator('[data-website-publish]').click();
+  assert.match(await page.locator('[data-check-result]').textContent(), /Reload/);
+  assert.equal(await page.evaluate(() => window.publishes), 0);
+  await page.evaluate(() => window.checkRevision--);
+  page.once('dialog', d => d.dismiss());
+  await page.locator('[data-website-publish]').click();
+  assert.equal(await page.evaluate(() => window.publishes), 0);
+  page.once('dialog', d => d.accept());
+  await page.locator('[data-website-publish]').click();
+  await page.waitForFunction(() => window.publishes === 1);
+  assert.deepEqual(errors, []);
+});

@@ -664,7 +664,7 @@ def publication_issues(data):
 def check_saved(pos):
     with closing(pos.get_db()) as db:
         db.execute("BEGIN")
-        _, draft, _, _ = state(db, pos)
+        revision, draft, published, _ = state(db, pos)
         data = snapshot(db, draft)
         issues = publication_issues(data)
         visible = {c["slug"] for c in data["collections"]}
@@ -676,20 +676,17 @@ def check_saved(pos):
         contact_origin = shop_origin(db)
         if not hosted_origin() and contact_origin and contact_origin != shop["website_url"]:
             warnings.append(f"Check the public website address. Shop settings list {contact_origin}.")
-        warnings.extend(storefront_pages.seo_warnings(data))
-        for area in data["areas"]:
-            if not area["description"]:
-                warnings.append(f"Add local delivery details for {area['name']}.")
-        for product in data["products"]:
-            if not product.get("photo"):
-                warnings.append(f"Add a photo for {product['title']}.")
+        live = apply_live_inventory(db, json.loads(published)) if published else None
+        review = storefront_pages.search_review(data, live, draft)
+        general = warnings.copy()
+        warnings.extend(f"{row['path']} {hint}" for row in review for hint in row["messages"] + row["suggestions"])
         try:
             snapshot(db, draft, publish=True)
         except ValueError as exc:
             if str(exc) not in issues:
                 issues.insert(0, str(exc))
         return {"pages":len(storefront_pages.routes(data)), "links":len(data["redirects"]),
-                "issues":issues, "warnings":warnings}
+                "revision":revision, "issues":issues, "warnings":warnings, "general":general, "review":review}
 
 
 def shop_origin(db):

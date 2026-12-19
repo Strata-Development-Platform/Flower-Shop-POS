@@ -211,3 +211,15 @@ Use only domains you manage. The tool requests the public sitemap, robots, publi
 ### Public asset caching
 
 The cache key must include the shop hostname, path and full query string (especially width). Allow up to five minutes for published photographs and one minute for site styles, theme assets and cart JavaScript. Purge affected CDN entries at release, theme changes and urgent photo removal. A browser may retain a previously public photo until its five minutes expire. Use only public images. Keep HTML, API responses, previews, private JSON and checkout/payment routes outside edge caching. Preserve the application headers. Recheck mobile layout and repeat transfers with browser developer tools.
+
+### Catalog discovery and search previews
+
+Open **Settings → Website → Publish → Check saved draft and old links**. Save edits first. Review the published and saved previews side by side, then choose **Edit this page** or **Preview saved page**. The queue includes changed snippets, removed links, repeated destination instructions, missing product photos and pages that may need clearer wording. Manual titles, descriptions and link endings take precedence. Check the actual service area, hours and collection links before editing. A similarity warning never combines products or deletes pages.
+
+**Publish saved draft** summarizes the check. Cancel to review details, or proceed with optional suggestions outstanding. Existing validation still applies to invalid public addresses, old links and incomplete orders. If another editor has saved changes, reload before publishing.
+
+Catalog and collection pages show up to 48 products each. Shoppers submit **Search flowers** to search the full published catalog. Numbered links work without JavaScript. Page one uses the plain URL. Later pages have their own canonical address. Search results and filters are excluded from indexing. The audit counts XML pages and distinct product photographs separately, checks their primary-domain addresses, and follows numbered listing links.
+
+The sitemap includes published product and gallery photos. Detail pages get a last modification date only when the platform can verify it against a prior publication or a new page. A legacy page can lack a date until its next substantive edit. Live stock mismatches and dynamic directories omit uncertain dates. Restoring a shop without its derived metadata leaves dates unknown and rebuilds image dimensions at migration or publish.
+
+Use the audit before and after deploying to a pilot. Confirm the installed revision, canonical domain and aliases, then check a real product and branch in Google’s Rich Results Test. Inspect the sitemap and representative URLs in Search Console. Recheck discovery at 7 days, compare clicks and aggregate checkout results at 28 days, and review seasonality at 90 days. If a private URL, wrong price, missing product or redirect loop appears, revert the release, clear affected public caches and repeat the audit.
