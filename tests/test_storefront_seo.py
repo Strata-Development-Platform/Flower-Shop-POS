@@ -100,6 +100,73 @@ class SeoTest(unittest.TestCase):
         self.api("POST", "/unpublish", {"revision":3})
         self.assertEqual(self.client.get(path).status_code, 404)
 
+    def test_sitemap_changes_and_social(self):
+        from io import BytesIO
+        from xml.etree import ElementTree
+        from PIL import Image
+        from app import storefront
+
+        def upload(color):
+            buf = BytesIO()
+            Image.new("RGB", (640, 480), color).save(buf, format="PNG")
+            return storefront.upload(self.main, buf.getvalue())["photo"]
+
+        def sitemap():
+            root = ElementTree.fromstring(self.client.get("/sitemap.xml").content)
+            return {node.findtext("{*}loc").removeprefix(self.origin): node for node in root}
+
+        main, extra = upload("red"), upload("blue")
+        self.draft["shop"].update(logo=extra, instagram="https://www.instagram.com/example/")
+        self.draft["products"] = [{"sku":"SKU0", "fn_id":"0", "photo":main,
+                                   "gallery":[{"photo":extra}, {"photo":main}]},
+                                  {"sku":"SKU1", "fn_id":"1"}]
+        with patch.object(self.main, "now_iso", return_value="2026-10-01T00:00:00+00:00"):
+            self.publish(2)
+        path, other = "/products/flower-0/", "/products/flower-1/"
+        before = sitemap()
+        photos = before[path].findall("{*}image/{*}loc")
+        self.assertEqual([n.text for n in photos], [self.origin+"/assets/"+p for p in (main, extra)])
+        for n in photos:
+            self.assertEqual(self.client.get(n.text).status_code, 200)
+        self.assertNotIn("/checkout/", before)
+        self.assertNotIn("_modified", self.client.get("/storefront.json").json())
+        html = self.client.get(path).text
+        self.assertIn(f'name="twitter:image" content="{photos[0].text}"', html)
+        self.assertNotIn('name="twitter:', self.api("GET", "/preview"+path).text)
+        self.draft["products"][0]["description"] = "New flowers"
+        self.api("PUT", body={"revision":3,"draft":self.draft})
+        self.api("POST", "/publish", {"revision":4})
+        after = sitemap()
+        self.assertTrue(before[path].findtext("{*}lastmod").startswith("2026-10-01"))
+        self.assertNotEqual(before[path].findtext("{*}lastmod"), after[path].findtext("{*}lastmod"))
+        self.assertEqual(before[other].findtext("{*}lastmod"), after[other].findtext("{*}lastmod"))
+        with closing(self.main.get_rw()) as db, db:
+            db.execute("UPDATE catalog SET stock_quantity=0 WHERE sku='SKU1'")
+        self.assertIsNone(sitemap()[other].find("{*}lastmod"))
+
+    def test_linked_shop_and_page_schema(self):
+        import re
+        import json
+        self.draft["locations"] = [{"name":"West Point", "city":"West Point", "region":"VA",
+                                     "address":"1 Main", "zip":"23181"}]
+        self.draft["areas"] = [{"name":"Ashland", "region":"VA"}]
+        self.publish(49)
+        def schema(path):
+            body = self.client.get(path).text
+            return [json.loads(v) for v in re.findall(r'<script type="application/ld\+json">(.*?)</script>', body)]
+        site, business, branch = schema("/")[0]["@graph"]
+        self.assertEqual(site["publisher"]["@id"], business["@id"])
+        self.assertEqual(branch["branchOf"], site["publisher"])
+        self.assertNotIn("openingHours", branch)
+        self.assertEqual(branch["@id"], schema("/locations/west-point/")[0]["@id"])
+        service = schema("/delivery/ashland/")[0]
+        self.assertEqual(service["@type"], "Service")
+        self.assertEqual(service["provider"], site["publisher"])
+        listing, crumbs = schema("/catalog/?page=2")
+        self.assertEqual(listing["url"], crumbs["itemListElement"][-1]["item"])
+        self.assertEqual([i["position"] for i in listing["mainEntity"]["itemListElement"]], [49])
+        self.assertEqual(schema("/catalog/?q=flowers"), [])
+
     def test_full_catalog_search(self):
         self.publish(493)
         url = "/catalog/"

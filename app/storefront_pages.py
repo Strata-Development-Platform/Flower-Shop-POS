@@ -568,18 +568,46 @@ def json_script(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
+def product_images(base, item):
+    photos = [item.get("photo")] + [row.get("photo") for row in item.get("gallery", [])]
+    return [base + "/assets/" + name for name in dict.fromkeys(photos) if ASSET.fullmatch(name or "")]
+
+
+def sitemap_xml(base, pages, modified):
+    entries = ['<?xml version="1.0" encoding="UTF-8"?>\n',
+               '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" '
+               'xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">']
+    for path, (section, item) in pages.items():
+        if path in PRIVATE_PAGES:
+            continue
+        entries.append(f"<url><loc>{esc(base + path)}</loc>")
+        if modified.get(path):
+            entries.append(f"<lastmod>{esc(modified[path])}</lastmod>")
+        if section == "products":
+            for url in product_images(base, item):
+                entries.append(f"<image:image><image:loc>{esc(url)}</image:loc></image:image>")
+        entries.append("</url>")
+    return "".join(entries) + "</urlset>"
+
+
+def listing_path(data, path):
+    page = data.get("listing", {}).get("number", 1)
+    return path + (f"?page={page}" if page > 1 else "")
+
+
 def structured(data, path, section, item):
     shop = data["shop"]
     base = outside(shop["website_url"]).rstrip("/")
     if not base:
         return ""
+    organization = {"@id": base + "/#organization"}
+    website = {"@id": base + "/#website"}
     if section == "products":
         value = {"@context": "https://schema.org", "@type": "Product", "name": item["title"],
                  "url": base + path, "description": item["description"]}
         if item["sku"]:
             value["sku"] = item["sku"]
-        photos = [item.get("photo")] + [row.get("photo") for row in item.get("gallery", [])]
-        images = [base + "/assets/" + name for name in dict.fromkeys(photos) if ASSET.fullmatch(name or "")]
+        images = product_images(base, item)
         if images:
             value["image"] = images[0] if len(images) == 1 else images
         if item["availability"] in ("available", "sold-out") and not item["order_url"]:
@@ -589,15 +617,38 @@ def structured(data, path, section, item):
                        "name": label or item["title"]} for _, label, cents in price_choices(item)]
             if offers:
                 value["offers"] = offers[0] if len(offers) == 1 else offers
-    elif section == "locations" or section == "home" and data["locations"]:
+    elif section in ("locations", "home"):
         def location(row):
-            return {"@type": "Florist", "@id": base + url_for("locations", row) + "#florist", "name": row["name"],
+            return {"@type": "Florist", "branchOf": organization, "@id": base + url_for("locations", row) + "#florist", "name": row["name"],
                     "url": base + url_for("locations", row), "telephone": row["phone"] or shop["phone"],
                     **({"description": row["description"]} if row.get("description") else {}),
                     "address": {"@type": "PostalAddress", "streetAddress": row["address"], "addressLocality": row["city"],
                                 "addressRegion": row["region"], "postalCode": row["zip"], "addressCountry": "US"}}
-        value = ({"@context": "https://schema.org", **location(item)} if item else
-                 {"@context": "https://schema.org", "@graph": [location(row) for row in data["locations"]]})
+        if item:
+            value = {"@context": "https://schema.org", **location(item)}
+        else:
+            business = {**organization, "@type": "Organization", "name": shop["name"], "url": base + "/"}
+            if ASSET.fullmatch(shop.get("logo") or ""):
+                business["logo"] = base + "/assets/" + shop["logo"]
+            profiles = [outside(shop.get(key, "")) for key in ("instagram", "facebook", "pinterest")]
+            if any(profiles):
+                business["sameAs"] = list(dict.fromkeys(filter(None, profiles)))
+            site = {**website, "@type": "WebSite", "name": shop["name"], "url": base + "/", "publisher": organization}
+            value = {"@context": "https://schema.org", "@graph": [site, business, *map(location, data["locations"])]}
+    elif section in ("catalog", "collections", "delivery"):
+        kind = "areas" if section == "delivery" else "products"
+        start = (data.get("listing", {}).get("number", 1) - 1) * PAGE_SIZE
+        entries = [{"@type": "ListItem", "position": position, "url": base + url_for(kind, row),
+                    "name": row.get("title") or row.get("name")} for position, row in enumerate(data[kind], start + 1)]
+        value = {"@context": "https://schema.org", "@type": "CollectionPage", "isPartOf": website,
+                 "url": base + listing_path(data, path), "mainEntity": {"@type": "ItemList", "itemListElement": entries}}
+    elif section == "areas":
+        value = {"@context": "https://schema.org", "@type": "Service", "serviceType": "Flower delivery",
+                 "url": base + path, "provider": organization,
+                 "areaServed": ", ".join(filter(None, (item["name"], item["region"])))}
+    elif section in ("about", "contact"):
+        value = {"@context": "https://schema.org", "@type": "AboutPage" if section == "about" else "ContactPage",
+                 "url": base + path, "isPartOf": website, "about": organization}
     else:
         return ""
     return f'<script type="application/ld+json">{json_script(value)}</script>'
@@ -693,7 +744,7 @@ def breadcrumbs(data, section, item, path, title, base):
                 trail.append((primary["name"], url_for("collections", primary)))
     elif section == "areas":
         trail.append(("Flower delivery", "/delivery/"))
-    trail.append((title, path))
+    trail.append((title, listing_path(data, path)))
     links = [link(path, target, label) for label, target in trail[:-1]]
     links.append(f'<span aria-current="page">{esc(title)}</span>')
     nav = '<nav class="shop-trail" aria-label="Breadcrumb">' + " / ".join(links) + "</nav>"
@@ -1059,8 +1110,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
     if path == "/robots.txt":
         return ("User-agent: *\n" + f"Sitemap: {base}/sitemap.xml\n"), "text/plain"
     if path == "/sitemap.xml":
-        entries = "".join(f"<url><loc>{esc(base + target)}</loc></url>" for target in pages if target not in PRIVATE_PAGES)
-        return '<?xml version="1.0" encoding="UTF-8"?>\n' + '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + entries + "</urlset>", "application/xml"
+        return sitemap_xml(base, pages, data.get("_modified", {})), "application/xml"
     if path not in pages:
         return None
     section, item = pages[path]
@@ -1073,7 +1123,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
             return None
         number = data["listing"]["number"]
         filtered = bool(data["listing"]["filters"])
-    page_url = base + path + (f"?page={number}" if number > 1 else "")
+    page_url = base + listing_path(data, path)
     bloom = theme is not None and design == "virginia-heritage" and shop.get("heritage_layout") == "bloom"
     title, description, body = content(data, path, section, item, preview=preview, bloom=bloom)
     meta = shop if section == "home" else item if isinstance(item, dict) else {}
@@ -1089,9 +1139,17 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
     verify_tag = f'<meta name="google-site-verification" content="{esc(verification)}">' if verification else ""
     canonical = (f'<link rel="canonical" href="{esc(page_url)}"><meta property="og:url" content="{esc(page_url)}">'
                  if base and indexable else "")
-    image_name = meta.get("photo", "")
-    social_photo = (f'<meta property="og:image" content="{esc(base + "/assets/" + image_name)}">'
-                    if base and ASSET.fullmatch(image_name) and indexable else "")
+    social = ""
+    if base and indexable:
+        image_name = meta.get("photo") or shop.get("photo") or shop.get("logo") or ""
+        image_url = base + "/assets/" + image_name if ASSET.fullmatch(image_name) else ""
+        tags = {"og:type": "website", "og:site_name": shop["name"], "og:title": title,
+                "og:description": description, "og:image": image_url, "twitter:card": "summary",
+                "twitter:title": title, "twitter:description": description, "twitter:image": image_url}
+        for key, value in tags.items():
+            if value:
+                attr = "property" if key.startswith("og:") else "name"
+                social += f'<meta {attr}="{key}" content="{esc(value)}">'
     nav = [("/catalog/", "Shop flowers"), ("/delivery/", "Delivery"), ("/contact/", "Contact & hours")]
     if shop["about"]:
         nav.append(("/about/", "About"))
@@ -1208,8 +1266,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
 <link rel="icon" type="image/png" sizes="64x64" href="{esc(relative(path, FAVICON))}">
 <link rel="apple-touch-icon" sizes="192x192" href="{esc(relative(path, TOUCH_ICON))}">
 {'<meta name="robots" content="noindex, nofollow">' if not indexable else ''}
-{verify_tag}{canonical}<meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}">
-{social_photo}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{theme_style}{data_markup}{scripts}</head>
+{verify_tag}{canonical}{social}<link rel="stylesheet" href="{esc(relative(path, "/assets/site.css"))}">{theme_style}{data_markup}{scripts}</head>
 <body data-storefront-design="{esc(design)}">{layout}</body></html>""", "text/html"
 
 
