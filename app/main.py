@@ -861,13 +861,18 @@ async def logout(request: Request):
 
 
 # ------------------------------------------------------------- read APIs ----
+@app.exception_handler(site_search.CardSearchError)
+async def invalid_card_search(request: Request, exc: site_search.CardSearchError):
+    return JSONResponse({"error": str(exc)}, exc.status)
+
+
 @app.get("/api/orders")
 async def api_orders(request: Request):
     redir = await guard(request)
     return redir or await run_in_threadpool(order_list, request.query_params)
 
 
-def order_list_query(p):
+def order_list_query(con, p):
     sql = (f"SELECT entity_id, increment_id, channel_suffix, {DISPLAY_ORDER_STATUS_SQL} AS detail_status, created_at, "
            "delivery_date, customer_name, customer_email, shipping_name AS recipient_name, "
            f"{order_intake.EFFECTIVE_TYPE_SQL} AS order_type, employee, designer, "
@@ -904,11 +909,18 @@ def order_list_query(p):
     if p.get("date_to"):
         sql += " AND created_at < date(?, '+1 day')"
         args.append(p["date_to"])
-    if p.get("q"):
+    cards, only = site_search.card_filter(con, staff.CURRENT.get(), p.get("q"))
+    terms = []
+    if p.get("q") and not only:
         like = f"%{p['q']}%"
-        sql += " AND (increment_id LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR shipping_name LIKE ? OR card_message LIKE ?)"
-        args += [like, like, like, like, like]
-    return sql, args
+        terms.append("increment_id LIKE ? OR customer_name LIKE ? OR customer_email LIKE ? OR shipping_name LIKE ? OR card_message LIKE ?")
+        args.extend([like] * 5)
+    if cards or only:
+        terms.append("entity_id IN (SELECT value FROM json_each(?))")
+        args.append(json.dumps(sorted(cards)))
+    if terms:
+        sql += " AND (" + " OR ".join(terms) + ")"
+    return sql, args, cards
 
 
 def order_status_revision(status, detail_status, version, delivery_recorded=False):
@@ -926,7 +938,6 @@ def add_status_revision(row):
 
 
 def order_list(p):
-    sql, args = order_list_query(p)
     sort_map = {"order": "CAST(substr(increment_id,1,11) AS INTEGER)", "created": "created_at",
                 "delivery": "delivery_date", "customer": "customer_name COLLATE NOCASE",
                 "recipient": "shipping_name COLLATE NOCASE",
@@ -943,6 +954,7 @@ def order_list(p):
     try:
         con.execute("BEGIN")
         con.create_function("pos_cents", 1, financials.cents, deterministic=True)
+        sql, args, cards = order_list_query(con, p)
         total = con.execute("SELECT COUNT(*) FROM orders WHERE 1=1" + sql[sql.index("WHERE 1=1") + len("WHERE 1=1"):], args).fetchone()[0]
         offset = (page - 1) * size
         rows = [] if offset >= total else [dict(r) for r in con.execute(
@@ -954,6 +966,8 @@ def order_list(p):
         states = wire_out.list_states(con, [row["entity_id"] for row in rows])
         for row in rows:
             add_status_revision(row)
+            if row["entity_id"] in cards:
+                row["card_match"] = True
             row["wire_out_status"] = states.get(row["entity_id"])
     finally:
         con.close()
@@ -972,10 +986,10 @@ async def order_status_selection(request: Request):
 
 def matching_order_status_selection(params):
     # Use the exact list filters and exclusions; pagination never narrows "all".
-    sql, args = order_list_query(params)
     with closing(get_db()) as con:
         con.execute("BEGIN")
         con.create_function("pos_cents", 1, financials.cents, deterministic=True)
+        sql, args, _ = order_list_query(con, params)
         rows = [dict(row) for row in con.execute(
             sql + " ORDER BY entity_id LIMIT ?", (*args, BULK_ORDER_LIMIT + 1))]
         if len(rows) > BULK_ORDER_LIMIT:

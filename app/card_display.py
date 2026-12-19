@@ -45,6 +45,8 @@ def initialize(db):
         if "brand" not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
             db.execute(f"ALTER TABLE {table} ADD COLUMN brand TEXT")
     db.execute(IMPORTED_SCHEMA)
+    for table in ("gateway_card_display", "clover_card_display", "imported_order_cards"):
+        db.execute(f"CREATE INDEX IF NOT EXISTS {table}_last_four ON {table}(last_four)")
 
 
 def brand(value):
@@ -138,6 +140,38 @@ _LINK = """
     LEFT JOIN gateway_card_display d ON d.attempt_id=g.id
     LEFT JOIN clover_card_display cl ON cl.payment_id=p.id
     WHERE (d.last_four IS NOT NULL OR cl.last_four IS NOT NULL) AND p.amount>0 AND """
+
+
+def matching_order_ids(db, last):
+    """Find candidate IDs by indexed suffix. The caller applies order visibility rules."""
+    if not _four(last):
+        return set()
+    # Follow the same posted tenders as _LINK, starting at the matching cards.
+    # Keep the exact ledger-key comparison even when using its numeric ID for lookup.
+    rows = db.execute("""
+        WITH posted AS (
+            SELECT g.ledger_key FROM gateway_card_display d
+            JOIN gateway_payment_attempts g ON g.id=d.attempt_id
+            WHERE d.last_four=?1 AND g.status='posted'
+        )
+        SELECT entity_id FROM imported_order_cards WHERE last_four=?1
+        UNION ALL
+        SELECT p.entity_id FROM clover_card_display cl JOIN payments p ON p.id=cl.payment_id
+        WHERE cl.last_four=?1 AND p.amount>0
+        UNION ALL
+        SELECT p.entity_id FROM posted g
+        JOIN payments p ON p.id=CAST(substr(g.ledger_key,length('payments:')+1) AS INTEGER)
+            AND g.ledger_key='payments:' || p.id
+        WHERE p.amount>0 AND NOT EXISTS (
+            SELECT 1 FROM invoice_collections c WHERE c.payment_id=p.id AND c.entity_id=p.entity_id
+                AND c.account_request_key IS NOT NULL)
+        UNION ALL
+        SELECT p.entity_id FROM posted g
+        JOIN invoice_collections c ON c.account_request_key=substr(g.ledger_key,length('account:')+1)
+            AND g.ledger_key='account:' || c.account_request_key
+        JOIN payments p ON p.id=c.payment_id AND p.entity_id=c.entity_id
+        WHERE p.amount>0""", (last,))
+    return {row[0] for row in rows}
 
 
 def by_order(db, ids):

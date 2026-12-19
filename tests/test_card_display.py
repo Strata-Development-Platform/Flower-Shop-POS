@@ -83,6 +83,20 @@ class CardDisplayTests(unittest.TestCase):
         self.assertEqual(cards.event_label(self.db, "collection:21"), "Card ending 0002")
         self.assertEqual(cards.event_label(self.db, "proposal:10:1"), "")
 
+        self.assertEqual(cards.matching_order_ids(self.db, "0001"), {10})
+        self.assertEqual(cards.matching_order_ids(self.db, "0002"), {10, 11})
+        self.assertEqual(cards.matching_order_ids(self.db, "0003"), set())
+        self.db.execute("UPDATE payments SET amount=-6 WHERE id=3")
+        self.assertEqual(cards.matching_order_ids(self.db, "0002"), {10})
+
+    def test_clover_only_matches_linked_payments(self):
+        self.db.execute("INSERT INTO clover_card_display(external_id,last_four,actor) VALUES('sale','0007',1)")
+        self.assertEqual(cards.matching_order_ids(self.db, "0007"), set())
+        self.db.execute("UPDATE clover_card_display SET payment_id=1")
+        self.assertEqual(cards.matching_order_ids(self.db, "0007"), {10})
+        for value in ("007", "00007", "%007", "０００７", "7", None):
+            self.assertEqual(cards.matching_order_ids(self.db, value), set())
+
     def test_terminal_and_recovered_authorizations(self):
         for terminal in (True, False):
             aid = self.prepare(str(terminal))
@@ -102,10 +116,23 @@ class CardDisplayTests(unittest.TestCase):
             self.assertEqual(result["status"], "approved")
             self.assertNotIn("expiry", result)
             self.assertEqual(cards.attempt_label(self.db, aid), "Card ending 0042")
+            self.assertEqual(cards.matching_order_ids(self.db, "0042"), set())
 
 
 class ReceiptTests(PosCheckoutFixture):
     token = "9000000000000012"
+
+    def test_search_by_posted_card_only_exposes_match(self):
+        self.activate()
+        eid = self.submit(self.order()).json()["entity_id"]
+        for endpoint, key in (("/api/search", "orders"), ("/api/orders", "rows")):
+            for query in ("0012", "card:0012"):
+                response = self.owner.get(endpoint, params={"q": query})
+                rows = response.json()[key]
+                self.assertEqual([r["entity_id"] for r in rows if r.get("card_match")], [eid])
+                for value in (self.token, "12/2030", "last_four", "expiry"):
+                    self.assertNotIn(value, response.text)
+        self.gateway.authorize.assert_called_once()
 
     def test_approved_sale_reprint_and_admin_only_audit(self):
         self.activate()
