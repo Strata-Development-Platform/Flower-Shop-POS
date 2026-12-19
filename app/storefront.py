@@ -903,11 +903,6 @@ def file_response(pos, route, *, draft=False, query="", host="", width=""):
         if draft:
             _, edited, _, _ = state(db, pos)
             data = snapshot(db, edited)
-            if route == "/catalog/" and query.strip():
-                terms = query[:200].casefold().split()
-                data["products"] = [row for row in data["products"]
-                                    if all(term in storefront_pages.search_words(row).casefold() for term in terms)]
-                data["preview_query"] = query[:200]
         else:
             row = db.execute("SELECT published FROM storefront WHERE id=1").fetchone()
             if not row or not row["published"] or not live_enabled(db):
@@ -943,15 +938,17 @@ def file_response(pos, route, *, draft=False, query="", host="", width=""):
                 data["checkout_addon_products"] = [
                     item["slug"] for item in storefront_pages.checkout_addon_candidates(data)
                 ]
-            rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db))
+            rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db), query=query)
             if rendered:
                 content, mime = rendered
                 if mime == "text/html":
                     content = storefront_pages.size_photos(content, db, data)
                 response = Response(content, media_type=mime)
+                if mime == "text/html" and '<meta name="robots" content="noindex, nofollow">' in content:
+                    response.headers["X-Robots-Tag"] = "noindex, nofollow"
             elif not draft:
                 destination = public_destination(route, data)
-                if not destination:
+                if not destination or destination == route:
                     return Response(status_code=404)
                 directory = route if route.endswith("/") else route.rsplit("/", 1)[0] + "/"
                 target = destination if route.startswith("//") else storefront_pages.relative(directory, destination)
@@ -1078,8 +1075,8 @@ def install(pos):
         return await action(read_photo)
 
     @app.get(base + "/preview/{path:path}")
-    async def preview_storefront(path: str, q: str = "", width: str = ""):
-        return await action(file_response, pos, "/" + path, draft=True, query=q, width=width)
+    async def preview_storefront(path: str, request: Request, width: str = ""):
+        return await action(file_response, pos, "/" + path, draft=True, query=request.url.query, width=width)
 
 def install_public(pos):
     app = pos.app

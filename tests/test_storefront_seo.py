@@ -99,3 +99,52 @@ class SeoTest(unittest.TestCase):
         self.assertIn("no-store", self.api("GET", "/preview" + path).headers["cache-control"])
         self.api("POST", "/unpublish", {"revision":3})
         self.assertEqual(self.client.get(path).status_code, 404)
+
+    def test_full_catalog_search(self):
+        self.publish(493)
+        url = "/catalog/"
+        page = self.client.get(url)
+        self.assertLess(len(page.content), 200_000)
+        self.assertEqual(page.text.count('class="product-card"'), 48)
+        self.assertIn('href="?page=2"', page.text)
+        later = self.client.get(url+"?page=11")
+        self.assertEqual(later.text.count('class="product-card"'), 13)
+        self.assertIn('rel="canonical" href="https://flowers.example.test/catalog/?page=11"', later.text)
+        self.assertIn("Page 11", later.text)
+        self.assertEqual(self.client.get(url+"?page=12").status_code, 404)
+        for q in ("?q=skU492", "?q=flower+492&min=10&max=10"):
+            page = self.client.get(url+q)
+            self.assertEqual(page.text.count('class="product-card"'), 1)
+            self.assertIn("Flower 492", page.text)
+            self.assertIn("noindex", page.headers["x-robots-tag"])
+            self.assertNotIn('rel="canonical"', page.text)
+        self.assertIn('?q=flower&amp;page=2', self.client.get(url+'?q=flower').text)
+        self.assertIn("Flower 492", self.api("GET","/preview/catalog/?q=sku492").text)
+        with patch.dict(os.environ, {"POS_STOREFRONT_DESIGN":"reference-botanical"}):
+            self.assertIn("Flower 492", self.client.get(url+"?page=11").text)
+            self.assertIn('href="?page=2"', self.client.get(url).text)
+
+
+class PaginationTest(unittest.TestCase):
+    def test_complete_union(self):
+        from app.storefront_pages import listing_page
+        for count in (0, 1, 48, 49, 493, 3000):
+            data = {"products":list(range(count)), "collections":[]}
+            pages = max(1, (count+47)//48)
+            rows = []
+            for page in range(1, pages+1):
+                batch = listing_page(data, "catalog", None, f"page={page}")
+                self.assertEqual(batch["listing"]["pages"], pages)
+                rows.extend(batch["products"])
+            self.assertEqual(rows, data["products"])
+            self.assertIsNone(listing_page(data,"catalog",None,f"page={pages+1}"))
+
+    def test_parent_and_price_filters(self):
+        from app.storefront_pages import listing_page
+        parent = {"name":"Gifts","id":"p"}
+        data = {"products":[{"category_ids":["c"],"availability":status,"price_cents":5500,
+                             "sizes":[{"price":"65.00","name":"Large"}]} for status in ("sold-out","call")],
+                "collections":[parent,{"id":"c","name":"Flowers","parent_id":"p"}]}
+        self.assertEqual(len(listing_page(data,"collections",parent,"")["products"]), 2)
+        result = listing_page(data,"catalog",None,"min=65&max=65&group=p&available=1")
+        self.assertEqual([r["availability"] for r in result["products"]], ["call"])
