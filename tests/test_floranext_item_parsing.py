@@ -77,10 +77,38 @@ class ItemRowsParsingTest(unittest.TestCase):
         self.assertEqual(items[0]["name"], "Purple Passion")
         self.assertEqual(items[0]["recipe"], "")
 
-    def test_placeholder_only_cell_has_no_meaningful_name(self):
-        items = sources._item_rows([row("Item")], CAPTURE_HEADERS)
-        self.assertIsNone(items[0]["name"])
-        self.assertEqual(items[0]["recipe"], "")
+    def test_standalone_label_survives_without_a_description(self):
+        for label in ("Item", "ITEM", "item"):
+            item = sources._item_rows([row(f"\r\n {label} \r\n ")], CAPTURE_HEADERS)[0]
+            self.assertEqual(item["name"], label)
+            self.assertEqual(item["recipe"], "")
+
+    def test_id_and_variant_are_not_arrangement_names(self):
+        items = sources._item_rows([
+            row("Item\nID: F-001\nStandard"),
+            row("Item\nID: F-002\nBlue iris\nGlass vase"),
+        ], CAPTURE_HEADERS)
+        self.assertEqual([i["name"] for i in items], ["Item", "Blue iris"])
+        self.assertEqual([i["sku"] for i in items], ["F-001", "F-002"])
+        self.assertEqual(items[0]["variant"], "Standard")
+        self.assertIn("Glass vase", items[1]["recipe"])
+
+    def test_separate_description_column_keeps_the_original_product(self):
+        items = sources._item_rows(
+            [["Item", "White roses\nNo filler"], ["Spring mix", "Use tulips"]],
+            ["product", "description"],
+        )
+        self.assertEqual([(i["name"], i["recipe"]) for i in items],
+                         [("White roses", "No filler"), ("Spring mix", "Use tulips")])
+
+    def test_repeated_description_and_separate_options(self):
+        items = sources._item_rows(
+            [["Item\nBlue iris", "Blue iris"], ["Item", "Tulips\nID: F-03\nStandard"]],
+            ["product", "description"],
+        )
+        self.assertEqual((items[0]["name"], items[0]["recipe"]), ("Blue iris", ""))
+        self.assertEqual((items[1]["name"], items[1]["sku"], items[1]["variant"]),
+                         ("Tulips", "F-03", "Standard"))
 
     def test_empty_cell_has_no_name(self):
         items = sources._item_rows([row("")], CAPTURE_HEADERS)

@@ -467,6 +467,7 @@ ROUTES = {
     "print_receivable_statement": "account_history", "print_account_document": "account_history",
     "preview_statement_email": "company_receivables", "send_statement_email": "company_receivables",
     "email_batch_status": "authenticated",
+    "proposal_component_list": "events", "proposal_component_manage": "events",
     "api_proposals": "events", "api_proposal_templates": "events", "api_create_proposal": "events",
     "api_proposal_detail": "events", "print_proposal_contract": "events", "review_proposal_pricing": "admin",
     "preview_proposal_email": "events", "send_proposal_email": "events",

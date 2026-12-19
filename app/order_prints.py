@@ -131,6 +131,8 @@ def render(order, settings, view, *, show_sender=False, paid_on=None, confirmed_
                                  ("Due date", due_date)))
         if (confirmed_paid or paid_on is not None) and order["financial"].get("due") == 0:
             metadata += details((("Paid on", paid_on),)) if paid_on else details((("Payment", "Paid · date unavailable"),))
+        if order.get("card_labels"):
+            metadata += details((("Card payment", " · ".join(order["card_labels"])),))
         body = invoice_totals(order) + text_block("Card message", order.get("card_message"))
     else:
         primary = recipient

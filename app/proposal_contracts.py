@@ -9,10 +9,11 @@ from pathlib import Path
 import re
 
 if __package__:
-    from . import financials, order_pricing, print_contacts, shop_branding
+    from . import proposal_components, financials, order_pricing, print_contacts, shop_branding
     from .receipt_printing import money
 else:
     import financials
+    import proposal_components
     import order_pricing
     import print_contacts
     import shop_branding
@@ -307,7 +308,8 @@ def render_staff_copy(proposal, contract, sections, items, settings, variant, *,
     if variant != "itemized" and proposal.get("instructions"):
         details.append(f'<p class="lines"><strong>Special instructions</strong><br>{e(proposal["instructions"])}</p>')
     if variant == "shopping-list":
-        lines = [line.strip() for line in (contract.get("shopping_list") or "").splitlines() if line.strip()]
+        lines = proposal_components.shopping_list(items)
+        lines += [line.strip() for line in (contract.get("shopping_list") or "").splitlines() if line.strip()]
         details.append("<ul>" + "".join(f"<li>{e(line)}</li>" for line in lines) + "</ul>"
                        if lines else "<p>No flowers or supplies have been added.</p>")
     else:
@@ -318,7 +320,12 @@ def render_staff_copy(proposal, contract, sections, items, settings, variant, *,
             for item in lines:
                 columns = f"<td>{e(item['name'])}</td><td>{e(item['qty'])}</td>"
                 if worksheet:
-                    columns += f"<td>{money(item['price'])}</td><td>{e(item.get('description'))}</td>"
+                    recipe = item.get("recipe") or {}
+                    details_per_item = [item.get("description"), recipe.get("notes")]
+                    details_per_item.extend(f"{line['qty']} × {line['name']} — {line['label'] or '(unlabeled)'}"
+                                            for line in recipe.get("lines", []))
+                    notes = "<br>".join(e(value) for value in details_per_item if value)
+                    columns += f"<td>{money(item['price'])}</td><td>{notes}</td>"
                 rows.append(f"<tr>{columns}</tr>")
             extra = "<th>Unit price</th><th>Design notes</th>" if worksheet else ""
             details.append(f"<h3>{e(name)}</h3><table><thead><tr><th>Item</th><th>Qty</th>{extra}</tr></thead>"

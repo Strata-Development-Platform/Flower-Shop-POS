@@ -302,6 +302,7 @@ def render(order, settings, *, calibration=False, fsn_details=None):
         due_date = finance.get("house_account_due_date")
         totals = boxed_values((("Total", money(finance.get("invoice_total"))),
                                  ("Payment method", method if not due_date else None),
+                                 ("Card payment", " · ".join(order.get("card_labels", ())) or None),
                                  ("Billing", "House account · Net 30" if due_date else None), ("Due date", due_date),
                                  ("Recorded paid", money(finance.get("paid")) or "Unknown"),
                                  ("Refund", money(finance.get("refund"))), ("Balance due", money(finance.get("due")))))

@@ -98,9 +98,11 @@ def preview(pos, raw):
             else:
                 route_pending=True
         base=pos.checkout_price(body,settings,db)
-        card=pos.checkout_price({**body,'payment':{'method':'credit_card','amount':str(base.total)}},settings,db)
+        card=pos.checkout_price({**body, 'waive_credit_card_fee': raw.get('waive_credit_card_fee', False),
+            'payment':{'method':'credit_card','amount':str(base.total)}}, settings, db, allow_order_exemption=True)
         return {'subtotal':str(base.subtotal),'discount':str(base.discount),'tax':str(base.tax),
             'delivery_charge':str(base.delivery),'base_total':str(base.total),'credit_total':str(card.total),
+            'can_waive_card_fee':base.credit_fee_rate > 0,
             'credit_card_fee':str(card.credit_fee),'credit_tax':str(card.tax-base.tax),
             'line_totals':{p.line_no:str(p.net) for p in base.lines},'delivery_pending':route_pending}
 
@@ -208,6 +210,8 @@ def install(pos):
                         if not recoverable:
                             return fail('Use the assigned Clover terminal to complete this card sale.',409)
                 body=order_body(raw,settings,now)
+                if 'waive_credit_card_fee' in raw:
+                    body['waive_credit_card_fee'] = raw['waive_credit_card_fee']
                 if 'designer' in raw:
                     body['designer']=raw['designer']
                 method=payment_types.tender_code(raw.get('method'))

@@ -11,6 +11,7 @@
   <link rel="apple-touch-icon" href="/static/delivery-log/icon-192.png">
   <link rel="stylesheet" href="/static/delivery-log/delivery.css">
   <script src="/static/delivery-proof.js" defer></script>
+  <script src="/static/delivery-log/photo.js" defer></script>
   <script src="/static/route-map.js" defer></script>
   <script src="/static/delivery-log/delivery.js" defer></script>
   <link rel="stylesheet" href="/static/credits-footer.css">
@@ -75,7 +76,7 @@
     <form id="complete">
       <h2 id="proof-title">Mark delivered</h2><p id="proof-stop" class="muted"></p>
       <section class="panel" aria-label="Location sharing">
-        <p id="proof-location-status" role="status">Enable location sharing before submitting delivery proof.</p>
+        <p id="proof-location-status" role="status">Location is off. Enable sharing or save without a location.</p>
         <button id="proof-enable-location" type="button" class="secondary">Enable location sharing</button>
       </section>
       <div id="paper-fields" hidden>
@@ -101,12 +102,25 @@
         <label for="proof-miles">Actual miles for this delivery <span>(optional)</span></label>
         <input id="proof-miles" type="number" inputmode="decimal" min="0" step="0.01">
       </details>
-      <div id="proof-photo-fields">
-        <label for="proof-photo">Delivery photo <span>(optional)</span></label>
-        <input id="proof-photo" type="file" accept="image/*" capture="environment">
+      <fieldset id="proof-photo-fields">
+        <legend>Delivery photo <span class="muted">(optional)</span></legend>
+        <div class="photo-actions" id="photo-sources">
+          <button id="take-photo" type="button">Take photo</button>
+          <button id="choose-photo" type="button" class="secondary">Choose from gallery</button>
+        </div>
+        <input id="proof-photo" hidden type="file" accept="image/*" capture="environment" aria-label="Phone camera">
+        <input id="gallery-photo" hidden type="file" accept="image/jpeg,image/png,image/webp" aria-label="Gallery photo">
+        <div id="camera-controls" hidden>
+          <video id="camera-view" playsinline muted aria-label="Camera preview"></video>
+          <div class="photo-actions">
+            <button id="capture-photo" type="button" disabled>Capture photo</button>
+            <button id="close-camera" type="button" class="secondary">Cancel camera</button>
+          </div>
+        </div>
+        <p id="photo-status" class="muted" role="status"></p>
         <img id="photo-preview" alt="Selected delivery photo" hidden>
         <button id="remove-photo" type="button" class="secondary" hidden>Remove photo</button>
-      </div>
+      </fieldset>
       <details id="signature-box">
         <summary>Add a signature (optional)</summary>
         <canvas id="signature" width="750" height="270" aria-label="Signature drawing pad"></canvas>

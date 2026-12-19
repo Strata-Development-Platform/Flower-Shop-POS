@@ -7,7 +7,7 @@ const dialog = byId("proof");
 const dayInput = byId("delivery-day");
 const signature = byId("signature");
 const ink = signature.getContext("2d");
-let activeStop, proofMode, paperRequest, drawing, signed = false, previewURL, stopRequest = 0;
+let activeStop, proofMode, paperRequest, drawing, signed = false, stopRequest = 0;
 let displayedDay = "", displayedStops = "", today = "", driverLocations = [];
 let locationEnabled = false, watch, shareKey, latestPosition, heartbeat, locationVersion = 0, sendingLocation = false;
 let checkedSharingOnOpen = false, locationStart = null;
@@ -128,8 +128,17 @@ function stopCard(stop) {
   const status = delivered ? ["Delivered", stop.delivered_by, stop.delivered_local].filter(Boolean).join(" · ")
     : stop.outcome === "attempted" ? "Delivery attempted" : "Pending delivery";
   card.append(node("p", orderLabel, "muted"),
-    node("h3", stop.recipient || "Recipient unavailable"),
-    node("address", stop.address || "Address unavailable"),
+    node("h3", stop.recipient || "Recipient unavailable"));
+  if (stop.recipient_phone) {
+    const [number, extension] = stop.recipient_phone.split(/(?:ext\.?|x|#)\s*/i);
+    const dial = number.replace(/[ .()-]/g, "");
+    if (/^\+?\d{7,15}$/.test(dial) && (!extension || /^\d+$/.test(extension))) {
+      const call = node("a", "Call " + stop.recipient_phone, "link secondary");
+      call.href = "tel:" + dial + (extension ? ";ext=" + extension : "");
+      card.append(call);
+    }
+  }
+  card.append(node("address", stop.address || "Address unavailable"),
     node("p", status, "status"));
   if (!delivered && (stop.ready || stop.out_for_delivery)) {
     card.append(node("p", stop.out_for_delivery ? "Out for delivery" : "Ready to go", "status"));
@@ -358,42 +367,25 @@ function openProof(stop, mode = "order") {
   }
   byId("proof-error").textContent = "";
   byId("signature-box").open = false;
-  byId("photo-preview").hidden = true;
+  proofPhoto.reset();
   clearSignature();
   dialog.showModal();
-  byId("save-proof").disabled = true;
+  syncProofSave();
   byId("proof-enable-location").hidden = false;
-  byId("proof-location-status").textContent = "Enable location sharing before submitting delivery proof.";
+  byId("proof-enable-location").disabled = false;
+  byId("proof-location-status").textContent = "Location is off. Enable sharing or save without a location.";
   if (locationEnabled) void checkProofLocation();
 }
 byId("log-paper").onclick = () => openProof(null, "paper");
 
-function clearPreview() {
-  if (previewURL) URL.revokeObjectURL(previewURL);
-  previewURL = null;
-  byId("photo-preview").removeAttribute("src");
-  byId("photo-preview").hidden = true;
-  byId("remove-photo").hidden = true;
+const proofPhoto = bindDeliveryPhoto(byId, syncProofSave);
+function syncProofSave() {
+  byId("save-proof").disabled = proofSubmitting || proofPhoto.blocked;
 }
 
-byId("proof-photo").onchange = () => {
-  clearPreview();
-  const file = byId("proof-photo").files[0];
-  if (file) {
-    previewURL = URL.createObjectURL(file);
-    byId("photo-preview").src = previewURL;
-    byId("photo-preview").hidden = false;
-    byId("remove-photo").hidden = false;
-  }
-};
-byId("photo-preview").onerror = () => { byId("photo-preview").hidden = true; };
-byId("remove-photo").onclick = () => {
-  byId("proof-photo").value = "";
-  clearPreview();
-};
 dialog.addEventListener("close", () => {
   proofRevision++;
-  clearPreview();
+  proofPhoto.reset();
   if (!view.hidden) refreshStops({keepMessage: true});
 });
 dialog.addEventListener("cancel", event => {
@@ -403,15 +395,14 @@ byId("cancel-proof").onclick = () => dialog.close();
 
 byId("complete").onsubmit = async event => {
   event.preventDefault();
+  if (proofSubmitting || proofPhoto.blocked) return;
   const submit = byId("save-proof"), cancel = byId("cancel-proof");
   proofSubmitting = true;
-  submit.disabled = cancel.disabled = true;
+  byId("proof-photo-fields").disabled = submit.disabled = cancel.disabled = true;
   byId("proof-error").textContent = "";
   try {
-    const photo = await encodeDeliveryImage(byId("proof-photo").files[0]);
-    const locationShareKey = await requireDeliveryLocation();
+    const photo = await proofPhoto.payload();
     const data = {date: activeStop?.delivery_date, recipient: byId("proof-name").value.trim(), note: byId("proof-note").value.trim(), photo,
-      location_share_key: locationShareKey,
       actual_miles: byId("proof-miles").value,
       signature: signed ? signature.toDataURL("image/png").split(",")[1] : null};
     let endpoint;
@@ -427,21 +418,34 @@ byId("complete").onsubmit = async event => {
       data.route = activeStop.route;
       endpoint = "stops/" + activeStop.entity_id + "/delivered";
     }
-    const result = await api(endpoint, data);
+    let result;
+    if (byId("proof-enable-location").hidden) {
+      try {
+        const key = await requireDeliveryLocation();
+        result = await api(endpoint, {...data, location_share_key: key});
+      } catch (error) {
+        // Only offer a second request after a definite location rejection.
+        if (!error.locationRequired) throw error;
+        byId("proof-enable-location").hidden = false;
+        byId("proof-location-status").textContent = error.message;
+      }
+    }
+    if (result === undefined) {
+      const action = proofMode === "add" ? "Save proof" : "Record this delivery";
+      if (!window.confirm(action + " without a current GPS location? Choose Cancel to try location again.")) return;
+      result = await api(endpoint, {...data, without_location: true});
+    }
     if (proofMode === "paper") dayInput.value = data.date;
     dialog.close();
     message(result.already_delivered ? "This stop was already marked delivered." :
       proofMode === "add" ? "Delivery proof saved." : "Delivery recorded.");
   } catch (error) {
     byId("proof-error").textContent = error.message;
-    if (error.locationRequired) {
-      byId("proof-enable-location").hidden = false;
-      byId("proof-location-status").textContent = error.message;
-    }
   } finally {
     proofSubmitting = false;
     cancel.disabled = false;
-    submit.disabled = !byId("proof-enable-location").hidden;
+    byId("proof-photo-fields").disabled = false;
+    syncProofSave();
   }
 };
 
@@ -457,7 +461,6 @@ function pauseLocation(text) {
   byId("location-status").textContent = text;
   byId("share").textContent = locationEnabled ? "Stop sharing" : "Share location";
   if (dialog.open) {
-    byId("save-proof").disabled = true;
     byId("proof-enable-location").hidden = false;
     byId("proof-location-status").textContent = text;
   }
@@ -484,12 +487,13 @@ async function requireDeliveryLocation() {
     const {latitude, longitude, accuracy} = position.coords;
     await api("location", {action: "update", share_key: key, latitude, longitude, accuracy});
     if (!locationEnabled || key !== shareKey || document.hidden) {
-      throw new Error("Location sharing stopped. Enable sharing again before submitting proof.");
+      throw new Error("Location sharing stopped. You can try again or save without a location.");
     }
     latestPosition = position;
     byId("location-status").textContent = "Sharing location with the shop.";
     return key;
   } catch (error) {
+    if (error.status === 401 || error.status === 403) throw error;
     let message = error.message;
     if (error.code === 1) {
       message = "Allow location access in your browser and phone settings, then retry.";
@@ -512,17 +516,16 @@ async function checkProofLocation() {
   try {
     await requireDeliveryLocation();
     if (revision !== proofRevision || !dialog.open) return;
-    byId("save-proof").disabled = false;
     button.hidden = true;
+    syncProofSave();
     byId("proof-location-status").textContent = "Location sharing enabled. Ready to submit delivery proof.";
   } catch (error) {
     if (revision === proofRevision && dialog.open) {
-      byId("save-proof").disabled = true;
       button.hidden = false;
       byId("proof-location-status").textContent = error.message;
     }
   } finally {
-    button.disabled = false;
+    if (revision === proofRevision) button.disabled = false;
   }
 }
 byId("proof-enable-location").onclick = checkProofLocation;

@@ -223,12 +223,14 @@ async function renderProposals() {
       <select id="p-type"><option value="">type: all</option></select>
       <input id="p-q" placeholder="search title / person / location…" value="${esc(propState.q)}" style="flex:1">
       <span id="p-meta" class="sub"></span>
+      <button type="button" class="secondary" id="p-manage-components">Flowers/Supplies</button>
     </div>
     <div id="p-body"><section class="sub">loading…</section></div>`;
   $("#p-status").onchange = () => { propState.status = $("#p-status").value; drawProposals(); };
   $("#p-type").onchange = () => { propState.type = $("#p-type").value; drawProposals(); };
   $("#p-q").oninput = debounce(e => { propState.q = e.target.value; drawProposals(); }, 300);
   $("#p-new").onclick = renderNewProposal;
+  $("#p-manage-components").onclick = () => window.ProposalComponents.manage();
   await drawProposals();
 }
 async function drawProposals() {
@@ -558,7 +560,7 @@ async function openProposal(pid, initialPanel = "design") {
       <div class="proposal-form-grid">${[["address1","Venue address 1"],["address2","Venue address 2"],["city","Venue city"],["state","Venue state"],["zip","Venue ZIP"],["phone","Venue phone"]].map(([key,label]) => `<label>${label} <input id="pe-venue-${key}" value="${esc(venue[key] || "")}"></label>`).join("")}</div>
       <label class="proposal-field">Venue notes <textarea id="pe-venue-notes" maxlength="4000">${esc(venue.notes || "")}</textarea></label>
       <div class="proposal-form-grid"><label>notes <textarea id="pe-notes" style="flex:1">${esc(p.notes || "")}</textarea></label></div>
-      <div class="proposal-form-grid"><label>Shopping list (one flower or supply per line)
+      <div class="proposal-form-grid"><label>Additional shopping list (recipe quantities are included automatically)
         <textarea id="pe-shopping-list" maxlength="8000" rows="4">${esc(contract.shopping_list || "")}</textarea></label></div>
       <div class="proposal-form-grid"><label>${local ? "Event details on contract" : "Instructions"} <textarea id="pe-instructions" style="flex:1">${esc(p.instructions || "")}</textarea></label></div>
       ${proposalTermsFields("pe", contract)}
@@ -831,18 +833,22 @@ async function renderProposalSections(pid, local, proposalType, reviewed) {
       <table class="grid"><thead><tr><th>item</th><th>qty</th><th>price</th><th>total</th><th></th></tr></thead>
       <tbody>${list.map(it => `<tr>
         <td>${esc(it.name)}${it.description ? `<div class="sub">${esc(it.description)}</div>` : ""}</td><td class="num">${it.qty}</td><td class="num">${money(it.price)}</td><td class="num">${money(it.row_total)}</td>
-        <td class="act"><button class="mini pi-edit" data-iid="${it.id}">Edit</button> <button class="mini pi-del" data-iid="${it.id}">✕</button></td></tr>`).join("")}</tbody></table>
+        <td class="act"><button class="mini pi-edit" data-iid="${it.id}">Edit</button>
+        <button class="mini secondary pi-build" data-iid="${it.id}">Flowers/Supplies${it.recipe?.lines?.length ? " ("+it.recipe.lines.length+")" : ""}</button> <button class="mini pi-del" data-iid="${it.id}">✕</button></td></tr>`).join("")}</tbody></table>
       <div class="proposal-item-entry"><label class="proposal-item-name">Item <input class="pi-name" data-sec="${s.id}" list="proposal-choices-${s.id}" placeholder="Item name *"></label>
         <datalist id="proposal-choices-${s.id}">${(proposalType === "wedding" ? (weddingChoices[s.name] || []) : []).map(choice => `<option value="${esc(choice)}"></option>`).join("")}</datalist>
         <label class="proposal-item-description">Description <input class="pi-description" data-sec="${s.id}" placeholder="Description or design notes" maxlength="4000"></label>
         <label>Qty <input class="pi-qty" data-sec="${s.id}" type="number" step="1" placeholder="Qty"></label>
         <label>Price ($) <input class="pi-price" data-sec="${s.id}" type="number" step="0.01" placeholder="Price"></label>
-        <button class="mini pi-add" data-pid="${pid}" data-sec="${s.id}">add item</button></div></div>`;
+        <button class="mini pi-add" data-pid="${pid}" data-sec="${s.id}">add item</button>
+        <button type="button" class="mini secondary pi-build" data-sec="${s.id}">+ Flowers/Supplies</button></div></div>`;
   }
   const noSec = items.filter(it => !sections.find(s => String(s.id) === String(it.section_id)));
   if (noSec.length) {
     html += `<div class="note"><b>(no section)</b>
-      <table class="grid"><tbody>${noSec.map(it => `<tr><td>${esc(it.name)}</td><td class="num">${it.qty}</td><td class="num">${money(it.price)}</td><td class="num">${money(it.row_total)}</td></tr>`).join("")}</tbody></table></div>`;
+      <table class="grid"><tbody>${noSec.map(it => `<tr><td>${esc(it.name)}</td><td class="num">${it.qty}</td><td class="num">${money(it.price)}</td><td class="num">${money(it.row_total)}</td>
+        <td><button class="mini pi-edit" data-iid="${it.id}">Edit</button>
+        <button class="mini secondary pi-build" data-iid="${it.id}">Flowers/Supplies</button></td></tr>`).join("")}</tbody></table></div>`;
   }
   if (!$("#p-sections")) return;
   $("#p-sections").innerHTML = `<h3>Sections and items</h3>
@@ -853,13 +859,18 @@ async function renderProposalSections(pid, local, proposalType, reviewed) {
     try { await jpost(`/api/proposal/${pid}/sections`, {name: $("#p-section-name").value}); await renderProposalSections(pid, local, proposalType, reviewed); }
     catch (err) { toast(err.message, false); }
   };
-  $("#p-sections").querySelectorAll(".pi-edit").forEach(button => button.onclick = () => {
-    const item = items.find(row => String(row.id) === button.dataset.iid);
+  $("#p-sections").querySelectorAll(".pi-edit, .pi-build").forEach(button => button.onclick = () => {
+    const sec = button.dataset.sec;
+    const entry = button.closest(".proposal-item-entry");
+    const item = entry ? {section_id: sec, name: entry.querySelector(".pi-name").value,
+      description: entry.querySelector(".pi-description").value,
+      qty: entry.querySelector(".pi-qty").value || 1, price: entry.querySelector(".pi-price").value} :
+      items.find(row => String(row.id) === button.dataset.iid);
     const dialog = document.createElement("dialog");
-    dialog.className = "proposal-email-dialog";
+    dialog.className = "proposal-email-dialog pc-dialog";
     dialog.setAttribute("aria-labelledby", "edit-item-title");
     dialog.innerHTML = `<form>
-      <h2 id="edit-item-title">Edit event item</h2>
+      <h2 id="edit-item-title">${entry ? "Add" : "Edit"} event item</h2>
       <label class="proposal-field">Item <input name="item" required autofocus list="proposal-choices-${item.section_id}"></label>
       <label class="proposal-field">Description <textarea name="description" rows="4" maxlength="4000"></textarea></label>
       <div class="proposal-form-grid">
@@ -876,6 +887,7 @@ async function renderProposalSections(pid, local, proposalType, reviewed) {
     fields.qty.value = item.qty;
     fields.price.value = item.price;
     const save = form.querySelector('[type="submit"]'), cancel = form.querySelector('[type="button"]');
+    const recipe = window.ProposalComponents.bindRecipe(form, item.recipe, button.classList.contains("pi-build"));
     cancel.onclick = () => dialog.close();
     dialog.oncancel = event => { if (save.disabled) event.preventDefault(); };
     dialog.onclose = () => dialog.remove();
@@ -886,10 +898,18 @@ async function renderProposalSections(pid, local, proposalType, reviewed) {
       const error = form.querySelector('[role="alert"]');
       error.textContent = "";
       try {
-        await jpost(`/api/proposal/${pid}/items/${item.id}`, {
-          section_id: Number(item.section_id) || null, name: fields.namedItem("item").value.trim(),
-          description: fields.description.value, qty: fields.qty.value, price: fields.price.value
+        const changed = entry || fields.namedItem("item").value !== item.name ||
+          fields.description.value !== (item.description || "") || Number(fields.qty.value) !== Number(item.qty) ||
+          Number(fields.price.value) !== Number(item.price);
+        const result = await jpost(`/api/proposal/${pid}/items${entry ? "" : "/" + item.id}`, {
+          recipe: recipe(), previous_recipe: item.recipe || null,
+          ...(changed ? {section_id: Number(item.section_id) || null, name: fields.namedItem("item").value.trim(),
+            description: fields.description.value, qty: fields.qty.value, price: fields.price.value} : {})
         });
+        if (entry) {
+          item.id = result.id;
+          entry.querySelectorAll("input").forEach(input=>input.value="");
+        }
       } catch (err) {
         error.textContent = err.message;
         save.disabled = cancel.disabled = false;
@@ -2692,6 +2712,7 @@ async function renderNewOrder() {
         <p id="wire-auto-send-help" class="notice" hidden>After full payment, or confirmation of a House Account charge and send, this order queues for FSN automatically. Complete all highlighted routing fields first. This does not charge a card.</p>
         <label>Payment type <select id="p-method" data-card-mode="${esc(types.order_card_mode || "")}" required><option value="" selected disabled>Select payment type</option>${paymentOptions({...types,cod_order:true}, true, types.order_card_mode)}${permissions("write_off")?'<option value="write_off">Write Off</option>':""}</select></label>
         ${checkNumberField("p-check-number")}
+        <label id="p-waive-fee-field" hidden><span><input id="p-waive-fee" type="checkbox" autocomplete="off"> Waive card fee for this sale</span></label>
         <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
         ${cashTenderFields("p-cash")}
@@ -2895,7 +2916,10 @@ async function renderNewOrder() {
     $("#f-phone-" + type).focus();
     event.target.value = "";
   };
+  $("#p-waive-fee").addEventListener("change", taxPreview);
   $("#p-method").addEventListener("change", () => {
+    $("#p-waive-fee-field").hidden = true;
+    $("#p-waive-fee").checked = false;
     const charge = chargingHouseAccount();
     const cod=$("#p-method").value==="cod";
     const writeOff=$("#p-method").value==="write_off";
@@ -3766,6 +3790,7 @@ function orderPriceInputs() {
     wire_out_fee: $("#f-fulfillment").value === "Wire Out" ? $("#f-wireoutfee").value : "0",
     tips: $("#f-tip").value,
     payment_method: method,
+    ...(method === "credit_card" && $("#p-waive-fee")?.checked ? {waive_credit_card_fee:true} : {}),
     ...(method === "write_off" ? {write_off_category: $("#write-off-category").value,write_off_reason: $("#write-off-reason").value.trim()} : {}),
     check_number: method === "check" ? $("#p-check-number").value.trim() : null,
     payment: !charge && !["cod","write_off"].includes(method) && amount ? {method, amount} : null,
@@ -3789,6 +3814,7 @@ function requiredContactIssue() {
   return "";
 }
 function setOrderSaveDisabled(disabled) {
+  $("#p-waive-fee").disabled = savingOrder;
   syncWireOutReadiness();
   wireOutIntake?.refresh();
   const missingFields = highlightCheckoutRequirements();
@@ -3877,6 +3903,8 @@ function taxPreview() {
         id.disabled = !q.tax_exempt;
         id.required = Boolean(q.tax_exempt);
       }
+      $("#p-waive-fee-field").hidden = inputs.payment_method !== "credit_card" || !q.can_waive_card_fee;
+      if (!q.can_waive_card_fee) $("#p-waive-fee").checked = false;
       orderQuote = q;
       $("#p-cash")?.refreshCash?.();
       showCounterTotal(money(q.grand_total));
@@ -3890,6 +3918,7 @@ function taxPreview() {
       if (q.store_credit_cents) parts.push(`Overpayment ${money(q.store_credit_cents / 100)} — confirmation required to keep as store credit`);
       if (q.tax_exempt) parts.push("Tax-exempt order");
       if (q.delivery_tax) parts.push(`Delivery tax ${money(q.delivery_tax)} included`);
+      if (inputs.waive_credit_card_fee && q.can_waive_card_fee) parts.push("Card fee waived");
       if (q.credit_card_fee) parts.push(`Credit-card fee (${q.credit_card_fee_rate}%) ${money(q.credit_card_fee)}`);
       if (inputs.charge_to_house_account) {
         if (!houseChargeNeedsBuyer()) parts.push(`House account charge ${money(q.house_account_charge)}`);
@@ -6024,6 +6053,8 @@ function settingField(s) {
     <input ${limits} data-key="${esc(s.key)}" data-kind="${esc(s.kind)}" value="${esc(s.value)}"></label></div>`;
 }
 async function renderProposalTemplateSettings(selected = "event") {
+  const manage = $("#proposal-component-settings");
+  if (manage) manage.onclick = () => window.ProposalComponents.manage();
   const section = $("#proposal-template-settings");
   if (!section) return;
   try {
@@ -7145,6 +7176,8 @@ async function renderSettings() {
       <p class="sub">Send one receipt to the paying customer for each new payment, including partial payments and payments covering several invoices. Requires an enabled SMTP relay and a valid customer email address.</p>
       <div class="bar"><button data-save-settings>Save email receipt settings</button></div></section></div>
     <div id="settings-proposals" data-settings-panel="proposals" hidden>
+      <section><h3>Flowers/Supplies</h3><p class="sub">Manage varieties, costs and guideline pricing for event items.</p>
+        <button type="button" id="proposal-component-settings">Manage flowers and supplies</button></section>
       <section id="proposal-template-settings"><h3>Event contract templates</h3></section></div>
     <div id="settings-backup" data-settings-panel="backup" hidden><section><p role="status">Loading backup options…</p></section></div>
     <div id="settings-website" data-settings-panel="website" hidden><section><p role="status">Loading your website…</p></section></div>

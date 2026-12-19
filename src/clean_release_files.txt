@@ -7,6 +7,7 @@ app/backup_api.py
 app/backup_restore.py
 app/backup_schema.py
 app/build_revision.py
+app/card_display.py
 app/cardpointe.py
 app/cardpointe_activation.py
 app/cardpointe_execution.py
@@ -61,6 +62,7 @@ app/local_time.py
 app/location_api.py
 app/login_themes.py
 app/main.py
+app/mobile_timeclock.py
 app/network_access.py
 app/order_designers.py
 app/order_editing.py
@@ -85,6 +87,7 @@ app/phone_notifications.py
 app/pos_reports.py
 app/print_contacts.py
 app/print_documents.py
+app/proposal_components.py
 app/proposal_contracts.py
 app/proposal_images.py
 app/quick_ticket.py
@@ -121,6 +124,7 @@ app/static/delivery-log/icon-192.png
 app/static/delivery-log/icon-512.png
 app/static/delivery-log/index.html
 app/static/delivery-log/manifest.webmanifest
+app/static/delivery-log/photo.js
 app/static/delivery-proof.js
 app/static/delivery-report.js
 app/static/flower-shop-pos-64.png
@@ -159,6 +163,8 @@ app/static/pos-sw.js
 app/static/pos-touch-keyboard.css
 app/static/pos-touch-keyboard.js
 app/static/pos.webmanifest
+app/static/proposal-components.css
+app/static/proposal-components.js
 app/static/proposal-contract.css
 app/static/quick-ticket.css
 app/static/quick-ticket.js
@@ -178,6 +184,11 @@ app/static/storefront-payment.js
 app/static/storefront.css
 app/static/terminal-print.js
 app/static/timeclock.js
+app/static/timeclock/clock.css
+app/static/timeclock/clock.js
+app/static/timeclock/index.html
+app/static/timeclock/manifest.webmanifest
+app/static/timeclock/worker.js
 app/static/vendor-billing.js
 app/static/vendor/zxing-browser.min.js
 app/static/vendor/zxing-notices.txt
@@ -219,6 +230,7 @@ docs/login-themes.md
 docs/order-removal-refund-plan.md
 docs/payment-detail-repair.md
 docs/payroll.md
+docs/proposal-components.md
 docs/quick-ticket-entry.md
 docs/clover-register.md
 docs/retail-register.md
@@ -231,6 +243,7 @@ migration-tools/README.md
 migration-tools/floranext/AGENTS.md
 migration-tools/floranext/README.md
 migration-tools/floranext/migrate.py
+migration-tools/floranext/proposal_components_export.py
 migration-tools/floranext/specifications/Floranext-Data-Inventory-2026-11-20.csv
 migration-tools/floranext/specifications/Floranext-Evidence-Register-2026-11-20.csv
 migration-tools/floranext/specifications/Floranext-Field-Discovery-2026-11-20.csv

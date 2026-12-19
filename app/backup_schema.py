@@ -1,9 +1,11 @@
 """Trusted definitions for optional tables restored before first use."""
 
 if __package__:
+    from . import proposal_components
     from .customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from .store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from .vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
+    from .card_display import SCHEMA as GATEWAY_CARD_DISPLAY_SCHEMA, CLOVER_SCHEMA as CLOVER_CARD_DISPLAY_SCHEMA
     from .gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from .gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
     from .stripe_terminal_actions import SCHEMA as STRIPE_TEST_READER_ACTIONS_SCHEMA
@@ -17,9 +19,11 @@ if __package__:
     from .db_schema import GIFT_CARD_ISSUES_SCHEMA, GIFT_CARD_REDEMPTIONS_SCHEMA
     from . import order_drafts, storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts, cardpointe_pos_checkout, web_order_products
 else:
+    import proposal_components
     from customer_duplicates import SCHEMA as CUSTOMER_MERGE_SCHEMA, CONTACT_SCHEMA as CUSTOMER_CONTACT_SCHEMA
     from store_credit import SCHEMA as STORE_CREDIT_SCHEMA
     from vendor_billing import VENDORS_SCHEMA, INVOICES_SCHEMA
+    from card_display import SCHEMA as GATEWAY_CARD_DISPLAY_SCHEMA, CLOVER_SCHEMA as CLOVER_CARD_DISPLAY_SCHEMA
     from gateway_attempts import SCHEMA as GATEWAY_ATTEMPTS_SCHEMA
     from gateway_reversals import SCHEMA as GATEWAY_REVERSALS_SCHEMA
     from stripe_terminal_actions import SCHEMA as STRIPE_TEST_READER_ACTIONS_SCHEMA
@@ -34,6 +38,8 @@ else:
     import order_drafts, storefront, storefront_payments, stripe_storefront_test, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_test_accounts, cardpointe_pos_checkout, web_order_products
 
 OPTIONAL = {
+    "proposal_components": proposal_components.CATALOG,
+    "proposal_item_recipes": proposal_components.RECIPES,
     "order_intake_drafts": order_drafts.SCHEMA,
     'cardpointe_test_accounts': cardpointe_test_accounts.SCHEMA,
     'cardpointe_test_account_orders': cardpointe_test_accounts.ORDER_SCHEMA,
@@ -55,6 +61,8 @@ OPTIONAL = {
     "vendor_invoices": INVOICES_SCHEMA,
     "payment_detail_repairs": PAYMENT_DETAILS_SCHEMA,
     "gateway_payment_attempts": GATEWAY_ATTEMPTS_SCHEMA,
+    "gateway_card_display": GATEWAY_CARD_DISPLAY_SCHEMA,
+    "clover_card_display": CLOVER_CARD_DISPLAY_SCHEMA,
     "stripe_test_terminal_intents": STRIPE_TEST_TERMINAL_INTENTS_SCHEMA,
     "stripe_test_terminal_cancellations": STRIPE_TEST_TERMINAL_CANCELLATIONS_SCHEMA,
     "stripe_test_reader_actions": STRIPE_TEST_READER_ACTIONS_SCHEMA,

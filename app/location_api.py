@@ -11,13 +11,13 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import fsn_orders, local_time, order_refunds, gateway_checkout
+    from . import card_display, fsn_orders, local_time, order_refunds, gateway_checkout
     from .request_payloads import STANDARD_JSON_LIMIT, json_object
     from . import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
 else:
     import fsn_orders, local_time
     from request_payloads import STANDARD_JSON_LIMIT, json_object
-    import order_refunds, gateway_checkout
+    import card_display, order_refunds, gateway_checkout
     import customer_accounts, delivery_routing, financials, order_pricing, payment_types, print_contacts, receipt_printing, receivables, staff
 
 
@@ -1482,7 +1482,9 @@ def collection_receipt_order(con, row):
                                        (row["account_request_key"],)).fetchone()[0] != len(account_payment["allocations"]):
         return error("An invoice for this payment has been removed.", 409)
     amount = (account_payment["total_cents"] if account_payment else row["cents"]) / 100
+    card = card_display.event_label(con, f"collection:{row['id']}")
     return {"increment_id": row["increment_id"], "items": [], "created_at": row["collected_at"],
+             "card_labels": [card] if card else [],
              "account_payment": account_payment, "collection_id": row["id"],
              "store_credit_issued": (account_payment.get("store_credit_cents", 0) if account_payment else con.execute("SELECT coalesce(sum(cents),0) FROM store_credit_entries WHERE source_key=?", (f"invoice:{row['id']}",)).fetchone()[0]) / 100,
              "payment_method": row["method"], "payment_method_print": payment_types.label(con, row["method"]),

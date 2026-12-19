@@ -531,7 +531,7 @@ test("mileage lookup sends structured postal fields and retains the full printab
 test("checkout requires a payment choice and preserves it without a payment amount", () => {
   const {context} = loadApp();
   const nodes = new Map(Object.entries({
-    "#f-fulfillment": {value: "Taken"}, "#p-method": {value: ""}, "#p-amount": {value: ""},
+    "#f-fulfillment": {value: "Taken"}, "#p-method": {value: ""}, "#p-amount": {value: ""}, "#p-waive-fee": {checked:false},
     "#f-ddate": {value: "2026-11-20", validity: {valid: true}},
     "#f-suffix": {value: ""}, "#f-delivery": {value: "0"}, "#f-wireoutfee": {value: ""},
     "#f-tip": {value: ""}, "#checkout-blocker": {}, "#save-order": {}, "#save-email-receipt": {}, "#nc-name": {value: "Buyer"},
@@ -1055,14 +1055,15 @@ test("browser ticket confirmation can be disabled there and restored from a prev
 });
 
 
-test("driver proof requires location permission and rechecks it before submission", async () => {
+test("driver proof prompts on missing GPS and only omits it after confirmation", async () => {
   const driverSource = readFileSync(path.join(__dirname, "../app/static/delivery-log/delivery.js"), "utf8")
     .replace(/\nrefreshStops\(\);\s*$/, "\n");
   const nodes = new Map(), requests = [];
-  let permission = false;
+  let permission = false, proceed = false, prompts = 0, rejectPosition = false;
   function element() {
     const events = {};
     return {value: "", hidden: false, disabled: false, open: false, files: [], classList: {toggle() {}},
+      children: [], append(...items) { this.children.push(...items); }, prepend(child) { this.children.unshift(child); },
       addEventListener(name, handler) { events[name] = handler; },
       getContext: () => ({fillRect() {}}), querySelector: () => element(),
       reset() {}, replaceChildren() {}, removeAttribute() {},
@@ -1075,7 +1076,7 @@ test("driver proof requires location permission and rechecks it before submissio
   }
   const context = vm.createContext({
     document: {hidden: false, getElementById: get, addEventListener() {}, createElement: element},
-    window: {isSecureContext: true, addEventListener() {}, matchMedia: () => ({matches: false})},
+    window: {confirm() { prompts++; return proceed; }, isSecureContext: true, addEventListener() {}, matchMedia: () => ({matches: false})},
     navigator: {geolocation: {
       watchPosition: () => 1, clearWatch() {},
       getCurrentPosition(resolve, reject, options) {
@@ -1085,40 +1086,76 @@ test("driver proof requires location permission and rechecks it before submissio
       },
     }},
     setInterval: () => 1, clearInterval() {},
-    encodeDeliveryImage: async () => null,
     URL: {revokeObjectURL() {}},
     fetch: async (url, options = {}) => {
       const body = options.body ? JSON.parse(options.body) : null;
       requests.push({url, body});
       let result = {ok: true};
       if (url.endsWith("/location") && body.action === "start") result.share_key = "fixture-location-share";
-      if (url.includes("/stops/42/delivered")) assert.equal(body.location_share_key, "fixture-location-share");
+      if (url.includes("/stops/42/delivered") && !body.without_location) {
+        assert.equal(body.location_share_key, "fixture-location-share");
+        if (rejectPosition) return {ok: false, status: 409, json: async () => ({location_required: true})};
+      }
       if (url.includes("/api/stops") && !options.method) {
         result = {name: "Driver", today: "2026-11-18", date: "2026-11-18", rows: [], locations: []};
       }
       return {ok: true, json: async () => result};
     },
   });
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/delivery-log/photo.js"), "utf8"), context);
   vm.runInContext(driverSource, context, {filename: "delivery.js"});
+  const call = context.stopCard({recipient_phone: "+1 (803) 555-0103 ext. 42"}).children.find(el => el.href);
+  assert.equal(call.textContent, "Call +1 (803) 555-0103 ext. 42");
+  assert.equal(call.href, "tel:+18035550103;ext=42");
+  assert.equal(context.stopCard({sender_phone: "8035550101"}).children.some(el => el.href), false);
   context.openProof({entity_id: 42, delivery_date: "2026-11-18", recipient: "Recipient"});
-  assert.equal(get("save-proof").disabled, true);
+  assert.equal(get("save-proof").disabled, false);
   await get("proof-enable-location").onclick();
-  assert.equal(get("save-proof").disabled, true);
+  assert.equal(get("save-proof").disabled, false);
   assert.match(get("proof-location-status").textContent, /Allow location access/);
 
   permission = true;
   await get("proof-enable-location").onclick();
   assert.equal(get("save-proof").disabled, false);
   assert.equal(get("proof-enable-location").hidden, true);
+  get("gallery-photo").files = [new Blob(["not a photo"])];
+  await get("gallery-photo").onchange();
+  await get("proof-enable-location").onclick();
+  assert.equal(get("save-proof").disabled, true);
+  await get("complete").onsubmit({preventDefault() {}});
+  assert.equal(requests.some(item => item.url.endsWith("/delivered")), false);
+  get("remove-photo").onclick();
+  assert.equal(get("save-proof").disabled, false);
   permission = false;
   await get("complete").onsubmit({preventDefault() {}});
-  assert.equal(get("save-proof").disabled, true);
+  assert.equal(get("save-proof").disabled, false);
   assert.equal(requests.some(item => item.url.endsWith("/delivered")), false);
 
+  assert.equal(prompts, 1);
+  assert.equal(get("proof").open, true);
+  proceed = true;
+  get("proof-note").value = "Desk";
+  await get("complete").onsubmit({preventDefault() {}});
+  const fallback = requests.find(item => item.url.endsWith("/delivered")).body;
+  assert.equal(fallback.without_location, true);
+  assert.equal(fallback.note, "Desk");
+  assert.equal("location_share_key" in fallback, false);
+  assert.equal(prompts, 2);
+
   permission = true;
+  context.openProof({entity_id: 42, delivery_date: "2026-11-18"});
   await get("proof-enable-location").onclick();
   await get("complete").onsubmit({preventDefault() {}});
-  assert.equal(requests.filter(item => item.url.endsWith("/delivered")).length, 1);
+  assert.equal(requests.filter(item => item.url.endsWith("/delivered")).length, 2);
+  assert.equal(prompts, 2);
+  rejectPosition = true;
+  context.openProof({entity_id: 42, delivery_date: "2026-11-18"});
+  await get("proof-enable-location").onclick();
+  await get("complete").onsubmit({preventDefault() {}});
+  assert.equal(prompts, 3);
+  const retry = requests.filter(item => item.url.endsWith("/delivered")).at(-1).body;
+  assert.equal(retry.without_location, true);
+  assert.equal("location_share_key" in retry, false);
 });
 
 
@@ -2613,12 +2650,31 @@ test("Today is the default even when wire service is available, with permission 
   assert.deepEqual(opened,["today","orders","web-orders"]);
 });
 
+test("event staff can open Flowers/Supplies from the proposal list without admin access", async () => {
+  const {context} = loadApp(), nodes = new Map();
+  let opened = 0;
+  context.activeStaff = {admin:false, permissions:["events"]};
+  context.window = {ProposalComponents:{manage(){opened++;}}};
+  context.document.querySelector = key => {
+    if (!nodes.has(key)) nodes.set(key,{});
+    return nodes.get(key);
+  };
+  context.actionButton = context.pageHeading = () => "";
+  context.drawProposals = async () => {};
+  await context.renderProposals();
+  assert.match(nodes.get("#view").innerHTML,/id="p-manage-components">Flowers\/Supplies/);
+  nodes.get("#p-manage-components").onclick();
+  assert.equal(opened, 1);
+});
+
 test("editing an event item opens a populated dialog and saves to the existing item", async () => {
-  const {context} = loadApp(), edit = {dataset:{iid:"9"},isConnected:true,getBoundingClientRect:()=>({top:100})};
+  const {context} = loadApp(), edit = {dataset:{iid:"9"},closest:()=>null,classList:{contains:()=>false},isConnected:true,getBoundingClientRect:()=>({top:100})};
   const controls = {}, fields = {namedItem:key=>fields[key],item:{},description:{},qty:{},price:{}};
   const form = {elements:fields,querySelector:key=>controls[key] ||= {}};
   const dialog = {setAttribute(){},querySelector:()=>form,showModal(){this.open=true;},close(){this.open=false;}};
-  const sections = {querySelectorAll:key=>key===".pi-edit"?[edit]:[],append(node){assert.equal(node,dialog);}};
+  const recipe={lines:[],notes:"Internal",rates:{floral:"1.00",supply:"1.00",labor:"0.00"}};
+  context.window={ProposalComponents:{bindRecipe:()=>()=>recipe}};
+  const sections = {querySelectorAll:key=>key===".pi-edit, .pi-build"?[edit]:[],append(node){assert.equal(node,dialog);}};
   context.document.querySelector = key => key==="#p-sections"?sections:key==="#p-section-add"?{}:null;
   context.document.querySelectorAll = () => [];
   context.document.createElement = tag => {assert.equal(tag,"dialog");return dialog;};
@@ -2636,6 +2692,22 @@ test("editing an event item opens a populated dialog and saves to the existing i
   assert.equal(calls.length,1);
   assert.equal(calls[0].url,"/api/proposal/7/items/9");
   assert.equal(calls[0].body.qty,"4");
+  assert.equal(calls[0].body.recipe,recipe);
+});
+
+test("component prices use per-line rounding, separate markups and percentage labor", () => {
+  const window={};
+  vm.runInNewContext(readFileSync(path.join(__dirname,"../app/static/proposal-components.js"),"utf8"),{window});
+  const {guideline}=window.ProposalComponents;
+  const rates={floral:"3.50",supply:"2.00",labor:"25.00"};
+  const rose={type:"Floral",qty:"1",cost:"1.20"};
+  assert.equal(guideline([rose],rates).total,525);
+  const mixed=guideline([rose,{type:"Supply",qty:"0.50",cost:"2.01"}],rates);
+  assert.equal(mixed.supply,101);
+  assert.equal(mixed.supplies,202);
+  assert.equal(mixed.labor,156);
+  assert.equal(mixed.total,778);
+  assert.equal(guideline([{...rose,cost:"0"}],rates).total,0);
 });
 
 function todaySelectionFixture() {
@@ -2971,4 +3043,125 @@ test("failed autosave keeps current form open instead of silently losing it",asy
   assert.ok(vm.runInContext("activeIntakeDraft",context));
   context.jpost=async()=>({draft_id:"b".repeat(32),revision:1});
   assert.equal(await context.leaveIntakeDraft(),true);
+});
+
+test("Today keeps active orders first and labels completed orders within each filtered list", async () => {
+  const list = {querySelectorAll: () => []}, count = {}, controls = {};
+  const target = controls["#today-content"] = {
+    isConnected: true, querySelectorAll: () => [],
+    querySelector: key => ({".today-order-list": list, ".today-queue-count": count})[key] || {},
+  };
+  const order = (id, detail_status, time, store) => ({
+    entity_id: id, increment_id: String(id), detail_status, delivery_date: "2026-12-17",
+    order_type: store ? "Pickup" : "Delivery", fulfillment_location_id: store,
+    pickup_time: store && time, scheduled_delivery: time && `2026-12-17 ${time}`,
+  });
+  const rows = [
+    {...order(1, "Taken/Delivered", "08:30"), order_status: "Ready for Delivery", delivery_recorded: 1},
+    order(2, "Taken", "09:00", 2), order(3, "Out for Delivery", "15:00"),
+    order(4, "In Progress", "14:00", 2), order(5, "Delivered", "08:00"),
+    order(6, "Incomplete"), order(7, "Not delivered", "13:00"), order(8, "Complete", "", 1),
+    {...order(9, "Cancelled", "07:00"), status_revision: "stale"}, {...order(10, "Taken", "", 2), is_draft: true},
+    order(11, " CANCELED ", "06:30", 2), order(12, "Void"), order(13, "Voided"),
+  ];
+  const context = vm.createContext({activeStaff: {location: 1}, esc: String, mayOpen: () => false,
+    $: key => controls[key] ||= {}, jget: async () => ({rows})});
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/workspaces.js"), "utf8"), context);
+  async function check(group, active, completed, store = "", cancelled = []) {
+    await context.renderToday(group, null, "2026-12-17", store);
+    assert.doesNotMatch(target.innerHTML, /Orders could not be loaded/);
+    const tickets = [...list.innerHTML.matchAll(/data-today-order="(\d+)"(.*?)<\/td>/gs)];
+    assert.deepEqual(tickets.map(match => Number(match[1])), [...active, ...completed, ...cancelled]);
+    const shaded = [...list.innerHTML.matchAll(/<tr class="today-closed">[^]*?data-today-order="(\d+)"/g)];
+    assert.deepEqual(shaded.map(match => Number(match[1])), [...completed, ...cancelled]);
+    assert.doesNotMatch(list.innerHTML, /data-today-(check|order-status)="9"/);
+    assert.equal((list.innerHTML.match(/data-tone="alert">Cancelled/g) || []).length, cancelled.length);
+    assert.deepEqual(tickets.filter(match => match[2].includes("Completed")).map(match => Number(match[1])), completed);
+    assert.equal(count.textContent, `${tickets.length} orders` + (completed.length ? ` · ${completed.length} completed` : "") +
+      (cancelled.length ? ` · ${cancelled.length} cancelled` : ""));
+  }
+  await check("orders", [7, 4, 3, 6], [5, 1, 2, 8], "", [11, 9]);
+  await check("deliveries", [7, 3, 6], [5, 1]);
+  await check("pickups", [4], [2], "2");
+  await check("attention", [7, 3, 6], []);
+  rows[1].detail_status = "In Progress";
+  rows[3].detail_status = "Completed";
+  await check("pickups", [2], [4], "2");
+});
+
+test("Today keeps order actions in view and reserves a compact right column for summaries", t => {
+  const {execFileSync, spawnSync} = require("node:child_process");
+  const {mkdtempSync, rmSync, writeFileSync} = require("node:fs");
+  const {tmpdir} = require("node:os");
+  const {pathToFileURL} = require("node:url");
+  const chrome = [process.env.POS_TEST_CHROMIUM, "google-chrome", "chromium", "chromium-browser"]
+    .find(bin => bin && spawnSync(bin, ["--version"]).status === 0);
+  if (process.env.GITHUB_ACTIONS && process.env.RUNNER_OS === "Linux") assert.ok(chrome, "Chrome missing from runner");
+  if (!chrome) return t.skip("Chrome or Chromium required for layout checks");
+  const dir = mkdtempSync(path.join(tmpdir(), "today-layout-"));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const file = path.join(dir, "today.html");
+  const asset = name => pathToFileURL(path.join(__dirname, "../app/static", name)).href;
+  writeFileSync(file, `<!doctype html><meta charset="utf-8">
+    <link rel="stylesheet" href="${asset("app.css")}">
+    <body data-page="today">
+    <div class="pos-shell"><aside class="sidebar"></aside><div class="workspace"><main id="view"></main></div></div>
+    <script src="${asset("workspaces.js")}"></script>
+    <script>
+      const $ = selector => document.querySelector(selector), activeStaff = {}, esc = String, mayOpen = () => true;
+      const createOrderSelection = () => new Set();
+      const orderStatusOptions = () => '<option>Ready for Delivery</option><option>Taken/Delivered</option>';
+      const jget = async () => ({rows: [
+        {entity_id: 3, increment_id: "SAMPLE-3", detail_status: "Cancelled"},
+        {entity_id: 2, increment_id: "SAMPLE-2", detail_status: "Taken/Delivered", scheduled_delivery: "2026-12-18 08:00"},
+        {
+          entity_id: 1, increment_id: "SAMPLE-123456789-FSN-Web", order_type: "Delivery", status_revision: 1,
+          can_mark_delivered: true, recipient_name: "Example recipient", delivery_date: "2026-12-18",
+          display_address: "Example Avenue, Suite 111", delivery_instructions: "LongInstruction".repeat(8)
+        }
+      ]});
+      renderToday().then(() => {
+        const list = $(".today-order-list"), scroll = $(".table-scroll"), side = $(".side-stack");
+        const check = (ok, label) => { if (!ok) throw new Error(label); };
+        const rect = element => element.getBoundingClientRect();
+        const [open, done, cancelled] = document.querySelectorAll(".today-order-list tbody tr");
+        check(open.querySelector('[data-today-order="1"]') && done.querySelector('[data-today-order="2"]') &&
+          cancelled.querySelector('[data-today-order="3"]'), "active, completed, cancelled sequence");
+        const color = el => getComputedStyle(el).backgroundColor;
+        check(color(open) !== color(done) && color(done) === color(cancelled), "closed row shading");
+        const oneLine = el => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return rect(range).height < 1.6 * parseFloat(getComputedStyle(el).lineHeight);
+        };
+        check(rect(side).left > rect(list).right && side.clientWidth <= 205 && list.clientWidth >= 800, "sidebar");
+        document.title = "Today widths " + side.clientWidth + " sidebar / " + list.clientWidth + " list";
+        check(oneLine(open.querySelector("[data-today-order]")), "ticket number wrapped");
+        for (const badge of side.querySelectorAll("strong")) badge.textContent = "123";
+        for (const scale of [100, 115, 130, 150]) {
+          document.documentElement.dataset.textSize = scale;
+          for (const width of [1056, 1480, 945, 832, 831, 645, 420, 320]) {
+            $("#today-content").style.width = width + "px";
+            if (width >= 832 * scale / 100) {
+              check(rect(side).left > rect(list).right, "summaries moved");
+              for (const el of side.querySelectorAll("h2, button")) {
+                check(oneLine(el) && el.scrollWidth <= el.clientWidth + 1 &&
+                  rect(el).right <= rect(side).right, "summary label " + el.textContent);
+              }
+            }
+            check(scroll.scrollWidth <= scroll.clientWidth + 1, "overflow " + width + "/" + scale);
+            for (const el of list.querySelectorAll("button, select")) {
+              check(rect(el).width && rect(el).left >= rect(list).left - 1 &&
+                rect(el).right <= rect(list).right + 1, "control " + width + "/" + scale);
+            }
+          }
+        }
+        document.body.textContent = "passed";
+      }).catch(error => document.body.textContent = "failed " + error.message);
+    </script>`);
+  const html = execFileSync(chrome, ["--headless", "--disable-gpu", "--disable-background-networking",
+    "--user-data-dir=" + dir, "--window-size=1363,936", "--dump-dom", pathToFileURL(file).href],
+    {encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"]});
+  t.diagnostic(html.match(/<title>(Today widths [^<]+)/)?.[1] || "No width measurements");
+  assert.match(html, />passed<\/body>/, html.match(/failed [^<]+/)?.[0] || "Today layout did not render");
 });

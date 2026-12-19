@@ -45,7 +45,7 @@ if __package__:
     from . import clover_cloud, order_notifications
     from . import cardpointe_settings, cardpointe, cardpointe_sandbox_cleanup, cardpointe_test_accounts, gateway_checkout, gateway_attempts, cardpointe_execution, cardpointe_terminal_config, cardpointe_terminal, gateway_reversals, gateway_settlement, cardpointe_activation, gateway_funding, gateway_production, gateway_sandbox_ledger, gateway_refunds, gateway_collection_refunds, gateway_recovery_drafts, cardpointe_pos_checkout
     from . import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
-    from . import (order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
+    from . import (proposal_components, order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
     from . import login_themes, storefront, storefront_operator, inventory_reservations
@@ -103,6 +103,7 @@ else:
     import stripe_settings, stripe_gateway, stripe_test_attempts, stripe_terminal_config, stripe_pos_test
     import print_contacts
     import proposal_contracts
+    import proposal_components
     import proposal_images
     import reconciliation
     import receipt_printing
@@ -555,11 +556,11 @@ async def staff_context(request: Request, call_next):
             return JSONResponse({"error": "Submit this request from the POS."}, 403)
     if storefront.public_request(request):
         return await call_next(request)
-    driver_log = request.url.path == delivery_log.ROOT or request.url.path.startswith(delivery_log.ROOT + "/")
+    standalone = request.url.path.split("/", 2)[1] in ("delivery-log", "timeclock")
     def prepare():
         with _migration_lock:
             initialize_locations(DB)
-        return None if driver_log else current_staff(request.cookies.get(COOKIE))
+        return None if standalone else current_staff(request.cookies.get(COOKIE))
     user = await run_in_threadpool(prepare)
     token = staff.CURRENT.set(user)
     try:
@@ -603,6 +604,8 @@ async def enforce_access_mode(request: Request, call_next):
     access_allowed = on_lan if mode == network_access.LAN_HTTP else over_https
     if (request.url.path == delivery_log.ROOT or request.url.path.startswith(delivery_log.ROOT + "/")) and not over_https:
         return PlainTextResponse("Open the Delivery Log using its HTTPS address.", 403)
+    if (request.url.path == "/timeclock" or request.url.path.startswith("/timeclock/")) and not over_https:
+        return PlainTextResponse("Open Timeclock using its HTTPS address.", 403)
     # Before a mode is saved, only the setup page can cross the default policy.
     setup_route = request.url.path == NETWORK_SETUP_PATH
     landing_page = request.method == "GET" and request.url.path in ("/", "/pos", "/pos/", "/login")
@@ -1094,6 +1097,12 @@ def order_detail(eid):
             import payment_details
         out["payments"] = [payment_details.decorate_payment(con, {**row, "method_label": payment_types.label(con, row["method"])}) for row in con.execute(
             "SELECT id,method,amount,raw,note,paid_at,check_number,cash_received_cents,cash_tender_cents,cash_change_cents FROM payments WHERE entity_id=? ORDER BY id", (eid,))]
+        cards = gateway_attempts.card_display.payment_labels(con, eid)
+        if cards:
+            out["card_labels"] = list(dict.fromkeys(cards.values()))
+            for payment in out["payments"]:
+                if payment["id"] in cards:
+                    payment["method_label"] += " · " + cards[payment["id"]]
         out["checkout_refundable"] = []
         out["removed"] = removed
         out["removal_pending"] = order_removal.pending(con,eid)
@@ -1139,11 +1148,13 @@ async def order_audit(eid: int, request: Request):
         a = [dict(r) for r in con.execute(
             "SELECT at,actor,tbl,row_id,field,old,new FROM audit_log WHERE tbl='orders' AND row_id=? ORDER BY id DESC",
             (str(eid),))]
+        user = staff.CURRENT.get()
+        a[:0] = gateway_attempts.card_display.audit_rows(con, eid, admin=bool(user and user.admin))
         v = [dict(r) for r in con.execute(
             "SELECT at,actor,kind FROM order_versions WHERE entity_id=? ORDER BY id DESC", (eid,))]
     finally:
         con.close()
-    return {"audit": a, "versions": v}
+    return JSONResponse({"audit": a, "versions": v}, headers={"Cache-Control": "private, no-store"})
 
 
 @app.get("/api/billing")
@@ -1822,7 +1833,7 @@ async def print_view(eid: int, view: str, request: Request):
     if view == "ticket":
         if not can_view_sale:
             for key in ("subtotal", "tax", "grand_total", "delivery_charge", "total_paid", "pos_discount",
-                        "wire_out_fee", "cc_fee", "tips", "payment_method", "payment_method_print",
+                        "wire_out_fee", "cc_fee", "tips", "payment_method", "payment_method_print", "card_labels",
                         "billing_addr_raw", "billing_name", "billing_company", "customer_name", "customer_email",
                         "sender_lines", "sender_text", "sender_email", "tax_exempt_id"):
                 data.pop(key, None)
@@ -2046,6 +2057,13 @@ def checkout_price(body, settings, con, *, require_payment_type=False, allow_ord
     if exemption_id:
         tax_rate = p.ZERO
     fee_rate = p.configured_credit_fee_rate(settings)
+    waive_fee = body.get("waive_credit_card_fee", False)
+    if type(waive_fee) is not bool:
+        raise ValueError("Choose whether to waive the credit-card fee.")
+    if waive_fee:
+        if not allow_order_exemption or method != "credit_card" or staff.CURRENT.get() is None:
+            raise ValueError("Only staff credit-card checkouts can waive the fee.")
+        fee_rate = p.ZERO
     wire_default = None
     if "Wire Out" in str(body.get("channel_suffix") or ""):
         wire_default = settings.get("live_wire_service_settings_groups_wire_out_fee_fields_wire_out_fee_amount")
@@ -2092,6 +2110,7 @@ async def quote_order(request: Request):
         "tax_exempt_id": priced.tax_exempt_id,
         "credit_card_fee": float(priced.credit_fee),
         "credit_card_fee_rate": float(priced.credit_fee_rate),
+        "can_waive_card_fee": order_pricing.configured_credit_fee_rate(settings) > 0,
         "before_credit_fee": float(priced.before_credit_fee),
         "grand_total": float(priced.total),
         "payment_total": float(priced.payment_total) if priced.payment_total is not None else None,
@@ -3342,6 +3361,7 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                               require_contacts=not retail_pickup, require_full_payment=retail_checkout, paper_entry=paper_entry,
                               email_receipt=gateway_environment == "production" and not (
                                   gateway_preflight or clover_preview or is_marked_test),
+                              clover_key=request_key if clover_sale else None,
                               gateway_context=gateway_context, allow_order_exemption=not storefront_policy and web_reviewer is None)
         if gateway_preflight:
             con.rollback()
@@ -3381,11 +3401,6 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
                     quick_ticket.finish(sys.modules[__name__], con, body, result, paper_entry)
                 except ValueError as exc:
                     return JSONResponse({'error': str(exc)}, 409)
-            if clover_sale:
-                try:
-                    clover_cloud.link(con,request_key,result["entity_id"])
-                except ValueError as exc:
-                    return JSONResponse({"error":str(exc)},409)
             if retail_taken:
                 previous = con.execute('SELECT detail_status FROM orders WHERE entity_id=?', (result['entity_id'],)).fetchone()[0]
                 con.execute("UPDATE orders SET detail_status='Taken/Delivered' WHERE entity_id=?", (result['entity_id'],))
@@ -3421,13 +3436,17 @@ async def create_order_body(request, body, *, retail_checkout=False, retail_pick
 
 def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, require_payment_type=True, require_contacts=True,
                  require_full_payment=False, paper_entry=None, gateway_context=None, allow_order_exemption=False,
-                 email_receipt=False):
+                 email_receipt=False, clover_key=None):
     st = read_settings(con, location=branch_id())
     pickup = order_intake.is_pickup(body)
     omit_recipient = not pickup and not order_intake.needs_recipient(body)
     try:
-        priced = checkout_price(body, st, con, require_payment_type=require_payment_type,
-                               allow_order_exemption=allow_order_exemption)
+        # Only the private Quick Ticket adapter can supply transcribed amounts.
+        if paper_entry is not None:
+            priced = paper_entry["price"]
+        else:
+            priced = checkout_price(body, st, con, require_payment_type=require_payment_type,
+                                    allow_order_exemption=allow_order_exemption)
         order_intake.validate_fulfillment_date(body.get("delivery_date"))
         user = staff.CURRENT.get()
         if pickup:
@@ -3445,8 +3464,6 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         for key, value in expected.items():
             if key in body and order_pricing.amount(body[key], "Quoted total") != value:
                 return JSONResponse({"error": "Totals changed. Review the updated quote before saving."}, 409)
-        if paper_entry is not None and body.get('payment') and order_pricing.amount(body['payment'].get('amount'), 'Payment before fee') != priced.before_credit_fee:
-            return JSONResponse({'error': 'Totals changed. Refresh the paper ticket before saving.'}, 409)
         if (require_full_payment or paper_entry is not None and paper_entry['paid']) and not body.get('charge_to_house_account'):
             if priced.payment_total != priced.total:
                 return JSONResponse({'error':'Record the full payment before completing this retail sale.'},400)
@@ -3618,7 +3635,7 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
         "wire_out_fee": float(priced.wire_fee) or None, "tips": float(priced.tips) or None,
         "subtotal": float(priced.subtotal), "delivery_charge": float(priced.delivery),
         "pos_discount": -float(priced.discount) if priced.discount else None,
-        "cc_fee": float(priced.credit_fee) or None, "tax": float(priced.tax), "report_tax_rate": str(priced.tax_rate),
+        "cc_fee": float(priced.credit_fee) or None, "tax": float(priced.tax), "report_tax_rate": None if paper_entry is not None else str(priced.tax_rate),
         "tax_exempt_id": priced.tax_exempt_id,
         "grand_total": grand, "base_grand_total": grand,
         "total_paid": total_paid,
@@ -3628,14 +3645,16 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     con.execute(INSERT_ORDER_SQL, [data.get(c) for c in ORDER_COLS])
     for line in priced.lines:
         item = body["items"][line.line_no - 1]
+        unpriced = paper_entry is not None and line.line_no in paper_entry["unpriced"]
         con.execute(
             "INSERT INTO order_items(entity_id,line_no,name,variant,category,sku,product_id,"
             "qty,price,subtotal,tax,discount,row_total,catalog_price,source,recipe)"
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (eid, line.line_no, item["name"], item.get("variant"), item.get("category"),
              item.get("sku"), str(item["product_id"]) if item.get("product_id") else None,
-             float(line.quantity), float(line.price), float(line.subtotal), float(line.tax),
-             float(line.discount), float(line.total), money(item.get("catalog_price")), "clone", recipes[line.line_no]))
+             float(line.quantity), None if unpriced else float(line.price), None if unpriced else float(line.subtotal),
+             None if paper_entry is not None else float(line.tax), float(line.discount),
+             None if unpriced else float(line.total), money(item.get("catalog_price")), "clone", recipes[line.line_no]))
     if recorded_payment is not None:
         payment_row = con.execute("INSERT INTO payments(entity_id,method,amount,raw,note,source,collection_location_id,register_id,check_number,paid_at) VALUES (?,?,?,?,?,'clone',?,?,?,?)",
                     (eid, payment_method, recorded_payment,
@@ -3653,6 +3672,11 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
                 amount_cents=financials.cents(priced.payment_total), environment=gateway_context['environment'])
         except (ValueError, LookupError, sqlite3.IntegrityError):
             return JSONResponse({'error': 'Approved payment could not be linked; recover the existing attempt before retrying.'}, 409)
+    if clover_key is not None:
+        try:
+            clover_cloud.link(con, clover_key, eid)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 409)
     if excess:
         store_credit.post(sys.modules[__name__], con, cid, excess, source_key=f"order:{eid}",
             reference=inc, entity_id=eid, method=payment_method, check_number=check_number)
@@ -3671,6 +3695,8 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     audit(con, "orders", eid, "increment_id", None, inc)
     audit(con, "orders", eid, "detail_status", None, status0)
     audit(con, "orders", eid, "grand_total", None, grand)
+    if body.get("waive_credit_card_fee") and recorded_payment and order_pricing.configured_credit_fee_rate(st):
+        audit(con, "orders", eid, "credit_card_fee_waived", None, "1")
     if write_off:
         category, reason = payment_types.write_off_details(body)
         con.execute("INSERT INTO notes(entity_id,ts,kind,text,actor,source) VALUES (?,?,?,?,?,?)",
@@ -5963,6 +5989,47 @@ def proposal_contract(con, row):
             "customer": proposal_customer(dict(profile) if profile else {}, name)}
 
 
+@app.get("/api/proposal-components")
+async def proposal_component_list(request: Request):
+    if denied := await guard(request):
+        return denied
+    with closing(get_db()) as con:
+        data = proposal_components.catalog(con)
+        return {**data, "revision": proposal_components.revision(data),
+                "can_administer": staff.CURRENT.get().admin,
+                "shop": read_settings(con, branding=True).get("shop_name") or "Flower Shop POS"}
+
+
+@app.post("/api/proposal-components")
+async def proposal_component_manage(request: Request):
+    if denied := await guard(request):
+        return denied
+    body = await json_object(request, STANDARD_JSON_LIMIT)
+    # Only individual component changes are delegated to event staff.
+    if not staff.CURRENT.get().admin and body.get("action") not in ("add", "edit", "remove"):
+        return JSONResponse({"error": "This catalog action requires an administrator."}, 403)
+    with closing(get_rw()) as con, con:
+        con.execute("BEGIN IMMEDIATE")
+        data = proposal_components.catalog(con)
+        old = proposal_components.revision(data)
+        if body.get("revision") != old:
+            return JSONResponse({"error": "Catalog changed. Reopen Flowers/Supplies and review again."}, 409)
+        try:
+            preview = proposal_components.change(data, body)
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        if preview is not None:
+            return preview
+        new = proposal_components.revision(data)
+        if old != new:
+            con.execute(proposal_components.CATALOG)
+            con.execute("INSERT INTO proposal_components VALUES (1,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+                        (proposal_components.encode(data),))
+            target = data["components"][-1]["id"] if body["action"] == "add" else body.get("id") or 1
+            audit(con, "proposal_components", target, body["action"], old, new)
+        return {"ok": True, "revision": new}
+
+
 @app.get("/api/proposal-templates")
 async def api_proposal_templates(request: Request):
     redir = await guard(request)
@@ -7381,6 +7448,7 @@ def read_proposal_items(con, pid):
     items = [dict(row) for row in con.execute(
         f"SELECT id,section_id,name,qty,price,row_total,sort,{description} FROM proposal_items "
         "WHERE proposal_id=? ORDER BY section_id,sort,id", (pid,))]
+    proposal_components.attach(con, pid, items)
     return sections, items
 
 
@@ -7440,6 +7508,7 @@ async def proposal_items_add(pid: int, request: Request):
     try:
         name = proposal_contracts.text(body.get("name"), "Item name", 240, required=True)
         description = proposal_contracts.text(body.get("description"), "Item description", 4000)
+        recipe = proposal_components.recipe(body.get("recipe"))
         qty, price, row_total = proposal_contracts.item_amounts(body.get("qty"), body.get("price"))
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, 400)
@@ -7462,6 +7531,8 @@ async def proposal_items_add(pid: int, request: Request):
         con.execute("INSERT INTO audit_log(at,actor,tbl,row_id,field,old,new) VALUES (?,?,?,?,?,?,?)",
                     (now_iso(), staff.actor(), "proposal_items", str(cur.lastrowid), "item", None,
                      f"{name} / {qty} x {price}"))
+        if recipe:
+            proposal_components.save_recipe(con, cur.lastrowid, recipe)
         if error := recalculate_item_pricing(con, pid):
             return error
         con.commit()
@@ -7483,6 +7554,24 @@ async def proposal_items_update(pid: int, iid: int, request: Request):
         row = con.execute("SELECT * FROM proposal_items WHERE id = ? AND proposal_id = ?", (iid, pid)).fetchone()
         if row is None:
             return JSONResponse({"error": "not found"}, 404)
+        try:
+            recipe = proposal_components.recipe(body.get("recipe"))
+        except ValueError as exc:
+            return JSONResponse({"error": str(exc)}, 400)
+        if "recipe" in body:
+            current = [{"id": iid}]
+            proposal_components.attach(con, pid, current)
+            previous = current[0].get("recipe")
+            if previous != body.get("previous_recipe"):
+                return JSONResponse({"error": "Recipe has changed. Reopen the item before saving."}, 409)
+            if recipe != previous:
+                proposal_components.save_recipe(con, iid, recipe)
+                audit(con, "proposal_items", iid, "recipe", proposal_components.revision(previous),
+                      proposal_components.revision(recipe))
+            # A production recipe alone never rewrites a quoted line or its original rounding.
+            if not body.keys() & {"section_id", "name", "description", "qty", "price"}:
+                con.commit()
+                return {"ok": True, "row_total": row["row_total"]}
         try:
             name = proposal_contracts.text(body.get("name", row["name"]), "Item name", 240, required=True)
             description = proposal_contracts.text(body.get("description", row["description"]), "Item description", 4000)
@@ -7513,6 +7602,9 @@ async def proposal_items_delete(pid: int, iid: int, request: Request):
     try:
         con.execute("BEGIN IMMEDIATE")
         db_schema.ensure_proposal_items(con)
+        if proposal_components.exists(con, "proposal_item_recipes"):
+            con.execute("DELETE FROM proposal_item_recipes WHERE item_id=? AND EXISTS "
+                        "(SELECT 1 FROM proposal_items WHERE id=? AND proposal_id=?)", (iid, iid, pid))
         deleted = con.execute("DELETE FROM proposal_items WHERE id = ? AND proposal_id = ?", (iid, pid))
         if not deleted.rowcount:
             return JSONResponse({"error": "Proposal item not found."}, 404)

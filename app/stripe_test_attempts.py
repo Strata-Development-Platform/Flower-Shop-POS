@@ -86,6 +86,8 @@ def reconcile(db,gateway,attempt_id):
             raise ValueError('Payment changed during Stripe inquiry.')
         db.execute("UPDATE gateway_payment_attempts SET status=?,updated_at=? WHERE id=?",
                    ('approved' if status=='approved' else 'declined',attempts.now(),attempt_id))
+        if status == 'approved':
+            attempts.card_display.save(db, attempt_id, attempts.card_display.stripe(response))
         reversal=gateway_reversals.get(db,attempt_id)
         if reversal and status=='canceled':
             db.execute("UPDATE gateway_reversals SET status='verified',retrieval_ref=?,updated_at=? WHERE attempt_id=?",

@@ -123,14 +123,19 @@ def capture_delivery_location(con, source, record_id, driver_id, stamp):
         FROM delivery_log_locations WHERE driver_id=?""", (record_id, stamp, driver_id))
 
 
-def require_shared_location(con, driver_id, digest, key):
+def check_delivery_location(con, driver_id, digest, data):
+    if data.get("without_location") is True:
+        if "location_share_key" in data:
+            return error("Choose one location option.")
+        return None
+    key = data.get("location_share_key")
     cutoff = datetime.fromtimestamp(time.time() - LOCATION_FRESHNESS, timezone.utc).isoformat()
     if isinstance(key, str) and con.execute("""SELECT 1 FROM delivery_log_locations
         WHERE driver_id=? AND session_digest=? AND share_key=? AND latitude IS NOT NULL
         AND longitude IS NOT NULL AND recorded_at>=? AND recorded_at>=started_at""",
         (driver_id, digest, key, cutoff)).fetchone():
         return None
-    return JSONResponse({"error": "Enable location sharing and wait for a current location before submitting delivery proof.",
+    return JSONResponse({"error": "No current location is available. Retry location sharing or save without location.",
                          "location_required": True}, 409)
 
 
@@ -254,12 +259,19 @@ def driver_stops(con, pos, driver_id, *, day=None, eid=None):
     return rows, zones
 
 
+RECIPIENT_PHONE = re.compile(
+    r"(?:(?:phone|tel|telephone|mobile|home|cell)\s*:\s*)?(" + print_contacts.PHONE_NUMBER +
+    r")(?:\s*[-–]\s*[^\d]+)?", re.IGNORECASE | re.ASCII)
+
+
 def stop_view(row, zone, driver_id):
     row = dict(row)
     status = row.pop("dispatch_status", "")
     row["ready"] = status in dispatch.READY
     row["out_for_delivery"] = status == dispatch.OUT
     row["recipient"] = "\n".join(print_contacts.identity_lines(row, "recipient")) or None
+    channels = print_contacts.order_contact(row, "recipient").channels
+    row["recipient_phone"] = next((match[1] for line in channels if (match := RECIPIENT_PHONE.fullmatch(line))), None)
     row["address"] = "\n".join(print_contacts.postal_lines(row.pop("shipping_addr_raw"))) or None
     _, clock = scheduled_delivery(row.pop("schedule"), zone)
     display_day, display_clock = scheduled_delivery(row.pop("schedule_display"), zone)
@@ -346,13 +358,14 @@ def save_delivery(pos, digest, eid, data):
         route = dispatch.membership(con, eid)
         if data.get("route") != (route["id"] if route else None):
             return error("The route changed. Refresh your stops.", 409)
-        if required := require_shared_location(con, driver_id, digest, data.get("location_share_key")):
+        if required := check_delivery_location(con, driver_id, digest, data):
             return required
         stamp = pos.now_iso()
         note = note.strip() or None
         con.execute("INSERT INTO delivery_log_proof VALUES (?,?,?,?,?,?,?)",
                     (eid, driver_id, stamp, name.strip() or None, note, photo, signature))
-        capture_delivery_location(con, "order", eid, driver_id, stamp)
+        if data.get("without_location") is not True:
+            capture_delivery_location(con, "order", eid, driver_id, stamp)
         con.execute("""INSERT INTO delivery_assignments(entity_id,driver_id,outcome,note,updated_at,actual_miles)
             VALUES (?,?,'delivered',?,?,?) ON CONFLICT(entity_id) DO UPDATE SET
             driver_id=excluded.driver_id,outcome='delivered',note=excluded.note,
@@ -486,7 +499,7 @@ def create_paper(pos, data, *, digest=None):
                 return error("Reopen the delivery form and try again.", 409)
             return {"ok": True, "id": existing["id"]}
         if digest is not None:
-            if required := require_shared_location(con, driver_id, digest, data.get("location_share_key")):
+            if required := check_delivery_location(con, driver_id, digest, data):
                 return required
         if not con.execute("SELECT 1 FROM locations WHERE id=? AND active=1", (location,)).fetchone():
             return error("Choose an active location.")
@@ -498,7 +511,7 @@ def create_paper(pos, data, *, digest=None):
         fields.update(location_id=location, driver_id=driver_id, created_by=creator, request_key=key, recorded_at=pos.now_iso())
         cursor = con.execute(f"INSERT INTO delivery_log_paper({','.join(fields)}) VALUES ({','.join('?' for _ in fields)})",
                              tuple(fields.values()))
-        if digest is not None:
+        if digest is not None and data.get("without_location") is not True:
             capture_delivery_location(con, "paper", cursor.lastrowid, driver_id, fields["recorded_at"])
         pos.audit(con, "delivery_log_paper", cursor.lastrowid, "create", None, fields["delivery_day"], actor=actor)
     return {"ok": True, "id": cursor.lastrowid}
@@ -544,7 +557,7 @@ def add_driver_proof(pos, digest, source, record_id, data):
             if not stops or stops[0]["proof_driver"] != driver_id or stops[0]["paper_id"] is not None:
                 return error("Delivery record unavailable.", 404)
             table, key = "delivery_log_proof", "entity_id"
-        if required := require_shared_location(con, driver_id, digest, data.get("location_share_key")):
+        if required := check_delivery_location(con, driver_id, digest, data):
             return required
         if source == "order":
             con.execute("""INSERT OR IGNORE INTO delivery_log_proof(entity_id,driver_id,delivered_at,note)

@@ -131,6 +131,37 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(next(x for x in board["rows"] if x["id"] == 2)["status"], "ready for delivery")
         self.assertTrue(next(x for x in board["rows"] if x["id"] == 3)["done"])
 
+    def test_driver_confirms_missing_gps_without_copying_last_position(self):
+        import base64
+        from io import BytesIO
+        from uuid import uuid4
+        from PIL import Image
+
+        key = self.f.share_driver_location(self.a)
+        endpoint = self.phone + "/stops/2/delivered"
+        self.post(self.a, endpoint, {"without_location": "true"}, 409)
+        self.post(self.a, endpoint, {"without_location": True, "location_share_key": key}, 400)
+        self.post(self.a, endpoint, {"without_location": True, "route": 999}, 409)
+        self.post(self.a, endpoint, {"without_location": True, "photo": "invalid"}, 400)
+        data = dict(without_location=True, note="Front desk")
+        self.post(self.a, endpoint, data)
+        self.assertTrue(self.post(self.a, endpoint, data)["already_delivered"])
+        self.assertTrue(next(row for row in self.board()["rows"] if row["id"] == 2)["done"])
+        paper = dict(data, request_key=uuid4().hex, date="2020-02-28", location_id=1, destination="Office")
+        created = self.post(self.a, self.phone + "/paper", paper)
+        self.assertEqual(self.post(self.a, self.phone + "/paper", paper), created)
+        image = BytesIO()
+        Image.new("RGB", (10, 10)).save(image, format="PNG")
+        proof = dict(without_location=True, photo=base64.b64encode(image.getvalue()).decode())
+        self.post(self.b, self.phone + "/proof/order/2", proof, 404)
+        self.post(self.a, self.phone + "/proof/order/2", proof)
+        with self.pos.get_db() as db:
+            saved = db.execute("SELECT note,photo FROM delivery_log_proof WHERE entity_id=2").fetchone()
+            self.assertEqual(saved[0], "Front desk")
+            self.assertTrue(saved[1])
+            self.assertFalse(db.execute("SELECT 1 FROM delivery_log_delivery_locations WHERE entity_id=2 OR paper_id=?",
+                                        (created["id"],)).fetchone())
+
     def test_driver_logs_one_stop_without_waiting_for_florist_or_starting_route(self):
         self.change("save", plans=[dict(name="Town", ids=[3, 2])])
         rid = self.board()["routes"][0]["id"]
