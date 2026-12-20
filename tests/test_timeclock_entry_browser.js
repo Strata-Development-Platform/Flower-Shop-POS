@@ -39,3 +39,73 @@ test("day entry keeps the selected worker and date and only closes after a confi
     document.body.dataset.savedDay,!!document.querySelector("dialog[open]")]),
     [7,2,"2026-11-03T09:00:00","2026-11-03T17:00:00","2026-11-03",false]);
 });
+
+test("demo login fits a phone and opens the standalone clock and driver apps", async t => {
+  const {execFileSync} = require("node:child_process");
+  const pages = JSON.parse(execFileSync("python", ["-c", `
+from pathlib import Path
+import json
+from app import demo
+print(json.dumps({
+    "/login": demo.login_page(Path("app/templates/demo-login.html").read_text(), "/pos"),
+    "/timeclock": demo.clock_page(Path("app/static/timeclock/index.html").read_text()),
+    "/delivery-log": demo.driver_page(Path("app/static/delivery-log/index.html").read_text()),
+}))
+`]));
+  const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport:{width:360,height:800},serviceWorkers:"block"});
+  page.setDefaultTimeout(8000);
+  const errors = [], submitted = {};
+  let signedIn = false, delivered = false;
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/*", route => {
+    const request = route.request();
+    const url = new URL(request.url()), path = url.pathname;
+    if (pages[path]) return route.fulfill({contentType:"text/html",body:pages[path]});
+    if (/^\/static\/[a-z0-9/-]+\.(css|js)$/.test(path)) return route.fulfill({path:"app"+path});
+    if (path === "/demo/start") return route.fulfill({status:303,headers:{
+      location:url.searchParams.get("role") === "clock" ? "/timeclock" : "/delivery-log"}});
+    if (request.method() === "POST") submitted[path] = request.postDataJSON();
+    if (path === "/timeclock/api/verify") return route.fulfill({json:{
+      nonce:"temporary",expires_in:120,worker:"Jordan Sample",status:"off",locations:[{id:2,name:"Studio",display_zone:"America/New_York"}],
+      jobs:[],actions:["in"],relationship:"contractor",week:{days:[],paid:0}}});
+    if (path === "/timeclock/api/punch") return route.fulfill({json:{action:"in",at:1790000000}});
+    if (path === "/delivery-log/api/session") {
+      signedIn = true;
+      return route.fulfill({json:{name:"Jamie Sample"}});
+    }
+    if (path === "/delivery-log/api/stops/73/delivered") {
+      delivered = true;
+      return route.fulfill({json:{ok:true}});
+    }
+    if (path === "/delivery-log/api/stops") return signedIn ? route.fulfill({json:{
+      name:"Jamie Sample",date:"2026-12-20",today:"2026-12-20",locations:[{id:1,name:"Bellflower"}],
+      lists:[],routes:[],notices:[],rows:[{entity_id:73,recipient:"Demo recipient",delivery_date:"2026-12-20",
+        outcome:delivered ? "delivered" : "assigned",has_photo:delivered,has_signature:delivered}]}})
+      : route.fulfill({status:401,json:{error:"Sign in"}});
+    return route.fulfill({status:404,body:""});
+  });
+  await page.goto("https://demo.test/login");
+  assert.equal(await page.locator(".roles button:visible").count(),4);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
+  await page.getByRole("button",{name:"Open Timeclock"}).click();
+  await page.locator("#verify").click();
+  await page.getByRole("button",{name:"Clock in",exact:true}).click();
+  await page.getByText(/Clock in saved/).waitFor();
+  assert.equal(submitted["/timeclock/api/verify"].username,"demo-clock");
+  assert.equal(submitted["/timeclock/api/punch"].location,2);
+  await page.getByRole("link",{name:"Switch demo role"}).click();
+  await page.getByRole("button",{name:"Open Delivery Log"}).click();
+  await page.locator("#sign-in button").click();
+  await page.getByRole("button",{name:"Mark delivered"}).click();
+  assert.equal(submitted["/delivery-log/api/session"].code,"7104");
+  assert.equal(await page.locator("#proof-photo-fields").isVisible(),false);
+  assert.equal(await page.locator("#signature-box").isVisible(),false);
+  await page.locator("#save-proof").click();
+  await page.getByText("Delivered (1)",{exact:true}).click();
+  await page.getByRole("link",{name:"Signature"}).waitFor();
+  assert.ok(submitted["/delivery-log/api/stops/73/delivered"]);
+  assert.equal(submitted["/delivery-log/api/location"],undefined);
+  assert.deepEqual(errors,[]);
+});

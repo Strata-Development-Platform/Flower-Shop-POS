@@ -44,32 +44,112 @@ def live_sample(db):
         "SELECT count(*) FROM meta WHERE k IN ('sample','live_demo') AND v='1'").fetchone()[0] == 2
 
 
-# Staff authorization still applies. Only local practice operations may mutate a public demo.
+# Public examples, provisioned only inside a new live-demo database. Standalone
+# app users never have a POS password or an entry in the POS role selector.
+POS_USERS = {"admin": (101, "demo-admin", "Garden101", "owner"),
+             "staff": (102, "demo-staff", "Petal102", None)}
+CLOCK_USER = (106, "demo-clock", "Bloom106")
+DRIVER_CODES = {101: "7101", 102: "7102", 104: "7104"}
+STANDALONE = {"driver": "/delivery-log", "clock": "/timeclock"}
+RESERVED_IDS = set(DRIVER_CODES) | {CLOCK_USER[0]}
+
+
+def seed_roles(db):
+    if not live_sample(db):
+        raise ValueError("Demo roles require a disposable shop.")
+    if __package__:
+        from . import staff
+    else:
+        import staff
+
+    for uid, username, password, company in POS_USERS.values():
+        hashed = staff.PASSWORDS.hash(password)
+        db.execute("UPDATE staff_accounts SET username=?,password_hash=?,company_role=? WHERE id=?",
+                   (username, hashed, company, uid))
+        db.execute("INSERT INTO time_app_credentials VALUES (?,?)", (uid, hashed))
+    db.execute("UPDATE staff_accounts SET username='demo-driver' WHERE id=104")
+    uid, username, password = CLOCK_USER
+    db.execute("UPDATE staff_accounts SET username=? WHERE id=?", (username, uid))
+    db.execute("INSERT INTO time_app_credentials VALUES (?,?)", (uid, staff.PASSWORDS.hash(password)))
+    db.executemany("INSERT INTO staff_locations VALUES (?,1,?)", [
+        (101, "driver"), (101, "time_self"), (102, "driver"), (102, "dispatcher"),
+        (102, "designer"), (102, "collect"), (102, "account_history"), (102, "events"),
+    ])
+    db.execute("INSERT INTO time_profiles VALUES (101,1,'employee','hourly',1)")
+    db.execute("INSERT INTO time_profile_terms VALUES (101,0,'employee','hourly',1)")
+    db.execute("INSERT INTO time_jobs(worker,name,active) VALUES (101,'Shop management',1)")
+    db.execute("""INSERT INTO time_rates(worker,job,unit,amount,currency,starts)
+                  SELECT 101,'Shop management',unit,'26.00',currency,starts FROM time_rates WHERE worker=102""")
+
+
+def pos_id(db, role):
+    if role in POS_USERS and live_sample(db):
+        uid, username, _, company = POS_USERS[role]
+        if db.execute("""SELECT 1 FROM staff_accounts WHERE id=? AND username=? AND active=1
+                         AND company_role IS ? AND must_change_password=0""", (uid, username, company)).fetchone():
+            return uid
+    raise ValueError("Demo staff unavailable.")
+
+
+def login_page(template, destination):
+    from urllib.parse import quote
+    page = template.replace("%%NEXT%%", quote(destination, safe=""))
+    for role, (uid, username, password, _) in POS_USERS.items():
+        page = page.replace(f"%%{role}_user%%", username).replace(f"%%{role}_password%%", password)
+        page = page.replace(f"%%{role}_code%%", DRIVER_CODES[uid])
+    return (page.replace("%%clock_user%%", CLOCK_USER[1]).replace("%%clock_password%%", CLOCK_USER[2])
+            .replace("%%driver_code%%", DRIVER_CODES[104]))
+
+
+def driver_page(page, user_id=None):
+    code = DRIVER_CODES.get(user_id, DRIVER_CODES[104])
+    return (page.replace("<body>", '<body data-live-demo>')
+            .replace("<main>", '<main><p><a href="/login?switch=1">Switch demo role</a> · Sample deliveries</p>')
+            .replace('id="code"', f'id="code" value="{code}"')
+            .replace('Your delivery code (4–32 letters or numbers)', f'Demo driver access code · {code}')
+            .replace("While this app is open, your location is shared with the shop if you allow location access. You can stop sharing in the app.",
+                     "Try a delivery with a sample photo, GPS location and signature.")
+            .replace('<section class="panel location">', '<section class="panel location" hidden>')
+            .replace('id="log-paper"', 'id="log-paper" hidden'))
+
+
+def clock_page(page, user_id=None):
+    _, username, password = next((u[:3] for u in POS_USERS.values() if u[0] == user_id), CLOCK_USER)
+    return (page.replace("<main>", '<main><p><a href="/login?switch=1">Switch demo role</a> · Sample shift</p>')
+            .replace('id="username"', f'id="username" value="{username}"')
+            .replace('id="password"', f'id="password" value="{password}"')
+            .replace("First time? Leave the password blank and tap Verify credentials to create one.",
+                     f"Demo username {username} · Password {password}"))
+
+
+# The normal staff guard and per-location checks still apply on each route.
+# Never expose operator controls, real integrations, printing jobs or restores.
 LIVE_WRITES = re.compile(
-    r"/(?:demo/start|logout|checkout/|checkout/estimate|api/(?:"
+    r"/(?:demo/start|login|logout|checkout/|checkout/estimate|"
+    r"delivery-log/api/(?:session|logout|routes|stops/\d+/delivered)|timeclock/api/(?:verify|punch|cancel)|api/(?:"
     r"fsn/(?:acknowledge|inbox/[0-9]{1,24}/decision)|"
     r"staff/(?:display|order-columns|location|register)|web-orders/request/[0-9a-f]{32}|"
     r"orders(?:/quote|/bulk-status)?|order-drafts/[A-Za-z0-9_-]+(?:/delete)?|"
-    r"order/\d+/(?:edit(?:/quote)?|ticket-printed|status|note|correct|void_item|draft|design-notes|link-customer)|"
-    r"(?:quick-ticket|register)/(?:quote|checkout)|customer/\d+/profile|"
-    r"fulfillment/\d+(?:/quote)?|collections/accounts/\d+(?:/quote)?))"
+    r"order/\d+/(?:edit(?:/quote)?|ticket-printed|status|note|correct|void_item|draft|design-notes|link-customer|payment-type)|"
+    r"(?:quick-ticket|register)/(?:quote|checkout)|customer/\d+/(?:profile|link-profile)|"
+    r"fulfillment/\d+(?:/quote|/transfer)?|collections/accounts/\d+(?:/quote)?|"
+    r"timeclock/(?:verify|punch|cancel|transfer|manual|request|review|approve|schedule_preview|schedule|"
+    r"profile|rate|job|branch|break_policy|period|close|reopen)|payroll|location/settings|"
+    r"settings(?:/(?:payment-types|order-designers|address-shortcuts|terminal-printers)(?:/[\w-]+)?)?|"
+    r"admin/(?:staff|locations|registers|storefront|delivery-log/codes/\d+|delivery-history/(?:order|paper)/\d+)|"
+    r"catalog(?:/delete|/status|/products/\d+)?|dispatch/(?:routes|\d+/(?:driver|instructions))|"
+    r"standing-orders(?:/\d+(?:/delete|/generate)?)?|proposals|proposal-(?:components|templates)|"
+    r"proposal/\d+(?:/items(?:/\d+(?:/delete)?)?|/sections|/pricing)?|"
+    r"accounting/late-fees/(?:assess|policy|remove)|collections/\d+(?:/adjustments)?|"
+    r"gift-cards(?:/\d+/redeem)?|vendor-billing/(?:invoices|vendors)(?:/\d+(?:/void)?)?))"
 )
 
 
 def live_allowed(method, path):
     if method in {"GET", "HEAD"}:
-        return not path.startswith(("/api/admin/", "/api/operator/", "/api/terminal-print/", "/api/backup",
-                                    "/api/settings/", "/api/phone-notifications", "/setup/", "/password/"))
-    return method in {"POST", "PUT"} and bool(LIVE_WRITES.fullmatch(path))
-
-
-def manager_id(db):
-    if live_sample(db):
-        row = db.execute("""SELECT id FROM staff_accounts WHERE username='sample-manager'
-                            AND active=1 AND company_role IS NULL AND password_hash='disabled'""").fetchone()
-        if row:
-            return row[0]
-    raise ValueError("Demo staff unavailable.")
+        return not path.startswith(("/api/operator/", "/api/terminal-print/", "/api/backup", "/api/admin/backup",
+                                    "/api/phone-notifications", "/setup/", "/password/"))
+    return method in {"POST", "PUT", "DELETE"} and bool(LIVE_WRITES.fullmatch(path))
 
 
 def generation(db):

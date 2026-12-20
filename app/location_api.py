@@ -197,6 +197,8 @@ def install(pos):
             target = body.get("id")
             if target is not None and type(target) is not int:
                 raise ValueError("Choose a staff account.")
+            if getattr(pos, "LIVE_DEMO", False) and target in pos.demo.RESERVED_IDS:
+                return error("The public demo logins are reserved. Create a practice user instead.", 403)
             company = body.get("company_role")
             if company not in (None, "admin", "bookkeeper"):
                 raise ValueError("Choose a supported company role.")
@@ -348,6 +350,9 @@ def install(pos):
                 raise ValueError("Choose a location and its active status.")
             if target == 1 and not active:
                 raise ValueError("The original shop must stay active.")
+            if getattr(pos, "LIVE_DEMO", False) and (
+                    target == 2 and not active or target == 1 and body.get("storefront_selectable") is False):
+                raise ValueError("Keep the sample storefront and Timeclock locations available.")
             with closing(pos.get_rw()) as con, con:
                 con.execute("BEGIN IMMEDIATE")
                 if target is None:
@@ -396,6 +401,8 @@ def install(pos):
             name, settings, target = body.get("name"), body.get("settings"), body.get("id")
             location = user().location
             active = body.get("active", True)
+            if getattr(pos, "LIVE_DEMO", False) and target in (1, 2) and not active:
+                return error("The sample registers must stay active.", 403)
             if (location is None or not isinstance(name, str) or not 1 <= len(name.strip()) <= 100
                     or not isinstance(settings, dict) or settings.keys() - receipt_printing.SETTINGS.keys()
                     or any(not isinstance(value, str) or len(value) > 200 for value in settings.values())

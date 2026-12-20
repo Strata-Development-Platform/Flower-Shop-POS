@@ -1,9 +1,10 @@
 """Fictional repeat buyers and three months of completed local sales for Bellflower only."""
 from datetime import datetime, timedelta, timezone
+from functools import cache
 from random import Random
 from zoneinfo import ZoneInfo
 
-from app import demo, order_numbers
+from app import demo, demo_proof, order_numbers
 
 ZONE = ZoneInfo("America/New_York")
 FIRST = """Amelia Malcolm Sofia Evelyn Marcus Charlotte Isaac Olivia Jordan Mia Avery Naomi
@@ -113,3 +114,52 @@ def seed(db, published):
             db.execute("""INSERT INTO payments(entity_id,method,paid_at,amount,source,collection_location_id,register_id)
                           VALUES(?,?,?,?,'clone',1,1)""", (eid, method, stamp, total))
     order_numbers.advance_sequences(db)
+    seed_deliveries(db, published)
+
+
+def seed_deliveries(db, published):
+    """Give the driver a route to try today and the shop a populated delivery calendar."""
+    if not demo.live_sample(db):
+        raise ValueError("Delivery examples require a disposable shop.")
+    now = datetime.now(ZONE).replace(microsecond=0)
+    today = now.date().isoformat()
+    photos = {item["sku"]: item["photo"] for item in published["products"] if not item["checkout_addon"]}
+
+    @cache
+    def photo(name):
+        if not name:
+            return demo_proof.doorstep()
+        return demo_proof.jpeg(db.execute("SELECT data FROM storefront_photos WHERE name=?", (name,)).fetchone()[0])
+
+    rows = db.execute("""SELECT o.entity_id,o.delivery_date,o.created_at,o.shipping_name,i.sku
+                         FROM orders o JOIN order_items i ON i.entity_id=o.entity_id AND i.line_no=1
+                         WHERE o.order_type LIKE '% / Delivery' AND o.detail_status='Taken/Delivered'
+                         ORDER BY o.entity_id DESC""").fetchall()
+    for index, (eid, day, created, recipient, sku) in enumerate(rows):
+        driver = 102 if index % 3 == 1 else 104
+        pending = index < 4
+        if index < 7:
+            day = today
+            db.execute("""UPDATE orders SET delivery_date=?,delivery_date_disp=?,status=?,detail_status=?
+                          WHERE entity_id=?""", (day, day, "processing" if pending else "closed",
+                          "Out for Delivery" if pending else "Taken/Delivered", eid))
+            delivered = max(now.replace(hour=0, minute=0, second=0), now - timedelta(minutes=12*(index-3)))
+        elif eid in (7, 9):
+            delivered = datetime.fromisoformat(day + "T14:15:00").replace(tzinfo=ZONE)
+        else:
+            delivered = datetime.fromisoformat(created) + timedelta(minutes=45 + eid % 95)
+        stamp = (now if pending else delivered).astimezone(timezone.utc).isoformat()
+        miles = round(1.2 + (eid * 7 % 90) / 10, 1)
+        note = None if pending else ("Handed to the recipient at the front door." if eid % 2
+                                     else "Delivered to the recipient at reception.")
+        db.execute("UPDATE orders SET estimated_round_trip_miles=?,updated_at=? WHERE entity_id=?",
+                   (round(miles * 1.9, 1), stamp, eid))
+        db.execute("""INSERT OR REPLACE INTO delivery_assignments
+                      (entity_id,driver_id,outcome,note,updated_at,actual_miles) VALUES (?,?,?,?,?,?)""",
+                   (eid, driver, "assigned" if pending else "delivered", note, stamp, None if pending else miles))
+        if pending:
+            continue
+        db.execute("""INSERT OR REPLACE INTO delivery_log_proof
+                      (entity_id,driver_id,delivered_at,recipient,note,photo,signature) VALUES (?,?,?,?,?,?,?)""",
+                   (eid, driver, stamp, recipient, note, photo(photos.get(sku)), demo_proof.signature(eid % 16)))
+        demo_proof.location(db, eid, driver, stamp)

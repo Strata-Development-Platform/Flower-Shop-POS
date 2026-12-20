@@ -149,6 +149,7 @@ def report_html(pos, con, row, *, printable):
     if cells:
         detail_rows.append('<tr>' + ''.join(cells) + '<td></td>' * (2 - len(cells)) + '</tr>')
     details = '<table class="details-table">' + ''.join(detail_rows) + '</table>'
+    practice = getattr(pos, "LIVE_DEMO", False)
     p = row["position"]
     if p:
         coords = f'{p["latitude"]:.6f}, {p["longitude"]:.6f}'
@@ -160,6 +161,10 @@ def report_html(pos, con, row, *, printable):
         position = (f'{map_view}<p><a target="_blank" rel="noopener noreferrer" href="{map_url}">Open map at {e(coords)}</a>{e(accuracy)}</p>'
                     f'<p>Device position reported {e(label(p["recorded_at"], row["zone"]))}; captured on submission {e(label(p["captured_at"], row["zone"]))} by {e(p["captured_driver"])}.</p>'
                     '<p>This is the device-reported position at submission, not a verified street address.</p>')
+        if practice:
+            position = (f'{map_view}<p><a href="{map_url}" target="_blank" rel="noopener noreferrer">'
+                        f'Open map at {e(coords)}</a>{e(accuracy)}</p>'
+                        '<p>Demo only · The GPS location, delivery photo and signature are fictional.</p>')
     else:
         position = '<p>No delivery location was captured for this record. Historical and office-entered deliveries may not include a device position.</p>'
     figures = ''
@@ -170,9 +175,10 @@ def report_html(pos, con, row, *, printable):
     actions = tools = script = ""
     if not printable:
         base = f"/api/delivery-history/report/{source}/{record_id}"
-        email = '<button type="button" class="print-button" data-email-report>Email customer</button>' if can_email(row) else ""
+        email = '<button type="button" class="print-button" data-email-report>Email customer</button>' if not practice and can_email(row) else ""
+        home = "/pos" if practice else "/"
         actions = (f'<div class="report-actions">{navigation(con, source, record_id)}<div>{delete} '
-                   '<a href="/#delivery-history">Delivery Log</a></div></div>'
+                   f'<a href="{home}#delivery-history">Delivery Log</a></div></div>'
                    '<p id="delete-report-result" role="status" aria-live="polite"></p>')
         tools = (f'<div class="tools"><a class="print-button" href="{base}?format=pdf" target="_blank" rel="noopener">View printable PDF</a>'
                  f'{email}{ticket}</div><p id="report-email-status" role="status"></p>')

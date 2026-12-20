@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>Choose a demo login · Bellflower</title>
+  <link rel="icon" href="/static/flower-shop-pos-64.png">
+  <link rel="stylesheet" href="/static/credits-footer.css">
+  <link rel="stylesheet" href="/static/login.css">
+  <link rel="stylesheet" href="/static/demo-login.css">
+</head>
+<body data-login-theme="%%LOGIN_THEME%%">
+  <main class="demo-login">
+    <header>
+      <p class="brand">Bellflower &nbsp; / &nbsp; Flower Shop POS</p>
+      <h1>Choose a demo login</h1>
+      <p>This shared shop resets every hour. Use fictional details only.</p>
+    </header>
+    <div class="roles">
+      <form action="/login?next=%%NEXT%%" method="post">
+        <input type="hidden" name="username" value="%%admin_user%%">
+        <input type="hidden" name="password" value="%%admin_password%%">
+        <h2>Admin</h2>
+        <p>Explore all shop settings, staff, reports and daily operations.</p>
+        <dl>
+          <dt>Username</dt><dd>%%admin_user%%</dd>
+          <dt>Password</dt><dd>%%admin_password%%</dd>
+          <dt>Driver code</dt><dd>%%admin_code%%</dd>
+        </dl>
+        <button>Sign in as Admin</button>
+      </form>
+      <form action="/login?next=%%NEXT%%" method="post">
+        <input type="hidden" name="username" value="%%staff_user%%">
+        <input type="hidden" name="password" value="%%staff_password%%">
+        <h2>Staff</h2>
+        <p>Take orders, use the register, clock in and make deliveries.</p>
+        <dl>
+          <dt>Username</dt><dd>%%staff_user%%</dd>
+          <dt>Password</dt><dd>%%staff_password%%</dd>
+          <dt>Driver code</dt><dd>%%staff_code%%</dd>
+        </dl>
+        <button>Sign in as Staff</button>
+      </form>
+      <form action="/demo/start?role=driver" method="post">
+        <h2>Delivery Driver</h2>
+        <p>Preview the driver app only. Open a stop or review delivery photos and signatures.</p>
+        <dl><dt>Driver access code</dt><dd>%%driver_code%%</dd></dl>
+        <button>Open Delivery Log</button>
+      </form>
+      <form action="/demo/start?role=clock" method="post">
+        <h2>Timeclock Only</h2>
+        <p>Try a shift, a break or a clock-out in the standalone Timeclock app.</p>
+        <dl>
+          <dt>Username</dt><dd>%%clock_user%%</dd>
+          <dt>Password</dt><dd>%%clock_password%%</dd>
+        </dl>
+        <button>Open Timeclock</button>
+      </form>
+    </div>
+    <footer>Real payments and messages are off. <a href="/">Visit the storefront</a></footer>
+  </main>
+  <!-- site-credits -->
+</body>
+</html>

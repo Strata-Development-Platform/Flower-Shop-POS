@@ -1151,7 +1151,7 @@ def install(pos):
 
     def denied():
         actor = staff.CURRENT.get()
-        return pos.DEMO_MODE or not actor or not actor.admin or actor.must_change_password
+        return (pos.DEMO_MODE and not getattr(pos, "LIVE_DEMO", False)) or not actor or not actor.admin or actor.must_change_password
 
     def forbidden():
         return JSONResponse({"error": "Sign in as an administrator to manage the website."}, 403)

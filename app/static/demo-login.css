@@ -1,0 +1,28 @@
+.demo-login {
+  width: min(55rem, 100% - 2rem);
+  margin: auto;
+  padding: clamp(1rem, 3vw, 1.75rem);
+  background: rgba(12,35,24,.96);
+  border: 1px solid #b49c6a;
+  border-radius: 1.5rem;
+  box-shadow: 0 16px 56px #0005;
+}
+body { padding-top: 1rem; gap: 1rem; }
+header, footer { text-align: center; text-wrap: balance; }
+.brand { text-transform: uppercase; letter-spacing: .16em; font-size: .78rem; font-weight: 650; color: #e5c488; }
+h1 { margin-block: .35rem; }
+p { margin: 0; line-height: 1.45; }
+.roles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; margin: 1.2rem 0; }
+.roles form { display: flex; flex-direction: column; padding: 1.1rem 1.25rem; background: #203f32; border-radius: 1rem; border: 1px solid #56715f; }
+h2 { margin: 0 0 .25rem; font: 1.55rem/1.2 Georgia, serif; color: #fff2d5; }
+.roles p, footer { font-size: .95rem; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: .25rem 1rem; margin: .9rem 0 1rem; align-items: baseline; }
+dt { color: #c1d6c9; font-size: .9rem; }
+dd { margin: 0; text-align: right; font: 600 1rem/1.2 ui-monospace, monospace; user-select: all; overflow-wrap: anywhere; }
+.roles button { margin-top: auto; min-height: 46px; padding: .65rem; }
+footer a { color: var(--cream); display: inline-block; padding: .3rem; text-underline-offset: .2rem; }
+@media (max-width: 680px) {
+  .roles { grid-template-columns: minmax(0,1fr); }
+  .roles form { padding: 1rem; }
+  .demo-login { width: calc(100% - 1rem); padding: .9rem; }
+}

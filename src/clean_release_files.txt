@@ -66,6 +66,7 @@ app/demo-themes/templates/silk-and-pearl.html
 app/demo-themes/templates/still-life.html
 app/demo-themes/templates/storybook-garden.html
 app/demo_checkout.py
+app/demo_proof.py
 app/demo_orders.py
 app/financials.py
 app/fsn.py
@@ -145,6 +146,7 @@ app/static/cardpointe-tokenizer.js
 app/static/catalog-barcode.js
 app/static/credits-footer.css
 app/static/customer-duplicates.js
+app/static/demo-login.css
 app/static/dispatch.js
 app/static/delivery-history.js
 app/static/delivery-log/delivery.css
@@ -238,6 +240,7 @@ app/storefront_payments.py
 app/storefront_themes.py
 app/storefront_visitors.py
 app/templates/credits-footer.html
+app/templates/demo-login.html
 app/templates/login.html
 app/templates/network-setup.html
 app/terminal_print_api.py
@@ -304,6 +307,7 @@ src/demo-photos/bright-2.webp
 src/demo-photos/bright-3.webp
 src/demo-photos/bright-4.webp
 src/demo-photos/bright-5.webp
+src/demo-photos/doorstep.webp
 src/demo-photos/extras-0.webp
 src/demo-photos/extras-1.webp
 src/demo-photos/extras-2.webp

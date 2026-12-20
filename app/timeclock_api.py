@@ -786,6 +786,9 @@ def install(pos):
 
 
 def dispatch(pos, operation, method, data, user, token, client):
+    if (getattr(pos, "LIVE_DEMO", False) and operation == "profile"
+            and str(data.get("worker")) in {str(uid) for uid in pos.demo.RESERVED_IDS}):
+        raise tc.TimeError("The public demo login profiles are reserved.", 403)
     now = int(time())
     host = staff.digest(token)
     if method == "GET":

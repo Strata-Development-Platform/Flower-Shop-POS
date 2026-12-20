@@ -550,7 +550,10 @@ def initialize_locations(path):
             return
         db_schema.initialize(con)
         if DEMO_MODE:
-            if not LIVE_DEMO:
+            if LIVE_DEMO:
+                con.executemany("INSERT OR IGNORE INTO delivery_log_codes VALUES (?,?)",
+                                [(uid, delivery_log.code_digest(SECRET, code)) for uid, code in demo.DRIVER_CODES.items()])
+            else:
                 demo.prepare(con)
             return
         owner_id = staff.seed_owner(con, INITIAL_PASSWORD_FILE, ARGON_HASH)
@@ -738,15 +741,12 @@ async def login_form(request: Request):
     user = staff.CURRENT.get()
     preview = request.query_params.get("theme")
     destination = staff_destination(request, request.query_params.get("next", ""))
-    if user and not (user.admin and preview in login_themes.THEMES):
+    switching = LIVE_DEMO and request.query_params.get("switch") == "1"
+    if user and not switching and not (user.admin and preview in login_themes.THEMES):
         return RedirectResponse(PASSWORD_CHANGE_PATH if user.must_change_password else destination, 303)
     if LIVE_DEMO:
-        return account_page(LOGIN_PAGE[:LOGIN_PAGE.index('<form method="post"')] +
-                            f'<form method="post" action="/demo/start?next={quote(destination, safe="")}">'
-                            '<h1>Flower Shop POS Demo</h1><p>Explore Bellflower as the shop manager. '
-                            'Use fictional details only. The shop resets every hour.</p>'
-                            '<button>Open demo POS</button><a class="auth-intro" href="/">Visit the storefront</a>'
-                            '</form></main></body></html>')
+        template = (APP / "templates" / "demo-login.html").read_text(encoding="utf-8")
+        return account_page(demo.login_page(template, destination))
     if DEMO_MODE:
         return account_page(LOGIN_PAGE[:LOGIN_PAGE.index('<form method="post"')] +
                             '<form method="post" action="/demo/start"><h1>Flower Shop POS Demo</h1>'
@@ -801,13 +801,35 @@ async def start_demo(request: Request):
         return Response(status_code=404)
     if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
         return PlainTextResponse("Too many attempts. Try again later.", 429)
+    role = request.query_params.get("role", "staff")
+    # Keep the original quick-start URL for storefront order review. Admin
+    # sign-in always goes through the credential form and the POS verifier.
+    if LIVE_DEMO and role != "staff" and role not in demo.STANDALONE:
+        return PlainTextResponse("Choose a demo login.", 400)
+    return open_demo_role(request, role)
+
+
+def open_demo_role(request, role):
+    standalone = LIVE_DEMO and role in demo.STANDALONE
+    ttl = 3600 if LIVE_DEMO else demo.SESSION_TTL
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
-        identity = demo.manager_id(con) if LIVE_DEMO else demo.visitor_id(con)
-        ttl = 3600 if LIVE_DEMO else demo.SESSION_TTL
-        token = staff.new_session(con, identity, ttl)
+        if LIVE_DEMO:
+            if not demo.live_sample(con):
+                return Response(status_code=503)
+            con.execute("DELETE FROM staff_sessions WHERE digest=?", (staff.digest(request.cookies.get(COOKIE, "")),))
+        if not standalone:
+            identity = demo.pos_id(con, role) if LIVE_DEMO else demo.visitor_id(con)
+            token = staff.new_session(con, identity, ttl)
     destination = staff_destination(request, request.query_params.get("next", "")) if LIVE_DEMO else "/"
-    return set_session_cookie(RedirectResponse(destination, 303), request, token, ttl)
+    response = RedirectResponse(demo.STANDALONE[role] if standalone else destination, 303)
+    if LIVE_DEMO:
+        response.delete_cookie(delivery_log.COOKIE, path=delivery_log.ROOT, secure=True)
+        response.delete_cookie("__Secure-timeclock", path="/timeclock", secure=True)
+    if standalone:
+        response.delete_cookie(COOKIE)
+        return response
+    return set_session_cookie(response, request, token, ttl)
 
 
 @app.post("/login")
@@ -817,7 +839,14 @@ async def login(request: Request):
         return RedirectResponse(NETWORK_SETUP_PATH, 303)
     if not await run_in_threadpool(reserve_auth_attempt, request.client.host if request.client else None):
         return account_page(LOGIN_PAGE, "Too many attempts. Try again later.", 429, next_url=destination)
-    session = await run_in_threadpool(login_staff, await credential_form(request))
+    form = await credential_form(request)
+    if LIVE_DEMO:
+        verified = await run_in_threadpool(verify_staff_credentials, form.get("username"), form.get("password"))
+        for role, (uid, *_) in demo.POS_USERS.items():
+            if verified and verified["id"] == uid:
+                return open_demo_role(request, role)
+        return PlainTextResponse("Choose a demo POS login.", 401)
+    session = await run_in_threadpool(login_staff, form)
     if not session:
         await asyncio.sleep(1.5)
         return account_page(LOGIN_PAGE, "Sign-in details were incorrect.", 401, next_url=destination)
@@ -2051,7 +2080,9 @@ async def index(request: Request):
     page = with_credits((APP / "static" / "index.html").read_text(encoding="utf-8"))
     if LIVE_DEMO:
         page = page.replace('data-page="today">', 'data-page="today"><p class="bar" id="live-demo-notice" role="status">'
-                            'Demo · Fictional data · Resets hourly · <a href="/">View storefront</a></p>', 1)
+                            'Demo · Resets hourly · <a href="/login?switch=1">Switch role</a> · '
+                            '<a href="/delivery-log">Driver app</a> · <a href="/timeclock">Timeclock</a> · '
+                            '<a href="/">View storefront</a></p>', 1)
     elif DEMO_MODE:
         page = page.replace('data-page="today">', 'data-page="today"><p class="bar" role="status">Public demo · Fictional data · Read-only</p>', 1)
     background = None
@@ -4379,6 +4410,11 @@ async def api_settings_set(request: Request):
     if redir:
         return redir
     body = await json_object(request, STANDARD_JSON_LIMIT)
+    if LIVE_DEMO:
+        protected = {network_access.KEY, fsn.SETTING, fsn.ENVIRONMENT_SETTING, wire_out.LIVE_SETTING,
+                     "auto_email_receipts", *smtp_relay.SETTINGS}
+        if body.keys() & protected:
+            return JSONResponse({"error": "Network access and external services stay off in this demo."}, 403)
     try:
         if "payment_settings_provider" in body and body["payment_settings_provider"] not in ("cardpointe", "stripe", "external", "clover"):
             raise ValueError("Choose an available payment processor.")
