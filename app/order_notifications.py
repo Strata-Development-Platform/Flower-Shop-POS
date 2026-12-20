@@ -28,6 +28,13 @@ SETTINGS = {
 }
 
 
+def client_options(pos, db):
+    options = {"order_sounds": ALERT_SOUNDS}
+    if getattr(pos, "LIVE_DEMO", False):
+        options["demo_generation"] = pos.demo.generation(db)
+    return options
+
+
 def validate_alert_volume(value):
     if isinstance(value, str) and value in ALERT_VOLUMES:
         return value

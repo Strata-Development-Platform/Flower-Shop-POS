@@ -1,11 +1,13 @@
 "use strict";
 let fsnAudio=null;
 let orderVoice=null, loadingOrderVoice=null;
+let defaultOrderSound="order-received";
+const ORDER_RECORDINGS={"order-received":"/static/new-order-received.wav","attention-order":"/static/demo-attention.wav"};
 
 // A local recording keeps the default announcement available without an installed system voice.
 function loadOrderVoice(){
   if(!loadingOrderVoice && fsnAudio?.decodeAudioData && typeof fetch==="function"){
-    loadingOrderVoice=fetch("/static/new-order-received.wav").then(response=>{
+    loadingOrderVoice=fetch(ORDER_RECORDINGS[defaultOrderSound]).then(response=>{
       if(!response.ok)throw new Error("Order voice unavailable");
       return response.arrayBuffer();
     }).then(bytes=>fsnAudio.decodeAudioData(bytes)).then(buffer=>{orderVoice=buffer;}).catch(()=>{});
@@ -103,7 +105,7 @@ function playFsnTone(sound, alertVolume = "loud", purpose = "alert") {
   fsnPlaybackPurpose=purpose;
   const peak = FSN_GAIN[alertVolume] ?? .8*percent/100;
   if(FSN_BELLS[sound]) {playFsnBell(sound,peak);return;}
-  if(sound==="order-received" && orderVoice){
+  if(sound===defaultOrderSound && orderVoice){
     const gain=fsnAudio.createGain(),voice=trackFsnSource(fsnAudio.createBufferSource(),gain);
     gain.gain.value=percent/100;voice.buffer=orderVoice;
     voice.connect(gain).connect(fsnAudio.destination);voice.start();
@@ -131,13 +133,13 @@ function playFsnTone(sound, alertVolume = "loud", purpose = "alert") {
 
 
 const orderNotifications=(()=>{
-  let prefs={alert_enabled:true,alert_sound:"order-received",alert_volume:"loud"};
+  let prefs={alert_enabled:true,alert_sound:defaultOrderSound,alert_volume:"loud"};
   let fsnKeys=[], webKeys=[], acknowledged=new Set(), selected="", storageKey="", lastPlayed=0;
   let started=false;
   const el=s=>typeof $==="function" ? $(s) : document.querySelector(s);
   const load=key=>{try{return localStorage.getItem(key);}catch{return null;}};
   const save=(key,value)=>{try{localStorage.setItem(key,value);}catch{}};
-  const sound=()=>selected || prefs.alert_sound || "order-received";
+  const sound=()=>selected || prefs.alert_sound || defaultOrderSound;
   const webEnabled=()=>prefs.alert_web_enabled!==false;
   const wireEnabled=()=>prefs.alert_wire_enabled!==false;
   const audible=()=>prefs.alert_enabled!==false && prefs.alert_sound!=="silent" && sound()!=="silent"
@@ -201,8 +203,15 @@ const orderNotifications=(()=>{
     try{const value=JSON.parse(load(storageKey+".web")||"[]");return new Set(Array.isArray(value)?value:[]);}
     catch{return new Set();}
   }
-  function start(user,location,webPoll,fsnPoll,sounds){
+  function start(user,location,webPoll,fsnPoll,sounds,demoGeneration){
     if(started || !el("#order-alert"))return;
+    if(demoGeneration){
+      // A prior visitor's browser override or acknowledgement must not outlive the demo shop.
+      user="demo."+demoGeneration+"."+user;
+      defaultOrderSound="attention-order";
+      prefs.alert_sound=defaultOrderSound;
+      FSN_SPOKEN[defaultOrderSound]="Attention, a new order is waiting.";
+    }
     started=true;storageKey="pos.order-notifications."+JSON.stringify([user,location]);
     const preference="pos.order-sound."+String(user);
     const selector=el("#order-alert-sound");

@@ -296,7 +296,7 @@
         let lastFsn={alerts:[]};
         orderNotifications.start(context.staff_id,context.location,async wait=>{
           orderNotifications.web(await api("/api/web-orders?alerts=true"+(wait?"&wait=true":"")));
-        },async()=>{lastFsn=await pollFsn();},context.order_sounds);
+        },async()=>{lastFsn=await pollFsn();},context.order_sounds,context.demo_generation);
       }
       if(context.has_logo){$("register-logo").src="/api/settings/shop-logo";$("register-logo").hidden=false;}
       $("payment-method").replaceChildren(...context.payment_types.rows.flatMap(row=>{

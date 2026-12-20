@@ -58,7 +58,10 @@ test("Shop settings preview and save only shared notification preferences withou
   assert.deepEqual(errors,[]);
 });
 
-test("an inactive POS tab plays the shared sound for each inbox",async t=>{
+for(const demo of [false,true])test("an inactive POS tab plays the shared sound for each inbox in "+(demo?"the demo":"a regular shop"),async t=>{
+  const recording=demo?"/static/demo-attention.wav":"/static/new-order-received.wav";
+  const prefs=demo?{alert_sound:"attention-order",alert_enabled:true,alert_volume:"loud",
+                    alert_web_enabled:true,alert_wire_enabled:true}:{};
   const read=name=>fs.readFileSync("app/static/"+name,"utf8");
   const markup=read("index.html").match(/<details id="order-audio-options"[\s\S]*?(?=<section id="standing-alerts")/)[0];
   let web=[],fsn=[];
@@ -67,12 +70,12 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
       res.setHeader("Content-Type","text/html");
       return res.end(markup+'<div id="nav-wire-services"><span data-wire-provider="fsn"></span></div>');
     }
-    if(req.url==="/static/new-order-received.wav"){
+    if(req.url===recording){
       res.setHeader("Content-Type","audio/wav");
-      return res.end(fs.readFileSync("app/static/new-order-received.wav"));
+      return res.end(fs.readFileSync("app"+recording));
     }
-    if(req.url.startsWith("/api/fsn/inbox"))return res.end(JSON.stringify({environment:"production",enabled:true,alerts:fsn}));
-    if(req.url.startsWith("/api/web-orders"))return setTimeout(()=>res.end(JSON.stringify({rows:web})),req.url.includes("wait=true")?1200:0);
+    if(req.url.startsWith("/api/fsn/inbox"))return res.end(JSON.stringify({...prefs,environment:demo?"development":"production",enabled:true,alerts:fsn}));
+    if(req.url.startsWith("/api/web-orders"))return setTimeout(()=>res.end(JSON.stringify({...prefs,rows:web})),req.url.includes("wait=true")?1200:0);
     res.writeHead(404).end();
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
@@ -84,7 +87,7 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
   await page.goto("http://127.0.0.1:"+server.address().port);
   await page.addScriptTag({content:`
     const $=s=>document.querySelector(s), $$=s=>document.querySelectorAll(s);
-    const state={tab:"today"},activeStaff={staff_id:42,location:1};
+    const state={tab:"today"},activeStaff={staff_id:42,location:1,demo_generation:${demo?'"fresh"':"null"}};
     const mayOpen=()=>true,jget=async url=>(await fetch(url)).json();
     const started=[];
     const start=AudioBufferSourceNode.prototype.start;
@@ -94,6 +97,7 @@ test("an inactive POS tab plays the shared sound for each inbox",async t=>{
   await page.evaluate(()=>{startWebOrderAlerts();startFsnOrderAlerts();});
   await page.click("summary");
   await page.waitForFunction(()=>fsnAudio?.state==="running" && orderVoice?.duration>0);
+  if(demo)assert.ok(await page.evaluate(()=>orderVoice.duration>2));
   // Full Chromium activates the second tab. Headless Shell opens separate windows.
   const other=await browser.newPage();
   await other.bringToFront();
