@@ -250,6 +250,9 @@ def review(pos, key, action, reason=""):
                 "items": [{"name":line["name"], "sku":line["sku"], "variant":line["variant"],
                            "recipe":line.get("recipe", ""),
                            "qty":line["quantity"], "price":f"{line['unit_cents'] / 100:.2f}"} for line in info["items"]]}
+        if getattr(pos, "LIVE_DEMO", False) and info.get("demo"):
+            body["delivery_charge"] = info["delivery_charge"]
+            body["expected_total"] = f"{info['web_order_totals']['amount_cents'] / 100:.2f}"
         result = pos.insert_order(db, body, require_payment_type=False)
         if isinstance(result, Response):
             db.rollback()
@@ -305,6 +308,12 @@ def install(pos, storefront):
     async def submit_website_order(request: Request):
         if not storefront.public_request(request):
             return Response(status_code=404)
+        if getattr(pos, "LIVE_DEMO", False):
+            if __package__:
+                from . import demo_checkout
+            else:
+                import demo_checkout
+            return await demo_checkout.checkout(pos, request)
         return fail("Online orders require payment. Refresh checkout to review and pay.", 410)
 
     @pos.app.get(base)

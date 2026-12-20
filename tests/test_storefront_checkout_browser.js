@@ -53,6 +53,8 @@ data["products"] += [
 data["checkout_addon_products"] = ["unchecked-extra"]
 rose["addon_products"] = ["unchecked-extra"]
 print(json.dumps({
+    "demo": storefront_pages.render(data, "/checkout/", design="garden", builtin_only=True,
+        demo_bar='<div class="shop-demo" data-demo-generation="fixture"></div>')[0],
     "garden": storefront_pages.render(data, "/checkout/", design="garden", builtin_only=True)[0],
     "virginia-heritage": storefront_pages.render(data, "/checkout/", design="virginia-heritage")[0],
     "css": storefront_pages.render(data, "/assets/site.css", design="garden", builtin_only=True)[0],
@@ -86,10 +88,14 @@ async function fixture(t, {design = "garden", cart = legacyCart, pending = false
   viewport = {width: 1440, height: 900}} = {}) {
   const context = await browser.newContext({viewport});
   t.after(() => context.close());
-  const estimates = [], unexpected = [], errors = [];
+  const estimates = [], unexpected = [], errors = [], submitted = [];
   let holdNext;
-  await context.addInitScript(({cart, pending}) => {
+  await context.addInitScript(({cart, pending, design}) => {
     sessionStorage.setItem("flower-shop-cart", JSON.stringify(cart));
+    if (design === "demo") {
+      sessionStorage.setItem("demo-generation", "fixture");
+      return;
+    }
     const state = window.checkoutTest = {pending, payments: [], recoveries: 0, holdPayment: false};
     window.POSStorefrontPayment = Object.freeze({
       context: async () => ({enabled: true, sandbox: true, site: "fixture-uat", locations: [{id: 42, name: "Test shop"}]}),
@@ -101,7 +107,7 @@ async function fixture(t, {design = "garden", cart = legacyCart, pending = false
         return {cancelled: true};
       },
     });
-  }, {cart, pending});
+  }, {cart, pending, design});
   await context.route("**/*", async route => {
     const request = route.request(), url = new URL(request.url());
     if (url.origin !== origin) {
@@ -109,6 +115,28 @@ async function fixture(t, {design = "garden", cart = legacyCart, pending = false
       return route.abort();
     }
     const send = (contentType, body, status = 200) => route.fulfill({status, contentType, body});
+    if (design === "demo") {
+      if (url.pathname === "/static/live-demo-checkout.js" || url.pathname === "/static/live-demo.css") {
+        return send(url.pathname.endsWith(".css") ? "text/css" : "text/javascript",
+          readFileSync(path.join(root, "app", url.pathname), "utf8"));
+      }
+      if (url.pathname === "/checkout/payment/context") return send("application/json", JSON.stringify({
+        enabled: true, demo: true, generation: "fixture", locations: [{id: 1}], today: "2026-11-30",
+        messages: ["Happy birthday!"], sample: {name: "Jules Parker", email: "sender@example.invalid",
+          phone: "803-555-0102", billing_street: "1 Example Street", billing_city: "Bellflower",
+          billing_state: "SC", billing_postal: "00000", instructions: "Fictional order."},
+      }));
+      if (url.pathname === "/checkout/" && request.method() === "POST") {
+        const order = request.postDataJSON();
+        submitted.push(order);
+        return send("application/json", JSON.stringify({status: "awaiting_acceptance", demo: true, reference: "DEMO",
+          receipt: {...quoteFor(order), shop: "Bellflower", ordered: "2026-11-30T12:00:00", items: []}}));
+      }
+      if (["/assets/storefront-payment.js", "/assets/cardpointe-tokenizer.js"].includes(url.pathname)) {
+        unexpected.push(request.url());
+        return route.abort();
+      }
+    }
     if (url.pathname === "/checkout/") return send("text/html", rendered[design]);
     if (url.pathname === "/assets/site.css") return send("text/css", rendered.css);
     if (url.pathname === "/assets/theme.css") return send("text/css", rendered.theme_css);
@@ -142,7 +170,7 @@ async function fixture(t, {design = "garden", cart = legacyCart, pending = false
   } else {
     await page.waitForFunction(() => !document.querySelector('[data-storefront-checkout] button[type="submit"]')?.disabled);
   }
-  return {page, estimates, pauseNextEstimate: () => new Promise(resolve => { holdNext = resolve; }),
+  return {page, estimates, submitted, pauseNextEstimate: () => new Promise(resolve => { holdNext = resolve; }),
     assertClean() { assert.deepEqual(errors, []); assert.deepEqual(unexpected, []); }};
 }
 
@@ -320,4 +348,22 @@ test("an unresolved payment locks checkout add-ons until the original reference 
   assert.equal(await page.evaluate(() => window.checkoutTest.recoveries), 1);
   assert.deepEqual(await page.evaluate(() => window.checkoutTest.payments), []);
   f.assertClean();
+});
+
+
+test("a demo checkout submits a fictional cart without loading a payment gateway", options, async t => {
+  const {page, submitted, assertClean} = await fixture(t, {design: "demo"});
+  assert.equal(await page.locator('[name="email"]').inputValue(), "sender@example.invalid");
+  assert.equal(await page.locator('[name="email"]').isEditable(), false);
+  await page.locator('select[name="message"]').selectOption("Happy birthday!");
+  await page.getByRole("button", {name: "Place demo order"}).click();
+  await page.getByRole("link", {name: "Review in the demo POS"}).waitFor();
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].message, "Happy birthday!");
+  assert.equal(submitted[0].generation, "fixture");
+  assert.equal(submitted[0].amount_cents, quoteFor(submitted[0]).amount_cents);
+  assert.equal(submitted[0].email, undefined);
+  assert.equal(await page.locator("[data-email-receipt]").isVisible(), false);
+  assert.equal(await cartOf(page), null);
+  assertClean();
 });

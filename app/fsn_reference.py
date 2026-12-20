@@ -270,7 +270,9 @@ def retain_inbox_photos(db, environment, key, eid, details):
 def inbox_photo(pos, environment, key, index):
     if environment not in {'development', 'production'} or not re.fullmatch(r'[0-9]{1,24}', key):
         raise ValueError('Arrangement reference not found.')
-    check_connection(pos, environment)
+    simulated = getattr(pos, "LIVE_DEMO", False) and environment == "development"
+    if not simulated:
+        check_connection(pos, environment)
 
     def current(db):
         row = db.execute('''SELECT * FROM fsn_orders WHERE environment=? AND order_id=?
@@ -283,7 +285,8 @@ def inbox_photo(pos, environment, key, index):
         items = details.get('items', [])
         if not 0 <= index < len(items):
             raise ValueError('Arrangement reference not found.')
-        source = image_url((items[index].get('product') or {}).get('image_url', ''))
+        raw = (items[index].get('product') or {}).get('image_url', '')
+        source = raw if simulated and re.fullmatch(r"/assets/[a-f0-9]{32}\.webp", raw) else image_url(raw)
         if not source:
             raise ValueError('No supported arrangement photo supplied.')
         return row, details, source
@@ -296,6 +299,8 @@ def inbox_photo(pos, environment, key, index):
             (environment, key, index + 1, source)).fetchone()
     if saved:
         return saved['mime'], saved['data']
+    if simulated:
+        raise ValueError('Demo photo unavailable.')
     mime, data = download_image(source)
     with closing(pos.get_rw()) as db, db:
         db.execute('BEGIN IMMEDIATE')

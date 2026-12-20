@@ -141,7 +141,8 @@ function openWebOrderReview(order,data,card){
   heading.tabIndex=-1;heading.setAttribute("autofocus","");
   webOrderText(dialog,"p",(order.sandbox?"SANDBOX · ":"")+order.key.slice(0,12).toUpperCase()+" · "+order.location+" · "+
     ({pending:"Awaiting acceptance",accepted:"Accepted",rejected:"Rejected",refund_review:"Return needs verification",payment_review:"Payment needs verification"}[order.status]||order.status),"sub");
-  if(order.status==="pending")webOrderText(dialog,"p","Review the purchased products and original charges before accepting.");
+  if(details.demo)webOrderText(dialog,"p","Fictional demo order. No payment was collected.","notice");
+  else if(order.status==="pending")webOrderText(dialog,"p","Review the purchased products and original charges before accepting.");
   if(details.storefront_wire_out)webOrderText(dialog,"p","Storefront Wire-Out: accept this paid order, then review the filling florist and send through the wire service. Do not place it on a local delivery route.","notice");
   const parties=document.createElement("div");parties.className="web-review-parties";
   const group=(title,lines)=>{
@@ -249,7 +250,8 @@ async function renderWebOrders(){
     line("p",[d.sender_name||d.name,d.sender_phone||d.phone,d.sender_email||d.email].filter(Boolean).join(" · "));
     line("p",[d.recipient_name||d.recipient,d.recipient_phone,d.shipping_address||d.address].filter(Boolean).join(" · "));
     for(const i of d.items||[])line("div",[(i.qty??i.quantity??"?")+" × "+(i.name||"Product name not saved"),i.variant,i.is_addon===true?"Add-on":""].filter(Boolean).join(" · "));
-    line("strong",paid?"Card · "+webOrderMoney(r.cents):"Unpaid request · Merchandise "+webOrderMoney(d.totals?.subtotal_cents??d.subtotal_cents));
+    if(d.demo)line("strong","Demo order · Unpaid · "+webOrderMoney(d.totals?.amount_cents));
+    else line("strong",paid?"Card · "+webOrderMoney(r.cents):"Unpaid request · Merchandise "+webOrderMoney(d.totals?.subtotal_cents??d.subtotal_cents));
     if(decision)line("p",[decision.reviewer,decision.decided_at,decision.reason,r.approver?"Return approved by "+r.approver:"",r.reversal].filter(Boolean).join(" · "));
     const actions=document.createElement("div");actions.className="bar";card.append(actions);list.append(card);
     const button=(label,fn)=>{const el=document.createElement("button");el.textContent=label;el.onclick=fn;actions.append(el);};

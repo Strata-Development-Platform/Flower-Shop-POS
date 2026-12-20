@@ -710,7 +710,9 @@ def install(pos,storefront):
     app=pos.app
     web_orders.install(pos,sys.modules[__name__])
     def public(request):
-        return not pos.DEMO_MODE and storefront.public_request(request) and request.url.scheme=="https"
+        demo_read = getattr(pos, "LIVE_DEMO", False) and request.url.path in {
+            "/checkout/payment/context", "/checkout/estimate"}
+        return (not pos.DEMO_MODE or demo_read) and storefront.public_request(request) and request.url.scheme=="https"
     def mutation(request):
         return public(request) and request.headers.get("origin")==str(request.base_url).rstrip("/")
 
@@ -724,6 +726,12 @@ def install(pos,storefront):
             with closing(pos.get_db()) as db:
                 if db.execute("SELECT 1 FROM storefront WHERE id=1 AND published IS NOT NULL").fetchone():
                     stores=storefront_orders.locations(db)
+                if getattr(pos, "LIVE_DEMO", False):
+                    if __package__:
+                        from . import demo_checkout
+                    else:
+                        import demo_checkout
+                    return response(demo_checkout.context(db, stores))
             if stores and enabled(pos):
                 site=payment_site(pos)
         except (ValueError,OSError,sqlite3.Error,KeyError):

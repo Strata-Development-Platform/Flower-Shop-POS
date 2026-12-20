@@ -1,0 +1,296 @@
+"""Exercise a disposable demo through the same publication, cart and staff APIs as a hosted shop."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Event
+import unittest
+from unittest.mock import Mock, patch
+
+from app import demo, staff, storefront, storefront_pages
+from src import live_demo
+
+
+class LiveDemoTest(unittest.TestCase):
+    def test_complete_published_catalog(self):
+        with TemporaryDirectory() as temp:
+            path = live_demo.create_shop(temp)
+            with self.assertRaises(FileExistsError):
+                live_demo.create_shop(temp)
+            with closing(sqlite3.connect(path)) as db:
+                db.row_factory = sqlite3.Row
+                self.assertTrue(demo.live_sample(db))
+                self.assertTrue(storefront.live_enabled(db))
+                self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+                data = json.loads(db.execute("SELECT published FROM storefront").fetchone()[0])
+                photos = {r[0] for r in db.execute("SELECT name FROM storefront_photos")}
+                catalog = {r["sku"]: r for r in db.execute("SELECT * FROM catalog")}
+                self.assertEqual(len(catalog), 184)
+                self.assertEqual({p["sku"] for p in data["products"]}, set(catalog))
+                self.assertEqual(len({p["title"] for p in data["products"]}), len(catalog))
+                self.assertEqual(len(data["collections"]), 15)
+                self.assertTrue({"Arrangements", "Designer's Choice", "Sympathy and Funeral", "Love",
+                                 "Just Because", "Thinking of You", "Get Well", "Birthday"}.issubset(
+                                     {group["name"] for group in data["collections"]}))
+                extras = {"box-of-chocolates", "celebration-balloons", "stuffed-teddy-bear", "satin-bow"}
+                self.assertEqual(set(data["checkout_addon_products"]), extras)
+                for group in data["collections"]:
+                    with self.subTest(collection=group["name"]):
+                        listing = storefront_pages.listing_page(data, "collections", group, "available=1")
+                        products = listing["products"]
+                        self.assertEqual(len({p["photo"] for p in products}), len(products))
+                        self.assertEqual(len([p for p in products if not p["checkout_addon"]]), 12)
+                        self.assertGreaterEqual(sum("Designer's Choice" in p["title"] for p in products), 2)
+                        for item in products:
+                            self.assertEqual(catalog[item["sku"]]["category"], group["name"])
+                            self.assertIn(item["photo"], photos)
+                            self.assertTrue(item["photo_alt"])
+                            self.assertGreater(len(item["description"]), 100)
+                            choices = storefront_pages.price_choices(item)
+                            self.assertEqual([c[1] for c in choices], ["Standard", "Deluxe", "Premium"])
+                            self.assertEqual(choices[0][2], item["price_cents"])
+                            self.assertTrue(0 < choices[0][2] < choices[1][2] < choices[2][2])
+                            self.assertEqual(set(item["addon_products"]), set() if item["checkout_addon"] else extras)
+                            self.assertTrue(storefront_pages.online_orderable(item))
+
+    def test_reset_uses_fresh_files_and_never_inherits_a_customer_database(self):
+        self.assertEqual(live_demo.HOUR, 3600)
+        stop = Event()
+        directories, generations, workers, sessions = [], [], [], []
+
+        def launch(command, *, cwd, env):
+            self.assertEqual(env["POS_DEMO"], "live")
+            self.assertNotIn("POS_CARDPOINTE_CONFIG", env)
+            directory = Path(env["POS_DB"]).parent
+            self.assertEqual(Path(env["POS_SECRET"]).parent, directory)
+            if directories:
+                self.assertFalse(directories[-1].exists())
+                self.assertNotEqual(directory, directories[-1])
+                stop.set()
+            directories.append(directory)
+            with closing(sqlite3.connect(env["POS_DB"])) as db, db:
+                db.row_factory = sqlite3.Row
+                generations.append(db.execute("SELECT v FROM meta WHERE k='live_demo_id'").fetchone()[0])
+                self.assertGreater(db.execute("SELECT COUNT(*) FROM orders").fetchone()[0], 800)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM customers").fetchone()[0], 180)
+                self.assertGreaterEqual(db.execute("SELECT count(DISTINCT delivery_date) FROM orders").fetchone()[0], 75)
+                self.assertTrue(db.execute("SELECT published FROM storefront").fetchone()[0])
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM catalog").fetchone()[0], 184)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM storefront_requests").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT count(*) FROM staff_sessions").fetchone()[0], 0)
+                if sessions:
+                    self.assertIsNone(staff.session(db, sessions[0]))
+                sessions.append(staff.new_session(db, demo.manager_id(db), 3600))
+                db.execute("UPDATE catalog SET price=0")
+                db.execute("UPDATE storefront SET published=NULL")
+                self.assertTrue(db.execute("SELECT count(*) FROM catalog WHERE price=0").fetchone()[0])
+            workers.append(Mock(**{"poll.return_value": None}))
+            return workers[-1]
+
+        with TemporaryDirectory() as temp:
+            original = Path(temp) / "pos.sqlite"
+            original.write_text("customer")
+            with patch.dict(os.environ, POS_DB=str(original), POS_CARDPOINTE_CONFIG="private"), \
+                    patch.object(live_demo.subprocess, "Popen", side_effect=launch):
+                live_demo.supervise([], stop, interval=0)
+            self.assertEqual(original.read_text(), "customer")
+        self.assertEqual(len(set(generations)), 2)
+        self.assertTrue(all(not d.exists() for d in directories))
+        for child in workers:
+            child.terminate.assert_called_once()
+            child.wait.assert_called_once()
+
+    def test_wrong_mode_refuses_a_regular_published_shop_without_writing(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = live_demo.initialize(root / "ordinary-shop.sqlite", sample=True)
+            with closing(sqlite3.connect(path)) as db, db:
+                db.row_factory = sqlite3.Row
+                db.execute("DELETE FROM meta WHERE k='sample'")
+                db.execute("INSERT OR REPLACE INTO settings(key,value,label,kind) VALUES('access_mode','https','Access mode','text')")
+                db.executemany("INSERT OR REPLACE INTO meta(k,v) VALUES (?,?)", [
+                    ("operator_storefront_hosting", "1"), ("operator_storefront_design", "garden")])
+                draft = storefront.normalize(db, dict(shop=dict(name="Ordinary Shop", phone="803-555-0100",
+                    website_url="https://ordinary.example"), products=[dict(sku="DEMO-ROSE", availability="available")]))
+                published = storefront.snapshot(db, draft, publish=True)
+                db.execute("INSERT INTO storefront VALUES(1,1,?,?,datetime('now'))",
+                           (storefront.serialized(draft), storefront.serialized(published)))
+                storefront.set_activation(db, True)
+            original = path.read_bytes()
+            env = {**os.environ, **live_demo.worker_environment(root), "POS_DB": str(path)}
+            mismatch = r"""
+from fastapi.testclient import TestClient
+from app import main
+with TestClient(main.app, base_url="https://ordinary.example", follow_redirects=False) as client:
+    for route in ["/", "/login", "/pos", "/checkout/payment/context", "/api/fsn/inbox"]:
+        assert client.get(route).status_code == 503, route
+    for route in ["/demo/start", "/checkout/", "/api/fsn/inbox/1/decision"]:
+        assert client.post(route, json={}).status_code == 503, route
+"""
+            subprocess.run([sys.executable, "-c", mismatch], check=True, env=env, timeout=30)
+            self.assertEqual(original, path.read_bytes())
+            regular = r"""
+from fastapi.testclient import TestClient
+from app import demo_orders, main
+assert not main.DEMO_MODE and not main.LIVE_DEMO
+assert demo_orders.start(main) == []
+client = TestClient(main.app, base_url="https://ordinary.example", follow_redirects=False)
+client.cookies.set("demo_theme", "atelier")
+home = client.get("/?theme=atelier")
+assert home.status_code == 200 and 'data-storefront-design="garden"' in home.text
+assert "shop-demo" not in home.text and "demo_theme" not in home.headers.get("set-cookie", "")
+checkout = client.get("/checkout/").text
+assert "storefront-payment.js" in checkout and "live-demo" not in checkout
+assert "demo" not in client.get("/checkout/payment/context").json()
+assert client.post("/demo/start").status_code == 404
+assert client.post("/checkout/", json={"demo":True}).status_code == 410
+assert main.fsn_orders.connection(main)[1] is False
+"""
+            subprocess.run([sys.executable, "-c", regular], check=True, env={**env, "POS_DEMO": "0"}, timeout=30)
+            with closing(sqlite3.connect(path)) as db:
+                self.assertFalse(demo.marked(db))
+                self.assertFalse(db.execute("SELECT 1 FROM fsn_orders").fetchone())
+                self.assertFalse(db.execute("SELECT 1 FROM storefront_requests").fetchone())
+                self.assertEqual(db.execute("SELECT count(*) FROM catalog").fetchone()[0], 6)
+                self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], 9)
+
+    def test_shopper_to_web_orders_and_pos_ticket(self):
+        with TemporaryDirectory() as temp:
+            live_demo.create_shop(temp)
+            env = {**os.environ, **live_demo.worker_environment(Path(temp))}
+            subprocess.run([sys.executable, "-c", SHOPPER], check=True, env=env, timeout=60)
+
+
+SHOPPER = r"""
+from contextlib import closing
+import sqlite3
+from uuid import uuid4
+from fastapi.testclient import TestClient
+from app import main
+
+origin = "https://demo.example.test"
+with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_redirects=False) as client:
+    themes = main.storefront.demo_themes()
+    home = client.get("/")
+    assert home.status_code == 200 and 'href="/pos"' in home.text
+    assert 'aria-label="Previous theme"' in home.text and 'aria-label="Next theme"' in home.text
+    assert "noindex" in home.headers["x-robots-tag"]
+    assert "Disallow: /" in client.get("/robots.txt").text
+    for key, label in themes:
+        page = client.get("/?theme=" + key)
+        assert f'data-storefront-design="{key}"' in page.text and "no-store" in page.headers["cache-control"]
+    first, last = themes[0][0], themes[-1][0]
+    assert f'?theme={first}" aria-label="Next theme"' in page.text
+    assert f'?theme={last}" aria-label="Previous theme"' in client.get("/?theme=" + first).text
+    item = client.get("/products/roses/")
+    assert f'data-storefront-design="{first}"' in item.text and item.text.count("data-storefront-addon") == 4
+    assert all(f'data-variant="{v}"' in item.text for v in ("Standard", "Deluxe", "Premium"))
+    client.cookies.clear()
+    assert 'data-storefront-design="sunlit-florist"' in client.get("/").text
+    checkout = client.get("/checkout/").text
+    assert "live-demo-checkout.js" in checkout and "tokenizer" not in checkout and "storefront-payment.js" not in checkout
+    assert client.get("/static/live-demo-checkout.js").status_code == 200
+    assert client.get("/pos").headers["location"].startswith("/login")
+    context = client.get("/checkout/payment/context").json()
+    assert context["demo"] and context["enabled"]
+    with closing(sqlite3.connect(main.DB)) as db:
+        baseline = db.execute("SELECT count(*) FROM orders").fetchone()[0]
+    key = uuid4().hex
+    order = dict(request_key=key, generation=context["generation"], date=context["today"], time="14:30",
+                 fulfillment="delivery", address="3 Example Way, Example City, SC 00000", location_id="1",
+                 email="discard@example.invalid", name="Discard This", instructions="Discard this too",
+                 message="Happy birthday!", occasion="Birthday",
+                 items=[dict(product="roses", size=2, variant="Premium", unit_cents=8900, quantity=1),
+                        dict(product="box-of-chocolates", size=-1, variant="", unit_cents=1600, quantity=1),
+                        dict(product="celebration-balloons", size=1, variant="Deluxe", unit_cents=1800, quantity=1),
+                        dict(product="stuffed-teddy-bear", size=0, variant="Standard", unit_cents=1800, quantity=1)])
+    estimate = client.post("/checkout/estimate", json=order).json()
+    assert estimate["subtotal_cents"] == 14100 and estimate["delivery_cents"] == 800, estimate
+    order["amount_cents"] = estimate["amount_cents"]
+    assert client.post("/checkout/", json=order, headers={"origin":"https://other.example"}).status_code == 403
+    assert client.post("/checkout/", json=dict(order, generation="stale")).status_code == 409
+    assert client.post("/checkout/", json=dict(order, amount_cents=1)).status_code == 400
+    response = client.post("/checkout/", json=order)
+    assert response.status_code == 200, response.text
+    ack = response.json()
+    assert ack["receipt"]["amount_cents"] == estimate["amount_cents"] and ack["receipt"]["name"] == "Sample Customer"
+    assert client.post("/checkout/", json=order).json()["reference"] == ack["reference"]
+    login = client.post("/demo/start", params={"next":"/pos?notification=web-orders"})
+    assert login.headers["location"] == "/pos?notification=web-orders"
+    assert "View storefront" in client.get("/pos").text
+    assert not client.get("/api/staff/session").json()["admin"]
+    categories = client.get("/api/categories").json()
+    assert categories["total"] == 15 and min(c["products"] for c in categories["rows"]) >= 12
+    rows = client.get("/api/web-orders").json()["rows"]
+    assert len(rows) == 2 and all(r["status"] == "pending" for r in rows)
+    details = next(r["details"] for r in rows if r["key"] == key)
+    assert details["demo"] and details["totals"] == estimate and "discard" not in str(details).lower(), details
+    assert sum(i["is_addon"] for i in details["items"]) == 3
+    assert client.get(details["items"][0]["photo_url"]).headers["content-type"] == "image/webp"
+    review = "/api/web-orders/request/" + key
+    accepted = client.post(review, json={"action":"accept"})
+    assert accepted.status_code == 200 and accepted.json()["order_id"] == baseline + 1, accepted.text
+    eid = accepted.json()["order_id"]
+    client.post(review, json={"action":"accept"})
+    pickup = dict(order, request_key=uuid4().hex, fulfillment="pickup")
+    pickup["amount_cents"] = client.post("/checkout/estimate", json=pickup).json()["amount_cents"]
+    assert client.post("/checkout/", json=pickup).status_code == 200
+    declined = client.post("/api/web-orders/request/" + pickup["request_key"], json={"action":"reject","reason":"Practice"})
+    assert declined.status_code == 200 and declined.json()["ok"]
+    for url in ("/checkout/payment/quote", "/checkout/payment/submit", "/api/settings/smtp-test",
+                "/api/web-orders/card/" + key, "/website-visitor/code", f"/api/order/{eid}/refund", "/api/terminal-print/jobs"):
+        assert client.post(url, json={}).status_code == 403, url
+    with closing(sqlite3.connect(main.DB)) as db:
+        assert db.execute("SELECT count(*) FROM orders").fetchone()[0] == baseline + 1
+        assert db.execute("SELECT count(*) FROM order_items WHERE entity_id=?", (eid,)).fetchone()[0] == 4
+        assert db.execute("SELECT round(grand_total*100) FROM orders WHERE entity_id=?", (eid,)).fetchone()[0] == estimate["amount_cents"]
+        assert not db.execute("SELECT 1 FROM payments WHERE entity_id=?", (eid,)).fetchone()
+        assert not db.execute("SELECT 1 FROM gateway_payment_attempts").fetchone()
+        assert not db.execute("SELECT 1 FROM inventory_reservations WHERE request_key=? AND state='reserved'", ("web:" + key,)).fetchone()
+    # Exercise every remaining scheduled arrival without waiting an hour.
+    from app import demo_orders, fsn_reference
+    def no_network(*args):
+        raise AssertionError("Demo inbox must never use FSN credentials or remote photos")
+    main.fsn_orders.fsn.token_for_environment = fsn_reference.download_image = no_network
+    jobs = demo_orders.prepare(main)
+    for delay, args in jobs:
+        if delay:
+            demo_orders.arrive(main, *args)
+    wires = client.get("/api/fsn/inbox").json()
+    web = client.get("/api/web-orders").json()["rows"]
+    assert wires["enabled"] and wires["demo"] and 2 <= len(wires["alerts"]) <= 5, wires
+    assert 2 <= len([r for r in web if r["status"] == "pending"]) <= 5
+    assert len(wires["rows"]) + len([r for r in web if r["status"] == "pending"]) == len(jobs)
+    for row in web:
+        if row["status"] == "pending":
+            assert all(line["photo_url"] and line["recipe"] for line in row["details"]["items"])
+    for row in wires["rows"]:
+        assert not row["accept_blocked"] and all(i["product"]["recipe"] for i in row["details"]["items"])
+    assert client.post("/api/fsn/acknowledge", json=dict(environment="development", alerts=wires["alerts"])).status_code == 200
+    for row, action in zip(wires["rows"], ["accept", "reject"]):
+        number = row["order_id"]
+        image = client.get(f"/api/fsn/orders/{number}/reference-image/0?environment=development")
+        assert image.status_code == 200 and image.headers["content-type"] == "image/webp"
+        payload = dict(action=action, reason="Practice", revision=row["revision"], environment="development")
+        url = f"/api/fsn/inbox/{number}/decision"
+        assert client.post(url, json=dict(payload, environment="production")).status_code == 409
+        result = client.post(url, json=payload)
+        assert result.status_code == 200, result.text
+        assert client.post(url, json=payload).status_code == 409
+        reviewed = client.get("/api/fsn/inbox?review_order=" + number).json()["review_order"]
+        assert reviewed["state"] == ("accepted" if action == "accept" else "rejected")
+        if action == "accept":
+            eid = reviewed["entity_id"]
+            assert client.get(f"/api/order/{eid}/fsn-reference/image/1").content == image.content
+            assert client.get(f"/api/order/{eid}").json()["items"][0]["recipe"] == row["details"]["items"][0]["product"]["recipe"]
+    scheduled = next(r for r in web if r["status"] == "pending")
+    result = client.post("/api/web-orders/request/" + scheduled["key"], json={"action":"accept"})
+    assert result.status_code == 200 and result.json()["status"] == "accepted", result.text
+    with closing(sqlite3.connect(main.DB)) as db:
+        assert db.execute("SELECT count(*) FROM orders").fetchone()[0] == baseline + 3
+        assert not db.execute("SELECT 1 FROM gateway_payment_attempts").fetchone()
+"""

@@ -134,7 +134,8 @@ APP = Path(__file__).resolve().parent
 BUILD_REVISION = build_revision.packaged(APP) or build_revision.normalize(os.environ.get("POS_BUILD_REVISION"))
 CREDITS_FOOTER = (APP / "templates" / "credits-footer.html").read_text(encoding="utf-8")
 DB = os.environ.get("POS_DB", str(APP.parent / "pos.sqlite"))
-DEMO_MODE = os.environ.get("POS_DEMO") == "1"
+LIVE_DEMO = os.environ.get("POS_DEMO") == "live"
+DEMO_MODE = LIVE_DEMO or os.environ.get("POS_DEMO") == "1"
 PRINTS = Path(os.environ.get("POS_PRINTS", str(Path(DB).resolve().parent / "print-archive")))
 HASH_FILE = Path(os.environ.get("POS_HASH", str(APP / "auth.key")))
 SECRET_FILE = Path(os.environ.get("POS_SECRET", str(APP / "secret.key")))
@@ -450,6 +451,23 @@ async def app_lifespan(_app):
         with _migration_lock:
             initialize_locations(DB)
     await run_in_threadpool(prepare_background_workers)
+    if LIVE_DEMO:
+        # Run only the local simulator. Real integration workers stay offline.
+        if __package__:
+            from . import demo_orders
+        else:
+            import demo_orders
+        pos = sys.modules[__name__]
+        jobs = await run_in_threadpool(demo_orders.start, pos)
+        arrivals = asyncio.create_task(demo_orders.run(pos, jobs))
+        try:
+            yield
+        finally:
+            arrivals.cancel()
+            await asyncio.gather(arrivals, return_exceptions=True)
+            await run_in_threadpool(CUSTOMER_DIRECTORY.close)
+            await run_in_threadpool(CUSTOMER_CONTACTS.close)
+        return
     async def printer_cleanup():
         while True:
             await run_in_threadpool(sweep_terminal_print_jobs)
@@ -502,7 +520,9 @@ def database_access(*, check_demo):
         con.execute("BEGIN")
         marked = demo.marked(con) if check_demo else False
         row = con.execute("SELECT value FROM settings WHERE key=?", (network_access.KEY,)).fetchone()
-        return marked, row["value"] if row else None, not DEMO_MODE and storefront.live_enabled(con)
+        if DEMO_MODE and marked and demo.live_sample(con) != LIVE_DEMO:
+            return False, None, False
+        return marked, row["value"] if row else None, (LIVE_DEMO or not DEMO_MODE) and storefront.live_enabled(con)
 
 
 def request_on_lan(request):
@@ -526,9 +546,12 @@ _migration_lock = Lock()
 def initialize_locations(path):
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
+        if demo.marked(con) != DEMO_MODE or (DEMO_MODE and demo.live_sample(con) != LIVE_DEMO):
+            return
         db_schema.initialize(con)
         if DEMO_MODE:
-            demo.prepare(con)
+            if not LIVE_DEMO:
+                demo.prepare(con)
             return
         owner_id = staff.seed_owner(con, INITIAL_PASSWORD_FILE, ARGON_HASH)
         if owner_id is not None:
@@ -590,7 +613,10 @@ async def enforce_access_mode(request: Request, call_next):
         return PlainTextResponse("Initialize the POS database before starting the service.", 503)
     if marked != DEMO_MODE:
         return PlainTextResponse("This database does not match the configured POS mode.", 503)
-    if DEMO_MODE:
+    if LIVE_DEMO:
+        if not demo.live_allowed(request.method, request.url.path):
+            return JSONResponse({"error": "This action is unavailable in the public demo."}, 403)
+    elif DEMO_MODE:
         if not demo.allowed(request.method, request.url.path):
             return JSONResponse({"error": "This public demo allows viewing sample records only."}, 403)
         if request.url.path.startswith("/print/") and request.query_params.get("format") == "original":
@@ -714,6 +740,13 @@ async def login_form(request: Request):
     destination = staff_destination(request, request.query_params.get("next", ""))
     if user and not (user.admin and preview in login_themes.THEMES):
         return RedirectResponse(PASSWORD_CHANGE_PATH if user.must_change_password else destination, 303)
+    if LIVE_DEMO:
+        return account_page(LOGIN_PAGE[:LOGIN_PAGE.index('<form method="post"')] +
+                            f'<form method="post" action="/demo/start?next={quote(destination, safe="")}">'
+                            '<h1>Flower Shop POS Demo</h1><p>Explore Bellflower as the shop manager. '
+                            'Use fictional details only. The shop resets every hour.</p>'
+                            '<button>Open demo POS</button><a class="auth-intro" href="/">Visit the storefront</a>'
+                            '</form></main></body></html>')
     if DEMO_MODE:
         return account_page(LOGIN_PAGE[:LOGIN_PAGE.index('<form method="post"')] +
                             '<form method="post" action="/demo/start"><h1>Flower Shop POS Demo</h1>'
@@ -770,8 +803,11 @@ async def start_demo(request: Request):
         return PlainTextResponse("Too many attempts. Try again later.", 429)
     with closing(get_rw()) as con, con:
         con.execute("BEGIN IMMEDIATE")
-        token = staff.new_session(con, demo.visitor_id(con), demo.SESSION_TTL)
-    return set_session_cookie(RedirectResponse("/", 303), request, token, demo.SESSION_TTL)
+        identity = demo.manager_id(con) if LIVE_DEMO else demo.visitor_id(con)
+        ttl = 3600 if LIVE_DEMO else demo.SESSION_TTL
+        token = staff.new_session(con, identity, ttl)
+    destination = staff_destination(request, request.query_params.get("next", "")) if LIVE_DEMO else "/"
+    return set_session_cookie(RedirectResponse(destination, 303), request, token, ttl)
 
 
 @app.post("/login")
@@ -2013,7 +2049,10 @@ async def index(request: Request):
     if redir:
         return redir
     page = with_credits((APP / "static" / "index.html").read_text(encoding="utf-8"))
-    if DEMO_MODE:
+    if LIVE_DEMO:
+        page = page.replace('data-page="today">', 'data-page="today"><p class="bar" id="live-demo-notice" role="status">'
+                            'Demo · Fictional data · Resets hourly · <a href="/">View storefront</a></p>', 1)
+    elif DEMO_MODE:
         page = page.replace('data-page="today">', 'data-page="today"><p class="bar" role="status">Public demo · Fictional data · Read-only</p>', 1)
     background = None
     if request.method == "GET" and staff.authorized(staff.CURRENT.get(), "company_receivables"):
@@ -5792,7 +5831,7 @@ def delivery_schedule(p):
     try:
         con.create_function("pos_date", 1, financials.date_text, deterministic=True)
         con.create_function("pos_cents", 1, financials.cents, deterministic=True)
-        selectable = counter_view and user.allows("orders") and not DEMO_MODE
+        selectable = counter_view and user.allows("orders") and (LIVE_DEMO or not DEMO_MODE)
         selection_columns = f""", status AS stored_status, orders.detail_status AS stored_detail_status,
             coalesce((SELECT max(v.id) FROM order_versions v WHERE v.entity_id=orders.entity_id),0) AS status_version_id,
             ({TODAY_ORDER_SQL}) AS editable_order,

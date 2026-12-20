@@ -1017,7 +1017,16 @@ def filter_unavailable(data):
     return paths | {r["old"] for r in data["redirects"] if r["new"] in paths}
 
 
-def file_response(pos, route, *, draft=False, query="", host="", width=""):
+@lru_cache(maxsize=1)
+def demo_themes():
+    if __package__:
+        from . import storefront_operator
+    else:
+        import storefront_operator
+    return storefront_operator.available_themes()
+
+
+def file_response(pos, route, *, draft=False, query="", host="", width="", demo_theme=None):
     with closing(pos.get_db()) as db, db:
         db.execute("BEGIN")
         if draft:
@@ -1070,7 +1079,10 @@ def file_response(pos, route, *, draft=False, query="", host="", width=""):
                 # Live holds, stock updates and changed domains can invalidate a publish date.
                 data["_modified"] = {path: history[path][1] for path, digest in page_fingerprints(data)
                                      if path in history and history[path][0] == digest}
-            rendered = storefront_pages.render(data, route, preview=draft, design=design_key(db), query=query)
+            design, demo_bar = design_key(db), ""
+            if getattr(pos, "LIVE_DEMO", False) and not draft:
+                design, demo_bar = pos.demo.theme_bar(demo_themes(), demo_theme, design, query, pos.demo.generation(db))
+            rendered = storefront_pages.render(data, route, preview=draft, design=design, query=query, demo_bar=demo_bar)
             if rendered:
                 content, mime = rendered
                 if mime == "text/html":
@@ -1098,12 +1110,21 @@ def file_response(pos, route, *, draft=False, query="", host="", width=""):
             elif route in {"/assets/site.css", "/assets/theme.css", "/assets/cart.js", storefront_pages.FAVICON,
                            storefront_pages.TOUCH_ICON} or route.startswith("/assets/theme/"):
                 cache = "public, max-age=60, must-revalidate"
+        if getattr(pos, "LIVE_DEMO", False) and not draft:
+            # Keep content-addressed product images cacheable across theme changes.
+            if not (route.startswith("/assets/") and PHOTO.fullmatch(route[8:])):
+                cache = "private, no-store"
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+            if route == "/robots.txt":
+                return Response("User-agent: *\nDisallow: /\n", media_type="text/plain")
+            if response.headers.get("content-type", "").startswith("text/html"):
+                response.set_cookie("demo_theme", design, secure=True, httponly=True, samesite="lax")
         response.headers["Cache-Control"] = cache
         response.headers["Content-Security-Policy"] = ("default-src 'none'; img-src 'self'; style-src 'self'; "
                                                        "script-src 'self'; font-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'")
         if route.startswith(("/locations/", "/delivery/")) and b' data-store-map>' in response.body:
             response.headers["Content-Security-Policy"] += "; frame-src https://www.google.com/maps"
-        if not draft and route=="/checkout/":
+        if not draft and route=="/checkout/" and not getattr(pos, "LIVE_DEMO", False):
             if __package__:
                 from . import storefront_payments
             else:
@@ -1228,7 +1249,8 @@ def install_public(pos):
 async def public_page(pos, path, request):
     try:
         response = await run_in_threadpool(file_response, pos, path, host=request.url.hostname,
-                                           query=request.url.query, width=request.query_params.get("width", ""))
+                                           query=request.url.query, width=request.query_params.get("width", ""),
+                                           demo_theme=request.query_params.get("theme", request.cookies.get("demo_theme")))
         request.state.storefront_indexable = (
             response.status_code in (200, 308) and "X-Robots-Tag" not in response.headers
         )
