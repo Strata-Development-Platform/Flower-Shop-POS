@@ -998,7 +998,7 @@ def review_choice(shop):
             '</select></label>') if options else ""
 
 
-def checkout_view(data, path):
+def checkout_view(data, path, *, demo=False):
     number = data["shop"].get("phone") or next((row["phone"] for row in data["locations"] if row.get("phone")), "")
     contact = phone(number) or link(path, "/contact/", "Contact the shop")
     occasion_options = "".join(f'<option value="{esc(name)}">{esc(name)}</option>' for name in order_occasions.OCCASION_CHOICES)
@@ -1022,7 +1022,7 @@ def checkout_view(data, path):
 <p role="status" data-estimate-status></p>
 </div>
 </div>
-<p class="checkout-summary-note">The shop must accept your order. If it declines your order, your payment will be reversed.</p>
+<p class="checkout-summary-note">{"This demo uses fictional contacts. No payment, delivery or email will be sent." if demo else "The shop must accept your order. If it declines your order, your payment will be reversed."}</p>
 <noscript><p>Enable JavaScript or call the shop to place your order.</p></noscript></section>
 <div class="checkout-details">{checkout_addons(data, path)}
 <form data-storefront-checkout>
@@ -1052,7 +1052,7 @@ def checkout_view(data, path):
 <p>Questions about your order? {contact}</p>
 <p role="status" data-checkout-status aria-live="polite"></p>
 </form></div></div>
-{checkout_payment(data["shop"], path)}"""
+{"" if demo else checkout_payment(data["shop"], path)}"""
 
 
 def featured_products(products, order="manual"):
@@ -1068,7 +1068,7 @@ def featured_products(products, order="manual"):
                   int(row['featured_sequence']) if row.get('featured_sequence') else 0))[:12]
 
 
-def content(data, path, section, item, *, preview=False, bloom=False):
+def content(data, path, section, item, *, preview=False, bloom=False, demo=False):
     shop = data["shop"]
     if section == "home":
         featured = featured_products(data["products"], shop.get("featured_order", "manual"))
@@ -1098,11 +1098,11 @@ def content(data, path, section, item, *, preview=False, bloom=False):
                                  + visitor_form(path, "code", preview))
     if section == "checkout":
         return "Your cart", "", ('<header class="section-heading"><h1 id="order-confirmation-heading" tabindex="-1">Your cart</h1></header>'
-            + '<div data-checkout-entry>' + checkout_view(data, path)
+            + '<div data-checkout-entry>' + checkout_view(data, path, demo=demo)
             + '</div><section data-order-confirmation class="order-confirmation" hidden aria-labelledby="order-confirmation-heading">'
             + '<p data-confirmation-message role="status"></p><div data-confirmation-details></div>'
             + '<div class="confirmation-actions"><button type="button" class="button" data-print-receipt disabled>Print receipt</button>'
-            + '<button type="button" class="button" data-email-receipt disabled>Email receipt</button>'
+            + ('' if demo else '<button type="button" class="button" data-email-receipt disabled>Email receipt</button>')
             + link(path, "/catalog/", "Continue shopping") + '</div><p role="status" data-receipt-status></p></section>')
     if section == "collections":
         rows = data["products"]
@@ -1266,7 +1266,7 @@ def cart_url(path):
     return asset_url(path, "cart.js", cart)
 
 
-def render(data, path, *, preview=False, design="garden", builtin_only=False, query=""):
+def render(data, path, *, preview=False, design="garden", builtin_only=False, query="", demo_bar=""):
     theme = None
     if not builtin_only:
         try:
@@ -1309,9 +1309,9 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
         filtered = bool(data["listing"]["filters"])
     page_url = base + listing_path(data, path)
     bloom = theme is not None and design == "virginia-heritage" and shop.get("heritage_layout") == "bloom"
-    title, description, body = content(data, path, section, item, preview=preview, bloom=bloom)
+    title, description, body = content(data, path, section, item, preview=preview, bloom=bloom, demo=bool(demo_bar))
     meta = shop if section == "home" else item if isinstance(item, dict) else {}
-    indexable = not preview and not filtered and path not in PRIVATE_PAGES
+    indexable = not demo_bar and not preview and not filtered and path not in PRIVATE_PAGES
     trail, trail_schema = breadcrumbs(data, section, item, path, title, base if indexable else "")
     title, description = metadata(data, section, item, title, description)
     if number > 1:
@@ -1361,7 +1361,9 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
     scripts = ""
     if not preview:
         scripts = f'<script defer src="{esc(cart_url(path))}"></script>'
-    if not preview and path=="/checkout/":
+    if demo_bar and path == "/checkout/":
+        scripts = '<script defer src="/static/live-demo-checkout.js"></script>' + scripts
+    elif not preview and path=="/checkout/":
         scripts="".join(f'<script defer src="{esc(relative(path, asset))}"></script>' for asset in ("/assets/cardpointe-tokenizer.js","/assets/storefront-payment.js"))+scripts
     layout = None
     if theme:
@@ -1452,6 +1454,9 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
         layout = preview_note + announcement + layout
     tracking = ' data-campaign-tracking="on"' if shop.get("campaign_tracking") and not preview else ""
     theme_style = f'<link rel="stylesheet" href="{esc(asset_url(path, "theme.css", theme.css()))}">' if theme else ""
+    if demo_bar:
+        theme_style += '<link rel="stylesheet" href="/static/live-demo.css">'
+        layout = demo_bar + layout
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)}</title><meta name="description" content="{esc(description)}">

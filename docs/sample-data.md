@@ -20,3 +20,13 @@ Dates are relative to the installation day. The main shop and Sample Design Stud
 Return the sample to its initial state by creating a separate fresh sample installation. Dates refresh and the new installation receives independent credentials.
 
 External service settings intentionally start disconnected. SMTP, Maps, Flower Shop Network, Windows terminal pairing, receipt cutting, and cash drawer behavior require their own credentials, drivers, or shop hardware. Use a private test installation for those checks. Sample contact details belong to reserved example domains and fictional phone numbers.
+
+## Interactive shop
+
+The separate `live-demo` installation publishes Bellflower through the same catalog, theme renderer and checkout pricing used by a hosted shop. All names, contacts, prices and sales are fictional. Product photos are generated for this demonstration. Visitors share the shop for one hour. Enter only fictional information.
+
+- Open `/` and use the previous and next arrows to preview installed themes. Only your browser changes. Your cart follows you between themes.
+- Browse 15 collections, each with 12 designs including designer selections. All 180 designs and four extras have Standard, Deluxe and Premium prices. The shop reuses 42 photographs across occasions. Add chocolates, balloons, a stuffed bear or a satin bow.
+- Pick a card message and choose pickup or delivery. Checkout supplies fictional contact information. **Place demo order** sends the purchase to **Web Orders** for review. The confirmation links to the POS. No card is authorized or customer contacted.
+- Open `/pos` as the sample manager. Review the product pictures, floral recipes, selected sizes and totals in **Web Orders** and **Flower Shop Network**. Each inbox starts with one order. Additional arrivals bring each to two through five per hour, plus any visitor checkouts. Accept to create a ticket, or reject with a reason. FSN decisions stay local and the real FSN worker is off.
+- Search 180 fictional customers and explore roughly a thousand orders across the previous 90 days. History includes repeat buyers, deliveries, pickups, gift add-ons, offline tenders and the nine practice scenarios. Each reset rebuilds the catalog and history with dates relative to the shop's current day.

@@ -11,7 +11,7 @@ Download `flower-shop-pos.zip` from the matching build in [GitHub Releases](http
 ~/flower-shop-practice/run-pos
 ```
 
-From the server itself, open `http://127.0.0.1:8000/setup/network`. Use the temporary admin password noted by the installer. Choose `--mode clean` for an empty business or `--mode demo` for a separate, read-only HTTPS demo.
+From the server itself, open `http://127.0.0.1:8000/setup/network`. Use the temporary admin password noted by the installer. Choose `--mode clean` for an empty business or `--mode demo` for a separate, read-only HTTPS demo. Use [`--mode live-demo`](docs/clean-install.md#interactive-demo) on a dedicated demo host for a published fictional shop at `/`, a working POS at `/pos` and automatic hourly resets.
 
 - [Installation, deployment, backup, and recovery](docs/clean-install.md)
 - [Feature and workflow guide](docs/features.md)

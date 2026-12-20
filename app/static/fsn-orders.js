@@ -142,7 +142,8 @@ function showFsnRows(target, data) {
   const open = new Set([...target.querySelectorAll("details[open]")].map(entry => entry.dataset.fsnOrder));
   const location = activeStaff.locations.find(loc => loc.id === activeStaff.location);
   target.innerHTML = `
-    ${enabled ? (environment === "development" ? '<p class="sub">Development test orders</p>' : "")
+    ${data.demo ? '<p class="sub">Fictional orders · Decisions stay in this demo.</p>' :
+      enabled ? (environment === "development" ? '<p class="sub">Development test orders</p>' : "")
       : '<p>Enable Flower Shop Network in Administration → Wire Services.</p>'}
     ${error ? `<p class="notice" role="alert">${esc(error)}</p>` : ""}
     ${enabled && !rows.length ? "<p>No FSN orders in this inbox.</p>" : ""}

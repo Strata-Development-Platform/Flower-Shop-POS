@@ -294,7 +294,8 @@ def install(pos,payments):
     async def web_order_review(request: Request,source:str,key:str):
         if denied:=await pos.guard(request):
             return denied
-        if pos.DEMO_MODE or source not in ("card","request") or not re.fullmatch("[a-f0-9]{32}",key):
+        demo_request = getattr(pos, "LIVE_DEMO", False) and source == "request"
+        if (pos.DEMO_MODE and not demo_request) or source not in ("card","request") or not re.fullmatch("[a-f0-9]{32}",key):
             return payments.fail("Web order unavailable.",404)
         body=await json_object(request,4096)
         action=body.get("action")
