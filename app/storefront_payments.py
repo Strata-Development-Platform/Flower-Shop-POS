@@ -731,7 +731,7 @@ def install(pos,storefront):
                         from . import demo_checkout
                     else:
                         import demo_checkout
-                    return response(demo_checkout.context(db, stores))
+                    return response(demo_checkout.context(db, stores, request.query_params.get("demo_recipient")))
             if stores and enabled(pos):
                 site=payment_site(pos)
         except (ValueError,OSError,sqlite3.Error,KeyError):

@@ -18,10 +18,10 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import demo_proof, dispatch, delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
+    from . import demo_customers, demo_proof, dispatch, delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
     from .request_payloads import json_object
 else:
-    import demo_proof, dispatch, delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
+    import demo_customers, demo_proof, dispatch, delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
     from request_payloads import json_object
 
 
@@ -368,7 +368,11 @@ def save_delivery(pos, digest, eid, data):
         con.execute("INSERT INTO delivery_log_proof VALUES (?,?,?,?,?,?,?)",
                     (eid, driver_id, stamp, name.strip() or None, note, photo, signature))
         if practice:
-            demo_proof.location(con, eid, driver_id, stamp)
+            place = demo_customers.destinations().get(stop["shipping_addr_raw"])
+            if place:
+                demo_proof.location(con, eid, driver_id, stamp, place)
+                if actual_miles is None:
+                    actual_miles = place.outbound
         elif data.get("without_location") is not True:
             capture_delivery_location(con, "order", eid, driver_id, stamp)
         con.execute("""INSERT INTO delivery_assignments(entity_id,driver_id,outcome,note,updated_at,actual_miles)

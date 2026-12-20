@@ -104,7 +104,7 @@ def login_page(template, destination):
 def driver_page(page, user_id=None):
     code = DRIVER_CODES.get(user_id, DRIVER_CODES[104])
     return (page.replace("<body>", '<body data-live-demo>')
-            .replace("<main>", '<main><p><a href="/login?switch=1">Switch demo role</a> · Sample deliveries</p>')
+            .replace("<main>", '<main><p><a href="/login?switch=1">Switch demo role</a> · Sample deliveries only. Do not visit these addresses.</p>')
             .replace('id="code"', f'id="code" value="{code}"')
             .replace('Your delivery code (4–32 letters or numbers)', f'Demo driver access code · {code}')
             .replace("While this app is open, your location is shared with the shop if you allow location access. You can stop sharing in the app.",

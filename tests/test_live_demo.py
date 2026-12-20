@@ -11,7 +11,7 @@ from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
-from app import demo, staff, storefront, storefront_pages, storefront_themes
+from app import demo, demo_customers, staff, storefront, storefront_pages, storefront_themes
 from src import live_demo
 
 
@@ -47,6 +47,9 @@ class LiveDemoTest(unittest.TestCase):
                             self.assertIn('data-bloom-count', html)
                             self.assertIn('aria-label="Store policies"', html)
                             self.assertNotIn("virginia-heritage", html)
+                            self.assertNotIn("Briar Glen", html)
+                            self.assertIn("1692 Carolina Ave", html)
+                            self.assertIn("Orangeburg, SC 29115", html)
                             self.assertNotIn("storefront-payment.js", html)
                             self.assertEqual("live-demo-checkout.js" in html, section == "checkout")
                             parser = PageCheck()
@@ -102,10 +105,57 @@ class LiveDemoTest(unittest.TestCase):
                             self.assertEqual(set(item["addon_products"]), set() if item["checkout_addon"] else extras)
                             self.assertTrue(storefront_pages.online_orderable(item))
 
+    def test_local_accounts_tickets_and_delivery_proofs(self):
+        places = demo_customers.destinations()
+        self.assertGreaterEqual(len(places), 180)
+        for site in places.values():
+            self.assertTrue(site.within_range(), site)
+            self.assertRegex(site.postal, r"^29[0-9]{3}$")
+            self.assertRegex(site.street, r"^[0-9]+ ")
+        self.assertFalse(demo_customers.Address("1 Far Rd", "Far", "29115", 34, -81, 2, 2).within_range())
+        self.assertFalse(demo_customers.Address("1 Near Rd", "Near", "29115", 33.51, -80.86, 2, 25.1).within_range())
+
+        with TemporaryDirectory() as temp, closing(sqlite3.connect(live_demo.create_shop(temp))) as db:
+            db.row_factory = sqlite3.Row
+            for settings in [dict(db.execute("SELECT key,value FROM settings")),
+                             *(json.loads(r[0]) for r in db.execute("SELECT settings FROM locations"))]:
+                self.assertEqual((settings["shop_addr1"], settings["shop_addr2"]),
+                                 ("1692 Carolina Ave", "Orangeburg, SC 29115"))
+            self.assertEqual({r[0] for r in db.execute("SELECT dest_zip FROM delivery_charge_zip")},
+                             {a.postal for a in places.values()})
+            customers = list(db.execute("SELECT * FROM customers ORDER BY customer_id"))
+            self.assertEqual(len({r["billing_raw"] for r in customers}), 180)
+            by_name = {r["name"]: r["shipping_raw"] for r in customers}
+            default = dict(db.execute("SELECT owner_id,raw FROM addresses WHERE kind='customer_default'"))
+            for r in customers:
+                place = places[r["billing_raw"]]
+                self.assertEqual(place.raw, r["shipping_raw"])
+                self.assertEqual(place.raw, default[str(r["customer_id"])])
+                self.assertEqual((r["street"], r["city"], r["state"], r["zip"]),
+                                 (place.street, place.city, "SC", place.postal))
+            for row in db.execute("SELECT * FROM orders"):
+                self.assertEqual(row["billing_addr_raw"], by_name[row["customer_name"]])
+                if "Delivery" in row["order_type"] or row["order_type"] == "Wire Out":
+                    self.assertEqual(row["shipping_addr_raw"], by_name[row["shipping_name"]])
+                    site = places[row["shipping_addr_raw"]]
+                    self.assertIn(site.raw, row["recipient_text"])
+                    if "Delivery" in row["order_type"]:
+                        self.assertEqual(row["estimated_round_trip_miles"], site.round_trip)
+                else:
+                    self.assertIsNone(row["shipping_addr_raw"])
+            for row in db.execute("""SELECT o.shipping_addr_raw, l.latitude, l.longitude, d.actual_miles
+                                     FROM delivery_log_proof p JOIN orders o USING(entity_id)
+                                     JOIN delivery_assignments d USING(entity_id,driver_id)
+                                     LEFT JOIN delivery_log_delivery_locations l USING(entity_id,driver_id)"""):
+                site = places[row["shipping_addr_raw"]]
+                self.assertEqual((row["latitude"], row["longitude"], row["actual_miles"]),
+                                 (site.latitude, site.longitude, site.outbound))
+
     def test_reset_uses_fresh_files_and_never_inherits_a_customer_database(self):
         self.assertEqual(live_demo.HOUR, 3600)
         stop = Event()
         directories, generations, workers, sessions = [], [], [], []
+        address_sets = []
 
         def launch(command, *, cwd, env):
             self.assertEqual(env["POS_DEMO"], "live")
@@ -120,6 +170,7 @@ class LiveDemoTest(unittest.TestCase):
             with closing(sqlite3.connect(env["POS_DB"])) as db, db:
                 db.row_factory = sqlite3.Row
                 generations.append(db.execute("SELECT v FROM meta WHERE k='live_demo_id'").fetchone()[0])
+                address_sets.append([r[0] for r in db.execute("SELECT billing_raw FROM customers ORDER BY customer_id")])
                 self.assertGreater(db.execute("SELECT COUNT(*) FROM orders").fetchone()[0], 800)
                 self.assertEqual(db.execute("SELECT COUNT(*) FROM customers").fetchone()[0], 180)
                 self.assertGreaterEqual(db.execute("SELECT count(DISTINCT delivery_date) FROM orders").fetchone()[0], 75)
@@ -131,7 +182,7 @@ class LiveDemoTest(unittest.TestCase):
                     self.assertIsNone(staff.session(db, sessions[0]))
                 sessions.append(staff.new_session(db, demo.pos_id(db, "staff"), 3600))
                 self.assertEqual(db.execute("SELECT value FROM settings WHERE key='fsn_alert_sound'").fetchone()[0],
-                                 "attention-order")
+                                 "youve-got-order")
                 db.execute("UPDATE settings SET value='silent' WHERE key='fsn_alert_sound'")
                 db.execute("UPDATE catalog SET price=0")
                 db.execute("UPDATE storefront SET published=NULL")
@@ -147,6 +198,7 @@ class LiveDemoTest(unittest.TestCase):
                 live_demo.supervise([], stop, interval=0)
             self.assertEqual(original.read_text(), "customer")
         self.assertEqual(len(set(generations)), 2)
+        self.assertNotEqual(*address_sets)
         self.assertTrue(all(not d.exists() for d in directories))
         for child in workers:
             child.terminate.assert_called_once()
@@ -221,6 +273,9 @@ assert client.get("/assets/theme/bloom.webp").status_code == 200
                 self.assertFalse(db.execute("SELECT 1 FROM storefront_requests").fetchone())
                 self.assertEqual(db.execute("SELECT count(*) FROM catalog").fetchone()[0], 6)
                 self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], 9)
+                self.assertEqual(db.execute("SELECT value FROM settings WHERE key='shop_addr1'").fetchone()[0],
+                                 "1 Example Street")
+                self.assertEqual(db.execute("SELECT count(*) FROM customers WHERE zip='00000'").fetchone()[0], 4)
 
     def test_shopper_to_web_orders_and_pos_ticket(self):
         with TemporaryDirectory() as temp:
@@ -241,7 +296,7 @@ from io import BytesIO
 from uuid import uuid4
 from fastapi.testclient import TestClient
 from PIL import Image
-from app import main, staff
+from app import demo_customers, main, staff
 
 origin = "https://demo.example.test"
 with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_redirects=False) as client:
@@ -287,9 +342,10 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
             assert alerts["alert_sound"] == sound and alerts["alert_volume_percent"] == volume, path
             assert alerts["alerts" if "fsn" in path else "rows"], path
 
-    check_notifications("attention-order", 55)
-    assert client.get("/static/demo-attention.wav").content[:4] == b"RIFF"
-    assert next(s for s in client.get("/api/settings").json() if s["key"]=="fsn_alert_sound")["value"] == "attention-order"
+    check_notifications("youve-got-order", 55)
+    setting = next(s for s in client.get("/api/settings").json() if s["key"]=="fsn_alert_sound")
+    assert setting["value"] == "youve-got-order"
+    assert dict(setting["options"])[setting["value"]] == "Voice · You've got a new order"
     post("/api/settings", fsn_alert_sound="garden-chimes", fsn_alert_volume=35)
     check_notifications("garden-chimes", 35)
     assert post("/api/settings", tax_rate="6.75")["ok"]
@@ -323,6 +379,7 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert main.current_staff(staff_token) is None
     driver = client.get("/delivery-log")
     assert 'value="7104"' in driver.text and 'data-live-demo' in driver.text
+    assert "Do not visit these addresses" in driver.text
     assert "geolocation=()" in driver.headers["permissions-policy"]
     assert client.get("/delivery-log/api/stops").status_code == 401
     assert client.post("/delivery-log/api/session", json={"code":"9999"}).status_code == 401
@@ -365,7 +422,15 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
         assert report.status_code == 200, (record, report.text[:200])
         assert all(t in report.text for t in ["data:image/jpeg;base64,", "data:image/png;base64,",
                                              "Open map at", "Demo only", "/pos#delivery-history"])
+        with closing(main.get_db()) as db:
+            address = db.execute("SELECT shipping_addr_raw FROM orders WHERE entity_id=?", (record,)).fetchone()[0]
+            site = demo_customers.destinations()[address]
+            assert site.street in report.text and f"Open map at {site.latitude:.6f}, {site.longitude:.6f}" in report.text
     with closing(main.get_db()) as db:
+        site = demo_customers.destinations()[pending["address"]]
+        saved = db.execute('''SELECT latitude,longitude,actual_miles FROM delivery_log_delivery_locations
+                              JOIN delivery_assignments USING(entity_id,driver_id) WHERE entity_id=?''', (eid,)).fetchone()
+        assert tuple(saved) == (site.latitude, site.longitude, site.outbound)
         assert staff.authenticate(db, "demo-admin", "Garden101")["id"] == 101
         assert staff.authenticate(db, "demo-staff", "Petal102")["id"] == 102
         assert not staff.authenticate(db, "demo-clock", "Bloom106")
@@ -387,7 +452,7 @@ from html import escape
 import sqlite3
 from uuid import uuid4
 from fastapi.testclient import TestClient
-from app import main
+from app import demo_customers, main
 
 origin = "https://demo.example.test"
 with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_redirects=False) as client:
@@ -437,11 +502,18 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert client.get("/pos").headers["location"].startswith("/login")
     context = client.get("/checkout/payment/context").json()
     assert context["demo"] and context["enabled"]
+    sample, cid = context["sample"], context["recipient_id"]
+    assert client.get(f"/checkout/payment/context?demo_recipient={cid}").json()["sample"] == sample
     with closing(sqlite3.connect(main.DB)) as db:
         baseline = db.execute("SELECT count(*) FROM orders").fetchone()[0]
+        contacts = dict(db.execute("SELECT name,billing_raw FROM customers"))
+        assert sample["address"] == contacts[sample["recipient"]]
+        assert sample["billing_address"] == contacts[sample["name"]]
+        assert sample["address"] == f'{sample["recipient_street"]}\n{sample["recipient_city"]}, SC {sample["recipient_postal"]}'
+        assert sample["billing_address"] != sample["address"]
     key = uuid4().hex
     order = dict(request_key=key, generation=context["generation"], date=context["today"], time="14:30",
-                 fulfillment="delivery", address="3 Example Way, Example City, SC 00000", location_id="1",
+                 fulfillment="delivery", address=sample["address"], recipient_id=cid, location_id="1",
                  email="discard@example.invalid", name="Discard This", instructions="Discard this too",
                  message="Happy birthday!", occasion="Birthday",
                  items=[dict(product="roses", size=2, variant="Premium", unit_cents=8900, quantity=1),
@@ -450,7 +522,8 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
                         dict(product="stuffed-teddy-bear", size=0, variant="Standard", unit_cents=1800, quantity=1)])
     estimate = client.post("/checkout/estimate", json=order).json()
     assert estimate["subtotal_cents"] == 14100 and estimate["delivery_cents"] == 800, estimate
-    order["amount_cents"] = estimate["amount_cents"]
+    order.update(amount_cents=estimate["amount_cents"], address="Discard this street", billing_address="Discard this too")
+    assert client.post("/checkout/", json=dict(order, recipient_id=-1)).status_code == 400
     assert client.post("/checkout/", json=order, headers={"origin":"https://other.example"}).status_code == 403
     assert client.post("/checkout/", json=dict(order, generation="stale")).status_code == 409
     assert client.post("/checkout/", json=dict(order, amount_cents=1)).status_code == 400
@@ -458,6 +531,8 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert response.status_code == 200, response.text
     ack = response.json()
     assert ack["receipt"]["amount_cents"] == estimate["amount_cents"] and ack["receipt"]["name"] == "Sample Customer"
+    assert ack["receipt"]["address"] == sample["address"]
+    assert ack["receipt"]["shop_address"] == "1692 Carolina Ave, Orangeburg, SC 29115"
     assert client.post("/checkout/", json=order).json()["reference"] == ack["reference"]
     login = client.post("/demo/start", params={"next":"/pos?notification=web-orders"})
     assert login.headers["location"] == "/pos?notification=web-orders"
@@ -507,8 +582,15 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert len(wires["rows"]) + len([r for r in web if r["status"] == "pending"]) == len(jobs)
     for row in web:
         if row["status"] == "pending":
+            info = row["details"]
+            if info["fulfillment"] == "delivery":
+                assert info["address"] == contacts[info["recipient"]]
+            else:
+                assert not info["address"]
             assert all(line["photo_url"] and line["recipe"] for line in row["details"]["items"])
     for row in wires["rows"]:
+        for person in (row["details"]["sender"], row["details"]["recipient"]):
+            assert main.fsn_orders.full_address(person) == contacts[person["name"]]
         assert not row["accept_blocked"] and all(i["product"]["recipe"] for i in row["details"]["items"])
     assert client.post("/api/fsn/acknowledge", json=dict(environment="development", alerts=wires["alerts"])).status_code == 200
     for row, action in zip(wires["rows"], ["accept", "reject"]):
@@ -527,10 +609,15 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
             eid = reviewed["entity_id"]
             assert client.get(f"/api/order/{eid}/fsn-reference/image/1").content == image.content
             assert client.get(f"/api/order/{eid}").json()["items"][0]["recipe"] == row["details"]["items"][0]["product"]["recipe"]
-    scheduled = next(r for r in web if r["status"] == "pending")
+    scheduled = next(r for r in web if r["status"] == "pending" and r["details"]["fulfillment"] == "delivery")
     result = client.post("/api/web-orders/request/" + scheduled["key"], json={"action":"accept"})
     assert result.status_code == 200 and result.json()["status"] == "accepted", result.text
     with closing(sqlite3.connect(main.DB)) as db:
         assert db.execute("SELECT count(*) FROM orders").fetchone()[0] == baseline + 3
+        for account, buyer, billing, name, address, miles in db.execute(
+                '''SELECT customer_id,customer_name,billing_addr_raw,shipping_name,shipping_addr_raw,
+                          estimated_round_trip_miles FROM orders WHERE entity_id>?''', (baseline,)):
+            assert account and billing == contacts[buyer] and address == contacts[name], (account,buyer,billing,name,address)
+            assert miles == demo_customers.destinations()[address].round_trip
         assert not db.execute("SELECT 1 FROM gateway_payment_attempts").fetchone()
 """

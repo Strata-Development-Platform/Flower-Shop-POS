@@ -4,8 +4,9 @@ let orderVoice=null, loadingOrderVoice=null;
 let defaultOrderSound="order-received";
 const ORDER_RECORDINGS={"order-received":"/static/new-order-received.wav","attention-order":"/static/demo-attention.wav"};
 
-// A local recording keeps the default announcement available without an installed system voice.
+// Browser speech options have no recording to fetch.
 function loadOrderVoice(){
+  if(!ORDER_RECORDINGS[defaultOrderSound])return;
   if(!loadingOrderVoice && fsnAudio?.decodeAudioData && typeof fetch==="function"){
     loadingOrderVoice=fetch(ORDER_RECORDINGS[defaultOrderSound]).then(response=>{
       if(!response.ok)throw new Error("Order voice unavailable");
@@ -105,7 +106,7 @@ function playFsnTone(sound, alertVolume = "loud", purpose = "alert") {
   fsnPlaybackPurpose=purpose;
   const peak = FSN_GAIN[alertVolume] ?? .8*percent/100;
   if(FSN_BELLS[sound]) {playFsnBell(sound,peak);return;}
-  if(sound===defaultOrderSound && orderVoice){
+  if(sound===defaultOrderSound && ORDER_RECORDINGS[sound] && orderVoice){
     const gain=fsnAudio.createGain(),voice=trackFsnSource(fsnAudio.createBufferSource(),gain);
     gain.gain.value=percent/100;voice.buffer=orderVoice;
     voice.connect(gain).connect(fsnAudio.destination);voice.start();
@@ -208,9 +209,9 @@ const orderNotifications=(()=>{
     if(demoGeneration){
       // A prior visitor's browser override or acknowledgement must not outlive the demo shop.
       user="demo."+demoGeneration+"."+user;
-      defaultOrderSound="attention-order";
+      defaultOrderSound="youve-got-order";
       prefs.alert_sound=defaultOrderSound;
-      FSN_SPOKEN[defaultOrderSound]="Attention, a new order is waiting.";
+      FSN_SPOKEN["attention-order"]="Attention, a new order is waiting.";
     }
     started=true;storageKey="pos.order-notifications."+JSON.stringify([user,location]);
     const preference="pos.order-sound."+String(user);

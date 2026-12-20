@@ -14,10 +14,10 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_email, financials, fsn, fsn_reference, order_notifications, order_numbers, staff
+    from . import customer_email, demo_customers, financials, fsn, fsn_reference, order_notifications, order_numbers, staff
     from .request_payloads import json_object
 else:
-    import customer_email, financials, fsn, fsn_reference, order_notifications, order_numbers, staff
+    import customer_email, demo_customers, financials, fsn, fsn_reference, order_notifications, order_numbers, staff
     from request_payloads import json_object
 
 POLL_SECONDS = 30
@@ -332,6 +332,10 @@ def create_pos_order(pos, db, row):
         "source": "clone", "employee": row["decision_name"], "ticket_printed": "No", "printed_on": "No",
         "selling_location_id": row["location_id"], "fulfillment_location_id": row["location_id"],
     }
+    if testing and getattr(pos, "LIVE_DEMO", False):
+        values.update(demo_customers.order_fields(db, email, values["billing_addr_raw"], values["shipping_addr_raw"]))
+        if values["customer_id"]:
+            values["guest_email_key"] = None
     values.update(order_amounts(details))
     db.execute(pos.INSERT_ORDER_SQL, [values.get(key) for key in pos.ORDER_COLS])
     for index, item in enumerate(details["items"], start=1):

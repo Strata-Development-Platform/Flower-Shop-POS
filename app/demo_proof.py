@@ -48,10 +48,9 @@ def signature(style):
     return stream.getvalue()
 
 
-def location(db, eid, driver, stamp):
-    rng = Random(eid)
+def location(db, eid, driver, stamp, place):
+    """A simulated delivery pin at this ticket's public destination."""
     db.execute("""INSERT INTO delivery_log_delivery_locations
                   (entity_id,driver_id,latitude,longitude,accuracy,recorded_at,captured_at)
                   VALUES (?,?,?,?,?,?,?)""",
-               (eid, driver, round(33.49 + rng.uniform(-.025, .025), 6),
-                round(-80.86 + rng.uniform(-.025, .025), 6), rng.randint(4, 16), stamp, stamp))
+               (eid, driver, place.latitude, place.longitude, Random(eid).randint(4, 16), stamp, stamp))

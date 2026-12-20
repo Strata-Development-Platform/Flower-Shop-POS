@@ -59,8 +59,8 @@ test("Shop settings preview and save only shared notification preferences withou
 });
 
 for(const demo of [false,true])test("an inactive POS tab plays the shared sound for each inbox in "+(demo?"the demo":"a regular shop"),async t=>{
-  const recording=demo?"/static/demo-attention.wav":"/static/new-order-received.wav";
-  const prefs=demo?{alert_sound:"attention-order",alert_enabled:true,alert_volume:"loud",
+  const recording="/static/new-order-received.wav";
+  const prefs=demo?{alert_sound:"youve-got-order",alert_enabled:true,alert_volume:"loud",
                     alert_web_enabled:true,alert_wire_enabled:true}:{};
   const read=name=>fs.readFileSync("app/static/"+name,"utf8");
   const markup=read("index.html").match(/<details id="order-audio-options"[\s\S]*?(?=<section id="standing-alerts")/)[0];
@@ -90,14 +90,19 @@ for(const demo of [false,true])test("an inactive POS tab plays the shared sound 
     const state={tab:"today"},activeStaff={staff_id:42,location:1,demo_generation:${demo?'"fresh"':"null"}};
     const mayOpen=()=>true,jget=async url=>(await fetch(url)).json();
     const started=[];
+    const speak=speechSynthesis.speak.bind(speechSynthesis);
+    speechSynthesis.speak=message=>{
+      started.push({background:document.hidden,running:fsnAudio.state,text:message.text,volume:message.volume});
+      speak(message);
+    };
     const start=AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start=function(...args){started.push({background:document.hidden,running:this.context.state});return start.apply(this,args);};
   `});
   for(const name of ["order-notifications.js","fsn-orders.js","web-orders.js"])await page.addScriptTag({content:read(name)});
   await page.evaluate(()=>{startWebOrderAlerts();startFsnOrderAlerts();});
   await page.click("summary");
-  await page.waitForFunction(()=>fsnAudio?.state==="running" && orderVoice?.duration>0);
-  if(demo)assert.ok(await page.evaluate(()=>orderVoice.duration>2));
+  await page.waitForFunction(()=>fsnAudio?.state==="running");
+  if(!demo)await page.waitForFunction(()=>orderVoice?.duration>0);
   // Full Chromium activates the second tab. Headless Shell opens separate windows.
   const other=await browser.newPage();
   await other.bringToFront();
@@ -116,4 +121,12 @@ for(const demo of [false,true])test("an inactive POS tab plays the shared sound 
   await page.waitForFunction(n=>started.length>n,{polling:100},before);
   assert.equal(await page.$eval("#fsn-order-alert",el=>el.checkVisibility()),true);
   assert.equal(await page.evaluate(()=>document.hidden),true);
+  if(demo){
+    const announcements=await page.evaluate(()=>started);
+    assert.equal(announcements.length,2);
+    for(const voice of announcements){
+      assert.equal(voice.text,"You've got a new order!");
+      assert.ok(voice.background && Math.abs(voice.volume-.55)<.001);
+    }
+  }
 });

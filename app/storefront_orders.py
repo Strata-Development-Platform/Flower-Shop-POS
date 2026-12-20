@@ -11,11 +11,12 @@ from fastapi.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import customer_email, order_intake, staff, inventory_reservations
+    from . import customer_email, demo_customers, order_intake, staff, inventory_reservations
     from .request_payloads import json_object
     from .storefront_pages import online_orderable, price_choices
 else:
     import customer_email
+    import demo_customers
     import order_intake
     import staff
     import inventory_reservations
@@ -250,10 +251,14 @@ def review(pos, key, action, reason=""):
                 "items": [{"name":line["name"], "sku":line["sku"], "variant":line["variant"],
                            "recipe":line.get("recipe", ""),
                            "qty":line["quantity"], "price":f"{line['unit_cents'] / 100:.2f}"} for line in info["items"]]}
+        route = {}
         if getattr(pos, "LIVE_DEMO", False) and info.get("demo"):
             body["delivery_charge"] = info["delivery_charge"]
             body["expected_total"] = f"{info['web_order_totals']['amount_cents'] / 100:.2f}"
-        result = pos.insert_order(db, body, require_payment_type=False)
+            fields = demo_customers.order_fields(db, info["email"], info["billing_address"], info["address"])
+            body["customer_id"] = fields["customer_id"]
+            route["estimated_round_trip_miles"] = fields["estimated_round_trip_miles"]
+        result = pos.insert_order(db, body, require_payment_type=False, **route)
         if isinstance(result, Response):
             db.rollback()
             return result
