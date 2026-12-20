@@ -321,3 +321,111 @@ test("an unresolved payment locks checkout add-ons until the original reference 
   assert.deepEqual(await page.evaluate(() => window.checkoutTest.payments), []);
   f.assertClean();
 });
+
+// The browser job uses Jinja2 only. Test the sample database and staff queue in test_demo_storefront.py.
+function renderDemoPages() {
+  const code = `
+import json
+from pathlib import Path
+from jinja2 import Environment, StrictUndefined
+from app import storefront_pages as shop
+
+template = Environment(autoescape=True, undefined=StrictUndefined).from_string(
+    Path("app/templates/demo-storefront.html").read_text(encoding="utf-8"))
+names = dict(roses="Garden Roses", bouquet="Seasonal Bouquet", plant="Green Plant", sympathy="Peaceful Whites",
+             centerpiece="Wedding Centerpiece", ribbon="Satin Ribbon")
+products = {slug:dict(slug=slug, title=name, description=name, availability="available", sizes=[], order_url="",
+                     price_cents=1000 if slug == "ribbon" else 6000, addon_products=["ribbon"])
+            for slug, name in names.items()}
+pages = {}
+for url, section in [("/", "home"), ("/catalog/", "catalog"), ("/products/bouquet/", "bouquet"), ("/checkout/", "checkout")]:
+    item = products.get(section)
+    action = shop.shop_action(dict(order_url="", phone="", email=""), item, False, products.values()) if item else ""
+    pages[url] = template.render(section=section, products=products, item=item, action=action, price=shop.price,
+        today="2026-12-20", last_day="2027-12-20", contacts=dict(name="Demo", recipient="Sample", address="Example"),
+        occasions=["Birthday"], messages=["Happy birthday!"])
+print(json.dumps(pages))
+`;
+  return JSON.parse(execFileSync(process.env.POS_TEST_PYTHON || "python3", ["-c", code], {cwd:root, encoding:"utf8"}));
+}
+
+test("demo themes wrap, persist through shopping and preserve the cart and checkout", options, async t => {
+  const origin = "https://demo-shop.stratadevplatform.com";
+  const page = await browser.newPage();
+  t.after(() => page.close());
+  const pages = renderDemoPages(), orders = [], errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route("**/*", route => {
+    const request = route.request(), url = new URL(request.url()), key = url.pathname;
+    if (url.origin === origin) {
+      if (pages[key]) return route.fulfill({body:pages[key], contentType:"text/html"});
+      if (key.startsWith("/static/")) return route.fulfill({path:path.join(root, "app", key)});
+      if (key === "/checkout/demo/estimate") {
+        const data = request.postDataJSON();
+        const subtotal = data.items.reduce((n, row) => n + row.quantity * row.unit_cents, 0);
+        const tax = Math.round(subtotal * .07), delivery = data.fulfillment === "delivery" ? 800 : 0;
+        return route.fulfill({json:{subtotal_cents:subtotal, delivery_cents:delivery, tax_cents:tax, amount_cents:subtotal+tax+delivery}});
+      }
+      if (key === "/checkout/demo/order") {
+        orders.push(request.postDataJSON());
+        return route.fulfill({json:{reference:"123456ABCDEF", amount_cents:7220}});
+      }
+    }
+    errors.push(request.url());
+    return route.abort();
+  });
+
+  const button = name => page.getByRole("button", {name});
+  const theme = () => page.locator("#theme").innerText();
+  const checkWidth = async label => {
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    assert.equal(overflow, 0, label + " overflows by " + overflow + "px");
+    await screenshot(page, "demo-" + label + ".png", {fullPage:true});
+  };
+  await page.goto(origin + "/");
+  assert.equal(await theme(), "Garden Light");
+  await button("Previous theme").click();
+  assert.equal(await theme(), "Main Street");
+  for (const width of [320, 390, 768, 1440]) {
+    await page.setViewportSize({width, height:820});
+    for (const name of ["Garden Light", "Petal Pop", "Velvet", "The Flower Counter", "Main Street"]) {
+      await button("Next theme").click();
+      assert.equal(await theme(), name);
+      assert.equal(await page.locator("h1:visible").count(), 1);
+      assert.ok(await page.locator("[data-home]:visible image").first().getAttribute("href"));
+      await checkWidth(width + "-" + name.replaceAll(" ", "-"));
+    }
+  }
+  await page.setViewportSize({width:360, height:760});
+  await page.getByRole("link", {name:"Search flowers"}).click();
+  await page.getByRole("searchbox").fill("seasonal");
+  assert.equal(await page.locator("#products .tile:visible").count(), 1);
+  await page.getByRole("link", {name:/Seasonal Bouquet/}).click();
+  assert.equal(await theme(), "Main Street");
+  await page.getByLabel(/Satin Ribbon/).check();
+  await button("Add to cart").click();
+  await button("Next theme").click();
+  assert.ok(await page.getByRole("link", {name:"Shopping cart, 2 items"}).isVisible());
+  await checkWidth("product");
+  await page.getByRole("link", {name:"View cart"}).click();
+  assert.equal(await theme(), "Garden Light");
+  await page.getByText("$74.90", {exact:true}).waitFor();
+  await button("Remove Satin Ribbon").click();
+  await page.getByText("$64.20", {exact:true}).waitFor();
+  await page.getByLabel("Method").selectOption("delivery");
+  await page.getByText("$72.20", {exact:true}).waitFor();
+  await button("Next theme").click();
+  assert.equal(await page.getByLabel("Method").inputValue(), "delivery");
+  assert.equal(await page.locator('input[type="email"],input[type="tel"],iframe').count(), 0);
+  await checkWidth("checkout");
+  await button("Send demo order to POS").click();
+  await page.getByText(/123456ABCDEF/).waitFor();
+  assert.equal(await page.getByRole("link", {name:"Review in POS"}).getAttribute("href"), "/pos?notification=web-orders");
+  assert.equal(orders.length, 1);
+  assert.match(orders[0].request_key, /^[a-f0-9]{32}$/);
+  assert.equal(orders[0].amount_cents, 7220);
+  assert.equal(orders[0].items[0].product, "bouquet");
+  await page.reload();
+  assert.ok(await page.getByText("Your cart is empty.").isVisible());
+  assert.deepEqual(errors, []);
+});

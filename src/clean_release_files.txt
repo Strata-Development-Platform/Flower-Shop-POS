@@ -38,6 +38,7 @@ app/delivery_log.py
 app/delivery_reports.py
 app/delivery_routing.py
 app/demo.py
+app/demo_storefront.py
 app/financials.py
 app/fsn.py
 app/fsn_orders.py
@@ -127,6 +128,13 @@ app/static/delivery-log/manifest.webmanifest
 app/static/delivery-log/photo.js
 app/static/delivery-proof.js
 app/static/delivery-report.js
+app/static/demo-storefront/flower-counter.webp
+app/static/demo-storefront/garden-light.webp
+app/static/demo-storefront/main-street.webp
+app/static/demo-storefront/petal-pop.webp
+app/static/demo-storefront/storefront.css
+app/static/demo-storefront/storefront.js
+app/static/demo-storefront/velvet.webp
 app/static/flower-shop-pos-64.png
 app/static/flower-shop-pos-192.png
 app/static/flower-shop-pos-512.png
@@ -207,6 +215,7 @@ app/storefront_payments.py
 app/storefront_themes.py
 app/storefront_visitors.py
 app/templates/credits-footer.html
+app/templates/demo-storefront.html
 app/templates/login.html
 app/templates/network-setup.html
 app/terminal_print_api.py

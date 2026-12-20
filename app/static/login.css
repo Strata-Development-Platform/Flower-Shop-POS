@@ -27,3 +27,4 @@ body[data-login-theme=thanksgiving]{background-image:url("/static/login-themes/t
 body[data-login-theme=christmas]{background-image:url("/static/login-themes/christmas.webp")}
 
 .theme-preview{display:none;position:absolute;inset:1rem auto auto 1rem;z-index:1;max-width:calc(100% - 2rem);padding:.65rem .85rem;border:1px solid #ae9563;border-radius:9px;background:#142b20;color:#f7e8c5;font:500 .85rem/1.5 system-ui,sans-serif}.theme-preview a{color:inherit;margin-left:.8rem}body[data-theme-preview=true] .theme-preview{display:block}body[data-theme-preview=true] .auth-main{padding-top:5rem}
+.demo-storefront{display:block;text-align:center;padding:.65rem;color:var(--cream);text-underline-offset:.2em;font-weight:600}

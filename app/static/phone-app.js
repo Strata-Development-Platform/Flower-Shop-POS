@@ -81,6 +81,7 @@ const phoneApp = (() => {
     node("phone-notifications").hidden = true;
     const notification = new URLSearchParams(window.location.search);
     if (notification.get("notification") === "fsn" && mayOpen("fsn-orders")) show("fsn-orders");
+    if (notification.get("notification") === "web-orders" && mayOpen("web-orders")) show("web-orders");
     if (notification.get("notification") === "order" && mayOpen("orders") && /^\d+$/.test(notification.get("order_id") || "")) {
       void openOrder(Number(notification.get("order_id")));
     }

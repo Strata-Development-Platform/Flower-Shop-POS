@@ -209,6 +209,12 @@ def release_card_hold(pos, key):
             return {"ok": True}
 
 
+def request_items(lines):
+    return [{"name": line["name"], "sku": line["sku"], "variant": line["variant"],
+             "recipe": line.get("recipe", ""), "qty": line["quantity"],
+             "price": f"{line['unit_cents'] / 100:.2f}"} for line in lines]
+
+
 def review(pos, key, action, reason=""):
     user = staff.CURRENT.get()
     with closing(pos.get_rw()) as db, db:
@@ -246,10 +252,11 @@ def review(pos, key, action, reason=""):
                 "billing_address": info["billing_address"], "recipient_name": info["recipient"],
                 "recipient_phone": info["recipient_phone"], "shipping_address": info["address"],
                 "delivery_date": info["date"], "pickup_time": info["time"], "channel_suffix": "Web",
-                "delivery_instructions": info["instructions"], "card_message": info["message"], "occasion": info.get("occasion", ""), "delivery_charge": "0",
-                "items": [{"name":line["name"], "sku":line["sku"], "variant":line["variant"],
-                           "recipe":line.get("recipe", ""),
-                           "qty":line["quantity"], "price":f"{line['unit_cents'] / 100:.2f}"} for line in info["items"]]}
+                "delivery_instructions": info["instructions"], "card_message": info["message"], "occasion": info.get("occasion", ""),
+                "delivery_charge": info["delivery_charge"] if info.get("demo_storefront") else "0",
+                "items": request_items(info["items"])}
+        if info.get("demo_storefront"):
+            body["expected_total"] = f"{info['web_order_totals']['amount_cents'] / 100:.2f}"
         result = pos.insert_order(db, body, require_payment_type=False)
         if isinstance(result, Response):
             db.rollback()

@@ -1,0 +1,174 @@
+{% macro photo(key, extra="") -%}
+<svg class="photo {{ extra }}" data-photo="{{ key }}" aria-hidden="true" preserveAspectRatio="xMidYMid slice">
+  <image width="1448" height="1086"></image>
+</svg>
+{%- endmacro %}
+{% macro card(slug, label="", art="") -%}
+{% set p = products[slug] %}
+<a class="tile" href="/products/{{ slug }}/">
+  {{ photo(art or slug) }}
+  <span>{{ label or p.title }} <span>{{ price(p.price_cents) if p.availability == "available" else "Sold out" }}</span></span>
+</a>
+{%- endmacro %}
+{% macro four() -%}
+{{ card("roses") }}{{ card("bouquet") }}{{ card("plant") }}{{ card("sympathy") }}
+{%- endmacro %}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>{{ item.title if item else {"home":"Local flowers", "catalog":"Shop flowers", "checkout":"Checkout", "about":"Visit us"}[section] }} · Bellflower</title>
+  <link rel="icon" href="/static/flower-shop-pos-64.png">
+  <link rel="stylesheet" href="/static/demo-storefront/storefront.css">
+  <script defer src="/static/storefront-cart.js"></script>
+  <script defer src="/static/demo-storefront/storefront.js"></script>
+</head>
+<body data-theme="garden-light">
+  <a href="#content" class="skip">Skip to content</a>
+  <div class="demo-bar">
+    <strong>FlowerShop POS Demo</strong>
+    <div class="switcher" role="group" aria-label="Storefront theme">
+      <button type="button" data-step="-1" aria-label="Previous theme" title="Previous theme">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+      </button>
+      <span role="status" aria-atomic="true"><small id="number">Theme 1 of 5</small><b id="theme">Garden Light</b></span>
+      <button type="button" data-step="1" aria-label="Next theme" title="Next theme">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+      </button>
+    </div>
+    <a href="/pos">View POS<span> demo</span></a>
+  </div>
+  <header class="masthead">
+    <a class="brand" href="/">Bellflower</a>
+    <nav aria-label="Shop">
+      <a href="/catalog/">Shop all</a><a href="/products/bouquet/">Bouquets</a>
+      <a href="/products/plant/">Plants</a><a href="/products/sympathy/">Sympathy</a>
+      <a href="/products/centerpiece/">Weddings</a><a href="/about/">Visit us</a>
+    </nav>
+    <div class="tools">
+      <a href="/catalog/#search" aria-label="Search flowers"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></a>
+      <a href="/checkout/" aria-label="Shopping cart"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16l1 13H3L4 8ZM8 9V6a4 4 0 0 1 8 0v3"/></svg><span data-bloom-count hidden></span></a>
+    </div>
+  </header>
+  <noscript>Enable JavaScript to compare themes and try the demo cart.</noscript>
+  <main id="content">
+  {% if section == "home" %}
+    <section data-home="garden-light">
+      <div class="hero">
+        {{ photo("garden", "hero-image") }}
+        <div class="copy"><p class="eyebrow">Local delivery &amp; pickup</p>
+          <h1>Flowers for<br><em>every day.</em></h1><a class="button" href="/catalog/">Shop flowers</a></div>
+      </div>
+      <div class="row"><h2>Shop favorites</h2><a href="/catalog/">Shop all</a></div>
+      <div class="tiles">{{ four() }}</div>
+    </section>
+    <section data-home="petal-pop" hidden>
+      <div class="hero">
+        {{ photo("pop", "hero-image") }}
+        <div class="copy"><h1>Send some<br>happy.</h1><p>Local delivery or pickup in the shop.</p>
+          <a class="button" href="/products/bouquet/">Shop bouquets</a></div>
+      </div>
+      <h2>Shop by occasion</h2>
+      <div class="tiles">
+        {% for label, slug, art in [("Birthday","bouquet","birthday"), ("Thank You","bouquet","thanks"),
+                                     ("Love","roses","love"), ("Just Because","bouquet","just")] %}
+          <a href="/products/{{ slug }}/?occasion={{ 'Love%20and%20Romance' if label == 'Love' else 'Thinking%20Of%20You' if label == 'Just Because' else label|urlencode }}" class="tile">
+            {{ photo(art) }}<span>{{ label }}</span></a>
+        {% endfor %}
+      </div>
+    </section>
+    <section data-home="velvet" hidden>
+      <div class="hero">
+        {{ photo("left", "left") }}{{ photo("right", "right") }}
+        <div class="copy"><p class="eyebrow">The signature collection</p>
+          <h1>In full <em>bloom</em></h1><a class="button" href="/catalog/">Shop the collection</a></div>
+      </div>
+      <div class="tiles">{{ card("roses") }}{{ card("centerpiece","Weddings & Events") }}</div>
+    </section>
+    <section data-home="flower-counter" hidden>
+      <div class="row"><h1>Fresh from the shop</h1><a href="/catalog/">Shop all</a></div>
+      <div class="tiles">
+        <a class="counter" href="/products/bouquet/">{{ photo("tulips") }}<span>Florist’s<br>choice</span><span class="button">Shop the bouquet</span></a>
+        {{ four() }}
+      </div>
+    </section>
+    <section data-home="main-street" hidden>
+      <div class="hero">
+        {{ photo("store", "hero-image") }}
+        <div class="copy">{{ photo("sketch", "sketch") }}<h1>Your neighborhood<br>flower shop.</h1>
+          <p>Hand-tied here for delivery or pickup.</p><a class="button" href="/catalog/">Shop flowers</a></div>
+      </div>
+      <div class="tiles">{{ card("bouquet") }}{{ card("sympathy","Sympathy Flowers") }}{{ card("centerpiece","Weddings & Events") }}</div>
+    </section>
+  {% elif section == "catalog" %}
+    <section class="inner">
+      <h1>Shop flowers &amp; plants</h1>
+      <label class="search">Search the shop <input type="search" id="search" placeholder="Roses, bouquets, plants…" maxlength="80"></label>
+      <div class="tiles" id="products">{{ four() }}{{ card("centerpiece") }}</div>
+      <p id="no-match" role="status" hidden>No flowers match that search. Try a different name.</p>
+    </section>
+  {% elif item %}
+    <section class="inner detail">
+      {{ photo(section) }}
+      <div><a href="/catalog/">All flowers &amp; plants</a><h1>{{ item.title }}</h1>
+        <p>{{ item.description }}</p>
+        {% if action %}<p class="price">{{ price(item.price_cents) }}</p>{{ action|safe }}
+        {% else %}<p>Sold out</p>{% endif %}
+      </div>
+    </section>
+  {% elif section == "checkout" %}
+    <section class="inner">
+      <h1 id="checkout-title">Checkout</h1>
+      {% for slug in products if slug != "ribbon" %}<template id="photo-{{ slug }}">{{ photo(slug) }}</template>{% endfor %}
+      <div id="empty" hidden><p>Your cart is empty.</p><a class="button" href="/catalog/">Shop flowers</a></div>
+      <div class="order" hidden>
+        <aside><h2>Your cart</h2><div id="lines"></div><a href="/catalog/">Continue shopping</a>
+          <dl>{% for name, field in [("Subtotal","subtotal"),("Delivery","delivery"),("Tax","tax"),("Total","amount")] %}
+            <div><dt>{{ name }}</dt><dd data-total="{{ field }}_cents">—</dd></div>
+          {% endfor %}</dl>
+        </aside>
+        <form id="checkout" method="post">
+          <h2>Order details</h2>
+          <p>This demo uses fictional contacts. No payment, email or delivery will be made.</p>
+          <fieldset>
+            <legend>From {{ contacts.name }}</legend>
+            <label>Method <select name="fulfillment"><option value="pickup">In-store pickup</option><option value="delivery">Local delivery</option></select></label>
+            <p id="recipient" hidden>To {{ contacts.recipient }}<br>{{ contacts.address }}</p>
+            <div class="date-time">
+              <label>Requested date <input name="date" type="date" min="{{ today }}" value="{{ today }}" max="{{ last_day }}" required></label>
+              <label id="pickup">Pickup time <input name="time" type="time" value="14:30" required></label>
+            </div>
+            <label>Occasion <select name="occasion"><option value="">Choose an occasion</option>
+              {% for name in occasions %}<option>{{ name }}</option>{% endfor %}
+            </select></label>
+            <label>Card message <select name="message"><option value="">No message</option>
+              {% for message in messages %}<option>{{ message }}</option>{% endfor %}
+            </select></label>
+          </fieldset>
+          <button type="submit" class="button" disabled>Send demo order to POS</button>
+          <p role="status" id="status"></p>
+        </form>
+      </div>
+      <div id="complete" hidden tabindex="-1">
+        <p role="status"></p>
+        <p>Sign in to the demo POS and open Web Orders to accept or reject it. Sample records reset every hour.</p>
+        <a class="button" href="/pos?notification=web-orders">Review in POS</a>
+        <a href="/catalog/">Keep shopping</a>
+      </div>
+    </section>
+  {% else %}
+    <section class="inner detail">
+      {{ photo("store") }}
+      <div><h1>Visit Bellflower</h1><p>We wrap bouquets for pickup at the counter and arrange local deliveries from our neighborhood shop.</p>
+        <p>1 Example Street<br>Example City, SC 00000</p>
+        <p>Bellflower is a fictional florist. Try a pickup or delivery and review it in the demo POS.</p>
+        <a class="button" href="/catalog/">Shop flowers</a></div>
+    </section>
+  {% endif %}
+  </main>
+  <footer><a href="/">Bellflower</a><a href="/catalog/">Shop flowers</a><a href="/about/">Visit us</a>
+    <small>Fictional shop · Demo orders reset hourly</small></footer>
+</body>
+</html>

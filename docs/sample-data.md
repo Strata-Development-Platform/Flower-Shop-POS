@@ -4,6 +4,14 @@ Install with `--mode sample` to work in a fictional shop. Use `admin` and the in
 
 Dates are relative to the installation day. The main shop and Sample Design Studio have separate registers and assigned sample staff.
 
+## Hosted storefront demo
+
+On `https://demo-shop.stratadevplatform.com`, a writable sample installation (`meta.sample=1`) serves Bellflower at `/` and the staff sign-in at `/pos`. Preserve the public host and HTTPS scheme at the proxy. Other hosts, ordinary shop databases, and read-only `POS_DEMO=1` installations keep their existing behavior.
+
+Use the arrows to compare five themes in one browser tab. Add products to the cart, select pickup or delivery and send a fictional order. Match the confirmation reference in **Web Orders** at the main location. Accepting creates an unpaid ticket. Rejecting releases the stock hold. Public checkout uses sample contacts and preset messages, skips payment processing and sends no customer notifications. The host continues to manage the hourly reset.
+
+## Sample records
+
 | Practice area | Start here |
 | --- | --- |
 | Take an order and checkout | Use the six catalog items, four buyers, saved venue and sample shortcuts. Use orders 1001 and 1003 to compare recorded cash delivery with timed card pickup. |

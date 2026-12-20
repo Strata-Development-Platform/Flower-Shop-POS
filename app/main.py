@@ -48,7 +48,7 @@ if __package__:
     from . import (proposal_components, order_drafts, customer_duplicates, cash_tender, customer_updates, auth_throttle, db_schema, demo, order_refunds, address_shortcuts, address_suggestions, customer_accounts, customer_email, delivery_log, delivery_routing, financials, imported_payments, fsn, google_keys, network_access, order_designers, order_intake, order_numbers, order_pricing, order_prints, order_ticket, payment_type_report, payment_types, print_contacts, proposal_contracts, proposal_images, reconciliation,
                    payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
-    from . import login_themes, storefront, storefront_operator, inventory_reservations
+    from . import login_themes, storefront, storefront_operator, inventory_reservations, demo_storefront
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
 else:
     import order_drafts
@@ -57,6 +57,7 @@ else:
     import customer_updates
     import auth_throttle
     import login_themes
+    import demo_storefront
     import storefront
     import storefront_operator
     import inventory_reservations
@@ -497,12 +498,14 @@ PASSWORD_CHANGE_PATH = "/password/change"
 NETWORK_SETUP_PAGE = APP / "templates" / "network-setup.html"
 
 
-def database_access(*, check_demo):
+def database_access(*, check_demo, sample_host=False):
     with closing(get_db()) as con:
         con.execute("BEGIN")
         marked = demo.marked(con) if check_demo else False
         row = con.execute("SELECT value FROM settings WHERE key=?", (network_access.KEY,)).fetchone()
-        return marked, row["value"] if row else None, not DEMO_MODE and storefront.live_enabled(con)
+        sample = sample_host and not DEMO_MODE and demo_storefront.writable_sample(con)
+        live = sample or (not DEMO_MODE and storefront.live_enabled(con))
+        return marked, row["value"] if row else None, live, sample
 
 
 def request_on_lan(request):
@@ -559,6 +562,8 @@ async def staff_context(request: Request, call_next):
                 or origin is not None and origin != str(request.base_url).rstrip("/")):
             return JSONResponse({"error": "Submit this request from the POS."}, 403)
     if storefront.public_request(request):
+        if request.state.demo_storefront:
+            return await demo_storefront.respond(sys.modules[__name__], request)
         return await call_next(request)
     standalone = request.url.path.split("/", 2)[1] in ("delivery-log", "timeclock")
     def prepare():
@@ -585,7 +590,8 @@ async def staff_context(request: Request, call_next):
 async def enforce_access_mode(request: Request, call_next):
     check_demo = DEMO_MODE or not request.url.path.startswith("/static/")
     try:
-        marked, saved, website_live = await run_in_threadpool(database_access, check_demo=check_demo)
+        marked, saved, website_live, sample = await run_in_threadpool(
+            database_access, check_demo=check_demo, sample_host=request.url.hostname == demo_storefront.HOST)
     except sqlite3.Error:
         return PlainTextResponse("Initialize the POS database before starting the service.", 503)
     if marked != DEMO_MODE:
@@ -599,6 +605,7 @@ async def enforce_access_mode(request: Request, call_next):
     request.state.access_mode = mode
     request.state.network_setup_pending = saved is None
     request.state.storefront_live = website_live
+    request.state.demo_storefront = sample
     on_lan = request_on_lan(request)
     over_https = request.url.scheme == "https"
     if storefront.public_request(request):
@@ -719,7 +726,10 @@ async def login_form(request: Request):
                             '<form method="post" action="/demo/start"><h1>Flower Shop POS Demo</h1>'
                             '<p>Explore fictional orders, customers, and reports in this read-only demo.</p>'
                             '<button>Open demo</button></form></main></body></html>')
-    return account_page(LOGIN_PAGE, preview=preview, next_url=destination)
+    page = LOGIN_PAGE
+    if request.state.demo_storefront:
+        page = page.replace("</form>", '<a class="demo-storefront" href="/">View the demo storefront</a></form>', 1)
+    return account_page(page, preview=preview, next_url=destination)
 
 
 def staff_destination(request, value):
