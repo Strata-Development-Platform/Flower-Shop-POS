@@ -20,7 +20,10 @@ class LiveDemoTest(unittest.TestCase):
         from src.validate_storefront_theme import PageCheck
 
         designs = dict(storefront.demo_themes())
-        self.assertEqual(list(designs), ["magnolia-market", "petal-pop", "still-life"])
+        self.assertEqual(list(designs), [
+            "magnolia-market", "petal-pop", "still-life", "silk-and-pearl",
+            "storybook-garden", "form-and-field", "citrus-coast", "flower-press",
+        ])
         self.assertTrue(designs.keys().isdisjoint(storefront_themes.BUNDLED))
         with self.assertRaises(ValueError):
             storefront_themes.load_demo("virginia-heritage")
@@ -194,10 +197,11 @@ assert client.post("/checkout/", json={"demo":True}).status_code == 410
 assert main.fsn_orders.connection(main)[1] is False
 with main.get_rw() as db:
     db.execute("UPDATE meta SET v='virginia-heritage' WHERE k='operator_storefront_design'")
-reserved = client.get("/?theme=still-life")
-assert 'data-storefront-design="virginia-heritage"' in reserved.text and "shop-demo" not in reserved.text
+for design, _ in main.storefront.demo_themes():
+    reserved = client.get("/?theme=" + design)
+    assert 'data-storefront-design="virginia-heritage"' in reserved.text and "shop-demo" not in reserved.text
+    assert client.get(f"/assets/theme/{design}.webp?theme={design}").status_code == 404
 assert client.get("/assets/theme/bloom.webp").status_code == 200
-assert client.get("/assets/theme/still-life.webp?theme=still-life").status_code == 404
 """
             subprocess.run([sys.executable, "-c", regular], check=True, env={**env, "POS_DEMO": "0"}, timeout=30)
             with closing(sqlite3.connect(path)) as db:
@@ -216,6 +220,7 @@ assert client.get("/assets/theme/still-life.webp?theme=still-life").status_code 
 
 SHOPPER = r"""
 from contextlib import closing
+from html import escape
 import sqlite3
 from uuid import uuid4
 from fastapi.testclient import TestClient
@@ -229,7 +234,7 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert 'aria-label="Previous theme"' in home.text and 'aria-label="Next theme"' in home.text
     assert "noindex" in home.headers["x-robots-tag"]
     assert "Disallow: /" in client.get("/robots.txt").text
-    first, last = themes[0][0], themes[-1][0]
+    first = themes[0][0]
     assert f'data-storefront-design="{first}"' in home.text
     with closing(sqlite3.connect(main.DB)) as db, db:
         db.execute("UPDATE meta SET v='virginia-heritage' WHERE k='operator_storefront_design'")
@@ -243,18 +248,20 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert client.get("/assets/theme/bloom.webp?theme=virginia-heritage").status_code == 404
     assert client.get("/assets/theme.css?theme=virginia-heritage").text == client.get("/assets/theme.css?theme="+first).text
     styles = set()
-    for key, label in themes:
+    for index, (key, label) in enumerate(themes):
         page = client.get("/?theme=" + key)
         assert f'data-storefront-design="{key}"' in page.text and "no-store" in page.headers["cache-control"]
-        assert f'assets/theme/{key}.webp?theme={key}' in page.text and label in page.text
+        assert f'assets/theme/{key}.webp?theme={key}' in page.text and escape(label) in page.text
+        assert f'?theme={themes[index - 1][0]}" aria-label="Previous theme"' in page.text
+        assert f'?theme={themes[(index + 1) % len(themes)][0]}" aria-label="Next theme"' in page.text
         assert client.get(f"/assets/theme/{key}.webp?theme={key}").content[:4] == b"RIFF"
         styles.add(client.get("/assets/theme.css").text)
         results = client.get("/catalog/?q=roses&min=30")
         assert f'data-storefront-design="{key}"' in results.text and "q=roses&amp;min=30&amp;theme=" in results.text
         assert "live-demo-checkout.js" in client.get("/checkout/").text
     assert len(styles) == len(themes)
-    assert f'?theme={first}" aria-label="Next theme"' in page.text
-    assert f'?theme={last}" aria-label="Previous theme"' in client.get("/?theme=" + first).text
+    assert client.get("/static/fonts/great-vibes.woff2").content[:4] == b"wOF2"
+    client.get("/?theme=" + first)
     item = client.get("/products/roses/")
     assert f'data-storefront-design="{first}"' in item.text and item.text.count("data-storefront-addon") == 4
     assert all(f'data-variant="{v}"' in item.text for v in ("Standard", "Deluxe", "Premium"))

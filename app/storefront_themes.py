@@ -20,7 +20,16 @@ BUNDLED = frozenset({
 })
 # Ordered separately from the operator's designs. No installed or customer theme
 # is eligible for demo navigation, even if it is the assigned design in the DB.
-DEMO_THEMES = (("magnolia-market", "Magnolia Market"), ("petal-pop", "Petal Pop"), ("still-life", "Still Life"))
+DEMO_THEMES = (
+    ("magnolia-market", "Magnolia Market"),
+    ("petal-pop", "Petal Pop"),
+    ("still-life", "Still Life"),
+    ("silk-and-pearl", "Silk & Pearl"),
+    ("storybook-garden", "Storybook Garden"),
+    ("form-and-field", "Form & Field"),
+    ("citrus-coast", "Citrus Coast"),
+    ("flower-press", "The Flower Press"),
+)
 MAX_TEXT = 256 * 1024
 MAX_ASSET = 8 * 1024 * 1024
 
@@ -107,7 +116,7 @@ class Theme:
 
 
 class _DemoTheme(Theme):
-    # The three packaged designs are immutable for the lifetime of a demo worker.
+    # Packaged designs are immutable for the lifetime of a demo worker.
     @cache
     def compile(self, name):
         return super().compile(name)

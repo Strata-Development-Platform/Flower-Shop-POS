@@ -1,0 +1,22 @@
+<section class="issue wrap">
+  <article class="lead">
+    <p class="kicker">From the flower market</p>
+    <h1>Fresh off<br>the <em>market.</em></h1>
+    <p>Our morning picks are in. Find a bouquet for a birthday, an anniversary or a Tuesday that calls for flowers.</p>
+    <a class="button" href="{{ urls.catalog }}">Shop the selection <span aria-hidden="true">→</span></a>
+  </article>
+  <figure>
+    <img src="{{ theme.asset_base }}flower-press.webp?theme={{ theme.id }}" fetchpriority="high" alt="A florist holding a newspaper-wrapped bouquet at a market stall">
+    <figcaption><b>PLATE 01</b> &nbsp; A hand-tied bunch at the Briar Glen flower counter.</figcaption>
+  </figure>
+  <aside class="editor">
+    <h2>Florist’s pick</h2>
+    {% for p in products if p.slug == 'lilac-lane' %}
+    <a href="{{ p.url }}"><img src="{{ p.photo_url }}" alt="{{ p.photo_alt }}"><strong>{{ p.title }}</strong><span>{{ p.price_label }}</span></a>
+    {% endfor %}
+    <h2>In this issue</h2>
+    {% for group in collections if group.slug in ['designers-choice','birthday','love'] %}
+    <a href="{{ group.url }}"><span>0{{ loop.index }}</span> {{ group.name }} <i>↗</i></a>
+    {% endfor %}
+  </aside>
+</section>

@@ -97,6 +97,8 @@ async function fixture(t, {design = "garden", demoTheme, cart = legacyCart, pend
   const estimates = [], unexpected = [], errors = [], submitted = [];
   let holdNext;
   await context.addInitScript(({cart, pending, design}) => {
+    // Seed the demo once so the real cart and saved form survive theme navigation.
+    if (design === "demo" && sessionStorage.getItem("demo-generation") === "fixture") return;
     sessionStorage.setItem("flower-shop-cart", JSON.stringify(cart));
     if (design === "demo") {
       sessionStorage.setItem("demo-generation", "fixture");
@@ -123,7 +125,8 @@ async function fixture(t, {design = "garden", demoTheme, cart = legacyCart, pend
     const send = (contentType, body, status = 200) => route.fulfill({status, contentType, body});
     if (design === "demo") {
       if (demoTheme && url.pathname === "/checkout/" && request.method() === "GET") {
-        return send("text/html", rendered.designs[demoTheme].checkout);
+        const key = url.searchParams.get("theme") || demoTheme;
+        return send("text/html", rendered.designs[key].checkout);
       }
       if (demoTheme && url.pathname === "/assets/theme.css") {
         return send("text/css", rendered.designs[url.searchParams.get("theme")].css);
@@ -377,6 +380,28 @@ test("a demo checkout submits a fictional cart without loading a payment gateway
   assert.equal(submitted[0].email, undefined);
   assert.equal(await page.locator("[data-email-receipt]").isVisible(), false);
   assert.equal(await cartOf(page), null);
+  assertClean();
+});
+
+test("cycling demo designs keeps the cart, chosen add-on and card message", options, async t => {
+  const keys = Object.keys(rendered.designs);
+  const {page, assertClean, submitted} = await fixture(t, {design: "demo", demoTheme: keys[0]});
+  const addon = page.locator('[data-checkout-addon][data-product="balloons"]');
+  await addon.locator('[name="size"]').selectOption("0");
+  await addon.locator('button[type="submit"]').click();
+  await page.locator('select[name="message"]').selectOption("Happy birthday!");
+  const items = await cartOf(page);
+  assert.equal(items[1].variant, "Trio");
+  for (const key of [...keys.slice(1), keys[0]]) {
+    await page.getByRole("link", {name: "Next theme"}).click();
+    await page.locator(`body[data-storefront-design="${key}"]`).waitFor();
+    await page.locator('select[name="message"]').waitFor();
+    assert.equal(await page.locator('select[name="message"]').inputValue(), "Happy birthday!");
+    assert.deepEqual(await cartOf(page), items);
+    assert.equal(await page.getByRole("link", {name: "Shopping cart, 3 items"}).isVisible(), true);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+  }
+  assert.equal(submitted.length, 0);
   assertClean();
 });
 

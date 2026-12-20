@@ -30,8 +30,29 @@
     {% for angle in [0,45,90,135,180,225,270,315] %}<ellipse cx="0" cy="-12" rx="5.3" ry="10" fill="currentColor" transform="rotate({{ angle }})"/>{% endfor %}
     <circle r="7" fill="#ffe663"/>
   </svg>
+  {% elif theme.id == 'silk-and-pearl' %}
+    <svg aria-hidden="true" viewBox="0 0 42 54" fill="none" stroke="currentColor">
+      <ellipse cx="21" cy="27" rx="17" ry="23"/><ellipse cx="21" cy="27" rx="20" ry="26" stroke-width=".6"/>
+      <path d="M18 13v27M13 15h8c11-1 10 11 0 11h-4 5c12-1 10 13 0 13h-9" stroke-width="1.5"/>
+    </svg>
+  {% elif theme.id == 'storybook-garden' %}
+    <svg aria-hidden="true" viewBox="0 0 50 56" fill="none" stroke="#235f45" stroke-width="2.4" stroke-linecap="round">
+      <path d="M24 52q6-11 0-26M25 49C12 47 7 43 6 33c12 3 14 7 19 16Zm2-6q16-3 17-15-9 0-17 15" fill="#8db775"/>
+      <path d="M25 7Q15-5 12 10 0 8 6 21q-5 9 11 8 1 9 12 4 6 3 10-8 11-4 4-13-3-5-9-4-5-10-9-1" fill="#ffb4b8"/>
+      <circle cx="24" cy="18" r="7" fill="#ffcf59"/>
+    </svg>
+  {% elif theme.id == 'form-and-field' %}
+    <svg aria-hidden="true" viewBox="-20 -20 40 40" fill="currentColor">{% for a in [0,30,60,90,120,150] %}<rect x="-2.7" y="-20" width="5.4" height="40" transform="rotate({{ a }})"/>{% endfor %}</svg>
+  {% elif theme.id == 'citrus-coast' %}
+    <svg aria-hidden="true" viewBox="-22 -22 44 44" fill="none" stroke="currentColor" stroke-width="1.6">
+      <circle r="10" fill="#ffcb4d"/>{% for a in [0,22.5,45,67.5,90,112.5,135,157.5,180,202.5,225,247.5,270,292.5,315,337.5] %}<path d="M0 13 Q2 15 0 21" transform="rotate({{ a }})"/>{% endfor %}
+    </svg>
   {% endif %}
-  <span>{{ shop.name }}{% if market %}<small>Flowers &amp; gifts</small>{% elif not pop %}<i>.</i>{% endif %}</span>
+  {% if theme.id == 'flower-press' %}
+    <span><i>The</i> {{ shop.name }} <em>Press</em></span>
+  {% else %}
+    <span>{{ shop.name }}{% if market %}<small>Flowers &amp; gifts</small>{% elif theme.id == 'still-life' %}<i>.</i>{% endif %}</span>
+  {% endif %}
 </a>
 {%- endmacro %}
 {% macro finder() %}
@@ -45,12 +66,17 @@
 {%- endmacro %}
 <a class="skip" href="#content">Skip to content</a>
 <header class="mast">
+  {% if theme.id == 'citrus-coast' %}<div class="awning" aria-hidden="true"></div>
+  {% elif theme.id == 'storybook-garden' %}<div class="dispatch"><span aria-hidden="true">✿</span> Hand-delivered around Briar Glen <span aria-hidden="true">✿</span></div>
+  {% elif theme.id == 'silk-and-pearl' %}<div class="silk-note">Complimentary pickup &nbsp; ◆ &nbsp; Local delivery in Briar Glen</div>
+  {% endif %}
   <div class="mast-inner">
     <button class="open-menu" popovertarget="shop-menu" aria-label="Menu">{{ icon('menu') }}</button>
     {{ signature() }}
     <div class="locality">
+      {% if theme.id == 'flower-press' %}<strong>Briar Glen, SC</strong><small>Local floral edition</small>{% else %}
       {% if branch %}<a href="{{ branch.url }}">{{ icon('pin') }}{{ branch.city }}, {{ branch.region }}</a>{% endif %}
-      <a href="tel:{{ shop.phone }}">{{ shop.phone }}</a>
+      <a href="tel:{{ shop.phone }}">{{ shop.phone }}</a>{% endif %}
     </div>
     <nav class="primary" aria-label="Main navigation">
       <a href="{{ urls.catalog }}">Shop all</a>
@@ -160,6 +186,31 @@
       {{ service() }}
       {{ picks('Full of color', ['sunflower-pitcher','cherry-red-cube','tulips-at-brunch','birthday-confetti']) }}
       {{ features() }}
+    {% elif theme.id == 'silk-and-pearl' %}
+      {{ picks('The signature collection', ['roses','lilac-lane','centerpiece','blue-porcelain']) }}
+      {{ features() }}
+      {{ occasions('Flowers for the occasion', ['anniversary','birthday','love','sympathy-and-funeral']) }}
+      {{ service() }}
+    {% elif theme.id == 'storybook-garden' %}
+      {{ occasions('Pick a little something', ['birthday','thinking-of-you','new-baby','just-because']) }}
+      {{ service() }}
+      {{ picks('Fresh from the garden', ['daisy-chain','bouquet','lilac-lane','blue-porcelain']) }}
+      {{ features() }}
+    {% elif theme.id == 'form-and-field' %}
+      {{ service() }}
+      {{ picks('In rotation', ['tulips-at-brunch','blackberry-dahlia-bowl','daisy-chain','cherry-red-cube']) }}
+      {{ occasions('By occasion', ['designers-choice','birthday','love','sympathy-and-funeral']) }}
+      {{ features() }}
+    {% elif theme.id == 'citrus-coast' %}
+      {{ occasions('A sunny selection', ['birthday','thank-you','get-well','seasonal-favorites']) }}
+      {{ picks('Market favorites', ['sunflower-pitcher','blue-porcelain','tulips-at-brunch','centerpiece']) }}
+      {{ features() }}
+      {{ service() }}
+    {% elif theme.id == 'flower-press' %}
+      {{ picks('The weekly selection', ['bouquet','centerpiece','blackberry-dahlia-bowl','roses']) }}
+      {{ features() }}
+      {{ occasions('The occasion index', ['birthday','sympathy-and-funeral','anniversary','plants-and-gifts']) }}
+      {{ service() }}
     {% else %}
       {{ picks('Selected arrangements', ['blackberry-dahlia-bowl','lilac-lane','centerpiece','blue-porcelain']) }}
       {{ features() }}

@@ -136,6 +136,8 @@ a.more {display: inline-block; font-size: .96rem; font-weight: 600; border-botto
 }
 .checkout-grid input[type=checkbox],.product-detail input[type=checkbox] {padding: 0}
 .checkout-grid input[readonly] {background: var(--card)}
+.checkout-addon-size {flex-basis: 12.5rem}
+.checkout-addon-body :is(select,input) {width: 100%}
 
 /* Information pages */
 .page-pages,.page-about,.page-locations {display: grid; grid-template-columns: 1fr 1fr; align-content: start; align-items: center; column-gap: 5%}
