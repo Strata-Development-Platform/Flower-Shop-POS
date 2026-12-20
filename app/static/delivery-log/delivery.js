@@ -174,7 +174,7 @@ function stopCard(stop) {
     actions.prepend(button);
     if (stop.started) actions.append(routeButton("Unable to deliver",
       {id:stop.route, revision:stop.route_revision}, "attempt", stop.entity_id));
-  } else if (!demoDelivery && stop.can_add_proof) {
+  } else if (stop.can_add_proof) {
     const button = node("button", "Add proof", "secondary");
     button.type = "button";
     button.onclick = () => openProof(stop, "add");

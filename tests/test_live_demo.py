@@ -314,6 +314,7 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     stops = client.get("/delivery-log/api/stops").json()
     done = [s for s in stops["rows"] if s["outcome"]=="delivered"]
     assert done and all(s["has_photo"] and s["has_signature"] for s in done)
+    assert not any(s["can_add_proof"] for s in stops["rows"])
     pending = next(s for s in stops["rows"] if s["outcome"]!="delivered")
     assert client.post("/delivery-log/api/location", json={}).status_code == 403
     eid = pending["entity_id"]

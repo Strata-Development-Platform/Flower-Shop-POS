@@ -927,7 +927,12 @@ def install(pos):
             for row in rows:
                 row["directions_origin"] = origins[row["location_id"]]
         rows.sort(key=lambda row: (row["outcome"] == "delivered", row.get("position", 1000000), row["scheduled_time"] or "24:00", row["entity_id"]))
-        return {"name": driver["name"], "date": day, "today": today, "rows": rows + paper, "locations": locations, "routes": routes,
+        rows.extend(paper)
+        if getattr(pos, "LIVE_DEMO", False):
+            # Demo delivery proof is generated on completion. The public app cannot upload proof.
+            for row in rows:
+                row["can_add_proof"] = False
+        return {"name": driver["name"], "date": day, "today": today, "rows": rows, "locations": locations, "routes": routes,
                 "lists": lists, "notices": notices, "other_route_day": other_day}
 
     @app.post(ROOT + "/api/stops/{eid}/delivered")
