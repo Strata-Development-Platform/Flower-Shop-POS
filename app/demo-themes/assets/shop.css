@@ -1,0 +1,217 @@
+/* Shared interaction, sizing and commerce components in Bellflower's private theme pack. */
+:root {
+  --face: Georgia, 'Times New Roman', serif;
+  --heading-weight: 400;
+  --tracking: -.035em;
+  --radius: 0;
+  --round: 0;
+  --measure: min(89%, 82rem);
+  --space: clamp(3rem, 6.8vw, 6.5rem);
+  --gap: clamp(.85rem, 2vw, 1.9rem);
+}
+body {font: 1rem/1.6 'Helvetica Neue', Arial, sans-serif; text-rendering: optimizeLegibility}
+h1,h2,h3 {font-family: var(--face); font-weight: var(--heading-weight); letter-spacing: var(--tracking); text-wrap: balance}
+h1 {font-size: clamp(2.3rem, 5vw, 4.85rem); line-height: 1.06}
+h2 {font-size: clamp(2rem, 3.6vw, 3.45rem); line-height: 1.12}
+.wrap,main,.mast-inner {width: var(--measure); margin-inline: auto}
+.page-home {padding: 0; width: 100%}
+main > section + section {margin-top: 0}
+main {padding: .6rem 0 var(--space); overflow-wrap: anywhere}
+a {color: inherit; text-underline-offset: .27em}
+:where(.mast,.shop-foot,.page-home,.next-stop) a {text-decoration: none}
+:where(.mast,.shop-foot,.page-home,.next-stop) a:hover:not(.wordmark,.button,.tiles a,.product-card a),.section-lead button:hover,.primary button:hover {text-decoration: underline}
+:is(button, a, summary, input, select, textarea):focus-visible {outline: 3px solid currentColor; outline-offset: 3px}
+svg {flex-shrink: 0; width: 1.35rem; height: 1.35rem; vertical-align: middle}
+.kicker {font: 600 .72rem/1.45 Arial, sans-serif; letter-spacing: .19em; text-transform: uppercase; margin: 0 0 1.1rem}
+.mast button,.section-lead button {border: 0; background: transparent; cursor: pointer; color: inherit; font: inherit; padding: 0}
+.button,button.button,.filter-fields button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 1.35rem; min-height: 3rem;
+  text-decoration: none; border: 0; padding: .85rem 1.5rem; cursor: pointer;
+  background: var(--accent); color: var(--on-accent, white); font: 600 .94rem/1.35 Arial,sans-serif;
+  border-radius: var(--round); transition: background-color .2s, color .2s, transform .2s;
+}
+.button > span {font-size: 1.45em; line-height: 1}
+.button:enabled:hover,a.button:hover,.filter-fields button:hover {transform: translateY(-2px); filter: brightness(1.13)}
+.button:focus-visible,.filter-fields button:focus-visible {outline-color: var(--ink)}
+a.more {display: inline-block; font-size: .96rem; font-weight: 600; border-bottom: 1px solid; padding: .4rem 0; text-decoration: none}
+.more svg,.section-lead svg,.next-stop svg,.tiles svg,.departments svg {width: 1.15rem; margin-left: .45rem}
+
+/* The cart and search remain available alongside the small-screen menu. */
+.mast {border-bottom: 1px solid var(--rule)}
+.mast-inner {display: grid; align-items: center; gap: 0 1rem}
+.wordmark,.tools,.tools > *,.primary,.primary button,.locality a,.service a,.section-lead button {
+  display: flex; align-items: center; gap: .5rem;
+}
+.wordmark {grid-area: brand; width: fit-content; font: var(--heading-weight) 2.6rem/1 var(--face); letter-spacing: -.045em}
+.wordmark svg {width: 1.05em; height: 1.05em}
+.locality {grid-area: location; font-size: .87rem}
+.locality svg {width: 1.05rem}
+.primary {grid-area: primary; justify-content: center; gap: clamp(1rem, 2.35vw, 2.6rem); font-size: .95rem}
+.primary > * {min-height: 2.75rem; display: flex; align-items: center}
+.primary a,.tools a {font-size: inherit}
+.tools {grid-area: tools; justify-content: end; gap: clamp(.65rem, 2vw, 1.75rem); font-size: .9rem}
+.tools a,.tools button,.mast .open-menu {min-height: 44px; min-width: 40px; justify-content: center}
+.bag {position: relative}
+.bag b {font: bold .74rem/1.35rem Arial,sans-serif; min-width: 1.35rem; text-align: center; border-radius: 2rem; background: var(--accent); color: var(--on-accent, white)}
+.open-menu {display: none; grid-area: menu; align-items: center}
+.panel {
+  background: var(--paper); color: var(--ink); width: min(92%, 54rem); max-height: 87dvh;
+  padding: clamp(1.25rem, 4vw, 3rem); border: 1px solid var(--rule); border-radius: var(--radius);
+  box-shadow: 0 1.5rem 5rem #100e0b26; overscroll-behavior: contain;
+}
+.panel::backdrop {background: #14100b80}
+.panel h2 {margin-right: 2rem}
+.mast .dismiss {position: absolute; right: .65rem; top: .65rem; width: 44px; height: 44px}
+#shop-search {max-width: 38rem}
+.finder {display: flex; border-bottom: 1px solid var(--ink); margin-block: .5rem 1.5rem}
+.finder input {min-width: 0; flex: 1; background: transparent; color: inherit; border: 0; padding: .5rem 0; font: inherit}
+.finder button {width: 44px; height: 44px}
+.departments {display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 1rem}
+.departments a {padding: .58rem 0; border-bottom: 1px solid var(--rule)}
+.departments a:first-child {font-weight: bold}
+.quick {padding-top: 1.5rem; gap: .3rem 1.15rem}
+.quick a {text-decoration: underline; padding-block: .2rem}
+
+/* Home merchandising */
+.service,.next-stop {display: flex; align-items: center; justify-content: center; gap: clamp(.9rem, 6vw, 7rem); padding: 1.35rem 4%}
+.service a,.next-stop a {font-size: 1rem; line-height: 1.3}
+.service a {gap: .8rem}
+.service svg {width: 1.65rem; height: 1.65rem}
+.page-home section.wrap {padding-block: var(--space)}
+.page-home section.wrap + section.wrap {padding-top: 0}
+.section-lead {display: flex; align-items: baseline; justify-content: space-between; gap: .5rem 1rem; flex-wrap: wrap; margin-bottom: clamp(1.4rem, 3vw, 2.75rem)}
+.section-lead h2 {margin: 0}
+.section-lead :is(button,a) {font-weight: 600; font-size: .94rem}
+.tiles {display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: var(--gap)}
+.tiles a {display: block; position: relative; overflow: hidden; border-radius: var(--radius)}
+.tiles img,.product-card img {width: 100%; object-fit: cover; aspect-ratio: 1; transition: transform .45s ease}
+.tiles span {display: flex; align-items: center; justify-content: space-between; font: var(--heading-weight) clamp(1.2rem,2vw,1.7rem)/1.15 var(--face); letter-spacing: var(--tracking)}
+.tiles a:hover img {transform: scale(1.04)}
+.features {display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: var(--gap)}
+.features article {background: var(--card); overflow: hidden; border-radius: var(--radius)}
+.features article > div {padding: clamp(1.25rem, 3.6vw, 3.5rem)}
+.features h2 {font-size: clamp(1.9rem, 3.1vw, 3.1rem)}
+.features img {width: 100%; height: 100%; max-height: clamp(16rem, 26vw, 25rem); object-fit: cover}
+.features p:not(.kicker) {max-width: 50ch}
+
+/* Catalog, item, checkout and receipt */
+.shop-trail {font-size: .82rem; margin: 1rem 0 2rem}
+.section-heading {margin: 2rem auto; max-width: 44rem; text-align: center}
+.section-heading p {font-size: 1.1rem; text-wrap: pretty}
+.page-catalog > .links {display: none} /* Every category is already in both the menu and collection filter. */
+.catalog-search {margin-block: 2rem; padding: 1rem clamp(.85rem, 2vw, 2rem); background: var(--card); border-block: 1px solid var(--rule); border-radius: var(--radius)}
+.filter-fields {grid-template-columns: 1.5fr 1.25fr 1fr 1fr; font-size: .92rem; align-items: center}
+.filter-fields label {margin: 0}
+.filter-fields button {min-height: 2.7rem}
+.catalog-search p {margin: .7rem 0 0; font-size: .85rem}
+.product-grid {grid-template-columns: repeat(4, minmax(0,1fr)); gap: calc(1.7 * var(--gap)) var(--gap)}
+.grid .product-card {border: 0; background: none; min-width: 0}
+.product-card img {border-radius: var(--radius)}
+.product-card div {padding: 1rem .15rem 0}
+.product-card h3 {font-size: clamp(1.2rem, 1.75vw, 1.6rem)}
+.product-card p {font-size: .9rem; line-height: 1.45}
+.product-card a:hover img {transform: translateY(-4px)}
+.product-detail {display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: clamp(1.5rem, 6vw, 6.5rem)}
+.product-detail > img {width: 100%; max-width: none; border-radius: var(--radius)}
+.product-detail h1 {font-size: clamp(2.15rem, 4vw, 4.15rem)}
+.product-detail form {margin-top: 1.25rem}
+.product-detail form > label {font-weight: 600}
+.product-detail form fieldset {margin: 1rem 0; padding: 1rem; border: 1px solid var(--rule); border-radius: var(--radius)}
+.product-detail legend {font-weight: 600; padding-inline: .5rem}
+.product-detail input[type="checkbox"] {display: inline-block; vertical-align: middle; margin-right: .4rem; width: 1.15rem; height: 1.15rem; accent-color: var(--accent)}
+.product-detail button {width: 100%; margin-top: .8rem}
+.product-detail select {width: 100%}
+.product-detail [data-cart-message]:empty {display: none}
+.product-detail form + a {display: inline-block; margin: 1rem 0}
+.product-detail form + a::before {content: "Call the shop   "}
+.fine-print {border-top: 1px solid var(--rule); padding: .9rem 0}
+.fine-print summary {font-weight: 600; cursor: pointer}
+.checkout-summary,.checkout-grid fieldset,.checkout-addon-card,.customer-receipt {border-radius: var(--radius)}
+.checkout-grid fieldset {padding: clamp(.7rem, 1.8vw, 1.5rem)}
+.checkout-grid legend {font-weight: 600}
+.checkout-summary h2,.checkout-grid h2,.order-confirmation h2 {font-size: clamp(1.55rem,2.4vw,2.15rem)}
+.checkout-grid :is(input,select,textarea),.product-detail form :is(input,select),.filter-fields :is(select,input:not([type=checkbox])) {
+  color: var(--ink); background: var(--paper); border: 1px solid var(--field, #8d8f80); font-size: 1rem;
+  border-radius: calc(.45 * var(--radius)); padding: .65rem .7rem; max-width: 100%;
+}
+.checkout-grid input[type=checkbox],.product-detail input[type=checkbox] {padding: 0}
+.checkout-grid input[readonly] {background: var(--card)}
+.checkout-addon-size {flex-basis: 12.5rem}
+.checkout-addon-body :is(select,input) {width: 100%}
+
+/* Information pages */
+.page-pages,.page-about,.page-locations {display: grid; grid-template-columns: 1fr 1fr; align-content: start; align-items: center; column-gap: 5%}
+:is(.page-pages,.page-about,.page-locations) > :is(.shop-trail,.next-stop,.local-links) {grid-column: 1/-1}
+:is(.page-pages,.page-about,.page-locations) .section-heading {text-align: left; margin-inline: 0}
+:is(.page-pages,.page-about,.page-locations) > :is(img,.page-gallery,.branch-photos) {grid-area: 2/2/6/3; width: 100%; margin: 0; border-radius: var(--radius)}
+.page-about .page-gallery img,.page-locations .branch-photos > img {width: 100%; aspect-ratio: 5/4; object-fit: cover; border-radius: var(--radius)}
+.page-locations > :is(address,p,.button) {grid-column: 1; justify-self: start; margin-block: .4rem}
+.page-pages .local-links {margin-top: 2rem}
+.page-contact > p,.page-delivery,.page-areas,.page-policy {text-align: center}
+.page-contact > p a {display: inline-block; margin-inline: .6rem}
+.locations article {text-align: center; border-radius: var(--radius); padding: 2rem}
+.page-contact .locations {max-width: 40rem; margin: 2rem auto}
+.page-areas .button,.page-delivery .links {margin-bottom: 2.5rem}
+.page-delivery .links {justify-content: center}
+.page-delivery h2,.page-areas h2 {font-size: 2rem}
+.local-branch {background: var(--card)}
+.shop-trail,.page-policy p {text-align: left}
+.next-stop {margin-top: var(--space); padding: 2rem 0 0; border-top: 1px solid var(--rule); flex-wrap: wrap}
+
+/* End matter */
+footer.shop-foot {display: block; width: 100%; color: var(--foot-ink,white); background: var(--foot); margin: 0; border-top: 0; padding: clamp(2.5rem,5vw,5rem) 0 1.75rem}
+.foot-grid {display: grid; grid-template-columns: 1.4fr 1fr 1fr 1fr; gap: 2rem; font-size: .94rem; line-height: 1.55; overflow-wrap: anywhere}
+.foot-grid h2 {font: bold .78rem/1.45 Arial,sans-serif; letter-spacing: .15em; text-transform: uppercase; margin-bottom: 1rem}
+.foot-grid div > a:not(.wordmark) {display: block; width: fit-content; padding-block: .22rem}
+.foot-grid address {margin-top: 1.5rem}
+.colophon {display: flex; justify-content: space-between; gap: 1.5rem; flex-wrap: wrap; border-top: 1px solid; margin-top: 2.5rem; padding-top: 1.4rem}
+.colophon,.colophon nav a {font-size: .82rem}
+@media (min-width: 52rem) and (min-height: 36rem) {
+  .product-detail > img {position: sticky; top: 2rem; max-height: 86vh; object-fit: contain}
+}
+@media (max-width: 68rem) {
+  .mast .mast-inner {grid-template-areas: "menu brand tools"; grid-template-columns: 1fr auto 1fr; padding-block: .7rem; gap: .25rem}
+  .mast .locality,.mast .primary,.tools span {display: none}
+  .mast .open-menu {display: flex; justify-self: start}
+  .product-grid {grid-template-columns: repeat(3,minmax(0,1fr))}
+  .picks .product-grid,.foot-grid {grid-template-columns: repeat(2,minmax(0,1fr))}
+}
+@media (max-width: 50rem) {
+  .tools {gap: 0}
+  .tools a,.tools button {min-width: 36px}
+  .bag b {position: absolute; bottom: 0; right: -.35rem; font-size: .67rem; min-width: 1.05rem; line-height: 1.05rem}
+  .filter-fields,.product-grid,.tiles,.departments {grid-template-columns: repeat(2,minmax(0,1fr))}
+  .service {gap: 1rem; flex-wrap: nowrap; justify-content: space-evenly}
+  .service a {font-size: .84rem; text-align: center; flex-direction: column; gap: .4rem; min-width: 0}
+  .features,.product-detail,.page-pages,.page-about,.page-locations {display: block}
+  .features article + article {margin-top: 1.75rem}
+  .product-detail > img {margin-bottom: 1.6rem; max-height: 26rem; object-fit: contain}
+  .page-locations .branch-photos {margin-top: 1rem}
+  .next-stop {display: grid; justify-content: start; gap: 1.4rem}
+  .checkout-summary,.checkout-grid fieldset {min-width: 0}
+  .section-heading {margin-block: 1.5rem}
+}
+@media (max-width: 36rem) {
+  :root {--measure: 90%}
+  .mast .wordmark,.foot-grid .wordmark {font-size: clamp(1.45rem, 6.8vw, 2rem)}
+  .mast .mast-inner {width: 95%}
+  .filter-fields > :nth-child(-n+2),.foot-grid > :first-child,.foot-grid > :last-child {grid-column: 1/-1}
+  .filter-fields {font-size: .84rem; gap: .8rem .5rem}
+  .filter-fields button {min-height: 44px; padding-inline: .4rem}
+  .filter-fields > a {padding: .3rem 0}
+  .foot-grid {font-size: .9rem; column-gap: 1rem}
+  .section-lead {align-items: start; flex-direction: column}
+  .section-lead :is(a,button) {font-size: .87rem}
+  .product-card div {padding-top: .65rem}
+  .product-card h3 {font-size: 1.15rem}
+  .product-card p {font-size: .81rem}
+  .departments a {font-size: .89rem}
+  .tiles svg {display: none}
+  .colophon nav {gap: .8rem}
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {transition: none !important}
+}
+@media print {
+  .mast,.shop-foot,.next-stop,.shop-demo {display: none !important}
+}

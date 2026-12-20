@@ -1,0 +1,45 @@
+:root{--paper:#fffdf2;--ink:#083872;--accent:#083b86;--foot:#0c3d7f;--foot-ink:#fff9df;--card:#fff0bf;--rule:#b1c6c4;--field:#6483a7;--radius:.7rem;--round:3rem;--heading-weight:600;--face:Georgia,'Times New Roman',serif;--tracking:-.045em;--gold:#ffd055}
+.mast{border:0}
+.awning{background:repeating-linear-gradient(90deg,var(--gold) 0 34px,var(--paper) 34px 68px);height:1.15rem;mask:radial-gradient(ellipse 17px 9px at center 0,#000 98%,transparent 101%) bottom left /34px 9px repeat-x,linear-gradient(#000 0 0) 0 0/100% calc(100% - 8px) no-repeat}
+.mast-inner{grid-template-areas:"brand primary tools";grid-template-columns:auto 1fr auto;width:94%;min-height:5.4rem}
+.wordmark{font-size:clamp(2rem,3vw,3rem);font-style:italic;letter-spacing:-.058em}
+.wordmark svg{height:1.15em;width:1.15em}
+.locality,.tools button span{display:none}
+.primary{font-size:clamp(.91rem,1.12vw,1.09rem);font-weight:600;gap:clamp(.75rem,1.65vw,2.5rem)}
+.tools{gap:.5rem;font-weight:600}
+.bag{border:1.5px solid;border-radius:3rem;padding:0 1rem}
+.coast{position:relative;display:flex;align-items:center;isolation:isolate;min-height:clamp(31rem,42vw,51rem);padding:4.5% 8%;background:#d3e8f1}
+.coast>img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:65% 55%;z-index:-1}
+.postcard{position:relative;width:clamp(23rem,32vw,36rem);padding:clamp(2rem,3vw,3rem) 1.4rem;text-align:center;background:var(--paper);border-radius:46% 46% 4% 4% / 35% 35% 4% 4%;box-shadow:0 1rem 2rem #042d4c38}
+.postcard::before{content:"";position:absolute;pointer-events:none;inset:.7rem;border:1px solid #517db0;border-radius:inherit}
+.postcard svg{width:26%;height:auto;color:var(--ink);margin-bottom:.9rem}
+.postcard h1{font-size:clamp(2.8rem,4.75vw,5.2rem);line-height:.99;letter-spacing:-.055em;margin:0}
+.postcard em{color:#b74b26}
+.postcard p{font:normal clamp(1.03rem,1.36vw,1.37rem)/1.4 var(--face);margin:1.2rem auto 1.45rem}
+.postcard .button{background:var(--accent);font-size:.95rem;gap:.9rem}
+.page-home section.wrap{padding-block:clamp(3rem,4.7vw,5rem)}
+.section-lead h2,.section-heading h1,.product-detail h1{font-style:italic}
+.section-lead a,.section-lead button{border-bottom:3px solid var(--gold)}
+.tiles a{padding:.75rem;background:white;border:1px solid #bccbd5}
+.tiles span{justify-content:center;font-style:italic;margin:.9rem 0 .2rem}
+.tiles a:nth-child(even){transform:rotate(1.5deg)}
+.tiles a:nth-child(odd){transform:rotate(-1.5deg)}
+.tiles svg{display:none}
+.product-card img{border:1px solid var(--rule);border-radius:50% 50% 0 0}
+.product-card div{text-align:center}
+.features article+article{background:#d7edfb}
+.features img{height:auto;aspect-ratio:1.65}
+.features h2{font-style:italic}
+.service{background:var(--gold);font-weight:600}
+.checkout-summary{background:#ebf3f2}
+@media(max-width:68rem){.mast-inner{min-height:0}.tools .bag{padding:0;border:0}.coast{padding:4.5%}.postcard{width:21rem}}
+@media(max-width:46rem){
+ .coast{align-items:end;justify-content:center;min-height:0;background:linear-gradient(#cbeaf6 49%,#fff2c9 49%);padding:16rem .85rem 1.65rem}
+ .coast>img{height:24rem;object-position:82% center}
+ .postcard{width:min(94%,22rem);padding:1.65rem .85rem 1.9rem;border-radius:48% 48% 4% 4% / 27% 27% 4% 4%}
+ .postcard h1{font-size:2.8rem}
+ .postcard svg{width:4.5rem;margin-bottom:.65rem}
+ .postcard p{font-size:1rem;margin:1rem 0}
+ .postcard .button{font-size:.85rem;padding:.8rem 1.15rem}
+ .tiles a{padding:.5rem}.tiles span{font-size:1.1rem}.service a{font-size:.8rem}.awning{height:.9rem}
+}

@@ -1,0 +1,17 @@
+<section class="fresh">
+  <div class="print">
+    <img src="{{ theme.asset_base }}form-and-field.webp?theme={{ theme.id }}" fetchpriority="high" alt="Orange tulips and lilies in a chrome vase against cobalt blue">
+    <small>FIG. 01 &nbsp;&nbsp; / &nbsp;&nbsp; TULIPA</small>
+  </div>
+  <div class="fresh-copy">
+    <p class="kicker"><span></span> Briar Glen &nbsp; / &nbsp; Flower studio</p>
+    <h1>Fresh<br>cuts<span>.</span></h1>
+    <p>Bold color. Unusual stems. A new selection of flowers at our studio every week.</p>
+    <a class="button" href="{{ urls.catalog }}">Shop flowers <span aria-hidden="true">↗</span></a>
+    <nav aria-label="Featured collections">
+    {% for group in collections if group.slug in ['designers-choice','seasonal-favorites'] %}
+      <a href="{{ group.url }}">{{ group.name }}<span aria-hidden="true">→</span></a>
+    {% endfor %}
+    </nav>
+  </div>
+</section>

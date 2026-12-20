@@ -32,7 +32,7 @@ def create_shop(directory):
         db.execute("BEGIN IMMEDIATE")
         db.executemany("INSERT OR REPLACE INTO meta(k,v) VALUES (?,?)", [
             ("live_demo", "1"), ("live_demo_id", os.urandom(16).hex()),
-            ("operator_storefront_hosting", "1"), ("operator_storefront_design", "sunlit-florist")])
+            ("operator_storefront_hosting", "1"), ("operator_storefront_design", storefront.demo_themes()[0][0])])
         db.execute("UPDATE settings SET value='Bellflower' WHERE key='shop_name'")
         db.execute("""INSERT OR REPLACE INTO settings(key,value,label,kind)
                       VALUES ('delivery_default','8.00','Local delivery','money')""")
@@ -47,18 +47,64 @@ def create_shop(directory):
             storefront.remember_image_size(db, name, data)
             return name
 
-        shop = dict(name="Bellflower", phone="803-555-0140", email="shop@example.invalid",
+        shop = dict(name="Bellflower", phone="803-555-0140", email="flowers@bellflower.example",
                     website_url=storefront.hosted_origin() or "https://bellflower.example",
-                    headline="Fresh flowers for every day", intro="Choose a bouquet for local delivery or pickup at our shop.",
+                    headline="Bellflower | Flowers in Briar Glen", intro="Handmade bouquets for delivery and pickup in Briar Glen.",
                     photo=photo("app/static/login-themes/spring.webp"), photo_alt="Spring flowers at the Bellflower counter",
-                    about="We design each bouquet at our neighborhood flower counter, from the first stem to the finishing bow.",
-                    delivery="Local delivery is $8. Pickup at the flower counter is free.",
-                    substitutions="Our designers may substitute seasonal stems of equal value.",
+                    about=("At nine each morning we roll our buckets of fresh flowers out to the sidewalk on Garden Lane. "
+                           "Stop by for a single stem, or tell us a little about the person you have in mind.\n\n"
+                           "A favorite color, a kitchen full of yellow pottery, a memory of sweet peas in a grandmother’s "
+                           "garden. Those are the details that help us choose the flowers. We arrange each order here "
+                           "in Briar Glen, tuck in your card and deliver it ourselves."),
+                    gallery=[dict(photo=photo("app/static/login-themes/spring.webp"), caption="Inside our Garden Lane shop")],
+                    delivery=("Local delivery is $8. Pickup at the flower counter is free. Choose a date at checkout. "
+                              "Our drivers deliver Monday through Saturday during shop hours.\n\n"
+                              "For offices, include the company name and suite. For a service, share the family name, "
+                              "venue and start time so we can arrange delivery before guests arrive."),
+                    substitutions=("We choose blooms as the seasons change. If a stem is unavailable, we match the color, "
+                                   "shape and value of the arrangement. Tell us in the order notes if a flower is essential."),
+                    returns=("If an arrangement arrives damaged, call the shop on the day it arrives. Keep the flowers "
+                             "and your order number handy so we can talk through a replacement."),
                     privacy="This shared demonstration resets hourly. Please use fictional information only.",
-                    newsletter_mode="off", heritage_layout="bloom", bloom_heading="Fresh flowers for every day")
-        location = dict(name="Bellflower", address="1 Example Street", city="Example City", region="SC",
-                        zip="00000", phone=shop["phone"], hours="Monday to Saturday, 9 am to 5 pm")
-        draft = storefront.normalize(db, dict(shop=shop, locations=[location], **demo_catalog.populate(db, photo)))
+                    newsletter_mode="off")
+        location = dict(name="Bellflower", address="14 Garden Lane", city="Briar Glen", region="SC",
+                        phone=shop["phone"], hours="Monday to Saturday, 9 am to 5 pm",
+                        description="Find our green storefront by the town square. Pick up orders at the flower counter inside.",
+                        photo=shop["photo"], photo_alt=shop["photo_alt"], map_mode="off", delivery_slug="briar-glen")
+        areas = [
+            dict(name="Briar Glen", region="SC", collection_id="arrangements",
+                 description="We deliver to homes and workplaces across Briar Glen, from the town square to the lake.",
+                 questions="Can I pick up instead? | Choose pickup at checkout. We’ll have your flowers ready at the counter.\n"
+                           "How much is delivery? | Each delivery within Briar Glen costs $8."),
+            dict(name="Willow Hall Chapel", kind="facility", collection_id="sympathy-and-funeral",
+                 description="For a visitation or funeral, include the service time and family name in the delivery notes."),
+        ]
+        pages = [
+            dict(title="Weddings & events", slug="weddings", photo=photo("src/demo-photos/weddings.webp"),
+                 photo_alt="Peach and ivory garden roses on an outdoor wedding table",
+                 description="From a hand-tied bouquet for two to a long table under the oaks, we design wedding flowers "
+                             "around your venue, season and budget.\n\n"
+                             "For a first conversation, bring your date, a guest count and a few colors you love. "
+                             "We’ll plan the personal flowers, ceremony pieces and reception tables together.",
+                 local_links="Contact the shop | /contact/\nBrowse seasonal flowers | /collections/seasonal-favorites/"),
+            dict(title="Flower care", slug="flower-care", photo=photo("src/demo-photos/bright-5.webp"),
+                 photo_alt="Pink tulips in a clear vase",
+                 description="Start with a clean vase and cool water. Trim a half inch off the stems at an angle and "
+                             "remove any leaves below the waterline.\n\nTop up the vase each morning. Every other day, "
+                             "rinse it out, replace the water and give the stems a fresh cut. A spot away from direct "
+                             "sun, heating vents and ripening fruit will keep the flowers looking their best.",
+                 local_links="Shop arrangements | /collections/arrangements/"),
+            dict(title="Common questions", slug="faq", photo=photo("src/demo-photos/florist2-5.webp"),
+                 photo_alt="A hand-tied seasonal bouquet ready for pickup",
+                 description="What does Designer’s Choice mean?\nChoose a palette and price. Our florist will select the "
+                             "best stems at the counter that morning.\n\nWhich size is pictured?\nStandard is the size "
+                             "shown. Deluxe adds extra stems and Premium adds more focal flowers.\n\n"
+                             "Can I include a gift?\nChoose chocolates, balloons or a teddy bear with your bouquet. "
+                             "Write a personal card message at checkout.",
+                 local_links="Designer’s Choice | /collections/designers-choice/\nDelivery and pickup | /delivery/"),
+        ]
+        draft = storefront.normalize(db, dict(shop=shop, locations=[location], areas=areas, pages=pages,
+                                              **demo_catalog.populate(db, photo)))
         published = storefront.snapshot(db, draft, publish=True)
         storefront.record_page_changes(db, published, None, now)
         db.execute("INSERT INTO storefront VALUES (1,1,?,?,?)",

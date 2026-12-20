@@ -19,11 +19,11 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import storefront_marketing
+    from . import storefront_marketing, storefront_themes
     from . import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from .request_payloads import bounded_body, json_object
 else:
-    import storefront_marketing
+    import storefront_marketing, storefront_themes
     import financials, proposal_images, staff, storefront_orders, storefront_pages, storefront_visitors
     from request_payloads import bounded_body, json_object
 
@@ -1017,16 +1017,13 @@ def filter_unavailable(data):
     return paths | {r["old"] for r in data["redirects"] if r["new"] in paths}
 
 
-@lru_cache(maxsize=1)
 def demo_themes():
-    if __package__:
-        from . import storefront_operator
-    else:
-        import storefront_operator
-    return storefront_operator.available_themes()
+    return storefront_themes.DEMO_THEMES
 
 
 def file_response(pos, route, *, draft=False, query="", host="", width="", demo_theme=None):
+    if draft and getattr(pos, "LIVE_DEMO", False):
+        return Response(status_code=404)
     with closing(pos.get_db()) as db, db:
         db.execute("BEGIN")
         if draft:

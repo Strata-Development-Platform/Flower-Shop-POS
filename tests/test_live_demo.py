@@ -11,11 +11,56 @@ from threading import Event
 import unittest
 from unittest.mock import Mock, patch
 
-from app import demo, staff, storefront, storefront_pages
+from app import demo, staff, storefront, storefront_pages, storefront_themes
 from src import live_demo
 
 
 class LiveDemoTest(unittest.TestCase):
+    def test_demo_designs_are_private_and_keep_core_purchasing(self):
+        from src.validate_storefront_theme import PageCheck
+
+        designs = dict(storefront.demo_themes())
+        self.assertEqual(list(designs), [
+            "magnolia-market", "petal-pop", "still-life", "silk-and-pearl",
+            "storybook-garden", "form-and-field", "citrus-coast", "flower-press",
+        ])
+        self.assertTrue(designs.keys().isdisjoint(storefront_themes.BUNDLED))
+        with self.assertRaises(ValueError):
+            storefront_themes.load_demo("virginia-heritage")
+        with TemporaryDirectory() as temp, closing(sqlite3.connect(live_demo.create_shop(temp))) as db:
+            data = json.loads(db.execute("SELECT published FROM storefront").fetchone()[0])
+            paths = storefront_pages.routes(data)
+            for key in designs:
+                bar = demo.theme_bar(designs, key, "", "", "fixture")[1]
+                # The demo ignores the host theme directory, including matching custom names.
+                with patch.dict(os.environ, POS_STOREFRONT_THEME_DIR=temp):
+                    with self.assertRaises(ValueError):
+                        storefront_themes.load(key)
+                    for path, (section, item) in paths.items():
+                        if section == "products" and item["slug"] not in {"roses", "box-of-chocolates"}:
+                            continue
+                        with self.subTest(key=key, path=path):
+                            html, mime = storefront_pages.render(data, path, design=key, demo_bar=bar)
+                            self.assertEqual(mime, "text/html")
+                            self.assertIn(f'data-storefront-design="{key}"', html)
+                            self.assertIn('aria-label="Shop by occasion"', html)
+                            self.assertIn('data-bloom-count', html)
+                            self.assertIn('aria-label="Store policies"', html)
+                            self.assertNotIn("virginia-heritage", html)
+                            self.assertNotIn("storefront-payment.js", html)
+                            self.assertEqual("live-demo-checkout.js" in html, section == "checkout")
+                            parser = PageCheck()
+                            parser.feed(html)
+                            self.assertEqual((parser.main, parser.h1), (1, 1))
+                            self.assertEqual(parser.add, {"products": 1, "checkout": 4}.get(section, 0))
+                            self.assertEqual(parser.checkout, int(section == "checkout"))
+                            if section == "home":
+                                self.assertEqual(html.count('class="product-card"'), 4)
+                                for group in data["collections"]:
+                                    self.assertIn(f'href="collections/{group["slug"]}/"', html)
+                                for page in data["pages"]:
+                                    self.assertIn(f'href="pages/{page["slug"]}/"', html)
+
     def test_complete_published_catalog(self):
         with TemporaryDirectory() as temp:
             path = live_demo.create_shop(temp)
@@ -139,8 +184,8 @@ from app import demo_orders, main
 assert not main.DEMO_MODE and not main.LIVE_DEMO
 assert demo_orders.start(main) == []
 client = TestClient(main.app, base_url="https://ordinary.example", follow_redirects=False)
-client.cookies.set("demo_theme", "atelier")
-home = client.get("/?theme=atelier")
+client.cookies.set("demo_theme", "magnolia-market")
+home = client.get("/?theme=petal-pop")
 assert home.status_code == 200 and 'data-storefront-design="garden"' in home.text
 assert "shop-demo" not in home.text and "demo_theme" not in home.headers.get("set-cookie", "")
 checkout = client.get("/checkout/").text
@@ -150,6 +195,13 @@ assert "demo" not in client.get("/checkout/payment/context").json()
 assert client.post("/demo/start").status_code == 404
 assert client.post("/checkout/", json={"demo":True}).status_code == 410
 assert main.fsn_orders.connection(main)[1] is False
+with main.get_rw() as db:
+    db.execute("UPDATE meta SET v='virginia-heritage' WHERE k='operator_storefront_design'")
+for design, _ in main.storefront.demo_themes():
+    reserved = client.get("/?theme=" + design)
+    assert 'data-storefront-design="virginia-heritage"' in reserved.text and "shop-demo" not in reserved.text
+    assert client.get(f"/assets/theme/{design}.webp?theme={design}").status_code == 404
+assert client.get("/assets/theme/bloom.webp").status_code == 200
 """
             subprocess.run([sys.executable, "-c", regular], check=True, env={**env, "POS_DEMO": "0"}, timeout=30)
             with closing(sqlite3.connect(path)) as db:
@@ -168,6 +220,7 @@ assert main.fsn_orders.connection(main)[1] is False
 
 SHOPPER = r"""
 from contextlib import closing
+from html import escape
 import sqlite3
 from uuid import uuid4
 from fastapi.testclient import TestClient
@@ -181,17 +234,39 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert 'aria-label="Previous theme"' in home.text and 'aria-label="Next theme"' in home.text
     assert "noindex" in home.headers["x-robots-tag"]
     assert "Disallow: /" in client.get("/robots.txt").text
-    for key, label in themes:
+    first = themes[0][0]
+    assert f'data-storefront-design="{first}"' in home.text
+    with closing(sqlite3.connect(main.DB)) as db, db:
+        db.execute("UPDATE meta SET v='virginia-heritage' WHERE k='operator_storefront_design'")
+    client.cookies.clear()
+    client.cookies.set("demo_theme", "virginia-heritage", domain="demo.example.test", path="/")
+    for route in ["/", "/?theme=virginia-heritage", "/products/roses/?theme=sunlit-florist",
+                  "/checkout/?theme=virginia-heritage", "/?theme=unknown-customer"]:
+        blocked = client.get(route)
+        assert f'data-storefront-design="{first}"' in blocked.text
+        assert "Virginia Heritage" not in blocked.text
+    assert client.get("/assets/theme/bloom.webp?theme=virginia-heritage").status_code == 404
+    assert client.get("/assets/theme.css?theme=virginia-heritage").text == client.get("/assets/theme.css?theme="+first).text
+    styles = set()
+    for index, (key, label) in enumerate(themes):
         page = client.get("/?theme=" + key)
         assert f'data-storefront-design="{key}"' in page.text and "no-store" in page.headers["cache-control"]
-    first, last = themes[0][0], themes[-1][0]
-    assert f'?theme={first}" aria-label="Next theme"' in page.text
-    assert f'?theme={last}" aria-label="Previous theme"' in client.get("/?theme=" + first).text
+        assert f'assets/theme/{key}.webp?theme={key}' in page.text and escape(label) in page.text
+        assert f'?theme={themes[index - 1][0]}" aria-label="Previous theme"' in page.text
+        assert f'?theme={themes[(index + 1) % len(themes)][0]}" aria-label="Next theme"' in page.text
+        assert client.get(f"/assets/theme/{key}.webp?theme={key}").content[:4] == b"RIFF"
+        styles.add(client.get("/assets/theme.css").text)
+        results = client.get("/catalog/?q=roses&min=30")
+        assert f'data-storefront-design="{key}"' in results.text and "q=roses&amp;min=30&amp;theme=" in results.text
+        assert "live-demo-checkout.js" in client.get("/checkout/").text
+    assert len(styles) == len(themes)
+    assert client.get("/static/fonts/great-vibes.woff2").content[:4] == b"wOF2"
+    client.get("/?theme=" + first)
     item = client.get("/products/roses/")
     assert f'data-storefront-design="{first}"' in item.text and item.text.count("data-storefront-addon") == 4
     assert all(f'data-variant="{v}"' in item.text for v in ("Standard", "Deluxe", "Premium"))
     client.cookies.clear()
-    assert 'data-storefront-design="sunlit-florist"' in client.get("/").text
+    assert f'data-storefront-design="{first}"' in client.get("/").text
     checkout = client.get("/checkout/").text
     assert "live-demo-checkout.js" in checkout and "tokenizer" not in checkout and "storefront-payment.js" not in checkout
     assert "data-email-receipt" not in checkout and "data-print-receipt" in checkout
