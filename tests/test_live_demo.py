@@ -145,6 +145,7 @@ assert home.status_code == 200 and 'data-storefront-design="garden"' in home.tex
 assert "shop-demo" not in home.text and "demo_theme" not in home.headers.get("set-cookie", "")
 checkout = client.get("/checkout/").text
 assert "storefront-payment.js" in checkout and "live-demo" not in checkout
+assert "data-email-receipt" in checkout and "data-print-receipt" in checkout
 assert "demo" not in client.get("/checkout/payment/context").json()
 assert client.post("/demo/start").status_code == 404
 assert client.post("/checkout/", json={"demo":True}).status_code == 410
@@ -193,6 +194,7 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert 'data-storefront-design="sunlit-florist"' in client.get("/").text
     checkout = client.get("/checkout/").text
     assert "live-demo-checkout.js" in checkout and "tokenizer" not in checkout and "storefront-payment.js" not in checkout
+    assert "data-email-receipt" not in checkout and "data-print-receipt" in checkout
     assert client.get("/static/live-demo-checkout.js").status_code == 200
     assert client.get("/pos").headers["location"].startswith("/login")
     context = client.get("/checkout/payment/context").json()

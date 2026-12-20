@@ -557,7 +557,6 @@
       add(article, "p", "Questions about your order? " + (receipt.shop_phone || "Contact the shop."));
       notice.textContent = "";
       print.disabled = false;
-      email.hidden = email.disabled = Boolean(result.demo);
       print.onclick = () => {
         const copy = article.cloneNode(true);
         copy.classList.add("receipt-print-copy");
@@ -570,7 +569,8 @@
         window.addEventListener("afterprint", cleanup, {once:true});
         try { window.print(); } catch (_) { cleanup(); }
       };
-      if (result.demo) return;
+      if (result.demo || !email) return;
+      email.disabled = false;
       email.onclick = async () => {
         email.disabled = true;
         notice.textContent = "Sending receipt…";

@@ -1102,7 +1102,7 @@ def content(data, path, section, item, *, preview=False, bloom=False, demo=False
             + '</div><section data-order-confirmation class="order-confirmation" hidden aria-labelledby="order-confirmation-heading">'
             + '<p data-confirmation-message role="status"></p><div data-confirmation-details></div>'
             + '<div class="confirmation-actions"><button type="button" class="button" data-print-receipt disabled>Print receipt</button>'
-            + '<button type="button" class="button" data-email-receipt disabled>Email receipt</button>'
+            + ('' if demo else '<button type="button" class="button" data-email-receipt disabled>Email receipt</button>')
             + link(path, "/catalog/", "Continue shopping") + '</div><p role="status" data-receipt-status></p></section>')
     if section == "collections":
         rows = data["products"]
