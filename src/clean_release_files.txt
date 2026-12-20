@@ -171,7 +171,6 @@ app/static/fsn-orders.js
 app/static/order-notifications.js
 app/static/order-notifications.css
 app/static/demo-attention.wav
-app/static/demo-youve-got-order.wav
 app/static/new-order-received.wav
 app/static/fsn-reference.css
 app/static/fsn-reference.js

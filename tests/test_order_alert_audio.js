@@ -164,12 +164,9 @@ test('default announcement plays the packaged voice buffer while the document is
   assert.equal(ui.spoken.length,0);
 });
 
-test('both demo inboxes play the shared You’ve got a new order recording and ignore a previous shop override',async()=>{
+test('both demo inboxes use browser speech and ignore a previous shop override',async()=>{
   for(const first of ['web','wire']){
-    const ui=audio({speech:false}),starts=[],requests=[];
-    const bytes=readFileSync(path.join(__dirname,'../app/static/demo-youve-got-order.wav'));
-    assert.equal(bytes.toString('ascii',0,4),'RIFF');
-    assert.equal(bytes.toString('ascii',8,12),'WAVE');
+    const ui=audio(),requests=[];
     for(const key of ['order-alert','web-order-alert','order-alert-sound','order-audio-options','order-alert-test','web-ack']){
       ui.nodes.set('#'+key,{});
     }
@@ -178,11 +175,8 @@ test('both demo inboxes play the shared You’ve got a new order recording and i
     ui.context.localStorage=new Map([['pos.order-sound.102','silent'],['pos.order-sound.demo.previous.102','silent']]);
     ui.context.localStorage.getItem=key=>ui.context.localStorage.get(key);
     ui.context.localStorage.setItem=(key,value)=>ui.context.localStorage.set(key,value);
-    ui.context.fetch=async url=>{requests.push(url);return {ok:true,arrayBuffer:async()=>bytes};};
+    ui.context.fetch=async url=>{requests.push(url);return {ok:false};};
     ui.context.AudioContext.prototype.decodeAudioData=async value=>value;
-    ui.context.AudioContext.prototype.createBufferSource=()=>({
-      connect(node){this.gain=node.gain;return node;},start(){starts.push([this.buffer,this.gain.value]);},stop(){}
-    });
     const alerts=vm.runInContext('orderNotifications',ui.context);
     const idle=()=>new Promise(()=>{});
     alerts.start(102,1,idle,idle,null,'fresh');
@@ -194,10 +188,12 @@ test('both demo inboxes play the shared You’ve got a new order recording and i
       wire:()=>alerts.fsn({...prefs,environment:'development',alerts:[{order_id:'123',revision:1}]})
     };
     send[first]();
-    assert.deepEqual(starts,[[bytes,.55]]);
+    assert.equal(ui.spoken.length,1);
+    assert.equal(ui.spoken[0].text,"You've got a new order!");
+    assert.equal(ui.spoken[0].volume,.55);
     send[first==='web'?'wire':'web']();
-    assert.equal(starts.length,1);
-    assert.deepEqual(requests,['/static/demo-youve-got-order.wav']);
+    assert.equal(ui.spoken.length,1);
+    assert.deepEqual(requests,[]);
     for(const key of ['#order-alert','#web-order-alert','#fsn-order-alert'])assert.equal(ui.nodes.get(key).hidden,false);
   }
 });

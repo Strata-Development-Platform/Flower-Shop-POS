@@ -343,8 +343,9 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
             assert alerts["alerts" if "fsn" in path else "rows"], path
 
     check_notifications("youve-got-order", 55)
-    assert client.get("/static/demo-youve-got-order.wav").content[:4] == b"RIFF"
-    assert next(s for s in client.get("/api/settings").json() if s["key"]=="fsn_alert_sound")["value"] == "youve-got-order"
+    setting = next(s for s in client.get("/api/settings").json() if s["key"]=="fsn_alert_sound")
+    assert setting["value"] == "youve-got-order"
+    assert dict(setting["options"])[setting["value"]] == "Voice · You've got a new order"
     post("/api/settings", fsn_alert_sound="garden-chimes", fsn_alert_volume=35)
     check_notifications("garden-chimes", 35)
     assert post("/api/settings", tax_rate="6.75")["ok"]
