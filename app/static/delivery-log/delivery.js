@@ -2,6 +2,7 @@
 
 const byId = id => document.getElementById(id);
 const form = byId("sign-in");
+const demoDelivery = document.body?.hasAttribute?.("data-live-demo");
 const view = byId("driver-view");
 const dialog = byId("proof");
 const dayInput = byId("delivery-day");
@@ -231,7 +232,7 @@ async function refreshStops({keepMessage = false} = {}) {
     if (request !== stopRequest) return;
     form.hidden = true;
     view.hidden = false;
-    if (!checkedSharingOnOpen && !document.hidden) {
+    if (!demoDelivery && !checkedSharingOnOpen && !document.hidden) {
       checkedSharingOnOpen = true;
       if (!window.sessionStorage?.getItem("driver-location-paused")) {
         locationEnabled = true;
@@ -356,8 +357,8 @@ function openProof(stop, mode = "order") {
   byId("paper-date").required = byId("paper-destination").required = paper;
   byId("proof-details").hidden = add;
   byId("proof-details").open = false;
-  byId("proof-photo-fields").hidden = add && stop.has_photo;
-  byId("signature-box").hidden = add && stop.has_signature;
+  byId("proof-photo-fields").hidden = demoDelivery || add && stop.has_photo;
+  byId("signature-box").hidden = demoDelivery || add && stop.has_signature;
   byId("proof-title").textContent = paper ? "Log paper-ticket delivery" : add ? "Add delivery proof" : "Mark delivered";
   byId("save-proof").textContent = paper ? "Save delivery" : add ? "Save proof" : "Mark delivered";
   byId("proof-stop").textContent = stop ?
@@ -373,6 +374,11 @@ function openProof(stop, mode = "order") {
   clearSignature();
   dialog.showModal();
   syncProofSave();
+  if (demoDelivery) {
+    byId("proof-enable-location").hidden = true;
+    byId("proof-location-status").textContent = "A sample photo, GPS location and signature will be attached automatically.";
+    return;
+  }
   byId("proof-enable-location").hidden = false;
   byId("proof-enable-location").disabled = false;
   byId("proof-location-status").textContent = "Location is off. Enable sharing or save without a location.";
@@ -421,7 +427,9 @@ byId("complete").onsubmit = async event => {
       endpoint = "stops/" + activeStop.entity_id + "/delivered";
     }
     let result;
-    if (byId("proof-enable-location").hidden) {
+    if (demoDelivery) {
+      result = await api(endpoint, data);
+    } else if (byId("proof-enable-location").hidden) {
       try {
         const key = await requireDeliveryLocation();
         result = await api(endpoint, {...data, location_share_key: key});

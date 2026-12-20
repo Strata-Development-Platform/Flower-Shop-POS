@@ -14,7 +14,7 @@ import time
 from tempfile import TemporaryDirectory
 from threading import Event
 
-from app import storefront
+from app import demo, storefront
 from . import demo_catalog, demo_history
 from .init_clean import initialize
 
@@ -110,6 +110,7 @@ def create_shop(directory):
         db.execute("INSERT INTO storefront VALUES (1,1,?,?,?)",
                    (storefront.serialized(draft), storefront.serialized(published), now))
         storefront.set_activation(db, True)
+        demo.seed_roles(db)
         demo_history.seed(db, published)
     return path
 

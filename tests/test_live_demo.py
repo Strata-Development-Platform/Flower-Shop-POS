@@ -129,7 +129,7 @@ class LiveDemoTest(unittest.TestCase):
                 self.assertEqual(db.execute("SELECT count(*) FROM staff_sessions").fetchone()[0], 0)
                 if sessions:
                     self.assertIsNone(staff.session(db, sessions[0]))
-                sessions.append(staff.new_session(db, demo.manager_id(db), 3600))
+                sessions.append(staff.new_session(db, demo.pos_id(db, "staff"), 3600))
                 db.execute("UPDATE catalog SET price=0")
                 db.execute("UPDATE storefront SET published=NULL")
                 self.assertTrue(db.execute("SELECT count(*) FROM catalog WHERE price=0").fetchone()[0])
@@ -193,6 +193,14 @@ assert "storefront-payment.js" in checkout and "live-demo" not in checkout
 assert "data-email-receipt" in checkout and "data-print-receipt" in checkout
 assert "demo" not in client.get("/checkout/payment/context").json()
 assert client.post("/demo/start").status_code == 404
+assert client.post("/demo/start?role=admin").status_code == 404
+assert "demo-admin" not in client.get("/login?switch=1").text
+assert "data-live-demo" not in client.get("/delivery-log").text
+assert "demo-clock" not in client.get("/timeclock").text
+with main.get_db() as db:
+    assert not db.execute("SELECT 1 FROM staff_accounts WHERE username LIKE 'demo-%'").fetchone()
+    assert not db.execute("SELECT 1 FROM delivery_log_codes").fetchone()
+    assert not db.execute("SELECT 1 FROM delivery_log_delivery_locations").fetchone()
 assert client.post("/checkout/", json={"demo":True}).status_code == 410
 assert main.fsn_orders.connection(main)[1] is False
 with main.get_rw() as db:
@@ -216,6 +224,144 @@ assert client.get("/assets/theme/bloom.webp").status_code == 200
             live_demo.create_shop(temp)
             env = {**os.environ, **live_demo.worker_environment(Path(temp))}
             subprocess.run([sys.executable, "-c", SHOPPER], check=True, env=env, timeout=60)
+
+    def test_live_roles_driver_reports_and_timeclock(self):
+        with TemporaryDirectory() as temp:
+            live_demo.create_shop(temp)
+            env = {**os.environ, **live_demo.worker_environment(Path(temp))}
+            subprocess.run([sys.executable, "-c", ROLES], check=True, env=env, timeout=60)
+
+
+ROLES = r"""
+from contextlib import closing
+from io import BytesIO
+from uuid import uuid4
+from fastapi.testclient import TestClient
+from PIL import Image
+from app import main, staff
+
+origin = "https://demo.example.test"
+with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_redirects=False) as client:
+    def start(role):
+        result = client.post("/demo/start", params={"role": role})
+        assert result.status_code == 303, (role, result.text[:180])
+        return result.headers["location"]
+
+    def post(url, **data):
+        response = client.post(url, json=data)
+        assert response.status_code == 200, (url, response.status_code, response.text[:200])
+        return response.json()
+
+    def no_pos():
+        assert main.COOKIE not in client.cookies
+        for path in ["/pos", "/api/staff/session", "/api/admin/staff", "/api/orders", "/api/timeclock/mine"]:
+            assert client.get(path).status_code in (303, 403), path
+
+    page = client.get("/login").text
+    for text in ("Admin", "Staff", "Delivery Driver", "Timeclock Only", "demo-admin", "Garden101",
+                 "demo-staff", "Petal102", "7102", "7104", "demo-clock", "Bloom106"):
+        assert text in page, text
+    assert "%%" not in page
+    assert client.post("/demo/start?role=owner").status_code == 400
+    no_pos()
+    for username, password in (("demo-clock", "Bloom106"), ("demo-driver", "7104")):
+        assert client.post("/login", data={"username":username,"password":password}).status_code == 401
+    no_pos()
+    login = client.post("/login", data={"username":"demo-admin","password":"Garden101"})
+    assert login.headers["location"] == "/pos"
+    admin = client.cookies[main.COOKIE]
+    assert client.get("/api/staff/session").json()["admin"]
+    assert "Switch role" in client.get("/pos").text
+    assert "Delivery Driver" in client.get("/login?switch=1").text
+    for path in ["/api/admin/staff", "/api/admin/registers", "/api/admin/locations", "/api/admin/delivery-log",
+                 "/api/settings/payment-types", "/api/timeclock/settings", "/api/admin/storefront"]:
+        result = client.get(path)
+        assert result.status_code == 200, (path, result.status_code, result.text[:160])
+    assert post("/api/settings", tax_rate="6.75")["ok"]
+    assert any(s["key"]=="tax_rate" and s["value"]=="6.75" for s in client.get("/api/settings").json())
+    for url, data in [("/api/settings", {"smtp_enabled":"1"}), ("/api/settings", {"access_mode":"lan"}),
+                      ("/api/admin/staff", {"id":104,"active":False}), ("/api/settings/smtp-test", {}),
+                      ("/api/admin/storefront/unpublish", {}), ("/api/admin/storefront/publish", {}),
+                      ("/api/timeclock/reset_app_password", {"worker":106}), ("/checkout/payment/submit", {})]:
+        assert client.post(url, json=data).status_code == 403, url
+    assert client.put("/api/admin/delivery-log/codes/104", json={"code":"4567"}).status_code == 403
+    login = client.post("/login?next=/pos%3Fnotification%3Dweb-orders",
+                        data={"username":"demo-staff","password":"Petal102"})
+    assert login.headers["location"] == "/pos?notification=web-orders"
+    assert main.current_staff(admin) is None
+    session = client.get("/api/staff/session").json()
+    assert not session["admin"] and {"time_self", "drive", "orders", "sell"} <= set(session["permissions"]), session
+    assert not ({"approvals", "branch_settings", "approve_refunds", "time_approve"} & set(session["permissions"]))
+    assert client.get("/api/admin/staff").status_code == 403
+    assert client.post("/api/settings", json={"tax_rate":"2"}).status_code == 403
+    assert client.get("/api/timeclock/mine").status_code == 200
+    assert "Petal102" in client.get("/timeclock").text
+    assert 'value="7102"' in client.get("/delivery-log").text
+    assert post("/delivery-log/api/session", code="7102")["name"] == session["name"]
+    assert post("/api/timeclock/verify", self=True)["nonce"]
+    assert post("/timeclock/api/verify", username="demo-staff", password="Petal102")["nonce"]
+    staff_token = client.cookies[main.COOKIE]
+    assert start("driver") == "/delivery-log"
+    no_pos()
+    assert main.current_staff(staff_token) is None
+    driver = client.get("/delivery-log")
+    assert 'value="7104"' in driver.text and 'data-live-demo' in driver.text
+    assert "geolocation=()" in driver.headers["permissions-policy"]
+    assert client.get("/delivery-log/api/stops").status_code == 401
+    assert client.post("/delivery-log/api/session", json={"code":"9999"}).status_code == 401
+    assert post("/delivery-log/api/session", code="7104")["name"] == "Jamie Sample"
+    no_pos()
+    stops = client.get("/delivery-log/api/stops").json()
+    done = [s for s in stops["rows"] if s["outcome"]=="delivered"]
+    assert done and all(s["has_photo"] and s["has_signature"] for s in done)
+    assert not any(s["can_add_proof"] for s in stops["rows"])
+    pending = next(s for s in stops["rows"] if s["outcome"]!="delivered")
+    assert client.post("/delivery-log/api/location", json={}).status_code == 403
+    eid = pending["entity_id"]
+    assert post(f"/delivery-log/api/stops/{eid}/delivered", date=stops["date"], route=pending.get("route"),
+                photo="discard", signature="discard")["ok"]
+    for kind, fmt in (("photo","JPEG"), ("signature","PNG")):
+        r = client.get(f"/delivery-log/api/proof/order/{eid}/{kind}")
+        assert r.status_code == 200, r.status_code
+        with Image.open(BytesIO(r.content)) as image:
+            assert image.format == fmt and image.width > 200
+            image.verify()
+    assert start("clock") == "/timeclock"
+    no_pos()
+    assert client.get("/delivery-log/api/stops").status_code == 401
+    clock = client.get("/timeclock").text
+    assert 'value="demo-clock"' in clock and 'value="Bloom106"' in clock
+    assert client.post("/timeclock/api/verify", json={"username":"demo-driver","password":"7104"}).status_code == 401
+    auth = post("/timeclock/api/verify", username="demo-clock", password="Bloom106")
+    assert "in" in auth["actions"]
+    punch = post("/timeclock/api/punch", location=auth["locations"][0]["id"], action="in", nonce=auth["nonce"],
+                 request_key=uuid4().hex, job=auth["jobs"][0])
+    assert punch["action"] == "in", punch
+    no_pos()
+    assert client.post("/demo/start?role=admin").status_code == 400
+    assert client.post("/login", data={"username":"demo-admin","password":"Garden101"}).status_code == 303
+    history = client.get("/api/delivery-history?calendar=true").json()
+    assert len(history["rows"]) >= 4 and history["days"][history["today"]] >= 4
+    assert all(row["has_photo"] and row["has_signature"] for row in history["rows"])
+    for record in [eid, done[0]["entity_id"], 7, 9]:
+        report = client.get(f"/api/delivery-history/report/order/{record}")
+        assert report.status_code == 200, (record, report.text[:200])
+        assert all(t in report.text for t in ["data:image/jpeg;base64,", "data:image/png;base64,",
+                                             "Open map at", "Demo only", "/pos#delivery-history"])
+    with closing(main.get_db()) as db:
+        assert staff.authenticate(db, "demo-admin", "Garden101")["id"] == 101
+        assert staff.authenticate(db, "demo-staff", "Petal102")["id"] == 102
+        assert not staff.authenticate(db, "demo-clock", "Bloom106")
+        assert not staff.authenticate(db, "demo-driver", "7104")
+        completed = db.execute("SELECT count(*) FROM orders WHERE order_type LIKE '% / Delivery' AND detail_status='Taken/Delivered'").fetchone()[0]
+        assert completed > 450
+        assert completed == db.execute('''SELECT count(*) FROM delivery_log_proof p
+            JOIN delivery_log_delivery_locations l USING(entity_id,driver_id) JOIN orders o USING(entity_id)
+            WHERE length(p.photo)>1000 AND length(p.signature)>300 AND l.accuracy>0
+            AND o.order_type LIKE '% / Delivery' AND o.detail_status='Taken/Delivered' ''').fetchone()[0]
+        assert not db.execute("SELECT 1 FROM delivery_log_locations").fetchone()
+        assert not db.execute("SELECT 1 FROM gateway_payment_attempts").fetchone()
+"""
 
 
 SHOPPER = r"""

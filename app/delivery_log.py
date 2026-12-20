@@ -18,10 +18,10 @@ from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import dispatch, delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
+    from . import demo_proof, dispatch, delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
     from .request_payloads import json_object
 else:
-    import dispatch, delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
+    import demo_proof, dispatch, delivery_routing, financials, fsn_orders, local_time, order_refunds, print_contacts, staff
     from request_payloads import json_object
 
 
@@ -340,13 +340,16 @@ def save_delivery(pos, digest, eid, data):
         check = completion_stop(con, pos, digest, eid, day)
         if not isinstance(check, tuple):
             return check
+    practice = getattr(pos, "LIVE_DEMO", False)
+    if practice:
+        data = {**data, "without_location": True, "photo": None, "signature": None}
     name, note = data.get("recipient", ""), data.get("note", "")
     if not isinstance(name, str) or len(name) > 120 or not isinstance(note, str) or len(note) > 500:
         return error("Use up to 120 characters for the recipient name and 500 for the note.")
     try:
         actual_miles = delivery_routing.reported_miles(data.get("actual_miles"))
-        photo = proof_image(data.get("photo"))
-        signature = proof_image(data.get("signature"), signature=True)
+        photo = demo_proof.doorstep() if practice else proof_image(data.get("photo"))
+        signature = demo_proof.signature(eid % 16) if practice else proof_image(data.get("signature"), signature=True)
     except ValueError as exc:
         return error(str(exc))
     with closing(pos.get_rw()) as con, con:
@@ -364,7 +367,9 @@ def save_delivery(pos, digest, eid, data):
         note = note.strip() or None
         con.execute("INSERT INTO delivery_log_proof VALUES (?,?,?,?,?,?,?)",
                     (eid, driver_id, stamp, name.strip() or None, note, photo, signature))
-        if data.get("without_location") is not True:
+        if practice:
+            demo_proof.location(con, eid, driver_id, stamp)
+        elif data.get("without_location") is not True:
             capture_delivery_location(con, "order", eid, driver_id, stamp)
         con.execute("""INSERT INTO delivery_assignments(entity_id,driver_id,outcome,note,updated_at,actual_miles)
             VALUES (?,?,'delivered',?,?,?) ON CONFLICT(entity_id) DO UPDATE SET
@@ -372,7 +377,8 @@ def save_delivery(pos, digest, eid, data):
             updated_at=excluded.updated_at,actual_miles=excluded.actual_miles""",
                     (eid, driver_id, note, stamp, actual_miles))
         con.execute("UPDATE orders SET detail_status='Taken/Delivered',updated_at=? WHERE entity_id=?", (stamp, eid))
-        fsn_orders.queue_delivery(con, eid, stamp)
+        if not practice:
+            fsn_orders.queue_delivery(con, eid, stamp)
         actor = f"staff:{driver_id}:delivery-log"
         pos.audit(con, "delivery_assignments", eid, "outcome", stop["assignment_outcome"], "delivered", actor=actor)
         if actual_miles is not None:
@@ -850,6 +856,8 @@ def admin_summary(pos):
 
 
 def set_code(pos, driver_id, code):
+    if getattr(pos, "LIVE_DEMO", False) and driver_id in pos.demo.DRIVER_CODES:
+        return error("The public demo driver codes are reserved.", 403)
     if code is not None and (not isinstance(code, str) or not CODE_PATTERN.fullmatch(code)):
         return error("Use 4 to 32 letters or numbers for the delivery code.")
     with closing(pos.get_rw()) as con, con:
@@ -874,9 +882,14 @@ def install(pos):
     assets = pos.APP / "static" / "delivery-log"
 
     @app.get(ROOT, include_in_schema=False)
-    async def delivery_log_page():
-        return HTMLResponse(pos.with_credits((assets / "index.html").read_text(encoding="utf-8")), headers={
-            "Permissions-Policy": "geolocation=(self), camera=(self)",
+    async def delivery_log_page(request: Request):
+        page = (assets / "index.html").read_text(encoding="utf-8")
+        practice = getattr(pos, "LIVE_DEMO", False)
+        if practice:
+            user = await run_in_threadpool(pos.current_staff, request.cookies.get(pos.COOKIE))
+            page = pos.demo.driver_page(page, user.id if user else None)
+        return HTMLResponse(pos.with_credits(page), headers={
+            "Permissions-Policy": "geolocation=(), camera=()" if practice else "geolocation=(self), camera=(self)",
             "Content-Security-Policy": "default-src 'self'; img-src 'self' blob: data:; frame-ancestors 'none'",
             "Referrer-Policy": "no-referrer",
         })
@@ -914,7 +927,12 @@ def install(pos):
             for row in rows:
                 row["directions_origin"] = origins[row["location_id"]]
         rows.sort(key=lambda row: (row["outcome"] == "delivered", row.get("position", 1000000), row["scheduled_time"] or "24:00", row["entity_id"]))
-        return {"name": driver["name"], "date": day, "today": today, "rows": rows + paper, "locations": locations, "routes": routes,
+        rows.extend(paper)
+        if getattr(pos, "LIVE_DEMO", False):
+            # Demo delivery proof is generated on completion. The public app cannot upload proof.
+            for row in rows:
+                row["can_add_proof"] = False
+        return {"name": driver["name"], "date": day, "today": today, "rows": rows, "locations": locations, "routes": routes,
                 "lists": lists, "notices": notices, "other_route_day": other_day}
 
     @app.post(ROOT + "/api/stops/{eid}/delivered")

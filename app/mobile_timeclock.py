@@ -46,6 +46,8 @@ def verify(pos, data, client, host, setup_host):
         raise tc.TimeError(DENIED, 401)
     creating = not worker["password_hash"]
     if creating:
+        if getattr(pos, "LIVE_DEMO", False):
+            raise tc.TimeError(DENIED, 401)
         if password:
             raise tc.TimeError("Leave the password blank to set up Timeclock.", 401)
         if "new_password" not in data:
@@ -134,8 +136,12 @@ def install(pos):
     assets = pos.APP / "static" / "timeclock"
 
     @pos.app.get(ROOT, include_in_schema=False)
-    async def timeclock_page():
-        return HTMLResponse(pos.with_credits((assets / "index.html").read_text(encoding="utf-8")), headers={
+    async def timeclock_page(request: Request):
+        page = (assets / "index.html").read_text(encoding="utf-8")
+        if getattr(pos, "LIVE_DEMO", False):
+            user = await run_in_threadpool(pos.current_staff, request.cookies.get(pos.COOKIE))
+            page = pos.demo.clock_page(page, user.id if user else None)
+        return HTMLResponse(pos.with_credits(page), headers={
             "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
             "Referrer-Policy": "no-referrer",
         })
