@@ -2967,6 +2967,42 @@ test("FSN never opens a ticket for a rejected, revised or out-of-location decisi
   assert.deepEqual(opened, []);
 });
 
+test("driver directions use the device for every stop and every section of a claimed route", async () => {
+  const element = () => ({
+    children: [], dataset: {}, append(...items) { this.children.push(...items); },
+    prepend(item) { this.children.unshift(item); }, showModal() {},
+  });
+  const links = el => el.href ? [el] : el.children.flatMap(links);
+  const stops = ["1 Main St", "2 Rose St", "3 Pine St", "4 Elm St", "5 Oak St"];
+  const body = element();
+  const context = vm.createContext({
+    URLSearchParams, document: {body, createElement: element}, window: {open: () => null},
+    navigator: {userAgent: "iPhone"}, refreshStops() {}, message: assert.fail,
+    api: async () => ({origin: "Shop", stops, saved: [...stops].reverse(), note: "Test route"}),
+  });
+  const driver = readFileSync(path.join(__dirname, "../app/static/delivery-log/delivery.js"), "utf8");
+  vm.runInContext(driver.slice(driver.indexOf("function node("), driver.indexOf("function loggedOut(")), context);
+  vm.runInContext(readFileSync(path.join(__dirname, "../app/static/route-map.js"), "utf8"), context);
+  function destinations(link) {
+    const url = new URL(link.href), params = url.searchParams;
+    assert.equal(url.origin + url.pathname, "https://www.google.com/maps/dir/");
+    assert.equal(params.has("origin"), false);
+    assert.equal(params.get("travelmode"), "driving");
+    return [...(params.get("waypoints")?.split("|") || []), params.get("destination")];
+  }
+  for (const state of [{}, {ready:true}, {route:1}, {started:true}, {out_for_delivery:true},
+                       {paper_id:2}, {outcome:"delivered"}]) {
+    const card = context.stopCard({...state, address: "1 Rose & Vine\nUnit #4", directions_origin: "Shop"});
+    assert.deepEqual(links(card).map(destinations), [["1 Rose & Vine, Unit #4"]]);
+  }
+  assert.equal(links(context.stopCard({directions_origin:"Shop"})).length, 0);
+  await context.routeButton("Map route", {id:1, state:"claimed", revision:2}, "map").onclick();
+  const mapped = links(body).map(destinations);
+  const saved = [...stops].reverse();
+  // Mobile offers one app link and two browser sections for each ordering.
+  assert.deepEqual(mapped, [stops, stops.slice(0,4), stops.slice(4), saved, saved.slice(0,4), saved.slice(4)]);
+});
+
 test("Google Maps links include every destination in order across desktop, mobile and URL limits", () => {
   const context = vm.createContext({URLSearchParams});
   vm.runInContext(readFileSync(path.join(__dirname,"../app/static/route-map.js"),"utf8"),context);
