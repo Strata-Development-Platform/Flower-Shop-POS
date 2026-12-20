@@ -130,6 +130,9 @@ class LiveDemoTest(unittest.TestCase):
                 if sessions:
                     self.assertIsNone(staff.session(db, sessions[0]))
                 sessions.append(staff.new_session(db, demo.pos_id(db, "staff"), 3600))
+                self.assertEqual(db.execute("SELECT value FROM settings WHERE key='fsn_alert_sound'").fetchone()[0],
+                                 "attention-order")
+                db.execute("UPDATE settings SET value='silent' WHERE key='fsn_alert_sound'")
                 db.execute("UPDATE catalog SET price=0")
                 db.execute("UPDATE storefront SET published=NULL")
                 self.assertTrue(db.execute("SELECT count(*) FROM catalog WHERE price=0").fetchone()[0])
@@ -277,6 +280,18 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
                  "/api/settings/payment-types", "/api/timeclock/settings", "/api/admin/storefront"]:
         result = client.get(path)
         assert result.status_code == 200, (path, result.status_code, result.text[:160])
+    def check_notifications(sound, volume):
+        for path in ("/api/fsn/inbox?alerts=1", "/api/web-orders?alerts=true"):
+            alerts = client.get(path).json()
+            assert alerts["alert_enabled"] and alerts["alert_wire_enabled"] and alerts["alert_web_enabled"]
+            assert alerts["alert_sound"] == sound and alerts["alert_volume_percent"] == volume, path
+            assert alerts["alerts" if "fsn" in path else "rows"], path
+
+    check_notifications("attention-order", 55)
+    assert client.get("/static/demo-attention.wav").content[:4] == b"RIFF"
+    assert next(s for s in client.get("/api/settings").json() if s["key"]=="fsn_alert_sound")["value"] == "attention-order"
+    post("/api/settings", fsn_alert_sound="garden-chimes", fsn_alert_volume=35)
+    check_notifications("garden-chimes", 35)
     assert post("/api/settings", tax_rate="6.75")["ok"]
     assert any(s["key"]=="tax_rate" and s["value"]=="6.75" for s in client.get("/api/settings").json())
     for url, data in [("/api/settings", {"smtp_enabled":"1"}), ("/api/settings", {"access_mode":"lan"}),
@@ -291,6 +306,8 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert main.current_staff(admin) is None
     session = client.get("/api/staff/session").json()
     assert not session["admin"] and {"time_self", "drive", "orders", "sell"} <= set(session["permissions"]), session
+    assert session["demo_generation"] and session["demo_generation"] == client.get("/api/register/context").json()["demo_generation"]
+    check_notifications("garden-chimes", 35)
     assert not ({"approvals", "branch_settings", "approve_refunds", "time_approve"} & set(session["permissions"]))
     assert client.get("/api/admin/staff").status_code == 403
     assert client.post("/api/settings", json={"tax_rate":"2"}).status_code == 403

@@ -47,6 +47,7 @@ def install(pos):
                          for loc in staff.available_locations(con, u.id, u.company_role)]
             time_zone = staff.location_time_zone(con, u.location)
             display = staff.display_preferences(con, u.id)
+            alerts = pos.order_notifications.client_options(pos, con)
             email = con.execute("SELECT email FROM staff_accounts WHERE id=?", (u.id,)).fetchone()[0]
             registers = [dict(row) for row in con.execute("SELECT id,name FROM registers WHERE location_id=? AND active=1 ORDER BY id", (u.location,))]
         permissions = sorted(permission for permission in set().union(*staff.ROLE_PERMISSIONS.values(), staff.EXTRA_PERMISSIONS)
@@ -55,7 +56,7 @@ def install(pos):
         return {"staff_id": u.id, "name": u.name, "email": email,
                 "admin": u.admin, "owner": u.company_role == "owner", "location": u.location,
                 "locations": locations, "register": u.register, "registers": registers, "permissions": permissions, "company_reports": u.admin or u.company_role == "bookkeeper",
-                "display": display, "time_zone": time_zone, "order_sounds": pos.order_notifications.ALERT_SOUNDS}
+                "display": display, "time_zone": time_zone, **alerts}
 
     @app.post("/api/staff/display")
     async def save_display_preferences(request: Request):
