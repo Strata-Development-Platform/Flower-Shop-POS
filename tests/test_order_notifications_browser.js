@@ -59,8 +59,8 @@ test("Shop settings preview and save only shared notification preferences withou
 });
 
 for(const demo of [false,true])test("an inactive POS tab plays the shared sound for each inbox in "+(demo?"the demo":"a regular shop"),async t=>{
-  const recording=demo?"/static/demo-attention.wav":"/static/new-order-received.wav";
-  const prefs=demo?{alert_sound:"attention-order",alert_enabled:true,alert_volume:"loud",
+  const recording=demo?"/static/demo-youve-got-order.wav":"/static/new-order-received.wav";
+  const prefs=demo?{alert_sound:"youve-got-order",alert_enabled:true,alert_volume:"loud",
                     alert_web_enabled:true,alert_wire_enabled:true}:{};
   const read=name=>fs.readFileSync("app/static/"+name,"utf8");
   const markup=read("index.html").match(/<details id="order-audio-options"[\s\S]*?(?=<section id="standing-alerts")/)[0];
@@ -97,7 +97,11 @@ for(const demo of [false,true])test("an inactive POS tab plays the shared sound 
   await page.evaluate(()=>{startWebOrderAlerts();startFsnOrderAlerts();});
   await page.click("summary");
   await page.waitForFunction(()=>fsnAudio?.state==="running" && orderVoice?.duration>0);
-  if(demo)assert.ok(await page.evaluate(()=>orderVoice.duration>2));
+  if(demo){
+    const wav=fs.readFileSync("app"+recording);
+    const expectedSeconds=wav.readUInt32LE(wav.indexOf("data")+4)/wav.readUInt32LE(28);
+    assert.ok(expectedSeconds>1 && Math.abs(await page.evaluate(()=>orderVoice.duration)-expectedSeconds)<.01);
+  }
   // Full Chromium activates the second tab. Headless Shell opens separate windows.
   const other=await browser.newPage();
   await other.bringToFront();

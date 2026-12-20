@@ -2,7 +2,10 @@
 let fsnAudio=null;
 let orderVoice=null, loadingOrderVoice=null;
 let defaultOrderSound="order-received";
-const ORDER_RECORDINGS={"order-received":"/static/new-order-received.wav","attention-order":"/static/demo-attention.wav"};
+const ORDER_RECORDINGS={
+  "order-received":"/static/new-order-received.wav",
+  "youve-got-order":"/static/demo-youve-got-order.wav",
+};
 
 // A local recording keeps the default announcement available without an installed system voice.
 function loadOrderVoice(){
@@ -208,9 +211,9 @@ const orderNotifications=(()=>{
     if(demoGeneration){
       // A prior visitor's browser override or acknowledgement must not outlive the demo shop.
       user="demo."+demoGeneration+"."+user;
-      defaultOrderSound="attention-order";
+      defaultOrderSound="youve-got-order";
       prefs.alert_sound=defaultOrderSound;
-      FSN_SPOKEN[defaultOrderSound]="Attention, a new order is waiting.";
+      FSN_SPOKEN["attention-order"]="Attention, a new order is waiting.";
     }
     started=true;storageKey="pos.order-notifications."+JSON.stringify([user,location]);
     const preference="pos.order-sound."+String(user);

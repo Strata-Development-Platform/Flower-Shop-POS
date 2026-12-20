@@ -164,10 +164,10 @@ test('default announcement plays the packaged voice buffer while the document is
   assert.equal(ui.spoken.length,0);
 });
 
-test('both demo inboxes play one shared attention recording and ignore a previous shop override',async()=>{
+test('both demo inboxes play the shared You’ve got a new order recording and ignore a previous shop override',async()=>{
   for(const first of ['web','wire']){
     const ui=audio({speech:false}),starts=[],requests=[];
-    const bytes=readFileSync(path.join(__dirname,'../app/static/demo-attention.wav'));
+    const bytes=readFileSync(path.join(__dirname,'../app/static/demo-youve-got-order.wav'));
     assert.equal(bytes.toString('ascii',0,4),'RIFF');
     assert.equal(bytes.toString('ascii',8,12),'WAVE');
     for(const key of ['order-alert','web-order-alert','order-alert-sound','order-audio-options','order-alert-test','web-ack']){
@@ -187,7 +187,7 @@ test('both demo inboxes play one shared attention recording and ignore a previou
     const idle=()=>new Promise(()=>{});
     alerts.start(102,1,idle,idle,null,'fresh');
     await ui.context.enableFsnSound();
-    const prefs={alert_enabled:true,alert_sound:'attention-order',alert_volume:'loud',
+    const prefs={alert_enabled:true,alert_sound:'youve-got-order',alert_volume:'loud',
       alert_web_enabled:true,alert_wire_enabled:true};
     const send={
       web:()=>alerts.web({...prefs,rows:[{source:'request',key:'abc',status:'pending'}]}),
@@ -197,7 +197,7 @@ test('both demo inboxes play one shared attention recording and ignore a previou
     assert.deepEqual(starts,[[bytes,.55]]);
     send[first==='web'?'wire':'web']();
     assert.equal(starts.length,1);
-    assert.deepEqual(requests,['/static/demo-attention.wav']);
+    assert.deepEqual(requests,['/static/demo-youve-got-order.wav']);
     for(const key of ['#order-alert','#web-order-alert','#fsn-order-alert'])assert.equal(ui.nodes.get(key).hidden,false);
   }
 });

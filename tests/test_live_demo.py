@@ -182,7 +182,7 @@ class LiveDemoTest(unittest.TestCase):
                     self.assertIsNone(staff.session(db, sessions[0]))
                 sessions.append(staff.new_session(db, demo.pos_id(db, "staff"), 3600))
                 self.assertEqual(db.execute("SELECT value FROM settings WHERE key='fsn_alert_sound'").fetchone()[0],
-                                 "attention-order")
+                                 "youve-got-order")
                 db.execute("UPDATE settings SET value='silent' WHERE key='fsn_alert_sound'")
                 db.execute("UPDATE catalog SET price=0")
                 db.execute("UPDATE storefront SET published=NULL")
@@ -342,9 +342,9 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
             assert alerts["alert_sound"] == sound and alerts["alert_volume_percent"] == volume, path
             assert alerts["alerts" if "fsn" in path else "rows"], path
 
-    check_notifications("attention-order", 55)
-    assert client.get("/static/demo-attention.wav").content[:4] == b"RIFF"
-    assert next(s for s in client.get("/api/settings").json() if s["key"]=="fsn_alert_sound")["value"] == "attention-order"
+    check_notifications("youve-got-order", 55)
+    assert client.get("/static/demo-youve-got-order.wav").content[:4] == b"RIFF"
+    assert next(s for s in client.get("/api/settings").json() if s["key"]=="fsn_alert_sound")["value"] == "youve-got-order"
     post("/api/settings", fsn_alert_sound="garden-chimes", fsn_alert_volume=35)
     check_notifications("garden-chimes", 35)
     assert post("/api/settings", tax_rate="6.75")["ok"]

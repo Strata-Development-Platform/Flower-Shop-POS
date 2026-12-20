@@ -81,7 +81,7 @@ def release_paths(root):
         theme_metadata = (len(path.parts) == 3 and path.parts[0] == "themes"
                           and path.name == "theme.json")
         bundled_media = name in {"app/static/new-order-received.wav", "app/static/demo-attention.wav",
-                                 "app/static/fonts/great-vibes.woff2"}
+                                 "app/static/demo-youve-got-order.wav", "app/static/fonts/great-vibes.woff2"}
         if not bundled_media and not migration_template and not theme_metadata and path.suffix.lower() not in {
                 ".py", ".js", ".css", ".txt", ".sql", ".html", ".cs", ".csproj", ".cmd", ".sh",
                 ".webmanifest", ".md", ".png", ".webp"}:

@@ -116,7 +116,7 @@ def create_shop(directory):
                    (storefront.serialized(draft), storefront.serialized(published), now))
         storefront.set_activation(db, True)
         # Both inboxes and both sales screens use the same shop-wide preferences.
-        for key, value in {order_notifications.ALERT_SOUND_SETTING: "attention-order",
+        for key, value in {order_notifications.ALERT_SOUND_SETTING: "youve-got-order",
                            **dict.fromkeys(order_notifications.TOGGLES, "1")}.items():
             _, label, kind = order_notifications.SETTINGS[key]
             db.execute("INSERT OR REPLACE INTO settings(key,value,label,kind) VALUES (?,?,?,?)",
