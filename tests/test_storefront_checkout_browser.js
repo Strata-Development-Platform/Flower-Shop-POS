@@ -22,7 +22,7 @@ let browser, rendered;
 function renderCheckout() {
   const code = `
 import json
-from app import storefront_pages
+from app import demo, storefront_pages, storefront_themes
 from src.validate_storefront_theme import sample
 
 data = sample()
@@ -52,7 +52,13 @@ data["products"] += [
 ]
 data["checkout_addon_products"] = ["unchecked-extra"]
 rose["addon_products"] = ["unchecked-extra"]
+def demo_page(key, path):
+    bar = demo.theme_bar(storefront_themes.DEMO_THEMES, key, "", "", "fixture")[1]
+    return storefront_pages.render(data, path, design=key, demo_bar=bar)[0]
+
 print(json.dumps({
+    "designs": {key: {"checkout": demo_page(key, "/checkout/"), "css": demo_page(key, "/assets/theme.css")}
+                for key, label in storefront_themes.DEMO_THEMES},
     "demo": storefront_pages.render(data, "/checkout/", design="garden", builtin_only=True,
         demo_bar='<div class="shop-demo" data-demo-generation="fixture"></div>')[0],
     "garden": storefront_pages.render(data, "/checkout/", design="garden", builtin_only=True)[0],
@@ -84,7 +90,7 @@ function quoteFor(input) {
     ...(delivery_cents ? {delivery_route_quote: "fixture-delivery-route"} : {})};
 }
 
-async function fixture(t, {design = "garden", cart = legacyCart, pending = false,
+async function fixture(t, {design = "garden", demoTheme, cart = legacyCart, pending = false,
   viewport = {width: 1440, height: 900}} = {}) {
   const context = await browser.newContext({viewport});
   t.after(() => context.close());
@@ -116,6 +122,12 @@ async function fixture(t, {design = "garden", cart = legacyCart, pending = false
     }
     const send = (contentType, body, status = 200) => route.fulfill({status, contentType, body});
     if (design === "demo") {
+      if (demoTheme && url.pathname === "/checkout/" && request.method() === "GET") {
+        return send("text/html", rendered.designs[demoTheme].checkout);
+      }
+      if (demoTheme && url.pathname === "/assets/theme.css") {
+        return send("text/css", rendered.designs[url.searchParams.get("theme")].css);
+      }
       if (url.pathname === "/static/live-demo-checkout.js" || url.pathname === "/static/live-demo.css") {
         return send(url.pathname.endsWith(".css") ? "text/css" : "text/javascript",
           readFileSync(path.join(root, "app", url.pathname), "utf8"));
@@ -366,4 +378,29 @@ test("a demo checkout submits a fictional cart without loading a payment gateway
   assert.equal(await page.locator("[data-email-receipt]").isVisible(), false);
   assert.equal(await cartOf(page), null);
   assertClean();
+});
+
+test("each demo design keeps the menu, cart and fictional checkout usable on phones", options, async t => {
+  for (const demoTheme of Object.keys(rendered.designs)) {
+    await t.test(demoTheme, async t => {
+      const {page, submitted, assertClean} = await fixture(t, {
+        design: "demo", demoTheme, viewport: {width: 390, height: 844},
+      });
+      assert.equal(await page.locator("body").getAttribute("data-storefront-design"), demoTheme);
+      assert.equal(await page.getByRole("link", {name: "Shopping cart, 2 items"}).isVisible(), true);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth));
+      await page.getByRole("button", {name: "Menu", exact: true}).click();
+      await page.getByRole("navigation", {name: "Shop by occasion"}).waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", {name: "Search", exact: true}).click();
+      await page.getByRole("searchbox", {name: "Search the shop"}).waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", {name: "Place demo order"}).click();
+      await page.getByRole("link", {name: "Review in the demo POS"}).waitFor();
+      assert.equal(submitted.length, 1);
+      assert.equal(submitted[0].generation, "fixture");
+      assert.equal(await cartOf(page), null);
+      assertClean();
+    });
+  }
 });

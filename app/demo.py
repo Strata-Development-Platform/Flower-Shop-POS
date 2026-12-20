@@ -77,7 +77,7 @@ def generation(db):
 
 
 def theme_bar(choices, selected, default, query, generation_id):
-    """Use installed designs only. Browser choices never update operator settings."""
+    """Use the demo rotation only. Browser choices never update operator settings."""
     from html import escape
     from urllib.parse import parse_qsl, urlencode
 

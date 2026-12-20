@@ -1,4 +1,5 @@
 """Host-installed, presentation-only storefront themes (contract version 1)."""
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,9 @@ BUNDLED = frozenset({
     "sunlit-florist", "blue-botanical", "country-garden", "modern-botanical",
     "romantic-boutique", "timeless-elegance", "virginia-heritage",
 })
+# Ordered separately from the operator's designs. No installed or customer theme
+# is eligible for demo navigation, even if it is the assigned design in the DB.
+DEMO_THEMES = (("magnolia-market", "Magnolia Market"), ("petal-pop", "Petal Pop"), ("still-life", "Still Life"))
 MAX_TEXT = 256 * 1024
 MAX_ASSET = 8 * 1024 * 1024
 
@@ -41,12 +45,13 @@ def text_file(root, name):
 
 
 class Theme:
-    def __init__(self, root, key):
+    def __init__(self, root, key, *, manifest=None):
         self.root = root
-        try:
-            manifest = json.loads(text_file(root, "theme.json"))
-        except (TypeError, ValueError) as exc:
-            raise ValueError("Invalid storefront theme manifest.") from exc
+        if manifest is None:
+            try:
+                manifest = json.loads(text_file(root, "theme.json"))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Invalid storefront theme manifest.") from exc
         if (not isinstance(manifest, dict) or manifest.get("id") != key
                 or manifest.get("engine_version") != "1"
                 or not isinstance(manifest.get("name"), str) or not manifest["name"].strip()
@@ -99,6 +104,28 @@ class Theme:
         if name not in self.assets:
             return None
         return read_file(self.root, name, MAX_ASSET), ASSETS[Path(name).suffix]
+
+
+class _DemoTheme(Theme):
+    # The three packaged designs are immutable for the lifetime of a demo worker.
+    @cache
+    def compile(self, name):
+        return super().compile(name)
+
+
+@cache
+def load_demo(key):
+    """Reuse the theme sandbox, with a private directory and one hero per design."""
+    label = dict(DEMO_THEMES).get(key)
+    if not label:
+        raise ValueError("Unknown demo design.")
+    return _DemoTheme(Path(__file__).resolve().parent / "demo-themes", key, manifest={
+        "id": key, "name": label, "version": "1.0", "engine_version": "1",
+        "templates": {"layout": "templates/layout.html", "home": f"templates/{key}.html",
+                      "products": "templates/products.html"},
+        "styles": ["assets/shop.css", f"assets/{key}.css"],
+        "assets": [f"assets/{key}.webp"],
+    })
 
 
 def load(key):

@@ -1268,7 +1268,9 @@ def cart_url(path):
 
 def render(data, path, *, preview=False, design="garden", builtin_only=False, query="", demo_bar=""):
     theme = None
-    if not builtin_only:
+    if demo_bar and not builtin_only:
+        theme = storefront_themes.load_demo(design)
+    elif not builtin_only:
         try:
             theme = storefront_themes.load(design)
         except ValueError:
@@ -1440,7 +1442,7 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
             if layout is not None and str(context["content"]) not in layout:
                 raise ValueError("The storefront layout must include the core content.")
         except ValueError:
-            return render(original, path, preview=preview, design="garden", builtin_only=True, query=query)
+            return render(original, path, preview=preview, design="garden", builtin_only=True, query=query, demo_bar=demo_bar)
     if layout is None:
         if section == "home" and theme is None:
             body += local_home(data, path)
@@ -1453,7 +1455,12 @@ def render(data, path, *, preview=False, design="garden", builtin_only=False, qu
     else:
         layout = preview_note + announcement + layout
     tracking = ' data-campaign-tracking="on"' if shop.get("campaign_tracking") and not preview else ""
-    theme_style = f'<link rel="stylesheet" href="{esc(asset_url(path, "theme.css", theme.css()))}">' if theme else ""
+    theme_style = ""
+    if theme:
+        css_url = asset_url(path, "theme.css", theme.css())
+        if demo_bar:
+            css_url += "&theme=" + design
+        theme_style = f'<link rel="stylesheet" href="{esc(css_url)}">'
     if demo_bar:
         theme_style += '<link rel="stylesheet" href="/static/live-demo.css">'
         layout = demo_bar + layout

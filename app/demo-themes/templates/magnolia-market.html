@@ -1,0 +1,10 @@
+<section class="meadow">
+  <img fetchpriority="high" width="1672" height="941" src="{{ theme.asset_base }}magnolia-market.webp?theme={{ theme.id }}" alt="Apricot roses, peonies and tiny daisies in a green glass compote">
+  <div class="wrap">
+    <p class="kicker">Your neighborhood florist</p>
+    <h1>Garden flowers,<br><em>hand delivered.</em></h1>
+    <p>Choose a bouquet for someone special, or leave the flowers to our designers.</p>
+    <a href="{{ urls.catalog }}" class="button">Shop flowers <span aria-hidden="true">→</span></a>
+    {% for group in collections if group.slug == 'designers-choice' %}<a class="more" href="{{ group.url }}">Designer’s Choice</a>{% endfor %}
+  </div>
+</section>

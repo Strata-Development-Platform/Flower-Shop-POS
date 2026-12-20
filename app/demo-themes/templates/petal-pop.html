@@ -1,0 +1,21 @@
+<section class="splash">
+  <div class="wrap">
+    <div>
+      <p class="kicker">Fresh from {{ shop.name }}</p>
+      <h1>Send a<br><em>little joy.</em></h1>
+      <p>Big birthdays, small wins, ordinary Tuesdays. Pick a bunch and we’ll bring it to their door.</p>
+      <a href="{{ urls.catalog }}" class="button">Shop the bouquets <span aria-hidden="true">↗</span></a>
+    </div>
+    <figure>
+      <img fetchpriority="high" width="1254" height="1254" src="{{ theme.asset_base }}petal-pop.webp?theme={{ theme.id }}" alt="A hot pink and tangerine bouquet in the sunshine">
+      {% for group in collections if group.slug == 'birthday' %}
+      <a href="{{ group.url }}">
+        <svg aria-hidden="true" viewBox="-60 -60 120 120">
+          {% for a in [0,30,60,90,120,150,180,210,240,270,300,330] %}<circle cx="0" cy="-39" r="20" transform="rotate({{ a }})"/>{% endfor %}
+          <circle r="38"/>
+        </svg><span>Birthday<br>blooms ↗</span>
+      </a>
+      {% endfor %}
+    </figure>
+  </div>
+</section>
