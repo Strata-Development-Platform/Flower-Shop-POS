@@ -1,3 +1,4 @@
+{% set branch = locations | first | default(none) %}
 <section class="issue wrap">
   <article class="lead">
     <p class="kicker">From the flower market</p>
@@ -7,7 +8,7 @@
   </article>
   <figure>
     <img src="{{ theme.asset_base }}flower-press.webp?theme={{ theme.id }}" fetchpriority="high" alt="A florist holding a newspaper-wrapped bouquet at a market stall">
-    <figcaption><b>PLATE 01</b> &nbsp; A hand-tied bunch at the Briar Glen flower counter.</figcaption>
+    <figcaption><b>PLATE 01</b> &nbsp; A hand-tied bunch at the {{ branch.city if branch else "Orangeburg" }} flower counter.</figcaption>
   </figure>
   <aside class="editor">
     <h2>Florist’s pick</h2>

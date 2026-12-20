@@ -376,7 +376,7 @@ function openProof(stop, mode = "order") {
   syncProofSave();
   if (demoDelivery) {
     byId("proof-enable-location").hidden = true;
-    byId("proof-location-status").textContent = "A sample photo, GPS location and signature will be attached automatically.";
+    byId("proof-location-status").textContent = "Sample stops use the destination pin, a demo photo and a simulated signature. Your location stays private.";
     return;
   }
   byId("proof-enable-location").hidden = false;

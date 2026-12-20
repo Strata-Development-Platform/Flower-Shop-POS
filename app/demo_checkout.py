@@ -3,32 +3,41 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import secrets
 import sqlite3
 from zoneinfo import ZoneInfo
 
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import demo, inventory_reservations, staff, storefront_orders, storefront_payments, web_order_products
+    from . import demo, demo_customers, inventory_reservations, staff, storefront_orders, storefront_payments, web_order_products
     from .request_payloads import json_object
 else:
-    import demo, inventory_reservations, staff, storefront_orders, storefront_payments, web_order_products
+    import demo, demo_customers, inventory_reservations, staff, storefront_orders, storefront_payments, web_order_products
     from request_payloads import json_object
 
-SAMPLE = dict(name="Sample Customer", email="customer@example.invalid", phone="803-555-0101",
-              billing_street="1 Example Street", billing_city="Example City", billing_state="SC",
-              billing_postal="00000", billing_country="US", billing_unit="",
-              recipient="Sample Recipient", recipient_phone="803-555-0103",
-              recipient_street="3 Example Way", recipient_city="Example City", recipient_state="SC",
-              recipient_postal="00000", recipient_country="US", recipient_unit="",
-              instructions="Fictional demo order. Do not fulfill or contact the customer.")
 MESSAGES = ("Thinking of you.", "Happy birthday!", "Thank you for everything.", "With deepest sympathy.", "With love.")
 
 
-def context(db, stores):
+def sample(generation, recipient_id):
+    billing = demo_customers.addresses(generation)[0]
+    name, _, phone, destination = demo_customers.contact(generation, recipient_id)
+    return dict(name="Sample Customer", email="customer@example.invalid", phone="803-555-0101",
+                billing_street=billing.street, billing_city=billing.city, billing_state="SC",
+                billing_postal=billing.postal, billing_country="US", billing_unit="", billing_address=billing.raw,
+                recipient=name, recipient_phone=phone, recipient_street=destination.street, recipient_city=destination.city,
+                recipient_state="SC", recipient_postal=destination.postal, recipient_country="US", recipient_unit="",
+                address=destination.raw, instructions="Fictional demo order. Do not fulfill or contact the customer.")
+
+
+def context(db, stores, recipient=None):
     today = datetime.now(ZoneInfo(staff.location_time_zone(db, 1))).date()
-    return dict(enabled=bool(stores), demo=True, locations=stores, generation=demo.generation(db),
-                sample=SAMPLE, messages=MESSAGES, today=today.isoformat())
+    generation = demo.generation(db)
+    cid = int(recipient) if recipient and len(recipient) <= 3 and recipient.isdecimal() else 0
+    if not 5 <= cid <= demo_customers.CUSTOMER_COUNT:
+        cid = 5 + secrets.randbelow(demo_customers.CUSTOMER_COUNT - 4)
+    return dict(enabled=bool(stores), demo=True, locations=stores, generation=generation, recipient_id=cid,
+                sample=sample(generation, cid), messages=MESSAGES, today=today.isoformat())
 
 
 def submit(pos, raw, client):
@@ -38,14 +47,14 @@ def submit(pos, raw, client):
     message = raw.get("message", "")
     if message not in ("", *MESSAGES):
         raise ValueError("Choose a sample card message.")
-    # Never persist visitor-supplied identities, contact details, free text or payment data.
-    order = {**SAMPLE, **{k: raw.get(k, "") for k in ("items", "fulfillment", "date", "time", "occasion")},
-             "billing_address": "1 Example Street, Example City, SC 00000",
-             "address": "3 Example Way, Example City, SC 00000", "message": message}
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
         if not pos.LIVE_DEMO or not demo.live_sample(db) or demo.generation(db) != raw.get("generation"):
             return storefront_orders.fail("The demo has reset. Reload checkout before ordering.", 409)
+        # Rebuild the selected sample. Never persist visitor-supplied contacts or addresses.
+        order = sample(raw["generation"], raw.get("recipient_id", 5))
+        order.update({k: raw.get(k, "") for k in ("items", "fulfillment", "date", "time", "occasion")})
+        order["message"] = message
         seller = storefront_payments.operator(db, raw.get("location_id"))
         body, totals = storefront_payments.server_checkout(pos, db, order, seller, key)
         if type(raw.get("amount_cents")) is not int or raw["amount_cents"] != totals["amount_cents"]:
@@ -58,7 +67,8 @@ def submit(pos, raw, client):
         shop = pos.read_settings(db, location=seller.location)
         receipt = {k: details[k] for k in ("name", "email", "phone", "recipient", "recipient_phone", "address",
                                           "date", "time", "fulfillment", "message", "occasion")}
-        receipt.update(totals, shop=shop["shop_name"], shop_phone=shop["shop_phone"], shop_address=shop["shop_addr1"],
+        receipt.update(totals, shop=shop["shop_name"], shop_phone=shop["shop_phone"],
+                       shop_address=", ".join((shop["shop_addr1"], shop["shop_addr2"])),
                        location=shop["shop_name"], ordered=created, demo=True, reference=key[:12].upper(),
                        items=[dict(name=i["name"], variant=i["variant"], quantity=i["quantity"],
                                    unit_cents=i["unit_cents"], total_cents=i["quantity"] * i["unit_cents"]) for i in items])

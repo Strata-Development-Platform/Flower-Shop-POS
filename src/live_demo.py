@@ -14,7 +14,7 @@ import time
 from tempfile import TemporaryDirectory
 from threading import Event
 
-from app import demo, order_notifications, storefront
+from app import demo, demo_customers, order_notifications, storefront
 from . import demo_catalog, demo_history
 from .init_clean import initialize
 
@@ -33,7 +33,11 @@ def create_shop(directory):
         db.executemany("INSERT OR REPLACE INTO meta(k,v) VALUES (?,?)", [
             ("live_demo", "1"), ("live_demo_id", os.urandom(16).hex()),
             ("operator_storefront_hosting", "1"), ("operator_storefront_design", storefront.demo_themes()[0][0])])
-        db.execute("UPDATE settings SET value='Bellflower' WHERE key='shop_name'")
+        street, locality = demo_customers.SHOP_STREET, demo_customers.SHOP_LOCALITY
+        db.executemany("UPDATE settings SET value=? WHERE key=?",
+                       [("Bellflower", "shop_name"), (street, "shop_addr1"), (locality, "shop_addr2")])
+        db.execute("""UPDATE locations SET settings=json_set(settings,'$.shop_addr1',?,'$.shop_addr2',?)
+                      WHERE id IN (1,2)""", (street, locality))
         db.execute("""INSERT OR REPLACE INTO settings(key,value,label,kind)
                       VALUES ('delivery_default','8.00','Local delivery','money')""")
         db.execute("UPDATE locations SET name='Bellflower' WHERE id=1")
@@ -49,15 +53,15 @@ def create_shop(directory):
 
         shop = dict(name="Bellflower", phone="803-555-0140", email="flowers@bellflower.example",
                     website_url=storefront.hosted_origin() or "https://bellflower.example",
-                    headline="Bellflower | Flowers in Briar Glen", intro="Handmade bouquets for delivery and pickup in Briar Glen.",
+                    headline="Bellflower | Flowers in Orangeburg", intro="Handmade bouquets for delivery and pickup in Orangeburg.",
                     photo=photo("app/static/login-themes/spring.webp"), photo_alt="Spring flowers at the Bellflower counter",
-                    about=("At nine each morning we roll our buckets of fresh flowers out to the sidewalk on Garden Lane. "
+                    about=("At nine each morning we roll our buckets of fresh flowers out to the sidewalk on Carolina Avenue. "
                            "Stop by for a single stem, or tell us a little about the person you have in mind.\n\n"
                            "A favorite color, a kitchen full of yellow pottery, a memory of sweet peas in a grandmother’s "
                            "garden. Those are the details that help us choose the flowers. We arrange each order here "
-                           "in Briar Glen, tuck in your card and deliver it ourselves."),
-                    gallery=[dict(photo=photo("app/static/login-themes/spring.webp"), caption="Inside our Garden Lane shop")],
-                    delivery=("Local delivery is $8. Pickup at the flower counter is free. Choose a date at checkout. "
+                           "in Orangeburg, tuck in your card and deliver it ourselves."),
+                    gallery=[dict(photo=photo("app/static/login-themes/spring.webp"), caption="Inside our Carolina Avenue shop")],
+                    delivery=("Delivery within 25 miles is $8. Pickup is free. Choose a date at checkout. "
                               "Our drivers deliver Monday through Saturday during shop hours.\n\n"
                               "For offices, include the company name and suite. For a service, share the family name, "
                               "venue and start time so we can arrange delivery before guests arrive."),
@@ -67,15 +71,16 @@ def create_shop(directory):
                              "and your order number handy so we can talk through a replacement."),
                     privacy="This shared demonstration resets hourly. Please use fictional information only.",
                     newsletter_mode="off")
-        location = dict(name="Bellflower", address="14 Garden Lane", city="Briar Glen", region="SC",
+        location = dict(name="Bellflower", address=street, city=demo_customers.SHOP_CITY, region="SC",
+                        zip=demo_customers.SHOP_ZIP,
                         phone=shop["phone"], hours="Monday to Saturday, 9 am to 5 pm",
-                        description="Find our green storefront by the town square. Pick up orders at the flower counter inside.",
-                        photo=shop["photo"], photo_alt=shop["photo_alt"], map_mode="off", delivery_slug="briar-glen")
+                        description="Pick up orders at our flower counter on Carolina Avenue.",
+                        photo=shop["photo"], photo_alt=shop["photo_alt"], map_mode="off", delivery_slug="orangeburg")
         areas = [
-            dict(name="Briar Glen", region="SC", collection_id="arrangements",
-                 description="We deliver to homes and workplaces across Briar Glen, from the town square to the lake.",
+            dict(name="Orangeburg", region="SC", collection_id="arrangements",
+                 description="We deliver to homes and workplaces within 25 miles of our Orangeburg shop.",
                  questions="Can I pick up instead? | Choose pickup at checkout. We’ll have your flowers ready at the counter.\n"
-                           "How much is delivery? | Each delivery within Briar Glen costs $8."),
+                           "How much is delivery? | Each local delivery costs $8."),
             dict(name="Willow Hall Chapel", kind="facility", collection_id="sympathy-and-funeral",
                  description="For a visitation or funeral, include the service time and family name in the delivery notes."),
         ]

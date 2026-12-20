@@ -163,8 +163,8 @@ def report_html(pos, con, row, *, printable):
                     '<p>This is the device-reported position at submission, not a verified street address.</p>')
         if practice:
             position = (f'{map_view}<p><a href="{map_url}" target="_blank" rel="noopener noreferrer">'
-                        f'Open map at {e(coords)}</a>{e(accuracy)}</p>'
-                        '<p>Demo only · The GPS location, delivery photo and signature are fictional.</p>')
+                        f'Open map at {e(coords)}</a></p>'
+                        '<p>Demo only · The pin marks the sample address. The delivery, photo and signature are simulated.</p>')
     else:
         position = '<p>No delivery location was captured for this record. Historical and office-entered deliveries may not include a device position.</p>'
     figures = ''

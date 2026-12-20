@@ -67,14 +67,14 @@
 <a class="skip" href="#content">Skip to content</a>
 <header class="mast">
   {% if theme.id == 'citrus-coast' %}<div class="awning" aria-hidden="true"></div>
-  {% elif theme.id == 'storybook-garden' %}<div class="dispatch"><span aria-hidden="true">✿</span> Hand-delivered around Briar Glen <span aria-hidden="true">✿</span></div>
-  {% elif theme.id == 'silk-and-pearl' %}<div class="silk-note">Complimentary pickup &nbsp; ◆ &nbsp; Local delivery in Briar Glen</div>
+  {% elif theme.id == 'storybook-garden' %}<div class="dispatch"><span aria-hidden="true">✿</span> Hand-delivered around {{ branch.city if branch else "Orangeburg" }} <span aria-hidden="true">✿</span></div>
+  {% elif theme.id == 'silk-and-pearl' %}<div class="silk-note">Complimentary pickup &nbsp; ◆ &nbsp; Local delivery in {{ branch.city if branch else "Orangeburg" }}</div>
   {% endif %}
   <div class="mast-inner">
     <button class="open-menu" popovertarget="shop-menu" aria-label="Menu">{{ icon('menu') }}</button>
     {{ signature() }}
     <div class="locality">
-      {% if theme.id == 'flower-press' %}<strong>Briar Glen, SC</strong><small>Local floral edition</small>{% else %}
+      {% if theme.id == 'flower-press' %}<strong>{{ branch.city if branch else "Orangeburg" }}, {{ branch.region if branch else "SC" }}</strong><small>Local floral edition</small>{% else %}
       {% if branch %}<a href="{{ branch.url }}">{{ icon('pin') }}{{ branch.city }}, {{ branch.region }}</a>{% endif %}
       <a href="tel:{{ shop.phone }}">{{ shop.phone }}</a>{% endif %}
     </div>
@@ -229,7 +229,7 @@
 <footer class="shop-foot">
   <div class="foot-grid wrap">
     <div>{{ signature() }}
-      {% if branch %}<address>{{ branch.address }}<br>{{ branch.city }}, {{ branch.region }}</address>
+      {% if branch %}<address>{{ branch.address }}<br>{{ branch.city }}, {{ branch.region }} {{ branch.zip }}</address>
       <p>{{ branch.hours }}</p><a href="{{ branch.url }}">Visit the shop</a>{% endif %}
     </div>
     <div><h2>Send flowers</h2>

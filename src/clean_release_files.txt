@@ -66,6 +66,8 @@ app/demo-themes/templates/silk-and-pearl.html
 app/demo-themes/templates/still-life.html
 app/demo-themes/templates/storybook-garden.html
 app/demo_checkout.py
+app/demo_customers.py
+app/demo-addresses.txt
 app/demo_proof.py
 app/demo_orders.py
 app/financials.py
