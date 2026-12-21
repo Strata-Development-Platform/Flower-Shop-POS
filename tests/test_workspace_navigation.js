@@ -544,7 +544,7 @@ test("mileage lookup sends structured postal fields and retains the full printab
   assert.match(nodes.get("#delivery-route-output").textContent,/2.13 mi one way/);
 });
 
-test("checkout requires a payment choice and preserves it without a payment amount", () => {
+test("checkout offers a blank amount for a positive balance and blocks zero for every payment type", () => {
   const {context} = loadApp();
   const nodes = new Map(Object.entries({
     "#f-fulfillment": {value: "Taken"}, "#p-method": {value: ""}, "#p-amount": {value: ""}, "#p-waive-fee": {checked:false},
@@ -562,6 +562,23 @@ test("checkout requires a payment choice and preserves it without a payment amou
   assert.equal(nodes.get("#save-order").disabled, true);
   assert.equal(nodes.get("#save-email-receipt").disabled, true);
   assert.match(nodes.get("#checkout-blocker").textContent, /Select a payment type/);
+  nodes.set("#save-print-receipt", {});
+  vm.runInContext("orderQuote = {before_credit_fee:32.10}", context);
+  for (const [method, cardMode] of [["cash", ""], ["check", ""], ["custom-voucher", "production"], ["credit_card", ""], ["credit_card", "production"], ["credit_card_offline", "production"]]) {
+    nodes.set("#p-method", {value:method, dataset:{cardMode}});
+    for (const amount of ["", "0", "-1", "15.00"]) {
+      nodes.get("#p-amount").value = amount;
+      context.setOrderSaveDisabled(false);
+      for (const id of ["#save-order", "#save-email-receipt", "#save-print-receipt"]) {
+        assert.equal(nodes.get(id).disabled, amount !== "" && !(Number(amount) > 0), method + " / " + amount);
+      }
+      if (amount === "0") assert.match(nodes.get("#checkout-blocker").textContent, /Use full balance/);
+    }
+  }
+  nodes.get("#p-amount").value = "";
+  nodes.set("#p-method", {value:"credit_card", dataset:{cardMode:"production"}});
+  context.setOrderSaveDisabled(false);
+  assert.equal(nodes.get("#save-order").disabled, false);
   nodes.get("#p-method").value = "cash";
   context.setOrderSaveDisabled(false);
   assert.equal(nodes.get("#save-order").disabled, false);
@@ -580,6 +597,136 @@ test("checkout requires a payment choice and preserves it without a payment amou
   assert.equal(house.payment_method, "house_account");
   assert.equal(house.payment, null);
   assert.match(source, /id="p-method"[^>]* required><option value="" selected disabled>Select payment type/);
+});
+
+test("Take Order confirms blank amounts, skips typed payments and preserves the selected method", async () => {
+  for (const [choice, cardMode, amount, paid, due] of [
+    ["cash", "", "", 32.10, "$0.00"],
+    ["cash", "", "15.00", 15, "$17.10"],
+    ["check", "", "", 32.10, "$0.00"],
+    ["check", "", "15.00", 15, "$17.10"],
+    ["credit_card", "production", "", 33.13, "$0.00"],
+    ["credit_card", "production", "32.10", 33.13, "$0.00"],
+    ["custom-voucher", "production", "", 32.10, "$0.00"],
+    ["custom-voucher", "", "32.10", 32.10, "$0.00"],
+    ["custom-voucher", "", "15.00", 15, "$17.10"],
+    ["credit_card", "", "", 33.13, "$0.00"],
+    ["credit_card_offline", "production", "", 33.13, "$0.00"],
+    ["credit_card", "", "32.10", 33.13, "$0.00"],
+    ["credit_card_offline", "production", "15.00", 15.48, "$17.10"],
+  ]) {
+    const {context} = loadApp(), nodes = new Map(), saves = [], prompts = [];
+    const field = context.document.querySelector = selector => {
+      if (!nodes.has(selector)) nodes.set(selector, {value:"", dataset:{}, validity:{valid:true},
+        isConnected:selector === "#tax-preview", replaceChildren(){}, querySelectorAll:()=>[],
+        classList:{add(){},remove(){}}});
+      return nodes.get(selector);
+    };
+    let preview, approved = false, useBalance = false, focused = false;
+    context.setTimeout = fn => { preview = fn; };
+    context.clearTimeout = () => {};
+    context.reviewCustomerUpdate = async () => ({});
+    context.senderCustomerProfile = context.senderAddressValues = context.intakeSenderContact = () => ({});
+    context.senderMatchController = () => null;
+    context.setOrderSaveDisabled = context.toast = () => {};
+    context.uniquePaymentKey = () => "terminal-test";
+    context.confirm = message => {
+      prompts.push(message);
+      return message.startsWith("Use the full balance") ? useBalance : approved;
+    };
+    context.POSCardPointeProduction = {checkout:async (body, api, options) => {
+      saves.push({url:options.submit, body});
+      return {result:{ok:true, entity_id:1, increment_id:"1001"}};
+    }};
+    context.window = {POSCardPointeProduction:context.POSCardPointeProduction};
+    field("#f-fulfillment").value = "Taken";
+    field("#p-method").value = choice;
+    field("#p-method").dataset.cardMode = cardMode;
+    field("#p-amount").value = amount;
+    field("#p-amount").focus = () => { focused = true; };
+    vm.runInContext('formItems.push({name:"Flowers",price:"30"});', context);
+    const card = choice.startsWith("credit_card");
+    const integrated = choice === "credit_card" && cardMode === "production";
+    const name = integrated ? "Credit (CardPointe)" : card ? "Credit (Offline / Terminal)"
+      : choice === "cash" ? "Cash" : choice === "check" ? "Check" : "Gift voucher";
+    if (choice === "cash") field("#p-cash").value = "40";
+    if (choice === "check") field("#p-check-number").value = "001234";
+    field("#p-method").selectedOptions = [{textContent:name}];
+    const method = card ? "credit_card" : choice;
+    const total = card ? (amount === "15.00" ? 32.58 : 33.13) : 32.10;
+    context.jpost = async (url, body) => {
+      if (url === "/api/orders/quote") return {subtotal:30, before_credit_fee:32.10,
+        grand_total:body.payment ? total : 32.10, payment_total:body.payment ? paid : null,
+        credit_card_fee:card && body.payment ? (paid === 33.13 ? 0.96 : 0.45) : 0};
+      saves.push({url, body});
+      return {ok:true, entity_id:1, increment_id:"1001"};
+    };
+    context.taxPreview();
+    await preview();
+    if (!amount) {
+      assert.equal(field("#counter-total").textContent, "$32.10");
+      await context.saveOrder(false);
+      assert.equal(prompts.length, 1);
+      assert.ok(prompts[0].includes("Use the full balance of $" + paid.toFixed(2)));
+      assert.ok(prompts[0].includes(name));
+      assert.ok(focused);
+      assert.equal(field("#p-amount").value, "");
+      assert.equal(saves.length, 0);
+      useBalance = true;
+    }
+    if (card && !integrated) {
+      await context.saveOrder(false);
+      assert.ok(prompts.at(-1).includes("$" + paid.toFixed(2) + " was approved"));
+      assert.equal(saves.length, 0);
+      approved = true;
+    }
+    await context.saveOrder(false);
+    assert.equal(prompts.filter(message => message.startsWith("Use the full balance")).length, amount ? 0 : 2);
+    assert.equal(field("#p-amount").value, amount || "32.10");
+    assert.equal(field("#counter-total").textContent, due, field("#tax-preview").textContent);
+    assert.equal(field("#counter-mobile-total").textContent, due);
+    assert.match(field("#counter-amounts").innerHTML, /Order total.*Payment applied/);
+    assert.equal(saves.length, 1);
+    const [{url, body}] = saves;
+    assert.equal(url, integrated ? "/api/orders/cardpointe/production/submit" : "/api/orders");
+    if (integrated) assert.match(field("#tax-preview").textContent, /Pay by card/);
+    if (choice === "cash") assert.equal(body.cash_received, "40.00");
+    if (choice === "check") assert.equal(body.check_number, "001234");
+    assert.equal(body.payment.method, method);
+    assert.equal(body.payment.amount, amount || "32.10");
+    assert.equal(body.expected_total, total);
+    assert.equal(body.expected_payment_total, paid);
+    assert.equal(Boolean(body.external_card_confirmed), card && !integrated);
+  }
+});
+
+test("a pending full balance request ignores repeated checkout clicks and discards a stale quote", async () => {
+  const {context} = loadApp();
+  const nodes = new Map(Object.entries({
+    "#p-method":{value:"custom-voucher", dataset:{}, selectedOptions:[{textContent:"Voucher"}]},
+    "#p-amount":{value:""}, "#save-order":{}, "#use-full-balance":{}, "#save-msg":{},
+  }));
+  context.document.querySelector = selector => nodes.get(selector);
+  context.orderPriceInputs = () => ({payment_method:"custom-voucher"});
+  context.setOrderSaveDisabled = () => {};
+  const calls = [], prompts = [];
+  let resolveQuote;
+  context.jpost = (url, body) => {
+    calls.push(url);
+    return new Promise(resolve => { resolveQuote = resolve; });
+  };
+  context.confirm = message => { prompts.push(message); return false; };
+  vm.runInContext("orderQuote = {before_credit_fee:25}", context);
+  const pending = context.saveOrder(true);
+  await context.saveOrder(false);
+  vm.runInContext("orderQuote = {before_credit_fee:35}", context);
+  resolveQuote({before_credit_fee:25, grand_total:25, payment_total:25});
+  await pending;
+  assert.deepEqual(calls, ["/api/orders/quote"]);
+  assert.deepEqual(prompts, []);
+  assert.equal(nodes.get("#p-amount").value, "");
+  assert.equal(vm.runInContext("savingOrder", context), false);
+  assert.equal(vm.runInContext("orderQuote.before_credit_fee", context), 35);
 });
 
 test("Wire-Out delivery and service fees are editable and FSN total includes product delivery and tax", () => {
@@ -2035,7 +2182,7 @@ function bulkOrdersFixture() {
   const nodes = new Map();
   const get = selector => { if(!nodes.has(selector))nodes.set(selector,node()); return nodes.get(selector); };
   context.document.querySelector = get;
-  const fields = Object.fromEntries(['q','status','type','channel','employee','designer','date_from','date_to'].map(key=>[key,node()]));
+  const fields = Object.fromEntries(['q','status','type','channel','employee','designer','payment_review','date_from','date_to'].map(key=>[key,node()]));
   get('#order-filters').elements=fields;
   get('#order-filters').reportValidity=()=>true;
   get('#order-sort').value='order';get('#order-direction').value='DESC';
@@ -2105,6 +2252,23 @@ test('Orders page preserves selection through pagination, selects all matches an
   assert.equal(f.posts[0].body.orders.some(o=>o.entity_id===51),false);
   assert.equal(f.get('#order-selection-count').textContent,'0 selected');
   assert.match(f.get('#order-bulk-feedback').textContent,/124 orders updated/);
+});
+
+test('payment review in Orders is read-only, explains receipt checks and clears with the filters', async () => {
+  const f = bulkOrdersFixture();
+  f.rows[0].payment_method_print = "Voucher <shop>";
+  await f.context.renderOrders();
+  f.fields.payment_review.value = "missing";
+  f.get("#order-filters").onsubmit({preventDefault() {}});
+  await bulkTick();
+  assert.equal(f.context.filterParams().get("payment_review"), "missing");
+  assert.match(f.get("#order-active-filters").innerHTML, /Verify each payment/);
+  assert.match(f.get("#order-result-table").innerHTML, /Voucher &lt;shop&gt;/);
+  f.get("#order-clear-filters").onclick();
+  await bulkTick();
+  assert.equal(f.context.filterParams().has("payment_review"), false);
+  assert.doesNotMatch(f.get("#order-active-filters").innerHTML, /Verify each payment/);
+  assert.equal(f.posts.length, 0);
 });
 
 test('narrowing Orders to a card clears the previous mixed selection and keeps leading zeroes', async () => {

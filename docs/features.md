@@ -98,7 +98,15 @@ Open a proposal and choose **Email proposal** to review the customer's address, 
 
 ## Payments and closeout
 
-**Payment types** starts with Cash, Credit, Check, and House Account. Add shop-specific types in Settings and disable custom entries that should no longer appear in checkout. Historical reports retain previous payment types. Credit is offline recording, and House Account creates a receivable rather than a cash or card collection. Hardware or payment-provider transactions happen separately.
+**Payment types** starts with Cash, Credit, Check, and House Account. Add shop-specific types in Settings and disable custom entries that should no longer appear in checkout. Historical reports retain previous payment types. House Account creates a receivable.
+
+In **Take Order**, Cash, Check, integrated credit, **Credit (Offline / Terminal)** and custom payments all require a positive amount. Enter the amount or select **Use full balance**. If the amount is blank when you complete the order, the POS asks whether to use the full balance, including any applicable card fee and tax. Choose **OK** to continue or **Cancel** to return to the amount field. An entered amount skips that prompt. Check **Due after payment** before completing a partial payment. Reports keep each payment under its original method.
+
+- For cash, enter the amount to apply to the order in **Payment amount**. Enter any larger amount handed over in **Cash received** to calculate change.
+- For checks, enter the optional check number. Leading zeros are preserved.
+- For credit, enter the amount before any fee. Integrated cards still require processor approval. For an external terminal, run the displayed total on the terminal and confirm the approved amount in the POS. This records the payment without charging the card again.
+
+To check earlier tickets, open **Orders → Find orders and filters → More filters**. Under **Payment review**, choose **No payment recorded** and select **Apply filters**. These tickets have a payment type and no receipt on file. Some may be intentionally unpaid. Verify the full balance against the original terminal receipt or shop records before using **Record payment / Mark paid**. Select the original payment type, using **Credit (Offline / Terminal)** for a card already charged, and enter the receipt reference in the reason. This records the balance at today’s register and may send an automatic receipt. Leave partial, uncertain or date-sensitive payments for accounting review.
 
 Administrators can open **Settings → Payment repairs** to preview and apply a reviewed file that restores missing historical payment details. The screen shows the exact date, method and check reference before any change, creates a validated safety backup automatically, and records an audit trail. **Review reversal** removes only the added details and preserves newer orders and payments. Original payment amounts and account balances remain unchanged. Repair files are separate from full POS backup/restore.
 
@@ -253,7 +261,7 @@ Notifications can arrive while the app is in the background. Signing out, sessio
 
 ## Required checkout payment type and ticket corrections
 
-Every manually completed order requires an explicit payment type: Cash, Credit, Check, House Account, or an enabled custom type. Checkout starts with **Select payment type**. The selected type is saved even when the optional received amount is blank. Previewing totals does not require a payment choice. Automatically generated standing-order drafts require a payment type before publication.
+Checkout starts with **Select payment type**. Previewing totals does not require a payment choice. Before completing the order, choose how to record payment or select the applicable billing option. **House Account** bills the customer, **Cash on Delivery (COD)** leaves collection for later, and **Write Off** records an authorized shop expense. These three choices skip the payment prompt. Automatically generated standing-order drafts require a payment type before publication.
 
 Open a POS ticket and choose **Correct payment type** beside its current type. Select the correct type, enter a reason and save. The ticket, current prints and payment-type reports show the corrected classification. Existing payment IDs, amounts, dates, registers, tax and fees are preserved. Choosing a type does not create a payment or mark an unpaid ticket paid. For an unpaid ticket linked to a customer, House Account assigns Net 30 billing. The correction records the staff member, reason, previous type and new type in the audit history.
 
