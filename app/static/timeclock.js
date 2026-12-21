@@ -205,6 +205,7 @@ function timeEntry({card, day = "", locations = [], location, workerOptions = ""
     ${!card ? `<label>Work location <select name="location" required>${locations.length > 1 && !locations.some(row => row.id === location) ? timeOption("", "Choose location", "") : ""}${timeOptions(locations, location)}</select></label>` : ""}
     <p class="sub">Work location time · <span data-entry-zone></span></p>
     ${card ? `<p class="sub"><strong>${esc(card.name || "")}</strong> · Recorded time · ${esc(timeLocal(card.started, zone))} to ${esc(timeLocal(card.ended, zone))}</p>` : ""}
+    ${card?.checkin ? clockInStamp(card.checkin, zone, true) : ""}
     ${shiftField("Start", "started", card?.started)}
     ${shiftField("End", "ended", card?.ended)}
     <label>Job or project ${projects}</label>
@@ -300,10 +301,19 @@ function timeEntry({card, day = "", locations = [], location, workerOptions = ""
   dialog.showModal();
 }
 
+function clockInStamp(stamp, zone, detail=false) {
+  if (!stamp) return "";
+  const source = {sample:"Demo GPS",shop:"Nearby shop",geocodio:"Nearest address"}[stamp.source] || "Mobile GPS";
+  return `<div class="sub clock-stamp"><strong>${source}</strong> · ${esc(stamp.address || "Address pending")} ·
+    ±${Math.ceil(stamp.accuracy)} m${detail ? `<br>${stamp.latitude.toFixed(6)}, ${stamp.longitude.toFixed(6)}
+    · Captured ${esc(timeLocal(stamp.captured,zone))} · Punched ${esc(timeLocal(stamp.recorded,zone))}` : ""}</div>`;
+}
+
 async function timeHistory(card) {
   const history = await timeRead("history", {card:card.id});
   const dialog = document.createElement("dialog");
-  dialog.innerHTML = `<h2>Timecard history</h2>${timeTable(["Date", "By", "Action", "Reason"],
+  dialog.innerHTML = `<h2>Timecard history</h2>${clockInStamp(history.find(h=>h.checkin)?.checkin, card.display_zone, true)}
+    ${timeTable(["Date", "By", "Action", "Reason"],
     history.map(h => [esc(timeLocal(h.happened, card.display_zone)), esc(h.name), esc(h.action.replaceAll("_"," ")), esc(h.reason)]), "No history recorded.")}
     ${history.filter(h => h.action === "corrected").map(h => {
       const before = JSON.parse(h.before_data), after = JSON.parse(h.after_data);
@@ -475,7 +485,7 @@ function timeManagementCards(data) {
     <div class="bar"><button id="time-approve-all" class="secondary">Approve selected</button></div>` +
     timeTable(["Select","Worker","Location","Start","End","Paid time","Status","Actions"], data.cards.map(card => [
       card.ended && !card.is_approved ? `<input type="checkbox" data-time-select="${card.id}" aria-label="Select timecard for ${esc(card.name)}">` : "",
-      esc(card.name), esc(card.location_name),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),
+      esc(card.name), esc(card.location_name)+clockInStamp(card.checkin,card.display_zone),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),
       timeHours(card.paid),timeCardLabel(card),
       `${data.can_manage && !card.locked ? `<button data-time-edit="${card.id}">Correct</button>` : ""} <button data-time-history="${card.id}">History</button>
       ${card.ended && !card.is_approved ? `<button data-time-approve="${card.id}">Approve</button>` : ""}`
@@ -484,13 +494,14 @@ function timeManagementCards(data) {
 }
 
 function timeReviewList(data) {
-  const issues = data.cards.filter(card => card.issues.length);
-  return timePanel("Timecard exceptions", timeTable(["Worker","Location","Issue","Action"],issues.map(card => [
-    esc(card.name),esc(card.location_name),esc(card.issues.join(", ")),
-    (data.can_manage && !card.locked ? `<button data-time-edit="${card.id}">Review timecard</button>` : "Admin review") +
-      (card.ended && !card.is_approved && !card.locked && card.issues.includes("Long shift") ?
-        ` <button data-time-approve="${card.id}">Approve long shift</button>` : "")
-  ]),"No timecard exceptions in this range.")) +
+  const issues = data.cards.filter(card => card.issues.length || (!card.is_approved && !card.locked));
+  return timePanel("Shifts needing review", timeTable(["Worker","Location","Start","End","Issue","Action"],issues.map(card => [
+    esc(card.name),esc(card.location_name)+clockInStamp(card.checkin,card.display_zone),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),
+    esc(card.issues.join(", ") || "Awaiting approval"),
+    (data.can_manage && !card.locked ? `<button data-time-edit="${card.id}">Review timecard</button>` : "") +
+      (card.ended && !card.is_approved && !card.locked && card.issues.every(issue=>issue==="Long shift") ?
+        ` <button data-time-approve="${card.id}">${card.issues.length ? "Approve long shift" : "Approve"}</button>` : "")
+  ]),"No shifts need review in this range.")) +
     timePanel("Correction requests", timeTable(["Worker","Location","Requested time","Reason","Action"],data.corrections.map(item => [
     esc(item.name),esc(item.location_name),esc(timeLocal(item.started,item.display_zone) + " – " + timeLocal(item.ended,item.display_zone)),
     esc(item.reason), !data.can_manage ? "Admin review" : `<button data-time-apply="${item.id}" data-closed="${item.status === "payroll_review"}">${item.status === "payroll_review" ? "Acknowledge payroll flag" : "Apply"}</button> <button data-time-return="${item.id}">Return</button>`
@@ -626,10 +637,16 @@ async function renderTimeclockDashboard() {
   async function approve(cards, reason = "") {
     if (!cards.length) { toast("Select one or more timecards.", false); return; }
     try {
-      const result = await timeApi("approve", {cards:cards.map(card => ({id:card.id,revision:card.revision,reason}))});
+      const result = {approved:[],skipped:[]};
+      for (let i=0; i<cards.length; i+=200) {
+        const batch = await timeApi("approve", {cards:cards.slice(i,i+200).map(card => ({id:card.id,revision:card.revision,reason}))});
+        result.approved.push(...batch.approved);
+        result.skipped.push(...batch.skipped);
+      }
       await renderTimeclockDashboard();
       const notice = $("#time-approval-result");
       if (notice) notice.textContent = `${result.approved.length} approved.${result.skipped.map(item => ` Timecard ${item.id}: ${item.reason}`).join("")}`;
+      else if (result.skipped.length) toast(result.skipped[0].reason,false);
     } catch (error) { toast(error.message,false); }
   }
   $("#time-approve-week")?.addEventListener("click",()=>{
@@ -813,6 +830,7 @@ async function renderTimeSettings(root, refresh) {
     branch.jurisdiction.value = value?.timeclock_jurisdiction || "";
   };
   branch.location.onchange();
+  timeclockPins(root, data, refresh);
   timeBindForms(root, (operation, values, form) => {
     if (operation === "schedule") return scheduleFields(form);
     if (operation === "break_policy") return {paid:values.paid === "on",unpaid:values.unpaid === "on"};

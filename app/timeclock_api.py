@@ -12,7 +12,7 @@ from starlette.concurrency import run_in_threadpool
 
 if __package__:
     from . import staff, timeclock as tc
-    from . import timeclock_sheet as sheet, timeclock_grid, timeclock_review
+    from . import timeclock_sheet as sheet, timeclock_grid, timeclock_review, timeclock_location
     from .request_payloads import json_object
 else:
     import staff
@@ -20,6 +20,7 @@ else:
     import timeclock_sheet as sheet
     import timeclock_grid
     import timeclock_review
+    import timeclock_location
     from request_payloads import json_object
 
 MAX_ATTEMPTS = 8
@@ -147,6 +148,8 @@ def punch(db, worker, location, data, now, *, allow_transfer=False, host=None, m
         invoice = tc.plain(data.get("invoice", ""), "invoice reference", optional=True)
         job = allowed_job(db, p, job)
         card = create_card(db, p, location, now, None, job, invoice)
+        if mobile:
+            timeclock_location.record(db, card["id"], data.get("gps"), now, bool(host and host.get("sample")))
         tc.history(db, worker, action, now, card=card["id"], after={**card, "terminal": host})
         return {"action": action, "at": now, "card": card["id"]}
     old_schedule = tc.get_schedule(db, current["schedule"])
@@ -390,6 +393,8 @@ def dashboard(db, user, filters, now, *, weekly=False):
     for card in cards:
         card["locked"] = tc.closed_overlap(db, tc.get_schedule(db, card["schedule"]),
                                            card["started"], card["ended"] or now + 1)
+        if user.admin:
+            card["checkin"] = timeclock_location.stamp(db, card["id"])
     if weekly:
         related.update(item['worker'] for item in cards)
     reviews = filters.get("review")
@@ -767,6 +772,8 @@ def redeem_punch(db, auth, data, now, host, *, mobile=False):
     fields = [data.get("action"), data.get("job", ""), data.get("invoice", "")]
     if mobile:
         fields.append(location)
+        if data.get("action") == "in":
+            fields.append(data.get("gps"))
     fingerprint = staff.digest(json.dumps(fields, sort_keys=True))
     if (auth["result"] and auth["expires"] + 300 > now and auth["request_key"] == request_key
             and auth["fingerprint"] == fingerprint):
@@ -853,6 +860,10 @@ def dispatch(pos, operation, method, data, user, token, client):
                     review_location(db, user, card["location"])
                 history = tc.rows(db, """SELECT h.*,a.name FROM time_history h JOIN staff_accounts a ON a.id=h.actor
                     WHERE h.card=? ORDER BY h.id DESC""", (card["id"],))
+                if user.admin or card["worker"] == user.id:
+                    for event in history:
+                        if event["action"] == "in":
+                            event["checkin"] = timeclock_location.stamp(db, card["id"])
                 return JSONResponse(history, headers={"Cache-Control": "private, no-store"})
             if not user.admin:
                 raise tc.TimeError("Timeclock administration is required.", 403)
@@ -874,8 +885,10 @@ def dispatch(pos, operation, method, data, user, token, client):
                         "break_policy": tc.break_policy(db), "can_set_break_policy": user.company_role == "owner",
                         "jobs": tc.rows(db, "SELECT * FROM time_jobs ORDER BY name,id"),
                         "schedules": tc.rows(db, "SELECT * FROM time_schedules ORDER BY name,id"),
-                        "branches": [{**loc, **{key: value for key, value in staff.location_settings(db, loc["id"]).items()
-                                                if key in ("timeclock_zone", "timeclock_jurisdiction")}}
+                        "address_lookup": bool(timeclock_location.provider_key()) and not getattr(pos, "DEMO_MODE", False),
+                        "branches": [{**loc, "address": timeclock_location.registered_address(pos, db, loc["id"]),
+                                      **{key: value for key, value in staff.location_settings(db, loc["id"]).items()
+                                         if key in ("timeclock_zone", "timeclock_jurisdiction", "timeclock_pin")}}
                                      for loc in tc.rows(db, "SELECT id,name FROM locations WHERE active ORDER BY name,id")]}
             if operation == "exports":
                 try:
@@ -1009,6 +1022,11 @@ def dispatch(pos, operation, method, data, user, token, client):
                 except tc.TimeError as exc:
                     skipped.append({"id": item.get("id"), "reason": str(exc)})
             return {"approved": approved, "skipped": skipped}
+    elif operation == "pin":
+        if not user.admin or getattr(pos, "DEMO_MODE", False) or getattr(pos, "LIVE_DEMO", False):
+            raise tc.TimeError("Only an administrator in a live shop can set a clock location.", 403)
+        with transaction(pos) as db:
+            return timeclock_location.pin_shop(pos, db, user.id, data, now)
     elif operation in ("employee", "remove_employee"):
         if __package__:
             from . import timeclock_employees

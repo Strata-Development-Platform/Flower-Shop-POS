@@ -82,7 +82,7 @@ print(json.dumps({
     if (/^\/static\/[a-z0-9/-]+\.(css|js)$/.test(path)) return route.fulfill({path:"app"+path});
     if (request.method() === "POST") submitted[path] = request.postDataJSON();
     if (path === "/timeclock/api/verify") return route.fulfill({json:{
-      nonce:"temporary",expires_in:120,worker:"Jordan Sample",status:"off",locations:[{id:2,name:"Studio",display_zone:"America/New_York"}],
+      nonce:"temporary",expires_in:120,worker:"Jordan Sample",status:"off",sample:true,locations:[{id:2,name:"Studio",display_zone:"America/New_York"}],
       jobs:[],actions:["in"],relationship:"contractor",week:{days:[],paid:0}}});
     if (path === "/timeclock/api/punch") return route.fulfill({json:{action:"in",at:1790000000}});
     if (path === "/delivery-log/api/session") {
@@ -109,6 +109,7 @@ print(json.dumps({
   await page.getByText(/Clock in saved/).waitFor();
   assert.equal(submitted["/timeclock/api/verify"].username,"demo-clock");
   assert.equal(submitted["/timeclock/api/punch"].location,2);
+  assert.equal(submitted["/timeclock/api/punch"].gps,undefined);
   await page.getByRole("link",{name:"Switch demo role"}).click();
   await page.getByRole("button",{name:"Open Delivery Log"}).click();
   await page.locator("#sign-in button").click();
@@ -122,4 +123,57 @@ print(json.dumps({
   assert.ok(submitted["/delivery-log/api/stops/73/delivered"]);
   assert.equal(submitted["/delivery-log/api/location"],undefined);
   assert.deepEqual(errors,[]);
+});
+
+test("phone requires a fresh fix only at clock-in and reuses it after a lost response", async t => {
+  const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
+  t.after(()=>browser.close());
+  const point = {latitude:33.502351,longitude:-80.865769,accuracy:8};
+  const context = await browser.newContext({geolocation:point,permissions:[],serviceWorkers:"block"});
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  const punches = [];
+  const origin = "https://clock.example.test";
+  await page.route("**/*",route=>{
+    const url = new URL(route.request().url());
+    if (url.origin!==origin) return route.abort();
+    if (url.pathname==="/timeclock") return route.fulfill({path:"app/static/timeclock/index.html"});
+    if (url.pathname==="/static/timeclock/clock.js") return route.fulfill({path:"app/static/timeclock/clock.js"});
+    if (url.pathname==="/timeclock/api/verify") return route.fulfill({json:{
+      nonce:"fixture",expires_in:90,worker:"Jamie",status:punches.length?"working":"off",
+      locations:[{id:2,name:"Studio",display_zone:"America/New_York"}],
+      actions:[punches.length?"out":"in"],jobs:[],relationship:"employee",week:{days:[],paid:0}}});
+    if (url.pathname==="/timeclock/api/punch") {
+      const entry = route.request().postDataJSON();
+      punches.push(entry);
+      if (punches.length===1) return route.abort();
+      return route.fulfill({json:{action:entry.action,at:1794652200,address:"12 Example St"}});
+    }
+    return route.fulfill({status:404,body:""});
+  });
+  const signIn = async () => {
+    await page.locator("#username").fill("clock-worker");
+    await page.locator("#password").fill("clock example");
+    await page.locator("#verify").click();
+  };
+  await page.goto(origin+"/timeclock");
+  await signIn();
+  await page.locator("#gps-notice").waitFor();
+  await page.getByRole("button",{name:"Clock in",exact:true}).click();
+  await page.getByText(/Location permission is required/).waitFor();
+  assert.equal(punches.length,0);
+  await context.grantPermissions(["geolocation"],{origin});
+  await page.getByRole("button",{name:"Clock in",exact:true}).click();
+  await page.getByRole("button",{name:"Retry same punch"}).click();
+  await page.getByText(/Clock in saved.*12 Example St/).waitFor();
+  assert.equal(punches.length,2);
+  assert.deepEqual(punches[0],punches[1]);
+  const {captured,...gps} = punches[0].gps;
+  assert.deepEqual(gps,point);
+  assert.ok(Math.abs(captured-Date.now()/1000)<60);
+  await context.grantPermissions([],{origin});
+  await signIn();
+  await page.getByRole("button",{name:"Clock out",exact:true}).click();
+  await page.getByText(/Clock out saved/).waitFor();
+  assert.equal(punches[2].gps,undefined);
 });

@@ -25,7 +25,9 @@ function weeklySheet(data) {
       p.locked && p.start_day <= day.date && day.date <= p.end_day);
     const value = shifts.length ? clockDuration(cell.paid) : "—";
     const note = issues.length ? issues.join(", ") : locked && shifts.length ? "Locked" : "";
-    const text = value + (corrected ? "*" : "") + (note ? '<small>'+esc(note)+'</small>' : "");
+    const stamps = shifts.filter(s=>s.checkin).map(s=>s.checkin.address || "Address pending");
+    const text = value + (corrected ? "*" : "") + (note ? '<small>'+esc(note)+'</small>' : "") +
+      (stamps.length ? `<small title="${esc(stamps.join(" · "))}">GPS</small>` : "");
     const description = [row.name,day.label,value,corrected ? "Corrected" : "",note].join(" ");
     const editable = data.can_manage && !locked && day.date <= data.today;
     const attr = shifts.length === 1 ? `data-time-edit="${shifts[0].id}"` :
@@ -163,4 +165,63 @@ function employeeEditor(data, person, profile, rate, refresh) {
     finally {save.disabled=false;}
   };
   dialog.showModal();
+}
+
+// A pin is optional and only supplies an address for a nearby GPS fix.
+// It never permits an unlocated punch or restricts off-site work.
+function timeclockPins(root, data, refresh) {
+  if (data.reserved.length || !data.branches.length) return;
+  root.insertAdjacentHTML("beforeend",timePanel("Mobile clock-in addresses",`
+    <p>Save the GPS coordinates of each shop to recognize clock-ins within 50 meters of it.
+      Employees can still clock in away from the shop.</p>
+    <p class="sub">${data.address_lookup ? "Geocodio is connected for other addresses." :
+      "For other addresses, the POS host can enable Geocodio. Until then, off-site punches show a GPS reading."}</p>
+    <form class="timeclock-form" id="clock-pin">
+      <label>Shop<select name="location">${timeOptions(data.branches,activeStaff.location)}</select></label>
+      <strong data-address></strong>
+      <label>Latitude<input name="latitude" type="number" min="-90" max="90" step="any" required></label>
+      <label>Longitude<input name="longitude" type="number" min="-180" max="180" step="any" required></label>
+      <button type="button" class="secondary" data-locate>Use this device’s location</button>
+      <button type="submit">Save shop coordinates</button>
+      <button type="button" class="secondary" data-remove>Remove coordinates</button>
+      <span role="status"></span>
+    </form>`));
+  const form = root.querySelector("#clock-pin"), fields=form.elements;
+  const selected = () => data.branches.find(b=>b.id===Number(fields.location.value));
+  const status=form.querySelector("[role=status]"), locate=form.querySelector("[data-locate]");
+  const remove=form.querySelector("[data-remove]");
+  fields.location.onchange=()=>{
+    const {address,timeclock_pin:pin}=selected();
+    form.querySelector("[data-address]").textContent=address || "Add an address in Staff & locations first.";
+    const current = pin?.address===address;
+    fields.latitude.value=current ? pin.latitude : "";
+    fields.longitude.value=current ? pin.longitude : "";
+    locate.disabled=form.querySelector("[type=submit]").disabled=!address;
+    remove.hidden=!pin;
+    status.textContent=pin && !current ? "Address changed. Save new coordinates." : "";
+  };
+  fields.location.onchange();
+  locate.onclick=()=>{
+    if (!navigator.geolocation) {status.textContent="Enter coordinates manually on this device."; return;}
+    const shop=selected();
+    status.textContent="Getting location…";
+    navigator.geolocation.getCurrentPosition(({coords})=>{
+      if (shop!==selected() || !form.isConnected) return;
+      fields.latitude.value=coords.latitude.toFixed(7);
+      fields.longitude.value=coords.longitude.toFixed(7);
+      status.textContent="Accuracy ±"+Math.ceil(coords.accuracy)+" m. Verify the coordinates before saving.";
+    },()=>{status.textContent="Unable to locate this device. Enter the coordinates manually.";},
+    {enableHighAccuracy:true,timeout:15000,maximumAge:0});
+  };
+  async function save(clear) {
+    const shop=selected();
+    try {
+      await timeApi("pin",{location:shop.id,address:shop.address,remove:clear,
+        latitude:fields.latitude.valueAsNumber,longitude:fields.longitude.valueAsNumber});
+      await refresh();
+      toast(clear ? "Shop coordinates removed." : "Shop coordinates saved.",true);
+    } catch(error) {status.textContent=error.message;}
+  }
+  remove.onclick=()=>{if(confirm("Remove the coordinates for "+selected().name+"?")) save(true);};
+  form.onsubmit=event=>{event.preventDefault();save(false);};
 }

@@ -46,6 +46,8 @@ function payrollOverview(data) {
         `<strong>${gross}</strong>`,`${statusText}
           ${editable && w.flags.includes("Confirm zero hours") && can.payroll_prepare ?
             `<button class="secondary" data-payroll-zero="${w.worker}">Confirm zero hours</button>` : ""}
+          ${editable && mayOpen("timeclock-dashboard") && w.cards.some(c=>c.flags.length) ?
+            `<button type="button" class="secondary" data-payroll-time="${w.worker}">Review shifts</button>` : ""}
           ${editable && w.warnings.length && admin ? `<button class="secondary" data-fix-pay="${w.worker}">Pay settings</button>` : ""}`];
     });
     rows.push(["Total",sum("regular"),sum("overtime"),sum("paid"),"",money(total),""]);
@@ -79,6 +81,8 @@ function payrollOverview(data) {
     controls.push(`<a class="btn secondary" href="/api/payroll?download=${run.id}&amp;kind=employees">Employee CSV</a>`);
   controls.push('<button class="secondary" id="print-payroll">Print summary</button>');
   return `<div class="payroll-summary">
+    <p class="payroll-print-scope">${esc(schedule.name)} · ${esc(payrollDate(period))} ·
+      ${esc(data.locations.find(l=>l.id===data.location)?.name || "All assigned locations")}</p>
     ${table("employee","Employees",totals.gross)}
     ${table("contractor","Contractors",totals.contractor)}
     ${!workers.length ? "<p>No employees in this period.</p>" : ""}
@@ -165,8 +169,9 @@ function payrollHistory(data) {
     ${data.versions.map(row => timeOption(row.id,`Revision ${row.revision} · ${payrollStates[row.status]}${row.adjustment_of ? " · Adjustment" : ""}`,
       payrollQuery.run)).join("")}</select></label></div>
     ${run?.adjustment_of ? `<p>Adjustment for payroll run ${run.adjustment_of}.</p>` : ""}
-    ${run?.paid_on ? `<p>Paid ${esc(run.paid_on)} · ${esc(run.provider_ref)}
-      ${run.actual_cents == null ? "" : " · Provider-reported gross " + esc(payrollAmount(run.actual_cents,schedule.currency))}</p>` : ""}
+    ${run?.paid_on ? `<p>Paid ${esc(run.paid_on)} · ${run.provider_ref ? esc(run.provider_ref) : "Manual payment"}
+      ${run.actual_cents == null ? "" : (run.provider_ref ? " · Provider-reported gross " : " · Employee gross ") +
+        esc(payrollAmount(run.actual_cents,schedule.currency))}</p>` : ""}
     ${run?.status === "returned" && data.has_exports && data.can.payroll_export ? `<p>Superseded files for reference
       <a href="/api/payroll?download=${run.id}&amp;kind=employees">Employee CSV</a> ·
       <a href="/api/payroll?download=${run.id}&amp;kind=contractors">Contractor CSV</a></p>` : ""}
@@ -245,11 +250,12 @@ async function renderPayroll() {
     payrollView = button.dataset.payrollView;
     reload();
   });
-  root.querySelector("[data-payroll-time]")?.addEventListener("click",() => {
+  for (const button of root.querySelectorAll("[data-payroll-time]")) button.onclick = () => {
     timeFilters = {schedule:schedule.id, from:period.start_day, through:period.end_day, location:data.location || "all"};
+    if (button.dataset.payrollTime) timeFilters.worker=button.dataset.payrollTime;
     timeDashboardSection="review";
     show("timeclock-dashboard");
-  });
+  };
   $("#payroll-week")?.addEventListener("click",()=>{
     timeFilters = {schedule:schedule.id,location:data.location || "all",week:period?.end_day < data.today ? period.end_day : data.today};
     timeDashboardSection="cards";

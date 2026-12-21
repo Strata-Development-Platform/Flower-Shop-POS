@@ -49,6 +49,7 @@ if __package__:
                    payment_receipts, receipt_printing, receivables, shop_branding, smtp_relay, staff, statement_email, terminal_print_api, terminal_print_profiles, terminal_print_queue, location_api, timeclock, timeclock_api)
     from .request_payloads import STANDARD_JSON_LIMIT, bounded_multipart, credential_form, json_object
     from . import login_themes, storefront, storefront_operator, inventory_reservations
+    from . import timeclock_location
     from . import late_fees, site_search, pos_reports, backup_api, backup_restore, build_revision, fsn_orders, fsn_reference, fsn_workspace, phone_notifications, wire_ledger, wire_out, order_editing, order_payment_type, print_documents, account_documents, store_credit, vendor_billing, payment_repair_api, order_removal
 else:
     import order_drafts
@@ -118,6 +119,7 @@ else:
     import location_api
     import timeclock
     import timeclock_api
+    import timeclock_location
     import wire_ledger
     import wire_out
     import phone_notifications
@@ -473,7 +475,16 @@ async def app_lifespan(_app):
             await run_in_threadpool(sweep_terminal_print_jobs)
             await asyncio.sleep(30)
 
+    async def clock_addresses():
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await run_in_threadpool(timeclock_location.retry_pending, sys.modules[__name__], int(time.time()))
+            except (sqlite3.Error, OSError, ValueError):
+                LOGGER.warning("Could not refresh pending clock-in addresses.")
+
     cleanup = asyncio.create_task(printer_cleanup())
+    address_worker = asyncio.create_task(clock_addresses())
     wire_orders = asyncio.create_task(fsn_orders.run(sys.modules[__name__]))
     phone_alerts = asyncio.create_task(phone_notifications.run(sys.modules[__name__]))
     outbound_orders = asyncio.create_task(wire_out.run(sys.modules[__name__]))
@@ -484,6 +495,7 @@ async def app_lifespan(_app):
         yield
     finally:
         cleanup.cancel()
+        address_worker.cancel()
         wire_orders.cancel()
         phone_alerts.cancel()
         outbound_orders.cancel()
@@ -492,6 +504,8 @@ async def app_lifespan(_app):
         review_worker.cancel()
         with suppress(asyncio.CancelledError):
             await cleanup
+        with suppress(asyncio.CancelledError):
+            await address_worker
         with suppress(asyncio.CancelledError):
             await wire_orders
         with suppress(asyncio.CancelledError):

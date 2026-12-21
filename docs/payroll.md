@@ -6,6 +6,18 @@ Open **Timeclock Dashboard → Employees** as an owner or administrator. Create 
 
 **Delete** removes timeclock access. Finish any open shift first. An unused, standalone clock login can be deleted. People with records are kept under **Inactive employees** so their time and pay history stays available. Removing a linked employee leaves their other POS access intact.
 
+## Mobile clock-ins
+
+Open `/timeclock` over HTTPS and sign in. Tapping **Clock in** requests one high-accuracy reading. Allow precise location for this site. The phone supplies coordinates, accuracy and a capture time. The server records its own punch time. The browser may use GPS, Wi-Fi or other device location services. If permission is denied or the reading is stale, enable location and retry or use the shared POS clock. No position is collected for breaks or clock-out.
+
+Owners and admins can see the address and accuracy under **Shifts and approvals**. **History** shows the original coordinates and times to the employee and administrators. Corrections preserve the original stamp. Business record backups include check-in locations. The public demo always uses the sample shop location.
+
+### Set up address matching
+
+1. Check the shop address in **Staff & locations**. In **Timeclock Dashboard → More → Settings → Mobile clock-in addresses**, select the shop. Enter its coordinates or choose **Use this device’s location** while at the shop. Verify the result and choose **Save shop coordinates**. Update the coordinates if the address changes.
+2. The nearest saved shop within 50 meters is used when the phone reports accuracy of 100 meters or better. This does not restrict where employees may clock in. For other locations the host can set the server environment variable `POS_TIMECLOCK_GEOCODIO_KEY` to a dedicated [Geocodio](https://www.geocod.io/docs/) key and restart the POS. Only coordinates go to the address service. The app selects the nearest returned street address. This service is optional and may incur charges.
+3. A valid GPS punch is saved before address lookup. If the address is unavailable the timecard shows **Address pending** and the server retries using the original reading. Saving a shop pin also queues unresolved stamps for another check. Without a matching pin or a configured provider, the coordinates and accuracy remain available. Refresh the timesheet to see the updated address.
+
 ## Review the week
 
 The dashboard opens on **Weekly timesheet**. Use the arrows, **This week** or **Filters** to select a week. Each employee has a row with daily paid time, a weekly total and full pay-period totals. A week crossing two pay periods shows both date ranges. The totals include unapproved time and reflect the selected locations and schedule.

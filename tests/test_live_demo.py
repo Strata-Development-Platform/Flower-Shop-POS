@@ -426,10 +426,11 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert 'value="demo-clock"' in clock and 'value="Bloom106"' in clock
     assert client.post("/timeclock/api/verify", json={"username":"demo-driver","password":"7104"}).status_code == 401
     auth = post("/timeclock/api/verify", username="demo-clock", password="Bloom106")
-    assert "in" in auth["actions"]
+    assert "in" in auth["actions"] and auth["sample"] and not auth["lookup"]
     punch = post("/timeclock/api/punch", location=auth["locations"][0]["id"], action="in", nonce=auth["nonce"],
-                 request_key=uuid4().hex, job=auth["jobs"][0])
+                 request_key=uuid4().hex, job=auth["jobs"][0], gps={"latitude": 0, "longitude": 0})
     assert punch["action"] == "in", punch
+    assert punch["address"] == "1692 Carolina Ave, Orangeburg, SC 29115"
     no_pos()
     assert client.post("/demo/start?role=admin").status_code == 400
     assert client.post("/login", data={"username":"demo-admin","password":"Garden101"}).status_code == 303

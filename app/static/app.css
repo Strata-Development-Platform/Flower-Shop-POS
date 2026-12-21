@@ -967,6 +967,7 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .clock-week .clock-issue { background:var(--warn); color:var(--warn-ink); }
 .clock-corrected, .clock-week .clock-corrected .clock-day, .clock-week td.clock-corrected { color:var(--bad); font-weight:700; }
 .clock-details { margin-top:.65rem; border-top:1px solid var(--line); padding-top:.35rem; }
+.clock-stamp { white-space:normal; overflow-wrap:anywhere; max-width:26rem; margin-block:.35rem; }
 .payroll-period label { font-size:.9rem; color:var(--dim); }
 .payroll-period select { display:block; max-width:100%; color:var(--fg); }
 .payroll-tabs { margin-top:.85rem; }
@@ -976,21 +977,20 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .payroll-summary .grid > tbody > tr:last-child > td { background:var(--soft); font-weight:700; }
 .payroll-summary .grid :is(td,th):nth-child(n+2):nth-child(-n+6) { text-align:right; white-space:nowrap; }
 .payroll-actions { margin-block:.8rem; }
+.payroll-print-scope { display:none; }
 @media (max-width:720px) {
   .clock-week { font-size:.9rem; }
-  .clock-heading nav { gap:.35rem; }
+  .clock-heading nav { gap:.35rem; width:100%; justify-content:space-between; }
   .clock-heading .bar button { padding:.6rem; }
   .clock-filters:not([open]) { float:none; margin:0; }
-  .clock-more > div { right:auto; left:0; }
-  .clock-heading nav { width:100%; justify-content:space-between; }
   .clock-more { position:static; }
   .clock-heading { position:relative; }
-  .clock-more > div { left:auto; right:0; }
   .week-navigation .sub { margin:0; width:100%; }
 }
 @media print {
-  body:has(.payroll-summary) :is(.sidebar,.workspace-header,.heading-actions,.payroll-tabs,
-    .payroll-actions,button,.payroll-period details,.workspace-menu) { display:none!important; }
+  body:has(.payroll-summary) :is(#live-demo-notice,.sidebar,.workspace > :not(#view),.heading-actions,
+    .payroll-tabs,.payroll-actions,button,.payroll-period label,.payroll-period details,.workspace-menu) { display:none!important; }
+  .payroll-print-scope { display:block; }
   body:has(.payroll-summary) :is(.pos-shell,.workspace,.payroll-summary,.timeclock-table,.panel) {
     display:block; max-height:none; width:auto; overflow:visible; padding:.15rem; }
   .payroll-summary .grid { font-size:9pt; }
