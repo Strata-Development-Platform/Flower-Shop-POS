@@ -65,11 +65,11 @@ Under **Settings → Delivery**, enable driving-distance pricing and choose **On
 
 In **Delivery Log** administration, set or replace a driver's private delivery code. Use 4–32 letters or digits in any combination. Codes ignore letter case and preserve leading zeros. Choose a unique code for each driver. Longer codes are harder to guess. The driver visits `/delivery-log` over HTTPS and opens their assignments. They can record delivery or attempt information. The completion form can collect recipient name, notes, photo, signature, and actual miles. Before submitting a delivery or adding proof, drivers choose **Enable location sharing** and allow location access on their phone. The app checks for a current location and shares it with the shop before enabling submission. Drivers can stop sharing from the schedule screen. Updates require an active app session, browser permission, and connectivity. The dispatch view identifies recently shared locations, and mileage reporting separates estimated round trips from driver-reported miles.
 
-### Driver delivery photos
+### Driver delivery photos and signatures
 
 In the Delivery Log, open **Mark delivered** and choose **Take photo** or **Choose from gallery**. Wait for **Photo ready** and check the preview before saving. The app shrinks the photo on the phone and sends it with the delivery. If a cloud photo is unavailable, download it to the device and choose it again. Use a JPEG, PNG or WebP file up to 24 MB. If needed, save a smaller JPEG copy.
 
-To review a saved photo, choose the delivery date, expand **Delivered** and tap **View photo** on the order or paper ticket. Use **Zoom in** to inspect details, **Fit photo** to return to the full image and **Close** to return to the list. If the original delivery has no photo, the driver who recorded it can choose **Add proof**. The public demo uses sample proof.
+To review delivery proof, choose the delivery date, expand **Delivered** and tap **View photo** or **View signature** on the order or paper ticket. Each button appears only when that item is saved. Use **Zoom in** to inspect details, **Fit photo** or **Fit signature** to see the full image, and **Close** to return to the list. The driver who recorded the delivery can use **Add proof** to attach a missing photo or signature later. The public demo uses sample proof.
 
 ## Customers, catalog and recurring work
 

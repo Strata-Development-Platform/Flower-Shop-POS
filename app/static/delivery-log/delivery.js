@@ -159,21 +159,17 @@ function stopCard(stop) {
   if (delivered && stop.note) card.append(node("p", stop.note, "instructions"));
   if (delivered && stop.actual_miles != null) card.append(node("p", `${stop.actual_miles} mi reported`));
   const actions = node("div", "", "toolbar");
+  if (delivered) {
+    for (const kind of ["photo", "signature"]) {
+      if (!stop["has_" + kind]) continue;
+      const button = node("button", "View " + kind);
+      button.type = "button";
+      button.setAttribute("aria-haspopup", "dialog");
+      button.onclick = () => openProofViewer(stop, orderLabel, kind);
+      actions.append(button);
+    }
+  }
   if (stop.address) actions.append(mapLink(stop.address));
-  if (delivered && stop.has_photo) {
-    const button = node("button", "View photo");
-    button.type = "button";
-    button.setAttribute("aria-haspopup", "dialog");
-    button.onclick = () => openDeliveryPhoto(stop, orderLabel);
-    actions.prepend(button);
-  }
-  if (delivered && stop.has_signature) {
-    const link = node("a", "Signature", "link secondary");
-    link.href = "/delivery-log/api/proof/" + proofSource(stop) + "/signature";
-    link.target = "_blank";
-    link.rel = "noopener";
-    actions.append(link);
-  }
   if (!delivered) {
     const button = node("button", "Mark delivered");
     button.type = "button";
@@ -192,7 +188,7 @@ function stopCard(stop) {
 }
 
 function loggedOut() {
-  closeDeliveryPhoto();
+  closeProofViewer();
   byId("delivered-group").open = false;
   checkedSharingOnOpen = false;
   scheduleRows = [];
@@ -223,64 +219,67 @@ function showList() {
   const rows = listSelect.value ? scheduleRows.filter(stop => (stop.list_id || stop.route) === Number(listSelect.value)) : scheduleRows;
   renderStops("pending-stops", rows.filter(stop => stop.outcome !== "delivered"), "No pending deliveries in this list.");
   const delivered = rows.filter(stop => stop.outcome === "delivered");
-  if (photoSource && !delivered.some(stop => stop.has_photo && proofSource(stop) === photoSource)) {
-    closeDeliveryPhoto();
+  if (viewedProof && !delivered.some(stop =>
+    stop["has_" + viewedProof.kind] && proofSource(stop) === viewedProof.source)) {
+    closeProofViewer();
   }
   byId("delivered-title").textContent = "Delivered (" + delivered.length + ")";
   renderStops("delivered-stops", delivered, "No completed deliveries in this list.");
 }
 listSelect.onchange = showList;
 
-const photoDialog = byId("delivery-photo"), photoFrame = byId("delivery-photo-frame");
-const photoStatus = byId("delivery-photo-status"), photoZoom = byId("zoom-delivery-photo");
-const photoRetry = byId("retry-delivery-photo");
-let photoSource, photoRequest;
+const viewerDialog = byId("proof-viewer"), viewerFrame = byId("proof-viewer-frame");
+const viewerStatus = byId("proof-viewer-status"), viewerZoom = byId("zoom-proof-viewer");
+const viewerRetry = byId("retry-proof-viewer");
+let viewedProof, viewerRequest;
 
 function releaseDeliveryImage() {
-  photoRequest?.abort();
-  photoRequest = null;
-  const image = photoFrame.firstElementChild;
+  viewerRequest?.abort();
+  viewerRequest = null;
+  const image = viewerFrame.firstElementChild;
   if (image) URL.revokeObjectURL(image.src);
-  photoFrame.replaceChildren();
+  viewerFrame.replaceChildren();
 }
-function clearDeliveryPhoto() {
+function clearProofViewer() {
   releaseDeliveryImage();
-  photoSource = null;
-  byId("delivery-photo-stop").textContent = photoStatus.textContent = "";
+  viewedProof = null;
+  byId("proof-viewer-stop").textContent = viewerStatus.textContent = "";
 }
-function closeDeliveryPhoto() {
-  if (photoDialog.open) photoDialog.close();
-  clearDeliveryPhoto();
+function closeProofViewer() {
+  if (viewerDialog.open) viewerDialog.close();
+  clearProofViewer();
 }
-async function loadDeliveryPhoto() {
+async function loadProofImage() {
+  const {source, kind} = viewedProof;
   releaseDeliveryImage();
   const request = new AbortController();
-  photoRequest = request;
-  const current = () => photoDialog.open && !request.signal.aborted;
-  photoFrame.classList.remove("zoomed");
-  photoFrame.hidden = photoZoom.hidden = photoRetry.hidden = true;
-  photoZoom.textContent = "Zoom in";
-  photoStatus.textContent = "Loading photo…";
+  viewerRequest = request;
+  const current = () => viewerDialog.open && !request.signal.aborted;
+  viewerFrame.classList.remove("zoomed");
+  viewerFrame.hidden = viewerZoom.hidden = viewerRetry.hidden = true;
+  viewerZoom.textContent = "Zoom in";
+  viewerRetry.textContent = "Retry " + kind;
+  viewerStatus.textContent = `Loading ${kind}…`;
   function failed() {
     if (!current()) return;
     releaseDeliveryImage();
-    photoStatus.textContent = "Couldn’t load this photo. Check your connection and try again.";
-    photoRetry.hidden = false;
+    viewerStatus.textContent = `Couldn’t load this ${kind}. Check your connection and try again.`;
+    viewerRetry.hidden = false;
   }
   try {
     // Recheck driver access every time, even if this device previously viewed the image.
-    const response = await fetch("/delivery-log/api/proof/" + photoSource + "/photo", {
+    const response = await fetch(`/delivery-log/api/proof/${source}/${kind}`, {
       cache: "no-store", redirect: "error", signal: request.signal
     });
     if (!current()) return;
     if (response.status === 401) {
       loggedOut();
-      message("Enter your delivery code again to view photos.", true);
+      message(`Enter your delivery code again to view this ${kind}.`, true);
       return;
     }
     if (response.status === 403 || response.status === 404) {
-      closeDeliveryPhoto();
-      message("This delivery photo is no longer available.", true);
+      closeProofViewer();
+      message(`This delivery ${kind} is no longer available.`, true);
       void refreshStops({keepMessage: true});
       return;
     }
@@ -289,32 +288,33 @@ async function loadDeliveryPhoto() {
     if (!current()) return;
     if (!blob.type.startsWith("image/")) return failed();
     const image = new Image();
-    image.alt = "Saved delivery photo";
+    image.alt = "Saved delivery " + kind;
     image.onload = () => {
       if (!current()) return;
-      photoStatus.textContent = "";
-      photoFrame.hidden = photoZoom.hidden = false;
+      viewerStatus.textContent = "";
+      viewerFrame.hidden = viewerZoom.hidden = false;
     };
     image.onerror = failed;
     image.src = URL.createObjectURL(blob);
-    photoFrame.append(image);
+    viewerFrame.append(image);
   } catch { failed(); }
 }
-function openDeliveryPhoto(stop, label) {
-  photoSource = proofSource(stop);
-  byId("delivery-photo-stop").textContent = [label, stop.recipient].filter(Boolean).join(" · ");
-  photoDialog.showModal();
-  loadDeliveryPhoto();
+function openProofViewer(stop, label, kind) {
+  viewedProof = {source: proofSource(stop), kind};
+  byId("proof-viewer-heading").textContent = "Delivery " + kind;
+  byId("proof-viewer-stop").textContent = [label, stop.recipient].filter(Boolean).join(" · ");
+  viewerDialog.showModal();
+  loadProofImage();
 }
-photoZoom.onclick = () => {
-  const zoomed = photoFrame.classList.toggle("zoomed");
-  photoZoom.textContent = zoomed ? "Fit photo" : "Zoom in";
-  photoFrame.scrollTo(0, 0);
+viewerZoom.onclick = () => {
+  const zoomed = viewerFrame.classList.toggle("zoomed");
+  viewerZoom.textContent = zoomed ? "Fit " + viewedProof.kind : "Zoom in";
+  viewerFrame.scrollTo(0, 0);
 };
-photoRetry.onclick = loadDeliveryPhoto;
-byId("close-delivery-photo").onclick = closeDeliveryPhoto;
-photoDialog.addEventListener("close", () => { if (!photoDialog.open) clearDeliveryPhoto(); });
-window.addEventListener("pagehide", closeDeliveryPhoto);
+viewerRetry.onclick = loadProofImage;
+byId("close-proof-viewer").onclick = closeProofViewer;
+viewerDialog.addEventListener("close", () => { if (!viewerDialog.open) clearProofViewer(); });
+window.addEventListener("pagehide", closeProofViewer);
 
 async function refreshStops({keepMessage = false} = {}) {
   const request = ++stopRequest;
@@ -548,9 +548,11 @@ byId("complete").onsubmit = async event => {
     }
     dialog.close();
     const saved = proofMode === "add" ? "Delivery proof saved." : "Delivery recorded.";
-    if (photo && !result.already_delivered) byId("delivered-group").open = true;
+    const proof = demoDelivery ? "sample photo and signature" :
+      [photo && "photo", data.signature && "signature"].filter(Boolean).join(" and ");
+    if (proof && !result.already_delivered) byId("delivered-group").open = true;
     message(result.already_delivered ? "This stop was already marked delivered." :
-      saved + (photo ? " Select View photo under Delivered." : ""));
+      saved + (proof ? " View the " + proof + " under Delivered." : ""));
   } catch (error) {
     byId("proof-error").textContent = error.message;
   } finally {

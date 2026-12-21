@@ -303,9 +303,11 @@ print(json.dumps({
   assert.equal(await page.locator("#proof-photo-fields").isVisible(),false);
   assert.equal(await page.locator("#signature-box").isVisible(),false);
   await page.locator("#save-proof").click();
-  await page.getByText("Delivered (1)",{exact:true}).click();
-  await page.getByRole("link",{name:"Signature"}).waitFor();
-  assert.ok(submitted["/delivery-log/api/stops/73/delivered"]);
+  await page.getByText("Delivered (1)",{exact:true}).waitFor();
+  await page.getByRole("button",{name:"View photo"}).waitFor();
+  await page.getByRole("button",{name:"View signature"}).waitFor();
+  assert.equal(submitted["/delivery-log/api/stops/73/delivered"].photo,null);
+  assert.equal(submitted["/delivery-log/api/stops/73/delivered"].signature,null);
   assert.equal(submitted["/delivery-log/api/location"],undefined);
   assert.deepEqual(errors,[]);
 });

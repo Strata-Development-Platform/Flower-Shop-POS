@@ -54,12 +54,13 @@ dialog::backdrop { background: #14291f8c; }
 #photo-preview { display: block; width: auto; max-width: 100%; max-height: 160px; margin-top: .5rem; border-radius: 7px; }
 #remove-photo { margin-top: .5rem; }
 #log-paper { margin-top: .65rem; }
-#delivery-photo { width: min(96vw, 760px); padding: .9rem; overflow-wrap: anywhere; }
-#delivery-photo .toolbar { margin-top: 0; }
-#delivery-photo-stop { margin-bottom: .8rem; font-weight: 600; }
-#delivery-photo-frame { overflow: auto; max-height: 60vh; max-height: 60dvh; border-radius: 8px;
+#delivered-stops .toolbar > * { flex: 1 0 auto; padding-inline: .5rem; }
+#proof-viewer { width: min(96vw, 760px); padding: .9rem; overflow-wrap: anywhere; }
+#proof-viewer .toolbar { margin-top: 0; }
+#proof-viewer-stop { margin-bottom: .8rem; font-weight: 600; }
+#proof-viewer-frame { overflow: auto; max-height: 60vh; max-height: 60dvh; border-radius: 8px;
   background: #edf1ed; overscroll-behavior: contain; }
-#delivery-photo-frame img { display: block; max-width: 100%; max-height: 60vh; max-height: 60dvh; margin: auto; }
-#delivery-photo-frame.zoomed img { max-width: none; max-height: none; min-width: 180%; }
-#delivery-photo > button { margin-top: .8rem; width: 100%; }
+#proof-viewer-frame img { display: block; max-width: 100%; max-height: 60vh; max-height: 60dvh; margin: auto; }
+#proof-viewer-frame.zoomed img { max-width: none; max-height: none; min-width: 180%; }
+#proof-viewer > button { margin-top: .8rem; width: 100%; }
 

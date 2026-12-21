@@ -10,7 +10,7 @@ async function driverPage(t) {
   page.setDefaultTimeout(6000);
   const origin = "https://delivery.example.test", date = "2026-12-21";
   const order = {entity_id:41,increment_id:"500",outcome:"pending",recipient:"Alex",delivery_date:date};
-  const paper = {paper_id:9,ticket_reference:"P-9",recipient:"Taylor",outcome:"delivered",has_photo:true};
+  const paper = {paper_id:9,ticket_reference:"P-9",recipient:"Taylor",outcome:"delivered",has_photo:true,can_add_proof:true};
   const state = {order, paper, gets:[], status:200, date};
   await page.addInitScript(() => sessionStorage.setItem("driver-location-paused","1"));
   page.on("dialog", dialog => dialog.accept());
@@ -24,9 +24,12 @@ async function driverPage(t) {
       return route.fulfill({json:{name:"Sam",today:date,date:selected,locations:[],
         rows:selected === date ? [order,paper] : []}});
     }
-    if (path === "/delivery-log/api/stops/41/delivered") {
-      state.upload = Buffer.from(request.postDataJSON().photo,"base64");
-      Object.assign(order,{outcome:"delivered",has_photo:true});
+    if (request.method() === "POST" && ["/delivery-log/api/stops/41/delivered","/delivery-log/api/proof/paper/9"].includes(path)) {
+      const {photo,signature} = request.postDataJSON();
+      const stop = path.endsWith("/paper/9") ? paper : order;
+      if (photo) state.upload = Buffer.from(photo,"base64");
+      if (signature) state.signature = Buffer.from(signature,"base64");
+      Object.assign(stop,{outcome:"delivered",has_photo:!!(stop.has_photo || photo),has_signature:!!signature,can_add_proof:false});
       return route.fulfill({json:{ok:true}});
     }
     if (path.startsWith("/delivery-log/api/proof/")) {
@@ -34,6 +37,7 @@ async function driverPage(t) {
       if (state.status !== 200) return route.fulfill({status:state.status, json:{error:"Unavailable"}});
       if (path.endsWith("/order/41/photo")) return route.fulfill({body:state.upload,contentType:"image/jpeg"});
       if (path.endsWith("/paper/9/photo")) return route.fulfill({path:"src/demo-photos/doorstep.webp",contentType:"image/webp"});
+      if (path.endsWith("/signature")) return route.fulfill({body:state.signature,contentType:"image/png"});
     }
     return route.fulfill({status:404,body:""});
   });
@@ -41,6 +45,75 @@ async function driverPage(t) {
   await page.locator("#driver-view").waitFor();
   return {page,state};
 }
+
+async function signAndSave(page) {
+  await page.locator("#signature-box summary").click();
+  const pad = page.locator("#signature");
+  await pad.scrollIntoViewIfNeeded();
+  const {x,y,width,height} = await pad.boundingBox();
+  await page.mouse.move(x+10,y+height/2);
+  await page.mouse.down();
+  await page.mouse.move(x+width/2,y+10);
+  await page.mouse.move(x+width-10,y+height/2);
+  await page.mouse.up();
+  await page.locator("#save-proof").click();
+  await page.locator("#proof").waitFor({state:"hidden"});
+}
+
+test("a signature-only delivery reopens its saved signature in the app after reload", async t => {
+  const {page,state} = await driverPage(t);
+  await page.getByRole("button",{name:"Mark delivered"}).click();
+  await signAndSave(page);
+  const card = page.locator("#delivered-stops article").filter({hasText:"Alex"});
+  const view = card.getByRole("button",{name:"View signature"});
+  await view.waitFor();
+  assert.equal(await card.getByRole("button",{name:"View photo"}).count(),0);
+  assert.equal(state.signature.toString("ascii",1,4),"PNG");
+  assert.deepEqual(state.gets,[]);
+  for (const step of ["save","reload"]) {
+    if (step === "reload") {
+      await page.reload();
+      await page.locator("#delivered-title").click();
+    }
+    await view.click();
+    const dialog = page.getByRole("dialog",{name:"Delivery signature"});
+    const image = dialog.getByRole("img",{name:"Saved delivery signature"});
+    await image.waitFor();
+    assert.equal(await image.evaluate(el=>el.naturalWidth),750);
+    assert.equal(page.context().pages().length,1);
+    await dialog.getByRole("button",{name:"Zoom in"}).click();
+    await dialog.getByRole("button",{name:"Fit signature"}).click();
+    await dialog.getByRole("button",{name:"Close"}).click();
+    assert.equal(await page.locator("#proof-viewer-frame img").count(),0);
+  }
+  assert.deepEqual(state.gets,Array(2).fill("/delivery-log/api/proof/order/41/signature"));
+});
+
+test("adding a paper signature preserves its photo and each proof has its own access check", async t => {
+  const {page,state} = await driverPage(t);
+  await page.locator("#delivered-title").click();
+  const view = page.getByRole("button",{name:"View signature"});
+  assert.equal(await view.count(),0);
+  await page.getByRole("button",{name:"Add proof"}).click();
+  await signAndSave(page);
+  await page.getByRole("button",{name:"View photo"}).click();
+  await page.getByRole("img",{name:"Saved delivery photo"}).waitFor();
+  await page.getByRole("button",{name:"Close",exact:true}).click();
+  state.status = 503;
+  await view.click();
+  await page.getByText(/Couldn’t load this signature/).waitFor();
+  assert.equal(await page.locator("#proof-viewer-frame img").count(),0);
+  state.status = 200;
+  await page.getByRole("button",{name:"Retry signature"}).click();
+  await page.getByRole("img",{name:"Saved delivery signature"}).waitFor();
+  assert.match(await page.locator("#proof-viewer-stop").innerText(),/P-9.*Taylor/);
+  state.paper.has_signature = false;
+  await page.evaluate(()=>refreshStops());
+  assert.equal(await page.locator("#proof-viewer-frame img").count(),0);
+  assert.equal(await view.count(),0);
+  assert.ok(await page.getByRole("button",{name:"View photo"}).isVisible());
+  assert.deepEqual(state.gets,["photo","signature","signature"].map(kind=>"/delivery-log/api/proof/paper/9/"+kind));
+});
 
 test("gallery fallback saves a bounded JPEG and drivers can inspect it again from Delivered", async t => {
   const {page,state} = await driverPage(t);
@@ -84,10 +157,10 @@ test("gallery fallback saves a bounded JPEG and drivers can inspect it again fro
     assert.ok(await image.evaluate(el=>el.naturalWidth>0 && Math.max(el.naturalWidth,el.naturalHeight)<=1280));
     assert.equal(page.context().pages().length,1);
     await viewer.getByRole("button",{name:"Zoom in"}).click();
-    assert.ok(await page.locator("#delivery-photo-frame").evaluate(el=>el.scrollWidth>el.clientWidth));
+    assert.ok(await page.locator("#proof-viewer-frame").evaluate(el=>el.scrollWidth>el.clientWidth));
     await viewer.getByRole("button",{name:"Fit photo"}).click();
     await viewer.getByRole("button",{name:"Close"}).click();
-    assert.equal(await page.locator("#delivery-photo-frame img").count(),0);
+    assert.equal(await page.locator("#proof-viewer-frame img").count(),0);
   }
   assert.deepEqual(state.gets,Array(3).fill("/delivery-log/api/proof/order/41/photo"));
 });
@@ -101,14 +174,14 @@ test("paper photos retry in the app and clear when a driver session expires", as
   await page.getByText(/Couldn’t load this photo/).waitFor();
   state.status = 200;
   await page.getByRole("button",{name:"Retry photo"}).click();
-  await page.locator("#delivery-photo-frame img").waitFor();
-  assert.match(await page.locator("#delivery-photo-stop").innerText(),/P-9.*Taylor/);
+  await page.locator("#proof-viewer-frame img").waitFor();
+  assert.match(await page.locator("#proof-viewer-stop").innerText(),/P-9.*Taylor/);
   await page.keyboard.press("Escape");
-  await page.locator("#delivery-photo-frame img").waitFor({state:"detached"});
+  await page.locator("#proof-viewer-frame img").waitFor({state:"detached"});
   state.status = 401;
   await view.click();
   await page.locator("#sign-in").waitFor();
-  assert.ok(await page.locator("#delivery-photo").isHidden());
-  assert.equal(await page.locator("#delivery-photo-frame img").count(),0);
+  assert.ok(await page.locator("#proof-viewer").isHidden());
+  assert.equal(await page.locator("#proof-viewer-frame img").count(),0);
   assert.deepEqual(state.gets,Array(3).fill("/delivery-log/api/proof/paper/9/photo"));
 });
