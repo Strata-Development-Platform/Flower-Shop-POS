@@ -8,7 +8,8 @@ function extract(start,end,context={}) {
   assert.ok(a>=0 && b>a);
   return vm.runInNewContext("("+app.slice(a,b)+")",context);
 }
-const quote=extract("async function quoteOrderPayment(","function taxPreview(");
+const quoteFullPayment=extract("async function quoteFullPayment(","async function quoteOrderPayment(");
+const quote=extract("async function quoteOrderPayment(","function taxPreview(",{quoteFullPayment});
 const blank={payment_method:"credit_card",payment:null};
 
 test("blank integrated amount follows edits and uses the pre-fee balance exactly once",async()=>{
