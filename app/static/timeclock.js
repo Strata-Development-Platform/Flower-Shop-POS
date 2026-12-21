@@ -59,6 +59,15 @@ function bindTimeclockTerminal() {
     form.elements.username.focus();
   };
   $("#close-timeclock").onclick = () => dialog.close();
+  $("#install-timeclock-app")?.addEventListener("click", event => {
+    if (location.protocol !== "https:") {
+      event.preventDefault();
+      feedback.textContent = "Open the shop’s HTTPS address to install the Timeclock app.";
+      return;
+    }
+    // Clear any credentials left on the shared terminal when opening the app.
+    dialog.close();
+  });
   dialog.addEventListener("cancel", event => { if (submitting) event.preventDefault(); });
   dialog.addEventListener("close", () => reset(true));
   openPersonalTimeclock = () => {
