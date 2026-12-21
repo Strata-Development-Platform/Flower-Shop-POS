@@ -50,5 +50,7 @@ summary { color: var(--green); font-weight: 600; cursor: pointer; padding: .6rem
 #hours { margin-top: .4rem; border-bottom: 1px solid var(--line); }
 #total { float: right; }
 dl { display: grid; grid-template-columns: 1fr auto; margin: 0 0 .9rem; row-gap: .3rem; font-variant-numeric: tabular-nums; }
-#installation { padding-inline: .65rem; }
+#installation { scroll-margin: 1rem; }
+#install { text-align: center; background: white; border: 1px solid #b2c4bb; padding: .75rem; border-radius: 10px; }
+#installation p { padding-inline: .65rem; }
 @media (display-mode: standalone) { #installation { display: none; } }

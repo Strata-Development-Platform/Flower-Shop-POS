@@ -8,6 +8,8 @@ Open **Timeclock Dashboard → Employees** as an owner or administrator. Create 
 
 ## Mobile clock-in and clock-out
 
+Choose **Shared timeclock → Install Timeclock App** below **Verify credentials**. This opens the shop’s Timeclock in a new tab without signing you in. Install it on the device you plan to use. If the browser offers an install prompt, select **Install Timeclock App** and confirm. Otherwise, follow the steps shown for your device.
+
 Open `/timeclock` over HTTPS and sign in. Tapping **Clock in** or **Clock out** requests a fresh high-accuracy reading for that punch. Allow precise location for this site. The phone supplies coordinates, accuracy and a capture time. The server records its own punch time. The browser may use GPS, Wi-Fi or other device location services. If permission is denied or the reading is stale, enable location and retry or use the shared POS clock. Breaks do not request a position. A failed clock-out leaves the shift open so you can retry.
 
 Owners and admins can see separate clock-in and clock-out addresses and accuracy under **Shifts and approvals**. **History** shows the original coordinates and times to the employee and administrators. Corrections and business backups preserve both original location stamps. The public demo always uses the sample shop location.

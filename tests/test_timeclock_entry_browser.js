@@ -1,11 +1,65 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {chromium} = require("playwright");
+const {readFileSync} = require("node:fs");
 
 const thisWeek = {start_day:"2027-01-04",end_day:"2027-01-10",current:"2027-01-04",
   previous:"2026-12-28",next:null,days:[],paid:0};
 const lastWeek = {start_day:"2026-12-28",end_day:"2027-01-03",current:thisWeek.current,
   previous:"2026-12-21",next:thisWeek.current,days:[{label:"Mon Dec 28",paid:15300}],paid:15300};
+
+test("shared sign-in opens Timeclock installation without submitting employee credentials", async t => {
+  const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
+  t.after(() => browser.close());
+  const context = await browser.newContext({viewport:{width:320,height:720}, serviceWorkers:"block"});
+  context.setDefaultTimeout(6000);
+  const page = await context.newPage(), origin = "https://shop.example.test";
+  const html = readFileSync("app/static/index.html","utf8");
+  const dialog = html.match(/<dialog id="timeclock-dialog"[\s\S]*?<\/dialog>/)[0];
+  const posts = [];
+  await context.route("**/*", route => {
+    const request = route.request(), url = new URL(request.url());
+    if (request.method() === "POST") posts.push(request.url());
+    if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/pos") return route.fulfill({contentType:"text/html",body:
+      '<link rel="stylesheet" href="/static/app.css"><button id="open-timeclock">Open</button>'+dialog});
+    if (url.pathname === "/timeclock") return route.fulfill({path:"app/static/timeclock/index.html"});
+    if (/^\/static\/[a-z0-9/-]+\.(css|js)$/.test(url.pathname)) return route.fulfill({path:"app"+url.pathname});
+    return route.fulfill({status:404,body:""});
+  });
+  await page.goto(origin+"/pos");
+  await page.addScriptTag({path:"app/static/timeclock.js"});
+  await page.evaluate(() => {
+    window.$ = selector => document.querySelector(selector);
+    bindTimeclockTerminal();
+  });
+  await page.locator("#open-timeclock").click();
+  const install = page.getByRole("link",{name:"Install Timeclock App"});
+  assert.ok(await install.isVisible());
+  assert.ok(await install.evaluate(el => el.getBoundingClientRect().right <= innerWidth));
+  await page.locator("[name=password]").fill("private fixture");
+  const opened = context.waitForEvent("page");
+  await install.click();
+  const app = await opened;
+  await app.locator("#installation[open] p").first().waitFor();
+  assert.equal(app.url(),origin+"/timeclock#installation");
+  assert.equal(await app.locator("link[rel=manifest]").getAttribute("href"),"/timeclock/manifest.webmanifest");
+  assert.equal(await app.evaluate(()=>window.opener),null);
+  assert.equal(await page.locator("[name=password]").inputValue(),"");
+  assert.deepEqual(posts,[]);
+
+  // A browser that supports installation can supply its prompt after the page opens.
+  await app.evaluate(() => {
+    const event = new Event("beforeinstallprompt", {cancelable:true});
+    window.promptCount = 0;
+    event.prompt = async () => { window.promptCount++; };
+    window.dispatchEvent(event);
+  });
+  await app.locator("#install").click();
+  assert.equal(await app.evaluate(()=>window.promptCount),1);
+  await app.evaluate(() => window.dispatchEvent(new Event("appinstalled")));
+  assert.ok(await app.locator("#installation").isHidden());
+});
 
 test("shared terminal never shows a late timesheet to the next worker", async t => {
   const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
@@ -150,10 +204,13 @@ print(json.dumps({
   assert.equal(await page.locator(".roles button:visible").count(),4);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
   await page.getByRole("button",{name:"Open Timeclock"}).click();
+  await page.getByText("Install Timeclock App",{exact:true}).click();
+  await page.locator("#installation[open] p").first().waitFor();
   await page.locator("#verify").click();
   const previous = page.getByRole("button",{name:"Previous week"});
   const next = page.getByRole("button",{name:"Next week"});
   await previous.waitFor();
+  assert.ok(await page.locator("#installation").isHidden());
   assert.ok(await next.isDisabled());
   await previous.click();
   await page.getByText("Mon Dec 28").waitFor();
