@@ -221,6 +221,8 @@ app/static/storefront.css
 app/static/terminal-print.js
 app/static/timeclock-admin.js
 app/static/timeclock.js
+app/static/timeclock/chrome.css
+app/static/timeclock/chrome.js
 app/static/timeclock/clock.css
 app/static/timeclock/clock.js
 app/static/timeclock/index.html

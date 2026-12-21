@@ -51,8 +51,9 @@ summary { color: var(--green); font-weight: 600; cursor: pointer; padding: .6rem
 #total { float: right; }
 dl { display: grid; grid-template-columns: 1fr auto; margin: 0 0 .9rem; row-gap: .3rem; font-variant-numeric: tabular-nums; }
 #install-guide ol { padding-left: 1.4rem; margin: 1rem 0; }
+#install-guide details { margin-top: .65rem; border-block: 1px solid var(--line); }
 #install-guide li { margin-block: .75rem; padding-left: .25rem; }
 #install-guide li::marker { color: var(--green); font-weight: 700; }
 #install-guide #install-status { font-size: 1rem; color: var(--green); }
 #install-now + #install-steps { margin-top: 1rem; }
-#install-now:not([hidden]) + #install-steps { padding-top: .5rem; border-top: 1px solid var(--line); }
+#install-now:not([hidden]) + #install-steps:not(:has(details)) { padding-top: .5rem; border-top: 1px solid var(--line); }
