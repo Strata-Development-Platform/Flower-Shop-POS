@@ -21,6 +21,19 @@ const timeNumber = value => value ? Number(value) : null;
 const timeRequestKey = () => globalThis.crypto?.randomUUID?.() || Date.now() + "-" + Math.random().toString(36);
 const timePanel = (title, content) => `<section class="panel"><h2>${esc(title)}</h2>${content}</section>`;
 
+function timeRangeArrows(range, unit = "week", attribute = "data-time-week") {
+  const arrow = (direction, date, icon) => {
+    const label = direction + " " + unit;
+    return `<button type="button" class="secondary" ${attribute}="${esc(date || "")}"
+      aria-label="${label}" title="${label}" ${date ? "" : "disabled"}>${icon}</button>`;
+  };
+  return `<span class="time-range-arrows">
+    ${arrow("Previous", range.previous, "←")}
+    <strong aria-live="polite">${esc(dateLabel(range.start_day, "short"))} – ${esc(dateLabel(range.end_day, "short"))}</strong>
+    ${arrow("Next", range.next, "→")}
+  </span>`;
+}
+
 let openPersonalTimeclock;
 function bindTimeclockTerminal() {
   const dialog = $("#timeclock-dialog"), form = $("#timeclock-credentials"), pane = $("#timeclock-actions");
@@ -81,7 +94,27 @@ function bindTimeclockTerminal() {
             ${timeOptions(auth.jobs, "", "name")}</select></label>` : ""}
           ${auth.relationship === "contractor" ? '<label>Invoice reference <input maxlength="120" data-time-invoice></label>' : ""}</div>` : ""}
         <div class="bar">${auth.actions.map(action => `<button type="button" data-time-action="${action}">${timeActions[action]}</button>`).join("")}</div>
-        <section data-terminal-sheet><h3>My hours this week</h3>${auth.weekly_grid}</section>`;
+        <section data-terminal-sheet></section>`;
+      const sheet = pane.querySelector("[data-terminal-sheet]");
+      function showWeek({week, weekly_grid}) {
+        sheet.innerHTML = `<div class="bar week-navigation"><h3>My hours</h3>${timeRangeArrows(week)}
+          <button type="button" class="secondary" data-time-week="${esc(week.current)}"
+            ${week.start_day === week.current ? "disabled" : ""}>This week</button></div>${weekly_grid}`;
+      }
+      showWeek(auth);
+      sheet.onclick = async event => {
+        const week = event.target.closest("[data-time-week]")?.dataset.timeWeek;
+        if (!week || !auth || submitting || sheet.ariaBusy === "true") return;
+        sheet.ariaBusy = "true";
+        try {
+          const result = await timeApi("week", {nonce:auth.nonce, week});
+          if (generation === currentGeneration && !submitting && auth) showWeek(result);
+        } catch (error) {
+          if (generation === currentGeneration && !submitting && auth) toast(error.message, false);
+        } finally {
+          sheet.ariaBusy = "false";
+        }
+      };
       if (!auth.actions.length) feedback.textContent = "This worker has an open shift at another location. Open My Timeclock to review it.";
       timer = setTimeout(() => {
         if (submitting) {
@@ -104,7 +137,7 @@ function bindTimeclockTerminal() {
         if (!pending || pending.fingerprint !== fingerprint) pending = {fingerprint, key:timeRequestKey()};
         submitting = true;
         $("#close-timeclock").disabled = true;
-        const buttons = [...pane.querySelectorAll("button")];
+        const buttons = [...pane.querySelectorAll("button:enabled")];
         buttons.forEach(el => { el.disabled = true; });
         const {worker, display_zone, locale} = auth;
         try {
@@ -359,10 +392,9 @@ async function renderMyTimeclock() {
         <button id="my-time-transfer">Transfer active shift</button>` : ""}</div>`) +
     timePanel("My timecards · Monday–Sunday", `<div class="bar">
       <label>View <select id="my-time-mode">${timeMapOptions({week:"Week",period:"Pay period"},view)}</select></label>
-      <button type="button" class="secondary" data-my-date="${esc(shown.previous || "")}" ${shown.previous ? "" : "disabled"}>Previous ${unit}</button>
-      <strong>${esc(range(shown))}</strong>
-      <button type="button" class="secondary" data-my-date="${esc(shown.next || "")}" ${shown.next ? "" : "disabled"}>Next ${unit}</button>
-      <button type="button" class="secondary" id="my-time-current">Current</button>
+      ${timeRangeArrows(shown, unit, "data-my-date")}
+      <button type="button" class="secondary" id="my-time-current"
+        ${!byPeriod && week.start_day === week.current ? "disabled" : ""}>${byPeriod ? "Current pay period" : "This week"}</button>
       <form class="bar" id="my-time-jump"><label>Jump to date <input type="date" name="date" value="${esc(myTimeRange.date || shown.start_day)}" required></label>
         <button class="secondary">Go</button></form>
       ${!byPeriod || period ? `<a class="btn secondary" href="${esc(print)}" target="_blank" rel="noopener">Print ${unit}</a>` : ""}

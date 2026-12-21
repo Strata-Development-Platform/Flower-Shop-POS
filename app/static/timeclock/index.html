@@ -52,9 +52,16 @@
         <p id="gps-notice" class="privacy" hidden></p>
         <div id="actions"></div>
       </form>
-      <details id="hours"><summary>This week <span id="total"></span></summary><dl id="days"></dl></details>
+      <fieldset id="week-controls" aria-label="Timesheet week">
+        <button type="button" class="secondary" data-week="previous" aria-label="Previous week" title="Previous week">←</button>
+        <div><strong id="week-range" aria-live="polite"></strong>
+          <button type="button" data-week="current">This week</button>
+        </div>
+        <button type="button" class="secondary" data-week="next" aria-label="Next week" title="Next week">→</button>
+      </fieldset>
+      <details id="hours"><summary>Weekly hours <span id="total"></span></summary><dl id="days"></dl></details>
       <button type="button" class="secondary" id="exit">Sign out</button>
-      <p class="privacy">For privacy, you’ll sign out after one action or 90 seconds.</p>
+      <p class="privacy">For privacy, you’ll sign out after one punch or 90 seconds.</p>
     </section>
     <div id="installation">
       <button type="button" class="secondary" id="install" hidden>Install Timeclock</button>

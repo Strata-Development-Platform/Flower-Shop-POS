@@ -28,9 +28,9 @@ AUTH_SECONDS = 90
 
 
 @contextmanager
-def transaction(pos):
-    with closing(pos.get_rw()) as db, db:
-        db.execute("BEGIN IMMEDIATE")
+def transaction(pos, *, read_only=False):
+    with closing(pos.get_db() if read_only else pos.get_rw()) as db, db:
+        db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
         yield db
 
 
@@ -419,15 +419,15 @@ def dashboard(db, user, filters, now, *, weekly=False):
                                [item for item in workers if item["worker"] in related])
     comparison = timeclock_review.summaries(db, [item for item in workers if item['worker'] in related],
         first.isoformat(), last.isoformat(), tz, now, locations=allowed, schedule=sid) if weekly else []
+    links = timeclock_review.week_links(first, today)
     return {"now": now, "zone": tz, "display_zone": display_zone, "locale": schedule["locale"] if schedule else None,
             "weekly_grid": timeclock_grid.render(grid, comparison if weekly else None, edit=weekly and user.admin),
             "week_grid": grid[0] if weekly else None,
             "week_totals": comparison,
             "comparison_html": timeclock_review.render(comparison, first.isoformat(), last.isoformat(), scoped=True) if weekly else '',
-            "current_week": timeclock_review.monday(today).isoformat(),
+            "current_week": links["current"],
             "today": today_text,
-            "previous_week": (first - timedelta(days=7)).isoformat(),
-            "next_week": (first + timedelta(days=7)).isoformat() if first + timedelta(days=7) <= today else None,
+            "previous_week": links["previous"], "next_week": links["next"],
             "location": selection, "locations": locations, "workers": workers,
             "schedules": schedules, "schedule": sid, "periods": periods, "period": period,
             "from": first.isoformat(), "through": last.isoformat(), "previews": suggestions,
@@ -609,11 +609,26 @@ def close_period(db, user, data, now):
     return {"id": p["id"], "missing_rates": sorted(missing)}
 
 
-def terminal_week(db, worker, schedule, now, *, compact=False):
+def schedule_for_day(db, worker, schedule, requested, now):
+    tomorrow = requested + timedelta(days=1)
+    focus = min(now, tc.midnight(tomorrow, schedule["zone"]) - 1)
+    historical = profile(db, worker, focus)
+    schedule = tc.get_schedule(db, historical["schedule"])
+    return schedule, min(now, tc.midnight(tomorrow, schedule["zone"]) - 1)
+
+
+def terminal_week(db, worker, schedule, now, *, selected=None, compact=False):
     """Only the verified worker's hours belong on a shared terminal."""
+    if selected is not None:
+        schedule, _ = schedule_for_day(db, worker["worker"], schedule, selected, now)
     zone = schedule["zone"]
-    first = timeclock_review.monday(tc.local_time(now, zone).date())
+    today = tc.local_time(now, zone).date()
+    first = timeclock_review.monday(selected or today)
+    if first > timeclock_review.monday(today):
+        raise tc.TimeError("Choose the current week or an earlier week.")
     last = first + timedelta(days=6)
+    dates = {"start_day": first.isoformat(), "end_day": last.isoformat(),
+             **timeclock_review.week_links(first, today)}
     start = tc.midnight(first, zone)
     end = tc.midnight(last + timedelta(days=1), zone)
     cards = sheet.timecards(db, worker["worker"], start, end)
@@ -624,10 +639,10 @@ def terminal_week(db, worker, schedule, now, *, compact=False):
     if compact:
         week = grid[0]
         row = week["rows"][0]
-        return {"paid": row["paid"], "zone": zone, "days": [
-            {"label": day["label"], "paid": cell["paid"]} for day, cell in zip(week["days"], row["cells"])]}
+        return {"week": {**dates, "paid": row["paid"], "zone": zone, "days": [
+            {"label": day["label"], "paid": cell["paid"]} for day, cell in zip(week["days"], row["cells"])]}}
     totals = timeclock_review.summaries(db, [worker], *args)
-    return timeclock_grid.render(grid, totals)
+    return {"week": dates, "weekly_grid": timeclock_grid.render(grid, totals)}
 
 
 def my_time(db, user, now, query):
@@ -642,11 +657,7 @@ def my_time(db, user, now, query):
     if mode not in ("week", "period"):
         raise tc.TimeError("Choose a week or pay-period view.")
     if selected := query.get("date") or query.get("week"):
-        requested = tc.day(selected)
-        focus = min(now, tc.midnight(requested + timedelta(days=1), schedule["zone"]) - 1)
-        historical = profile(db, user.id, focus)
-        schedule = tc.get_schedule(db, historical["schedule"])
-        focus = min(now, tc.midnight(requested + timedelta(days=1), schedule["zone"]) - 1)
+        schedule, focus = schedule_for_day(db, user.id, schedule, tc.day(selected), now)
     first = timeclock_review.monday(tc.local_time(focus, schedule['zone']).date())
     next_week = first + timedelta(days=7)
     start, end = tc.midnight(first, schedule['zone']), tc.midnight(next_week, schedule['zone'])
@@ -666,20 +677,18 @@ def my_time(db, user, now, query):
     if period:
         at = min(now, tc.period_times(period, schedule)[1] - 1)
         pay_period = sheet.period_summary(db, profile(db, user.id, at), schedule, period, now, active)
-    earliest = db.execute("""SELECT min(started) FROM
-        (SELECT started FROM time_cards WHERE worker=? UNION ALL SELECT started FROM time_corrections WHERE worker=?)""",
-                          (user.id, user.id)).fetchone()[0]
+    today = tc.local_time(now, schedule["zone"]).date()
     week = {"start_day": first.isoformat(), "end_day": last.isoformat(),
-            "cutoff": None,
-            "previous": (first - timedelta(days=7)).isoformat() if earliest is not None and earliest < start else None,
-            "next": next_week.isoformat() if end <= now else None,
+            "cutoff": None, **timeclock_review.week_links(first, today),
             **{key: sum(card[key] for card in cards) for key in ("worked", "paid", "paid_break", "unpaid_break")}}
     selected_range = week
     comparison = timeclock_review.summaries(db,
         [{'worker': user.id, 'name': p['name'], 'schedule': schedule['id']}],
         first.isoformat(), last.isoformat(), schedule['zone'], now)
     if mode == "period":
-        today = tc.local_time(now, schedule["zone"]).date()
+        earliest = db.execute("""SELECT min(started) FROM
+            (SELECT started FROM time_cards WHERE worker=? UNION ALL SELECT started FROM time_corrections WHERE worker=?)""",
+                              (user.id, user.id)).fetchone()[0]
         day = tc.local_time(focus, schedule["zone"]).date()
         if period:
             start, end = tc.period_times(period, schedule)
@@ -764,6 +773,25 @@ def review_correction(db, user, data, now):
     return {"id": rid, "status": outcome}
 
 
+def check_authorization(db, auth, now, *, mobile):
+    if auth["result"] or auth["expires"] <= now:
+        raise tc.TimeError("Timeclock authorization expired. Verify your credentials again.", 403)
+    query = ("SELECT password_hash FROM time_app_credentials WHERE worker=?" if mobile else
+             "SELECT password_hash FROM staff_accounts WHERE id=?")
+    account = tc.row(db, query, (auth["worker"],))
+    if not account or not account["password_hash"] or staff.digest(account["password_hash"]) != auth["credential"]:
+        raise tc.TimeError("Worker credentials changed. Verify again.", 403)
+
+
+def authorized_week(db, auth, data, now, *, mobile=False):
+    """Read the verified worker's week without redeeming or renewing the punch."""
+    check_authorization(db, auth, now, mobile=mobile)
+    worker = worker_at(db, auth["worker"], auth["location"], mobile=mobile)
+    schedule = tc.get_schedule(db, worker["schedule"])
+    result = terminal_week(db, worker, schedule, now, selected=tc.day(data.get("week")), compact=mobile)
+    return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
+
+
 def redeem_punch(db, auth, data, now, host, *, mobile=False):
     location = tc.integer(data.get("location"), "location") if mobile else auth["location"]
     request_key = tc.plain(data.get("request_key"), "punch request", 100)
@@ -776,13 +804,7 @@ def redeem_punch(db, auth, data, now, host, *, mobile=False):
     if (auth["result"] and auth["expires"] + 300 > now and auth["request_key"] == request_key
             and auth["fingerprint"] == fingerprint):
         return json.loads(auth["result"])
-    if auth["result"] or auth["expires"] <= now:
-        raise tc.TimeError("Timeclock authorization expired. Verify your credentials again.", 403)
-    query = ("SELECT password_hash FROM time_app_credentials WHERE worker=?" if mobile else
-             "SELECT password_hash FROM staff_accounts WHERE id=?")
-    account = tc.row(db, query, (auth["worker"],))
-    if not account or not account["password_hash"] or staff.digest(account["password_hash"]) != auth["credential"]:
-        raise tc.TimeError("Worker credentials changed. Verify again.", 403)
+    check_authorization(db, auth, now, mobile=mobile)
     result = punch(db, auth["worker"], location, data, now, host=host, mobile=mobile)
     # The shift, location and replay receipt commit or roll back together.
     if mobile and result["action"] in ("in", "out"):
@@ -823,8 +845,7 @@ def dispatch(pos, operation, method, data, user, token, client):
     now = int(time())
     host = staff.digest(token)
     if method == "GET":
-        with closing(pos.get_db()) as db, db:
-            db.execute("BEGIN")
+        with transaction(pos, read_only=True) as db:
             if operation in ("mine", "print"):
                 result = my_time(db, user, now, data)
                 if operation == "mine":
@@ -946,13 +967,13 @@ def dispatch(pos, operation, method, data, user, token, client):
                     "location": db.execute("SELECT name FROM locations WHERE id=?", (current.location,)).fetchone()[0],
                     "zone": timezone_name, "display_zone": staff.location_time_zone(db, current.location),
                     "locale": settings["locale"], **status(db, p["worker"], current.location),
-                    "weekly_grid": terminal_week(db, p, settings, now),
+                    **terminal_week(db, p, settings, now),
                     "last_punch": punch_receipt(db, p["worker"]),
                     "jobs": tc.rows(db, "SELECT name FROM time_jobs WHERE worker=? AND active ORDER BY name", (p["worker"],))}
             return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
-    elif operation in ("punch", "cancel"):
+    elif operation in ("punch", "cancel", "week"):
         nonce = tc.plain(data.get("nonce"), "timeclock authorization", 64)
-        with transaction(pos) as db:
+        with transaction(pos, read_only=operation == "week") as db:
             current = terminal(db, token, user)
             hashed = staff.digest(nonce)
             auth = tc.row(db, "SELECT * FROM time_challenges WHERE digest=? AND host=?", (hashed, host))
@@ -961,6 +982,8 @@ def dispatch(pos, operation, method, data, user, token, client):
                 return {"ok": True}
             if not auth or auth["location"] != current.location or auth["register"] != current.register:
                 raise tc.TimeError("Verify your credentials at this terminal again.", 403)
+            if operation == "week":
+                return authorized_week(db, auth, data, now)
             return redeem_punch(db, auth, data, now, {"staff": user.id, "register": current.register})
     elif operation == "transfer":
         with transaction(pos) as db:

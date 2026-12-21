@@ -133,14 +133,14 @@ def clock_page(page, user_id=None):
 # Never expose operator controls, real integrations, printing jobs or restores.
 LIVE_WRITES = re.compile(
     r"/(?:demo/start|login|logout|checkout/|checkout/estimate|"
-    r"delivery-log/api/(?:session|logout|routes|stops/\d+/delivered)|timeclock/api/(?:verify|punch|cancel)|api/(?:"
+    r"delivery-log/api/(?:session|logout|routes|stops/\d+/delivered)|timeclock/api/(?:verify|punch|cancel|week)|api/(?:"
     r"fsn/(?:acknowledge|inbox/[0-9]{1,24}/decision)|"
     r"staff/(?:display|order-columns|location|register)|web-orders/request/[0-9a-f]{32}|"
     r"orders(?:/quote|/bulk-status)?|order-drafts/[A-Za-z0-9_-]+(?:/delete)?|"
     r"order/\d+/(?:edit(?:/quote)?|ticket-printed|status|note|correct|void_item|draft|design-notes|link-customer|payment-type)|"
     r"(?:quick-ticket|register)/(?:quote|checkout)|customer/\d+/(?:profile|link-profile)|"
     r"fulfillment/\d+(?:/quote|/transfer)?|collections/accounts/\d+(?:/quote)?|"
-    r"timeclock/(?:verify|punch|cancel|transfer|manual|request|review|approve|schedule_preview|schedule|"
+    r"timeclock/(?:verify|punch|cancel|week|transfer|manual|request|review|approve|schedule_preview|schedule|"
     r"employee|remove_employee|profile|rate|job|branch|break_policy|period|close|reopen)|payroll|location/settings|"
     r"settings(?:/(?:payment-types|order-designers|address-shortcuts|terminal-printers)(?:/[\w-]+)?)?|"
     r"admin/(?:staff|locations|registers|storefront|delivery-log/codes/\d+|delivery-history/(?:order|paper)/\d+)|"

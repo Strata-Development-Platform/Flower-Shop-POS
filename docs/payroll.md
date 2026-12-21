@@ -46,6 +46,8 @@ For provider payroll, download the approved employee and contractor CSVs as appl
 
 ## Browse your own timecards
 
-Sign in and open **My Timeclock**. Use **Week** or **Pay period**, then **Previous**, **Next**, **Current**, or **Jump to date**. The selected range controls your cards, totals, correction requests, and printout. Use **History** on a card for the recorded changes. Use **Flag for payroll review** when a closed card needs attention.
+Sign in and open **My Timeclock**. Use **←** and **→** to move one week at a time, including weeks without shifts. Choose **This week** to return to the current week. You can also **Jump to date** or switch to **Pay period** and use the arrows to browse pay periods. The selected range controls your cards, totals, correction requests, and printout. Use **History** on a card for the recorded changes. Use **Flag for payroll review** when a closed card needs attention.
+
+On the shared timeclock and phone app, sign in and use the arrows below the punch buttons to review your own hours. On the phone, expand **Weekly hours** to see each day. Browsing stops at the current week and keeps the same 90-second sign-in limit. Clocking in or out always records the current time, even while viewing an earlier week.
 
 The weekly grid always runs **Monday through Sunday**, independent of the payroll schedule's workweek boundary. It shows clock-in/out times, paid and unpaid break intervals, continued overnight shifts and open punches. **Week and pay-period totals** shows paid time, time worked, and both break totals in hours/minutes (including seconds when present) and decimal hours. No punch rounding is added. Each pay-period date range shows the worker's full recorded paid time for that period through the last refresh, including time outside the displayed week. A week spanning two periods lists both separately. The selected pay-period estimate below is identified by its dates.

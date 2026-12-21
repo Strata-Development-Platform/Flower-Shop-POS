@@ -40,10 +40,8 @@ function weeklySheet(data) {
   const sum = get => clockDuration(rows.reduce((total,row) => total + get(row),0));
   const current = data.from === data.current_week;
   return `<div class="bar week-navigation">
-    <button class="secondary" data-time-week="${esc(data.previous_week)}" aria-label="Previous week">‹</button>
-    <strong>${esc(dateLabel(data.from,"short"))} – ${esc(dateLabel(data.through,"short"))}</strong>
-    <button class="secondary" aria-label="Next week" data-time-week="${esc(data.next_week || "")}" ${data.next_week ? "" : "disabled"}>›</button>
-    <button class="secondary" data-time-week="${esc(data.current_week)}" ${current ? "disabled" : ""}>This week</button>
+    ${timeRangeArrows({start_day:data.from, end_day:data.through, previous:data.previous_week, next:data.next_week})}
+    <button type="button" class="secondary" data-time-week="${esc(data.current_week)}" ${current ? "disabled" : ""}>This week</button>
     ${common ? `<span class="sub">Pay period · ${esc([...ranges][0])}</span>` : ""}
     </div>
     ${rows.length ? `<div class="clock-scroll" tabindex="0" role="region" aria-label="Paid hours">

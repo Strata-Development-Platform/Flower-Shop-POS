@@ -119,14 +119,14 @@ def verify(pos, data, client, host, setup_host):
                 "sample": sample, "lookup": not sample and bool(timeclock_location.provider_key()),
                 "locations": locations, "relationship": person["relationship"],
                 **clock.status(db, uid, location), "last_punch": clock.punch_receipt(db, uid),
-                "week": clock.terminal_week(db, person, schedule, now, compact=True),
+                **clock.terminal_week(db, person, schedule, now, compact=True),
                 "jobs": [row[0] for row in db.execute(
                     "SELECT name FROM time_jobs WHERE worker=? AND active ORDER BY name", (uid,))]}
 
 
 def submit(pos, operation, data, host):
     digest = staff.digest(tc.plain(data.get("nonce"), "authorization", 64))
-    with clock.transaction(pos) as db:
+    with clock.transaction(pos, read_only=operation == "week") as db:
         args = (digest, host)
         if operation == "cancel":
             db.execute("DELETE FROM time_challenges WHERE digest=? AND host=? AND result IS NULL", args)
@@ -134,6 +134,8 @@ def submit(pos, operation, data, host):
         auth = tc.row(db, "SELECT * FROM time_challenges WHERE digest=? AND host=?", args)
         if not auth:
             raise tc.TimeError("Sign in to Timeclock again.", 403)
+        if operation == "week":
+            return clock.authorized_week(db, auth, data, int(time()), mobile=True)
         sample = getattr(pos, "DEMO_MODE", False) or getattr(pos, "LIVE_DEMO", False)
         if sample:
             data.pop("gps", None)
@@ -190,7 +192,7 @@ def install(pos):
                     response.set_cookie(COOKIE, token, max_age=clock.AUTH_SECONDS + 300, path=ROOT,
                                         httponly=True, secure=True, samesite="strict")
                 return response
-            if operation not in ("punch", "cancel"):
+            if operation not in ("punch", "cancel", "week"):
                 raise tc.TimeError("Timeclock operation not found.", 404)
             return await run_in_threadpool(submit, pos, operation, data, host)
         except tc.TimeError as exc:

@@ -390,8 +390,11 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert "Petal102" in client.get("/timeclock").text
     assert 'value="7102"' in client.get("/delivery-log").text
     assert post("/delivery-log/api/session", code="7102")["name"] == session["name"]
-    assert post("/api/timeclock/verify", self=True)["nonce"]
-    assert post("/timeclock/api/verify", username="demo-staff", password="Petal102")["nonce"]
+    for root, credentials in (("/api/timeclock/", {"self":True}),
+                              ("/timeclock/api/", {"username":"demo-staff", "password":"Petal102"})):
+        auth = post(root + "verify", **credentials)
+        prior = post(root + "week", nonce=auth["nonce"], week=auth["week"]["previous"])
+        assert prior["week"]["next"] == auth["week"]["start_day"]
     staff_token = client.cookies[main.COOKIE]
     assert start("driver") == "/delivery-log"
     no_pos()
