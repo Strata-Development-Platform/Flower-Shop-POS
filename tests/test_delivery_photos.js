@@ -73,3 +73,46 @@ test("closing the dialog while camera permission is pending releases the late st
   assert.equal(photo.payload(), null);
   assert.equal(get("camera-view").srcObject, null);
 });
+
+test("a large gallery JPEG is retried from its bytes without a full-resolution image fallback", async () => {
+  const file = new Blob([jpeg(8000,6000)], {type:"application/octet-stream"});
+  let attempts = 0, released = false;
+  const ctx = vm.createContext({
+    Blob,
+    document: {createElement: () => ({
+      getContext: () => ({fillRect() {}, drawImage() {}}),
+      toBlob(callback) { callback(new Blob(["scaled"])); }
+    })},
+    createImageBitmap: async (input, options) => {
+      if (++attempts === 1) throw new TypeError("Unsupported gallery file");
+      assert.notEqual(input,file);
+      assert.equal(input.type,"image/jpeg");
+      assert.equal(options.resizeWidth,1280);
+      assert.equal(options.resizeQuality,undefined);
+      return {width:1280,height:960,close() {released=true;}};
+    }
+  });
+  vm.runInContext(source,ctx);
+  assert.equal((await ctx.prepareDeliveryPhoto(file)).size,6);
+  assert.equal(released,true);
+  assert.equal(attempts,2);
+  ctx.createImageBitmap = async () => { throw new Error("Unsupported"); };
+  await assert.rejects(ctx.prepareDeliveryPhoto(file), /smaller copy/);
+});
+
+test("a gallery provider rejecting arrayBuffer can still supply bytes through FileReader", async () => {
+  const data = await jpeg(640,480).arrayBuffer();
+  const provider = {arrayBuffer:async () => { throw new Error("Unavailable"); }};
+  const ctx = vm.createContext({
+    FileReader:class {
+      readAsArrayBuffer(input) {
+        assert.equal(input,provider);
+        this.result=data;
+        this.onload();
+      }
+    }
+  });
+  vm.runInContext(source,ctx);
+  const info = await ctx.deliveryPhotoSize({size:data.byteLength,slice:() => provider});
+  assert.deepEqual([info.width,info.height,info.type],[640,480,"image/jpeg"]);
+});

@@ -49,7 +49,7 @@
         <section class="stop-group" aria-labelledby="pending-title">
           <h2 id="pending-title">Deliveries to complete</h2><div id="pending-stops"></div>
         </section>
-        <details class="panel">
+        <details class="panel" id="delivered-group">
           <summary id="delivered-title">Delivered</summary><div id="delivered-stops"></div>
         </details>
         <details class="panel" id="route-tools">
@@ -72,6 +72,17 @@
     </details>
   </main>
   <!-- site-credits -->
+  <dialog id="delivery-photo" aria-labelledby="delivery-photo-heading" aria-describedby="delivery-photo-stop">
+    <div class="toolbar">
+      <h2 id="delivery-photo-heading">Delivery photo</h2>
+      <button type="button" id="close-delivery-photo" class="secondary" autofocus>Close</button>
+    </div>
+    <p id="delivery-photo-stop"></p>
+    <p id="delivery-photo-status" class="muted" role="status"></p>
+    <div id="delivery-photo-frame" hidden></div>
+    <button type="button" id="zoom-delivery-photo" class="secondary" hidden>Zoom in</button>
+    <button type="button" id="retry-delivery-photo" hidden>Retry photo</button>
+  </dialog>
   <dialog id="proof" aria-labelledby="proof-title">
     <form id="complete">
       <h2 id="proof-title">Mark delivered</h2><p id="proof-stop" class="muted"></p>
