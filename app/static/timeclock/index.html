@@ -30,9 +30,9 @@
     <p role="status" id="feedback" tabindex="-1" hidden></p>
     <form class="panel" id="login" method="post" action="/timeclock/api/verify">
       <h2 id="heading">Sign in</h2>
-      <label>Username<input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="100"></label>
-      <label id="current">Timeclock password<input id="password" type="password" autocomplete="current-password" maxlength="256" aria-describedby="hint"></label>
-      <p id="hint">First time? Leave the password blank and tap Verify credentials to create one.</p>
+      <label>Username or email<input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="254"></label>
+      <label id="current">Password<input id="password" type="password" autocomplete="current-password" maxlength="256" aria-describedby="hint"></label>
+      <p id="hint">Use your POS password unless you have a separate Timeclock password.</p>
       <fieldset id="setup" hidden disabled>
         <legend>Choose a password just for Timeclock.</legend>
         <label>New Timeclock password<input id="new-password" type="password" autocomplete="new-password" required minlength="8" maxlength="256"></label>
@@ -63,13 +63,28 @@
       <button type="button" class="secondary" id="exit">Sign out</button>
       <p class="privacy">For privacy, you’ll sign out after one punch or 90 seconds.</p>
     </section>
-    <details id="installation">
-      <summary id="install">Install Timeclock App</summary>
-      <p>In <strong>Safari on iPhone or iPad</strong>, tap Share → Add to Home Screen. Turn on Open as Web App if offered, then tap Add.</p>
-      <p>In <strong>Chrome on Android</strong>, open the menu and choose Install and create shortcut or Add to Home screen, then tap Install.</p>
-      <p>In <strong>Chrome on a computer</strong>, use the install icon in the address bar or choose Cast, save, and share → Install page as app.</p>
-      <p>Stay online to clock in or out. Wait for confirmation that your punch was saved.</p>
-    </details>
+    <div id="installation">
+      <button class="secondary" type="button" id="install">Install Timeclock App</button>
+      <section class="panel" id="install-guide" aria-labelledby="install-title" hidden>
+        <h2 id="install-title" tabindex="-1">Install Timeclock</h2>
+        <p id="install-status" role="status" tabindex="-1"></p>
+        <button id="install-now" type="button" hidden>Install Timeclock App</button>
+        <div id="install-steps">
+          <ol id="android-steps">
+            <li>In Chrome, tap <strong>⋮</strong> beside the address bar.</li>
+            <li>Choose <strong>Install and create shortcut</strong> or <strong>Add to Home screen</strong>.</li>
+            <li>Tap <strong>Install</strong>. If you only see <strong>Create shortcut</strong>, choose it and tap <strong>Add</strong>.</li>
+          </ol>
+          <ol id="apple-steps" hidden>
+            <li>Open this page in Safari and tap <strong>Share</strong>.</li>
+            <li>Choose <strong>Add to Home Screen</strong>.</li>
+            <li>Turn on <strong>Open as Web App</strong> if offered, then tap <strong>Add</strong>.</li>
+          </ol>
+          <p id="desktop-steps" hidden>In Chrome, select the install icon in the address bar or choose <strong>Cast, save, and share → Install page as app</strong> from the menu.</p>
+        </div>
+        <button type="button" class="secondary" id="install-close">Continue to sign in</button>
+      </section>
+    </div>
     <noscript>Enable JavaScript to use Timeclock.</noscript>
   </main>
   <!-- site-credits -->

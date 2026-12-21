@@ -59,14 +59,32 @@ function bindTimeclockTerminal() {
     form.elements.username.focus();
   };
   $("#close-timeclock").onclick = () => dialog.close();
-  $("#install-timeclock-app")?.addEventListener("click", event => {
+  let manualInstall = false;
+  $("#install-timeclock-app")?.addEventListener("click", async event => {
     if (location.protocol !== "https:") {
       event.preventDefault();
       feedback.textContent = "Open the shop’s HTTPS address to install the Timeclock app.";
       return;
     }
-    // Clear any credentials left on the shared terminal when opening the app.
-    dialog.close();
+    // The POS's own beforeinstallprompt belongs to the register, not Timeclock.
+    if (manualInstall || typeof navigator.install !== "function") {
+      dialog.close();
+      return; // Follow the link to Timeclock's own install prompt or menu instructions.
+    }
+    event.preventDefault();
+    reset(true);
+    const current = generation;
+    try {
+      await navigator.install({
+        manifest:new URL("/timeclock/manifest.webmanifest", location.origin).href,
+        manifestId:new URL("/timeclock", location.origin).href
+      });
+      if (generation === current) feedback.textContent = "Timeclock is ready. Look for Timeclock in your apps.";
+    } catch {
+      if (generation !== current) return;
+      manualInstall = true;
+      feedback.textContent = "Installation didn’t finish. Select Install Timeclock App again for instructions on this device.";
+    }
   });
   dialog.addEventListener("cancel", event => { if (submitting) event.preventDefault(); });
   dialog.addEventListener("close", () => reset(true));
@@ -343,16 +361,59 @@ function timeEntry({card, day = "", locations = [], location, workerOptions = ""
   dialog.showModal();
 }
 
+function clockLocationButton(ids, offsite, description) {
+  const label = offsite ? "Off-site" : "Mobile";
+  return `<button type="button" class="clock-location${offsite ? " off-site" : ""}"
+    data-clock-locations="${[...new Set(ids)].join(",")}" aria-haspopup="dialog"
+    aria-label="${label} · View address and GPS for ${esc(description)}" title="View address and GPS">
+    <svg width="15" height="17" viewBox="0 0 20 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+      <path d="M18 9c0 6-8 13-8 13S2 15 2 9a8 8 0 1 1 16 0Z"/><circle cx="10" cy="9" r="2.75"/>
+    </svg>${label}</button>`;
+}
+
+function clockPunchTime(card, action) {
+  const value = esc(timeLocal(action === "in" ? card.started : card.ended, card.display_zone));
+  const stamp = card.punch_locations?.[action];
+  if (!stamp) return value;
+  return `<strong class="clock-punch-time">${value}</strong>` +
+    clockLocationButton([card.id], stamp.off_site_meters, card.name + " " + timeActions[action]);
+}
+
 function clockStamps(stamps, zone, detail=false) {
   if (!stamps) return "";
   return ["in","out"].map(action=>{
     const stamp = stamps[action];
     if (!stamp) return "";
-    const source = {sample:"Demo GPS",shop:"Nearby shop",geocodio:"Nearest address"}[stamp.source] || "Mobile GPS";
-    return `<div class="sub clock-stamp"><strong>${timeActions[action]} · ${source}</strong> · ${esc(stamp.address || "Address pending")} ·
-      ±${Math.ceil(stamp.accuracy)} m${detail ? `<br>${stamp.latitude.toFixed(6)}, ${stamp.longitude.toFixed(6)}
-      · Captured ${esc(timeLocal(stamp.captured,zone))} · Punched ${esc(timeLocal(stamp.recorded,zone))}` : ""}</div>`;
+    const source = stamp.off_site_meters ? "Off-site" :
+      ({sample:"Demo GPS",shop:"Nearby shop",geocodio:"Nearest address"}[stamp.source] || "Mobile GPS");
+    const address = esc(stamp.address || "Address pending");
+    const accuracy = "±" + Math.ceil(stamp.accuracy) + " m";
+    if (!detail) return `<div class="sub clock-stamp"><strong>${timeActions[action]} · ${source}</strong> · ${address} · ${accuracy}</div>`;
+    const coords = stamp.latitude.toFixed(6) + ", " + stamp.longitude.toFixed(6);
+    return `<div class="clock-fix${stamp.off_site_meters ? " off-site" : ""}">
+      <strong>${timeActions[action]} · ${source}</strong>
+      <div>${address}</div>
+      <div class="sub">GPS ${coords} · ${accuracy}</div>
+      ${stamp.off_site_meters ? `<div class="sub">${stamp.off_site_meters.toLocaleString()} m from the current shop pin</div>` : ""}
+      <div class="sub">Captured ${esc(timeLocal(stamp.captured,zone))}</div>
+      <div class="sub">Punched ${esc(timeLocal(stamp.recorded,zone))}</div>
+      <a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(coords)}"
+        target="_blank" rel="noopener noreferrer">View ${timeActions[action].toLowerCase()} on Google Maps ↗</a>
+    </div>`;
   }).join("");
+}
+
+function showClockLocations(cards) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "clock-locations";
+  dialog.setAttribute("aria-label", "Punch locations");
+  dialog.innerHTML = `<div class="bar"><h2>Punch locations</h2><button class="secondary" type="button">Close</button></div>
+    ${cards.map(card=>`<h3>${esc(card.name)} · ${esc(card.location_name)}</h3>
+      ${clockStamps(card.punch_locations, card.display_zone, true)}`).join("")}`;
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  dialog.querySelector("button").onclick = () => dialog.close();
+  dialog.showModal();
 }
 
 async function timeHistory(card) {
@@ -531,7 +592,7 @@ function timeManagementCards(data) {
     <div class="bar"><button id="time-approve-all" class="secondary">Approve selected</button></div>` +
     timeTable(["Select","Worker","Location","Start","End","Paid time","Status","Actions"], data.cards.map(card => [
       card.ended && !card.is_approved ? `<input type="checkbox" data-time-select="${card.id}" aria-label="Select timecard for ${esc(card.name)}">` : "",
-      esc(card.name), esc(card.location_name)+clockStamps(card.punch_locations,card.display_zone),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),
+      esc(card.name), esc(card.location_name)+clockStamps(card.punch_locations,card.display_zone),clockPunchTime(card,"in"),clockPunchTime(card,"out"),
       timeHours(card.paid),timeCardLabel(card),
       `${data.can_manage && !card.locked ? `<button data-time-edit="${card.id}">Correct</button>` : ""} <button data-time-history="${card.id}">History</button>
       ${card.ended && !card.is_approved ? `<button data-time-approve="${card.id}">Approve</button>` : ""}`
@@ -542,7 +603,7 @@ function timeManagementCards(data) {
 function timeReviewList(data) {
   const issues = data.cards.filter(card => card.issues.length || (!card.is_approved && !card.locked));
   return timePanel("Shifts needing review", timeTable(["Worker","Location","Start","End","Issue","Action"],issues.map(card => [
-    esc(card.name),esc(card.location_name)+clockStamps(card.punch_locations,card.display_zone),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),
+    esc(card.name),esc(card.location_name)+clockStamps(card.punch_locations,card.display_zone),clockPunchTime(card,"in"),clockPunchTime(card,"out"),
     esc(card.issues.join(", ") || "Awaiting approval"),
     (data.can_manage && !card.locked ? `<button data-time-edit="${card.id}">Review timecard</button>` : "") +
       (card.ended && !card.is_approved && !card.locked && card.issues.every(issue=>issue==="Long shift") ?
@@ -663,6 +724,10 @@ async function renderTimeclockDashboard() {
       }});
   if (data.can_manage) {
     $("#time-add-entry")?.addEventListener("click", () => edit());
+    for (const button of root.querySelectorAll("[data-clock-locations]")) button.onclick = () => {
+      const ids = new Set(button.dataset.clockLocations.split(",").map(Number));
+      showClockLocations(data.cards.filter(card => ids.has(card.id)));
+    };
     for (const button of root.querySelectorAll("[data-time-day]")) button.onclick = () =>
       edit(null, button.dataset.worker, button.dataset.timeDay);
     for (const button of root.querySelectorAll("[data-time-edit]")) button.onclick = () =>
@@ -779,12 +844,16 @@ async function renderTimeWorkers(root, refresh) {
     }),"No scheduled profile changes.") : "")));
   if (person) {
     root.insertAdjacentHTML("beforeend", timePanel("Timeclock app", `
-      <p>${worker.app_configured ? "Timeclock password set." : "No Timeclock password yet. Verify the username with a blank password to create one."}</p>
+      <p>${worker.app_configured ? "Timeclock password set." : worker.must_change_password ?
+        "Set a Timeclock password in Edit employee or finish changing the temporary POS password." :
+        "The app uses this employee’s POS password."}</p>
       <div class="bar"><a href="/timeclock" class="btn secondary" target="_blank" rel="noopener">Open Timeclock app</a>
-      ${worker.app_configured ? '<button class="secondary" id="reset-clock-password">Reset Timeclock password</button>' : ""}</div>`));
+      ${worker.app_configured ? '<button class="secondary" id="reset-clock-password">Clear Timeclock password</button>' : ""}</div>`));
     const reset = root.querySelector("#reset-clock-password");
     if (reset) reset.onclick = async () => {
-      if (!confirm("Clear the Timeclock password for " + worker.name + "? Anyone with this username can set it until the worker signs in. Their POS password stays the same.")) return;
+      if (!confirm("Clear the Timeclock password for " + worker.name + "? " +
+        (worker.must_change_password ? "First-time Timeclock setup will be available again." :
+         "The app will use the existing POS password. To set a new password instead, use Edit employee."))) return;
       reset.disabled = true;
       try {
         await timeApi("reset_app_password", {worker: worker.id});

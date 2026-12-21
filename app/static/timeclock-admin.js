@@ -25,17 +25,22 @@ function weeklySheet(data) {
       p.locked && p.start_day <= day.date && day.date <= p.end_day);
     const value = shifts.length ? clockDuration(cell.paid) : "—";
     const note = issues.length ? issues.join(", ") : locked && shifts.length ? "Locked" : "";
-    const stamps = shifts.flatMap(s=>Object.values(s.punch_locations || {})).map(s=>
-      (s.action==="in" ? "Clock in" : "Clock out")+" · "+(s.address || "Address pending"));
-    const text = value + (corrected ? "*" : "") + (note ? '<small>'+esc(note)+'</small>' : "") +
-      (stamps.length ? `<small title="${esc(stamps.join(" · "))}">GPS</small>` : "");
+    // For overnight shifts mark the day of each punch, not every day the shift spans.
+    const punches = data.can_manage ? cell.shifts.flatMap((slice, i) => {
+      const stamps = shifts[i].punch_locations;
+      return [!slice.continued && stamps?.in, !slice.continues && stamps?.out].filter(Boolean)
+        .map(stamp => ({id:slice.id, stamp}));
+    }) : [];
+    const offsite = punches.some(p => p.stamp.off_site_meters);
+    const badge = punches.length ? clockLocationButton(punches.map(p=>p.id), offsite, row.name + " " + day.label) : "";
+    const text = value + (corrected ? "*" : "") + (note ? '<small>'+esc(note)+'</small>' : "");
     const description = [row.name,day.label,value,corrected ? "Corrected" : "",note].join(" ");
     const editable = data.can_manage && !locked && day.date <= data.today;
     const attr = shifts.length === 1 ? `data-time-edit="${shifts[0].id}"` :
       `data-time-day="${day.date}" data-worker="${row.worker}"`;
-    return `<td class="${corrected ? "clock-corrected" : ""} ${issues.length ? "clock-issue" : ""}">
+    return `<td class="${corrected ? "clock-corrected" : ""} ${issues.length ? "clock-issue" : ""} ${badge ? "clock-mobile" : ""}">
       ${editable ? `<button type="button" class="clock-day" aria-label="${esc(description)}"
-        ${shifts.length > 1 ? 'data-multiple="'+shifts.map(s=>s.id).join(",")+'"' : attr}>${text}</button>` : text}</td>`;
+        ${shifts.length > 1 ? 'data-multiple="'+shifts.map(s=>s.id).join(",")+'"' : attr}>${text}</button>` : text}${badge}</td>`;
   };
   const sum = get => clockDuration(rows.reduce((total,row) => total + get(row),0));
   const current = data.from === data.current_week;
@@ -57,7 +62,9 @@ function weeklySheet(data) {
         <td>${sum(row=>row.paid)}</td><td>${common ? sum(row=>periods.get(row.worker)[0].paid) : "—"}</td></tr></tfoot>
       </table></div>` : '<p>No employees in this view. Check filters or add an employee.</p>'}
     <p class="sub">Paid hours and minutes · ${esc(data.zone)} · <strong class="clock-corrected">* Corrected</strong>
-      ${data.can_manage ? " · Select a day to add or edit time." : ""}</p>`;
+      ${data.can_manage ? " · Select a day to add or edit time." : ""}
+      ${data.can_manage && data.cards.some(c=>c.punch_locations?.in || c.punch_locations?.out) ?
+        " Select Mobile or Off-site to view the address and GPS." : ""}</p>`;
 }
 
 function timeclockEmployees(root, data, refresh) {
@@ -130,6 +137,8 @@ function employeeEditor(data, person, profile, rate, refresh) {
       `<p><strong>${esc(person.name)}</strong> · ${esc(person.username)}<br>Other POS roles and login stay the same.</p>`}
     <label>${needsPassword ? "Timeclock password" : "New timeclock password (optional)"}
       <input name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password" ${needsPassword ? "required" : ""}></label>
+    ${!dedicated && !needsPassword && !person.app_configured && !person.must_change_password ?
+      '<small>Leave this field empty to use the existing POS password in the Timeclock app.</small>' : ""}
     <label>Pay schedule<select name="schedule" required>${timeOptions(data.schedules,profile?.schedule)}</select></label>
     <fieldset><legend>Clock locations</legend>${locations.map(l=>`<label><span>
       <input type="checkbox" name="locations" value="${l.id}" ${person?.clock_locations.some(row=>row.id===l.id) ||

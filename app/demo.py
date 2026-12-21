@@ -125,7 +125,7 @@ def clock_page(page, user_id=None):
     return (page.replace("<main>", '<main><p><a href="/login?switch=1">Switch demo role</a> · Sample shift</p>')
             .replace('id="username"', f'id="username" value="{username}"')
             .replace('id="password"', f'id="password" value="{password}"')
-            .replace("First time? Leave the password blank and tap Verify credentials to create one.",
+            .replace("Use your POS password unless you have a separate Timeclock password.",
                      f"Demo username {username} · Password {password}"))
 
 

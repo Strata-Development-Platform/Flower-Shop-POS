@@ -11,7 +11,9 @@ const lastWeek = {start_day:"2026-12-28",end_day:"2027-01-03",current:thisWeek.c
 test("shared sign-in opens Timeclock installation without submitting employee credentials", async t => {
   const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
   t.after(() => browser.close());
-  const context = await browser.newContext({viewport:{width:320,height:720}, serviceWorkers:"block"});
+  const context = await browser.newContext({viewport:{width:320,height:720}, serviceWorkers:"block",
+    userAgent:"Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/152.0 Mobile Safari/537.36"});
+  await context.addInitScript(() => Object.defineProperty(navigator,"install",{configurable:true,value:undefined}));
   context.setDefaultTimeout(6000);
   const page = await context.newPage(), origin = "https://shop.example.test";
   const html = readFileSync("app/static/index.html","utf8");
@@ -41,8 +43,12 @@ test("shared sign-in opens Timeclock installation without submitting employee cr
   const opened = context.waitForEvent("page");
   await install.click();
   const app = await opened;
-  await app.locator("#installation[open] p").first().waitFor();
-  assert.equal(app.url(),origin+"/timeclock#installation");
+  await app.locator("#android-steps").waitFor();
+  assert.equal(app.url(),origin+"/timeclock");
+  assert.ok(await app.locator("#login").isHidden());
+  assert.ok(await app.locator("#install-now").isHidden());
+  assert.match(await app.locator("#android-steps").innerText(),/Add to Home screen/);
+  assert.equal(await app.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
   assert.equal(await app.locator("link[rel=manifest]").getAttribute("href"),"/timeclock/manifest.webmanifest");
   assert.equal(await app.evaluate(()=>window.opener),null);
   assert.equal(await page.locator("[name=password]").inputValue(),"");
@@ -52,13 +58,70 @@ test("shared sign-in opens Timeclock installation without submitting employee cr
   await app.evaluate(() => {
     const event = new Event("beforeinstallprompt", {cancelable:true});
     window.promptCount = 0;
-    event.prompt = async () => { window.promptCount++; };
+    event.prompt = async () => { window.promptCount++; return {outcome:"dismissed"}; };
     window.dispatchEvent(event);
   });
-  await app.locator("#install").click();
+  await app.locator("#install-now").click();
   assert.equal(await app.evaluate(()=>window.promptCount),1);
+  assert.ok(await app.locator("#install-now").isHidden());
+  assert.ok(await app.locator("#android-steps").isVisible());
+  assert.match(await app.locator("#install-status").innerText(),/dismissed/);
+  await app.evaluate(() => {
+    const event = new Event("beforeinstallprompt", {cancelable:true});
+    event.prompt = async () => ({outcome:"accepted"});
+    window.dispatchEvent(event);
+  });
+  await app.locator("#install-now").click();
+  assert.match(await app.locator("#install-status").innerText(),/requested/);
   await app.evaluate(() => window.dispatchEvent(new Event("appinstalled")));
   assert.ok(await app.locator("#installation").isHidden());
+  assert.ok(await app.locator("#login").isVisible());
+
+  // On browsers with cross-app installation, request the clock directly from the original tap.
+  await page.evaluate(() => Object.defineProperty(navigator, "install", {value:async options => {
+    window.installed = {options, activated:navigator.userActivation.isActive};
+  }}));
+  await page.locator("#open-timeclock").click();
+  await install.click();
+  assert.deepEqual(await page.evaluate(()=>window.installed), {activated:true, options:{
+    manifest:origin+"/timeclock/manifest.webmanifest",manifestId:origin+"/timeclock"}});
+  assert.equal(context.pages().length,2);
+  assert.deepEqual(posts,[]);
+});
+
+test("admins can review original mobile times and open each map separately on a narrow screen", async t => {
+  const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
+  t.after(() => browser.close());
+  const page = await browser.newPage({viewport:{width:320,height:640}});
+  page.setDefaultTimeout(6000);
+  await page.addStyleTag({path:"app/static/app.css"});
+  await page.addScriptTag({path:"app/static/timeclock.js"});
+  const requests = [];
+  await page.route("**/*", route => { requests.push(route.request().url()); return route.abort(); });
+  await page.evaluate(() => {
+    window.esc = String;
+    window.localTimestamp = ms => new Date(ms).toISOString();
+    showClockLocations([{name:"Taylor",location_name:"Main shop",display_zone:"UTC",punch_locations:{
+      in:{address:"12 Example Street",source:"shop",latitude:33.5,longitude:-80.8,
+        accuracy:9,recorded:1794652200,captured:1794652199},
+      out:{address:null,latitude:33.52,longitude:-80.81,off_site_meters:2410,
+        accuracy:6,recorded:1794655800,captured:1794655799}
+    }}]);
+  });
+  const dialog = page.getByRole("dialog",{name:"Punch locations"});
+  const content = await dialog.innerText();
+  assert.match(content,/Clock in · Nearby shop\s+12 Example Street/);
+  assert.match(content,/Clock out · Off-site\s+Address pending/);
+  assert.match(content,/±6 m/);
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+  assert.equal(await dialog.locator("form,input").count(),0);
+  const links = await dialog.getByRole("link").evaluateAll(nodes => nodes.map(node => node.href));
+  assert.deepEqual(links.map(url => new URL(url).searchParams.get("query")),
+    ["33.500000, -80.800000","33.520000, -80.810000"]);
+  assert.ok(links.every(url => url.startsWith("https://www.google.com/maps/search/")));
+  assert.deepEqual(requests,[]);
+  await dialog.getByRole("button",{name:"Close"}).click();
+  await dialog.waitFor({state:"detached"});
 });
 
 test("shared terminal never shows a late timesheet to the next worker", async t => {
@@ -204,8 +267,10 @@ print(json.dumps({
   assert.equal(await page.locator(".roles button:visible").count(),4);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
   await page.getByRole("button",{name:"Open Timeclock"}).click();
-  await page.getByText("Install Timeclock App",{exact:true}).click();
-  await page.locator("#installation[open] p").first().waitFor();
+  await page.evaluate(() => Object.defineProperty(navigator,"install",{value:async ()=>{throw Error("Unavailable");}}));
+  await page.getByRole("button",{name:"Install Timeclock App",exact:true}).click();
+  await page.locator("#install-guide").waitFor();
+  await page.locator("#install-close").click();
   await page.locator("#verify").click();
   const previous = page.getByRole("button",{name:"Previous week"});
   const next = page.getByRole("button",{name:"Next week"});
