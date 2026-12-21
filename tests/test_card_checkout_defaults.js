@@ -8,54 +8,37 @@ function extract(start,end,context={}) {
   assert.ok(a>=0 && b>a);
   return vm.runInNewContext("("+app.slice(a,b)+")",context);
 }
-const fullBalanceMethod=extract("function fullBalanceMethod(","async function quoteOrderPayment(");
-const quote=extract("async function quoteOrderPayment(","function taxPreview(",{fullBalanceMethod});
+const quote=extract("async function quoteOrderPayment(","function taxPreview(");
 const blank={payment_method:"credit_card",payment:null};
-const custom="custom-d70e72b0cc4b272b33e64f23";
 
-test("blank credit amounts follow edits and use the pre-fee balance exactly once",async()=>{
+test("blank integrated amount follows edits and uses the pre-fee balance exactly once",async()=>{
   for(const base of [10.53,57.92]){
     const calls=[];
-    const result=await quote(blank,async(url,body)=>{
+    const result=await quote(blank,"sandbox",async(url,body)=>{
       assert.equal(url,"/api/orders/quote");
       calls.push(body);
       return {before_credit_fee:base,grand_total:base+0.30,payment_total:body.payment?base+0.30:null};
     });
     assert.equal(calls.length,2);
     assert.equal(calls[1].payment.amount,base.toFixed(2));
-    assert.equal(result.defaultPayment,calls[1].payment);
-    assert.equal(result.defaultPayment.method,"credit_card");
+    assert.equal(result.defaultCardPayment,calls[1].payment);
+    assert.equal(result.defaultCardPayment.method,"credit_card");
     assert.equal(blank.payment,null);
   }
 });
-test("a blank custom payment uses the current full balance and retains the shop's method",async()=>{
-  const input={payment_method:custom,payment:null};
-  for(const total of [32.10,40.15]){
-    const result=await quote(input,async(_,body)=>({
-      before_credit_fee:total,grand_total:total,payment_total:body.payment?Number(body.payment.amount):null
-    }));
-    assert.equal(result.defaultPayment.method,custom);
-    assert.equal(result.defaultPayment.amount,total.toFixed(2));
-    assert.equal(result.payment_total,total);
-    assert.equal(input.payment,null);
-  }
-});
-test("manual amounts, zero totals, cash, checks and unpaid workflows never default a payment",async()=>{
-  for(const input of [{...blank,payment:{method:"credit_card",amount:"4"}},
-    {payment_method:custom,payment:{method:custom,amount:"3.50"}},
-    {payment_method:"cash"},{payment_method:"check"},{payment_method:"cod"},{payment_method:"write_off"},
-    {payment_method:"house_account",charge_to_house_account:true},{payment_method:""}]){
+test("manual amounts, offline cards and other tenders stay unchanged",async()=>{
+  for(const [mode,input] of [["",blank],["sandbox",{...blank,payment:{method:"credit_card",amount:"4"}}],
+    ["production",{payment_method:"custom-voucher",payment:null}],
+    ["",{payment_method:"custom-voucher",payment:{method:"custom-voucher",amount:"3.50"}}],
+    ["sandbox",{payment_method:"cash"}],["sandbox",{charge_to_house_account:true}]]){
     let count=0;
-    const result=await quote(input,async()=>{count++;return {before_credit_fee:10}});
+    const result=await quote(input,mode,async()=>{count++;return {before_credit_fee:10}});
     assert.equal(count,1);
-    assert.equal(result.defaultPayment,undefined);
+    assert.equal(result.defaultCardPayment,undefined);
   }
-  assert.equal((await quote(blank,async()=>({before_credit_fee:0}))).defaultPayment,undefined);
 });
 test("a changing quote blocks payment",async()=>{
-  for(const method of ["credit_card",custom]){
-    await assert.rejects(quote({payment_method:method},async(_,b)=>({before_credit_fee:b.payment?11:10})),/total changed/);
-  }
+  await assert.rejects(quote(blank,"production",async(_,b)=>({before_credit_fee:b.payment?11:10})),/total changed/);
 });
 test("only integrated Take Order shows the processor label",()=>{
   const options=extract("function paymentOptions(","async function openPaymentTypeCorrection(",{esc:String});
@@ -89,12 +72,12 @@ test("Check gateway distinguishes a recorded reversal from fresh confirmation",a
 test("integrated full-balance quotes keep the per-sale waiver in both requests", async () => {
   const inputs = {...blank, waive_credit_card_fee:true};
   const calls = [];
-  const quoteResult = await quote(inputs, async (_, body) => {
+  const quoteResult = await quote(inputs, "production", async (_, body) => {
     calls.push(body);
     return {before_credit_fee:107,grand_total:107,payment_total:body.payment ? 107 : null};
   });
   assert.deepEqual(calls.map(body=>body.waive_credit_card_fee), [true,true]);
-  assert.equal(quoteResult.defaultPayment.amount,"107.00");
+  assert.equal(quoteResult.defaultCardPayment.amount,"107.00");
 });
 
 test("Take Order sends a waiver only for a checked card tender", () => {

@@ -562,6 +562,22 @@ test("checkout requires a payment choice and preserves it without a payment amou
   assert.equal(nodes.get("#save-order").disabled, true);
   assert.equal(nodes.get("#save-email-receipt").disabled, true);
   assert.match(nodes.get("#checkout-blocker").textContent, /Select a payment type/);
+  nodes.set("#save-print-receipt", {});
+  for (const [method, cardMode] of [["custom-voucher", "production"], ["credit_card", ""], ["credit_card_offline", "production"]]) {
+    nodes.set("#p-method", {value:method, dataset:{cardMode}});
+    for (const amount of ["", "0", "-1", "15.00"]) {
+      nodes.get("#p-amount").value = amount;
+      context.setOrderSaveDisabled(false);
+      for (const id of ["#save-order", "#save-email-receipt", "#save-print-receipt"]) {
+        assert.equal(nodes.get(id).disabled, !(Number(amount) > 0), method + " / " + amount);
+      }
+      if (!amount) assert.match(nodes.get("#checkout-blocker").textContent, /Use full balance/);
+    }
+  }
+  nodes.get("#p-amount").value = "";
+  nodes.set("#p-method", {value:"credit_card", dataset:{cardMode:"production"}});
+  context.setOrderSaveDisabled(false);
+  assert.equal(nodes.get("#save-order").disabled, false);
   nodes.get("#p-method").value = "cash";
   context.setOrderSaveDisabled(false);
   assert.equal(nodes.get("#save-order").disabled, false);
@@ -584,9 +600,9 @@ test("checkout requires a payment choice and preserves it without a payment amou
 
 test("Take Order previews and saves the same payment for custom and offline terminal sales", async () => {
   for (const [choice, cardMode, amount, paid, due] of [
-    ["custom-voucher", "", "", 32.10, "$0.00"],
+    ["custom-voucher", "", "32.10", 32.10, "$0.00"],
     ["custom-voucher", "", "15.00", 15, "$17.10"],
-    ["credit_card", "", "", 33.13, "$0.00"],
+    ["credit_card", "", "32.10", 33.13, "$0.00"],
     ["credit_card_offline", "production", "15.00", 15.48, "$17.10"],
   ]) {
     const {context} = loadApp(), nodes = new Map(), saves = [], prompts = [];
@@ -613,7 +629,7 @@ test("Take Order previews and saves the same payment for custom and offline term
     vm.runInContext('formItems.push({name:"Flowers",price:"30"});', context);
     const card = choice.startsWith("credit_card");
     const method = card ? "credit_card" : choice;
-    const total = card ? (amount ? 32.58 : 33.13) : 32.10;
+    const total = card ? (amount === "15.00" ? 32.58 : 33.13) : 32.10;
     context.jpost = async (url, body) => {
       if (url === "/api/orders/quote") return {subtotal:30, before_credit_fee:32.10,
         grand_total:body.payment ? total : 32.10, payment_total:body.payment ? paid : null};
@@ -636,7 +652,7 @@ test("Take Order previews and saves the same payment for custom and offline term
     const [{url, body}] = saves;
     assert.equal(url, "/api/orders");
     assert.equal(body.payment.method, method);
-    assert.equal(body.payment.amount, amount || "32.10");
+    assert.equal(body.payment.amount, amount);
     assert.equal(body.expected_total, total);
     assert.equal(body.expected_payment_total, paid);
     assert.equal(Boolean(body.external_card_confirmed), card);
@@ -2096,7 +2112,7 @@ function bulkOrdersFixture() {
   const nodes = new Map();
   const get = selector => { if(!nodes.has(selector))nodes.set(selector,node()); return nodes.get(selector); };
   context.document.querySelector = get;
-  const fields = Object.fromEntries(['q','status','type','channel','employee','designer','date_from','date_to'].map(key=>[key,node()]));
+  const fields = Object.fromEntries(['q','status','type','channel','employee','designer','payment_review','date_from','date_to'].map(key=>[key,node()]));
   get('#order-filters').elements=fields;
   get('#order-filters').reportValidity=()=>true;
   get('#order-sort').value='order';get('#order-direction').value='DESC';
@@ -2166,6 +2182,23 @@ test('Orders page preserves selection through pagination, selects all matches an
   assert.equal(f.posts[0].body.orders.some(o=>o.entity_id===51),false);
   assert.equal(f.get('#order-selection-count').textContent,'0 selected');
   assert.match(f.get('#order-bulk-feedback').textContent,/124 orders updated/);
+});
+
+test('payment review in Orders is read-only, explains receipt checks and clears with the filters', async () => {
+  const f = bulkOrdersFixture();
+  f.rows[0].payment_method_print = "Voucher <shop>";
+  await f.context.renderOrders();
+  f.fields.payment_review.value = "missing";
+  f.get("#order-filters").onsubmit({preventDefault() {}});
+  await bulkTick();
+  assert.equal(f.context.filterParams().get("payment_review"), "missing");
+  assert.match(f.get("#order-active-filters").innerHTML, /Verify each payment/);
+  assert.match(f.get("#order-result-table").innerHTML, /Voucher &lt;shop&gt;/);
+  f.get("#order-clear-filters").onclick();
+  await bulkTick();
+  assert.equal(f.context.filterParams().has("payment_review"), false);
+  assert.doesNotMatch(f.get("#order-active-filters").innerHTML, /Verify each payment/);
+  assert.equal(f.posts.length, 0);
 });
 
 test('narrowing Orders to a card clears the previous mixed selection and keeps leading zeroes', async () => {

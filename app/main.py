@@ -1003,6 +1003,23 @@ def order_list_query(con, p):
         args.append(json.dumps(sorted(cards)))
     if terms:
         sql += " AND (" + " OR ".join(terms) + ")"
+    if p.get("payment_review") == "missing":
+        # Narrow by store and the other search criteria before checking balances.
+        # A saved tender label by itself does not establish that money changed hands.
+        candidates = [row["entity_id"] for row in con.execute(sql + """
+            AND source='clone' AND (payment_method='credit_card' OR payment_method GLOB 'custom-*')
+            AND coalesce(is_draft,0)=0 AND coalesce(total_paid,0)=0 AND coalesce(total_refunded,0)=0
+            AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.entity_id=orders.entity_id)
+            AND NOT EXISTS (SELECT 1 FROM quick_ticket_entries q WHERE q.entity_id=orders.entity_id)
+            AND NOT EXISTS (SELECT 1 FROM invoice_collections c WHERE c.entity_id=orders.entity_id)
+            AND NOT EXISTS (SELECT 1 FROM invoice_adjustments a WHERE a.entity_id=orders.entity_id)
+        """, args)]
+        entries = financials.OrderLedger(con, entity_ids=candidates).entries if candidates else {}
+        matches = [eid for eid in candidates if (entry := entries[eid])["kind"] == "Invoice"
+                   and entry["included"] and not entry["house"] and not entry["flags"]
+                   and entry["paid"] == 0 and (entry["due"] or 0) > 0]
+        sql += " AND entity_id IN (SELECT value FROM json_each(?))"
+        args.append(json.dumps(matches))
     return sql, args, cards
 
 
@@ -3581,6 +3598,12 @@ def insert_order(con, body, *, employee=None, estimated_round_trip_miles=None, r
     charge = body.get("charge_to_house_account", False)
     payment = body.get("payment") or {}
     payment_method = payment_types.checkout_method(con, body, required=require_payment_type)
+    # Take Order may quote an empty field, but completing it requires a receipt.
+    # Quick Ticket has its own explicit paid/unpaid choice for paper orders.
+    if (require_payment_type and paper_entry is None and not require_full_payment
+            and (payment_method == "credit_card" or payment_method.startswith("custom-"))
+            and (priced.payment_total is None or priced.payment_total <= order_pricing.ZERO)):
+        return JSONResponse({"error": "Enter a payment amount greater than zero or choose Use full balance."}, 400)
     payment_label = payment_types.label(con, payment_method)
     write_off = payment_method == payment_types.WRITE_OFF
     if write_off and (charge or require_full_payment or paper_entry is not None or gateway_context is not None or

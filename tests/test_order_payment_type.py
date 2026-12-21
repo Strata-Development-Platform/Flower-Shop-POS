@@ -110,8 +110,8 @@ class OrderPaymentTypeTest(unittest.TestCase):
             self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], count)
         self.assertEqual(self.pos.post(self.owner, "/api/orders/quote", body)["grand_total"], 10.7)
 
-    def test_selected_type_is_saved_without_claiming_payment_received(self):
-        for method in ("cash", "credit_card", "check"):
+    def test_cash_and_check_can_be_saved_without_claiming_payment_received(self):
+        for method in ("cash", "check"):
             eid = self.create(payment_method=method, payment_method_print="wrong label")
             detail = self.detail(eid)
             self.assertEqual(detail["payment_method"], method)
@@ -119,6 +119,55 @@ class OrderPaymentTypeTest(unittest.TestCase):
             self.assertEqual(detail["payments"], [])
             self.assertEqual((detail["financial"]["paid"], detail["financial"]["due"]), (0, 10.7))
             self.assertIn(detail["payment_method_print"], self.owner.get(f"/print/{eid}/ticket?format=current").text)
+
+    def test_custom_and_offline_require_a_positive_amount_at_completion_only(self):
+        rows = self.pos.post(self.owner, "/api/settings/payment-types", {"name": "Gift voucher"})["rows"]
+        voucher = next(row["code"] for row in rows if row["custom"])
+        with closing(self.main.get_db()) as db:
+            before = db.execute("SELECT count(*) FROM orders").fetchone()[0]
+        for method in (voucher, "credit_card"):
+            body = {"payment_method": method, "items": [{"name": "Flowers", "price": "10"}],
+                    "delivery_charge": 0, "external_card_confirmed": method == "credit_card"}
+            quote = self.pos.post(self.owner, "/api/orders/quote", body)
+            self.assertEqual((quote["before_credit_fee"], quote["payment_total"]), (10.70, None))
+            for payment in (None, {"method": method}, {"method": method, "amount": ""},
+                            {"method": method, "amount": "0.00"}, {"method": method, "amount": 0}):
+                with self.subTest(method=method, payment=payment):
+                    result = self.pos.post(self.owner, "/api/orders", {**body, "payment": payment}, 400)
+                    self.assertIn("greater than zero", result["error"])
+        with closing(self.main.get_db()) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM orders").fetchone()[0], before)
+
+    def test_review_old_unrecorded_payments_and_record_verified_receipts_once(self):
+        rows = self.pos.post(self.owner, "/api/settings/payment-types", {"name": "Gift voucher"})["rows"]
+        voucher = next(row["code"] for row in rows if row["custom"])
+        first, second, cancelled, draft, other_store = [self.create() for _ in range(5)]
+        self.create(payment_method="cash")
+        self.create(payment_method=voucher, payment={"method": voucher, "amount": "4"})
+        self.create(payment_method="credit_card", payment={"method": "credit_card", "amount": "10.70"})
+        with closing(self.main.get_rw()) as db, db:
+            # Recreate ticket headers saved by the old checkout with no receipt rows.
+            for eid in (first, second, cancelled, draft, other_store):
+                db.execute("UPDATE orders SET payment_method=? WHERE entity_id=?",
+                           (voucher if eid == first else "credit_card", eid))
+            db.execute("UPDATE orders SET status='Cancelled' WHERE entity_id=?", (cancelled,))
+            db.execute("UPDATE orders SET is_draft=1 WHERE entity_id=?", (draft,))
+            db.execute("UPDATE orders SET selling_location_id=2 WHERE entity_id=?", (other_store,))
+        url = "/api/orders?payment_review=missing"
+        report = self.pos.get(self.owner, url)
+        self.assertEqual({r["entity_id"] for r in report["rows"]}, {first, second})
+        for eid, method in ((first, voucher), (second, "credit_card")):
+            self.assertEqual(self.detail(eid)["payments"], [])
+            preview = self.preview(eid)
+            self.assertTrue(preview["can_mark_paid"])
+            body = {"method": method, "reason": "Matched original receipt", "digest": preview["digest"],
+                    "mark_paid": True, "external_card_confirmed": method == "credit_card"}
+            self.pos.post(self.owner, f"/api/order/{eid}/payment-type", body)
+            self.pos.post(self.owner, f"/api/order/{eid}/payment-type", body, 409)
+            saved = self.detail(eid)
+            self.assertEqual(saved["financial"]["due"], 0)
+            self.assertEqual([(r["method"], r["amount"]) for r in saved["payments"]], [(method, 10.70)])
+        self.assertEqual(self.pos.get(self.owner, url)["total"], 0)
 
     def test_custom_and_offline_receipts_reduce_only_the_remaining_balance(self):
         types = self.pos.post(self.owner, "/api/settings/payment-types", {"name": "Gift voucher"})
@@ -220,7 +269,7 @@ class OrderPaymentTypeTest(unittest.TestCase):
     def test_custom_types_inactive_choices_and_provider_or_imported_tickets(self):
         rows = self.pos.post(self.owner, "/api/settings/payment-types", {"name": "Shop terminal"})["rows"]
         code = next(row["code"] for row in rows if row["name"] == "Shop terminal")
-        eid = self.create(payment_method=code)
+        eid = self.create(payment_method=code, payment={"method": code, "amount": "10.70"})
         self.assertEqual(self.detail(eid)["payment_method_print"], "Shop terminal")
         self.owner.put(f"/api/settings/payment-types/{code}", json={"active": False})
         self.pos.post(self.owner, "/api/orders", {"payment_method": code,

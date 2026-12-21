@@ -1083,6 +1083,7 @@ const ORDER_FILTERS = {
   channel: ["Channel", "All channels", "channels"],
   employee: ["Taken by", "All employees", "employees"],
   designer: ["Designer", "All designers", "designers"],
+  payment_review: ["Credit or custom payments"],
   date_from: ["Order date from"],
   date_to: ["Order date through"],
 };
@@ -1132,9 +1133,13 @@ async function renderOrders(returnTo) {
         <label>Order date from <input type="date" name="date_from" value="${esc(state.filters.date_from)}"></label>
         <label>Order date through <input type="date" name="date_to" value="${esc(state.filters.date_to)}"></label>
       </div>
-      <details class="order-filters-more"${state.filters.channel || state.filters.employee || state.filters.designer ? " open" : ""}>
+      <details class="order-filters-more"${state.filters.channel || state.filters.employee || state.filters.designer || state.filters.payment_review ? " open" : ""}>
         <summary>More filters</summary><div class="order-filter-fields">
           ${select("channel")}${select("employee")}${select("designer")}
+          <label>Credit or custom payments <select name="payment_review">
+            <option value="">All orders</option>
+            <option value="missing"${state.filters.payment_review === "missing" ? " selected" : ""}>No payment recorded</option>
+          </select></label>
         </div>
       </details>
       <p id="order-filter-feedback" class="err" role="alert" hidden></p>
@@ -1320,10 +1325,12 @@ async function renderOrders(returnTo) {
     activeFilters.hidden = !active.length;
     activeFilters.innerHTML = active.map(([key, value]) => {
       const label = key === "q" ? "Search" : ORDER_FILTERS[key][0];
-      const display = fields[key].type === "date" ? dateLabel(value, "short") : value;
+      const display = key === "payment_review" ? "No payment recorded"
+        : fields[key].type === "date" ? dateLabel(value, "short") : value;
       return `<button type="button" class="secondary" data-remove-order-filter="${key}"
         aria-label="Remove ${label} filter ${esc(display)}">${label} · ${esc(display)} <span aria-hidden="true">×</span></button>`;
-    }).join("") + cardSearchToggle(state.q);
+    }).join("") + cardSearchToggle(state.q) + (state.filters.payment_review === "missing"
+      ? '<p class="notice">Verify each payment against a terminal receipt or shop record. Use Record payment / Mark paid only if you can confirm the full balance was received. Payments post to the current register today and may send an automatic receipt.</p>' : "");
     for (const button of activeFilters.querySelectorAll("button")) button.onclick = () => {
       if (button.dataset.cardQuery) {
         fields.q.value = state.q = button.dataset.cardQuery;
@@ -1546,7 +1553,8 @@ function orderResultTable(rows, preferences, selection) {
       .filter(([key]) => row["has_" + key]).map(([, label]) => `<span class="print">${label}</span>`).join("");
     const reference = row.increment_id || row.entity_id;
     const cells = {
-      order: `<button type="button" class="text-button" data-open-order="${row.entity_id}" aria-label="Open order ${esc(reference)}">${esc(reference)}</button>${cardMatchBadge(row)}`,
+      order: `<button type="button" class="text-button" data-open-order="${row.entity_id}" aria-label="Open order ${esc(reference)}">${esc(reference)}</button>${cardMatchBadge(row)}`
+        + (state.filters.payment_review === "missing" ? `<div class="sub">${esc(row.payment_method_print || "—")}</div>` : ""),
       customer: searchCustomerReference(row) + (row.customer_email ? `<div class="sub">${esc(row.customer_email)}</div>` : ""),
       recipient: esc(row.recipient_name || "—"), status: wireOrderStatus(row),
       delivery: esc(dateLabel(row.delivery_date, "short")),
@@ -2380,7 +2388,7 @@ async function openPaymentTypeCorrection(eid, onSaved, receivePayment = false) {
           if (!result) return;
         } else {
           const external = method === "credit_card" && markPaid;
-          if (external && !confirm("Confirm this payment was already received on your external terminal. No new charge will be made.")) return;
+          if (external && !confirm(`Confirm that ${money(amountCents / 100)} was already received on your external terminal. No new charge will be made.`)) return;
           result = await jpost(`/api/order/${eid}/payment-type`, {...cashData, method,
             check_number: picker.value === "check" ? form.elements.check_number.value.trim() : null,
             reason: form.elements.reason.value, digest: data.digest, mark_paid: markPaid,
@@ -2976,12 +2984,14 @@ async function renderNewOrder() {
     const method = $("#p-method").value;
     const integrated = method === "credit_card" && types.order_card_mode;
     const card = method === "credit_card" || method === "credit_card_offline";
-    const full = fullBalanceMethod(method);
+    const required = requiresPaymentAmount(method, types.order_card_mode);
     $("#credit-offline-help").textContent = integrated
       ? "Enter the card securely through CardPointe at checkout."
       : "Run the card on your terminal first. Confirm the approved total, including any fees, when you complete the order.";
     $("#credit-offline-help").hidden = !card;
-    $("#p-amount").placeholder = full ? "Full balance" : "0.00";
+    $("#p-amount").required = required;
+    $("#p-amount").min = required ? "0.01" : "0";
+    $("#p-amount").placeholder = integrated ? "Full balance" : "0.00";
     $("#save-order").textContent = charge ? "Charge to house account" : cod ? "Save COD order" : writeOff ? "Record write-off" : "Complete order";
     $("#save-email-receipt").textContent = charge ? "Charge account & email summary" : "Complete & email receipt";
     const printReceipt = $("#save-print-receipt");
@@ -2989,14 +2999,14 @@ async function renderNewOrder() {
     if(printReceipt)printReceipt.hidden=cod||writeOff;
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
     $("#p-amount-label").textContent = (card ? "Credit payment before fee" : "Payment amount")
-      + (full ? " (blank pays full balance)" : " (optional)");
+      + (required ? " (required)" : integrated ? " (blank pays full balance)" : " (optional)");
     taxPreview();
   });
   $("#write-off-category").addEventListener("change", taxPreview);
   $("#write-off-reason").addEventListener("input", taxPreview);
   $("#use-full-balance").onclick = () => {
     if (!orderQuote) return;
-    $("#p-amount").value = fullBalanceMethod($("#p-method").value) ? "" : orderQuote.before_credit_fee.toFixed(2);
+    $("#p-amount").value = orderQuote.before_credit_fee.toFixed(2);
     taxPreview();
   };
   let wireFeeInitialized = false;
@@ -3879,6 +3889,9 @@ function setOrderSaveDisabled(disabled) {
     else if (!$("#f-ddate").value || !$("#f-ddate").validity.valid) message = "Enter a valid fulfillment date.";
     else if (pickupIncomplete) message = "Enter both a pickup date and a pickup time.";
     else if (!$("#p-method").value) message = "Select a payment type before completing the order.";
+    else if (requiresPaymentAmount($("#p-method").value, $("#p-method").dataset?.cardMode) &&
+             !(Number($("#p-amount").value) > 0))
+      message = "Enter a payment amount greater than zero or choose Use full balance.";
     else if ($("#p-method").value==="write_off" && (!$("#write-off-category").value || !$("#write-off-reason").value.trim())) message = "Choose a write-off category and enter the reason.";
     else if ($("#p-method").value==="write_off" && $("#f-fulfillment").value==="Wire Out") message = "Shop write-offs are available only for local arrangements.";
     else if (houseChargeNeedsBuyer()) message = "Select a buyer account or enter the sender’s name.";
@@ -3909,21 +3922,21 @@ function showCounterTotal(total, label = "Total") {
   $("#counter-mobile-total").textContent = total;
 }
 
-function fullBalanceMethod(method) {
-  return method === "credit_card" || method === "credit_card_offline" || method?.startsWith("custom-");
+function requiresPaymentAmount(method, cardMode) {
+  return method === "credit_card_offline" || (method === "credit_card" && !cardMode) || method.startsWith("custom-");
 }
 
-async function quoteOrderPayment(inputs, post) {
+async function quoteOrderPayment(inputs, cardMode, post) {
   const quote = await post("/api/orders/quote", inputs);
-  if (!fullBalanceMethod(inputs.payment_method) || inputs.payment ||
+  if (!cardMode || inputs.payment_method !== "credit_card" || inputs.payment ||
       inputs.charge_to_house_account || !(quote.before_credit_fee > 0)) return quote;
   // Resolve the same pre-fee amount as Use full balance on every edit.
   // Keep the input empty so changes to items, tax or delivery follow the total.
-  const payment = {method: inputs.payment_method, amount: quote.before_credit_fee.toFixed(2)};
+  const payment = {method: "credit_card", amount: quote.before_credit_fee.toFixed(2)};
   const full = await post("/api/orders/quote", {...inputs, payment});
   if (full.before_credit_fee !== quote.before_credit_fee || full.payment_total !== full.grand_total)
     throw new Error("The order total changed. Review the amount before paying.");
-  return {...full, defaultPayment: payment};
+  return {...full, defaultCardPayment: payment};
 }
 
 function taxPreview() {
@@ -3945,7 +3958,9 @@ function taxPreview() {
     el.textContent = "Enter a price for each item before checkout.";
     return;
   }
-  if (!$("#p-amount-field").hidden && !$("#p-amount").validity.valid) {
+  // Keep quoting the order while a required amount is empty so Use full balance works.
+  const amount = $("#p-amount");
+  if (!$("#p-amount-field").hidden && (amount.validity.badInput || amount.validity.stepMismatch || Number(amount.value) < 0)) {
     el.textContent = "Enter a valid payment amount with up to two decimal places.";
     return;
   }
@@ -3955,7 +3970,7 @@ function taxPreview() {
     const inputs = orderPriceInputs();
     try {
       const cardMode = $("#p-method").value === "credit_card_offline" ? "" : $("#p-method").dataset.cardMode;
-      const q = await quoteOrderPayment(inputs, jpost);
+      const q = await quoteOrderPayment(inputs, cardMode, jpost);
       if (!el.isConnected || revision !== quoteRevision) return;
       if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
       if (!$("#f-tax-exempt").dataset.edited) {
@@ -4060,7 +4075,7 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     ...cashData,
     ...customerUpdate,
     ...orderPriceInputs(),
-    ...(orderQuote.defaultPayment ? {payment: orderQuote.defaultPayment} : {}),
+    ...(orderQuote.defaultCardPayment ? {payment: orderQuote.defaultCardPayment} : {}),
     expected_total: orderQuote.grand_total,
     expected_payment_total: orderQuote.payment_total ?? 0,
     amount_paid: orderQuote.payment_total,
@@ -4131,9 +4146,8 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
   try {
     const expectedMode = $("#p-method").dataset.cardMode;
     if (offlineCard && !sandbox) {
-      if (!pendingCheckout.externalConfirmed && !confirm(body.expected_payment_total > 0
-          ? `Confirm that ${money(body.expected_payment_total)} was approved on your external terminal. This records the payment without charging the card.`
-          : "Save this ticket as offline credit without recording a payment?")) {
+      if (!pendingCheckout.externalConfirmed && !confirm(
+          `Confirm that ${money(body.expected_payment_total)} was approved on your external terminal. This records the payment without charging the card.`)) {
         status.textContent = "Offline credit recording cancelled.";
         return;
       }
