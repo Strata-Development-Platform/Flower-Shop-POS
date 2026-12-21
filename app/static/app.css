@@ -933,3 +933,66 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .website-marketing table {width:100%;font-variant-numeric:tabular-nums}
 .website-marketing td,.website-marketing th {padding:.55rem;text-align:left;border-bottom:1px solid var(--line,#ddd)}
 .website-marketing textarea,.website-marketing [data-market-url] {width:100%}
+
+/* Compact admin timesheet. The full shift breakdown stays available on demand. */
+.clock-heading, .clock-heading nav, .week-navigation, .payroll-period > .bar {
+  display:flex; flex-wrap:wrap; gap:.65rem; align-items:center;
+}
+.clock-heading { justify-content:space-between; margin-bottom:1rem; }
+.clock-heading .page-heading { margin:0; }
+.clock-more { position:relative; }
+.clock-more summary, .clock-filters summary, .clock-details summary, .payroll-summary summary,
+.payroll-period summary { cursor:pointer; font-weight:650; color:var(--acc); padding:.5rem .25rem; }
+.clock-more > div { position:absolute; top:100%; right:0; min-width:12rem; padding:.55rem;
+  background:var(--panel); border:1px solid var(--line); border-radius:.65rem; display:grid; gap:.3rem;
+  z-index:5; box-shadow:0 .6rem 1.5rem #18312821; }
+.clock-panel { min-width:0; }
+.clock-filters:not([open]) { float:right; margin-left:1rem; }
+.week-navigation { margin-bottom:.8rem; }
+.week-navigation .sub { margin-left:auto; }
+.week-navigation [aria-label] { font-size:1.45rem; padding:.25rem .9rem; line-height:1; }
+.clock-scroll { overflow:auto; max-height:65vh; border-radius:.6rem; border:1px solid var(--line); clear:both; }
+.clock-week { width:100%; min-width:46rem; border-spacing:0; border-collapse:separate;
+  font-variant-numeric:tabular-nums; text-align:center; white-space:nowrap; }
+.clock-week :is(td,th) { padding:.5rem .35rem; text-align:center; border-bottom:1px solid var(--line); }
+.clock-week th:first-child { text-align:left; white-space:normal; padding-inline:.8rem; width:19%;
+  position:sticky; left:0; background:var(--panel); min-width:7rem; }
+.clock-week thead th, .clock-week thead th:first-child { position:sticky; top:0; background:var(--nav); color:var(--nav-fg); z-index:2; padding-block:.75rem; }
+.clock-week thead th:first-child { z-index:3; }
+.clock-week td:nth-last-child(-n+2), .clock-week tfoot > tr > * { font-weight:700; color:var(--acc); background:var(--soft); }
+.clock-week small { white-space:normal; font-size:.75em; display:block; }
+.clock-week .clock-day { width:100%; background:transparent; border:1px solid transparent;
+  color:inherit; box-shadow:none; font-weight:500; padding:.4rem .18rem; min-height:2.4rem; font-variant-numeric:tabular-nums; }
+.clock-week .clock-day:hover { background:var(--hover); border-color:var(--control-line); }
+.clock-week .clock-issue { background:var(--warn); color:var(--warn-ink); }
+.clock-corrected, .clock-week .clock-corrected .clock-day, .clock-week td.clock-corrected { color:var(--bad); font-weight:700; }
+.clock-details { margin-top:.65rem; border-top:1px solid var(--line); padding-top:.35rem; }
+.payroll-period label { font-size:.9rem; color:var(--dim); }
+.payroll-period select { display:block; max-width:100%; color:var(--fg); }
+.payroll-tabs { margin-top:.85rem; }
+.payroll-tabs [aria-pressed=true] { background:var(--soft); color:var(--acc); border-color:var(--acc); }
+.payroll-summary .timeclock-table { overflow:auto; }
+.payroll-summary .grid { font-variant-numeric:tabular-nums; }
+.payroll-summary .grid > tbody > tr:last-child > td { background:var(--soft); font-weight:700; }
+.payroll-summary .grid :is(td,th):nth-child(n+2):nth-child(-n+6) { text-align:right; white-space:nowrap; }
+.payroll-actions { margin-block:.8rem; }
+@media (max-width:720px) {
+  .clock-week { font-size:.9rem; }
+  .clock-heading nav { gap:.35rem; }
+  .clock-heading .bar button { padding:.6rem; }
+  .clock-filters:not([open]) { float:none; margin:0; }
+  .clock-more > div { right:auto; left:0; }
+  .clock-heading nav { width:100%; justify-content:space-between; }
+  .clock-more { position:static; }
+  .clock-heading { position:relative; }
+  .clock-more > div { left:auto; right:0; }
+  .week-navigation .sub { margin:0; width:100%; }
+}
+@media print {
+  body:has(.payroll-summary) :is(.sidebar,.workspace-header,.heading-actions,.payroll-tabs,
+    .payroll-actions,button,.payroll-period details,.workspace-menu) { display:none!important; }
+  body:has(.payroll-summary) :is(.pos-shell,.workspace,.payroll-summary,.timeclock-table,.panel) {
+    display:block; max-height:none; width:auto; overflow:visible; padding:.15rem; }
+  .payroll-summary .grid { font-size:9pt; }
+  .payroll-summary .grid tr { break-inside:avoid; }
+}

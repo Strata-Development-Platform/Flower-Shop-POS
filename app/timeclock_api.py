@@ -319,7 +319,9 @@ def dashboard(db, user, filters, now, *, weekly=False):
     schedule = next((item for item in schedules if item["id"] == sid), None)
     if sid is not None and not schedule:
         raise tc.TimeError("Choose an available pay schedule.", 403)
-    periods = tc.rows(db, """SELECT p.*,EXISTS(SELECT 1 FROM time_exports e WHERE e.period=p.id) AS has_export
+    periods = tc.rows(db, f"""SELECT p.*,{tc.PERIOD_LOCKED} AS locked,
+        EXISTS(SELECT 1 FROM payroll_runs r WHERE r.period=p.id) AS has_payroll,
+        EXISTS(SELECT 1 FROM time_exports e WHERE e.period=p.id) AS has_export
         FROM time_periods p WHERE p.schedule=? ORDER BY p.start_day DESC""", (sid,)) if sid else []
     tz = schedule["zone"] if schedule else staff.location_settings(db, selection).get("timeclock_zone", "UTC")
     display_zone = staff.location_time_zone(db, selection if type(selection) is int else user.location)
@@ -382,8 +384,12 @@ def dashboard(db, user, filters, now, *, weekly=False):
     def matches(item):
         kind = worker_types.get(item['worker']) if weekly else item.get('relationship')
         return (not worker or item["worker"] == worker) and (not relationship or kind == relationship)
-    related = {item["worker"] for item in workers if matches(item) and (sid is None or item["schedule"] == sid)}
+    related = {item["worker"] for item in workers if matches(item) and item["active"] and item["enabled"]
+               and (sid is None or item["schedule"] == sid)}
     cards = [card_view(db, item, now, start, end, clip=weekly) for item in cards if matches(item)]
+    for card in cards:
+        card["locked"] = tc.closed_overlap(db, tc.get_schedule(db, card["schedule"]),
+                                           card["started"], card["ended"] or now + 1)
     if weekly:
         related.update(item['worker'] for item in cards)
     reviews = filters.get("review")
@@ -411,7 +417,8 @@ def dashboard(db, user, filters, now, *, weekly=False):
     comparison = timeclock_review.summaries(db, [item for item in workers if item['worker'] in related],
         first.isoformat(), last.isoformat(), tz, now, locations=allowed, schedule=sid) if weekly else []
     return {"now": now, "zone": tz, "display_zone": display_zone, "locale": schedule["locale"] if schedule else None,
-            "weekly_grid": timeclock_grid.render(grid, comparison if weekly else None, edit=weekly),
+            "weekly_grid": timeclock_grid.render(grid, comparison if weekly else None, edit=weekly and user.admin),
+            "week_grid": grid[0] if weekly else None,
             "week_totals": comparison,
             "comparison_html": timeclock_review.render(comparison, first.isoformat(), last.isoformat(), scoped=True) if weekly else '',
             "current_week": timeclock_review.monday(today).isoformat(),
@@ -492,8 +499,17 @@ def save_rate(db, data, actor, now):
     if existing:
         current = existing[0]
         if (len(existing) != 1 or data.get("supersede") is not True or current["ends"] is not None
-                or current["starts"] >= start.isoformat()):
+                or current["starts"] > start.isoformat()):
             raise tc.TimeError("These dates overlap a rate at the same scope.", 409)
+        if current["starts"] == start.isoformat():
+            if unit != "hour" or current["unit"] != unit or end is not None:
+                raise tc.TimeError("These dates overlap a rate at the same scope.", 409)
+            if db.execute(f"""SELECT 1 FROM time_periods p WHERE p.schedule=? AND p.end_day>=?
+                    AND {tc.PERIOD_LOCKED} LIMIT 1""", (p["schedule"], start.isoformat())).fetchone():
+                raise tc.TimeError("Choose a new rate date after the locked pay period.", 409)
+            db.execute("UPDATE time_rates SET amount=? WHERE id=?", (amount, current["id"]))
+            tc.history(db, actor, "rate_corrected", now, before=current, after={**current, "amount": amount})
+            return {"id": current["id"]}
         db.execute("UPDATE time_rates SET ends=? WHERE id=?", ((start - timedelta(days=1)).isoformat(), current["id"]))
         tc.history(db, actor, "rate_ended", now, before=current, after={"id": current["id"], "ends": (start - timedelta(days=1)).isoformat()})
     rid = db.execute("""INSERT INTO time_rates(worker,location,job,unit,amount,currency,starts,ends) VALUES(?,?,?,?,?,?,?,?)""",
@@ -522,7 +538,8 @@ def save_period(db, data, actor, now):
     old = None
     if pid is not None:
         old, old_schedule = period_for(db, pid)
-        if old["closed"] or old_schedule["id"] != schedule["id"] or (old["start_day"], old["end_day"]) != (start.isoformat(), end.isoformat()):
+        if (tc.closed_overlap(db, old_schedule, *tc.period_times(old, old_schedule))
+                or old_schedule["id"] != schedule["id"] or (old["start_day"], old["end_day"]) != (start.isoformat(), end.isoformat())):
             raise tc.TimeError("Only the payday of an open period can be changed.", 409)
         db.execute("UPDATE time_periods SET pay_day=? WHERE id=?", (payday, pid))
     else:
@@ -562,8 +579,12 @@ def close_period(db, user, data, now):
     p, schedule = period_for(db, data.get("id"))
     if p["closed"] is not None:
         return {"id": p["id"]}
-    if db.execute("SELECT 1 FROM payroll_runs WHERE period=? AND status='ready'", (p["id"],)).fetchone():
-        raise tc.TimeError("Use Payroll to approve or return this prepared period.", 409)
+    # Keep legacy hours-only exports for shops that have never set up payroll.
+    if db.execute("""SELECT 1 FROM payroll_runs r JOIN time_periods p ON p.id=r.period WHERE p.schedule=?
+            UNION ALL SELECT 1 FROM payroll_settings WHERE schedule=?
+            UNION ALL SELECT 1 FROM payroll_workers w JOIN time_profiles t ON t.worker=w.worker
+            WHERE t.schedule=? LIMIT 1""", (schedule["id"],) * 3).fetchone():
+        raise tc.TimeError("Use Process payroll to finish this pay period.", 409)
     start, end = tc.period_times(p, schedule)
     if end > now:
         raise tc.TimeError("Wait until the pay period has ended before closing it.", 409)
@@ -786,7 +807,9 @@ def install(pos):
 
 
 def dispatch(pos, operation, method, data, user, token, client):
-    if (getattr(pos, "LIVE_DEMO", False) and operation == "profile"
+    if method == "POST" and operation in ("manual", "review", "employee", "remove_employee") and not user.admin:
+        raise tc.TimeError("Only an administrator can manage employees or correct time.", 403)
+    if (getattr(pos, "LIVE_DEMO", False) and operation in ("profile", "employee", "remove_employee", "reset_app_password")
             and str(data.get("worker")) in {str(uid) for uid in pos.demo.RESERVED_IDS}):
         raise tc.TimeError("The public demo login profiles are reserved.", 403)
     now = int(time())
@@ -834,10 +857,14 @@ def dispatch(pos, operation, method, data, user, token, client):
             if not user.admin:
                 raise tc.TimeError("Timeclock administration is required.", 403)
             if operation == "settings":
-                accounts = tc.rows(db, """SELECT a.id,a.name,a.username,a.active,
+                accounts = tc.rows(db, """SELECT a.id,a.name,a.username,a.active,a.company_role,
+                        EXISTS(SELECT 1 FROM staff_locations sl WHERE sl.staff_id=a.id AND grant_name='timeclock_only') AS clock_only,
+                        pw.overtime_eligible,
                         c.password_hash IS NOT NULL AS app_configured
-                        FROM staff_accounts a LEFT JOIN time_app_credentials c ON c.worker=a.id ORDER BY a.name,a.id""")
+                        FROM staff_accounts a LEFT JOIN time_app_credentials c ON c.worker=a.id
+                        LEFT JOIN payroll_workers pw ON pw.worker=a.id ORDER BY a.name,a.id""")
                 return {"staff": [{**account, "clock_locations": worker_locations(db, account["id"])} for account in accounts],
+                        "reserved": sorted(pos.demo.RESERVED_IDS) if getattr(pos, "LIVE_DEMO", False) else [],
                         "locations": tc.rows(db, "SELECT id,name,active FROM locations ORDER BY name,id"),
                         "profiles": [{key: value for key, value in profile(db, worker, now).items()
                                       if key in ("worker", "enabled", "relationship", "basis", "schedule")}
@@ -982,6 +1009,12 @@ def dispatch(pos, operation, method, data, user, token, client):
                 except tc.TimeError as exc:
                     skipped.append({"id": item.get("id"), "reason": str(exc)})
             return {"approved": approved, "skipped": skipped}
+    elif operation in ("employee", "remove_employee"):
+        if __package__:
+            from . import timeclock_employees
+        else:
+            import timeclock_employees
+        return timeclock_employees.manage(pos, user, operation, data, now)
     elif operation in ("reset_app_password", "schedule_preview", "schedule", "profile", "rate", "job", "branch", "break_policy", "period", "close", "reopen"):
         if not user.admin:
             raise tc.TimeError("Timeclock administration is required.", 403)
@@ -1048,10 +1081,10 @@ def administration(db, user, operation, data, now):
         return close_period(db, user, data, now)
     period, _ = period_for(db, data.get("id"))
     reason = tc.plain(data.get("reason"), "reopening reason", 500)
+    if db.execute("SELECT 1 FROM payroll_runs WHERE period=? AND status IN ('approved','submitted','paid','rejected','voided')",
+                  (period["id"],)).fetchone():
+        raise tc.TimeError("Use Payroll to return an approved run or record an adjustment.", 409)
     if period["closed"] is not None:
-        if db.execute("SELECT 1 FROM payroll_runs WHERE period=? AND status IN ('approved','submitted','paid','rejected','voided')",
-                      (period["id"],)).fetchone():
-            raise tc.TimeError("Use Payroll to return an approved run or record an adjustment.", 409)
         db.execute("UPDATE time_periods SET closed=NULL WHERE id=?", (period["id"],))
         tc.history(db, user.id, "pay_period_reopened", now, before=period, after=period_for(db, period["id"])[0], reason=reason)
     return {"id": period["id"]}

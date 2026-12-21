@@ -58,14 +58,28 @@ print(json.dumps({
   page.setDefaultTimeout(8000);
   const errors = [], submitted = {};
   let signedIn = false, delivered = false;
+  // Redirect targets can bypass Playwright's route handler. Serve the real
+  // redirect and destination documents on loopback, including in offline CI.
+  const server = require("node:http").createServer((req,res)=>{
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname === "/demo/start" && req.method === "POST") {
+      res.writeHead(303, {location:url.searchParams.get("role")==="clock" ? "/timeclock" : "/delivery-log"});
+      return res.end();
+    }
+    if (!Object.hasOwn(pages,url.pathname)) return res.writeHead(404).end();
+    res.writeHead(200, {"Content-Type":"text/html; charset=utf-8"});
+    res.end(pages[url.pathname]);
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  const origin = "http://127.0.0.1:"+server.address().port;
   page.on("pageerror", error => errors.push(error.message));
   await page.route("**/*", route => {
     const request = route.request();
     const url = new URL(request.url()), path = url.pathname;
-    if (pages[path]) return route.fulfill({contentType:"text/html",body:pages[path]});
+    if (url.origin !== origin) return route.abort();
+    if (pages[path] || path === "/demo/start") return route.continue();
     if (/^\/static\/[a-z0-9/-]+\.(css|js)$/.test(path)) return route.fulfill({path:"app"+path});
-    if (path === "/demo/start") return route.fulfill({status:303,headers:{
-      location:url.searchParams.get("role") === "clock" ? "/timeclock" : "/delivery-log"}});
     if (request.method() === "POST") submitted[path] = request.postDataJSON();
     if (path === "/timeclock/api/verify") return route.fulfill({json:{
       nonce:"temporary",expires_in:120,worker:"Jordan Sample",status:"off",locations:[{id:2,name:"Studio",display_zone:"America/New_York"}],
@@ -86,7 +100,7 @@ print(json.dumps({
       : route.fulfill({status:401,json:{error:"Sign in"}});
     return route.fulfill({status:404,body:""});
   });
-  await page.goto("https://demo.test/login");
+  await page.goto(origin+"/login");
   assert.equal(await page.locator(".roles button:visible").count(),4);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
   await page.getByRole("button",{name:"Open Timeclock"}).click();

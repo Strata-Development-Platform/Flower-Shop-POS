@@ -204,7 +204,7 @@ function timeEntry({card, day = "", locations = [], location, workerOptions = ""
     ${workerOptions ? `<label>Worker <select name="worker" required>${workerOptions}</select></label>` : ""}
     ${!card ? `<label>Work location <select name="location" required>${locations.length > 1 && !locations.some(row => row.id === location) ? timeOption("", "Choose location", "") : ""}${timeOptions(locations, location)}</select></label>` : ""}
     <p class="sub">Work location time · <span data-entry-zone></span></p>
-    ${card ? `<p class="sub">Recorded time · ${esc(timeLocal(card.started, zone))} to ${esc(timeLocal(card.ended, zone))}</p>` : ""}
+    ${card ? `<p class="sub"><strong>${esc(card.name || "")}</strong> · Recorded time · ${esc(timeLocal(card.started, zone))} to ${esc(timeLocal(card.ended, zone))}</p>` : ""}
     ${shiftField("Start", "started", card?.started)}
     ${shiftField("End", "ended", card?.ended)}
     <label>Job or project ${projects}</label>
@@ -463,34 +463,37 @@ function timeLive(data) {
 
 function timeManagementCards(data) {
   const print = "/api/timeclock/weekly-print?" + new URLSearchParams(timeReviewWeek(timeFilters, data.from));
-  return `<div class="bar" aria-label="Weekly timesheet navigation">
-    <button class="secondary" data-time-week="${esc(data.previous_week)}">Previous week</button>
-    <strong>${esc(data.from)} – ${esc(data.through)} · Monday–Sunday</strong>
-    <button class="secondary" data-time-week="${esc(data.next_week || '')}" ${data.next_week ? '' : 'disabled'}>Next week</button>
-    <button class="secondary" data-time-week="${esc(data.current_week)}">Current week</button>
-    <a class="btn secondary" href="${esc(print)}" target="_blank" rel="noopener">Print week</a></div>` +
-    data.weekly_grid + `<details><summary>Worked hours and break totals</summary>${data.comparison_html}</details>` +
-    `<div class="bar"><button id="time-add-entry">Add missing time</button>
-    <button id="time-approve-all" class="secondary">Approve selected</button></div>
-    <p id="time-approval-result" role="status"></p>` + timeTotals(data.cards) +
+  const unapproved = data.cards.filter(c=>!c.is_approved && c.ended && !c.locked);
+  const issues = data.cards.filter(c=>c.issues.length).length;
+  return weeklySheet(data) + `<div class="bar">
+    ${data.can_manage ? '<button class="secondary" id="time-add-entry">Add missing time</button>' : ""}
+    ${unapproved.length ? `<button type="button" class="secondary" id="time-approve-week">Approve week (${unapproved.length})</button>` : ""}
+    ${issues || data.corrections.length ? `<button data-time-section="review">Needs review · ${issues} shifts, ${data.corrections.length} requests</button>` : ""}
+    <a class="btn secondary" href="${esc(print)}" target="_blank" rel="noopener">Print week</a>
+    <span id="time-approval-result" role="status"></span></div>
+    <details class="clock-details"><summary>Shifts and approvals (${data.cards.length})</summary>
+    <div class="bar"><button id="time-approve-all" class="secondary">Approve selected</button></div>` +
     timeTable(["Select","Worker","Location","Start","End","Paid time","Status","Actions"], data.cards.map(card => [
       card.ended && !card.is_approved ? `<input type="checkbox" data-time-select="${card.id}" aria-label="Select timecard for ${esc(card.name)}">` : "",
       esc(card.name), esc(card.location_name),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),
       timeHours(card.paid),timeCardLabel(card),
-      `<button data-time-edit="${card.id}">Correct</button> <button data-time-history="${card.id}">History</button>
+      `${data.can_manage && !card.locked ? `<button data-time-edit="${card.id}">Correct</button>` : ""} <button data-time-history="${card.id}">History</button>
       ${card.ended && !card.is_approved ? `<button data-time-approve="${card.id}">Approve</button>` : ""}`
-    ]),"No timecards match these filters.");
+    ]),"No timecards match these filters.") + "</details>" +
+    `<details class="clock-details"><summary>Worked hours and breaks</summary>${data.comparison_html}${timeTotals(data.cards)}</details>`;
 }
 
 function timeReviewList(data) {
   const issues = data.cards.filter(card => card.issues.length);
   return timePanel("Timecard exceptions", timeTable(["Worker","Location","Issue","Action"],issues.map(card => [
     esc(card.name),esc(card.location_name),esc(card.issues.join(", ")),
-    `<button data-time-edit="${card.id}">Review timecard</button>`
+    (data.can_manage && !card.locked ? `<button data-time-edit="${card.id}">Review timecard</button>` : "Admin review") +
+      (card.ended && !card.is_approved && !card.locked && card.issues.includes("Long shift") ?
+        ` <button data-time-approve="${card.id}">Approve long shift</button>` : "")
   ]),"No timecard exceptions in this range.")) +
     timePanel("Correction requests", timeTable(["Worker","Location","Requested time","Reason","Action"],data.corrections.map(item => [
     esc(item.name),esc(item.location_name),esc(timeLocal(item.started,item.display_zone) + " – " + timeLocal(item.ended,item.display_zone)),
-    esc(item.reason), `<button data-time-apply="${item.id}" data-closed="${item.status === "payroll_review"}">${item.status === "payroll_review" ? "Acknowledge payroll flag" : "Apply"}</button> <button data-time-return="${item.id}">Return</button>`
+    esc(item.reason), !data.can_manage ? "Admin review" : `<button data-time-apply="${item.id}" data-closed="${item.status === "payroll_review"}">${item.status === "payroll_review" ? "Acknowledge payroll flag" : "Apply"}</button> <button data-time-return="${item.id}">Return</button>`
   ]),"No pending correction requests."));
 }
 
@@ -500,24 +503,48 @@ async function renderTimeclockDashboard() {
   const data = await timeRead(timeDashboardSection === "cards" ? "weekly" : "dashboard", timeFilters);
   if (state.tab !== "timeclock-dashboard" || revision !== timeDashboardRevision) return;
   const root = $("#view");
-  const sections = {cards:"Weekly timesheets", overview:"Who is working", review:"Needs review", periods:"Pay periods",
-    workers:"Workers", settings:"Settings"};
-  const adminOnly = ["workers", "settings"];
+  const sections = {overview:"Who is working", review:"Needs review", periods:"Pay periods", settings:"Settings"};
+  const adminOnly = ["employees","workers","settings"];
   if (!data.can_manage && adminOnly.includes(timeDashboardSection)) timeDashboardSection = "overview";
   const current = timeDashboardSection;
-  root.innerHTML = pageHeading("Timeclock Dashboard") +
-    `<nav class="bar" aria-label="Timeclock management">${Object.entries(sections).filter(([id]) => !adminOnly.includes(id) || data.can_manage)
-      .map(([id,label]) => `<button type="button" data-time-section="${id}" aria-pressed="${current === id}">${label}</button>`).join("")}</nav>
-     <p class="sub">Time zone ${esc(current === "cards" ? data.zone : data.display_zone)} · Updated <span id="time-updated">${esc(timeLocal(data.now,data.display_zone,data.locale))}</span> <button id="time-refresh" class="secondary">Refresh</button></p>` +
-    (adminOnly.includes(current) ? "" : timePanel("Filters", current === "cards" ? timeWeeklyFilters(data) : timeDashboardFilters(data))) +
-    `<div id="time-dashboard-content">${current === "overview" ? timeLive(data) : current === "review" ? timeReviewList(data)
-      : current === "cards" ? timePanel("Weekly timesheets", timeManagementCards(data)) : ""}</div>`;
+  const actions = Object.entries(sections).filter(([id]) => !adminOnly.includes(id) || data.can_manage);
+  const isWeek = current === "cards";
+  const hasFilters = timeFilters.worker || timeFilters.relationship || timeFilters.schedule ||
+    (timeFilters.location && timeFilters.location !== "all");
+  root.innerHTML = `<div class="clock-heading">${pageHeading("Timeclock")}
+    <nav class="bar" aria-label="Timeclock management">
+      ${isWeek ? "" : '<button class="secondary" data-time-section="cards">Weekly timesheet</button>'}
+      ${data.can_manage ? '<button class="secondary" data-time-section="employees">Employees</button>' : ""}
+      ${mayOpen("payroll") ? '<button id="clock-process">Process payroll</button>' : ""}
+      <details class="clock-more"><summary>More</summary><div>
+        ${actions.map(([id,label])=>`<button class="secondary" data-time-section="${id}">${label}</button>`).join("")}
+        <button class="secondary" id="time-refresh">Refresh</button></div></details>
+    </nav></div>
+    <div id="time-dashboard-content">${isWeek ? `<section class="panel clock-panel">
+      <details class="clock-filters"><summary>${hasFilters ? "Filters active" : "Filters"}</summary>
+        ${timeWeeklyFilters(data)}<button id="clock-clear" class="secondary">Clear filters</button></details>
+      ${timeManagementCards(data)}</section>` : ""}</div>`;
+  if (!adminOnly.includes(current) && !isWeek) {
+    $("#time-dashboard-content").insertAdjacentHTML("beforebegin",
+      timePanel(sections[current],timeDashboardFilters(data) + '<span id="time-updated" class="sub"></span>'));
+    $("#time-dashboard-content").innerHTML = current==="overview" ? timeLive(data) : current==="review" ? timeReviewList(data) : "";
+  }
   const refresh = () => renderTimeclockDashboard().catch(error => toast(error.message,false));
   for (const button of root.querySelectorAll("[data-time-section]")) button.onclick = () => {
     timeDashboardSection = button.dataset.timeSection;
+    if (timeDashboardSection === "cards") timeFilters = timeReviewWeek(timeFilters,timeFilters.week || data.from);
+    if (timeDashboardSection === "review" && isWeek) timeFilters = {...timeFilters,from:data.from,through:data.through};
+    if (timeDashboardSection === "periods") timeFilters = {schedule:data.schedule || ""};
     refresh();
   };
   $("#time-refresh").onclick = refresh;
+  $("#clock-clear")?.addEventListener("click",()=>{timeFilters={week:data.from};refresh();});
+  $("#clock-process")?.addEventListener("click",()=>{
+    employeeContext={worker:null};
+    payrollQuery={due:1,...(data.schedule ? {schedule:data.schedule} : {})};
+    payrollView="overview";
+    show("payroll");
+  });
   for (const button of root.querySelectorAll("[data-time-week]")) button.onclick = () => {
     timeFilters = timeReviewWeek(timeFilters, button.dataset.timeWeek);
     refresh();
@@ -557,6 +584,11 @@ async function renderTimeclockDashboard() {
     };
     timeRefresh = setTimeout(updateLive, 30000);
   }
+  if (current === "employees") {
+    const settings = await timeRead("settings");
+    if (revision !== timeDashboardRevision || !content.isConnected) return;
+    timeclockEmployees(content, settings, refresh);
+  }
   if (current === "workers") await renderTimeWorkers(content, refresh);
   if (current === "settings") await renderTimeSettings(content, refresh);
   if (current === "periods") {
@@ -566,24 +598,30 @@ async function renderTimeclockDashboard() {
   const edit = (card, worker = timeFilters.worker, day = data.today < data.through ? data.today : data.from) =>
     timeEntry({card, day, management:true, workerOptions:card ? "" : (worker ? "" : timeOption("", "Choose worker", "")) + timeOptions(data.workers,worker,"worker"),
       locations:data.locations, location:data.location, onSave:values => {
+        timeDashboardSection = "cards";
         timeFilters = timeReviewWeek({...timeFilters}, values.started_day);
         if (timeFilters.worker) timeFilters.worker = String(card?.worker ?? values.worker);
         if (timeFilters.location && timeFilters.location !== "all") timeFilters.location = String(card?.location ?? values.location);
         return renderTimeclockDashboard();
       }});
-  $("#time-add-entry")?.addEventListener("click", () => edit());
-  for (const cell of root.querySelectorAll("[data-time-cell]")) cell.onclick = event => {
-    if (event.target.closest("button,details")) return;
-    const edits = cell.querySelectorAll("[data-time-edit]");
-    if (edits.length > 1) {
-      cell.querySelectorAll("details").forEach(details => { details.open = true; });
-      edits[0].focus();
-    } else (edits[0] || cell.querySelector("[data-time-day]"))?.click();
-  };
-  for (const button of root.querySelectorAll("[data-time-day]")) button.onclick = () =>
-    edit(null, button.dataset.worker, button.dataset.timeDay);
-  for (const button of root.querySelectorAll("[data-time-edit]")) button.onclick = () =>
-    edit(data.cards.find(card => card.id === Number(button.dataset.timeEdit)));
+  if (data.can_manage) {
+    $("#time-add-entry")?.addEventListener("click", () => edit());
+    for (const button of root.querySelectorAll("[data-time-day]")) button.onclick = () =>
+      edit(null, button.dataset.worker, button.dataset.timeDay);
+    for (const button of root.querySelectorAll("[data-time-edit]")) button.onclick = () =>
+      edit(data.cards.find(card => card.id === Number(button.dataset.timeEdit)));
+    for (const button of root.querySelectorAll("[data-multiple]")) button.onclick = () => {
+      const shifts = button.dataset.multiple.split(",").map(id=>data.cards.find(c=>c.id===Number(id)));
+      const dialog = document.createElement("dialog");
+      dialog.innerHTML = `<h2>${esc(shifts[0].name)}</h2><div class="timeclock-fields">
+        ${shifts.map(c=>`<button>${esc(timeLocal(c.started,c.display_zone))} – ${esc(timeLocal(c.ended,c.display_zone))}</button>`).join("")}
+        <button class="secondary">Cancel</button></div>`;
+      document.body.append(dialog);
+      dialog.onclose=()=>dialog.remove();
+      dialog.querySelectorAll("button").forEach((b,i)=>b.onclick=()=>{dialog.close(); if (shifts[i]) edit(shifts[i]);});
+      dialog.showModal();
+    }
+  }
   bindTimeHistory(root, data.cards);
   async function approve(cards, reason = "") {
     if (!cards.length) { toast("Select one or more timecards.", false); return; }
@@ -594,6 +632,10 @@ async function renderTimeclockDashboard() {
       if (notice) notice.textContent = `${result.approved.length} approved.${result.skipped.map(item => ` Timecard ${item.id}: ${item.reason}`).join("")}`;
     } catch (error) { toast(error.message,false); }
   }
+  $("#time-approve-week")?.addEventListener("click",()=>{
+    const cards = data.cards.filter(c=>!c.is_approved && c.ended && !c.locked);
+    if (confirm("Approve "+cards.length+" completed shifts in this view? Shifts with unresolved issues will be skipped.")) approve(cards);
+  });
   $("#time-approve-all")?.addEventListener("click", () => {
     const selected = [...root.querySelectorAll("[data-time-select]:checked")].map(input => Number(input.dataset.timeSelect));
     approve(data.cards.filter(card => selected.includes(card.id)));
@@ -782,7 +824,7 @@ async function renderTimePeriods(root, data, refresh) {
   const panel = root.querySelector("section.panel");
   if (!panel) return;
   if (data.can_manage) {
-    panel.innerHTML += `<p>Set the pay frequency and first period start under Pay schedules. Assign the schedule under Workers.
+    panel.innerHTML += `<p>Set the pay frequency and first period start under Pay schedules. Assign the schedule under Employees.
       ${data.schedule ? "Use Add a pay period below to save exact dates." : "Select a pay schedule in Filters to enter period dates."}</p>
       <button class="secondary" type="button" data-schedule-setup>Set up pay schedules</button>`;
     panel.onclick = event => {
@@ -790,7 +832,7 @@ async function renderTimePeriods(root, data, refresh) {
     };
   }
   panel.innerHTML += timeTable(["Start","Through","Pay date","Status","Action"], data.periods.map(period => [
-    esc(period.start_day),esc(period.end_day),esc(period.pay_day || "—"),period.closed ? "Closed · Export available" : "Open",
+    esc(period.start_day),esc(period.end_day),esc(period.pay_day || "—"),period.closed ? (period.has_payroll ? "Closed" : "Legacy export") : period.locked ? "Payroll locked" : "Open",
     `<button data-time-period="${period.id}">View period</button>`
   ]),"No published pay periods for this schedule.");
   const period = data.period;
@@ -804,13 +846,11 @@ async function renderTimePeriods(root, data, refresh) {
       Pending corrections ${summary.pending_corrections}<br>Missing rates ${esc(summary.missing_rates.join(", ") || "—")}</p>
       ${summary.workweek_crosses_period ? '<p class="sub">This pay period ends during a workweek. Review both parts of the week during payroll processing.</p>' : ""}`;
     if (data.can_manage) panel.innerHTML += `
-      ${!period.closed ? timeForm("period",`<input type="hidden" name="id" value="${period.id}"><input type="hidden" name="schedule" value="${period.schedule}">
+      ${!period.locked ? timeForm("period",`<input type="hidden" name="id" value="${period.id}"><input type="hidden" name="schedule" value="${period.schedule}">
          <input type="hidden" name="start_day" value="${esc(period.start_day)}"><input type="hidden" name="end_day" value="${esc(period.end_day)}">
          <label>Pay date <input type="date" name="pay_day" value="${esc(period.pay_day || "")}"></label>`,"Update pay date") : ""}
-      ${period.closed ? timeForm("reopen",`<input type="hidden" name="id" value="${period.id}">
-        <label>Reason for reopening <input name="reason" maxlength="500" required></label>`,"Reopen period") :
-        timeForm("close",`<input type="hidden" name="id" value="${period.id}">
-        <label><span>Allow hours-only rows when a rate is missing</span><input type="checkbox" name="confirm_missing_rates"></label>`,"Close period and prepare exports")}
+      ${period.closed && !period.has_payroll ? timeForm("reopen",`<input type="hidden" name="id" value="${period.id}">
+        <label>Reason for reopening <input name="reason" maxlength="500" required></label>`,"Reopen legacy export") : ""}
       <div data-time-exports></div>`;
   }
   if (data.can_manage && data.schedule) {

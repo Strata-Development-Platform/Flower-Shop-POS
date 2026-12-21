@@ -80,6 +80,13 @@ def seed_roles(db):
     db.execute("INSERT INTO time_jobs(worker,name,active) VALUES (101,'Shop management',1)")
     db.execute("""INSERT INTO time_rates(worker,job,unit,amount,currency,starts)
                   SELECT 101,'Shop management',unit,'26.00',currency,starts FROM time_rates WHERE worker=102""")
+    # The sample schedule starts today. Give the preceding week a complete
+    # payable example without involving a processor or changing regular shops.
+    db.execute("""INSERT INTO time_cards(worker,location,schedule,relationship,basis,zone,
+        jurisdiction,job,started,ended) SELECT 101,location,schedule,relationship,basis,zone,
+        jurisdiction,'Shop management',started,ended FROM time_cards WHERE worker=102""")
+    db.execute("INSERT INTO payroll_settings VALUES (1,'sample','provider',0)")
+    db.executemany("INSERT INTO payroll_workers VALUES (?,?,0)", [(101, "SAMPLE-101"), (102, "SAMPLE-102")])
 
 
 def pos_id(db, role):
@@ -134,7 +141,7 @@ LIVE_WRITES = re.compile(
     r"(?:quick-ticket|register)/(?:quote|checkout)|customer/\d+/(?:profile|link-profile)|"
     r"fulfillment/\d+(?:/quote|/transfer)?|collections/accounts/\d+(?:/quote)?|"
     r"timeclock/(?:verify|punch|cancel|transfer|manual|request|review|approve|schedule_preview|schedule|"
-    r"profile|rate|job|branch|break_policy|period|close|reopen)|payroll|location/settings|"
+    r"employee|remove_employee|profile|rate|job|branch|break_policy|period|close|reopen)|payroll|location/settings|"
     r"settings(?:/(?:payment-types|order-designers|address-shortcuts|terminal-printers)(?:/[\w-]+)?)?|"
     r"admin/(?:staff|locations|registers|storefront|delivery-log/codes/\d+|delivery-history/(?:order|paper)/\d+)|"
     r"catalog(?:/delete|/status|/products/\d+)?|dispatch/(?:routes|\d+/(?:driver|instructions))|"

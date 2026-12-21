@@ -266,8 +266,15 @@ def period_times(period, schedule):
     return midnight(day(period["start_day"]), schedule["zone"]), midnight(day(period["end_day"]) + timedelta(days=1), schedule["zone"])
 
 
+# An approved payroll snapshot must stay stable even while payments are pending.
+# Existing closed periods (including legacy hours exports) stay locked.
+PERIOD_LOCKED = """(p.closed IS NOT NULL OR EXISTS (
+    SELECT 1 FROM payroll_runs r WHERE r.period=p.id AND r.adjustment_of IS NULL
+    AND r.status IN ('approved','submitted','paid','rejected','voided')))"""
+
+
 def closed_overlap(db, schedule, start, end):
-    for period in rows(db, "SELECT * FROM time_periods WHERE schedule=? AND closed IS NOT NULL", (schedule["id"],)):
+    for period in rows(db, f"SELECT p.* FROM time_periods p WHERE p.schedule=? AND {PERIOD_LOCKED}", (schedule["id"],)):
         a, b = period_times(period, schedule)
         if start < b and end > a:
             return True
@@ -276,7 +283,7 @@ def closed_overlap(db, schedule, start, end):
 
 def require_open(db, schedule, start, end):
     if closed_overlap(db, schedule, start, end):
-        raise TimeError("This time overlaps a closed pay period. Reopen the period to make a correction.", 409)
+        raise TimeError("These hours are locked. Return unsubmitted payroll for correction or record an adjustment.", 409)
 
 
 def overlaps(db, worker, start, end, except_card=None):

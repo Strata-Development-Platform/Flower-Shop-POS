@@ -71,7 +71,7 @@ def summaries(db, workers, first, last, zone, now, *, locations=None, schedule=N
             local_last = tc.local_time(end - 1, sched['zone']).date()
             # Saved dates take precedence over generated dates. Generating a preview
             # never creates or changes a payroll period.
-            saved = tc.rows(db, '''SELECT id,start_day,end_day,pay_day FROM time_periods
+            saved = tc.rows(db, f'''SELECT id,start_day,end_day,pay_day,{tc.PERIOD_LOCKED} AS locked FROM time_periods p
                 WHERE schedule=? AND start_day<=? AND end_day>=? ORDER BY start_day''',
                 (sid, local_last.isoformat(), local_first.isoformat()))
             selected = {(p['start_day'], p['end_day']): p for p in saved}

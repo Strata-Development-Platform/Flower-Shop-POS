@@ -1,29 +1,39 @@
 # Run payroll and review timecards
 
-## Set up access
+## Set up employees
 
-Open **Staff & locations → Payroll access** under a worker's location. The owner can assign viewing payroll and wages, preparing, approving, exporting, and recording provider results separately. Approving or exporting a schedule requires access to all contributing locations. Reviewers use the existing Timeclock Dashboard for punch corrections and timecard approvals.
+Open **Timeclock Dashboard → Employees** as an owner or administrator. Create a schedule under **More → Settings** if needed. Use **Add employee** for a timeclock-only login or **Link staff** for someone who already uses the POS. Choose clock locations, a schedule, hourly rate, effective date and overtime eligibility. Use **Edit** for changes and **Details** for salary, job fees and location-specific rates.
 
-In **Payroll → Review & process → Payroll settings**, set the schedule's employer ID and overtime policy. Schedules with the same employer ID share workweek calculations. Verify a worker's overtime eligibility and provider employee ID here. The existing Timeclock Dashboard controls schedules, worker profiles, and pay rates. Leave the overtime policy on **Calculated by provider** unless the shop has verified that the single-rate rule fits its workweek. Use the independent approver option when two people handle payroll.
+**Delete** removes timeclock access. Finish any open shift first. An unused, standalone clock login can be deleted. People with records are kept under **Inactive employees** so their time and pay history stays available. Removing a linked employee leaves their other POS access intact.
 
-## Process a period
+## Review the week
 
-1. In **Time & Payroll → Payroll**, choose the schedule and period. Compare staff hours worked, paid hours, estimated gross employee wages, and contractor fees. The location filter is a reporting view.
-2. Open **Review & process** to resolve the timecard requests and missing inputs listed in Overview. Add documented payroll items such as PTO, bonus, confirmed zero hours, or completed contractor job fees. For each fee, use a unique job reference in the reason.
-3. Prepare the period and approve the reviewed revision. Use **Hours-only handoff** with a reason when your payroll provider must calculate an unresolved amount. Prepare the latest revision again if inputs change after review.
-4. Download the employee CSV and the separate contractor export. **Base** rows give the main period totals, **Breakdown** rows explain regular or overtime hours or give dated attendance detail, and **Earnings** rows carry additional amounts. Send the appropriate file to your provider and record its submission reference.
-5. Confirm payment with the provider, then record the pay date and any reconciled gross amount. **History** shows the approved revision, downloads, provider outcome, and prior revisions. Return an unsubmitted run for correction, or open a linked adjustment following a paid, rejected, or voided submission.
+The dashboard opens on **Weekly timesheet**. Use the arrows, **This week** or **Filters** to select a week. Each employee has a row with daily paid time, a weekly total and full pay-period totals. A week crossing two pay periods shows both date ranges. The totals include unapproved time and reflect the selected locations and schedule.
 
-The provider makes final payroll calculations, issues payments and pay statements, and handles tax filings. Closed timecards stay locked. Payroll records and frozen CSVs are included when business records are backed up. Assign payroll access explicitly after restoring to another installation. Older closed timeclock exports are available under **History → Legacy hours exports**.
+Select a day to add missing time or correct a shift and breaks. Enter the reason, save and check the corrected hours marked in red with an asterisk. Only owners and administrators can change time or apply correction requests. Use **More → Needs review** to resolve exceptions and requests. Authorized reviewers can approve timecards in their assigned locations. Use **Print week** for a detailed copy.
+
+## Process payroll
+
+1. Choose **Process payroll**. The suggested period is a completed open period when available. Choose another schedule or period, or use **Find dates**. A single-location filter is for reporting. Select all assigned locations to process the schedule.
+2. Review regular, overtime and total paid hours, hourly rates and gross pay. Expand a name to see the shifts. Contractors are listed separately. Resolve issues, confirm zero hours and approve completed shifts. Partial amounts require review before manual payment.
+3. Use **Prepare payroll**, check the totals and choose **Approve payroll**. If the inputs changed, refresh the review first. Approval locks the hours. An unsubmitted run can be returned for correction before payment begins.
+4. After paying employees outside the POS, select an individual or **Everyone remaining**, enter the actual pay date, confirm and choose **Record payment**. Only administrators can record these manual payments. The POS records gross amounts before deductions. It does not send money, withhold taxes or file payroll returns.
+5. After all payments are confirmed, an administrator can select **Close pay period**. Closed hours stay locked. Review the frozen records in **History** and use a linked adjustment for later changes.
+
+In the public demo, use **Record sample payment** to simulate payments. The hourly reset replaces the sample records. Provider submission is disabled there.
+
+## Advanced options and provider payroll
+
+The owner can assign payroll viewing, preparation, approval, export and provider reconciliation separately under **Staff & locations → Payroll access**. Approval and export require access to all contributing locations. In **Advanced → Payroll settings**, verify employer ID, overtime policy, employee IDs and eligibility. Schedules with the same employer ID share workweek calculations. Keep provider calculation selected unless the shop has verified the single-rate policy. Enable a separate approver if required.
+
+Use **Advanced** to enter PTO, bonuses or contractor fees with a reason. Include a unique job reference for each fee. When the provider must calculate unresolved pay, select the hours-only handoff and supply a reason during approval.
+
+For provider payroll, download the approved employee and contractor CSVs as applicable. Base rows show period totals, Breakdown rows give hours or dated attendance and Earnings rows carry extra amounts. Send the files to the provider, record the submission reference, then record confirmed payment and any reconciled gross amount before closing. Once manual payments begin the run cannot switch to provider submission.
+
+**History** includes revisions, downloads, payment records and provider outcomes. **Legacy hours exports** retains older timeclock exports. Payroll records and frozen CSVs are included in business backups. Assign payroll access explicitly after restoring to another installation.
 
 ## Browse your own timecards
 
 Sign in and open **My Timeclock**. Use **Week** or **Pay period**, then **Previous**, **Next**, **Current**, or **Jump to date**. The selected range controls your cards, totals, correction requests, and printout. Use **History** on a card for the recorded changes. Use **Flag for payroll review** when a closed card needs attention.
 
 The weekly grid always runs **Monday through Sunday**, independent of the payroll schedule's workweek boundary. It shows clock-in/out times, paid and unpaid break intervals, continued overnight shifts and open punches. **Week and pay-period totals** shows paid time, time worked, and both break totals in hours/minutes (including seconds when present) and decimal hours. No punch rounding is added. Each pay-period date range shows the worker's full recorded paid time for that period through the last refresh, including time outside the displayed week. A week spanning two periods lists both separately. The selected pay-period estimate below is identified by its dates.
-
-## Compare weekly timecards as a reviewer
-
-**Timeclock Dashboard** opens on **Weekly timesheets**. Use **Previous week**, **Next week**, **Current week**, or **Week containing** to review any historical Monday–Sunday week. Choose a worker, authorized location, worker type or pay schedule, then **Review week**. Worker type selects profiles as of the selected week; the selected worker's punches are retained across any midweek profile change. The comparison includes all punches, regardless of approval status. Corrections, approvals and history remain below the grid; **Needs review** retains its separate filters.
-
-Reviewers' weekly and full-period totals include only the selected authorized locations and schedule. Employees see only their own records. Use **Print week** to print or save the same comparison and grid as a PDF. Reviewing history or generating a pay-period preview does not create periods, change punches, or change the configured payroll workday, workweek and overtime rules.

@@ -1,6 +1,6 @@
 "use strict";
 
-let payrollQuery = {};
+let payrollQuery = {due:1};
 let payrollView = "overview";
 let payrollLoad = 0;
 const payrollStates = {open:"Open",ready:"Ready for approval",approved:"Approved",submitted:"Submitted",paid:"Paid",
@@ -18,13 +18,72 @@ const payrollDetails = (worker, currency) => `
   ${worker.lines.map(line => `<p>${esc(line.code)} · ${esc(timeHours(line.seconds))} ·
     ${esc(payrollAmount(line.cents,currency))} · ${esc(line.reason)}</p>`).join("")}`;
 
-function payrollTable(workers, schedule) {
-  return timeTable(["Staff","Worked hours","Paid hours","Regular","Overtime","Gross","Needs review"], workers.map(worker => [
-    `<details><summary>${esc(worker.name)}</summary>${payrollDetails(worker,schedule.currency)}</details>`,
-    timeHours(worker.worked),timeHours(worker.paid),worker.regular == null ? "—" : timeHours(worker.regular),
-    worker.overtime == null ? "—" : timeHours(worker.overtime),
-    esc(payrollAmount(worker.gross,schedule.currency)),esc([...new Set(payrollStatus(worker))].join(" · ") || "—"),
-  ]),"No staff or timecards in this period.");
+function payrollOverview(data) {
+  const {captured,run,admin,can,period,schedule,payments,demo} = data;
+  const {workers,totals} = captured;
+  const status = run?.status || (period.closed ? "legacy" : "open");
+  const editable = ["open","ready","returned"].includes(status);
+  const ended = period.end_day < data.today;
+  const manual = status === "approved" && admin && !run.hours_only && !run.adjustment_of;
+  const due = workers.filter(w=>w.gross > 0 && !payments[w.worker]);
+  const flags = workers.some(w=>w.flags.length || w.cards.some(c=>c.flags.length)) || captured.pending_corrections;
+  const warnings = workers.some(w=>w.warnings.length);
+  const money = cents => esc(payrollAmount(cents,schedule.currency));
+  const table = (group,title,total) => {
+    const entries = workers.filter(w=>w.relationship===group);
+    if (!entries.length) return "";
+    const sum = key => entries.some(w=>w[key]==null) ? "—" : clockDuration(entries.reduce((n,w)=>n+w[key],0));
+    const rows = entries.map(w=>{
+      const rates = [...new Set(w.cards.flatMap(card=>card.segments.filter(s=>s.unit==="hour").map(s=>Number(s.rate))))];
+      if (!rates.length && w.hourly_rate != null) rates.push(Number(w.hourly_rate));
+      const rate = rates.length ? rates.map(v=>esc(financeMoney(v,schedule.currency))).join(" / ") : "—";
+      const date = payments[w.worker] || (status==="paid" ? run.paid_on : null);
+      const statusText = date ? (w.gross===0 ? "No pay due" : "Paid · "+esc(dateLabel(date,"short"))) :
+        status==="approved" && w.gross!==0 ? "Awaiting payment" : esc([...new Set(payrollStatus(w))].join(" · ") || payrollStates[status]);
+      const gross = w.gross==null && w.known_cents ? money(w.known_cents)+" (partial)" : money(w.gross);
+      return [`<details><summary>${esc(w.name)}</summary>${payrollDetails(w,schedule.currency)}</details>`,
+        clockDuration(w.regular),clockDuration(w.overtime),`<strong>${clockDuration(w.paid)}</strong>`,rate,
+        `<strong>${gross}</strong>`,`${statusText}
+          ${editable && w.flags.includes("Confirm zero hours") && can.payroll_prepare ?
+            `<button class="secondary" data-payroll-zero="${w.worker}">Confirm zero hours</button>` : ""}
+          ${editable && w.warnings.length && admin ? `<button class="secondary" data-fix-pay="${w.worker}">Pay settings</button>` : ""}`];
+    });
+    rows.push(["Total",sum("regular"),sum("overtime"),sum("paid"),"",money(total),""]);
+    return timePanel(title,timeTable([group==="employee" ? "Employee" : "Contractor","Regular","Overtime","Total hours","Rate / hr","Gross pay","Status"],rows,""));
+  };
+  const controls = [];
+  if (!data.location && editable && !run?.adjustment_of) {
+    if (!ended) controls.push("This period is still in progress. Review hours now and process payroll after it ends.");
+    if (captured.pending_corrections) controls.push(`${captured.pending_corrections} pending corrections`);
+    if (admin && workers.some(w=>w.cards.some(c=>c.flags.length===1 && c.flags[0]==="Timecard needs approval")))
+      controls.push('<button id="approve-period-hours">Approve completed shifts</button>');
+    if (warnings) controls.push("Review rates and overtime in pay settings. Partial amounts exclude unresolved items.");
+    if (!flags && !warnings && ended && workers.length) {
+      if (status==="ready" && !data.changed && can.payroll_approve) controls.push(payrollForm("approve","Approve payroll"));
+      if (can.payroll_prepare && (status!=="ready" || data.changed))
+        controls.push(payrollForm("prepare",status==="ready" ? "Refresh review" : "Prepare payroll"));
+    }
+  }
+  if (mayOpen("timeclock-dashboard") && editable)
+    controls.push('<button class="secondary" data-payroll-time>Review shifts</button>');
+  if (manual) controls.push(payrollForm("mark_paid",demo ? "Record sample payment" : "Record payment",`
+    <label>Paid to<select name="worker">${timeOption("",due.length ? "Everyone remaining" : "No pay due")}
+       ${timeOptions(due,null,"worker")}</select></label>
+    <label>Pay date<input type="date" name="paid_on" min="${period.end_day}" max="${data.today}" value="${data.today}" required></label>
+    <label><span><input type="checkbox" name="confirmed" required> ${demo ? "Simulate payment" : due.length ? "I confirm payment was made" : "I confirm no payment is due"}</span></label>`));
+  if (admin && !period.closed && status==="paid" && !run.adjustment_of)
+    controls.push(payrollForm("close","Close pay period"));
+  if (data.location) controls.push("Select all assigned locations to process payroll.");
+  if (status==="legacy") controls.push("Historical time export. Payment was not recorded in Payroll.");
+  if (run && can.payroll_export && ["approved","submitted","paid"].includes(status))
+    controls.push(`<a class="btn secondary" href="/api/payroll?download=${run.id}&amp;kind=employees">Employee CSV</a>`);
+  controls.push('<button class="secondary" id="print-payroll">Print summary</button>');
+  return `<div class="payroll-summary">
+    ${table("employee","Employees",totals.gross)}
+    ${table("contractor","Contractors",totals.contractor)}
+    ${!workers.length ? "<p>No employees in this period.</p>" : ""}
+    <p class="sub">Hours and minutes · Gross amounts before deductions. Recording a payment does not transfer money.</p>
+    <div class="bar payroll-actions">${controls.join("")}</div></div>`;
 }
 
 function payrollForm(action, label, fields = "") {
@@ -76,21 +135,21 @@ function payrollProcess(data) {
         `<p>${esc(w.name)} · ${esc(line.code)} · ${esc(payrollAmount(line.cents,schedule.currency))}
         <button type="button" class="secondary" data-payroll-remove="${line.id}">Remove</button></p>`)).join("")}</details>
       ${payrollForm("prepare", status === "ready" ? "Refresh review" : "Prepare for approval")}` : ""}
-    ${status === "ready" && can.payroll_approve ? payrollForm("approve","Approve payroll",`
-        <label><input type="checkbox" name="hours_only"> Approve an hours-only handoff</label>
+    ${status === "ready" && !data.changed && can.payroll_approve ? payrollForm("approve","Approve payroll",`
+        ${data.demo ? "" : '<label><input type="checkbox" name="hours_only"> Approve an hours-only handoff</label>'}
         <label>Handoff reason <textarea name="reason" maxlength="500"></textarea></label>`) : ""}
-    ${["ready","approved"].includes(status) && can.payroll_approve ? `<details><summary>Return for correction</summary>
+    ${["ready","approved"].includes(status) && can.payroll_approve && !Object.keys(data.payments).length ? `<details><summary>Return for correction</summary>
       ${payrollForm("return","Return for correction",note("Reason"))}</details>` : ""}
     ${downloads}
-    ${status === "approved" && can.payroll_reconcile ? payrollForm("submit","Record submission",ref) : ""}
-    ${status === "submitted" && can.payroll_reconcile ? `${payrollForm("paid","Record confirmed payment",`
+    ${status === "approved" && can.payroll_reconcile && !data.demo && !Object.keys(data.payments).length ? payrollForm("submit","Record submission",ref) : ""}
+    ${status === "submitted" && can.payroll_reconcile && !data.demo ? `${payrollForm("paid","Record confirmed payment",`
       <label>Actual payday <input type="date" name="paid_on" required></label>
       <label>Provider gross <input type="number" name="actual" step="0.01"></label>
       <label>Reconciliation note <textarea name="reason" maxlength="500"></textarea></label>
       <label><input type="checkbox" name="confirmed" required> Payment confirmed by provider</label>`)}
       <details><summary>Record provider rejection or void</summary>${payrollForm("reject","Record rejection",note("Provider note"))}
       ${payrollForm("void","Record void",note("Provider note"))}</details>` : ""}
-    ${["paid","rejected","voided"].includes(status) && can.payroll_prepare ? payrollForm("adjustment","Open linked adjustment") : ""}`)}
+    ${["paid","rejected","voided"].includes(status) && can.payroll_prepare && !data.demo && (period.closed || status!=="paid" || run?.adjustment_of) ? payrollForm("adjustment","Open linked adjustment") : ""}`)}
     ${payrollSettings(data)}`;
 }
 
@@ -99,7 +158,7 @@ function payrollHistory(data) {
   const events = data.events.map(e => {
     const detail = JSON.parse(e.details);
     return [esc(timeLocal(e.happened,data.display_zone)),esc(e.name),esc(e.action.replaceAll("_"," ")),
-      esc([detail.reason,detail.kind,detail.hours_only ? "Hours-only handoff" : ""].filter(Boolean).join(" · "))];
+      esc([detail.reason,detail.kind,detail.paid_on,detail.workers?.map(id=>data.captured.workers.find(w=>w.worker===id)?.name).join(", "),detail.hours_only ? "Hours-only handoff" : ""].filter(Boolean).join(" · "))];
   });
   return timePanel("Payroll history", `<div class="bar"><label>Revision <select id="payroll-run">
     ${timeOption("", "Latest", run?.id ? "" : null)}
@@ -127,44 +186,34 @@ async function renderPayroll() {
     return;
   }
   const {schedule,period,captured,run} = data;
-  const titles = {overview:"Overview",process:"Review & process",history:"History"};
-  const counts = captured?.workers.filter(row => payrollStatus(row).length).length ?? 0;
+  const titles = {overview:"Summary",process:"Advanced",history:"History"};
   const status = run?.status || (period?.closed ? "legacy" : "open");
-  root.innerHTML = pageHeading("Payroll") + timePanel("Pay period", `
-    <div class="bar"><label>Pay schedule <select id="payroll-schedule">
-      ${data.schedules.map(row => timeOption(row.id,`${row.employer} · ${row.name}`,schedule.id)).join("")}</select></label>
-    <label>Location <select id="payroll-location">
-      ${data.full ? timeOption("", "All assigned locations", data.location || "") : ""}
-      ${data.locations.map(row => timeOption(row.id,row.name,data.location)).join("")}</select></label>
-    <button class="secondary" data-payroll-date="${data.previous || ""}" ${data.previous ? "" : "disabled"}>Previous</button>
-    <strong>${esc(payrollDate(period))}</strong>
-    <button class="secondary" data-payroll-date="${data.next || ""}" ${data.next ? "" : "disabled"}>Next</button>
-    <button class="secondary" data-payroll-date="">Current</button>
-    <form class="bar" id="payroll-jump"><label>Jump to date <input type="date" name="date" value="${esc(payrollQuery.date || period?.start_day || "")}" required></label>
-      <button class="secondary">Go</button></form>
-    ${data.dates?.length ? `<label>Saved periods <select id="payroll-dates">${timeOption("", "Choose period")}${
-      data.dates.map(row => timeOption(row.start_day,payrollDate(row),period?.start_day)).join("")}</select></label>` : ""}</div>
-    ${period ? `<p>${esc(payrollStates[status])} · Payday ${esc(period.pay_day || "not set")} · As of ${esc(timeLocal(data.now,data.display_zone))}</p>` :
-      "<p>No pay period covers the selected date.</p>"}`) + (period ? `
-    <div class="bar">${Object.entries(titles).map(([key,label]) =>
-      `<button class="secondary" type="button" data-payroll-view="${key}" aria-pressed="${payrollView === key}">${esc(label)}</button>`).join("")}</div>
-    ${payrollView === "process" ? payrollProcess(data) : payrollView === "history" ? payrollHistory(data) :
-      `${timePanel("Period totals",`<div class="metric-grid">
-        ${metric("Staff hours worked",timeHours(captured.totals.worked))}
-        ${metric("Paid hours",timeHours(captured.totals.paid))}
-        ${metric("Approved paid hours",timeHours(captured.totals.approved))}
-        ${metric(run && !["open","ready","returned"].includes(status) && !run.hours_only ? "Approved gross" : "Estimated employee labor cost",
-          esc(payrollAmount(captured.totals.gross,schedule.currency)))}
-        ${metric("Contractor fees",esc(payrollAmount(captured.totals.contractor,schedule.currency)))}
-        ${metric("Staff who need review",counts)}</div>
-        ${captured.totals.gross == null ? `<p class="sub">Known employee subtotal ${esc(payrollAmount(captured.totals.known_cents,schedule.currency))}</p>` : ""}
-        ${data.location ? "<p class=\"sub\">Location view. Process payroll using the full schedule.</p>" : ""}`)}
-       ${timePanel("Employees",`<div class="bar"><label>Staff <select id="payroll-worker-filter">
-         ${timeOption("","Everyone")}${captured.workers.filter(w => w.relationship === "employee").map(w=>timeOption(w.worker,w.name)).join("")}</select></label>
-         <label>Sort by <select id="payroll-sort">${timeMapOptions({name:"Name",issues:"Needs review",hours:"Paid hours",gross:"Estimated wages"},"name")}</select></label></div>
-         <div id="payroll-employee-table"></div>`)}
-       ${timePanel("Contractors",payrollTable(captured.workers.filter(w => w.relationship === "contractor"),schedule))}`}`
-      : payrollSettings(data));
+  const selected = period?.start_day;
+  const dates = data.dates || [];
+  if (period && !dates.some(d=>d.start_day===selected)) dates.unshift(period);
+  if (period) payrollQuery = {schedule:schedule.id,date:selected,...(run && payrollQuery.run ? {run:run.id} : {}),
+    ...(data.location ? {location:data.location} : {})};
+  root.innerHTML = pageHeading("Process payroll", data.demo ? "Demo only · Fictional pay and simulated payments" : "",
+    mayOpen("timeclock-dashboard") ? '<button class="secondary" id="payroll-week">Weekly timesheet</button>' : "") +
+    `<section class="panel payroll-period">
+    <div class="bar">
+      <label ${data.schedules.length===1?"hidden":""}>Schedule<select id="payroll-schedule">
+        ${data.schedules.map(row=>timeOption(row.id,row.name,schedule.id)).join("")}</select></label>
+      <label>Pay period<select id="payroll-dates">${!period?timeOption("","Select period"):""}
+        ${dates.map(row=>timeOption(row.start_day,payrollDate(row)+(row.closed?" · Locked":""),selected)).join("")}</select></label>
+      <label ${data.locations.length<=1 && !data.location?"hidden":""}>Location<select id="payroll-location">
+        ${data.full ? timeOption("","All assigned locations",data.location || "") : ""}
+        ${timeOptions(data.locations,data.location)}</select></label>
+      <strong>${period?.closed && status==="paid" ? "Closed" : esc(payrollStates[status])}
+        ${run?.paid_on ? " · Paid "+esc(dateLabel(run.paid_on,"short")) : ""}</strong>
+      <details><summary>Find dates</summary><form class="bar" id="payroll-jump">
+        <input aria-label="Date in pay period" type="date" name="date" max="${data.today}" value="${esc(selected || "")}" required>
+        <button>Go</button></form></details>
+    </div>
+    ${period ? `<div class="bar payroll-tabs">${Object.entries(titles).map(([key,label])=>
+       `<button class="secondary" type="button" data-payroll-view="${key}" aria-pressed="${payrollView===key}">${label}</button>`).join("")}</div>` : "<p>Choose or set up a pay period.</p>"}
+    </section>` + (period ? (payrollView==="process" ? payrollProcess(data) :
+      payrollView==="history" ? payrollHistory(data) : payrollOverview(data)) : payrollSettings(data));
 
   bindEmployeeProfileTabs(root);
   const workerForm=root.querySelector('[data-payroll-action="worker"]');
@@ -174,11 +223,11 @@ async function renderPayroll() {
   }
   const reload = () => renderPayroll().catch(error => toast(error.message,false));
   const jump = date => {
-    const {run:_,date:ignored,...rest} = payrollQuery;
+    const {run:_,date:ignored,due:ignoredDue,...rest} = payrollQuery;
     payrollQuery = date ? {...rest,date} : rest;
     reload();
   };
-  $("#payroll-schedule").onchange = event => { payrollQuery = {schedule:event.target.value}; reload(); };
+  $("#payroll-schedule").onchange = event => { payrollQuery = {schedule:event.target.value,due:1}; reload(); };
   $("#payroll-location").onchange = event => {
     payrollQuery = {schedule:schedule.id, ...(payrollQuery.date ? {date:payrollQuery.date} : {}),
       ...(event.target.value ? {location:event.target.value} : {})};
@@ -201,24 +250,38 @@ async function renderPayroll() {
     timeDashboardSection="review";
     show("timeclock-dashboard");
   });
-  const employeeTable = $("#payroll-employee-table");
-  if (employeeTable) {
-    const list = () => {
-      const worker = Number($("#payroll-worker-filter").value);
-      const order = $("#payroll-sort").value;
-      const rows = captured.workers.filter(row => row.relationship === "employee" && (!worker || row.worker === worker));
-      if (order !== "name") rows.sort((a,b) => order === "issues" ? payrollStatus(b).length - payrollStatus(a).length :
-        order === "hours" ? b.paid - a.paid : (b.gross ?? -1) - (a.gross ?? -1));
-      employeeTable.innerHTML = payrollTable(rows,schedule);
-    };
-    $("#payroll-worker-filter").onchange = $("#payroll-sort").onchange = list;
-    list();
-  }
+  $("#payroll-week")?.addEventListener("click",()=>{
+    timeFilters = {schedule:schedule.id,location:data.location || "all",week:period?.end_day < data.today ? period.end_day : data.today};
+    timeDashboardSection="cards";
+    show("timeclock-dashboard");
+  });
+  $("#print-payroll")?.addEventListener("click",()=>window.print());
+  $("#approve-period-hours")?.addEventListener("click",async event=>{
+    const cards = captured.workers.flatMap(w=>w.cards).filter(c=>c.flags.length===1 && c.flags[0]==="Timecard needs approval")
+      .map(c=>({id:c.id,revision:c.revision}));
+    if (!confirm("Approve "+cards.length+" complete shifts for "+payrollDate(period)+"? Review any exceptions separately.")) return;
+    event.currentTarget.disabled=true;
+    try {
+      for (let i=0;i<cards.length;i+=200) {
+        const result=await timeApi("approve",{cards:cards.slice(i,i+200)});
+        if (result.skipped.length) {toast(result.skipped[0].reason,false); break;}
+      }
+    } catch(error) {toast(error.message,false);}
+    finally {reload();}
+  });
+  for (const button of root.querySelectorAll("[data-fix-pay]")) button.onclick=()=>{
+    selectedTimeWorker=Number(button.dataset.fixPay);
+    timeDashboardSection="workers";
+    show("timeclock-dashboard");
+  };
+  for (const button of root.querySelectorAll("[data-payroll-zero]")) button.onclick=()=>
+    submit("line",{worker:Number(button.dataset.payrollZero),code:"Zero hours",reason:"Confirmed zero hours in payroll review"},button);
   const submit = async (action, fields, button) => {
     button.disabled = true;
     try {
       const saved = await jpost("/api/payroll",{action,schedule:schedule.id,
         ...(period ? {date:period.start_day} : {}),run:run?.id,digest:run?.digest,...fields});
+      if (["submit","paid","approve"].includes(action)) payrollView="overview";
       if (action === "return" && !run?.adjustment_of) delete payrollQuery.run;
       else if (saved.run) payrollQuery.run = saved.run;
       await renderPayroll();
@@ -243,7 +306,15 @@ async function renderPayroll() {
       const fields = Object.fromEntries(new FormData(form));
       for (const name of ["worker","overtime_eligible"]) if (name in fields) fields[name] = Number(fields[name]);
       if (action === "configure") fields.independent = form.elements.independent.checked;
-      if (action === "approve") fields.hours_only = form.elements.hours_only.checked;
+      if (action === "approve") {
+        fields.hours_only = !!form.elements.hours_only?.checked;
+        if (!confirm("Approve payroll and lock the reviewed hours for "+payrollDate(period)+"?")) return;
+      }
+      if (action === "mark_paid") {
+        fields.confirmed = form.elements.confirmed.checked;
+        if (!fields.worker) {delete fields.worker; fields.all=true;}
+      }
+      if (action === "close" && !confirm("Close "+payrollDate(period)+"? Future changes require an adjustment.")) return;
       if (action === "line") {
         fields.seconds = Math.round(Number(fields.hours) * 3600);
         fields.cents = Math.round(Number(fields.amount) * 100);
