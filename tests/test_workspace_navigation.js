@@ -544,10 +544,11 @@ test("mileage lookup sends structured postal fields and retains the full printab
   assert.match(nodes.get("#delivery-route-output").textContent,/2.13 mi one way/);
 });
 
-test("checkout offers a blank amount for a positive balance and blocks zero for every payment type", () => {
+function takeOrderPaymentFields() {
   const {context} = loadApp();
   const nodes = new Map(Object.entries({
     "#f-fulfillment": {value: "Taken"}, "#p-method": {value: ""}, "#p-amount": {value: ""}, "#p-waive-fee": {checked:false},
+    "#p-waive-fee-field": {}, "#p-waive-fee-help": {},
     "#f-ddate": {value: "2026-11-20", validity: {valid: true}},
     "#f-suffix": {value: ""}, "#f-delivery": {value: "0"}, "#f-wireoutfee": {value: ""},
     "#f-tip": {value: ""}, "#checkout-blocker": {}, "#save-order": {}, "#save-email-receipt": {}, "#nc-name": {value: "Buyer"},
@@ -558,6 +559,67 @@ test("checkout offers a blank amount for a positive balance and blocks zero for 
   context.document.querySelector = selector => nodes.get(selector) || null;
   context.document.getElementById = id => nodes.get("#" + id) || {value: ""};
   context.deliveryApproved = () => true;
+  return {context, nodes};
+}
+
+test("Take Order shows the card fee choice before pricing and keeps it through edits", async () => {
+  const {context, nodes} = takeOrderPaymentFields();
+  const method = nodes.get("#p-method"), waiver = nodes.get("#p-waive-fee");
+  const field = nodes.get("#p-waive-fee-field"), help = nodes.get("#p-waive-fee-help");
+  for (const id of ["#counter-total-label", "#counter-total", "#counter-mobile-label", "#counter-mobile-total",
+    "#use-full-balance", "#p-amount-field", "#f-tax-exempt-id"]) nodes.set(id, {});
+  nodes.set("#tax-preview", {isConnected:true});
+  nodes.set("#counter-amounts", {replaceChildren(){}});
+  nodes.set("#item-rows", {querySelectorAll:()=>[]});
+  nodes.set("#f-tax-exempt", {dataset:{}});
+  nodes.get("#p-amount").validity = {};
+  let quote, enabled = true;
+  context.clearTimeout = () => {};
+  context.setTimeout = fn => { quote = fn; };
+  context.jpost = async () => ({subtotal:30, grand_total:32.10, before_credit_fee:32.10, can_waive_card_fee:enabled});
+  assert.match(source, /id="p-waive-fee"[^>]*> Do not charge credit card fee/);
+  context.taxPreview();
+  assert.equal(field.hidden, false);
+  assert.equal(waiver.disabled, true);
+  assert.match(help.textContent, /Select Credit/);
+  for (const choice of ["credit_card", "credit_card_offline"]) {
+    method.value = choice;
+    context.taxPreview();
+    assert.equal(field.hidden, false);
+    assert.equal(waiver.disabled, false);
+    waiver.checked = true;
+    vm.runInContext('formItems.push({name:"Flowers",price:"30"})', context);
+    context.taxPreview();
+    assert.equal(waiver.checked, true);
+    await quote();
+    assert.equal(waiver.checked, true);
+    assert.match(nodes.get("#tax-preview").textContent, /Card fee waived/);
+    vm.runInContext('formItems.length = 0', context);
+    method.value = "cash";
+    context.taxPreview();
+    assert.equal(field.hidden, true);
+    assert.equal(waiver.checked, false);
+  }
+  enabled = false;
+  method.value = "credit_card";
+  waiver.checked = true;
+  vm.runInContext('formItems.push({name:"Flowers",price:"30"})', context);
+  context.taxPreview();
+  await quote();
+  assert.equal(field.hidden, false);
+  assert.equal(waiver.disabled, true);
+  assert.equal(waiver.checked, false);
+  assert.match(help.textContent, /does not charge a credit card fee/);
+  context.taxPreview();
+  assert.equal(waiver.disabled, true);
+  enabled = true;
+  await quote();
+  assert.equal(waiver.disabled, false);
+  assert.equal(help.textContent, "");
+});
+
+test("checkout offers a blank amount for a positive balance and blocks zero for every payment type", () => {
+  const {context, nodes} = takeOrderPaymentFields();
   context.setOrderSaveDisabled(false);
   assert.equal(nodes.get("#save-order").disabled, true);
   assert.equal(nodes.get("#save-email-receipt").disabled, true);
