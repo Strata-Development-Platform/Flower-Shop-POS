@@ -102,12 +102,25 @@ class MobileClockTest(unittest.TestCase):
                 now.return_value = 1794652200 + offset
                 auth = self.post(self.phone, self.verify, self.credentials)
                 self.assertIn(action, auth["actions"])
-                self.post(self.phone, self.punch, dict(data, nonce=auth["nonce"], action=action))
+                payload = dict(data, nonce=auth["nonce"], action=action)
+                if action == "out":
+                    self.post(self.phone, self.punch, payload, 400)
+                    self.post(self.phone, self.punch, dict(payload, gps=self.gps), 400)
+                    with self.f.main.get_db() as db:
+                        self.assertIsNone(db.execute("SELECT ended FROM time_cards WHERE id=?", (first["card"],)).fetchone()[0])
+                    payload["gps"] = dict(self.gps, latitude=33.511, captured=now.return_value)
+                saved = self.post(self.phone, self.punch, payload)
+                self.assertEqual(self.post(self.phone, self.punch, payload), saved)
             auth = self.post(self.phone, self.verify, self.credentials)
             self.assertEqual(auth["status"], "off")
             self.assertEqual(auth["week"]["paid"], 3300)
             with self.f.main.get_db() as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM time_cards WHERE worker=?", (self.uid,)).fetchone()[0], 1)
+                stamps = geo.stamps(db, first["card"])
+                self.assertEqual(set(stamps), {"in", "out"})
+                self.assertEqual(stamps["in"]["latitude"], self.gps["latitude"])
+                self.assertEqual(stamps["out"]["latitude"], 33.511)
+                self.assertEqual(stamps["out"]["recorded"] - stamps["in"]["recorded"], 3600)
             now.return_value += 91
             self.post(self.phone, self.punch, dict(data, nonce=auth["nonce"]), 403)
 
@@ -131,21 +144,21 @@ class MobileClockTest(unittest.TestCase):
         self.assertEqual(result["address"], pin["address"])
         url = "/api/timeclock/history?card=" + str(result["card"])
         event = self.f.get(self.f.owner, url)[0]
-        self.assertEqual(event["checkin"]["source"], "shop")
-        self.assertEqual(event["checkin"]["accuracy"], 8.5)
+        self.assertEqual(event["stamp"]["source"], "shop")
+        self.assertEqual(event["stamp"]["accuracy"], 8.5)
         reviewer, _, _ = self.f.add_staff("reviewer", [(1,"time_approve")])
-        self.assertNotIn("checkin", self.f.get(reviewer, url)[0])
+        self.assertNotIn("stamp", self.f.get(reviewer, url)[0])
         query = "/api/timeclock/weekly?week=2026-11-09"
-        self.assertNotIn("checkin", self.f.get(reviewer, query)["cards"][0])
-        self.assertEqual(self.f.get(self.f.owner, query)["cards"][0]["checkin"], event["checkin"])
+        self.assertNotIn("punch_locations", self.f.get(reviewer, query)["cards"][0])
+        self.assertEqual(self.f.get(self.f.owner, query)["cards"][0]["punch_locations"]["in"], event["stamp"])
         with patch("app.timeclock_api.time", return_value=1794659400):
             fmt = lambda at: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
             self.post(self.f.owner, "/api/timeclock/manual", {"worker":self.uid, "card": result["card"],
                 "revision":1, "started":fmt(result["at"]+120), "ended":fmt(result["at"]+3600),
                 "reason":"Correct the original start time"})
         updated = self.f.get(self.f.owner, query)["cards"][0]
-        self.assertNotEqual(updated["started"], updated["checkin"]["recorded"])
-        self.assertEqual(updated["checkin"], event["checkin"])
+        self.assertNotEqual(updated["started"], updated["punch_locations"]["in"]["recorded"])
+        self.assertEqual(updated["punch_locations"], {"in":event["stamp"]})
 
     @patch("app.mobile_timeclock.time", return_value=1794652200)
     @patch("app.timeclock_location.HTTPSConnection")
@@ -164,13 +177,21 @@ class MobileClockTest(unittest.TestCase):
         remote.request.side_effect = None
         remote.getresponse.return_value.status = 200
         remote.getresponse.return_value.read.return_value = json.dumps({"results":[
-            {"formatted_address":"Farther", "location":{"lat":33.503, "lng":-80.865}},
+            {"formatted_address":"48 Example St", "location":{"lat":33.503, "lng":-80.865}},
             {"formatted_address":"12 Example St", "location":{"lat":33.50235, "lng":-80.86577}}]})
+        now.return_value += 30
+        second = self.post(self.phone, self.verify, self.credentials)
+        checkout = dict(data, nonce=second["nonce"], action="out",
+                        gps=dict(self.gps,latitude=33.503,longitude=-80.865,captured=now.return_value))
+        self.assertEqual(self.post(self.phone, self.punch, checkout)["address"], "48 Example St")
+        with self.f.main.get_db() as db:
+            self.assertIsNone(geo.stamps(db, result["card"])["in"]["address"])
         geo.retry_pending(self.f.main, 1794652261)
         geo.retry_pending(self.f.main, 1794653000)
-        self.assertEqual(remote.request.call_count, 2)
+        self.assertEqual(remote.request.call_count, 3)
         with self.f.main.get_db() as db:
-            stamp = geo.stamp(db, result["card"])
+            self.assertEqual(geo.stamps(db, result["card"])["out"]["address"], "48 Example St")
+            stamp = geo.stamps(db, result["card"])["in"]
             self.assertEqual(stamp["address"], "12 Example St")
             self.assertEqual(stamp["recorded"], 1794652200)
             self.assertEqual(db.execute("SELECT count(*) FROM time_cards WHERE worker=?", (self.uid,)).fetchone()[0], 1)

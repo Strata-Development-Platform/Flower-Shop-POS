@@ -72,8 +72,9 @@ with closing(main.get_rw()) as db, db:
     db.execute(backup_schema.OPTIONAL["imported_customer_ids"])
     db.execute("INSERT INTO imported_customer_ids SELECT 301, min(customer_id) FROM customers")
     db.execute("INSERT INTO pos_users(entity_id,name,timeclock_pincode) VALUES (20,'Imported worker','legacy-pin')")
-    db.execute("""INSERT INTO time_checkins(card,latitude,longitude,accuracy,captured,recorded,address,source)
-        SELECT id,33.5,-80.8,9.5,started-1,started,'12 Example St','shop' FROM time_cards WHERE id=1""")
+    db.execute("""INSERT INTO time_punch_locations(card,action,latitude,longitude,accuracy,captured,recorded,address,source)
+        SELECT id,'in',33.5,-80.8,9.5,started-1,started,'12 Example St','shop' FROM time_cards WHERE id=1
+        UNION ALL SELECT id,'out',33.6,-80.9,6.5,ended-1,ended,'48 Example St','shop' FROM time_cards WHERE id=1""")
     worker = staff.new_session(db, 102, 600)
     db.execute("UPDATE settings SET value='Backup shop' WHERE key='shop_name'")
     db.execute("""INSERT INTO gateway_payment_attempts
@@ -227,7 +228,9 @@ with closing(main.get_db()) as db:
     assert db.execute("SELECT source_id FROM imported_customer_ids").fetchone()[0] == 301
     assert db.execute("SELECT timeclock_pincode FROM pos_users WHERE entity_id=20").fetchone()[0] is None
     assert tuple(db.execute("""SELECT g.address,g.accuracy,g.captured=c.started-1,g.recorded=c.started
-        FROM time_checkins g JOIN time_cards c ON c.id=g.card WHERE g.card=1""").fetchone()) == ("12 Example St",9.5,1,1)
+        FROM time_punch_locations g JOIN time_cards c ON c.id=g.card WHERE g.card=1 AND g.action='in'""").fetchone()) == ("12 Example St",9.5,1,1)
+    assert tuple(db.execute("""SELECT g.address,g.accuracy,g.captured=c.ended-1,g.recorded=c.ended
+        FROM time_punch_locations g JOIN time_cards c ON c.id=g.card WHERE g.card=1 AND g.action='out'""").fetchone()) == ("48 Example St",6.5,1,1)
     assert db.execute("SELECT next FROM seq WHERE name='invoice_collection_id'").fetchone()[0] == 999
     assert db.execute("SELECT username FROM staff_accounts WHERE id=102").fetchone()[0] == "local-only"
     workers = db.execute("SELECT s.active, s.password_hash FROM time_profiles p JOIN staff_accounts s ON p.worker=s.id").fetchall()

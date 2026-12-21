@@ -116,9 +116,9 @@ function showShift(data) {
   for (const job of auth.jobs) el("job").add(new Option(job, job));
   el("invoice-label").hidden = !auth.actions.includes("in") || auth.relationship !== "contractor";
   const notice = el("gps-notice");
-  notice.hidden = !auth.actions.includes("in");
-  notice.textContent = auth.sample ? "Demo clock-ins use the sample shop address. Your location stays private." :
-    "Clock in requires precise location. Your phone shares one reading with the shop for your timecard. " +
+  notice.hidden = !auth.actions.some(action=>action==="in" || action==="out");
+  notice.textContent = auth.sample ? "Demo punches use the sample shop address. Your location stays private." :
+    "Clocking in and out each require a fresh location. Your phone shares one reading with the shop per punch. " +
     "If enabled, Geocodio receives coordinates for address lookup and retries. " +
     "Timeclock does not track you during the shift.";
   for (const action of auth.actions) {
@@ -179,7 +179,7 @@ function readPosition() {
       const {latitude,longitude,accuracy} = position.coords;
       resolve({latitude,longitude,accuracy,captured:Math.floor(position.timestamp/1000)});
     },error=>fail(error.code===1 ?
-      "Location permission is required. Allow precise location for this site, then try Clock in again." :
+      "Location permission is required. Allow precise location for this site, then try again." :
       "Unable to get a fresh location. Check Location Services and try again or use the shared shop timeclock."),
       {enableHighAccuracy:true,maximumAge:0,timeout:15000});
   });
@@ -197,8 +197,8 @@ el("punch").onsubmit = async event => {
       const action = event.submitter.value;
       const entry = {nonce:auth.nonce, request_key:crypto.randomUUID(), action,
         location:Number(el("location").value), job:el("job").value, invoice:el("invoice").value.trim()};
-      if (action==="in" && !auth.sample) {
-        message("Getting your clock-in location…");
+      if ((action==="in" || action==="out") && !auth.sample) {
+        message(action==="in" ? "Getting your clock-in location…" : "Getting your clock-out location…");
         entry.gps = await readPosition();
         if (current !== generation) return;
         if (Date.now() >= deadline) return expire();
@@ -211,7 +211,7 @@ el("punch").onsubmit = async event => {
     if (current !== generation) return;
     if (result.action !== pending.action || !result.at) throw new Error();
     reset();
-    const stamp = result.action==="in" ? " · " + (result.address || "GPS saved, address pending") : "";
+    const stamp = (result.action==="in" || result.action==="out") ? " · " + (result.address || "GPS saved, address pending") : "";
     const receipt = labels[result.action] + " saved · " + timestamp(result.at, loc.display_zone) + " · " + loc.name;
     message(receipt + stamp);
     if (stamp) setTimeout(()=>{

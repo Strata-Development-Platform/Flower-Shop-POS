@@ -148,8 +148,6 @@ def punch(db, worker, location, data, now, *, allow_transfer=False, host=None, m
         invoice = tc.plain(data.get("invoice", ""), "invoice reference", optional=True)
         job = allowed_job(db, p, job)
         card = create_card(db, p, location, now, None, job, invoice)
-        if mobile:
-            timeclock_location.record(db, card["id"], data.get("gps"), now, bool(host and host.get("sample")))
         tc.history(db, worker, action, now, card=card["id"], after={**card, "terminal": host})
         return {"action": action, "at": now, "card": card["id"]}
     old_schedule = tc.get_schedule(db, current["schedule"])
@@ -394,7 +392,7 @@ def dashboard(db, user, filters, now, *, weekly=False):
         card["locked"] = tc.closed_overlap(db, tc.get_schedule(db, card["schedule"]),
                                            card["started"], card["ended"] or now + 1)
         if user.admin:
-            card["checkin"] = timeclock_location.stamp(db, card["id"])
+            card["punch_locations"] = timeclock_location.stamps(db, card["id"])
     if weekly:
         related.update(item['worker'] for item in cards)
     reviews = filters.get("review")
@@ -772,7 +770,7 @@ def redeem_punch(db, auth, data, now, host, *, mobile=False):
     fields = [data.get("action"), data.get("job", ""), data.get("invoice", "")]
     if mobile:
         fields.append(location)
-        if data.get("action") == "in":
+        if data.get("action") in ("in", "out"):
             fields.append(data.get("gps"))
     fingerprint = staff.digest(json.dumps(fields, sort_keys=True))
     if (auth["result"] and auth["expires"] + 300 > now and auth["request_key"] == request_key
@@ -786,6 +784,9 @@ def redeem_punch(db, auth, data, now, host, *, mobile=False):
     if not account or not account["password_hash"] or staff.digest(account["password_hash"]) != auth["credential"]:
         raise tc.TimeError("Worker credentials changed. Verify again.", 403)
     result = punch(db, auth["worker"], location, data, now, host=host, mobile=mobile)
+    # The shift, location and replay receipt commit or roll back together.
+    if mobile and result["action"] in ("in", "out"):
+        timeclock_location.record(db, result["card"], result["action"], data.get("gps"), now, bool(host.get("sample")))
     db.execute("UPDATE time_challenges SET request_key=?,fingerprint=?,result=? WHERE digest=?",
                (request_key, fingerprint, json.dumps(result), auth["digest"]))
     return result
@@ -861,9 +862,10 @@ def dispatch(pos, operation, method, data, user, token, client):
                 history = tc.rows(db, """SELECT h.*,a.name FROM time_history h JOIN staff_accounts a ON a.id=h.actor
                     WHERE h.card=? ORDER BY h.id DESC""", (card["id"],))
                 if user.admin or card["worker"] == user.id:
+                    stamps = timeclock_location.stamps(db, card["id"])
                     for event in history:
-                        if event["action"] == "in":
-                            event["checkin"] = timeclock_location.stamp(db, card["id"])
+                        if event["action"] in stamps:
+                            event["stamp"] = stamps[event["action"]]
                 return JSONResponse(history, headers={"Cache-Control": "private, no-store"})
             if not user.admin:
                 raise tc.TimeError("Timeclock administration is required.", 403)

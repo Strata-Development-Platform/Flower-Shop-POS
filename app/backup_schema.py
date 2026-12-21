@@ -152,7 +152,7 @@ if __package__:
     from .fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
     from .order_refunds import REMOVAL_SCHEMA
     from .payroll import SCHEMA as PAYROLL_SCHEMA
-    from .timeclock import CHECKIN_SCHEMA
+    from .timeclock import PUNCH_LOCATION_SCHEMA
     from .wire_out import SCHEMA as WIRE_OUT_SCHEMA
 else:
     from late_fees import SCHEMA as LATE_FEE_SCHEMA
@@ -163,14 +163,14 @@ else:
     from fsn_orders import ORDER_SCHEMA as FSN_ORDERS_SCHEMA, RECEIPT_SCHEMA as FSN_SETTLEMENTS_SCHEMA
     from order_refunds import REMOVAL_SCHEMA
     from payroll import SCHEMA as PAYROLL_SCHEMA
-    from timeclock import CHECKIN_SCHEMA
+    from timeclock import PUNCH_LOCATION_SCHEMA
     from wire_out import SCHEMA as WIRE_OUT_SCHEMA
 
 OPTIONAL.update(DISPATCH_SCHEMA)
 OPTIONAL.update(FSN_REFERENCE_SCHEMA)
 OPTIONAL.update(ORDER_REMOVAL_SCHEMA)
 OPTIONAL.update(PAYROLL_SCHEMA)
-OPTIONAL["time_checkins"] = CHECKIN_SCHEMA
+OPTIONAL["time_punch_locations"] = PUNCH_LOCATION_SCHEMA
 
 OPTIONAL["refunded_order_removals"] = REMOVAL_SCHEMA
 OPTIONAL["delivery_log_paper"] = PAPER_SCHEMA

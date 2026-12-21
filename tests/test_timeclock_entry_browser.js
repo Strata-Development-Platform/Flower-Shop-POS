@@ -125,7 +125,7 @@ print(json.dumps({
   assert.deepEqual(errors,[]);
 });
 
-test("phone requires a fresh fix only at clock-in and reuses it after a lost response", async t => {
+test("phone requires distinct fixes at clock-in and clock-out and retries the original reading", async t => {
   const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
   t.after(()=>browser.close());
   const point = {latitude:33.502351,longitude:-80.865769,accuracy:8};
@@ -147,7 +147,7 @@ test("phone requires a fresh fix only at clock-in and reuses it after a lost res
       const entry = route.request().postDataJSON();
       punches.push(entry);
       if (punches.length===1) return route.abort();
-      return route.fulfill({json:{action:entry.action,at:1794652200,address:"12 Example St"}});
+      return route.fulfill({json:{action:entry.action,at:1794652200,address:entry.action==="in"?"12 Example St":"48 Example St"}});
     }
     return route.fulfill({status:404,body:""});
   });
@@ -171,9 +171,19 @@ test("phone requires a fresh fix only at clock-in and reuses it after a lost res
   const {captured,...gps} = punches[0].gps;
   assert.deepEqual(gps,point);
   assert.ok(Math.abs(captured-Date.now()/1000)<60);
+  await context.clearPermissions();
   await context.grantPermissions([],{origin});
+  await page.reload();
   await signIn();
   await page.getByRole("button",{name:"Clock out",exact:true}).click();
-  await page.getByText(/Clock out saved/).waitFor();
-  assert.equal(punches[2].gps,undefined);
+  await page.getByText(/Location permission is required/).waitFor();
+  assert.equal(punches.length,2);
+  const endPoint = {...point,latitude:33.511,accuracy:12};
+  await context.setGeolocation(endPoint);
+  await context.grantPermissions(["geolocation"],{origin});
+  await page.getByRole("button",{name:"Clock out",exact:true}).click();
+  await page.getByText(/Clock out saved.*48 Example St/).waitFor();
+  const {captured:endTime,...secondFix} = punches[2].gps;
+  assert.deepEqual(secondFix,endPoint);
+  assert.ok(endTime>=captured);
 });

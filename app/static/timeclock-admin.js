@@ -25,7 +25,8 @@ function weeklySheet(data) {
       p.locked && p.start_day <= day.date && day.date <= p.end_day);
     const value = shifts.length ? clockDuration(cell.paid) : "—";
     const note = issues.length ? issues.join(", ") : locked && shifts.length ? "Locked" : "";
-    const stamps = shifts.filter(s=>s.checkin).map(s=>s.checkin.address || "Address pending");
+    const stamps = shifts.flatMap(s=>Object.values(s.punch_locations || {})).map(s=>
+      (s.action==="in" ? "Clock in" : "Clock out")+" · "+(s.address || "Address pending"));
     const text = value + (corrected ? "*" : "") + (note ? '<small>'+esc(note)+'</small>' : "") +
       (stamps.length ? `<small title="${esc(stamps.join(" · "))}">GPS</small>` : "");
     const description = [row.name,day.label,value,corrected ? "Corrected" : "",note].join(" ");
@@ -171,9 +172,9 @@ function employeeEditor(data, person, profile, rate, refresh) {
 // It never permits an unlocated punch or restricts off-site work.
 function timeclockPins(root, data, refresh) {
   if (data.reserved.length || !data.branches.length) return;
-  root.insertAdjacentHTML("beforeend",timePanel("Mobile clock-in addresses",`
-    <p>Save the GPS coordinates of each shop to recognize clock-ins within 50 meters of it.
-      Employees can still clock in away from the shop.</p>
+  root.insertAdjacentHTML("beforeend",timePanel("Mobile timeclock addresses",`
+    <p>Save the GPS coordinates of each shop to recognize punches within 50 meters of it.
+      Employees can still clock in and out away from the shop.</p>
     <p class="sub">${data.address_lookup ? "Geocodio is connected for other addresses." :
       "For other addresses, the POS host can enable Geocodio. Until then, off-site punches show a GPS reading."}</p>
     <form class="timeclock-form" id="clock-pin">

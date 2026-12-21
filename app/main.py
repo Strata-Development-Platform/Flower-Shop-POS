@@ -481,7 +481,7 @@ async def app_lifespan(_app):
             try:
                 await run_in_threadpool(timeclock_location.retry_pending, sys.modules[__name__], int(time.time()))
             except (sqlite3.Error, OSError, ValueError):
-                LOGGER.warning("Could not refresh pending clock-in addresses.")
+                LOGGER.warning("Could not refresh pending timeclock addresses.")
 
     cleanup = asyncio.create_task(printer_cleanup())
     address_worker = asyncio.create_task(clock_addresses())

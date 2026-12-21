@@ -205,7 +205,7 @@ function timeEntry({card, day = "", locations = [], location, workerOptions = ""
     ${!card ? `<label>Work location <select name="location" required>${locations.length > 1 && !locations.some(row => row.id === location) ? timeOption("", "Choose location", "") : ""}${timeOptions(locations, location)}</select></label>` : ""}
     <p class="sub">Work location time · <span data-entry-zone></span></p>
     ${card ? `<p class="sub"><strong>${esc(card.name || "")}</strong> · Recorded time · ${esc(timeLocal(card.started, zone))} to ${esc(timeLocal(card.ended, zone))}</p>` : ""}
-    ${card?.checkin ? clockInStamp(card.checkin, zone, true) : ""}
+    ${card?.punch_locations ? clockStamps(card.punch_locations, zone, true) : ""}
     ${shiftField("Start", "started", card?.started)}
     ${shiftField("End", "ended", card?.ended)}
     <label>Job or project ${projects}</label>
@@ -301,18 +301,23 @@ function timeEntry({card, day = "", locations = [], location, workerOptions = ""
   dialog.showModal();
 }
 
-function clockInStamp(stamp, zone, detail=false) {
-  if (!stamp) return "";
-  const source = {sample:"Demo GPS",shop:"Nearby shop",geocodio:"Nearest address"}[stamp.source] || "Mobile GPS";
-  return `<div class="sub clock-stamp"><strong>${source}</strong> · ${esc(stamp.address || "Address pending")} ·
-    ±${Math.ceil(stamp.accuracy)} m${detail ? `<br>${stamp.latitude.toFixed(6)}, ${stamp.longitude.toFixed(6)}
-    · Captured ${esc(timeLocal(stamp.captured,zone))} · Punched ${esc(timeLocal(stamp.recorded,zone))}` : ""}</div>`;
+function clockStamps(stamps, zone, detail=false) {
+  if (!stamps) return "";
+  return ["in","out"].map(action=>{
+    const stamp = stamps[action];
+    if (!stamp) return "";
+    const source = {sample:"Demo GPS",shop:"Nearby shop",geocodio:"Nearest address"}[stamp.source] || "Mobile GPS";
+    return `<div class="sub clock-stamp"><strong>${timeActions[action]} · ${source}</strong> · ${esc(stamp.address || "Address pending")} ·
+      ±${Math.ceil(stamp.accuracy)} m${detail ? `<br>${stamp.latitude.toFixed(6)}, ${stamp.longitude.toFixed(6)}
+      · Captured ${esc(timeLocal(stamp.captured,zone))} · Punched ${esc(timeLocal(stamp.recorded,zone))}` : ""}</div>`;
+  }).join("");
 }
 
 async function timeHistory(card) {
   const history = await timeRead("history", {card:card.id});
   const dialog = document.createElement("dialog");
-  dialog.innerHTML = `<h2>Timecard history</h2>${clockInStamp(history.find(h=>h.checkin)?.checkin, card.display_zone, true)}
+  const stamps = Object.fromEntries(history.filter(h=>h.stamp).map(h=>[h.action,h.stamp]));
+  dialog.innerHTML = `<h2>Timecard history</h2>${clockStamps(stamps, card.display_zone, true)}
     ${timeTable(["Date", "By", "Action", "Reason"],
     history.map(h => [esc(timeLocal(h.happened, card.display_zone)), esc(h.name), esc(h.action.replaceAll("_"," ")), esc(h.reason)]), "No history recorded.")}
     ${history.filter(h => h.action === "corrected").map(h => {
@@ -485,7 +490,7 @@ function timeManagementCards(data) {
     <div class="bar"><button id="time-approve-all" class="secondary">Approve selected</button></div>` +
     timeTable(["Select","Worker","Location","Start","End","Paid time","Status","Actions"], data.cards.map(card => [
       card.ended && !card.is_approved ? `<input type="checkbox" data-time-select="${card.id}" aria-label="Select timecard for ${esc(card.name)}">` : "",
-      esc(card.name), esc(card.location_name)+clockInStamp(card.checkin,card.display_zone),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),
+      esc(card.name), esc(card.location_name)+clockStamps(card.punch_locations,card.display_zone),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),
       timeHours(card.paid),timeCardLabel(card),
       `${data.can_manage && !card.locked ? `<button data-time-edit="${card.id}">Correct</button>` : ""} <button data-time-history="${card.id}">History</button>
       ${card.ended && !card.is_approved ? `<button data-time-approve="${card.id}">Approve</button>` : ""}`
@@ -496,7 +501,7 @@ function timeManagementCards(data) {
 function timeReviewList(data) {
   const issues = data.cards.filter(card => card.issues.length || (!card.is_approved && !card.locked));
   return timePanel("Shifts needing review", timeTable(["Worker","Location","Start","End","Issue","Action"],issues.map(card => [
-    esc(card.name),esc(card.location_name)+clockInStamp(card.checkin,card.display_zone),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),
+    esc(card.name),esc(card.location_name)+clockStamps(card.punch_locations,card.display_zone),esc(timeLocal(card.started,card.display_zone)),esc(timeLocal(card.ended,card.display_zone)),
     esc(card.issues.join(", ") || "Awaiting approval"),
     (data.can_manage && !card.locked ? `<button data-time-edit="${card.id}">Review timecard</button>` : "") +
       (card.ended && !card.is_approved && !card.locked && card.issues.every(issue=>issue==="Long shift") ?

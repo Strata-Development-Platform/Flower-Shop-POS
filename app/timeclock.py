@@ -16,11 +16,13 @@ class TimeError(ValueError):
         self.status = status
 
 
-CHECKIN_SCHEMA = """CREATE TABLE IF NOT EXISTS time_checkins (
-    card INTEGER PRIMARY KEY REFERENCES time_cards(id) ON DELETE CASCADE,
+PUNCH_LOCATION_SCHEMA = """CREATE TABLE IF NOT EXISTS time_punch_locations (
+    card INTEGER NOT NULL REFERENCES time_cards(id) ON DELETE CASCADE,
+    action TEXT NOT NULL CHECK (action IN ('in','out')),
     latitude REAL NOT NULL, longitude REAL NOT NULL, accuracy REAL NOT NULL,
     captured INTEGER NOT NULL, recorded INTEGER NOT NULL, address TEXT,
-    source TEXT, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0)"""
+    source TEXT, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(card,action))"""
 
 
 SCHEMA = (
@@ -74,8 +76,8 @@ SCHEMA = (
         id INTEGER PRIMARY KEY, card INTEGER REFERENCES time_cards(id),
         actor INTEGER NOT NULL, action TEXT NOT NULL, happened INTEGER NOT NULL,
         before_data TEXT, after_data TEXT, reason TEXT NOT NULL)""",
-    CHECKIN_SCHEMA,
-    """CREATE INDEX IF NOT EXISTS checkin_retry ON time_checkins(retry_at) WHERE address IS NULL""",
+    PUNCH_LOCATION_SCHEMA,
+    """CREATE INDEX IF NOT EXISTS punch_location_retry ON time_punch_locations(retry_at) WHERE address IS NULL""",
     """CREATE TABLE IF NOT EXISTS time_app_credentials (
         worker INTEGER PRIMARY KEY REFERENCES staff_accounts(id) ON DELETE CASCADE,
         password_hash TEXT NOT NULL)""",

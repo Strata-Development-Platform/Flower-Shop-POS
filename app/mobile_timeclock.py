@@ -140,15 +140,15 @@ def submit(pos, operation, data, host):
         now = int(time())
         result = clock.redeem_punch(db, auth, data, now, {"source": "timeclock-app", "sample": sample}, mobile=True)
     # The punch is committed. An unavailable address service must never lose a shift.
-    if result["action"] == "in":
+    if result["action"] in ("in", "out"):
         try:
-            timeclock_location.resolve(pos, result["card"], now)
+            timeclock_location.resolve(pos, result["card"], result["action"], now)
             with closing(pos.get_db()) as db:
-                stamp = timeclock_location.stamp(db, result["card"])
+                stamp = timeclock_location.stamps(db, result["card"]).get(result["action"])
                 if stamp:
                     result["address"] = stamp["address"]
         except (sqlite3.Error, ValueError, OSError):
-            logging.getLogger(__name__).warning("Clock-in saved. Address lookup pending.")
+            logging.getLogger(__name__).warning("Punch saved. Address lookup pending.")
     return result
 
 

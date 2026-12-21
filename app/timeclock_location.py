@@ -1,4 +1,4 @@
-"""One mobile clock-in fix per shift. Never infer a punch from the selected work location."""
+"""Separate mobile clock-in and clock-out fixes, independent of the selected location."""
 from contextlib import closing
 from http.client import HTTPSConnection, HTTPException
 import json
@@ -25,12 +25,12 @@ def coordinates(point):
 def validate(gps, now):
     if (not coordinates(gps) or not number(gps.get("accuracy"), 20_040_000)
             or gps["accuracy"] <= 0 or type(gps.get("captured")) is not int):
-        raise tc.TimeError("Allow precise location on this phone and try Clock in again.")
+        raise tc.TimeError("Allow precise location on this phone and try the punch again.")
     if not now - 60 <= gps["captured"] <= now + 15:
         raise tc.TimeError("The location reading is out of date. Check the phone clock and try again.")
 
 
-def record(db, card, gps, now, sample):
+def record(db, card, action, gps, now, sample):
     address = source = None
     if sample:
         # Public visitors share one shop. Never retain a visitor's real coordinates.
@@ -42,9 +42,9 @@ def record(db, card, gps, now, sample):
         address, source = f"{shop.SHOP_STREET}, {shop.SHOP_LOCALITY}", "sample"
     else:
         validate(gps, now)
-    db.execute("""INSERT INTO time_checkins(card,latitude,longitude,accuracy,captured,recorded,address,source)
-        VALUES(?,?,?,?,?,?,?,?)""", (card, gps["latitude"], gps["longitude"], gps["accuracy"],
-                                    gps["captured"], now, address, source))
+    db.execute("""INSERT INTO time_punch_locations(card,action,latitude,longitude,accuracy,captured,recorded,address,source)
+        VALUES(?,?,?,?,?,?,?,?,?)""", (card, action, gps["latitude"], gps["longitude"], gps["accuracy"],
+                                       gps["captured"], now, address, source))
 
 
 def distance(point, lat, lon):
@@ -108,35 +108,37 @@ def reverse(point, key):
         connection.close()
 
 
-def resolve(pos, card, now):
+def resolve(pos, card, action, now):
     """Claim a pending lookup before network I/O. Never hold a write lock during the request."""
     if getattr(pos, "DEMO_MODE", False) or getattr(pos, "LIVE_DEMO", False):
         return
     with closing(pos.get_rw()) as db, db:
         db.execute("BEGIN IMMEDIATE")
-        point = tc.row(db, "SELECT * FROM time_checkins WHERE card=? AND address IS NULL AND retry_at<=?", (card, now))
+        point = tc.row(db, """SELECT * FROM time_punch_locations WHERE card=? AND action=?
+                           AND address IS NULL AND retry_at<=?""", (card, action, now))
         if not point:
             return
         address = nearby_shop(pos, db, point)
         if address:
-            db.execute("UPDATE time_checkins SET address=?,source='shop' WHERE card=?", (address, card))
+            db.execute("UPDATE time_punch_locations SET address=?,source='shop' WHERE card=? AND action=?",
+                       (address, card, action))
             return
         key = provider_key()
         delay = (60, 300, 1800, 21600, 86400)[min(point["attempts"], 4)]
-        db.execute("UPDATE time_checkins SET attempts=attempts+1,retry_at=? WHERE card=?",
-                   (now + (delay if key else 86400), card))
+        db.execute("UPDATE time_punch_locations SET attempts=attempts+1,retry_at=? WHERE card=? AND action=?",
+                   (now + (delay if key else 86400), card, action))
     if key:
         address = reverse(point, key)
         if address:
             with closing(pos.get_rw()) as db, db:
-                db.execute("""UPDATE time_checkins SET address=?,source='geocodio'
-                    WHERE card=? AND recorded=? AND latitude=? AND longitude=? AND address IS NULL""",
-                           (address, card, point["recorded"], point["latitude"], point["longitude"]))
+                db.execute("""UPDATE time_punch_locations SET address=?,source='geocodio'
+                    WHERE card=? AND action=? AND recorded=? AND latitude=? AND longitude=? AND address IS NULL""",
+                           (address, card, action, point["recorded"], point["latitude"], point["longitude"]))
 
 
-def stamp(db, card):
-    return tc.row(db, """SELECT latitude,longitude,accuracy,captured,recorded,address,source
-                         FROM time_checkins WHERE card=?""", (card,))
+def stamps(db, card):
+    return {item["action"]: item for item in tc.rows(db, """SELECT action,latitude,longitude,accuracy,
+        captured,recorded,address,source FROM time_punch_locations WHERE card=? ORDER BY action""", (card,))}
 
 
 def pin_shop(pos, db, actor, data, now):
@@ -152,7 +154,7 @@ def pin_shop(pos, db, actor, data, now):
         if not coordinates(data):
             raise tc.TimeError("Enter the latitude and longitude of this work location.")
         settings["timeclock_pin"] = {"address": address, "latitude": data["latitude"], "longitude": data["longitude"]}
-        db.execute("UPDATE time_checkins SET retry_at=? WHERE address IS NULL", (now,))
+        db.execute("UPDATE time_punch_locations SET retry_at=? WHERE address IS NULL", (now,))
     db.execute("UPDATE locations SET settings=? WHERE id=?", (json.dumps(settings), loc))
     tc.history(db, actor, "timeclock_pin", now, before={"location": loc, "pin": before},
                after={"location": loc, "pin": settings.get("timeclock_pin")})
@@ -163,7 +165,7 @@ def retry_pending(pos, now):
     if getattr(pos, "DEMO_MODE", False) or getattr(pos, "LIVE_DEMO", False):
         return
     with closing(pos.get_db()) as db:
-        cards = [r[0] for r in db.execute("""SELECT card FROM time_checkins
-            WHERE address IS NULL AND retry_at<=? ORDER BY retry_at,card LIMIT 8""", (now,))]
-    for card in cards:
-        resolve(pos, card, now)
+        punches = db.execute("""SELECT card,action FROM time_punch_locations WHERE address IS NULL
+            AND retry_at<=? ORDER BY retry_at,card,action LIMIT 8""", (now,)).fetchall()
+    for card, action in punches:
+        resolve(pos, card, action, now)
