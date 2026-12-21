@@ -6,9 +6,11 @@ const source = readFileSync('app/static/timeclock.js', 'utf8');
 
 test('compact timesheet keeps zero hours and both period totals, and restricts edits', () => {
   const context = vm.createContext({esc:String, dateLabel:String});
+  vm.runInContext(source, context);
   vm.runInContext(readFileSync('app/static/timeclock-admin.js','utf8'), context);
   const data = {
     can_manage:true, today:'2026-11-08', from:'2026-11-02', through:'2026-11-08', zone:'UTC',
+    current_week:'2026-11-02',previous_week:'2026-10-26',next_week:null,
     cards:[{id:1,corrected:true,issues:[]}], corrections:[],
     week_grid:{
       days:[{date:'2026-11-02',label:'Mon'},{date:'2026-11-03',label:'Tue'}],
@@ -21,6 +23,9 @@ test('compact timesheet keeps zero hours and both period totals, and restricts e
     ]}))
   };
   const output = context.weeklySheet(data);
+  assert.match(output, /data-time-week="2026-10-26"\s+aria-label="Previous week"[^>]*>←/);
+  assert.match(output, /aria-label="Next week"[^>]*disabled>→/);
+  assert.match(output, /disabled>This week/);
   assert.match(output, /1:00:01\*/);
   assert.match(output, /2026-10-27 – 2026-11-02<\/small>9:00:01/);
   assert.match(output, /2026-11-03 – 2026-11-09<\/small>0:00/);

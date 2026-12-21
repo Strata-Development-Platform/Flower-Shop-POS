@@ -125,6 +125,34 @@ class MobileClockTest(unittest.TestCase):
             self.post(self.phone, self.punch, dict(data, nonce=auth["nonce"]), 403)
 
     @patch("app.mobile_timeclock.time", return_value=1794652200)
+    def test_week_browsing_is_read_only_and_bound_to_the_existing_phone_authorization(self, now):
+        route = "/timeclock/api/week"
+        form = self.enroll()
+        self.post(self.phone, route, {"nonce": form["nonce"], "week": "2026-11-02"}, 403)
+        auth = self.post(self.phone, self.verify, form)
+        self.assertIsNone(auth["week"]["next"])
+        browse = {"nonce": auth["nonce"], "week": auth["week"]["previous"], "worker": 999}
+        self.post(self.other, route, browse, 403)
+        self.post(self.phone, route, dict(browse, week="invalid"), 400)
+        self.post(self.phone, route, dict(browse, week="2026-11-16"), 400)
+        now.return_value += 80
+        prior = self.post(self.phone, route, browse)["week"]
+        self.assertEqual((prior["start_day"], prior["end_day"]), ("2026-11-02", "2026-11-08"))
+        self.assertEqual(len(prior["days"]), 7)
+        self.assertEqual(self.post(self.phone, route, dict(browse, week=prior["next"]))["week"], auth["week"])
+        now.return_value += 11
+        self.post(self.phone, route, browse, 403)
+        auth = self.post(self.phone, self.verify, self.credentials)
+        browse["nonce"] = auth["nonce"]
+        self.post(self.phone, route, browse)
+        self.post(self.phone, self.punch, {"nonce": auth["nonce"], "action": "in", "location": 1,
+                                           "request_key": "in", "gps": dict(self.gps, captured=now.return_value)})
+        self.post(self.phone, route, browse, 403)
+        with self.f.main.get_db() as db:
+            starts = db.execute("SELECT started FROM time_cards WHERE worker=?", (self.uid,))
+            self.assertEqual([row[0] for row in starts], [now.return_value])
+
+    @patch("app.mobile_timeclock.time", return_value=1794652200)
     def test_clock_in_requires_a_fresh_fix_and_uses_the_nearest_registered_shop(self, now):
         auth = self.post(self.phone, self.verify, self.enroll())
         data = {"nonce": auth["nonce"], "action": "in", "location": 1, "request_key": "gps"}

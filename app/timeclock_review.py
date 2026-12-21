@@ -15,6 +15,14 @@ def monday(day):
     return day - timedelta(days=day.weekday())
 
 
+def week_links(first, today):
+    """Calendar dates keep a week seven local days wide across clock changes."""
+    previous, following = first - timedelta(days=7), first + timedelta(days=7)
+    return {"previous": previous.isoformat() if previous.year >= 1900 else None,
+            "next": following.isoformat() if following <= today else None,
+            "current": monday(today).isoformat()}
+
+
 def cards_in(db, worker, start, end, locations=None, schedule=None):
     params = [worker, end, start]
     scope = ''

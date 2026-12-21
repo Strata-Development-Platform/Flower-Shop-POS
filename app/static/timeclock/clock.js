@@ -57,6 +57,8 @@ function reset() {
   el("login").hidden = false;
   el("installation").hidden = Boolean(navigator.standalone);
   el("hours").open = false;
+  el("week-controls").ariaBusy = "false";
+  el("week-range").textContent = "";
   el("invoice").value = "";
   for (const id of ["worker", "state", "last", "days", "total", "actions", "location", "job","gps-notice"]) el(id).replaceChildren();
   showSetup(null);
@@ -83,6 +85,7 @@ function expire() {
 
 function lock(value) {
   busy = value;
+  el("week-controls").disabled = busy || Boolean(pending) || el("week-controls").ariaBusy === "true";
   for (const id of ["verify", "back", "exit", "username", "password", "new-password", "confirm-password"]) el(id).disabled = busy;
   el("location").disabled = busy || Boolean(pending) || auth?.locations.length === 1;
   el("job").disabled = el("invoice").disabled = busy || Boolean(pending);
@@ -128,15 +131,54 @@ function showShift(data) {
     if (action.startsWith("break_") && action !== "break_end") button.className = "secondary";
     el("actions").append(button);
   }
-  el("total").textContent = hours(auth.week.paid);
-  for (const day of auth.week.days) {
+  showWeek(data.week);
+  window.scrollTo(0, 0);
+}
+
+function showWeek(week) {
+  auth.week = week;
+  const format = new Intl.DateTimeFormat("en-US", {month:"short", day:"numeric", year:"numeric", timeZone:"UTC"});
+  el("week-range").textContent = format.formatRange(new Date(week.start_day), new Date(week.end_day));
+  for (const button of el("week-controls").querySelectorAll("button")) {
+    button.disabled = !week[button.dataset.week];
+    if (button.dataset.week === "current") button.disabled = week.current === week.start_day;
+  }
+  el("total").textContent = hours(week.paid);
+  el("days").replaceChildren();
+  for (const day of week.days) {
     const label = document.createElement("dt"), value = document.createElement("dd");
     label.textContent = day.label;
     value.textContent = hours(day.paid);
     el("days").append(label, value);
   }
-  window.scrollTo(0, 0);
 }
+
+el("week-controls").onclick = async event => {
+  const controls = el("week-controls");
+  const week = auth?.week[event.target.dataset.week];
+  if (!week || controls.disabled) return;
+  if (Date.now() >= deadline) return expire();
+  const current = generation;
+  controls.disabled = true;
+  controls.ariaBusy = "true";
+  message();
+  try {
+    const result = await request("week", {nonce:auth.nonce, week});
+    if (generation !== current || busy || pending) return;
+    if (Date.now() >= deadline) return expire();
+    showWeek(result.week);
+    el("hours").open = true;
+  } catch (error) {
+    if (generation !== current || busy || pending) return;
+    if (error.status === 403) return expire();
+    message("Could not load that week. Please try again.", true);
+  } finally {
+    if (generation === current) {
+      controls.ariaBusy = "false";
+      controls.disabled = busy || Boolean(pending);
+    }
+  }
+};
 
 el("login").onsubmit = async event => {
   event.preventDefault();

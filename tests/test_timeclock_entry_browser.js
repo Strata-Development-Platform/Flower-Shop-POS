@@ -2,6 +2,50 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const {chromium} = require("playwright");
 
+const thisWeek = {start_day:"2027-01-04",end_day:"2027-01-10",current:"2027-01-04",
+  previous:"2026-12-28",next:null,days:[],paid:0};
+const lastWeek = {start_day:"2026-12-28",end_day:"2027-01-03",current:thisWeek.current,
+  previous:"2026-12-21",next:thisWeek.current,days:[{label:"Mon Dec 28",paid:15300}],paid:15300};
+
+test("shared terminal never shows a late timesheet to the next worker", async t => {
+  const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  await page.setContent(`<button id="open-timeclock">Open</button><dialog id="timeclock-dialog">
+    <form id="timeclock-credentials"><input name="username"><input name="password"><button>Verify</button></form>
+    <div id="timeclock-actions"></div><p id="timeclock-feedback"></p><button id="close-timeclock">Close</button></dialog>`);
+  await page.addScriptTag({path:"app/static/timeclock.js"});
+  await page.evaluate(week => {
+    window.$ = selector => document.querySelector(selector);
+    window.esc = window.dateLabel = String;
+    window.jpost = async (url, body) => {
+      if (url.endsWith("/verify")) return {nonce:body.username,worker:body.username,location:"Shop",
+        actions:["in"],jobs:[],week,weekly_grid:body.username+" hours",expires_in:90};
+      if (url.endsWith("/week")) return new Promise(resolve => {
+        window.requested = body;
+        window.release = () => resolve({week,weekly_grid:"Private hours"});
+      });
+    };
+    bindTimeclockTerminal();
+  }, thisWeek);
+  async function signIn(name) {
+    await page.locator("#open-timeclock").click();
+    await page.locator("[name=username]").fill(name);
+    await page.locator("#timeclock-credentials button").click();
+    await page.getByText(name+" hours",{exact:false}).last().waitFor();
+  }
+  await signIn("Taylor");
+  await page.getByRole("button",{name:"Previous week"}).click();
+  assert.deepEqual(await page.evaluate(()=>window.requested),{nonce:"Taylor",week:lastWeek.start_day});
+  await page.locator("#close-timeclock").click();
+  await page.locator("[data-terminal-sheet]").waitFor({state:"detached"});
+  await signIn("Jordan");
+  await page.evaluate(() => window.release());
+  assert.match(await page.locator("[data-terminal-sheet]").innerText(),/Jordan hours/);
+  assert.equal(await page.getByText("Private hours").count(),0);
+});
+
 test("day entry keeps the selected worker and date and only closes after a confirmed save", async t => {
   const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
   t.after(() => browser.close());
@@ -83,7 +127,9 @@ print(json.dumps({
     if (request.method() === "POST") submitted[path] = request.postDataJSON();
     if (path === "/timeclock/api/verify") return route.fulfill({json:{
       nonce:"temporary",expires_in:120,worker:"Jordan Sample",status:"off",sample:true,locations:[{id:2,name:"Studio",display_zone:"America/New_York"}],
-      jobs:[],actions:["in"],relationship:"contractor",week:{days:[],paid:0}}});
+      jobs:[],actions:["in"],relationship:"contractor",week:thisWeek}});
+    if (path === "/timeclock/api/week") return route.fulfill({json:{
+      week:submitted[path].week === thisWeek.previous ? lastWeek : thisWeek}});
     if (path === "/timeclock/api/punch") return route.fulfill({json:{action:"in",at:1790000000}});
     if (path === "/delivery-log/api/session") {
       signedIn = true;
@@ -105,8 +151,25 @@ print(json.dumps({
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
   await page.getByRole("button",{name:"Open Timeclock"}).click();
   await page.locator("#verify").click();
+  const previous = page.getByRole("button",{name:"Previous week"});
+  const next = page.getByRole("button",{name:"Next week"});
+  await previous.waitFor();
+  assert.ok(await next.isDisabled());
+  await previous.click();
+  await page.getByText("Mon Dec 28").waitFor();
+  assert.equal(await page.locator("#total").textContent(),"4h 15m");
+  assert.deepEqual(submitted["/timeclock/api/week"], {nonce:"temporary",week:lastWeek.start_day});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
+  await next.click();
+  await page.getByText("Mon Dec 28").waitFor({state:"detached"});
+  assert.equal(await page.locator("#total").textContent(),"0h 00m");
+  await previous.click();
+  await page.getByRole("button",{name:"This week"}).click();
+  await page.locator("#total",{hasText:"0h 00m"}).waitFor();
+  assert.equal(submitted["/timeclock/api/punch"],undefined);
   await page.getByRole("button",{name:"Clock in",exact:true}).click();
   await page.getByText(/Clock in saved/).waitFor();
+  assert.equal(await page.locator("#week-range").textContent(),"");
   assert.equal(submitted["/timeclock/api/verify"].username,"demo-clock");
   assert.equal(submitted["/timeclock/api/punch"].location,2);
   assert.equal(submitted["/timeclock/api/punch"].gps,undefined);
@@ -142,7 +205,7 @@ test("phone requires distinct fixes at clock-in and clock-out and retries the or
     if (url.pathname==="/timeclock/api/verify") return route.fulfill({json:{
       nonce:"fixture",expires_in:90,worker:"Jamie",status:punches.length?"working":"off",
       locations:[{id:2,name:"Studio",display_zone:"America/New_York"}],
-      actions:[punches.length?"out":"in"],jobs:[],relationship:"employee",week:{days:[],paid:0}}});
+      actions:[punches.length?"out":"in"],jobs:[],relationship:"employee",week:thisWeek}});
     if (url.pathname==="/timeclock/api/punch") {
       const entry = route.request().postDataJSON();
       punches.push(entry);

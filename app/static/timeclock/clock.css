@@ -39,7 +39,15 @@ button:disabled { opacity: .6; cursor: wait; }
 #state { color: #174b39; background: #e4f5d9; border-radius: 1rem; font-weight: 600; font-size: .85rem; padding: .3rem .65rem; }
 details { margin-top: 1rem; }
 summary { color: var(--green); font-weight: 600; cursor: pointer; padding: .6rem 0; }
-#hours { border-block: 1px solid var(--line); }
+#week-controls { display: grid; grid-template-columns: 48px 1fr 48px; align-items: center; gap: .5rem;
+  text-align: center; border-top: 1px solid var(--line); margin-top: 1rem; padding-top: .9rem; }
+#week-controls button { margin: 0; padding: .25rem; font-size: 1.4rem; }
+#week-controls button:disabled { cursor: default; }
+#week-controls [data-week=current] { min-height: 44px; border: none; color: var(--green); background: none;
+  font-size: .9rem; text-decoration: underline; }
+#week-controls [data-week=current]:disabled { text-decoration: none; }
+#week-range { font-size: .95rem; text-wrap: balance; }
+#hours { margin-top: .4rem; border-bottom: 1px solid var(--line); }
 #total { float: right; }
 dl { display: grid; grid-template-columns: 1fr auto; margin: 0 0 .9rem; row-gap: .3rem; font-variant-numeric: tabular-nums; }
 #installation { padding-inline: .65rem; }

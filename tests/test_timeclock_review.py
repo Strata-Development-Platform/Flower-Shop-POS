@@ -36,6 +36,24 @@ class WeeklyReviewTests(unittest.TestCase):
                            (card,kind,tc.timestamp(start),tc.timestamp(stop) if stop else None))
         return card
 
+    @patch.object(timeclock_api, "time", return_value=tc.timestamp("2027-01-04T11:00:00-05:00"))
+    def test_admin_and_employee_can_navigate_blank_weeks_across_the_year(self, now):
+        worker, wid = self.worker(self.schedule())
+        mine = self.get(worker, "/api/timeclock/mine")["week"]
+        admin = self.get(self.owner, "/api/timeclock/weekly")
+        self.assertEqual(mine["previous"], admin["previous_week"])
+        self.assertIsNone(mine["next"])
+        self.assertIsNone(admin["next_week"])
+        prior = self.get(worker, "/api/timeclock/mine?date=" + mine["previous"])["week"]
+        grid = self.get(self.owner, "/api/timeclock/weekly?week=" + admin["previous_week"])
+        self.assertEqual((prior["start_day"], prior["end_day"]), ("2026-12-28", "2027-01-03"))
+        self.assertEqual((grid["from"], grid["through"]), (prior["start_day"], prior["end_day"]))
+        self.assertEqual(prior["paid"], 0)
+        self.assertEqual(prior["previous"], "2026-12-21")
+        self.assertEqual(prior["next"], grid["next_week"])
+        self.assertEqual(prior["current"], "2027-01-04")
+        self.assertEqual(self.get(worker, "/api/timeclock/mine?date=" + prior["next"])["week"], mine)
+
     def test_admin_and_employee_use_monday_sunday_independent_of_payroll_workweek(self):
         sid = self.schedule()
         worker, wid = self.worker(sid)

@@ -617,9 +617,19 @@ class LocationTest(unittest.TestCase):
             self.assertIn("clock-worker", auth["weekly_grid"])
             self.assertNotIn("clock-cashier", auth["weekly_grid"])
             self.assertNotIn("data-time-edit", auth["weekly_grid"])
+            browse = {"nonce": auth["nonce"], "week": auth["week"]["previous"], "worker": cashier_id}
+            self.post(owner, base + "week", browse, 403)
+            previous = self.post(cashier, base + "week", browse)
+            self.assertIn("clock-worker", previous["weekly_grid"])
+            self.assertNotIn("clock-cashier", previous["weekly_grid"])
+            self.assertNotIn("data-time-day", previous["weekly_grid"])
+            self.assertIn("Mon Nov 02", previous["weekly_grid"])
+            self.assertEqual(previous["week"]["next"], auth["week"]["start_day"])
+            self.post(cashier, base + "week", dict(browse, week="2026-11-16"), 400)
             request = {"nonce": auth["nonce"], "request_key": "one", "action": "in"}
             self.post(owner, base + "punch", request, 403)
             saved = self.post(cashier, base + "punch", request)
+            self.post(cashier, base + "week", browse, 403)
             self.assertEqual(self.post(cashier, base + "punch", request), saved)
             self.post(cashier, base + "punch", {**request, "request_key": "other"}, 403)
             self.post(cashier, base + "punch", {**request, "action": "out"}, 403)
@@ -634,6 +644,7 @@ class LocationTest(unittest.TestCase):
             clock.return_value += 60
             auth = self.post(cashier, base + "verify", verification)
             clock.return_value += 91
+            self.post(cashier, base + "week", dict(browse, nonce=auth["nonce"]), 403)
             self.post(cashier, base + "punch", {"nonce": auth["nonce"], "request_key": "expired", "action": "out"}, 403)
             actions = (("break_unpaid", 150), ("break_end", 1800), ("out", 600))
             for action, elapsed in actions:
