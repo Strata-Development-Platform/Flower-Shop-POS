@@ -58,7 +58,7 @@ function reset() {
   el("installation").hidden = Boolean(navigator.standalone);
   el("hours").open = false;
   el("invoice").value = "";
-  for (const id of ["worker", "state", "last", "days", "total", "actions", "location", "job"]) el(id).replaceChildren();
+  for (const id of ["worker", "state", "last", "days", "total", "actions", "location", "job","gps-notice"]) el(id).replaceChildren();
   showSetup(null);
   message();
   lock(false);
@@ -115,6 +115,12 @@ function showShift(data) {
   el("job").add(new Option("No job selected", ""));
   for (const job of auth.jobs) el("job").add(new Option(job, job));
   el("invoice-label").hidden = !auth.actions.includes("in") || auth.relationship !== "contractor";
+  const notice = el("gps-notice");
+  notice.hidden = !auth.actions.some(action=>action==="in" || action==="out");
+  notice.textContent = auth.sample ? "Demo punches use the sample shop address. Your location stays private." :
+    "Clocking in and out each require a fresh location. Your phone shares one reading with the shop per punch. " +
+    "If enabled, Geocodio receives coordinates for address lookup and retries. " +
+    "Timeclock does not track you during the shift.";
   for (const action of auth.actions) {
     const button = document.createElement("button");
     button.value = action;
@@ -165,25 +171,55 @@ el("login").onsubmit = async event => {
   }
 };
 
+function readPosition() {
+  return new Promise((resolve,reject)=>{
+    const fail = text=>reject(Object.assign(new Error(text), {status:400}));
+    if (!navigator.geolocation) return fail("Location is unavailable on this device. Use the shared shop timeclock.");
+    navigator.geolocation.getCurrentPosition(position=>{
+      const {latitude,longitude,accuracy} = position.coords;
+      resolve({latitude,longitude,accuracy,captured:Math.floor(position.timestamp/1000)});
+    },error=>fail(error.code===1 ?
+      "Location permission is required. Allow precise location for this site, then try again." :
+      "Unable to get a fresh location. Check Location Services and try again or use the shared shop timeclock."),
+      {enableHighAccuracy:true,maximumAge:0,timeout:15000});
+  });
+}
+
 el("punch").onsubmit = async event => {
   event.preventDefault();
   if (busy || !auth || !event.submitter) return;
   if (Date.now() >= deadline) return expire();
   const current = generation;
-  if (!pending) pending = {nonce: auth.nonce, request_key: crypto.randomUUID(), action: event.submitter.value,
-    location: Number(el("location").value), job: el("job").value, invoice: el("invoice").value.trim()};
-  const loc = auth.locations.find(item => item.id === pending.location);
   message();
   lock(true);
   try {
+    if (!pending) {
+      const action = event.submitter.value;
+      const entry = {nonce:auth.nonce, request_key:crypto.randomUUID(), action,
+        location:Number(el("location").value), job:el("job").value, invoice:el("invoice").value.trim()};
+      if ((action==="in" || action==="out") && !auth.sample) {
+        message(action==="in" ? "Getting your clock-in location…" : "Getting your clock-out location…");
+        entry.gps = await readPosition();
+        if (current !== generation) return;
+        if (Date.now() >= deadline) return expire();
+      }
+      pending = entry;
+    }
+    const loc = auth.locations.find(item => item.id === pending.location);
+    message("Saving punch…");
     const result = await request("punch", pending);
     if (current !== generation) return;
     if (result.action !== pending.action || !result.at) throw new Error();
     reset();
-    message(labels[result.action] + " saved · " + timestamp(result.at, loc.display_zone) + " · " + loc.name);
+    const stamp = (result.action==="in" || result.action==="out") ? " · " + (result.address || "GPS saved, address pending") : "";
+    const receipt = labels[result.action] + " saved · " + timestamp(result.at, loc.display_zone) + " · " + loc.name;
+    message(receipt + stamp);
+    if (stamp) setTimeout(()=>{
+      if (el("feedback").textContent === receipt + stamp) el("feedback").textContent=receipt;
+    },15000);
   } catch (error) {
     if (current !== generation) return;
-    if (error.status && error.status < 500) {
+    if (!pending || (error.status && error.status < 500)) {
       pending = null;
       if (error.status !== 400) reset();
       message(error.message, true);

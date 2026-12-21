@@ -887,8 +887,12 @@ class LocationTest(unittest.TestCase):
             self.assertIn("'=fixture-worker", response.text)
             self.assertEqual(bookkeeper.get(url).content, response.content)
             self.post(self.owner, payroll, {**fields, "action": "submit", "run": run, "provider_ref": "fixture-1"})
+            self.post(self.owner, payroll, {**approve, "action": "close"}, 409)
             self.post(self.owner, payroll, {**fields, "action": "paid", "run": run,
                                            "confirmed": True, "paid_on": "2026-12-03", "actual_cents": 10000})
+            self.assertIsNone(self.get(self.owner, payroll + query)["period"]["closed"])
+            self.post(bookkeeper, payroll, {**approve, "action": "close"}, 403)
+            self.assertTrue(self.post(self.owner, payroll, {**approve, "action": "close"})["closed"])
             self.post(self.owner, base + "reopen", {"id": revision["period"], "reason": "Test"}, 409)
             self.post(worker, base + "request", {"card": ids[-1], "revision": 1, "payroll_review": True,
                       "started": "2026-11-06T08:00:00Z", "ended": "2026-11-06T12:15:00Z",

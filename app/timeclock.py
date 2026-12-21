@@ -16,6 +16,15 @@ class TimeError(ValueError):
         self.status = status
 
 
+PUNCH_LOCATION_SCHEMA = """CREATE TABLE IF NOT EXISTS time_punch_locations (
+    card INTEGER NOT NULL REFERENCES time_cards(id) ON DELETE CASCADE,
+    action TEXT NOT NULL CHECK (action IN ('in','out')),
+    latitude REAL NOT NULL, longitude REAL NOT NULL, accuracy REAL NOT NULL,
+    captured INTEGER NOT NULL, recorded INTEGER NOT NULL, address TEXT,
+    source TEXT, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY(card,action))"""
+
+
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS time_schedules (
         id INTEGER PRIMARY KEY, name TEXT NOT NULL, employer TEXT NOT NULL, zone TEXT NOT NULL,
@@ -67,6 +76,8 @@ SCHEMA = (
         id INTEGER PRIMARY KEY, card INTEGER REFERENCES time_cards(id),
         actor INTEGER NOT NULL, action TEXT NOT NULL, happened INTEGER NOT NULL,
         before_data TEXT, after_data TEXT, reason TEXT NOT NULL)""",
+    PUNCH_LOCATION_SCHEMA,
+    """CREATE INDEX IF NOT EXISTS punch_location_retry ON time_punch_locations(retry_at) WHERE address IS NULL""",
     """CREATE TABLE IF NOT EXISTS time_app_credentials (
         worker INTEGER PRIMARY KEY REFERENCES staff_accounts(id) ON DELETE CASCADE,
         password_hash TEXT NOT NULL)""",
@@ -266,8 +277,15 @@ def period_times(period, schedule):
     return midnight(day(period["start_day"]), schedule["zone"]), midnight(day(period["end_day"]) + timedelta(days=1), schedule["zone"])
 
 
+# An approved payroll snapshot must stay stable even while payments are pending.
+# Existing closed periods (including legacy hours exports) stay locked.
+PERIOD_LOCKED = """(p.closed IS NOT NULL OR EXISTS (
+    SELECT 1 FROM payroll_runs r WHERE r.period=p.id AND r.adjustment_of IS NULL
+    AND r.status IN ('approved','submitted','paid','rejected','voided')))"""
+
+
 def closed_overlap(db, schedule, start, end):
-    for period in rows(db, "SELECT * FROM time_periods WHERE schedule=? AND closed IS NOT NULL", (schedule["id"],)):
+    for period in rows(db, f"SELECT p.* FROM time_periods p WHERE p.schedule=? AND {PERIOD_LOCKED}", (schedule["id"],)):
         a, b = period_times(period, schedule)
         if start < b and end > a:
             return True
@@ -276,7 +294,7 @@ def closed_overlap(db, schedule, start, end):
 
 def require_open(db, schedule, start, end):
     if closed_overlap(db, schedule, start, end):
-        raise TimeError("This time overlaps a closed pay period. Reopen the period to make a correction.", 409)
+        raise TimeError("These hours are locked. Return unsubmitted payroll for correction or record an adjustment.", 409)
 
 
 def overlaps(db, worker, start, end, except_card=None):

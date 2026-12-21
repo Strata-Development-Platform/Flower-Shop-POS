@@ -343,6 +343,23 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
             assert alerts["alerts" if "fsn" in path else "rows"], path
 
     check_notifications("youve-got-order", 55)
+    overview = client.get("/api/payroll?due=1").json()
+    assert overview["demo"] and overview["admin"]
+    assert overview["captured"]["totals"]["gross"] == 34300
+    assert overview["captured"]["totals"]["contractor"] == 9000
+    for role in (101, 102, 104, 106):
+        for operation in ("employee", "remove_employee"):
+            assert client.post("/api/timeclock/" + operation, json={"worker": role}).status_code == 403
+    assert client.post("/api/payroll", json={"action": "submit"}).status_code == 403
+    shifts = [{"id": c["id"], "revision": c["revision"]}
+              for worker in overview["captured"]["workers"] for c in worker["cards"]]
+    assert len(post("/api/timeclock/approve", cards=shifts)["approved"]) == 3
+    params = {"schedule": overview["schedule"]["id"], "date": overview["period"]["start_day"]}
+    params["run"] = post("/api/payroll", action="prepare", **params)["run"]
+    params["digest"] = client.get("/api/payroll", params=params).json()["run"]["digest"]
+    post("/api/payroll", action="approve", **params)
+    post("/api/payroll", action="mark_paid", confirmed=True, all=True, paid_on=overview["today"], **params)
+    assert post("/api/payroll", action="close", **params)["closed"]
     setting = next(s for s in client.get("/api/settings").json() if s["key"]=="fsn_alert_sound")
     assert setting["value"] == "youve-got-order"
     assert dict(setting["options"])[setting["value"]] == "Voice · You've got a new order"
@@ -368,6 +385,8 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert client.get("/api/admin/staff").status_code == 403
     assert client.post("/api/settings", json={"tax_rate":"2"}).status_code == 403
     assert client.get("/api/timeclock/mine").status_code == 200
+    assert client.get("/api/payroll").status_code == 403
+    assert client.post("/api/payroll", json={"action":"close", **params}).status_code == 403
     assert "Petal102" in client.get("/timeclock").text
     assert 'value="7102"' in client.get("/delivery-log").text
     assert post("/delivery-log/api/session", code="7102")["name"] == session["name"]
@@ -407,10 +426,11 @@ with TestClient(main.app, base_url=origin, headers={"origin": origin}, follow_re
     assert 'value="demo-clock"' in clock and 'value="Bloom106"' in clock
     assert client.post("/timeclock/api/verify", json={"username":"demo-driver","password":"7104"}).status_code == 401
     auth = post("/timeclock/api/verify", username="demo-clock", password="Bloom106")
-    assert "in" in auth["actions"]
+    assert "in" in auth["actions"] and auth["sample"] and not auth["lookup"]
     punch = post("/timeclock/api/punch", location=auth["locations"][0]["id"], action="in", nonce=auth["nonce"],
-                 request_key=uuid4().hex, job=auth["jobs"][0])
+                 request_key=uuid4().hex, job=auth["jobs"][0], gps={"latitude": 0, "longitude": 0})
     assert punch["action"] == "in", punch
+    assert punch["address"] == "1692 Carolina Ave, Orangeburg, SC 29115"
     no_pos()
     assert client.post("/demo/start?role=admin").status_code == 400
     assert client.post("/login", data={"username":"demo-admin","password":"Garden101"}).status_code == 303

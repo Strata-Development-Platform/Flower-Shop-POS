@@ -1,7 +1,9 @@
 """Short-lived, one-punch authorizations for the standalone Timeclock app."""
 
 from contextlib import closing
+import logging
 import secrets
+import sqlite3
 from time import time
 
 from argon2.exceptions import InvalidHashError, VerificationError
@@ -10,12 +12,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 if __package__:
-    from . import staff, timeclock as tc, timeclock_api as clock
+    from . import staff, timeclock as tc, timeclock_api as clock, timeclock_location
     from .request_payloads import json_object
 else:
     import staff
     import timeclock as tc
     import timeclock_api as clock
+    import timeclock_location
     from request_payloads import json_object
 
 ROOT = "/timeclock"
@@ -111,7 +114,9 @@ def verify(pos, data, client, host, setup_host):
             VALUES(?,?,?,?,?,?)""", (staff.digest(nonce), host, uid, location,
                                       staff.digest(credential), now + clock.AUTH_SECONDS))
         schedule = tc.get_schedule(db, person["schedule"])
+        sample = getattr(pos, "DEMO_MODE", False) or getattr(pos, "LIVE_DEMO", False)
         return {"nonce": nonce, "expires_in": clock.AUTH_SECONDS, "worker": person["name"],
+                "sample": sample, "lookup": not sample and bool(timeclock_location.provider_key()),
                 "locations": locations, "relationship": person["relationship"],
                 **clock.status(db, uid, location), "last_punch": clock.punch_receipt(db, uid),
                 "week": clock.terminal_week(db, person, schedule, now, compact=True),
@@ -129,7 +134,22 @@ def submit(pos, operation, data, host):
         auth = tc.row(db, "SELECT * FROM time_challenges WHERE digest=? AND host=?", args)
         if not auth:
             raise tc.TimeError("Sign in to Timeclock again.", 403)
-        return clock.redeem_punch(db, auth, data, int(time()), {"source": "timeclock-app"}, mobile=True)
+        sample = getattr(pos, "DEMO_MODE", False) or getattr(pos, "LIVE_DEMO", False)
+        if sample:
+            data.pop("gps", None)
+        now = int(time())
+        result = clock.redeem_punch(db, auth, data, now, {"source": "timeclock-app", "sample": sample}, mobile=True)
+    # The punch is committed. An unavailable address service must never lose a shift.
+    if result["action"] in ("in", "out"):
+        try:
+            timeclock_location.resolve(pos, result["card"], result["action"], now)
+            with closing(pos.get_db()) as db:
+                stamp = timeclock_location.stamps(db, result["card"]).get(result["action"])
+                if stamp:
+                    result["address"] = stamp["address"]
+        except (sqlite3.Error, ValueError, OSError):
+            logging.getLogger(__name__).warning("Punch saved. Address lookup pending.")
+    return result
 
 
 def install(pos):
@@ -144,6 +164,7 @@ def install(pos):
         return HTMLResponse(pos.with_credits(page), headers={
             "Content-Security-Policy": "default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
             "Referrer-Policy": "no-referrer",
+            "Permissions-Policy": "geolocation=()" if getattr(pos, "DEMO_MODE", False) else "geolocation=(self)",
         })
 
     @pos.app.get(ROOT + "/manifest.webmanifest", include_in_schema=False)

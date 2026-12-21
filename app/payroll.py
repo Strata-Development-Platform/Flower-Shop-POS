@@ -53,7 +53,7 @@ PRIVATE = {"Cache-Control": "private, no-store"}
 ACTIONS = {"prepare": "payroll_prepare", "line": "payroll_prepare", "remove_line": "payroll_prepare",
            "adjustment": "payroll_prepare", "approve": "payroll_approve", "return": "payroll_approve",
            "submit": "payroll_reconcile", "paid": "payroll_reconcile", "reject": "payroll_reconcile",
-           "void": "payroll_reconcile"}
+           "void": "payroll_reconcile", "mark_paid": "payroll_reconcile", "close": "payroll_reconcile"}
 
 
 def migrate(db):
@@ -130,6 +130,22 @@ def nearby(db, schedule, period, today):
     following = last + timedelta(days=1)
     return (first - timedelta(days=1)).isoformat() if first.year > 1900 else None, (
         following.isoformat() if following <= today else None)
+
+
+def period_choices(db, schedule, today):
+    """Offer recent calculated periods and saved custom periods without creating rows."""
+    saved = tc.rows(db, """SELECT id,start_day,end_day,pay_day,closed FROM time_periods
+                            WHERE schedule=? AND start_day<=? ORDER BY start_day DESC LIMIT 120""",
+                    (schedule["id"], today.isoformat()))
+    dates = {p["start_day"]: p for p in saved}
+    day = today
+    for _ in range(14):
+        if schedule["frequency"] == "custom" or day.year <= 1900:
+            break
+        period = period_at(db, schedule, day)
+        dates.setdefault(period["start_day"], period)
+        day = tc.day(period["start_day"]) - timedelta(days=1)
+    return sorted(dates.values(), key=lambda p: p["start_day"], reverse=True)
 
 
 def digest(value):
@@ -286,7 +302,11 @@ def compensation(db, schedule, period, now, lines, selected_location=None):
             notices.add("Salary and job fees are shown in the full period")
             straight = Decimal(0)
         amount = cents(straight + premium) + sum(line["cents"] for line in person_lines)
+        # No shift segments exist to display the rate for a zero-hour employee.
+        default_rate = tc.rate_at(rates, {"basis": "hourly", "location": None, "job": ""},
+                                  period["end_day"], schedule["currency"]) if hourly and not recorded else None
         entries.append({"worker": worker, "name": name, "external_id": (profile or {}).get("external_id") or f"POS-{worker}",
+                        **({"hourly_rate": default_rate["amount"]} if default_rate else {}),
                         "relationship": relationship, "worked": worked, "paid": paid, "approved": approved,
                         "regular": None if notices or not hourly else paid - overtime,
                         "overtime": None if notices or not hourly else overtime,
@@ -483,8 +503,6 @@ def approve(db, user, run, period, schedule, data, now):
     if any(w["warnings"] for w in capture["workers"]) and not hours_only:
         fail("Resolve pay estimate warnings or approve an hours-only handoff.")
     reason = tc.plain(data.get("reason", ""), "handoff reason", 500, optional=not hours_only)
-    if not run["adjustment_of"]:
-        db.execute("UPDATE time_periods SET closed=? WHERE id=?", (now, period["id"]))
     db.execute("UPDATE payroll_runs SET status='approved',hours_only=? WHERE id=?", (hours_only, run["id"]))
     checksums = {}
     for kind in ("employees", "contractors"):
@@ -496,9 +514,63 @@ def approve(db, user, run, period, schedule, data, now):
     return {"run": run["id"]}
 
 
+def payments(db, run_id):
+    """Reuse the immutable run audit trail, including in backups and adjustments."""
+    result = {}
+    for (payload,) in db.execute("""SELECT details FROM payroll_events
+            WHERE run=? AND action='payment_recorded' ORDER BY id""", (run_id,)):
+        record = json.loads(payload)
+        for worker in record["workers"]:
+            result[worker] = record["paid_on"]
+    return result
+
+
+def manual_payment(db, user, run, schedule, data, now):
+    if run["status"] != "approved" or run["hours_only"] or run["adjustment_of"] or run["provider_ref"]:
+        fail("Only an approved, fully calculated payroll can record manual payments.")
+    if data.get("confirmed") is not True:
+        fail("Confirm that the selected people have already been paid.", 400)
+    paid_on = tc.day(data.get("paid_on"))
+    snapshot_data = json.loads(run["snapshot"])
+    if not tc.day(snapshot_data["period"]["end_day"]) <= paid_on <= tc.local_time(now, schedule["zone"]).date():
+        fail("Enter the actual payment date from the end of the period through today.", 400)
+    people = snapshot_data["workers"]
+    if not people or any(w["gross"] is None or w["gross"] < 0 for w in people):
+        fail("Resolve missing or invalid pay amounts first.")
+    due = {w["worker"] for w in people if w["gross"]}
+    prior = payments(db, run["id"])
+    if data.get("all") is True and data.get("worker") is None:
+        selected = due - prior.keys()
+    else:
+        worker = request_id(data.get("worker"), "employee")
+        if worker not in due or worker in prior:
+            fail("This employee has no outstanding pay on this revision.")
+        selected = {worker}
+    event(db, run["id"], user, now, "payment_recorded", workers=sorted(selected), paid_on=paid_on.isoformat())
+    if due <= prior.keys() | selected:
+        last = max([paid_on.isoformat(), *prior.values()])
+        db.execute("UPDATE payroll_runs SET status='paid',paid_on=?,actual_cents=? WHERE id=?",
+                   (last, snapshot_data["totals"]["gross"], run["id"]))
+        event(db, run["id"], user, now, "paid", method="manual", paid_on=last)
+    return {"run": run["id"]}
+
+
+def close_paid(db, user, run, period, now):
+    if run["status"] != "paid" or not run["paid_on"] or run["adjustment_of"]:
+        fail("Confirm payment for everyone on the original payroll before closing.")
+    if not period["closed"]:
+        db.execute("UPDATE time_periods SET closed=? WHERE id=?", (now, period["id"]))
+        event(db, run["id"], user, now, "period_closed", paid_on=run["paid_on"])
+        tc.history(db, user.id, "pay_period_closed", now, before=period,
+                   after={**period, "closed": now, "run": run["id"]})
+    return {"run": run["id"], "closed": period["closed"] or now}
+
+
 def transition(db, user, run, period, data, now):
     action = data["action"]
     original = run["status"]
+    if action in ("return", "submit") and payments(db, run["id"]):
+        fail("Payment has already begun. Finish recording payments on this revision.")
     if action == "return":
         if original not in ("ready", "approved"):
             fail("Only unsubmitted payroll can be returned.")
@@ -564,6 +636,8 @@ def action(db, user, data, now):
         fail("Choose a payroll action.", 400)
     if operation in ("configure", "worker"):
         return configuration(db, user, data, now)
+    if operation in ("mark_paid", "close") and not user.admin:
+        fail("An administrator must confirm manual payments and close payroll.", 403)
     permission = ACTIONS.get(operation)
     if not permission:
         fail("Choose a payroll action.", 400)
@@ -582,12 +656,20 @@ def action(db, user, data, now):
     run = current_run(db, period["id"], run_id, full=True)
     if run_id and run is None:
         fail("Payroll run is unavailable.", 404)
+    if run_id and operation not in ("close", "adjustment") and current_run(db, period["id"])["id"] != run_id:
+        fail("Reload the latest payroll revision.")
     if operation in ("line", "remove_line"):
         return line_change(db, user, data, now, schedule, period, run)
     if operation == "prepare":
         return save_run(db, user, period, run, data, now, schedule)
     if not run:
         fail("Prepare payroll first.")
+    if operation in ("mark_paid", "close"):
+        if not run_id or run["digest"] != data.get("digest"):
+            fail("Reload the approved payroll before confirming payment.")
+        if operation == "close":
+            return close_paid(db, user, run, period, now)
+        return manual_payment(db, user, run, schedule, data, now)
     if operation == "approve":
         return approve(db, user, run, period, schedule, data, now)
     if operation == "adjustment":
@@ -689,9 +771,20 @@ def overview(db, user, query, now):
     elif not full:
         fail("Payroll access is required for this schedule.", 403)
     today, period = period_for_query(db, schedule, query, now)
+    dates = period_choices(db, schedule, today) if full else []
+    if dates and query.get("due") == "1" and not query.get("date") and not query.get("run"):
+        ended = [p for p in dates if p["end_day"] < today.isoformat()]
+        # Consider older periods only when there is actual work or a saved run.
+        for index, candidate in enumerate(ended):
+            if candidate["closed"]:
+                continue
+            if not index or candidate["id"] or clock.cards_for_period(
+                    db, schedule["id"], *tc.period_times(candidate, schedule)):
+                period = period_at(db, schedule, tc.day(candidate["start_day"]))
+                break
     previous, following = nearby(db, schedule, period, today) if period else (None, None)
     can_manage = {grant: full and location is None and allowed(user, branches, grant) for grant in set(ACTIONS.values()) | {"payroll_export"}}
-    result = {"schedules": visible, "schedule": schedule, "period": period, "now": now, "previous": previous,
+    result = {"dates": dates, "today": today.isoformat(), "schedules": visible, "schedule": schedule, "period": period, "now": now, "previous": previous,
               "next": following, "locations": scoped, "location": location, "full": full,
               "display_zone": staff.location_time_zone(db, location if location is not None else user.location),
               "can": can_manage, "admin": user.admin, "policy": setting(db, schedule)}
@@ -721,13 +814,11 @@ def overview(db, user, query, now):
         captured = json.loads(run["snapshot"])
     else:
         captured = snapshot(db, schedule, period, now, run, location)
+    changed = bool(run and run["status"] == "ready" and digest(captured) != run["digest"])
     if location is not None:
         # Branch-filtered views never return other branches' inputs or regional overtime totals.
         for worker in captured["workers"]:
             worker["regular"] = worker["overtime"] = None
-    dates = tc.rows(db, """SELECT start_day,end_day,pay_day,closed FROM time_periods
-                           WHERE schedule=? AND start_day<=? ORDER BY start_day DESC LIMIT 120""",
-                    (schedule["id"], today.isoformat())) if full else []
     display_zones = {loc["id"]: staff.location_time_zone(db, loc["id"]) for loc in scoped}
     for item in discrepancies:
         item["display_zone"] = display_zones.get(item.pop("location"), result["display_zone"])
@@ -739,7 +830,8 @@ def overview(db, user, query, now):
     has_exports = bool(run and db.execute("SELECT 1 FROM payroll_exports WHERE run=?", (run["id"],)).fetchone())
     return {**result, "captured": captured, "run": {k: v for k, v in run.items() if k != "snapshot"} if run else None,
             "has_exports": has_exports,
-            "versions": versions, "events": events, "legacy": legacy, "dates": dates, "discrepancies": discrepancies}
+            "payments": payments(db, run["id"]) if run else {}, "changed": changed,
+            "versions": versions, "events": events, "legacy": legacy, "discrepancies": discrepancies}
 
 
 def install(pos):
@@ -748,13 +840,20 @@ def install(pos):
         if denied := await pos.guard(request):
             return denied
         user = staff.CURRENT.get()
-        if getattr(pos, "DEMO_MODE", False):
+        demo = getattr(pos, "LIVE_DEMO", False)
+        if getattr(pos, "DEMO_MODE", False) and not (demo and user.admin):
             return JSONResponse({"error": "Payroll access is required."}, 403, headers=PRIVATE)
         method = request.method
         query = dict(request.query_params)
         data = await json_object(request, 32768) if method == "POST" else None
 
         def work():
+            if demo:
+                with closing(pos.get_db()) as db:
+                    if not pos.demo.live_sample(db):
+                        fail("Payroll requires a disposable demo shop.", 403)
+                if data and (data.get("action") in ("submit", "paid", "reject", "void") or data.get("hours_only")):
+                    fail("Only sample payments are available in the demo.", 403)
             now = int(clock.time())
             if method == "POST":
                 with clock.transaction(pos) as db:
@@ -766,7 +865,7 @@ def install(pos):
                 db.execute("BEGIN")
                 if query.get("legacy"):
                     return download_legacy(db, user, query["legacy"])
-                return overview(db, user, query, now)
+                return {**overview(db, user, query, now), "demo": demo}
 
         try:
             result = await run_in_threadpool(work)

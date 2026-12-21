@@ -58,17 +58,31 @@ print(json.dumps({
   page.setDefaultTimeout(8000);
   const errors = [], submitted = {};
   let signedIn = false, delivered = false;
+  // Redirect targets can bypass Playwright's route handler. Serve the real
+  // redirect and destination documents on loopback, including in offline CI.
+  const server = require("node:http").createServer((req,res)=>{
+    const url = new URL(req.url, "http://localhost");
+    if (url.pathname === "/demo/start" && req.method === "POST") {
+      res.writeHead(303, {location:url.searchParams.get("role")==="clock" ? "/timeclock" : "/delivery-log"});
+      return res.end();
+    }
+    if (!Object.hasOwn(pages,url.pathname)) return res.writeHead(404).end();
+    res.writeHead(200, {"Content-Type":"text/html; charset=utf-8"});
+    res.end(pages[url.pathname]);
+  });
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(()=>server.close());
+  const origin = "http://127.0.0.1:"+server.address().port;
   page.on("pageerror", error => errors.push(error.message));
   await page.route("**/*", route => {
     const request = route.request();
     const url = new URL(request.url()), path = url.pathname;
-    if (pages[path]) return route.fulfill({contentType:"text/html",body:pages[path]});
+    if (url.origin !== origin) return route.abort();
+    if (pages[path] || path === "/demo/start") return route.continue();
     if (/^\/static\/[a-z0-9/-]+\.(css|js)$/.test(path)) return route.fulfill({path:"app"+path});
-    if (path === "/demo/start") return route.fulfill({status:303,headers:{
-      location:url.searchParams.get("role") === "clock" ? "/timeclock" : "/delivery-log"}});
     if (request.method() === "POST") submitted[path] = request.postDataJSON();
     if (path === "/timeclock/api/verify") return route.fulfill({json:{
-      nonce:"temporary",expires_in:120,worker:"Jordan Sample",status:"off",locations:[{id:2,name:"Studio",display_zone:"America/New_York"}],
+      nonce:"temporary",expires_in:120,worker:"Jordan Sample",status:"off",sample:true,locations:[{id:2,name:"Studio",display_zone:"America/New_York"}],
       jobs:[],actions:["in"],relationship:"contractor",week:{days:[],paid:0}}});
     if (path === "/timeclock/api/punch") return route.fulfill({json:{action:"in",at:1790000000}});
     if (path === "/delivery-log/api/session") {
@@ -86,7 +100,7 @@ print(json.dumps({
       : route.fulfill({status:401,json:{error:"Sign in"}});
     return route.fulfill({status:404,body:""});
   });
-  await page.goto("https://demo.test/login");
+  await page.goto(origin+"/login");
   assert.equal(await page.locator(".roles button:visible").count(),4);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),true);
   await page.getByRole("button",{name:"Open Timeclock"}).click();
@@ -95,6 +109,7 @@ print(json.dumps({
   await page.getByText(/Clock in saved/).waitFor();
   assert.equal(submitted["/timeclock/api/verify"].username,"demo-clock");
   assert.equal(submitted["/timeclock/api/punch"].location,2);
+  assert.equal(submitted["/timeclock/api/punch"].gps,undefined);
   await page.getByRole("link",{name:"Switch demo role"}).click();
   await page.getByRole("button",{name:"Open Delivery Log"}).click();
   await page.locator("#sign-in button").click();
@@ -108,4 +123,67 @@ print(json.dumps({
   assert.ok(submitted["/delivery-log/api/stops/73/delivered"]);
   assert.equal(submitted["/delivery-log/api/location"],undefined);
   assert.deepEqual(errors,[]);
+});
+
+test("phone requires distinct fixes at clock-in and clock-out and retries the original reading", async t => {
+  const browser = await chromium.launch({executablePath:process.env.POS_TEST_CHROMIUM});
+  t.after(()=>browser.close());
+  const point = {latitude:33.502351,longitude:-80.865769,accuracy:8};
+  const context = await browser.newContext({geolocation:point,permissions:[],serviceWorkers:"block"});
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  const punches = [];
+  const origin = "https://clock.example.test";
+  await page.route("**/*",route=>{
+    const url = new URL(route.request().url());
+    if (url.origin!==origin) return route.abort();
+    if (url.pathname==="/timeclock") return route.fulfill({path:"app/static/timeclock/index.html"});
+    if (url.pathname==="/static/timeclock/clock.js") return route.fulfill({path:"app/static/timeclock/clock.js"});
+    if (url.pathname==="/timeclock/api/verify") return route.fulfill({json:{
+      nonce:"fixture",expires_in:90,worker:"Jamie",status:punches.length?"working":"off",
+      locations:[{id:2,name:"Studio",display_zone:"America/New_York"}],
+      actions:[punches.length?"out":"in"],jobs:[],relationship:"employee",week:{days:[],paid:0}}});
+    if (url.pathname==="/timeclock/api/punch") {
+      const entry = route.request().postDataJSON();
+      punches.push(entry);
+      if (punches.length===1) return route.abort();
+      return route.fulfill({json:{action:entry.action,at:1794652200,address:entry.action==="in"?"12 Example St":"48 Example St"}});
+    }
+    return route.fulfill({status:404,body:""});
+  });
+  const signIn = async () => {
+    await page.locator("#username").fill("clock-worker");
+    await page.locator("#password").fill("clock example");
+    await page.locator("#verify").click();
+  };
+  await page.goto(origin+"/timeclock");
+  await signIn();
+  await page.locator("#gps-notice").waitFor();
+  await page.getByRole("button",{name:"Clock in",exact:true}).click();
+  await page.getByText(/Location permission is required/).waitFor();
+  assert.equal(punches.length,0);
+  await context.grantPermissions(["geolocation"],{origin});
+  await page.getByRole("button",{name:"Clock in",exact:true}).click();
+  await page.getByRole("button",{name:"Retry same punch"}).click();
+  await page.getByText(/Clock in saved.*12 Example St/).waitFor();
+  assert.equal(punches.length,2);
+  assert.deepEqual(punches[0],punches[1]);
+  const {captured,...gps} = punches[0].gps;
+  assert.deepEqual(gps,point);
+  assert.ok(Math.abs(captured-Date.now()/1000)<60);
+  await context.clearPermissions();
+  await context.grantPermissions([],{origin});
+  await page.reload();
+  await signIn();
+  await page.getByRole("button",{name:"Clock out",exact:true}).click();
+  await page.getByText(/Location permission is required/).waitFor();
+  assert.equal(punches.length,2);
+  const endPoint = {...point,latitude:33.511,accuracy:12};
+  await context.setGeolocation(endPoint);
+  await context.grantPermissions(["geolocation"],{origin});
+  await page.getByRole("button",{name:"Clock out",exact:true}).click();
+  await page.getByText(/Clock out saved.*48 Example St/).waitFor();
+  const {captured:endTime,...secondFix} = punches[2].gps;
+  assert.deepEqual(secondFix,endPoint);
+  assert.ok(endTime>=captured);
 });

@@ -219,6 +219,7 @@ app/static/storefront-payment.html
 app/static/storefront-payment.js
 app/static/storefront.css
 app/static/terminal-print.js
+app/static/timeclock-admin.js
 app/static/timeclock.js
 app/static/timeclock/clock.css
 app/static/timeclock/clock.js
@@ -251,7 +252,9 @@ app/terminal_print_profiles.py
 app/terminal_print_queue.py
 app/timeclock.py
 app/timeclock_api.py
+app/timeclock_employees.py
 app/timeclock_grid.py
+app/timeclock_location.py
 app/timeclock_review.py
 app/timeclock_sheet.py
 app/vendor_billing.py
