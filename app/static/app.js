@@ -1083,7 +1083,7 @@ const ORDER_FILTERS = {
   channel: ["Channel", "All channels", "channels"],
   employee: ["Taken by", "All employees", "employees"],
   designer: ["Designer", "All designers", "designers"],
-  payment_review: ["Credit or custom payments"],
+  payment_review: ["Payment review"],
   date_from: ["Order date from"],
   date_to: ["Order date through"],
 };
@@ -1136,7 +1136,7 @@ async function renderOrders(returnTo) {
       <details class="order-filters-more"${state.filters.channel || state.filters.employee || state.filters.designer || state.filters.payment_review ? " open" : ""}>
         <summary>More filters</summary><div class="order-filter-fields">
           ${select("channel")}${select("employee")}${select("designer")}
-          <label>Credit or custom payments <select name="payment_review">
+          <label>Payment review <select name="payment_review">
             <option value="">All orders</option>
             <option value="missing"${state.filters.payment_review === "missing" ? " selected" : ""}>No payment recorded</option>
           </select></label>
@@ -2765,7 +2765,7 @@ async function renderNewOrder() {
         <label>Payment type <select id="p-method" data-card-mode="${esc(types.order_card_mode || "")}" required><option value="" selected disabled>Select payment type</option>${paymentOptions({...types,cod_order:true}, true, types.order_card_mode)}${permissions("write_off")?'<option value="write_off">Write Off</option>':""}</select></label>
         ${checkNumberField("p-check-number")}
         <label id="p-waive-fee-field" hidden><span><input id="p-waive-fee" type="checkbox" autocomplete="off"> Waive card fee for this sale</span></label>
-        <label id="p-amount-field"><span id="p-amount-label">Payment amount (optional)</span>
+        <label id="p-amount-field"><span id="p-amount-label">Payment amount</span>
           <input id="p-amount" type="number" min="0" step="0.01" placeholder="0.00"></label>
         ${cashTenderFields("p-cash")}
         <button id="use-full-balance" class="text-button" type="button" disabled>Use full balance</button>
@@ -2984,14 +2984,14 @@ async function renderNewOrder() {
     const method = $("#p-method").value;
     const integrated = method === "credit_card" && types.order_card_mode;
     const card = method === "credit_card" || method === "credit_card_offline";
-    const required = requiresPaymentAmount(method, types.order_card_mode);
+    const required = requiresPaymentAmount(method);
     $("#credit-offline-help").textContent = integrated
       ? "Enter the card securely through CardPointe at checkout."
       : "Run the card on your terminal first. Confirm the approved total, including any fees, when you complete the order.";
     $("#credit-offline-help").hidden = !card;
     $("#p-amount").required = required;
     $("#p-amount").min = required ? "0.01" : "0";
-    $("#p-amount").placeholder = required ? "Enter or confirm total" : integrated ? "Full balance" : "0.00";
+    $("#p-amount").placeholder = required ? "Enter or confirm total" : "0.00";
     $("#save-order").textContent = charge ? "Charge to house account" : cod ? "Save COD order" : writeOff ? "Record write-off" : "Complete order";
     $("#save-email-receipt").textContent = charge ? "Charge account & email summary" : "Complete & email receipt";
     const printReceipt = $("#save-print-receipt");
@@ -2999,7 +2999,7 @@ async function renderNewOrder() {
     if(printReceipt)printReceipt.hidden=cod||writeOff;
     if (printReceipt) printReceipt.textContent = charge ? "Charge account & print summary" : "Complete & print receipt";
     $("#p-amount-label").textContent = (card ? "Credit payment before fee" : "Payment amount")
-      + (required ? " (required)" : integrated ? " (blank pays full balance)" : " (optional)");
+      + (required ? " (required)" : "");
     taxPreview();
   });
   $("#write-off-category").addEventListener("change", taxPreview);
@@ -3889,7 +3889,7 @@ function setOrderSaveDisabled(disabled) {
     else if (!$("#f-ddate").value || !$("#f-ddate").validity.valid) message = "Enter a valid fulfillment date.";
     else if (pickupIncomplete) message = "Enter both a pickup date and a pickup time.";
     else if (!$("#p-method").value) message = "Select a payment type before completing the order.";
-    else if (requiresPaymentAmount($("#p-method").value, $("#p-method").dataset?.cardMode) &&
+    else if (requiresPaymentAmount($("#p-method").value) &&
              !(Number($("#p-amount").value || orderQuote?.before_credit_fee) > 0))
       message = "Enter a payment amount greater than zero or choose Use full balance.";
     else if ($("#p-method").value==="write_off" && (!$("#write-off-category").value || !$("#write-off-reason").value.trim())) message = "Choose a write-off category and enter the reason.";
@@ -3922,26 +3922,21 @@ function showCounterTotal(total, label = "Total") {
   $("#counter-mobile-total").textContent = total;
 }
 
-function requiresPaymentAmount(method, cardMode) {
-  return method === "credit_card_offline" || (method === "credit_card" && !cardMode) || method.startsWith("custom-");
+function requiresPaymentAmount(method) {
+  return Boolean(method) && !["house_account", "cod", "write_off"].includes(method);
+}
+
+function orderCardMode(picker) {
+  return picker.value === "credit_card" ? picker.dataset.cardMode : "";
 }
 
 async function quoteFullPayment(inputs, balance, post) {
+  if (!(balance > 0)) throw new Error("Enter a payment amount greater than zero.");
   const payment = {method: inputs.payment_method, amount: balance.toFixed(2)};
   const full = await post("/api/orders/quote", {...inputs, payment});
   if (full.before_credit_fee !== balance || !(full.payment_total > 0) || full.payment_total !== full.grand_total)
     throw new Error("The order total changed. Review the amount before paying.");
   return {full, payment};
-}
-
-async function quoteOrderPayment(inputs, cardMode, post) {
-  const quote = await post("/api/orders/quote", inputs);
-  if (!cardMode || inputs.payment_method !== "credit_card" || inputs.payment ||
-      inputs.charge_to_house_account || !(quote.before_credit_fee > 0)) return quote;
-  // Resolve the same pre-fee amount as Use full balance on every edit.
-  // Keep the input empty so changes to items, tax or delivery follow the total.
-  const {full, payment} = await quoteFullPayment(inputs, quote.before_credit_fee, post);
-  return {...full, defaultCardPayment: payment};
 }
 
 function taxPreview() {
@@ -3974,17 +3969,16 @@ function taxPreview() {
     if (!el.isConnected || revision !== quoteRevision) return;
     const inputs = orderPriceInputs();
     try {
-      const cardMode = $("#p-method").value === "credit_card_offline" ? "" : $("#p-method").dataset.cardMode;
-      const q = await quoteOrderPayment(inputs, cardMode, jpost);
+      const q = await jpost("/api/orders/quote", inputs);
       if (!el.isConnected || revision !== quoteRevision) return;
-      displayOrderQuote(q, inputs, cardMode, el);
+      displayOrderQuote(q, inputs, el);
     } catch (err) {
       if (el.isConnected && revision === quoteRevision) el.textContent = err.message;
     }
   }, 140);
 }
 
-function displayOrderQuote(q, inputs, cardMode, el) {
+function displayOrderQuote(q, inputs, el) {
   if (typeof q.grand_total !== "number") throw new Error("Reload the POS to update totals.");
   if (!$("#f-tax-exempt").dataset.edited) {
     $("#f-tax-exempt").checked = Boolean(q.tax_exempt);
@@ -4022,6 +4016,7 @@ function displayOrderQuote(q, inputs, cardMode, el) {
     if (!houseChargeNeedsBuyer()) parts.push(`House account charge ${money(q.house_account_charge)}`);
   }
   if (inputs.payment_method === "credit_card" && q.payment_total > 0) {
+    const cardMode = orderCardMode($("#p-method"));
     const action = cardMode === "sandbox" ? "Test card only" : cardMode ? "Pay by card" : "Collect on terminal";
     parts.push(`${action} ${money(q.payment_total)}`);
   }
@@ -4076,7 +4071,7 @@ async function offerFullPayment(status, picker, amount) {
       return false;
     }
     amount.value = payment.amount;
-    displayOrderQuote(full, {...inputs, payment}, "", $("#tax-preview"));
+    displayOrderQuote(full, {...inputs, payment}, $("#tax-preview"));
     return true;
   } catch (error) {
     if (orderQuote === original) {
@@ -4099,8 +4094,8 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
   if (!orderQuote || savingOrder || $("#save-order").disabled) return;
   const status = $("#save-msg");
   const picker = $("#p-method"), amount = $("#p-amount");
-  if (requiresPaymentAmount(picker.value, picker.dataset.cardMode) && amount.value === "") {
-    if (sandbox || !await offerFullPayment(status, picker, amount) || $("#save-order").disabled) return;
+  if (requiresPaymentAmount(picker.value) && amount.value === "") {
+    if (!await offerFullPayment(status, picker, amount) || $("#save-order").disabled) return;
   }
   const quoteSnapshot = orderQuote;
   const customerUpdate = await reviewCustomerUpdate();
@@ -4127,7 +4122,6 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     ...cashData,
     ...customerUpdate,
     ...orderPriceInputs(),
-    ...(orderQuote.defaultCardPayment ? {payment: orderQuote.defaultCardPayment} : {}),
     expected_total: orderQuote.grand_total,
     expected_payment_total: orderQuote.payment_total ?? 0,
     amount_paid: orderQuote.payment_total,
@@ -4173,8 +4167,7 @@ async function saveOrder(printReceipt, sandbox = false, emailReceipt = false) {
     if(!confirmation)return;
     body.wire_house_confirmation=confirmation;
   }
-  const offlineCard = $("#p-method").value === "credit_card_offline" ||
-    ($("#p-method").value === "credit_card" && !$("#p-method").dataset.cardMode);
+  const offlineCard = body.payment?.method === "credit_card" && !orderCardMode(picker);
   const draft=activeIntakeDraft;
   if(draft) {
     savingOrder=true;setOrderSaveDisabled(true);

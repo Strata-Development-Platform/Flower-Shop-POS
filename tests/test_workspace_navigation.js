@@ -544,7 +544,7 @@ test("mileage lookup sends structured postal fields and retains the full printab
   assert.match(nodes.get("#delivery-route-output").textContent,/2.13 mi one way/);
 });
 
-test("checkout requires a payment choice and preserves it without a payment amount", () => {
+test("checkout offers a blank amount for a positive balance and blocks zero for every payment type", () => {
   const {context} = loadApp();
   const nodes = new Map(Object.entries({
     "#f-fulfillment": {value: "Taken"}, "#p-method": {value: ""}, "#p-amount": {value: ""}, "#p-waive-fee": {checked:false},
@@ -564,7 +564,7 @@ test("checkout requires a payment choice and preserves it without a payment amou
   assert.match(nodes.get("#checkout-blocker").textContent, /Select a payment type/);
   nodes.set("#save-print-receipt", {});
   vm.runInContext("orderQuote = {before_credit_fee:32.10}", context);
-  for (const [method, cardMode] of [["custom-voucher", "production"], ["credit_card", ""], ["credit_card_offline", "production"]]) {
+  for (const [method, cardMode] of [["cash", ""], ["check", ""], ["custom-voucher", "production"], ["credit_card", ""], ["credit_card", "production"], ["credit_card_offline", "production"]]) {
     nodes.set("#p-method", {value:method, dataset:{cardMode}});
     for (const amount of ["", "0", "-1", "15.00"]) {
       nodes.get("#p-amount").value = amount;
@@ -599,8 +599,14 @@ test("checkout requires a payment choice and preserves it without a payment amou
   assert.match(source, /id="p-method"[^>]* required><option value="" selected disabled>Select payment type/);
 });
 
-test("Take Order previews and saves the same payment for custom and offline terminal sales", async () => {
+test("Take Order confirms blank amounts, skips typed payments and preserves the selected method", async () => {
   for (const [choice, cardMode, amount, paid, due] of [
+    ["cash", "", "", 32.10, "$0.00"],
+    ["cash", "", "15.00", 15, "$17.10"],
+    ["check", "", "", 32.10, "$0.00"],
+    ["check", "", "15.00", 15, "$17.10"],
+    ["credit_card", "production", "", 33.13, "$0.00"],
+    ["credit_card", "production", "32.10", 33.13, "$0.00"],
     ["custom-voucher", "production", "", 32.10, "$0.00"],
     ["custom-voucher", "", "32.10", 32.10, "$0.00"],
     ["custom-voucher", "", "15.00", 15, "$17.10"],
@@ -628,7 +634,11 @@ test("Take Order previews and saves the same payment for custom and offline term
       prompts.push(message);
       return message.startsWith("Use the full balance") ? useBalance : approved;
     };
-    context.window = {POSCardPointeProduction: {}};
+    context.POSCardPointeProduction = {checkout:async (body, api, options) => {
+      saves.push({url:options.submit, body});
+      return {result:{ok:true, entity_id:1, increment_id:"1001"}};
+    }};
+    context.window = {POSCardPointeProduction:context.POSCardPointeProduction};
     field("#f-fulfillment").value = "Taken";
     field("#p-method").value = choice;
     field("#p-method").dataset.cardMode = cardMode;
@@ -636,7 +646,11 @@ test("Take Order previews and saves the same payment for custom and offline term
     field("#p-amount").focus = () => { focused = true; };
     vm.runInContext('formItems.push({name:"Flowers",price:"30"});', context);
     const card = choice.startsWith("credit_card");
-    const name = card ? "Credit (Offline / Terminal)" : "Gift voucher";
+    const integrated = choice === "credit_card" && cardMode === "production";
+    const name = integrated ? "Credit (CardPointe)" : card ? "Credit (Offline / Terminal)"
+      : choice === "cash" ? "Cash" : choice === "check" ? "Check" : "Gift voucher";
+    if (choice === "cash") field("#p-cash").value = "40";
+    if (choice === "check") field("#p-check-number").value = "001234";
     field("#p-method").selectedOptions = [{textContent:name}];
     const method = card ? "credit_card" : choice;
     const total = card ? (amount === "15.00" ? 32.58 : 33.13) : 32.10;
@@ -660,7 +674,7 @@ test("Take Order previews and saves the same payment for custom and offline term
       assert.equal(saves.length, 0);
       useBalance = true;
     }
-    if (card) {
+    if (card && !integrated) {
       await context.saveOrder(false);
       assert.ok(prompts.at(-1).includes("$" + paid.toFixed(2) + " was approved"));
       assert.equal(saves.length, 0);
@@ -674,12 +688,15 @@ test("Take Order previews and saves the same payment for custom and offline term
     assert.match(field("#counter-amounts").innerHTML, /Order total.*Payment applied/);
     assert.equal(saves.length, 1);
     const [{url, body}] = saves;
-    assert.equal(url, "/api/orders");
+    assert.equal(url, integrated ? "/api/orders/cardpointe/production/submit" : "/api/orders");
+    if (integrated) assert.match(field("#tax-preview").textContent, /Pay by card/);
+    if (choice === "cash") assert.equal(body.cash_received, "40.00");
+    if (choice === "check") assert.equal(body.check_number, "001234");
     assert.equal(body.payment.method, method);
     assert.equal(body.payment.amount, amount || "32.10");
     assert.equal(body.expected_total, total);
     assert.equal(body.expected_payment_total, paid);
-    assert.equal(Boolean(body.external_card_confirmed), card);
+    assert.equal(Boolean(body.external_card_confirmed), card && !integrated);
   }
 });
 

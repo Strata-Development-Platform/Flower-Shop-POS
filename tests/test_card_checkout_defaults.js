@@ -8,38 +8,45 @@ function extract(start,end,context={}) {
   assert.ok(a>=0 && b>a);
   return vm.runInNewContext("("+app.slice(a,b)+")",context);
 }
-const quoteFullPayment=extract("async function quoteFullPayment(","async function quoteOrderPayment(");
-const quote=extract("async function quoteOrderPayment(","function taxPreview(",{quoteFullPayment});
-const blank={payment_method:"credit_card",payment:null};
+const quoteFullPayment=extract("async function quoteFullPayment(","function taxPreview(");
+const requiresAmount=extract("function requiresPaymentAmount(","function orderCardMode(");
 
-test("blank integrated amount follows edits and uses the pre-fee balance exactly once",async()=>{
-  for(const base of [10.53,57.92]){
-    const calls=[];
-    const result=await quote(blank,"sandbox",async(url,body)=>{
-      assert.equal(url,"/api/orders/quote");
-      calls.push(body);
-      return {before_credit_fee:base,grand_total:base+0.30,payment_total:body.payment?base+0.30:null};
-    });
-    assert.equal(calls.length,2);
-    assert.equal(calls[1].payment.amount,base.toFixed(2));
-    assert.equal(result.defaultCardPayment,calls[1].payment);
-    assert.equal(result.defaultCardPayment.method,"credit_card");
-    assert.equal(blank.payment,null);
+test("every collection method requires an amount, including integrated and offline cards",()=>{
+  for (const method of ["cash","check","credit_card","credit_card_offline","custom-voucher"]) {
+    assert.equal(requiresAmount(method), true, method);
+  }
+  for (const method of ["","cod","write_off","house_account"]) {
+    assert.equal(requiresAmount(method), false, method);
   }
 });
-test("manual amounts, offline cards and other tenders stay unchanged",async()=>{
-  for(const [mode,input] of [["",blank],["sandbox",{...blank,payment:{method:"credit_card",amount:"4"}}],
-    ["production",{payment_method:"custom-voucher",payment:null}],
-    ["",{payment_method:"custom-voucher",payment:{method:"custom-voucher",amount:"3.50"}}],
-    ["sandbox",{payment_method:"cash"}],["sandbox",{charge_to_house_account:true}]]){
-    let count=0;
-    const result=await quote(input,mode,async()=>{count++;return {before_credit_fee:10}});
-    assert.equal(count,1);
-    assert.equal(result.defaultCardPayment,undefined);
+
+test("the proposed full payment follows edits and uses the pre-fee balance once",async()=>{
+  for(const method of ["cash","check","credit_card","custom-voucher"]){
+    for(const base of [10.53,57.92]){
+      const inputs={payment_method:method,payment:null};
+      const calls=[];
+      const result=await quoteFullPayment(inputs,base,async(url,body)=>{
+        assert.equal(url,"/api/orders/quote");
+        calls.push(body);
+        const total=method==="credit_card" ? base+0.30 : base;
+        return {before_credit_fee:base,grand_total:total,payment_total:total};
+      });
+      assert.equal(calls.length,1);
+      assert.equal(calls[0].payment.amount,base.toFixed(2));
+      assert.equal(result.payment,calls[0].payment);
+      assert.equal(result.payment.method,method);
+      assert.equal(inputs.payment,null);
+    }
   }
 });
-test("a changing quote blocks payment",async()=>{
-  await assert.rejects(quote(blank,"production",async(_,b)=>({before_credit_fee:b.payment?11:10})),/total changed/);
+
+test("a zero, changed or incomplete full payment cannot be accepted",async()=>{
+  const inputs={payment_method:"credit_card"};
+  await assert.rejects(quoteFullPayment(inputs,0,async()=>assert.fail()),/greater than zero/);
+  for (const changed of [{before_credit_fee:11,grand_total:11,payment_total:11},
+    {before_credit_fee:10,grand_total:10,payment_total:9}]) {
+    await assert.rejects(quoteFullPayment(inputs,10,async()=>changed),/total changed/);
+  }
 });
 test("only integrated Take Order shows the processor label",()=>{
   const options=extract("function paymentOptions(","async function openPaymentTypeCorrection(",{esc:String});
@@ -70,15 +77,13 @@ test("Check gateway distinguishes a recorded reversal from fresh confirmation",a
   assert.doesNotMatch(status.textContent,/unconfirmed/);
 });
 
-test("integrated full-balance quotes keep the per-sale waiver in both requests", async () => {
-  const inputs = {...blank, waive_credit_card_fee:true};
-  const calls = [];
-  const quoteResult = await quote(inputs, "production", async (_, body) => {
-    calls.push(body);
-    return {before_credit_fee:107,grand_total:107,payment_total:body.payment ? 107 : null};
+test("the full balance offer preserves the per-sale card fee waiver", async () => {
+  const inputs = {payment_method:"credit_card", payment:null, waive_credit_card_fee:true};
+  const result = await quoteFullPayment(inputs, 107, async (_, body) => {
+    assert.equal(body.waive_credit_card_fee, true);
+    return {before_credit_fee:107,grand_total:107,payment_total:107};
   });
-  assert.deepEqual(calls.map(body=>body.waive_credit_card_fee), [true,true]);
-  assert.equal(quoteResult.defaultCardPayment.amount,"107.00");
+  assert.equal(result.payment.amount,"107.00");
 });
 
 test("Take Order sends a waiver only for a checked card tender", () => {
