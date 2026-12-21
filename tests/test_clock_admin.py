@@ -33,6 +33,25 @@ class TimeclockAdminTests(TestCase):
     def pay(self, action, status=200, client=None, **values):
         return self.post(client or self.owner, "/api/payroll", {**self.base, "action": action, **values}, status)
 
+    def test_linked_employee_uses_staff_password_until_an_app_password_is_assigned(self):
+        _, uid, _ = self.add_staff("linked", [(1,"sales")])
+        phone = self.client()
+        verify = "/timeclock/api/verify"
+        login = {"username":"linked", "password":"staff permanent password"}
+        self.post(phone, verify, login, 401)
+        self.employee("linked", worker=uid, password="")
+        auth = self.post(phone, verify, login)
+        self.assertFalse(phone.cookies.get(self.main.COOKIE))
+        self.post(phone, verify, dict(login,password=""), 401)
+        self.employee("linked", worker=uid, password="dedicated clock password")
+        self.post(phone, "/timeclock/api/week", {"nonce":auth["nonce"],"week":auth["week"]["previous"]}, 403)
+        self.post(phone, verify, login, 401)
+        self.post(phone, verify, dict(login, password="dedicated clock password"))
+        self.post(self.owner, "/api/timeclock/reset_app_password", {"worker":uid})
+        self.post(phone, verify, login)
+        self.post(self.owner, "/api/timeclock/remove_employee", {"worker":uid})
+        self.post(phone, verify, login, 401)
+
     def test_employee_setup_rollback_password_edit_and_safe_removal(self):
         self.post(self.owner, "/api/timeclock/employee", {"name":"New", "username":"new",
             "schedule":self.schedule, "locations":[1], "password":"clock access", "amount":"oops",

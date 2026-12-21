@@ -13,6 +13,10 @@ else:
     import timeclock as tc
 
 
+SHOP_RADIUS_METERS = 50
+MAX_SHOP_ACCURACY_METERS = 100
+
+
 def number(value, limit):
     return type(value) in (int, float) and -limit <= value <= limit and isfinite(value)
 
@@ -60,15 +64,21 @@ def registered_address(pos, db, loc):
     return ", ".join(filter(None, [street, locality])) if street else ""
 
 
-def nearby_shop(pos, db, point):
+def shop_pin(pos, db, loc):
     # Only use an explicitly pinned site, and never apply a pin to a changed address.
+    pin = staff.location_settings(db, loc).get("timeclock_pin")
+    if coordinates(pin) and pin.get("address") and pin["address"] == registered_address(pos, db, loc):
+        return pin
+
+
+def nearby_shop(pos, db, point):
     matches = []
     for (loc,) in db.execute("SELECT id FROM locations WHERE active=1"):
-        pin = staff.location_settings(db, loc).get("timeclock_pin")
-        if not coordinates(pin) or not pin.get("address") or pin["address"] != registered_address(pos, db, loc):
+        pin = shop_pin(pos, db, loc)
+        if not pin:
             continue
         meters = distance(point, pin["latitude"], pin["longitude"])
-        if meters <= 50 and point["accuracy"] <= 100:
+        if meters <= SHOP_RADIUS_METERS and point["accuracy"] <= MAX_SHOP_ACCURACY_METERS:
             matches.append((meters, pin["address"]))
     return min(matches)[1] if matches else None
 
@@ -139,6 +149,24 @@ def resolve(pos, card, action, now):
 def stamps(db, card):
     return {item["action"]: item for item in tc.rows(db, """SELECT action,latitude,longitude,accuracy,
         captured,recorded,address,source FROM time_punch_locations WHERE card=? ORDER BY action""", (card,))}
+
+
+def review_stamps(pos, db, card, pins):
+    """Compare each original reading with the shift's current shop pin for admin display only."""
+    points = stamps(db, card["id"])
+    loc = card["location"]
+    for point in points.values():
+        if point["source"] in ("shop", "sample") or point["accuracy"] > MAX_SHOP_ACCURACY_METERS:
+            continue
+        if loc not in pins:
+            pins[loc] = shop_pin(pos, db, loc)
+        pin = pins[loc]
+        if pin:
+            meters = distance(point, pin["latitude"], pin["longitude"])
+            # An uncertain reading overlapping the shop radius is just mobile.
+            if meters > SHOP_RADIUS_METERS + point["accuracy"]:
+                point["off_site_meters"] = round(meters)
+    return points
 
 
 def pin_shop(pos, db, actor, data, now):

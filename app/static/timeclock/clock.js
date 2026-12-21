@@ -5,7 +5,8 @@ const labels = {in: "Clock in", out: "Clock out", break_paid: "Start paid break"
   break_unpaid: "Start unpaid break", break_end: "End break", transfer_in: "Transfer in"};
 const states = {off: "Off the clock", working: "Clocked in", on_break: "On break"};
 let auth, setup, pending, timer, deadline, busy = false, generation = 0;
-let installed = Boolean(navigator.standalone), installPrompt;
+let installed = navigator.standalone === true || matchMedia("(display-mode: standalone)").matches;
+let installPrompt, useInstallAPI = typeof navigator.install === "function";
 
 function updateClock() {
   const now = new Date();
@@ -57,6 +58,8 @@ function reset() {
   el("shift").hidden = true;
   el("login").hidden = false;
   el("installation").hidden = installed;
+  el("install-guide").hidden = true;
+  el("install").hidden = false;
   el("hours").open = false;
   el("week-controls").ariaBusy = "false";
   el("week-range").textContent = "";
@@ -274,29 +277,85 @@ el("punch").onsubmit = async event => {
   }
 };
 
-const installation = el("installation");
+const installation = el("installation"), guide = el("install-guide"), installNow = el("install-now");
+const android = /Android/i.test(navigator.userAgent);
+const apple = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+el("android-steps").hidden = !android;
+el("apple-steps").hidden = !apple;
+el("desktop-steps").hidden = android || apple;
+
+function updateInstallGuide(status) {
+  installNow.hidden = !useInstallAPI && !installPrompt;
+  el("install-status").textContent = status || (installNow.hidden ?
+    "Use your browser menu to add the Timeclock icon." : "Tap Install Timeclock App and confirm in your browser.");
+}
+
+function openInstallGuide() {
+  el("login").reset();
+  showSetup(null);
+  message();
+  el("login").hidden = el("install").hidden = true;
+  installation.hidden = guide.hidden = false;
+  updateInstallGuide();
+  el("install-title").focus();
+}
+
+function finishInstall() {
+  installed = true;
+  installPrompt = null;
+  installation.hidden = true;
+  if (!guide.hidden && !auth) {
+    guide.hidden = true;
+    el("login").hidden = false;
+    message("Timeclock is ready. Look for Timeclock in your apps.");
+  }
+}
+
 installation.hidden = installed;
-installation.open = location.hash === "#installation";
+if (location.hash === "#installation") {
+  // A home-screen shortcut should return to sign-in, never to the installer.
+  history.replaceState(null, "", location.pathname);
+  openInstallGuide();
+}
 window.addEventListener("beforeinstallprompt", event => {
   event.preventDefault();
   installPrompt = event;
+  if (!guide.hidden) updateInstallGuide();
 });
-window.addEventListener("appinstalled", () => {
-  installed = installation.hidden = true;
-  installPrompt = null;
-});
-el("install").onclick = async event => {
-  // Without a browser prompt the summary expands the manual steps.
-  if (!installPrompt) return;
-  event.preventDefault();
-  const prompt = installPrompt;
-  installPrompt = null;
-  try {
-    await prompt.prompt();
-  } catch {
-    installation.open = true;
-  }
+window.addEventListener("appinstalled", finishInstall);
+el("install-close").onclick = () => {
+  reset();
+  el("username").focus();
 };
+el("install").onclick = () => {
+  if (busy || auth) return;
+  openInstallGuide();
+  if (!installNow.hidden) requestInstall();
+};
+installNow.onclick = requestInstall;
+async function requestInstall() {
+  if (installNow.disabled || guide.hidden) return;
+  installNow.disabled = true;
+  const prompt = installPrompt;
+  try {
+    if (useInstallAPI) {
+      await navigator.install();
+      finishInstall();
+      return;
+    }
+    if (!prompt) return;
+    installPrompt = null;
+    const result = await prompt.prompt() || await prompt.userChoice;
+    if (!guide.hidden) updateInstallGuide(result?.outcome === "accepted" ?
+      "Installation requested. Look for Timeclock in your apps." : "Installation dismissed. You can use the steps below.");
+  } catch {
+    useInstallAPI = false;
+    if (!guide.hidden) updateInstallGuide("Installation didn’t finish. Try the steps below.");
+  } finally {
+    installNow.disabled = false;
+  }
+}
 if ("serviceWorker" in navigator && location.pathname === "/timeclock") {
   navigator.serviceWorker.register("/timeclock/worker.js", {scope: "/timeclock"})
     .catch(() => { /* Manual installation instructions remain available. */ });

@@ -36,6 +36,26 @@ test('compact timesheet keeps zero hours and both period totals, and restricts e
   assert.match(context.weeklySheet({...data,week_grid:{rows:[],days:[]},week_totals:[]}), /No employees/);
 });
 
+test('location buttons distinguish mobile, off-site and terminal days including locked and overnight shifts', () => {
+  const context = vm.createContext({esc:String, dateLabel:String});
+  vm.runInContext(source, context);
+  vm.runInContext(readFileSync('app/static/timeclock-admin.js','utf8'), context);
+  const data = {can_manage:true,from:'2026-11-02',through:'2026-11-08',today:'2026-11-08',
+    cards:[{id:1,locked:true,issues:[],punch_locations:{in:{source:'shop'},out:{off_site_meters:800}}},
+           {id:2,issues:[],punch_locations:{}},{id:3,issues:[],punch_locations:{in:{source:'sample'}}}],
+    corrections:[],week_totals:[{worker:1,pay_periods:[]}],
+    week_grid:{days:[2,3,4].map(d=>({date:'2026-11-0'+d,label:'Day '+d})),rows:[{
+      worker:1,name:'Taylor',paid:7200,cells:[
+        {paid:1800,shifts:[{id:1,continues:true}]},
+        {paid:3600,shifts:[{id:1,continued:true},{id:3}]},
+        {paid:1800,shifts:[{id:2}]}]}]}};
+  const html = context.weeklySheet(data);
+  assert.match(html,/data-clock-locations="1"[^>]*aria-label="Mobile · View address and GPS for Taylor Day 2"/);
+  assert.match(html,/data-clock-locations="1,3"[^>]*aria-label="Off-site · View address and GPS for Taylor Day 3"/);
+  assert.doesNotMatch(html,/data-time-edit="1"|data-clock-locations="2"/);
+  assert.doesNotMatch(context.weeklySheet({...data,can_manage:false}),/data-clock-locations/);
+});
+
 test('week navigation retains worker scope while clearing stale pay-period and date filters', () => {
   const context = vm.createContext({});
   vm.runInContext(source, context);

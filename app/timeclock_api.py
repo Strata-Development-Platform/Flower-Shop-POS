@@ -287,7 +287,7 @@ def apply_correction(db, actor, worker, location, changes, now, card=None):
     return result["id"]
 
 
-def dashboard(db, user, filters, now, *, weekly=False):
+def dashboard(pos, db, user, filters, now, *, weekly=False):
     if weekly:
         # Comparison totals always include all punches, not an approval-status subset.
         filters = {key: value for key, value in filters.items() if key not in ('period', 'review')}
@@ -388,11 +388,12 @@ def dashboard(db, user, filters, now, *, weekly=False):
     related = {item["worker"] for item in workers if matches(item) and item["active"] and item["enabled"]
                and (sid is None or item["schedule"] == sid)}
     cards = [card_view(db, item, now, start, end, clip=weekly) for item in cards if matches(item)]
+    pins = {}
     for card in cards:
         card["locked"] = tc.closed_overlap(db, tc.get_schedule(db, card["schedule"]),
                                            card["started"], card["ended"] or now + 1)
         if user.admin:
-            card["punch_locations"] = timeclock_location.stamps(db, card["id"])
+            card["punch_locations"] = timeclock_location.review_stamps(pos, db, card, pins)
     if weekly:
         related.update(item['worker'] for item in cards)
     reviews = filters.get("review")
@@ -773,12 +774,20 @@ def review_correction(db, user, data, now):
     return {"id": rid, "status": outcome}
 
 
+def mobile_account(db, worker):
+    """An explicit app password takes precedence over a permanent staff password."""
+    return tc.row(db, """SELECT a.id, c.worker IS NOT NULL AS app_configured,
+        coalesce(c.password_hash, CASE WHEN NOT a.must_change_password THEN a.password_hash END) AS password_hash
+        FROM staff_accounts a JOIN time_profiles p ON p.worker=a.id
+        LEFT JOIN time_app_credentials c ON c.worker=a.id
+        WHERE a.id=? AND a.active AND p.enabled""", (worker,))
+
+
 def check_authorization(db, auth, now, *, mobile):
     if auth["result"] or auth["expires"] <= now:
         raise tc.TimeError("Timeclock authorization expired. Verify your credentials again.", 403)
-    query = ("SELECT password_hash FROM time_app_credentials WHERE worker=?" if mobile else
-             "SELECT password_hash FROM staff_accounts WHERE id=?")
-    account = tc.row(db, query, (auth["worker"],))
+    account = (mobile_account(db, auth["worker"]) if mobile else
+               tc.row(db, "SELECT password_hash FROM staff_accounts WHERE id=?", (auth["worker"],)))
     if not account or not account["password_hash"] or staff.digest(account["password_hash"]) != auth["credential"]:
         raise tc.TimeError("Worker credentials changed. Verify again.", 403)
 
@@ -869,7 +878,7 @@ def dispatch(pos, operation, method, data, user, token, client):
                             raise tc.TimeError(f"Choose a valid {key}.") from None
                     elif data.get(key) != "all":
                         data.pop(key, None)
-                result = dashboard(db, user, data, now, weekly=operation != 'dashboard')
+                result = dashboard(pos, db, user, data, now, weekly=operation != 'dashboard')
                 if operation == 'weekly-print':
                     return HTMLResponse(timeclock_review.printable(result), headers={"Cache-Control": "private, no-store"})
                 return JSONResponse(result, headers={"Cache-Control": "private, no-store"})
@@ -883,7 +892,8 @@ def dispatch(pos, operation, method, data, user, token, client):
                 history = tc.rows(db, """SELECT h.*,a.name FROM time_history h JOIN staff_accounts a ON a.id=h.actor
                     WHERE h.card=? ORDER BY h.id DESC""", (card["id"],))
                 if user.admin or card["worker"] == user.id:
-                    stamps = timeclock_location.stamps(db, card["id"])
+                    stamps = (timeclock_location.review_stamps(pos, db, card, {}) if user.admin
+                              else timeclock_location.stamps(db, card["id"]))
                     for event in history:
                         if event["action"] in stamps:
                             event["stamp"] = stamps[event["action"]]
@@ -891,7 +901,7 @@ def dispatch(pos, operation, method, data, user, token, client):
             if not user.admin:
                 raise tc.TimeError("Timeclock administration is required.", 403)
             if operation == "settings":
-                accounts = tc.rows(db, """SELECT a.id,a.name,a.username,a.active,a.company_role,
+                accounts = tc.rows(db, """SELECT a.id,a.name,a.username,a.active,a.company_role,a.must_change_password,
                         EXISTS(SELECT 1 FROM staff_locations sl WHERE sl.staff_id=a.id AND grant_name='timeclock_only') AS clock_only,
                         pw.overtime_eligible,
                         c.password_hash IS NOT NULL AS app_configured

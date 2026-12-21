@@ -23,36 +23,35 @@ else:
 
 ROOT = "/timeclock"
 COOKIE = "__Secure-timeclock"
-DENIED = "Check your username and Timeclock password or ask your manager to check clock access."
+DENIED = "Check your username or email and password. If you have a separate Timeclock password, use it here."
 
 
 def account(db, username):
-    return tc.row(db, """SELECT a.id,c.password_hash FROM staff_accounts a
-        LEFT JOIN time_app_credentials c ON c.worker=a.id JOIN time_profiles p ON p.worker=a.id
-        WHERE a.username=? AND a.active=1 AND p.enabled=1""", (username,))
+    person = staff.login_account(db, username)
+    return clock.mobile_account(db, person["id"]) if person else None
 
 
 def verify(pos, data, client, host, setup_host):
-    username = tc.plain(data.get("username"), "username", 100)
+    username = tc.plain(data.get("username"), "username or email", staff.LOGIN_MAX_LENGTH)
     password = data.get("password", "")
     now = int(time())
-    scope = "mobile:" + staff.digest(username.lower())
     with clock.transaction(pos) as db:
+        worker = account(db, username)
+        scope = "mobile:" + (str(worker["id"]) if worker else staff.digest(username.lower()))
         attempts = clock.credentials_attempt(db, scope, now)
         ip_attempts = clock.credentials_attempt(db, "ip:" + client, now)
-        worker = account(db, username)
         if worker and not clock.worker_locations(db, worker["id"]):
             worker = None
     if attempts > clock.MAX_ATTEMPTS or ip_attempts > 80:
         raise tc.TimeError("Too many attempts. Try again in five minutes.", 429)
     if not worker or not isinstance(password, str) or len(password) > 256:
         raise tc.TimeError(DENIED, 401)
-    creating = not worker["password_hash"]
+    if getattr(pos, "LIVE_DEMO", False) and not worker["app_configured"]:
+        raise tc.TimeError(DENIED, 401)
+    creating = worker["password_hash"] is None
     if creating:
-        if getattr(pos, "LIVE_DEMO", False):
-            raise tc.TimeError(DENIED, 401)
         if password:
-            raise tc.TimeError("Leave the password blank to set up Timeclock.", 401)
+            raise tc.TimeError("Finish changing your temporary password in the POS or ask your manager for a Timeclock password.", 401)
         if "new_password" not in data:
             # Bind the create-password form to this browser and this worker only.
             with clock.transaction(pos) as db:

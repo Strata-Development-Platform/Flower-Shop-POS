@@ -12,6 +12,7 @@ class MobileClockTest(unittest.TestCase):
     punch = "/timeclock/api/punch"
     reset = "/api/timeclock/reset_app_password"
     credentials = {"username": "clock-worker", "password": "separate clock password"}
+    staff_credentials = {"username": "clock-worker", "password": "staff permanent password"}
     gps = {"latitude": 33.502351, "longitude": -80.865769, "accuracy": 8.5, "captured": 1794652200}
 
     def setUp(self):
@@ -28,6 +29,10 @@ class MobileClockTest(unittest.TestCase):
         f.post(f.owner, "/api/timeclock/profile", {
             "worker": self.uid, "relationship": "employee", "basis": "hourly", "enabled": True, "schedule": schedule,
         })
+
+    def temporary_staff_password(self):
+        with self.f.main.get_rw() as db:
+            db.execute("UPDATE staff_accounts SET must_change_password=1 WHERE id=?", (self.uid,))
 
     def enroll(self):
         setup = self.post(self.phone, self.verify, {"username": "clock-worker", "password": ""})
@@ -51,14 +56,38 @@ class MobileClockTest(unittest.TestCase):
             script = self.phone.get("/timeclock/worker.js")
             self.assertEqual(script.headers["service-worker-allowed"], "/timeclock")
             self.assertEqual(self.phone.post(self.verify, json={}, headers={"Origin": "https://other.test"}).status_code, 403)
-            self.enroll()
+            self.assertIn("nonce", self.post(self.phone, self.verify, self.staff_credentials))
         http = TestClient(self.f.main.app, base_url="http://pos.example.test", follow_redirects=False)
         self.assertEqual(http.get("/timeclock").status_code, 403)
         self.assertEqual(http.post(self.verify, json={}).status_code, 403)
 
-    def test_new_worker_can_enroll_while_pos_password_remains_temporary(self):
+    def test_permanent_pos_sign_in_uses_current_password_without_creating_a_pos_session(self):
+        from app import staff
         with self.f.main.get_rw() as db:
-            db.execute("UPDATE staff_accounts SET must_change_password=1 WHERE id=?", (self.uid,))
+            db.execute("UPDATE staff_accounts SET email='clock@example.test' WHERE id=?", (self.uid,))
+        for password in ("", "wrong"):
+            denied = self.post(self.phone, self.verify, dict(self.staff_credentials, password=password), 401)
+            self.assertNotIn("blank", denied["error"])
+        self.post(self.phone, self.verify, dict(self.staff_credentials, new_password="change me"), 401)
+        login = dict(self.staff_credentials, username="CLOCK@example.test")
+        auth = self.post(self.phone, self.verify, login)
+        self.assertNotIn("setup", auth)
+        self.assertFalse(self.phone.cookies.get(self.f.main.COOKIE))
+        browse = {"nonce":auth["nonce"], "week":auth["week"]["previous"]}
+        self.post(self.phone, "/timeclock/api/week", browse)
+        with self.f.main.get_rw() as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM time_app_credentials WHERE worker=?", (self.uid,)).fetchone())
+            db.execute("UPDATE staff_accounts SET password_hash=? WHERE id=?",
+                       (staff.PASSWORDS.hash("updated staff password"), self.uid))
+        self.post(self.phone, "/timeclock/api/week", browse, 403)
+        self.post(self.phone, self.punch, {"nonce":auth["nonce"], "action":"in", "location":1,
+                  "request_key":"expired", "gps":dict(self.gps,captured=int(time.time()))}, 403)
+        self.post(self.phone, self.verify, login, 401)
+        self.assertIn("nonce", self.post(self.phone, self.verify, dict(login, password="updated staff password")))
+
+    def test_new_worker_can_enroll_while_pos_password_remains_temporary(self):
+        self.temporary_staff_password()
+        self.post(self.phone, self.verify, self.staff_credentials, 401)
         first = self.post(self.phone, self.verify, self.enroll())
         self.post(self.phone, self.punch, {"nonce": first["nonce"], "request_key": "in",
                                            "location": 1, "action": "in", "gps": dict(self.gps, captured=int(time.time()))})
@@ -67,11 +96,14 @@ class MobileClockTest(unittest.TestCase):
                                         (self.uid,)).fetchone()[0], 1)
 
     def test_setup_is_scoped_and_cannot_overwrite_password(self):
+        self.temporary_staff_password()
         self.post(self.phone, self.verify, {"username": "unknown"}, 401)
         form = self.enroll()
         self.post(self.other, self.verify, form, 403)
         self.post(self.phone, self.verify, dict(form, confirm_password="oops"), 400)
         result = self.post(self.phone, self.verify, form)
+        with self.f.main.get_rw() as db:
+            db.execute("UPDATE staff_accounts SET must_change_password=0 WHERE id=?", (self.uid,))
         self.assertEqual(result["actions"], ["in"])
         self.assertEqual(len(result["week"]["days"]), 7)
         self.assertFalse(self.phone.cookies.get(self.f.main.COOKIE))
@@ -84,9 +116,11 @@ class MobileClockTest(unittest.TestCase):
         self.post(self.f.owner, self.reset, {"worker": self.uid})
         self.post(self.phone, self.punch, {"nonce": result["nonce"], "action": "in", "location": 1,
                                            "request_key": "first"}, 403)
-        self.enroll()
+        self.post(self.phone, self.verify, self.credentials, 401)
+        self.assertIn("nonce", self.post(self.phone, self.verify, self.staff_credentials))
 
     def test_punches_use_existing_cards_and_only_authorized_locations(self):
+        self.temporary_staff_password()
         with patch("app.mobile_timeclock.time", return_value=1794652200) as now:
             auth = self.post(self.phone, self.verify, self.enroll())
             data = {"nonce": auth["nonce"], "action": "in", "location": 1, "request_key": "one",
@@ -126,6 +160,7 @@ class MobileClockTest(unittest.TestCase):
 
     @patch("app.mobile_timeclock.time", return_value=1794652200)
     def test_week_browsing_is_read_only_and_bound_to_the_existing_phone_authorization(self, now):
+        self.temporary_staff_password()
         route = "/timeclock/api/week"
         form = self.enroll()
         self.post(self.phone, route, {"nonce": form["nonce"], "week": "2026-11-02"}, 403)
@@ -154,7 +189,7 @@ class MobileClockTest(unittest.TestCase):
 
     @patch("app.mobile_timeclock.time", return_value=1794652200)
     def test_clock_in_requires_a_fresh_fix_and_uses_the_nearest_registered_shop(self, now):
-        auth = self.post(self.phone, self.verify, self.enroll())
+        auth = self.post(self.phone, self.verify, self.staff_credentials)
         data = {"nonce": auth["nonce"], "action": "in", "location": 1, "request_key": "gps"}
         for invalid in [None, {}, {"address": "Fake"}, *[dict(self.gps, **change) for change in (
                 {"latitude": True}, {"longitude": 181}, {"latitude": -91}, {"accuracy": -1},
@@ -191,6 +226,7 @@ class MobileClockTest(unittest.TestCase):
     @patch("app.mobile_timeclock.time", return_value=1794652200)
     @patch("app.timeclock_location.HTTPSConnection")
     def test_retry_address_lookup_does_not_move_or_duplicate_the_punch(self, connection, now):
+        self.temporary_staff_password()
         self.key.return_value = "fixture"
         auth = self.post(self.phone, self.verify, self.enroll())
         data = {"nonce":auth["nonce"], "action":"in", "location":1, "request_key":"gps", "gps":self.gps}
@@ -224,7 +260,36 @@ class MobileClockTest(unittest.TestCase):
             self.assertEqual(stamp["recorded"], 1794652200)
             self.assertEqual(db.execute("SELECT count(*) FROM time_cards WHERE worker=?", (self.uid,)).fetchone()[0], 1)
 
+    @patch("app.mobile_timeclock.time", return_value=1794652200)
+    def test_off_site_label_requires_a_valid_pin_and_a_clear_gps_reading(self, now):
+        query = "/api/timeclock/weekly?week=2026-11-09"
+        def punches():
+            return self.f.get(self.f.owner, query)["cards"][0]["punch_locations"]
+
+        for action, latitude, accuracy in (("in", 33.522, 8), ("out", 33.503, 90)):
+            auth = self.post(self.phone, self.verify, self.staff_credentials)
+            point = dict(self.gps, latitude=latitude, accuracy=accuracy, captured=now.return_value)
+            self.post(self.phone, self.punch, {"nonce":auth["nonce"], "request_key":action,
+                      "action":action, "location":1, "gps":point})
+            now.return_value += 60
+        self.assertNotIn("off_site_meters", punches()["in"])
+        with self.f.main.get_db() as db:
+            address = geo.registered_address(self.f.main, db, 1)
+        self.post(self.f.owner, "/api/timeclock/pin", {"location":1, "address":address, **self.gps})
+        points = punches()
+        self.assertIsNone(points["in"]["address"])
+        self.assertGreater(points["in"]["off_site_meters"], 2000)
+        self.assertNotIn("off_site_meters", points["out"])
+        with self.f.main.get_rw() as db:
+            db.execute("UPDATE time_punch_locations SET accuracy=200 WHERE action='in'")
+        self.assertNotIn("off_site_meters", punches()["in"])
+        with self.f.main.get_rw() as db:
+            db.execute("UPDATE time_punch_locations SET accuracy=8 WHERE action='in'")
+            db.execute("UPDATE settings SET value='A different address' WHERE key='shop_addr1'")
+        self.assertNotIn("off_site_meters", punches()["in"])
+
     def test_disable_and_expiration(self):
+        self.temporary_staff_password()
         with patch("app.mobile_timeclock.time", return_value=1794652200) as now:
             form = self.enroll()
             now.return_value += 301

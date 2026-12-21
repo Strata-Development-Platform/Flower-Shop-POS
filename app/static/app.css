@@ -974,6 +974,24 @@ input.checkout-required-missing,select.checkout-required-missing {border:2px sol
 .clock-corrected, .clock-week .clock-corrected .clock-day, .clock-week td.clock-corrected { color:var(--bad); font-weight:700; }
 .clock-details { margin-top:.65rem; border-top:1px solid var(--line); padding-top:.35rem; }
 .clock-stamp { white-space:normal; overflow-wrap:anywhere; max-width:26rem; margin-block:.35rem; }
+.clock-week .clock-mobile:not(.clock-issue) { background:#edf6ff; }
+.clock-week .clock-mobile:not(.clock-corrected) .clock-day, .clock-punch-time { color:#12446d; font-weight:700; }
+.clock-location { display:flex; align-items:center; justify-content:center; gap:.22rem; min-height:2.15rem;
+  font-size:.8rem; font-weight:650; line-height:1.1; margin-top:.25rem; padding:.35rem .45rem; white-space:nowrap;
+  background:#d9ecff; color:#104571; border-color:#86b2da; }
+.clock-week .clock-location { margin:.12rem auto; }
+.clock-location.off-site { color:#793d00; background:#ffecd1; border-color:#d99952; }
+.clock-location:hover { text-decoration:underline; border-color:currentColor; }
+.clock-locations { width:min(31rem,calc(100% - 2rem)); max-height:90dvh; overflow:auto; background:var(--panel);
+  color:var(--fg); border:1px solid var(--line); border-radius:1rem; padding:1.15rem; overflow-wrap:anywhere; }
+.clock-locations::backdrop { background:#102d2880; }
+.clock-locations > .bar { justify-content:space-between; padding:0; }
+.clock-locations h3 { margin:.85rem 0 .45rem; font-size:1rem; }
+.clock-fix { padding:.8rem; margin-block:.65rem; background:#eff7ff; border-left:4px solid #377bab;
+  border-radius:.4rem; color:#173e5e; line-height:1.55; overflow-wrap:anywhere; }
+.clock-fix.off-site { border-color:#cb780d; background:#fff5e5; color:#6a3900; }
+.clock-fix .sub { font-variant-numeric:tabular-nums; color:inherit; }
+.clock-fix a { display:inline-block; font-weight:650; color:inherit; padding:.55rem 0 .2rem; }
 .payroll-period label { font-size:.9rem; color:var(--dim); }
 .payroll-period select { display:block; max-width:100%; color:var(--fg); }
 .payroll-tabs { margin-top:.85rem; }
